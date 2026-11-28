@@ -1,8 +1,6 @@
 name: scheduled-prod-smoke
 
 on:
-  schedule:
-    - cron: '23 7 * * *'
   workflow_dispatch:
     inputs:
       extended_writes:
@@ -15,13 +13,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: scheduled-prod-smoke
+  group: operator-parent-home-diagnostic-20261128
   # Extended smoke may perform reversible writes, so let an active run finish
   # its cleanup before a queued schedule/manual run starts.
   cancel-in-progress: false
 
 jobs:
   scheduled-prod-smoke:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'pauljsnider/allplays' && github.ref == 'refs/heads/diagnostics/parent-home-smoke-20261128'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment:
@@ -31,8 +30,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with:
-          ref: master
+          ref: 7497ab763bbe27e35757a506575949594f191fd6
           persist-credentials: false
+
+      # Operator-only diagnostic branch. Never merge this workflow into master.
+      - name: Read the reviewed diagnostic helper
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ github.sha }}
+          path: operator-diagnostics
+          sparse-checkout: tests/smoke/helpers/app-route-diagnostic.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Install only the sanitized diagnostic helper
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 7497ab763bbe27e35757a506575949594f191fd6
+          cp operator-diagnostics/tests/smoke/helpers/app-route-diagnostic.js tests/smoke/helpers/app-route-diagnostic.js
+          test "$(git diff --name-only)" = tests/smoke/helpers/app-route-diagnostic.js
 
       - name: Setup Node
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -46,20 +62,17 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run scheduled production smoke
+      - name: Diagnose the exact released core smoke
         run: >-
-          npx playwright test
-          tests/smoke/app-production-bootstrap.spec.js
-          tests/smoke/static-hosting-bootstrap.spec.js
-          tests/smoke/legacy-auth-redirects.spec.js
+          node scripts/run-production-smoke.mjs
           tests/smoke/app-admin-core.spec.js
           tests/smoke/app-authenticated-core.spec.js
           tests/smoke/legacy-authenticated-core.spec.js
-          tests/smoke/app-authenticated-image-writes.spec.js
-          tests/smoke/app-authenticated-extended.spec.js
           --config=playwright.smoke.config.js
           --project=smoke
           --workers=1
+          --retries=1
+          --fail-on-flaky-tests
           --reporter=line
         env:
           SMOKE_BASE_URL: https://allplays.ai
@@ -67,9 +80,9 @@ jobs:
           SMOKE_APP_CHECK_DEBUG_TOKEN: ${{ secrets.SMOKE_APP_CHECK_DEBUG_TOKEN }}
           SMOKE_APP_BOOT_URL: https://allplays.ai/app/
           SMOKE_APP_BASE_URL: https://allplays.ai/app/
-          SMOKE_SUITE: extended-production
+          SMOKE_SUITE: production
           SMOKE_RESOURCE_PACKETS_ENABLED: ${{ vars.RESOURCE_PACKETS_ENABLED }}
-          SMOKE_EXTENDED_WRITES: ${{ github.event_name == 'workflow_dispatch' && (inputs.extended_writes && '1' || '0') || vars.SMOKE_EXTENDED_WRITES_ENABLED }}
+          SMOKE_EXTENDED_WRITES: '0'
           SMOKE_RUN_ID: ${{ github.run_id }}
           SMOKE_TEAM_ID: ${{ vars.SMOKE_TEAM_ID }}
           SMOKE_GAME_ID: ${{ vars.SMOKE_GAME_ID }}
