@@ -406,6 +406,58 @@ function functionTargetKey(projectId, functionTarget) {
     return JSON.stringify([projectId, functionTarget]);
 }
 
+function validateExpectedFunctionDeployments(
+    expectedDeployment,
+    label = 'expected function deployments'
+) {
+    requireNonEmptyArray(expectedDeployment, label);
+
+    const expectedByTarget = new Map();
+    const expectedDeployments = expectedDeployment.map((expected) => {
+        const validated = validateExpectedFunctionDeployment(expected);
+        const key = functionTargetKey(validated.projectId, validated.functionTarget);
+        if (expectedByTarget.has(key)) {
+            fail(`duplicate intended function target ${validated.functionTarget}.`);
+        }
+        expectedByTarget.set(key, validated);
+        return validated;
+    });
+
+    const artifactShas = new Set(
+        expectedDeployments.map(({ artifactSha }) => artifactSha)
+    );
+    if (artifactShas.size !== 1) {
+        fail(`${label} must share one exact artifactSha.`);
+    }
+
+    return { expectedByTarget, expectedDeployments };
+}
+
+function requireMatchingRetryIdentity(
+    expectedByTarget,
+    expectedDeployments,
+    previousExpectedByTarget,
+    previousExpectedDeployments
+) {
+    if (
+        previousExpectedByTarget.size !== expectedByTarget.size
+        || [...previousExpectedByTarget.keys()]
+            .some((key) => !expectedByTarget.has(key))
+    ) {
+        fail(
+            'retry intended function targets do not match '
+            + 'the original deployment attempt.'
+        );
+    }
+
+    if (
+        previousExpectedDeployments[0].artifactSha
+        !== expectedDeployments[0].artifactSha
+    ) {
+        fail('retry artifactSha does not match the original deployment attempt.');
+    }
+}
+
 function indexFunctionEvidence(
     evidence,
     expectedByTarget,
@@ -447,19 +499,44 @@ function isCompleteFunctionEvidence(evidence) {
     return evidence?.status === 'updated' || evidence?.status === 'unchanged';
 }
 
-function verifyFunctionDeployments(evidence, expectedDeployment, previousEvidence) {
-    requireNonEmptyArray(expectedDeployment, 'expected function deployments');
+function verifyFunctionDeployments(
+    evidence,
+    expectedDeployment,
+    previousEvidence,
+    previousExpectedDeployment
+) {
+    const {
+        expectedByTarget,
+        expectedDeployments
+    } = validateExpectedFunctionDeployments(expectedDeployment);
 
-    const expectedByTarget = new Map();
-    const expectedDeployments = expectedDeployment.map((expected) => {
-        const validated = validateExpectedFunctionDeployment(expected);
-        const key = functionTargetKey(validated.projectId, validated.functionTarget);
-        if (expectedByTarget.has(key)) {
-            fail(`duplicate intended function target ${validated.functionTarget}.`);
-        }
-        expectedByTarget.set(key, validated);
-        return validated;
-    });
+    if (
+        previousEvidence !== undefined
+        && previousExpectedDeployment === undefined
+    ) {
+        fail('previous expected deployment is required with previous evidence.');
+    }
+    if (
+        previousExpectedDeployment !== undefined
+        && previousEvidence === undefined
+    ) {
+        fail('previous evidence is required with previous expected deployment.');
+    }
+    if (previousExpectedDeployment !== undefined) {
+        const {
+            expectedByTarget: previousExpectedByTarget,
+            expectedDeployments: previousExpectedDeployments
+        } = validateExpectedFunctionDeployments(
+            previousExpectedDeployment,
+            'previous expected function deployments'
+        );
+        requireMatchingRetryIdentity(
+            expectedByTarget,
+            expectedDeployments,
+            previousExpectedByTarget,
+            previousExpectedDeployments
+        );
+    }
 
     const evidenceByTarget = indexFunctionEvidence(
         evidence,
@@ -534,17 +611,25 @@ function isFunctionDeploymentRequest(evidence, expectedDeployment) {
 export function verifyFirebaseApplicationDeployment({
     evidence,
     expectedDeployment,
-    previousEvidence
+    previousEvidence,
+    previousExpectedDeployment
 }) {
     if (Array.isArray(expectedDeployment)) {
         return verifyFunctionDeployments(
             evidence,
             expectedDeployment,
-            previousEvidence
+            previousEvidence,
+            previousExpectedDeployment
         );
     }
-    if (previousEvidence !== undefined) {
-        fail('previous evidence is supported only for aggregate function verification.');
+    if (
+        previousEvidence !== undefined
+        || previousExpectedDeployment !== undefined
+    ) {
+        fail(
+            'previous evidence and expected deployment are supported only '
+            + 'for aggregate function verification.'
+        );
     }
     if (isHostingDeploymentRequest(evidence, expectedDeployment)) {
         return verifyHostingDeployment(evidence, expectedDeployment);

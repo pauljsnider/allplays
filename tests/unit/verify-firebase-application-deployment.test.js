@@ -118,11 +118,17 @@ function verifyFunction(evidence, expected = expectedFunctionDeployment) {
     return verifyFirebaseApplicationDeployment({ evidence, expectedDeployment: expected });
 }
 
-function verifyFunctions(evidence, expectedDeployment, previousEvidence) {
+function verifyFunctions(
+    evidence,
+    expectedDeployment,
+    previousEvidence,
+    previousExpectedDeployment
+) {
     return verifyFirebaseApplicationDeployment({
         evidence,
         expectedDeployment,
-        previousEvidence
+        previousEvidence,
+        previousExpectedDeployment
     });
 }
 
@@ -513,12 +519,14 @@ describe('aggregate Firebase function deployment evidence', () => {
         expect(verifyFunctions(
             retryEvidence,
             expectedDeployments,
-            previousEvidence
+            previousEvidence,
+            expectedDeployments
         )).toEqual(previousResult);
         expect(verifyFunctions(
             retryEvidence,
             expectedDeployments,
-            previousEvidence
+            previousEvidence,
+            expectedDeployments
         )).toEqual(previousResult);
     });
 
@@ -533,8 +541,67 @@ describe('aggregate Firebase function deployment evidence', () => {
         expect(() => verifyFunctions(
             retryEvidence,
             expectedDeployments,
-            previousEvidence
+            previousEvidence,
+            expectedDeployments
         )).toThrow(/artifactSha does not match the expected deployment/);
+    });
+
+    it('rejects a retry using a different artifact than the original attempt', () => {
+        const previousEvidence = [
+            validFunctionUpdatedEvidence(expectedDeployments[0])
+        ];
+        const retryExpectedDeployments = expectedDeployments.map((expected) => ({
+            ...expected,
+            artifactSha: 'b'.repeat(40)
+        }));
+
+        expect(() => verifyFunctions(
+            retryExpectedDeployments.map(validFunctionUnchangedEvidence),
+            retryExpectedDeployments,
+            previousEvidence,
+            expectedDeployments
+        )).toThrow(/retry artifactSha does not match the original deployment attempt/);
+    });
+
+    it.each([
+        ['removes', expectedDeployments.slice(0, -1)],
+        ['adds', [
+            ...expectedDeployments,
+            {
+                ...expectedFunctionDeployment,
+                functionTarget: 'newFunctionTarget',
+                deploymentId: 'firebase-cli-result:newFunctionTarget'
+            }
+        ]]
+    ])('rejects a retry that %s an intended function target', (_label, retryTargets) => {
+        const previousEvidence = [
+            validFunctionUpdatedEvidence(expectedDeployments[0])
+        ];
+
+        expect(() => verifyFunctions(
+            retryTargets.map(validFunctionUnchangedEvidence),
+            retryTargets,
+            previousEvidence,
+            expectedDeployments
+        )).toThrow(/retry intended function targets do not match the original deployment attempt/);
+    });
+
+    it('requires original expected deployment identity whenever previous evidence is reused', () => {
+        const previousEvidence = [
+            validFunctionUpdatedEvidence(expectedDeployments[0])
+        ];
+
+        expect(() => verifyFunctions(
+            expectedDeployments.map(validFunctionUnchangedEvidence),
+            expectedDeployments,
+            previousEvidence
+        )).toThrow(/previous expected deployment is required with previous evidence/);
+        expect(() => verifyFunctions(
+            expectedDeployments.map(validFunctionUnchangedEvidence),
+            expectedDeployments,
+            undefined,
+            expectedDeployments
+        )).toThrow(/previous evidence is required with previous expected deployment/);
     });
 
     it('keeps a partial quota retry incomplete without new authoritative evidence', () => {
@@ -549,7 +616,8 @@ describe('aggregate Firebase function deployment evidence', () => {
             () => verifyFunctions(
                 [],
                 expectedDeployments,
-                partialEvidence
+                partialEvidence,
+                expectedDeployments
             )
         );
 
@@ -575,7 +643,8 @@ describe('aggregate Firebase function deployment evidence', () => {
             () => verifyFunctions(
                 identityOnlyRetry,
                 expectedDeployments,
-                previousEvidence
+                previousEvidence,
+                expectedDeployments
             )
         );
         expect(incompleteError.metadata).toEqual({
@@ -585,7 +654,8 @@ describe('aggregate Firebase function deployment evidence', () => {
         expect(verifyFunctions(
             [validFunctionUpdatedEvidence(expectedDeployments[1])],
             expectedDeployments,
-            previousEvidence
+            previousEvidence,
+            expectedDeployments
         )).toEqual([
             verifyFunction(
                 validFunctionUpdatedEvidence(expectedDeployments[0]),

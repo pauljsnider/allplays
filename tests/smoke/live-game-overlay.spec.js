@@ -2264,6 +2264,10 @@ test('replay history retries a transient first-load failure before exposing the 
 });
 
 test('replay chat remains aligned when the first tracked event starts mid-game', async ({ page, baseURL }) => {
+    // This scenario injects acknowledgements within the 1.6s stale-seek window.
+    // Iframe navigation uses real time; keep Date stable so slow CI cannot
+    // expire that window before the deliberately stale acknowledgement arrives.
+    await page.clock.setFixedTime(new Date('2026-11-28T12:00:00Z'));
     const pageErrors = collectPageErrors(page);
     await page.addInitScript(() => { window.__OVERLAY_RESUMED_REPLAY__ = true; });
     await stubRealOverlayModules(page);
