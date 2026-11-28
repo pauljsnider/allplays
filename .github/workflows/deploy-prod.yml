@@ -1184,7 +1184,7 @@ jobs:
             "$expected_native_web_auth_iam_verifier_sha256" \
             "$bundle/context/verify-native-web-auth-iam.mjs" \
             | sha256sum --check --strict -
-          expected_firebase_application_verifier_sha256='ea31500d2dc84e19c0f144908ca8aea0db915bcf89b0f5e5650da2eb72a1ca08'
+          expected_firebase_application_verifier_sha256='4b4b402ca946f82b352ffc39e3c14624a219d4fc46d706a4e881152a1937d397'
           printf '%s  %s\n' \
             "$expected_firebase_application_verifier_sha256" \
             "$bundle/context/verify-firebase-application-deployment.mjs" \
