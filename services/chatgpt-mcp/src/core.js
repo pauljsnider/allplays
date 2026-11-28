@@ -23,16 +23,31 @@ function isPlainObject(value) {
 export function validateWriteActionArguments(definition, input) {
     const schema = definition?.inputSchema;
     const failures = [];
+    const isMissing = (key) => !(key in input) || input[key] === undefined || input[key] === null || input[key] === '';
     if (!isPlainObject(input)) failures.push({ path: [], message: 'Arguments must be an object.' });
     if (failures.length) throw new DomainError('invalid_argument', 'Invalid action arguments.', failures);
     for (const key of schema.required || []) {
-        if (!(key in input) || input[key] === undefined || input[key] === null || input[key] === '') {
+        if (isMissing(key)) {
             failures.push({ path: [key], message: 'Required input is missing.' });
         }
     }
     for (const alternatives of schema.anyOf || []) {
         if (!alternatives.some((key) => input[key] !== undefined && input[key] !== null && input[key] !== '')) {
             failures.push({ path: alternatives, message: `One of ${alternatives.join(', ')} is required.` });
+        }
+    }
+    for (const [discriminator, cases] of Object.entries(schema.requiredBy || {})) {
+        const value = input[discriminator];
+        if (isMissing(discriminator)) continue;
+        const required = Object.hasOwn(cases, value) ? cases[value] : null;
+        if (!required) {
+            failures.push({ path: [discriminator], message: `Unsupported ${discriminator}.` });
+            continue;
+        }
+        for (const key of required) {
+            if (isMissing(key)) {
+                failures.push({ path: [key], message: `Required input is missing for ${discriminator}=${value}.` });
+            }
         }
     }
     for (const [key, property] of Object.entries(schema.properties || {})) {

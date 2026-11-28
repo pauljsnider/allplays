@@ -613,6 +613,23 @@
         "notify": {
           "type": "boolean"
         }
+      },
+      "requiredBy": {
+        "action": {
+          "saveResource": [
+            "title",
+            "url"
+          ],
+          "saveDraft": [
+            "title",
+            "resourceIds",
+            "playerIds"
+          ],
+          "publish": [
+            "assignmentId",
+            "notify"
+          ]
+        }
       }
     }
   },

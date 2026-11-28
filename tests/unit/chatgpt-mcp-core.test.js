@@ -128,6 +128,9 @@ describe('chatgpt-mcp write-action catalog', () => {
                         : types.includes('number') ? 1
                             : types.includes('object') ? {} : 'value';
             }
+            for (const [discriminator, cases] of Object.entries(schema.requiredBy || {})) {
+                valid[discriminator] = Object.keys(cases)[0];
+            }
             for (const alternatives of schema.anyOf || []) valid[alternatives[0]] = 'value';
             expect(() => validateWriteActionArguments(definition, valid)).not.toThrow();
             const missing = { ...valid };
@@ -198,6 +201,16 @@ describe('chatgpt-mcp write-action catalog', () => {
                     : schema.properties[key].type;
                 return [key, validValue[type]];
             }));
+            for (const [discriminator, cases] of Object.entries(schema.requiredBy || {})) {
+                const [value, required] = Object.entries(cases)[0];
+                base[discriminator] = value;
+                for (const key of required) {
+                    const type = Array.isArray(schema.properties[key].type)
+                        ? schema.properties[key].type[0]
+                        : schema.properties[key].type;
+                    base[key] = validValue[type];
+                }
+            }
             for (const alternatives of schema.anyOf || []) {
                 const key = alternatives[0];
                 const type = Array.isArray(schema.properties[key].type)
@@ -217,6 +230,43 @@ describe('chatgpt-mcp write-action catalog', () => {
                 );
             }
         }
+    });
+
+    it('requires the documented inputs for each resource packet action', () => {
+        const definition = getWriteActionCatalog().find(({ name }) => name === 'prepare_resource_packet');
+        const cases = {
+            saveResource: { title: 'Footwork', url: 'https://example.com/footwork' },
+            saveDraft: { title: 'At-home practice', resourceIds: ['resource-1'], playerIds: ['player-1'] },
+            publish: { assignmentId: 'assignment-1', notify: false }
+        };
+
+        expect(definition.inputSchema.requiredBy).toEqual({
+            action: {
+                saveResource: ['title', 'url'],
+                saveDraft: ['title', 'resourceIds', 'playerIds'],
+                publish: ['assignmentId', 'notify']
+            }
+        });
+        for (const [action, actionArguments] of Object.entries(cases)) {
+            const valid = { teamId: 'team-1', action, ...actionArguments };
+            expect(() => validateWriteActionArguments(definition, valid), action).not.toThrow();
+            for (const field of definition.inputSchema.requiredBy.action[action]) {
+                const missing = { ...valid };
+                delete missing[field];
+                expect(() => validateWriteActionArguments(definition, missing), `${action}.${field}`).toThrowError(
+                    expect.objectContaining({
+                        code: 'invalid_argument',
+                        details: expect.arrayContaining([expect.objectContaining({ path: [field] })])
+                    })
+                );
+            }
+        }
+        expect(() => validateWriteActionArguments(definition, {
+            teamId: 'team-1', action: 'unknown'
+        })).toThrowError(expect.objectContaining({
+            code: 'invalid_argument',
+            details: expect.arrayContaining([expect.objectContaining({ path: ['action'] })])
+        }));
     });
 
     it('accepts every documented alternative input field', () => {
