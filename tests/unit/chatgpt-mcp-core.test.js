@@ -142,6 +142,83 @@ describe('chatgpt-mcp write-action catalog', () => {
         }
     });
 
+    it('rejects malformed documented optional and action-specific inputs', () => {
+        const catalog = new Map(getWriteActionCatalog().map((definition) => [definition.name, definition]));
+        const documentedFieldsByAction = {
+            create_family_share_link: { extraCalendarUrls: 'array' },
+            create_household_invite: { displayName: 'string', relation: 'string' },
+            create_ride_offer: { note: 'string' },
+            create_team: { zip: 'string', isPublic: 'boolean' },
+            create_team_fee: {
+                dueDate: 'string', recipientIds: 'array', applyToWholeRoster: 'boolean', installmentPlan: 'object'
+            },
+            manage_schedule_assignment: { role: 'string', currentRole: 'string' },
+            mark_practice_packet_complete: { childId: 'string', playerId: 'string', playerName: 'string' },
+            prepare_resource_packet: {
+                title: 'string', url: 'string', teachingPoint: 'string', resourceId: 'string', drillId: 'string',
+                resourceIds: 'array', playerIds: 'array', resourceVersions: 'array', notes: 'string',
+                practiceId: 'string', dueAt: 'string', timeZone: 'string', assignmentId: 'string', notify: 'boolean'
+            },
+            request_ride_spot: { childId: 'string', playerId: 'string' },
+            review_registration: { playerId: 'string', decisionNote: 'string' },
+            save_player_incentive_rule: { threshold: 'number', thresholdOp: 'string' },
+            save_practice_timeline: { sessionId: 'string', title: 'string', date: 'string', location: 'string' },
+            save_team_tracking_item: {
+                itemId: 'string', description: 'string', dueDate: 'string', required: 'boolean'
+            },
+            send_team_email: { recipientIds: 'array' },
+            update_player_profile: {
+                emergencyContactName: 'string', emergencyContactPhone: 'string', medicalInfo: 'string'
+            },
+            update_rsvp: { childId: 'string', playerId: 'string', note: 'string' },
+            update_rsvps_for_children: { note: 'string' },
+            update_schedule_event: {
+                input: 'object', opponent: 'string', title: 'string', startDate: 'string', startsAt: 'string',
+                date: 'string', time: 'string', startTime: 'string', timeZone: 'string', timezone: 'string',
+                endDate: 'string', endsAt: 'string', location: 'string', arrivalTime: 'string', arrival: 'string',
+                isHome: 'boolean', notes: 'string', statTrackerConfigId: 'string', competitionType: 'string',
+                countsTowardSeasonRecord: 'boolean', opponentTeamId: 'string', opponentTeamName: 'string',
+                opponentTeamPhoto: 'string', scheduleNotifications: 'object', recurrence: 'object', scope: 'string',
+                instanceDate: 'string', trackingEngine: 'string'
+            }
+        };
+        const validValue = {
+            string: 'value', number: 1, boolean: true, array: [], object: {}
+        };
+        const malformedValue = {
+            string: {}, number: {}, boolean: {}, array: {}, object: []
+        };
+
+        for (const [action, documentedFields] of Object.entries(documentedFieldsByAction)) {
+            const definition = catalog.get(action);
+            const { inputSchema: schema } = definition;
+            const base = Object.fromEntries(schema.required.map((key) => {
+                const type = Array.isArray(schema.properties[key].type)
+                    ? schema.properties[key].type[0]
+                    : schema.properties[key].type;
+                return [key, validValue[type]];
+            }));
+            for (const alternatives of schema.anyOf || []) {
+                const key = alternatives[0];
+                const type = Array.isArray(schema.properties[key].type)
+                    ? schema.properties[key].type[0]
+                    : schema.properties[key].type;
+                base[key] = validValue[type];
+            }
+            for (const [field, type] of Object.entries(documentedFields)) {
+                expect(schema.properties[field], `${action}.${field}`).toEqual({ type });
+                expect(() => validateWriteActionArguments(definition, {
+                    ...base, [field]: validValue[type]
+                }), `${action}.${field} valid`).not.toThrow();
+                expect(() => validateWriteActionArguments(definition, {
+                    ...base, [field]: malformedValue[type]
+                }), `${action}.${field} malformed`).toThrowError(
+                    expect.objectContaining({ code: 'invalid_argument' })
+                );
+            }
+        }
+    });
+
     it('accepts every documented alternative input field', () => {
         const catalog = new Map(getWriteActionCatalog().map((definition) => [definition.name, definition]));
         const alternativesByAction = {

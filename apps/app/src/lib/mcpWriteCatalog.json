@@ -182,6 +182,9 @@
       "properties": {
         "label": {
           "type": "string"
+        },
+        "extraCalendarUrls": {
+          "type": "array"
         }
       }
     }
@@ -207,6 +210,12 @@
           "type": "string"
         },
         "playerId": {
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "relation": {
           "type": "string"
         }
       },
@@ -246,6 +255,9 @@
           "type": "number"
         },
         "direction": {
+          "type": "string"
+        },
+        "note": {
           "type": "string"
         }
       }
@@ -303,6 +315,12 @@
         },
         "teamName": {
           "type": "string"
+        },
+        "zip": {
+          "type": "string"
+        },
+        "isPublic": {
+          "type": "boolean"
         }
       },
       "anyOf": [
@@ -337,6 +355,18 @@
             "number",
             "string"
           ]
+        },
+        "dueDate": {
+          "type": "string"
+        },
+        "recipientIds": {
+          "type": "array"
+        },
+        "applyToWholeRoster": {
+          "type": "boolean"
+        },
+        "installmentPlan": {
+          "type": "object"
         }
       }
     }
@@ -434,6 +464,12 @@
         },
         "assignment": {
           "type": "object"
+        },
+        "role": {
+          "type": "string"
+        },
+        "currentRole": {
+          "type": "string"
         }
       }
     }
@@ -504,6 +540,15 @@
         },
         "teamId": {
           "type": "string"
+        },
+        "childId": {
+          "type": "string"
+        },
+        "playerId": {
+          "type": "string"
+        },
+        "playerName": {
+          "type": "string"
         }
       }
     }
@@ -525,6 +570,48 @@
         },
         "action": {
           "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "teachingPoint": {
+          "type": "string"
+        },
+        "resourceId": {
+          "type": "string"
+        },
+        "drillId": {
+          "type": "string"
+        },
+        "resourceIds": {
+          "type": "array"
+        },
+        "playerIds": {
+          "type": "array"
+        },
+        "resourceVersions": {
+          "type": "array"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "practiceId": {
+          "type": "string"
+        },
+        "dueAt": {
+          "type": "string"
+        },
+        "timeZone": {
+          "type": "string"
+        },
+        "assignmentId": {
+          "type": "string"
+        },
+        "notify": {
+          "type": "boolean"
         }
       }
     }
@@ -574,6 +661,12 @@
           "type": "string"
         },
         "offerId": {
+          "type": "string"
+        },
+        "childId": {
+          "type": "string"
+        },
+        "playerId": {
           "type": "string"
         }
       }
@@ -672,6 +765,12 @@
         },
         "action": {
           "type": "string"
+        },
+        "playerId": {
+          "type": "string"
+        },
+        "decisionNote": {
+          "type": "string"
         }
       }
     }
@@ -741,6 +840,12 @@
           "type": "string"
         },
         "playerName": {
+          "type": "string"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "thresholdOp": {
           "type": "string"
         }
       }
@@ -817,6 +922,18 @@
         },
         "blocks": {
           "type": "array"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
         }
       }
     }
@@ -873,6 +990,18 @@
         },
         "teamName": {
           "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "dueDate": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
         }
       },
       "anyOf": [
@@ -931,6 +1060,9 @@
         },
         "teamName": {
           "type": "string"
+        },
+        "recipientIds": {
+          "type": "array"
         }
       },
       "anyOf": [
@@ -1259,6 +1391,15 @@
         },
         "playerId": {
           "type": "string"
+        },
+        "emergencyContactName": {
+          "type": "string"
+        },
+        "emergencyContactPhone": {
+          "type": "string"
+        },
+        "medicalInfo": {
+          "type": "string"
         }
       }
     }
@@ -1283,6 +1424,15 @@
           "type": "string"
         },
         "response": {
+          "type": "string"
+        },
+        "childId": {
+          "type": "string"
+        },
+        "playerId": {
+          "type": "string"
+        },
+        "note": {
           "type": "string"
         }
       }
@@ -1309,6 +1459,9 @@
         },
         "response": {
           "type": "string"
+        },
+        "note": {
+          "type": "string"
         }
       }
     }
@@ -1333,6 +1486,90 @@
           "type": "string"
         },
         "eventType": {
+          "type": "string"
+        },
+        "input": {
+          "type": "object"
+        },
+        "opponent": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "startDate": {
+          "type": "string"
+        },
+        "startsAt": {
+          "type": "string"
+        },
+        "date": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        },
+        "startTime": {
+          "type": "string"
+        },
+        "timeZone": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "endDate": {
+          "type": "string"
+        },
+        "endsAt": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        },
+        "arrivalTime": {
+          "type": "string"
+        },
+        "arrival": {
+          "type": "string"
+        },
+        "isHome": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string"
+        },
+        "statTrackerConfigId": {
+          "type": "string"
+        },
+        "competitionType": {
+          "type": "string"
+        },
+        "countsTowardSeasonRecord": {
+          "type": "boolean"
+        },
+        "opponentTeamId": {
+          "type": "string"
+        },
+        "opponentTeamName": {
+          "type": "string"
+        },
+        "opponentTeamPhoto": {
+          "type": "string"
+        },
+        "scheduleNotifications": {
+          "type": "object"
+        },
+        "recurrence": {
+          "type": "object"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "instanceDate": {
+          "type": "string"
+        },
+        "trackingEngine": {
           "type": "string"
         }
       }
