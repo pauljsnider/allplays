@@ -11,6 +11,7 @@ function read(path) {
 }
 
 const production = read('.github/workflows/deploy-prod.yml');
+const postDeploy = read('.github/workflows/post-deploy-smoke.yml');
 const functionsSource = read('functions/index.js');
 const preview = read('.github/workflows/deploy-preview-trusted.yml');
 const candidate = read('.github/workflows/deploy-candidate-host.yml');
@@ -278,6 +279,16 @@ describe('Firebase deploy Workload Identity boundary', () => {
     });
 
     it('gates production success on combined Functions and Hosting evidence', () => {
+        const workflow = parseYaml(production);
+        const deployJob = workflow.jobs.deploy;
+        const releaseMarkerJob = workflow.jobs['release-marker'];
+        const releaseMarkerStep = releaseMarkerJob.steps.find(
+            (step) => step.name === 'Record complete release marker'
+        );
+        const postDeployWorkflow = parseYaml(postDeploy);
+        const deployStep = deployJob.steps.find(
+            (step) => step.name === 'Deploy Firebase production'
+        );
         const applicationDeploy = production.lastIndexOf(
             'retry_firebase_deploy "hosting,functions" "application"'
         );
@@ -304,6 +315,26 @@ describe('Firebase deploy Workload Identity boundary', () => {
         expect(production).toContain('--artifact-sha "$GITHUB_SHA"');
         expect(production).toContain('--project-id game-flow-c6311');
         expect(production).toContain('--site-id game-flow-c6311');
+        expect(deployStep.id).toBe('firebase_application');
+        expect(deployJob.outputs.application_verified).toBe(
+            '${{ steps.firebase_application.outputs.application_verified }}'
+        );
+        expect(deployStep.run.indexOf('echo "application_verified=true" >> "$GITHUB_OUTPUT"'))
+            .toBeGreaterThan(deployStep.run.indexOf('verify_application_deployment'));
+        expect(workflow.jobs['deploy-pages'].if).toContain(
+            "needs.deploy.outputs.application_verified == 'true'"
+        );
+        expect(releaseMarkerJob.if).toContain(
+            "needs.deploy.outputs.application_verified == 'true'"
+        );
+        expect(releaseMarkerStep.run).toContain('--arg ref "$GITHUB_SHA"');
+        expect(releaseMarkerStep.run.match(
+            /payload:\{release_kind:"deploy", artifact_sha:\$ref\}/g
+        )).toHaveLength(2);
+        expect(postDeployWorkflow.jobs['release-proof'].if).toBe(
+            "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'master'"
+        );
+        expect(postDeployWorkflow.jobs['post-deploy-smoke'].needs).toBe('release-proof');
         expect(production.slice(applicationDeploy, applicationVerification))
             .not.toContain('|| true');
         expect(production.slice(applicationVerification, firestoreFinalization))
