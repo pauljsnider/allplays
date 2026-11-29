@@ -387,6 +387,27 @@ describe('combined Firebase application deployment evidence', () => {
             siteId: 'game-flow-c6311'
         })).toThrow(/authoritative completed release/);
     });
+
+    it('opens the workflow-facing gate for complete Functions and Hosting evidence', () => {
+        expect(verifyFirebaseApplicationDeployResult({
+            functionsExitCode: 0,
+            functionsDeployLog: '✔  functions[sendNotification(us-central1)] Successful update operation.',
+            applicationExitCode: 0,
+            applicationDeployLog: [
+                '✔  hosting[game-flow-c6311]: file upload complete',
+                '✔  hosting[game-flow-c6311]: version finalized',
+                '✔  hosting[game-flow-c6311]: release complete',
+                '✔  Deploy complete!'
+            ].join('\n'),
+            targets: 'functions:sendNotification',
+            artifactSha,
+            projectId: 'game-flow-c6311',
+            siteId: 'game-flow-c6311'
+        })).toMatchObject({
+            functions: [{ artifactSha, functionTarget: 'sendNotification' }],
+            hosting: { artifactSha, siteId: 'game-flow-c6311' }
+        });
+    });
 });
 
 describe('individual Firebase function explicitly updated evidence', () => {
