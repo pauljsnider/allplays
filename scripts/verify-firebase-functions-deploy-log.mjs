@@ -4,7 +4,9 @@ import { pathToFileURL } from 'node:url';
 import {
     FIREBASE_APPLICATION_EVIDENCE_SCHEMA_VERSION,
     FIREBASE_FUNCTION_TARGET_TYPE,
-    verifyFirebaseApplicationDeployment
+    FIREBASE_HOSTING_TARGET_TYPE,
+    verifyFirebaseApplicationDeployment,
+    verifyFirebaseApplicationDeploymentBundle
 } from './verify-firebase-application-deployment.mjs';
 
 const ANSI_ESCAPE_PATTERN = /\x1b\[[0-?]*[ -\/]*[@-~]/g;
@@ -105,6 +107,78 @@ export function verifyFirebaseFunctionsDeployResult({
     });
 }
 
+export function verifyFirebaseApplicationDeployResult({
+    functionsExitCode,
+    functionsDeployLog,
+    applicationExitCode,
+    applicationDeployLog,
+    targets,
+    artifactSha,
+    projectId,
+    siteId
+}) {
+    const functions = verifyFirebaseFunctionsDeployResult({
+        exitCode: functionsExitCode,
+        deployLog: functionsDeployLog,
+        targets,
+        artifactSha,
+        projectId
+    });
+    if (!Number.isInteger(applicationExitCode)
+        || applicationExitCode < 0
+        || applicationExitCode > 255) {
+        fail('applicationExitCode must be an integer between 0 and 255.');
+    }
+    if (applicationExitCode !== 0) {
+        fail(`application deployment command exited with status ${applicationExitCode}.`);
+    }
+    if (typeof applicationDeployLog !== 'string') {
+        fail('applicationDeployLog must be a string.');
+    }
+
+    const normalizedLog = applicationDeployLog.replace(ANSI_ESCAPE_PATTERN, '');
+    const logLines = normalizedLog.split(/\r?\n/).map((line) => line.trimEnd());
+    const expectedReleaseSummary = `✔  hosting[${siteId}]: release complete`;
+    const releaseSummary = logLines.find((line) => line === expectedReleaseSummary)
+        ?? logLines.filter((line) => line.includes(`hosting[${siteId}]`)).at(-1)
+        ?? 'missing Hosting release summary';
+    const expectedDeploymentSummary = '✔  Deploy complete!';
+    const deploymentSummary = logLines.find(
+        (line) => line === expectedDeploymentSummary
+    ) ?? logLines.filter((line) => /Deploy|deployment/i.test(line)).at(-1)
+        ?? 'missing final deployment summary';
+    const expectedHostingDeployment = {
+        projectId,
+        siteId,
+        artifactSha
+    };
+    const hostingEvidence = {
+        schemaVersion: FIREBASE_APPLICATION_EVIDENCE_SCHEMA_VERSION,
+        targetType: FIREBASE_HOSTING_TARGET_TYPE,
+        status: 'released',
+        projectId,
+        siteId,
+        artifactSha,
+        releaseSummary,
+        deploymentSummary
+    };
+
+    return verifyFirebaseApplicationDeploymentBundle({
+        functionEvidence: functions.map((entry) => ({
+            schemaVersion: FIREBASE_APPLICATION_EVIDENCE_SCHEMA_VERSION,
+            ...entry
+        })),
+        expectedFunctionDeployments: functions.map((entry) => ({
+            projectId: entry.projectId,
+            functionTarget: entry.functionTarget,
+            artifactSha: entry.artifactSha,
+            deploymentId: entry.deploymentId
+        })),
+        hostingEvidence,
+        expectedHostingDeployment
+    });
+}
+
 function parseArguments(argv) {
     const values = {};
     for (let index = 0; index < argv.length; index += 2) {
@@ -120,12 +194,23 @@ function parseArguments(argv) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const args = parseArguments(process.argv.slice(2));
-    const verified = verifyFirebaseFunctionsDeployResult({
-        exitCode: Number(args['exit-code']),
-        deployLog: readFileSync(args['deploy-log'], 'utf8'),
-        targets: args.targets,
-        artifactSha: args['artifact-sha'],
-        projectId: args['project-id']
-    });
+    const verified = args['application-deploy-log']
+        ? verifyFirebaseApplicationDeployResult({
+            functionsExitCode: Number(args['functions-exit-code']),
+            functionsDeployLog: readFileSync(args['functions-deploy-log'], 'utf8'),
+            applicationExitCode: Number(args['application-exit-code']),
+            applicationDeployLog: readFileSync(args['application-deploy-log'], 'utf8'),
+            targets: args.targets,
+            artifactSha: args['artifact-sha'],
+            projectId: args['project-id'],
+            siteId: args['site-id']
+        })
+        : verifyFirebaseFunctionsDeployResult({
+            exitCode: Number(args['exit-code']),
+            deployLog: readFileSync(args['deploy-log'], 'utf8'),
+            targets: args.targets,
+            artifactSha: args['artifact-sha'],
+            projectId: args['project-id']
+        });
     process.stdout.write(`${JSON.stringify(verified)}\n`);
 }

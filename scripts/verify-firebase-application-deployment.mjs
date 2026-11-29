@@ -608,6 +608,37 @@ function isFunctionDeploymentRequest(evidence, expectedDeployment) {
     );
 }
 
+export function verifyFirebaseApplicationDeploymentBundle({
+    functionEvidence,
+    expectedFunctionDeployments,
+    hostingEvidence,
+    expectedHostingDeployment
+}) {
+    const functions = verifyFunctionDeployments(
+        functionEvidence,
+        expectedFunctionDeployments
+    );
+    const hosting = verifyHostingDeployment(
+        hostingEvidence,
+        expectedHostingDeployment
+    );
+
+    if (functions.some((entry) => (
+        entry.projectId !== hosting.projectId
+        || entry.artifactSha !== hosting.artifactSha
+    ))) {
+        fail(
+            'Functions and Hosting evidence must share the same projectId '
+            + 'and artifactSha.'
+        );
+    }
+
+    return Object.freeze({
+        functions,
+        hosting
+    });
+}
+
 export function verifyFirebaseApplicationDeployment({
     evidence,
     expectedDeployment,
