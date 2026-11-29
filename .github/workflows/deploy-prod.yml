@@ -1184,12 +1184,12 @@ jobs:
             "$expected_native_web_auth_iam_verifier_sha256" \
             "$bundle/context/verify-native-web-auth-iam.mjs" \
             | sha256sum --check --strict -
-          expected_firebase_application_verifier_sha256='4b4b402ca946f82b352ffc39e3c14624a219d4fc46d706a4e881152a1937d397'
+          expected_firebase_application_verifier_sha256='171f06ac35334bbf076bd46a5294d707763cf91d6b3dbac8ba65d68afdd8f78f'
           printf '%s  %s\n' \
             "$expected_firebase_application_verifier_sha256" \
             "$bundle/context/verify-firebase-application-deployment.mjs" \
             | sha256sum --check --strict -
-          expected_firebase_functions_deploy_log_verifier_sha256='cb446c3af697d408319840a2c27e686b5939abb669dd07c8dedb50ff232dd745'
+          expected_firebase_functions_deploy_log_verifier_sha256='66ef13150a1167722fb6343a9f9ca440f4fce099f4f30bd67101d5381b117c66'
           printf '%s  %s\n' \
             "$expected_firebase_functions_deploy_log_verifier_sha256" \
             "$bundle/context/verify-firebase-functions-deploy-log.mjs" \
@@ -1929,6 +1929,18 @@ jobs:
               --project-id game-flow-c6311
           }
 
+          verify_application_deployment() {
+            node "$FIREBASE_PRODUCTION_BUNDLE/context/verify-firebase-functions-deploy-log.mjs" \
+              --functions-exit-code "$functions_deploy_status" \
+              --functions-deploy-log "$functions_deploy_log" \
+              --application-exit-code "$firebase_deploy_status" \
+              --application-deploy-log "$firebase_deploy_log" \
+              --targets "$retry_enabled_function_targets" \
+              --artifact-sha "$GITHUB_SHA" \
+              --project-id game-flow-c6311 \
+              --site-id game-flow-c6311
+          }
+
           retry_firebase_deploy() {
             local deploy_targets="$1"
             local deploy_label="$2"
@@ -2247,6 +2259,8 @@ jobs:
             "$firebase_deploy_log" \
             "$retry_enabled_function_targets" \
             "$firebase_deploy_status"
+          functions_deploy_log="$firebase_deploy_log"
+          functions_deploy_status="$firebase_deploy_status"
           if [[ "$TEAM_FEE_CHECKOUT_BACKFILL_NEEDED" == "true" || "$REGISTRATION_CHECKOUT_BACKFILL_NEEDED" == "true" ]]; then
             # Publish every producer/consumer of the private attempt state first,
             # then atomically move and scrub historical bearer data before the
@@ -2264,6 +2278,7 @@ jobs:
             node "$FIREBASE_PRODUCTION_BUNDLE/_migration/backfill-registration-checkout-attempts.mjs" --apply
           fi
           retry_firebase_deploy "hosting,functions" "application"
+          verify_application_deployment
 
           if [[ "$finalize_firestore_rules" == "true" ]]; then
             if ! activate_firestore_ruleset_with_retry "$final_ruleset_name" "$final_firestore_rules"; then
