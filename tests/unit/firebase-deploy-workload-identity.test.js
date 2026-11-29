@@ -277,6 +277,39 @@ describe('Firebase deploy Workload Identity boundary', () => {
         expect(production).toContain('--exit-code \"$deploy_status\"');
     });
 
+    it('gates production success on combined Functions and Hosting evidence', () => {
+        const applicationDeploy = production.lastIndexOf(
+            'retry_firebase_deploy "hosting,functions" "application"'
+        );
+        const applicationVerification = production.indexOf(
+            'verify_application_deployment',
+            applicationDeploy
+        );
+        const firestoreFinalization = production.indexOf(
+            'if [[ "$finalize_firestore_rules" == "true" ]]',
+            applicationDeploy
+        );
+        const componentMarkers = production.indexOf(
+            'name: Record Firebase component deployment markers'
+        );
+
+        expect(applicationDeploy).toBeGreaterThan(-1);
+        expect(applicationVerification).toBeGreaterThan(applicationDeploy);
+        expect(firestoreFinalization).toBeGreaterThan(applicationVerification);
+        expect(componentMarkers).toBeGreaterThan(applicationVerification);
+        expect(production).toContain('functions_deploy_log="$firebase_deploy_log"');
+        expect(production).toContain('functions_deploy_status="$firebase_deploy_status"');
+        expect(production).toContain('--application-deploy-log "$firebase_deploy_log"');
+        expect(production).toContain('--application-exit-code "$firebase_deploy_status"');
+        expect(production).toContain('--artifact-sha "$GITHUB_SHA"');
+        expect(production).toContain('--project-id game-flow-c6311');
+        expect(production).toContain('--site-id game-flow-c6311');
+        expect(production.slice(applicationDeploy, applicationVerification))
+            .not.toContain('|| true');
+        expect(production.slice(applicationVerification, firestoreFinalization))
+            .not.toContain('continue-on-error');
+    });
+
     it('maps successful and unchanged Firebase CLI results for every intended Function', () => {
         const verified = verifyFunctionsDeployLog([
             '\u001b[32m✔\u001b[0m  functions[createTeam(us-central1)] Successful update operation.',

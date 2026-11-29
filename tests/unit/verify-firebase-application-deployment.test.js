@@ -7,9 +7,11 @@ import {
     FIREBASE_APPLICATION_FUNCTIONS_TARGET_TYPE,
     FIREBASE_FUNCTION_TARGET_TYPE,
     FIREBASE_HOSTING_TARGET_TYPE,
-    verifyFirebaseApplicationDeployment
+    verifyFirebaseApplicationDeployment,
+    verifyFirebaseApplicationDeploymentBundle
 } from '../../scripts/verify-firebase-application-deployment.mjs';
 import {
+    verifyFirebaseApplicationDeployResult,
     verifyFirebaseFunctionsDeployResult
 } from '../../scripts/verify-firebase-functions-deploy-log.mjs';
 
@@ -112,6 +114,20 @@ function validHostingEvidence(expected = expectedHostingDeployment) {
 
 function verifyHosting(evidence, expected = expectedHostingDeployment) {
     return verifyFirebaseApplicationDeployment({ evidence, expectedDeployment: expected });
+}
+
+function verifyApplicationBundle({
+    functionEvidence = [validFunctionUpdatedEvidence()],
+    expectedFunctionDeployments = [expectedFunctionDeployment],
+    hostingEvidence = validHostingEvidence(),
+    expectedHosting = expectedHostingDeployment
+} = {}) {
+    return verifyFirebaseApplicationDeploymentBundle({
+        functionEvidence,
+        expectedFunctionDeployments,
+        hostingEvidence,
+        expectedHostingDeployment: expectedHosting
+    });
 }
 
 function verifyFunction(evidence, expected = expectedFunctionDeployment) {
@@ -306,6 +322,70 @@ describe('Firebase Hosting deployment evidence', () => {
             ...validHostingEvidence(),
             ...mutation
         })).toThrow();
+    });
+});
+
+describe('combined Firebase application deployment evidence', () => {
+    it('accepts complete Functions and Hosting evidence for one exact artifact', () => {
+        expect(verifyApplicationBundle()).toEqual({
+            functions: [{
+                status: 'updated',
+                targetType: FIREBASE_FUNCTION_TARGET_TYPE,
+                projectId: expectedFunctionDeployment.projectId,
+                functionTarget: expectedFunctionDeployment.functionTarget,
+                artifactSha,
+                deploymentId: expectedFunctionDeployment.deploymentId
+            }],
+            hosting: {
+                status: 'released',
+                targetType: FIREBASE_HOSTING_TARGET_TYPE,
+                projectId: expectedHostingDeployment.projectId,
+                siteId: expectedHostingDeployment.siteId,
+                artifactSha,
+                releaseSummary: '✔  hosting[game-flow-c6311]: release complete',
+                deploymentSummary: '✔  Deploy complete!'
+            }
+        });
+    });
+
+    it('rejects progress-only Hosting evidence even when Functions evidence is complete', () => {
+        expect(() => verifyApplicationBundle({
+            hostingEvidence: {
+                ...validHostingEvidence(),
+                releaseSummary: 'i  hosting[game-flow-c6311]: releasing new version...'
+            }
+        })).toThrow(/authoritative completed release/);
+    });
+
+    it.each([
+        ['projectId', 'another-project'],
+        ['artifactSha', 'b'.repeat(40)]
+    ])('rejects combined evidence with a mismatched Hosting %s', (field, value) => {
+        const expectedHosting = {
+            ...expectedHostingDeployment,
+            [field]: value
+        };
+        expect(() => verifyApplicationBundle({
+            hostingEvidence: validHostingEvidence(expectedHosting),
+            expectedHosting
+        })).toThrow(/same projectId and artifactSha/);
+    });
+
+    it('fails the workflow-facing gate without authoritative Hosting completion', () => {
+        expect(() => verifyFirebaseApplicationDeployResult({
+            functionsExitCode: 0,
+            functionsDeployLog: '✔  functions[sendNotification(us-central1)] Successful update operation.',
+            applicationExitCode: 0,
+            applicationDeployLog: [
+                '✔  hosting[game-flow-c6311]: file upload complete',
+                '✔  hosting[game-flow-c6311]: version finalized',
+                'i  hosting[game-flow-c6311]: releasing new version...'
+            ].join('\n'),
+            targets: 'functions:sendNotification',
+            artifactSha,
+            projectId: 'game-flow-c6311',
+            siteId: 'game-flow-c6311'
+        })).toThrow(/authoritative completed release/);
     });
 });
 
