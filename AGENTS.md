@@ -260,6 +260,16 @@ and authoring SOP.
 - `allplays-sensitive-state-migration`: Schema scrubbing and `_migration/`
   backfills derived from complete reader sanitizer alias sets, with
   producer-first deploy ordering.
+- `allplays-cross-surface-change`: Shared legacy/React contract edits across
+  `js/db.js`, root `*.html`, `apps/app/src/lib/adapters/*`, cache-bust query
+  strings, and XSS escaping.
+- `allplays-functions-backend`: `functions/index.js` CommonJS extraction,
+  `*-core.cjs` helpers, server authorization, and Diamond engine parity.
+- `allplays-mobile-capacitor`: Thin Capacitor shells (`ios/`, `android/`),
+  plugins, native builds, App Check, privacy checks, and store releases.
+- `allplays-mcp-tools`: `services/chatgpt-mcp/` user-credentialed reads, 46
+  app-confirmed write-review tools, `writeCatalog.json` parity, and isolated
+  OAuth grants.
 
 Keep the untrusted reusable `deploy-preview.yml` builder separate from the
 default-branch `deploy-preview-trusted.yml` OIDC workflow. The trusted verifier
