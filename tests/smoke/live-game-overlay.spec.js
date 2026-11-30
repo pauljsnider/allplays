@@ -298,6 +298,7 @@ test('overlay keeps loading scores neutral and explains a game without a stream'
     const pageErrors = collectPageErrors(page);
     await page.addInitScript(() => {
         window.__OVERLAY_NO_PUBLIC_VIDEO__ = true;
+        window.__OVERLAY_NO_RESOLVED_VIDEO__ = true;
         window.__OVERLAY_DELAY_GAME__ = true;
     });
     await stubRealOverlayModules(page);
