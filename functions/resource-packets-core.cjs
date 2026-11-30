@@ -285,8 +285,14 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     const playerId = id(input.playerId);
     await family(tx, scope.profile, principal, teamId, playerId);
     if (input.assignmentId) {
-      const task = await tx.get(ref(teamId, 'tasks', taskId(id(input.assignmentId), playerId)));
-      return { tasks: task.exists && !task.data().withdrawn ? [task.data()] : [], cursors: { tasks: null } };
+      const assignmentId = id(input.assignmentId);
+      const task = await tx.get(ref(teamId, 'tasks', taskId(assignmentId, playerId)));
+      if (!task.exists || task.data().withdrawn) return { tasks: [], cursors: { tasks: null } };
+      const data = task.data();
+      if (data.teamId !== teamId || data.assignmentId !== assignmentId) {
+        fail('permission-denied', 'This packet is not authorized for this team.');
+      }
+      return { tasks: [data], cursors: { tasks: null } };
     }
     const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('playerId', '==', playerId));
     return { tasks: tasks.docs.filter((d) => !d.data().withdrawn).map((d) => d.data()), cursors: { tasks: tasks.cursor } };
