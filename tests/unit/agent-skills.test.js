@@ -88,8 +88,8 @@ describe('cross-agent instructions and skills architecture', () => {
             const nestedBytes = Buffer.byteLength(readFileSync(nestedAgentsPath, 'utf8'));
             expect(
                 rootAgentsBytes + nestedBytes,
-                `Root AGENTS.md + ${dir}/AGENTS.md must stay under Codex 32 KiB cap`
-            ).toBeLessThan(32 * 1024);
+                `Root AGENTS.md + ${dir}/AGENTS.md must stay under 20 KiB (Codex hard cap is 32 KiB)`
+            ).toBeLessThan(20 * 1024);
         }
     });
 
