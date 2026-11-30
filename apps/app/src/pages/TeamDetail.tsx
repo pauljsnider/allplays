@@ -212,10 +212,20 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
     // before falling back to the last complete snapshot. This lets a later
     // cancellation or venue correction update the row without losing events
     // omitted by the incomplete response.
+    const seen = new Set<string>();
     return [
       ...(authoritativeTeamSchedule.partialEvents || []).slice().reverse(),
       ...authoritativeTeamSchedule.events
-    ];
+    ].filter((event) => {
+      // Database games keep their ID when rescheduled. Imported recurring
+      // events share IDs across occurrences, so keep their date in the key.
+      const identity = event.isDbGame
+        ? `${event.teamId}:game:${event.id}`
+        : `${event.teamId}:occurrence:${event.id}:${event.date.getTime()}`;
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    });
   }, [authoritativeTeamSchedule]);
   const authoritativeUpcomingCount = authoritativeScheduleSummary?.upcomingCount ?? null;
   const authoritativeNextEvent = authoritativeScheduleSummary ? authoritativeScheduleSummary.nextEvent : undefined;

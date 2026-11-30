@@ -1177,6 +1177,41 @@ describe('TeamDetail', () => {
     expect(screen.queryByText('Schedule is clear for now')).toBeNull();
   });
 
+  it.each([false, true])('reconciles rescheduled database games by ID while preserving imported occurrences (cancelled=%s)', async (cancelled) => {
+    const eventDate = new Date(Date.now() + 86400000);
+    const original = createParentScheduleEvent({ id: 'game-moved', title: 'Original appointment', date: eventDate, isDbGame: true });
+    const interim = { ...original, title: 'Interim appointment', date: new Date(eventDate.getTime() + 86400000) };
+    const latest = { ...original, title: 'Latest appointment', date: new Date(eventDate.getTime() + 2 * 86400000), isCancelled: cancelled, status: cancelled ? 'cancelled' : 'scheduled' };
+    const firstOccurrence = createParentScheduleEvent({ id: 'calendar-series', title: 'First imported occurrence', date: eventDate, isDbGame: false });
+    const secondOccurrence = { ...firstOccurrence, title: 'Second imported occurrence', date: new Date(eventDate.getTime() + 86400000) };
+    const recovered = { ...original, title: 'Recovered appointment', date: new Date(eventDate.getTime() + 3 * 86400000) };
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({ ...model, upcomingEvents: [], recentResults: [], nextEvent: null });
+    scheduleServiceMocks.loadParentSchedule
+      .mockResolvedValueOnce(createScheduleLoadResult([original, firstOccurrence, secondOccurrence], false))
+      .mockResolvedValueOnce(createScheduleLoadResult([interim], true))
+      .mockResolvedValueOnce(createScheduleLoadResult([latest], true))
+      .mockResolvedValue(createScheduleLoadResult([recovered], false));
+    render(<MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}><Routes><Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('Original appointment')).toBeTruthy();
+    const tabs = within(screen.getByRole('navigation', { name: 'Team detail sections' }));
+    fireEvent.click(tabs.getByRole('button', { name: /overview/i }));
+    fireEvent.click(tabs.getByRole('button', { name: /schedule/i }));
+    await screen.findByText('Some schedule sources could not be loaded, so this list may be incomplete.');
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText('Original appointment')).toBeNull();
+    expect(screen.queryByText('Interim appointment')).toBeNull();
+    if (cancelled) expect(screen.queryByText('Latest appointment')).toBeNull();
+    else expect(screen.getByText('Latest appointment')).toBeTruthy();
+    expect(screen.getByText('First imported occurrence')).toBeTruthy();
+    expect(screen.getByText('Second imported occurrence')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /3\s+Upcoming/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry schedule' }));
+    expect(await screen.findByText('Recovered appointment')).toBeTruthy();
+    expect(screen.queryByText('First imported occurrence')).toBeNull();
+    expect(screen.queryByText('Second imported occurrence')).toBeNull();
+    expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
+  });
+
   it('ignores out-of-order schedule results and errors after the team route changes', async () => {
     const staleTeamOneLoad = createDeferred<ParentScheduleLoadResult>();
     const staleTeamOneError = createDeferred<ParentScheduleLoadResult>();
