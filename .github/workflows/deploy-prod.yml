@@ -156,7 +156,7 @@ jobs:
               exit 0
             fi
           done
-          if ! jq '[.[][]]' "$evidence_dir/statuses-pages.json" > "$evidence_dir/statuses.json"; then
+          if ! jq -S '[.[][]] | sort_by(.id)' "$evidence_dir/statuses-pages.json" > "$evidence_dir/statuses.json"; then
             echo "::warning::Malformed status history; running production validation."
             exit 0
           fi
@@ -219,6 +219,14 @@ jobs:
               "$evidence_dir/check-runs-final-pages.json" > "$evidence_dir/check-runs-final.json" ||
             ! cmp -s "$evidence_dir/check-runs.json" "$evidence_dir/check-runs-final.json"; then
             echo "::warning::Check history changed or unreadable; running production validation."
+            exit 0
+          fi
+
+          if ! fetch_json "$evidence_dir/statuses-final-pages.json" --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/statuses?per_page=100" ||
+            ! jq -S '[.[][]] | sort_by(.id)' "$evidence_dir/statuses-final-pages.json" > "$evidence_dir/statuses-final.json" ||
+            ! cmp -s "$evidence_dir/statuses.json" "$evidence_dir/statuses-final.json"; then
+            echo "::warning::Legacy gate history changed or unreadable; running production validation."
             exit 0
           fi
 

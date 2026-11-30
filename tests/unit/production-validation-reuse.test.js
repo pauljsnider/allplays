@@ -487,6 +487,16 @@ describe('production exact-head validation reuse', () => {
             expect(result.output).not.toContain('reuse_pr_validation=true');
         });
 
+    it('falls back when a legacy revocation appears during collection', () => {
+        const input = v2Evidence();
+        const result = collectEvidence(input, { alterRoutes(routes, root) {
+            const route = `${root}/commits/${input.pullDetail.head.sha}/statuses?per_page=100`;
+            routes[route] = { sequence: [[[]], [[{ id: 99, context: 'paulbot-review-gate', state: 'pending', updated_at: '2026-11-29T16:30:01Z' }]]] };
+        } });
+        expect(result.output).not.toContain('reuse_pr_validation=true');
+        expect(result.stdout).toContain('Legacy gate history changed or unreadable');
+    });
+
     it('falls back when a superseding gate appears during collection', () => {
         const input = v2Evidence();
         const result = collectEvidence(input, { alterRoutes(routes, root) {

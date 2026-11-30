@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
@@ -185,7 +187,15 @@ describe('smoke aggregate execution', () => {
         const script = child.jobs.changes.steps.find((step) => step.id === 'filter').run;
         const probe = (eligible, paths, { available = true, diffOk = true } = {}) => {
             const harness = `git() { if [ "$1" = cat-file ]; then return ${available ? 0 : 1}; fi; printf '%s\\n' "$TEST_PATHS"; return ${diffOk ? 0 : 1}; }\n${script}`;
-            return execute(harness, { BASE_SHA: head, HEAD_SHA: head, IS_ELIGIBLE_EVENT: eligible, TEST_PATHS: paths.join('\n'), GITHUB_OUTPUT: '/dev/stdout' });
+            const directory = mkdtempSync(join(tmpdir(), 'smoke-selection-'));
+            try {
+                const output = join(directory, 'github-output');
+                const result = execute(harness, { BASE_SHA: head, HEAD_SHA: head, IS_ELIGIBLE_EVENT: eligible,
+                    TEST_PATHS: paths.join('\n'), GITHUB_OUTPUT: output });
+                return { ...result, stdout: result.stdout + (result.status === 0 ? readFileSync(output, 'utf8') : '') };
+            } finally {
+                rmSync(directory, { recursive: true, force: true });
+            }
         };
         const fork = probe('false', ['js/auth.js']);
         expect(fork.status).toBe(0);

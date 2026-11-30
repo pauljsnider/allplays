@@ -194,15 +194,25 @@ export function evaluateProductionValidationReuse({
         return { reusable: false, reason: 'exact PR-bound workflows and required jobs are incomplete' };
     }
 
+    const expectedTarget = `https://github.com/${repository}/pull/${prNumber}`;
+    if (!Array.isArray(statuses)) return { reusable: false, reason: 'complete legacy approval history is missing' };
+    const trustedStatusHistory = statuses.filter((status) => status?.context === 'paulbot-review-gate');
+    const paulBotStatus = latestByUpdatedAt(trustedStatusHistory);
+    if (trustedStatusHistory.length && !paulBotStatus) return { reusable: false, reason: 'legacy gate supersession is ambiguous' };
     const v2 = verifyPaulBotValidationProof({ checkRuns, checkSuites, repository, prNumber, headSha, mergeCommit,
         mergedAt: pull.merged_at, fastRun, integrationRun, runJobs });
     if (v2 === false) return { reusable: false, reason: 'latest App approval or complete check evidence is invalid' };
-    if (v2 === true) return { reusable: true,
-        reason: 'identical production tree has genuine App-bound PR validation', prNumber, headSha, impact };
+    if (v2 === true) {
+        const gate = checkRuns.check_runs.filter((row) => row.name === 'paulbot-review-gate').sort((a, b) => a.id - b.id).at(-1);
+        // Status IDs and check IDs are separate sequences. A same-second legacy
+        // update has ambiguous ordering and must conservatively rerun validation.
+        if (paulBotStatus && Date.parse(paulBotStatus.updated_at) >= Date.parse(gate.completed_at)) {
+            return { reusable: false, reason: 'legacy gate supersedes App approval' };
+        }
+        return { reusable: true,
+            reason: 'identical production tree has genuine App-bound PR validation', prNumber, headSha, impact };
+    }
 
-    const expectedTarget = `https://github.com/${repository}/pull/${prNumber}`;
-    const trustedStatusHistory = (Array.isArray(statuses) ? statuses : []).filter((status) => status?.context === 'paulbot-review-gate');
-    const paulBotStatus = latestByUpdatedAt(trustedStatusHistory);
     const trustedIssuer = (status) => (status?.creator?.id === trustedPaulBot.id
         && status?.creator?.login === trustedPaulBot.login
         && status?.creator?.type === trustedPaulBot.type

@@ -65,6 +65,20 @@ describe('actual factory emitter contract with injected API transport metadata',
         const input = evidence(); mutations[name](input);
         expect(evaluateProductionValidationReuse(input).reusable).toBe(false);
     });
+    it.each(['pending','failure','wrong-issuer','invalid-time'])('later legacy %s vetoes valid App approval', (kind) => {
+        const input = evidence();
+        const status = { id: 99, context: 'paulbot-review-gate', state: kind === 'failure' ? 'failure' : 'pending',
+            creator: { id: kind === 'wrong-issuer' ? 1 : 309595148, login: 'allplays-paulbot[bot]', type: 'Bot' },
+            target_url: `https://github.com/${repository}/pull/5252`,
+            updated_at: kind === 'invalid-time' ? 'invalid' : '2026-11-29T16:30:01Z' };
+        input.statuses = [status];
+        expect(evaluateProductionValidationReuse(input).reusable).toBe(false);
+        if (kind !== 'invalid-time') {
+            status.updated_at = '2026-11-29T16:29:59Z';
+            expect(evaluateProductionValidationReuse(input).reusable).toBe(true);
+        }
+    });
+
     it.each(['pending','failure','wrong-issuer','malformed'])('newest %s gate blocks older valid App and legacy approvals', (kind) => {
         const input = evidence(), later = structuredClone(input.checkRuns.check_runs[0]);
         later.id = 99999; later.url = `https://api.github.com/repos/${repository}/check-runs/${later.id}`;
