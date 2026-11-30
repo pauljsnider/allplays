@@ -569,6 +569,16 @@ describe('TeamDetail', () => {
     expect(unassigned.statTrackerConfigLabel).toBe('No config assigned');
   });
 
+  it.each([false, true])('does not revive a stale bootstrap game after a dated observation (cancelled=%s)', (cancelled) => {
+    const date = new Date(Date.now() + 86400000);
+    const oldGame = { ...createTeamDetailEvent({ id: 'stable-game', title: 'Old bootstrap game', date, isDbGame: true }), isDbGame: undefined };
+    const firstOccurrence = createTeamDetailEvent({ id: 'series', title: 'Occurrence one', date, isDbGame: false });
+    const secondOccurrence = { ...firstOccurrence, title: 'Occurrence two', date: new Date(date.getTime() + 86400000) };
+    const latest = { ...createParentScheduleEvent({ id: oldGame.id, title: 'Latest observed game', date: new Date(date.getTime() + 2 * 86400000), isDbGame: true }), isCancelled: cancelled, status: cancelled ? 'cancelled' : 'scheduled' };
+    const events = buildTeamSchedulePreviewEvents([latest], [oldGame, firstOccurrence, secondOccurrence], 'team-1', Date.now(), { includeModelOnlyEvents: true });
+    expect(events.map((event) => event.title)).toEqual(cancelled ? ['Occurrence one', 'Occurrence two'] : ['Occurrence one', 'Occurrence two', 'Latest observed game']);
+  });
+
   it('shows the shared team skeleton while team detail is loading', () => {
     teamDetailServiceMocks.loadParentTeamDetail.mockReturnValue(new Promise(() => {}));
 
@@ -975,7 +985,7 @@ describe('TeamDetail', () => {
 
     expect(await screen.findByText('Checking schedule…')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Bears' })).toBeTruthy();
-    expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user, { includeOverviewSchedule: false });
+    expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user);
     expect(screen.queryByText('Schedule is clear for now')).toBeNull();
     expect(screen.getByRole('link', { name: /Upcoming/ })).toHaveTextContent('—');
 
@@ -1123,19 +1133,32 @@ describe('TeamDetail', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText('The complete team schedule could not be loaded. Retry to avoid showing missing events.')).toBeTruthy();
+    expect(await screen.findByText('Some schedule sources could not be loaded, so this list may be incomplete.')).toBeTruthy();
     await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
     expect(screen.queryByText('No team events found.')).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry schedule' })).toBeTruthy();
     expect(screen.getByRole('link', { name: /Upcoming/ })).toHaveTextContent('—');
 
-    fireEvent.click(within(screen.getByRole('navigation', { name: 'Team detail sections' })).getByRole('button', { name: /overview/i }));
-    expect(screen.getByText('Schedule unavailable')).toBeTruthy();
-    expect(screen.getByText('Open the schedule to retry.')).toBeTruthy();
+    const tabNavigation = within(screen.getByRole('navigation', { name: 'Team detail sections' }));
+    fireEvent.click(tabNavigation.getByRole('button', { name: /overview/i }));
+    expect(screen.getByText('Schedule incomplete')).toBeTruthy();
+    expect(screen.getByText('Some schedule sources could not be loaded. Open the schedule to retry.')).toBeTruthy();
     expect(screen.queryByText('Schedule is clear for now')).toBeNull();
+
+    const recoveredEvent = createParentScheduleEvent({
+      id: 'game-recovered',
+      title: 'Recovered complete game',
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    });
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValue(createScheduleLoadResult([recoveredEvent], false));
+    fireEvent.click(tabNavigation.getByRole('button', { name: /schedule/i }));
+
+    expect(await screen.findByText('Recovered complete game')).toBeTruthy();
+    expect(screen.queryByText('Some schedule sources could not be loaded, so this list may be incomplete.')).toBeNull();
+    expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
   });
 
-  it('preserves the last complete schedule when a later tab refresh stays partial', async () => {
+  it('preserves every event from the last complete schedule when a later nonempty refresh stays partial', async () => {
     const eventDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const modelEvent = createTeamDetailEvent({
       id: 'game-known',
@@ -1147,6 +1170,17 @@ describe('TeamDetail', () => {
       title: 'Known complete game',
       date: eventDate
     });
+    const secondScheduleEvent = createParentScheduleEvent({
+      id: 'game-second',
+      title: 'Second complete game',
+      date: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000)
+    });
+    const correctedScheduleEvent = createParentScheduleEvent({
+      id: 'game-known',
+      title: 'Corrected partial game',
+      date: eventDate,
+      location: 'Updated field'
+    });
     teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
       ...model,
       upcomingEvents: [modelEvent],
@@ -1154,8 +1188,9 @@ describe('TeamDetail', () => {
       nextEvent: modelEvent
     });
     scheduleServiceMocks.loadParentSchedule
-      .mockResolvedValueOnce(createScheduleLoadResult([scheduleEvent], false))
-      .mockResolvedValue(createScheduleLoadResult([], true));
+      .mockResolvedValueOnce(createScheduleLoadResult([scheduleEvent, secondScheduleEvent], false))
+      .mockResolvedValueOnce(createScheduleLoadResult([scheduleEvent], true))
+      .mockResolvedValue(createScheduleLoadResult([correctedScheduleEvent], true));
 
     render(
       <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
@@ -1165,8 +1200,9 @@ describe('TeamDetail', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
+    expect(await screen.findByRole('link', { name: /2\s+Upcoming/ })).toBeTruthy();
     expect(screen.getByText('Known complete game')).toBeTruthy();
+    expect(screen.getByText('Second complete game')).toBeTruthy();
     expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1);
 
     const tabNavigation = within(screen.getByRole('navigation', { name: 'Team detail sections' }));
@@ -1174,15 +1210,54 @@ describe('TeamDetail', () => {
     expect(screen.getByRole('link', { name: /Next event/i })).toHaveTextContent('Known complete game');
 
     fireEvent.click(tabNavigation.getByRole('button', { name: /schedule/i }));
-    expect(await screen.findByText('The complete team schedule could not be loaded. Retry to avoid showing missing events.')).toBeTruthy();
+    expect(await screen.findByText('Some schedule sources could not be loaded, so this list may be incomplete.')).toBeTruthy();
     await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(3));
-    expect(screen.getByText('Known complete game')).toBeTruthy();
-    expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
+    expect(screen.getByText('Corrected partial game')).toBeTruthy();
+    expect(screen.queryByText('Known complete game')).toBeNull();
+    expect(screen.getByText('Updated field')).toBeTruthy();
+    expect(screen.getByText('Second complete game')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /2\s+Upcoming/ })).toBeTruthy();
     expect(screen.queryByText('No team events found.')).toBeNull();
 
     fireEvent.click(tabNavigation.getByRole('button', { name: /overview/i }));
     expect(screen.getByRole('link', { name: /Next event/i })).toHaveTextContent('Known complete game');
     expect(screen.queryByText('Schedule is clear for now')).toBeNull();
+  });
+
+  it.each([false, true])('reconciles rescheduled database games by ID while preserving imported occurrences (cancelled=%s)', async (cancelled) => {
+    const eventDate = new Date(Date.now() + 86400000);
+    const original = createParentScheduleEvent({ id: 'game-moved', title: 'Original appointment', date: eventDate, isDbGame: true });
+    const interim = { ...original, title: 'Interim appointment', date: new Date(eventDate.getTime() + 86400000) };
+    const latest = { ...original, title: 'Latest appointment', date: new Date(eventDate.getTime() + 2 * 86400000), isCancelled: cancelled, status: cancelled ? 'cancelled' : 'scheduled' };
+    const firstOccurrence = createParentScheduleEvent({ id: 'calendar-series', title: 'First imported occurrence', date: eventDate, isDbGame: false });
+    const secondOccurrence = { ...firstOccurrence, title: 'Second imported occurrence', date: new Date(eventDate.getTime() + 86400000) };
+    const recovered = { ...original, title: 'Recovered appointment', date: new Date(eventDate.getTime() + 3 * 86400000) };
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({ ...model, upcomingEvents: [createTeamDetailEvent({ id: original.id, title: 'Stale bootstrap appointment', date: eventDate, isDbGame: true })], recentResults: [], nextEvent: null });
+    scheduleServiceMocks.loadParentSchedule
+      .mockResolvedValueOnce(createScheduleLoadResult([original, firstOccurrence, secondOccurrence], false))
+      .mockResolvedValueOnce(createScheduleLoadResult([interim], true))
+      .mockResolvedValueOnce(createScheduleLoadResult([latest], true))
+      .mockResolvedValue(createScheduleLoadResult([recovered], false));
+    render(<MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}><Routes><Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText('Original appointment')).toBeTruthy();
+    const tabs = within(screen.getByRole('navigation', { name: 'Team detail sections' }));
+    fireEvent.click(tabs.getByRole('button', { name: /overview/i }));
+    fireEvent.click(tabs.getByRole('button', { name: /schedule/i }));
+    await screen.findByText('Some schedule sources could not be loaded, so this list may be incomplete.');
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText('Original appointment')).toBeNull();
+    expect(screen.queryByText('Stale bootstrap appointment')).toBeNull();
+    expect(screen.queryByText('Interim appointment')).toBeNull();
+    if (cancelled) expect(screen.queryByText('Latest appointment')).toBeNull();
+    else expect(screen.getByText('Latest appointment')).toBeTruthy();
+    expect(screen.getByText('First imported occurrence')).toBeTruthy();
+    expect(screen.getByText('Second imported occurrence')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /3\s+Upcoming/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry schedule' }));
+    expect(await screen.findByText('Recovered appointment')).toBeTruthy();
+    expect(screen.queryByText('First imported occurrence')).toBeNull();
+    expect(screen.queryByText('Second imported occurrence')).toBeNull();
+    expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
   });
 
   it('ignores out-of-order schedule results and errors after the team route changes', async () => {
@@ -1493,19 +1568,25 @@ describe('TeamDetail', () => {
     expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects partial authoritative schedule results instead of showing missing team events', async () => {
+  it('shows loaded events with a partial-data notice when the authoritative schedule stays partial (#5318)', async () => {
     teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
       ...model,
       upcomingEvents: [],
       recentResults: [],
       statTrackerConfigs: []
     });
-    scheduleServiceMocks.loadParentSchedule.mockResolvedValue({
-      children: [],
-      events: [],
-      staffTeams: [{ teamId: 'team-1', teamName: 'Bears' }],
-      isPartial: true
-    });
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValue(
+      createScheduleLoadResult(
+        [
+          createParentScheduleEvent({
+            id: 'game-next',
+            title: 'Bears vs Tigers',
+            date: new Date(Date.now() + 24 * 60 * 60 * 1000)
+          })
+        ],
+        true
+      )
+    );
 
     render(
       <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
@@ -1515,15 +1596,46 @@ describe('TeamDetail', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText('The complete team schedule could not be loaded. Retry to avoid showing missing events.')).toBeTruthy();
+    expect(await screen.findByText('Bears vs Tigers')).toBeTruthy();
+    expect(screen.getByText('Some schedule sources could not be loaded, so this list may be incomplete.')).toBeTruthy();
+    expect(screen.queryByText('Team schedule unavailable')).toBeNull();
     expect(screen.queryByText('No team events found.')).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry schedule' })).toBeTruthy();
+    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
     expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledWith(auth.user, {
       hydrateDetails: false,
       expandStaffPlayers: false,
       targetTeamId: 'team-1',
       includePastGames: true
     });
+  });
+
+  it('shows the bootstrap overview events on the schedule tab while the targeted load is still pending (#5318)', async () => {
+    const modelEvent = createTeamDetailEvent({
+      id: 'game-next',
+      title: 'Bears vs Tigers',
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    });
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
+      ...model,
+      upcomingEvents: [modelEvent],
+      recentResults: [],
+      statTrackerConfigs: []
+    });
+    const scheduleLoad = createDeferred<ParentScheduleLoadResult>();
+    scheduleServiceMocks.loadParentSchedule.mockReturnValue(scheduleLoad.promise);
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Bears vs Tigers')).toBeTruthy();
+    expect(screen.getByText('Loading the complete team schedule…')).toBeTruthy();
+    expect(screen.queryByText('No team events found.')).toBeNull();
   });
 
   it('retries a retryable RSVP reminder preview failure from the shared error state', async () => {
