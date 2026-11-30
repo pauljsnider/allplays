@@ -278,7 +278,7 @@ describe('production exact-head validation reuse', () => {
             "!cancelled() && needs.prepare-deploy.result == 'success'"
         );
         expect(workflow.jobs['deploy-pages'].if).toBe(
-            "always() && needs.prepare-deploy.result == 'success' && needs.deploy.result == 'success' && vars.RELEASE_GITHUB_PAGES_DEPLOY_ENABLED == 'true'"
+            "always() && needs.prepare-deploy.result == 'success' && needs.deploy.result == 'success' && needs.deploy.outputs.application_verified == 'true' && vars.RELEASE_GITHUB_PAGES_DEPLOY_ENABLED == 'true'"
         );
     });
 });

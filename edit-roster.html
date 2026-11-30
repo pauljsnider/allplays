@@ -557,21 +557,19 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { getTeam, getPlayers, getPlayersWithPrivateRosterContacts, getPlayerPrivateProfile, getUsersByParentPlayerKey, getUsersByParentTeamId, applyRosterCsvImportOperations, deactivatePlayer, reactivatePlayer, getGames, uploadPlayerPhoto, deleteLegacyImageUpload, inviteParent, removeParentFromPlayer, getUnreadChatCount, listTeamParentMembershipRequests, approveParentMembershipRequest, denyParentMembershipRequest, getRosterFieldDefinitions, saveRosterFieldDefinition, disableRosterFieldDefinition, reorderRosterFieldDefinitions, listTeamRegistrationForms, listTeamRegistrationReviews, approveTeamRegistration, rejectTeamRegistration, extendTeamRegistrationOffer, acceptTeamRegistrationOffer, releaseTeamRegistrationWaitlist, listTeamTrackingItems, createTeamTrackingItem, listTeamTrackingStatuses, setTeamTrackingStatus } from './js/db.js?v=4433207';
+        import { getTeam, getPlayers, getPlayersWithPrivateRosterContacts, getPlayerPrivateProfile, getUsersByParentPlayerKey, getUsersByParentTeamId, applyRosterCsvImportOperations, deactivatePlayer, reactivatePlayer, getGames, uploadPlayerPhoto, deleteLegacyImageUpload, inviteParent, removeParentFromPlayer, getUnreadChatCount, listTeamParentMembershipRequests, approveParentMembershipRequest, denyParentMembershipRequest, getRosterFieldDefinitions, saveRosterFieldDefinition, disableRosterFieldDefinition, reorderRosterFieldDefinitions, listTeamRegistrationForms, listTeamRegistrationReviews, approveTeamRegistration, rejectTeamRegistration, extendTeamRegistrationOffer, acceptTeamRegistrationOffer, releaseTeamRegistrationWaitlist, listTeamTrackingItems, createTeamTrackingItem, listTeamTrackingStatuses, setTeamTrackingStatus } from './js/db.js?v=4433217';
         import { buildFullRosterCsvTemplate, buildRosterFieldDefinitionPayload, collectRosterParentContacts, collectRosterProfileValues, getRosterAiImportFieldCatalog, getRosterProfileValues, mergeStandardRosterFieldDefinitions, normalizeRosterFieldDefinitions, planRosterAiImport, planRosterCsvImport, renderRosterProfileFields, splitProtectedRosterProfileValues, splitRosterProfileValuesByVisibility, summarizeRosterContactInviteResults, validateRosterProfileValues } from './js/roster-profile-fields.js?v=9';
         import { buildTrackingStatusPayload, mergeTrackingStatusRows, normalizeTrackingItemDraft, summarizeTrackingStatus } from './js/tracking-status-admin.js?v=18';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443383';
-        import { checkAuth } from './js/auth.js?v=4433211';
-        import { queueInviteEmail } from './js/invite-email.js?v=7';
-        import { buildAppJoinUrl } from './js/join-code.js?v=2';
-        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443358';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443393';
+        import { checkAuth } from './js/auth.js?v=4433222';
+        import { queueInviteEmail } from './js/invite-email.js?v=9';
+        import { buildAppJoinUrl } from './js/join-code.js?v=3';
+        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443368';
         import { hasFullTeamAccess, normalizeTeamPermissions } from './js/team-access.js?v=44338';
         import { formatRegistrationRosterImportResults, getRegistrationRosterPlayers, hasConfiguredRegistrationProviderMetadata, isExternallyLinkedRosterTeam, planRegistrationRosterImport } from './js/edit-roster-registration-import.js?v=3';
         import { createBulkAiImageController } from './js/edit-schedule-ai-import.js?v=2';
         import { buildRegistrationReviewCsv, buildRegistrationReviewCsvFilename, getDefaultRegistrationReviewCsvColumnKeys, getRegistrationReviewCsvColumnDefinitions, matchesRegistrationReviewScreeningStatus, summarizeRegistrationReviewScreening } from './js/registration-review.js?v=6';
         import { buildRosterPrintHtml } from './js/roster-print.js?v=2';
-        import { getApp } from './js/vendor/firebase-app.js';
-        import { getAI, getGenerativeModel, GoogleAIBackend, Schema } from './js/vendor/firebase-ai.js';
 
         renderFooter(document.getElementById('footer-container'));
 
@@ -600,6 +598,8 @@
         let latestRosterStaffEntries = [];
         let latestRosterPrintContactsByPlayerId = new Map();
         let trackingStatusRenderToken = 0;
+        let rosterLoadGeneration = 0;
+        let trackingItemsLoadToken = 0;
         function hasAccess(team, user) {
             if (!team || !user) return false;
             return hasFullTeamAccess(user, { ...team, id: team.id || currentTeamId });
@@ -727,14 +727,12 @@
             currentTeam = team;
             await refreshRosterFieldDefinitions();
 
-            // Fetch unread count and render banner
-            let unreadCount = 0;
-            try {
-                unreadCount = await getUnreadChatCount(currentUser.uid, teamId);
-            } catch (e) {
-                console.warn('Failed to get unread count:', e);
-            }
-            renderTeamAdminBanner(document.getElementById('team-admin-banner'), { team, teamId, active: 'roster', unreadCount });
+            // Chat badge hydration must not hold the roster behind unrelated reads.
+            renderTeamAdminBanner(document.getElementById('team-admin-banner'), { team, teamId, active: 'roster', unreadCount: 0 });
+            void getUnreadChatCount(currentUser.uid, teamId).then((unreadCount) => {
+                if (currentTeamId !== teamId) return;
+                renderTeamAdminBanner(document.getElementById('team-admin-banner'), { team, teamId, active: 'roster', unreadCount });
+            }).catch((error) => console.warn('Failed to get unread count:', error));
 
             document.getElementById('team-name-display').textContent = team.name;
             renderRegistrationRosterImport(team);
@@ -757,7 +755,12 @@
         }
 
         async function refreshTrackingItems() {
-            trackingItems = await listTeamTrackingItems(currentTeamId);
+            const teamId = currentTeamId;
+            const generation = rosterLoadGeneration;
+            const token = ++trackingItemsLoadToken;
+            const items = await listTeamTrackingItems(teamId);
+            if (teamId !== currentTeamId || generation !== rosterLoadGeneration || token !== trackingItemsLoadToken) return false;
+            trackingItems = items;
             if (!selectedTrackingItemId && trackingItems.length > 0) {
                 selectedTrackingItemId = trackingItems[0].id;
             }
@@ -765,6 +768,7 @@
                 selectedTrackingItemId = trackingItems[0]?.id || '';
             }
             renderTrackingItemSelect();
+            return true;
         }
 
         function renderTrackingItemSelect() {
@@ -1197,7 +1201,7 @@
 
         function loadFirebaseModule() {
             if (!firebaseModulePromise) {
-                firebaseModulePromise = import('./js/firebase.js?v=33').catch((error) => {
+                firebaseModulePromise = import('./js/firebase.js?v=4433197').catch((error) => {
                     firebaseModulePromise = null;
                     throw error;
                 });
@@ -1492,10 +1496,11 @@
             }
         }
 
-        async function loadOptionalRosterData(label, loader, fallback) {
+        async function loadOptionalRosterData(label, loader, fallback, onError = () => {}) {
             try {
                 return await loader();
             } catch (err) {
+                onError(err);
                 console.warn(`Failed to load ${label}:`, err);
                 return fallback;
             }
@@ -1521,29 +1526,44 @@
 
         async function loadRoster() {
             const tbody = document.getElementById('roster-list');
-            try {
-                await refreshTrackingItems();
-            } catch (err) {
-                console.warn('Failed to load tracking items for roster:', err);
-                trackingItems = [];
-                selectedTrackingItemId = '';
-                renderTrackingItemSelect();
-            }
-
+            const generation = ++rosterLoadGeneration;
+            const isCurrentLoad = () => generation === rosterLoadGeneration;
             let players = [];
             try {
                 players = await getPlayersWithPrivateRosterContacts(currentTeamId, { includeInactive: true });
             } catch (err) {
+                if (!isCurrentLoad()) return;
                 console.error('Error loading roster players:', err);
                 tbody.innerHTML = `<tr><td colspan="3" class="px-6 py-4 text-center text-red-600">Unable to load roster players: ${escapeHtml(err?.message || 'Please try again.')}</td></tr>`;
                 return;
             }
 
+            if (!isCurrentLoad()) return;
+            // Player controls depend only on the authorized roster, not optional
+            // schedule, registration, or historical account-directory enrichment.
+            latestRosterPlayers = players;
+            latestRosterStaffEntries = buildRosterStaffEntries(currentTeam, [currentUser].filter(Boolean));
+            renderRosterStaffSection(latestRosterStaffEntries);
+            const parentsByPlayerId = new Map();
+            players.forEach((player) => {
+                const contacts = collectRosterParentContacts(player, {
+                    includeImported: false,
+                    includeFamilyContacts: false
+                });
+                if (contacts.length) parentsByPlayerId.set(player.id, contacts);
+            });
+            latestRosterPrintContactsByPlayerId = parentsByPlayerId;
+            renderRosterRows(players, { parentsByPlayerId, detailsPending: true });
+            let detailsUnavailable = false;
+            const loadDetail = (label, loader) => loadOptionalRosterData(label, loader, [], () => {
+                detailsUnavailable = true;
+            });
             const [games, membershipRequests, forms] = await Promise.all([
-                loadOptionalRosterData('games for roster links', () => getGames(currentTeamId), []),
-                loadOptionalRosterData('parent membership requests for roster', () => listTeamParentMembershipRequests(currentTeamId), []),
-                loadOptionalRosterData('registration forms for roster', () => listTeamRegistrationForms(currentTeamId), [])
+                loadDetail('games for roster links', () => getGames(currentTeamId)),
+                loadDetail('parent membership requests for roster', () => listTeamParentMembershipRequests(currentTeamId)),
+                loadDetail('registration forms for roster', () => listTeamRegistrationForms(currentTeamId))
             ]);
+            if (!isCurrentLoad()) return;
             latestRosterStaffEntries = buildRosterStaffEntries(currentTeam, [currentUser].filter(Boolean));
             renderRosterStaffSection(latestRosterStaffEntries);
             latestRosterPlayers = players;
@@ -1555,53 +1575,56 @@
                 selectedRegistrationFormId = registrationForms[0].id;
             }
             renderRegistrationFormFilter();
-            await loadRegistrationReviews();
-            await renderTrackingStatusMatrix();
+            // Independent panels never gate the main roster rows.
+            void loadRegistrationReviews();
+            void refreshTrackingItems().then((applied) => {
+                if (applied && isCurrentLoad()) return renderTrackingStatusMatrix();
+            }).catch((error) => {
+                if (!isCurrentLoad()) return;
+                console.warn('Failed to load roster tracking:', error);
+                document.getElementById('tracking-status-summary').textContent = 'Tracking unavailable. Reload to retry.';
+                document.getElementById('tracking-status-matrix').innerHTML = '<p class="text-sm text-red-600">Unable to load tracking. Previous values are not current.</p>';
+            });
             const latestGameId = [...games].sort((a, b) => {
                 const aDate = a.date.toDate ? a.date.toDate() : new Date(a.date);
                 const bDate = b.date.toDate ? b.date.toDate() : new Date(b.date);
                 return bDate - aDate;
             })[0]?.id || null;
 
-            const parentsByPlayerId = new Map();
-            players.forEach((player) => {
-                const contacts = collectRosterParentContacts(player, {
-                    includeImported: false,
-                    includeFamilyContacts: false
+            // User-directory lists are global-admin-only. Team managers already
+            // have their permitted contacts from player/private roster records.
+            if (currentUser?.isAdmin === true) {
+                const legacyTeamParentUsers = await loadDetail(
+                    'legacy parent users for roster team',
+                    () => getUsersByParentTeamId(currentTeamId)
+                );
+                const legacyParentResults = [];
+                for (let i = 0; i < players.length; i += 10) {
+                    if (!isCurrentLoad()) return;
+                    const batch = players.slice(i, i + 10);
+                    legacyParentResults.push(...await Promise.all(batch.map(async (player) => {
+                        const playerId = String(player?.id || '').trim();
+                        if (!playerId) return { playerId, contacts: [] };
+                        const users = await loadDetail(
+                            `legacy parent users for ${playerId}`,
+                            () => getUsersByParentPlayerKey(`${currentTeamId}::${playerId}`)
+                        );
+                        return { playerId, contacts: buildLegacyParentContactsFromUsers([...legacyTeamParentUsers, ...users], playerId) };
+                    })));
+                }
+                legacyParentResults.forEach(({ playerId, contacts }) => {
+                    if (!playerId || contacts.length === 0) return;
+                    const existing = parentsByPlayerId.get(playerId) || [];
+                    const seen = new Set(existing.map((contact) => normalizeEmail(contact.email) || contact.userId).filter(Boolean));
+                    contacts.forEach((contact) => {
+                        const key = normalizeEmail(contact.email) || contact.userId;
+                        if (key && seen.has(key)) return;
+                        existing.push(contact);
+                        if (key) seen.add(key);
+                    });
+                    parentsByPlayerId.set(playerId, existing);
                 });
-                if (contacts.length) parentsByPlayerId.set(player.id, contacts);
-            });
-            const legacyTeamParentUsers = await loadOptionalRosterData(
-                'legacy parent users for roster team',
-                () => getUsersByParentTeamId(currentTeamId),
-                []
-            );
-            const legacyParentResults = [];
-            for (let i = 0; i < players.length; i += 10) {
-                const batch = players.slice(i, i + 10);
-                legacyParentResults.push(...await Promise.all(batch.map(async (player) => {
-                    const playerId = String(player?.id || '').trim();
-                    if (!playerId) return { playerId, contacts: [] };
-                    const users = await loadOptionalRosterData(
-                        `legacy parent users for ${playerId}`,
-                        () => getUsersByParentPlayerKey(`${currentTeamId}::${playerId}`),
-                        []
-                    );
-                    return { playerId, contacts: buildLegacyParentContactsFromUsers([...legacyTeamParentUsers, ...users], playerId) };
-                })));
             }
-            legacyParentResults.forEach(({ playerId, contacts }) => {
-                if (!playerId || contacts.length === 0) return;
-                const existing = parentsByPlayerId.get(playerId) || [];
-                const seen = new Set(existing.map((contact) => normalizeEmail(contact.email) || contact.userId).filter(Boolean));
-                contacts.forEach((contact) => {
-                    const key = normalizeEmail(contact.email) || contact.userId;
-                    if (key && seen.has(key)) return;
-                    existing.push(contact);
-                    if (key) seen.add(key);
-                });
-                parentsByPlayerId.set(playerId, existing);
-            });
             const pendingRequestsByPlayerId = new Map();
             (membershipRequests || [])
                 .filter((request) => request?.status === 'pending')
@@ -1610,8 +1633,20 @@
                     existing.push(request);
                     pendingRequestsByPlayerId.set(request.playerId, existing);
                 });
+            if (!isCurrentLoad()) return;
             latestRosterPrintContactsByPlayerId = parentsByPlayerId;
 
+            renderRosterRows(players, { parentsByPlayerId, pendingRequestsByPlayerId, latestGameId, detailsUnavailable });
+        }
+
+        function renderRosterRows(players, {
+            parentsByPlayerId = new Map(),
+            pendingRequestsByPlayerId = new Map(),
+            latestGameId = null,
+            detailsPending = false,
+            detailsUnavailable = false
+        } = {}) {
+            const tbody = document.getElementById('roster-list');
             if (players.length === 0) {
                 tbody.innerHTML = '<tr><td colspan="3" class="px-6 py-4 text-center text-gray-500">No players yet.</td></tr>';
                 return;
@@ -1683,7 +1718,7 @@
                                                 <div class="flex flex-wrap items-center justify-between gap-2 rounded border border-indigo-100 bg-white px-2 py-1.5 text-xs text-gray-700">
                                                     <div>
                                                         <div class="font-semibold text-gray-900">${escapeHtml(contact.name || contact.email)}</div>
-                                                        <div class="text-[11px] text-gray-500">${escapeHtml(contact.email)} · ${escapeHtml(contact.relation || 'Parent')} · ${linked ? 'Linked account' : 'Invite needed'}</div>
+                                                        <div class="text-[11px] text-gray-500">${escapeHtml(contact.email)} · ${escapeHtml(contact.relation || 'Parent')} · ${linked ? 'Linked account' : 'Contact saved'}</div>
                                                     </div>
                                                     ${linked ? '<span class="rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-800">Accepted</span>' : `
                                                         <button type="button"
@@ -1750,6 +1785,8 @@
                             ${importedContactBlock}
                             ${householdContactBlock}
                             ${pendingRequestBlock}
+                            ${detailsUnavailable ? '<p class="mt-1 text-xs text-amber-700" role="status">Some roster details could not be loaded. <button type="button" class="retry-roster-details-btn underline">Retry</button></p>' : ''}
+                            ${detailsPending ? '<p class="mt-1 text-xs text-gray-500" role="status">Loading additional roster details…</p>' : ''}
                         </td>
                     <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                         <div class="flex items-center gap-3 justify-end">
@@ -1801,6 +1838,10 @@
 
             document.querySelectorAll('.edit-btn').forEach(btn => {
                 btn.addEventListener('click', (e) => startEditPlayer(players.find(p => p.id === e.target.dataset.id)));
+            });
+
+            document.querySelectorAll('.retry-roster-details-btn').forEach(btn => {
+                btn.addEventListener('click', () => loadRoster());
             });
 
             document.querySelectorAll('.remove-parent-btn').forEach(btn => {
@@ -1977,9 +2018,13 @@
                      } else {
                          // New user - send email invite
                          try {
-                             await queueInviteEmail(result.code);
+                             const emailDelivery = await queueInviteEmail(result.code);
+                             if (result.reused && emailDelivery.deduplicated === true) {
+                                 await queueInviteEmail(result.code, { forceNewDelivery: true });
+                             }
+                             const deliveryVerb = result.reused ? 'resent' : 'sent';
                              document.getElementById('invite-email-sent-message').textContent =
-                                 `We sent an invite to ${email}. They'll receive a link to join and follow ${currentInvitePlayer.name}.`;
+                                 `We ${deliveryVerb} an invite to ${email}. They'll receive a link to join and follow ${currentInvitePlayer.name}.`;
                              document.getElementById('fallback-code').textContent = result.code;
                              const codeSection = document.getElementById('existing-user-code-section');
                              if (codeSection) codeSection.classList.remove('hidden');
@@ -2664,7 +2709,7 @@
             if (!bulkAiModulesPromise) {
                 bulkAiModulesPromise = Promise.all([
                     import('./js/vendor/firebase-app.js'),
-                    import('./js/vendor/firebase-ai.js')
+                    import('./js/firebase-ai.js?v=1')
                 ]).then(([firebaseAppModule, firebaseAiModule]) => {
                     bulkAiModules = { firebaseAppModule, firebaseAiModule };
                     return bulkAiModules;
