@@ -1,5 +1,7 @@
 import { expect } from '@playwright/test';
 import { createAppFailureRecorder, routeTimings } from './app-route-diagnostic.js';
+import { installSmokeAppCheck, assertSmokeAppCheckReady } from './app-check.js';
+import { isRecaptchaStorageDiagnostic, isGoogleReportOnlyFrameDiagnostic, googleReportOnlyFrameContext, observeRecaptchaFrameNavigations } from './third-party-console.js';
 
 export const AUTHENTICATED_SMOKE_SETUP_TIMEOUT_MS = 240_000;
 const AUTHENTICATED_CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
@@ -75,6 +77,7 @@ export function collectAppRuntimeIssues(page, secrets = [], {
     isControlledNavigation = () => false
 } = {}) {
     const issues = [];
+    const hasObservedRecaptchaNavigation = observeRecaptchaFrameNavigations(page);
     const monitoredResourceTypes = new Set(includeApiFailures
         ? ['document', 'script', 'stylesheet', 'xhr', 'fetch', 'image', 'media', 'font']
         : ['document', 'script', 'stylesheet']);
@@ -85,7 +88,9 @@ export function collectAppRuntimeIssues(page, secrets = [], {
         if (message.type() !== 'error') return;
         const text = message.text();
         if (/favicon|ERR_BLOCKED_BY_CLIENT|messaging\/unsupported-browser/i.test(text)) return;
-        issues.push(`console:${redactSmokeDiagnostic(text, secrets)}`);
+        if (isRecaptchaStorageDiagnostic(page, message)) return;
+        if (isGoogleReportOnlyFrameDiagnostic(page, message, hasObservedRecaptchaNavigation)) return;
+        issues.push(`console:${redactSmokeDiagnostic(text, secrets)}${googleReportOnlyFrameContext(page, message)}`);
     });
     page.on('requestfailed', (request) => {
         if (!monitoredResourceTypes.has(request.resourceType())) return;
@@ -109,10 +114,13 @@ export async function signInToApp(page, { appBaseUrl, email, password, roleLabel
 
     let stage = 'opening the sign-in page';
     try {
+        const attestationEnabled = await installSmokeAppCheck(page, appBaseUrl);
         await page.goto(buildAppSmokeUrl(appBaseUrl, '/auth'), {
             waitUntil: 'domcontentloaded',
             timeout: 45_000
         });
+        stage = 'obtaining CI App Check attestation';
+        await assertSmokeAppCheckReady(page, attestationEnabled);
         stage = 'waiting for the sign-in form';
         await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible({ timeout: 30_000 });
         stage = 'filling credentials';
@@ -201,6 +209,14 @@ export async function assertAuthenticatedAppRoute(page, route, options = {}) {
         heading,
         forbidden = [/Unable to load/i, /\bnot found\b/i, /temporarily unavailable/i],
         requiredHref = '',
+        // The fixture link waits on the parent schedule cold load (profile,
+        // team, player, and staff-team reads), not on navigation. Give it its
+        // own budget instead of the leftover navigation deadline: a slow cold
+        // production load can exhaust the shared 25s budget before the link
+        // renders, which flaked the parent smoke test in post-deploy-smoke
+        // #2423 (run 45092075484, issue #5272) even though the fixture data
+        // was intact and the test passed on retry.
+        requiredHrefTimeoutMs = 60_000,
         panelHeading,
         seededFees = false,
         deadline = Date.now() + 25_000
@@ -241,7 +257,7 @@ export async function assertAuthenticatedAppRoute(page, route, options = {}) {
                 links.some((link) => String(link.getAttribute('href') || '').includes(String(expected)))
             ), requiredHref),
             {
-                timeout: remaining(),
+                timeout: requiredHrefTimeoutMs,
                 message: `Expected a meaningful fixture link containing ${requiredHref}`
             }
         ).toBe(true);
