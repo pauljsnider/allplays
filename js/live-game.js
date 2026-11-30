@@ -1,9 +1,11 @@
+import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
 import { getTeamScorePair } from './season-record.js';
 import {
   getGameDayTeamContext,
   getGame,
   getPlayers,
   subscribeLiveEvents,
+  subscribeAggregatedStats,
   subscribeLiveChat,
   postLiveChatMessage,
   subscribeReactions,
@@ -18,14 +20,14 @@ import {
   updateGame,
   uploadGameClip,
   deleteUploadedMediaObjects
-} from './db.js?v=4433212';
-import { getUrlParams, escapeHtml, renderHeader, renderFooter, formatShortDate, formatTime, shareOrCopy } from './utils.js?v=443388';
+} from './db.js?v=4433217';
+import { getUrlParams, escapeHtml, renderHeader, renderFooter, formatShortDate, formatTime, shareOrCopy } from './utils.js?v=443393';
 import { hasFullTeamAccess } from './team-access.js?v=44338';
 import { buildScoreLinkedClipRecord, isScoredPlayEvent, validateGameClipFile } from './game-clips.js?v=1';
 import { computePanelVisibility } from './live-stream-utils.js?v=2';
-import { checkAuth } from './auth.js?v=4433217';
+import { checkAuth } from './auth.js?v=4433222';
 import { isViewerChatEnabled } from './live-game-chat.js?v=4';
-import { createPlayAnnouncer } from './live-game-announcer.js?v=1';
+import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import {
   buildReplaySessionState,
   collectReplayEventWindow,
@@ -35,13 +37,13 @@ import {
   getReplayTimestampMs,
   rebaseReplayStartTimeMs
 } from './live-game-replay.js?v=3';
-import { BROADCAST_SETUP_STATUSES, BROADCAST_STREAM_STATUSES, MAX_HIGHLIGHT_CLIP_MS, buildBroadcastSetupSession, buildHighlightShareUrl, buildStreamScoreContext, canAccessNativeCameraCapture, canSaveBroadcastSetupSession, createHighlightClipDraft, hasActiveLiveLifecycle, hasCompletedReplayLifecycle, resolveBroadcastProviderMetadata, resolveBroadcastStreamControlState, resolveReplayVideoOptions, shouldReloadVideoPlayback } from './live-game-video.js?v=443319';
-import { resolvePublicProjectionVideoOptions, getOverlayLiveClockMs } from './live-game-overlay-model.js?v=33';
-import { buildGameReportShareUrl, buildGameWatchShareUrl } from './game-share-links.js?v=1';
+import { BROADCAST_SETUP_STATUSES, BROADCAST_STREAM_STATUSES, MAX_HIGHLIGHT_CLIP_MS, buildBroadcastSetupSession, buildHighlightReelPlaylist, buildHighlightShareUrl, buildStreamScoreContext, canAccessNativeCameraCapture, canSaveBroadcastSetupSession, createHighlightClipDraft, hasActiveLiveLifecycle, hasCompletedReplayLifecycle, resolveBroadcastProviderMetadata, resolveBroadcastStreamControlState, resolveReplayVideoOptions, shouldReloadVideoPlayback } from './live-game-video.js?v=443321';
+import { resolvePublicProjectionVideoOptions, getOverlayLiveClockMs } from './live-game-overlay-model.js?v=34';
+import { buildGameReportShareUrl, buildGameWatchShareUrl } from './game-share-links.js?v=2';
 import { TEAM_PASS_FEATURES, canAccessPremiumFanFeature, getTeamEntitlementStatus, isRecordedReplayTeamPassGateEnabled, resolveTeamEntitlementSeasonId } from './team-entitlements.js?v=11';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
-import { resolveOpponentDisplayName, normalizeLiveStatColumns, resolveLiveStatColumns, renderViewerLineupSections, renderOpponentStatsCards, applyResetEventState, applyViewerEventToState, shouldResetViewerFromGameDoc, collectVisibleLiveEventsSequentially } from './live-game-state.js?v=60';
+import { resolveOpponentDisplayName, normalizeLiveStatColumns, resolveLiveStatColumns, renderViewerLineupSections, renderOpponentStatsCards, applyResetEventState, applyViewerEventToState, shouldResetViewerFromGameDoc, collectVisibleLiveEventsSequentially } from './live-game-state.js?v=65';
 import { getDefaultLivePeriod } from './live-sport-config.js?v=2';
 import { BROADCAST_STREAM_HEARTBEAT_MS, buildBroadcastRuntimeSession } from './game-day-broadcast.js?v=5';
 import { createSafeImageElement, resolveSafeProfilePhotoUrl, resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
@@ -121,6 +123,9 @@ const state = {
   videoPlayback: null,
   clipStartMs: null,
   clipEndMs: null,
+  highlightReelPlaylist: [],
+  highlightReelIndex: -1,
+  highlightReelActive: false,
   selectedClipEvent: null,
   savingBroadcastSession: false,
   broadcastRsvp: null,
@@ -150,6 +155,7 @@ const els = {
   announcerStatus: q('#announcer-status'),
   statsList: q('#stats-list'),
   opponentStats: q('#opponent-stats'),
+  playerTotalsStatus: q('#player-totals-status'),
   lineupOnCourt: q('#lineup-oncourt'),
   lineupBench: q('#lineup-bench'),
 
@@ -208,6 +214,9 @@ const els = {
   highlightSetEnd: q('#highlight-set-end'),
   highlightShareBtn: q('#highlight-share-btn'),
   highlightSaveBtn: q('#highlight-save-btn'),
+  highlightReelStart: q('#highlight-reel-start'),
+  highlightReelStop: q('#highlight-reel-stop'),
+  highlightReelStatus: q('#highlight-reel-status'),
   savedHighlightsList: q('#saved-highlights-list'),
   videoEmptyState: q('#video-empty-state'),
   streamScoreStatus: q('#stream-score-status'),
@@ -842,6 +851,11 @@ function refreshVideoPanel(options) {
 async function refreshVideoPanelNow({ force = false } = {}) {
   const requestId = ++replayPlaybackRequestId;
   let nextPlayback = resolveVideoPlayback();
+  const projectedPlaybackMetadata = {
+    savedHighlights: nextPlayback?.savedHighlights,
+    mediaHub: nextPlayback?.mediaHub,
+    gameClips: nextPlayback?.gameClips
+  };
   if (state.game?.isPublicProjection === true && (state.game?.hasRecordedReplay === true
       || (typeof state.game?.hasRecordedReplay !== 'boolean' && !state.game?.videoUrl))
       && hasCompletedReplayLifecycle(state.game)) {
@@ -858,10 +872,16 @@ async function refreshVideoPanelNow({ force = false } = {}) {
     try {
       const { resolveAuthorizedReplayPlayback } = await import('./game-replay-playback.js?v=5');
       if (requestId !== replayPlaybackRequestId) return false;
-      nextPlayback = await resolveAuthorizedReplayPlayback({
+      const authorizedPlayback = await resolveAuthorizedReplayPlayback({
         teamId: state.teamId, gameId: state.gameId,
         clipStartMs: state.clipStartMs, clipEndMs: state.clipEndMs
       });
+      nextPlayback = {
+        ...authorizedPlayback,
+        savedHighlights: authorizedPlayback.savedHighlights ?? projectedPlaybackMetadata.savedHighlights,
+        mediaHub: authorizedPlayback.mediaHub ?? projectedPlaybackMetadata.mediaHub,
+        gameClips: authorizedPlayback.gameClips ?? projectedPlaybackMetadata.gameClips
+      };
     } catch {
       nextPlayback = { ...unavailable, replayState: { status: 'unavailable', message: 'Replay video is temporarily unavailable. Reload to try again.' } };
     }
@@ -903,6 +923,9 @@ function setupVideoPanel(nextPlayback = resolveVideoPlayback()) {
   const recordedVideo = els.recordedReplayVideo;
   const previousPlayback = state.videoPlayback;
   const shouldReloadPlayback = shouldReloadVideoPlayback(previousPlayback, nextPlayback);
+  if (shouldReloadPlayback && state.highlightReelActive) {
+    stopHighlightReel();
+  }
   state.videoPlayback = nextPlayback;
   if (iframe) {
     iframe.title = state.videoPlayback?.isRecordedReplay === true
@@ -1166,7 +1189,7 @@ function renderGameMediaHub() {
     `);
   }
   if (mediaHub.replay) {
-    const replayUrl = `live-game.html?teamId=${encodeURIComponent(state.teamId)}&gameId=${encodeURIComponent(state.gameId)}&replay=true`;
+    const replayUrl = `live-game-overlay.html?teamId=${encodeURIComponent(state.teamId)}&gameId=${encodeURIComponent(state.gameId)}&replay=true`;
     sections.push(`
       <div class="rounded-lg border border-teal/15 bg-ink/45 px-3 py-2">
         <div class="text-[11px] uppercase tracking-[0.2em] text-teal/70">Replay</div>
@@ -1322,6 +1345,117 @@ function applyHighlightSelection(clip, { updateHistory = true, autoplay = false 
   }
 }
 
+function getHighlightReelPlaylist() {
+  if (state.videoPlayback?.mode !== 'recorded'
+      || state.videoPlayback?.isRecordedReplay !== true
+      || state.videoPlayback?.isAttachedClip === true
+      || !state.videoPlayback?.sourceUrl) {
+    return [];
+  }
+
+  return buildHighlightReelPlaylist(state.videoPlayback.savedHighlights, {
+    durationMs: getCurrentReplayVideoDurationMs(),
+    replaySourceUrl: state.videoPlayback.sourceUrl
+  });
+}
+
+function resetHighlightReelState() {
+  state.highlightReelActive = false;
+  state.highlightReelPlaylist = [];
+  state.highlightReelIndex = -1;
+  state.clipStartMs = null;
+  state.clipEndMs = null;
+  if (state.videoPlayback) {
+    state.videoPlayback = {
+      ...state.videoPlayback,
+      clipStartMs: null,
+      clipEndMs: null
+    };
+  }
+}
+
+function renderHighlightReelControls() {
+  const playlist = state.highlightReelActive
+    ? state.highlightReelPlaylist
+    : getHighlightReelPlaylist();
+  const isEligible = playlist.length >= 2;
+  const activeClip = state.highlightReelActive
+    ? playlist[state.highlightReelIndex]
+    : null;
+
+  if (els.highlightReelStart) {
+    els.highlightReelStart.disabled = !isEligible || state.highlightReelActive;
+    els.highlightReelStart.classList.toggle('hidden', !isEligible || state.highlightReelActive);
+  }
+  els.highlightReelStop?.classList.toggle('hidden', !state.highlightReelActive);
+  if (els.highlightReelStatus) {
+    els.highlightReelStatus.textContent = activeClip
+      ? `${activeClip.title || `Highlight ${state.highlightReelIndex + 1}`} · ${state.highlightReelIndex + 1} of ${playlist.length}`
+      : '';
+    els.highlightReelStatus.classList.toggle('hidden', !activeClip);
+  }
+}
+
+function stopHighlightReel({ pause = true } = {}) {
+  if (pause) {
+    els.recordedReplayVideo?.pause();
+  }
+  resetHighlightReelState();
+  renderHighlightReelControls();
+}
+
+function playHighlightReelItem(index) {
+  const clip = state.highlightReelPlaylist[index];
+  const video = els.recordedReplayVideo;
+  if (!clip || !video) {
+    stopHighlightReel();
+    return;
+  }
+
+  state.highlightReelActive = true;
+  state.highlightReelIndex = index;
+  applyHighlightSelection(clip, { updateHistory: false, autoplay: false });
+  renderHighlightReelControls();
+
+  const pendingPlay = video.play();
+  if (pendingPlay?.catch) {
+    pendingPlay.catch(() => {
+      if (state.highlightReelActive && state.highlightReelIndex === index) {
+        stopHighlightReel({ pause: false });
+      }
+    });
+  }
+}
+
+function startHighlightReel() {
+  const playlist = getHighlightReelPlaylist();
+  if (playlist.length < 2 || !els.recordedReplayVideo) return;
+
+  const replaySourceUrl = state.videoPlayback.sourceUrl;
+  const currentSourceUrl = els.recordedReplayVideo.currentSrc || els.recordedReplayVideo.src;
+  if (currentSourceUrl !== replaySourceUrl) {
+    els.recordedReplayVideo.src = replaySourceUrl;
+    els.recordedReplayVideo.load();
+  }
+
+  state.highlightReelPlaylist = playlist;
+  state.highlightReelIndex = -1;
+  state.highlightReelActive = true;
+  playHighlightReelItem(0);
+}
+
+function completeHighlightReel() {
+  const clip = state.highlightReelPlaylist[state.highlightReelIndex];
+  if (els.recordedReplayVideo) {
+    els.recordedReplayVideo.pause();
+    if (clip) {
+      els.recordedReplayVideo.currentTime = clip.endMs / 1000;
+    }
+  }
+  resetHighlightReelState();
+  renderHighlightReelControls();
+}
+
 function renderSavedHighlights() {
   if (!els.savedHighlightsList) return;
   const clips = state.videoPlayback?.savedHighlights || [];
@@ -1416,6 +1550,7 @@ async function handleGameClipAction(action, clip) {
 function renderRecordedReplayTools() {
   if (state.videoPlayback?.mode !== 'recorded') {
     els.recordedReplayTools?.classList.add('hidden');
+    renderHighlightReelControls();
     return;
   }
 
@@ -1457,6 +1592,7 @@ function renderRecordedReplayTools() {
   }
 
   renderSavedHighlights();
+  renderHighlightReelControls();
 }
 
 async function shareHighlightClip(clip) {
@@ -1487,6 +1623,7 @@ async function saveHighlightClip() {
     return;
   }
 
+  stopHighlightReel();
   applyHighlightSelection(draft);
   if (!state.user) {
     await shareHighlightClip(draft);
@@ -1623,6 +1760,17 @@ function initRecordedReplayControls() {
       }
     });
     els.recordedReplayVideo.addEventListener('timeupdate', () => {
+      if (state.highlightReelActive) {
+        const clip = state.highlightReelPlaylist[state.highlightReelIndex];
+        if (!clip || els.recordedReplayVideo.currentTime < clip.endMs / 1000) return;
+        if (state.highlightReelIndex + 1 < state.highlightReelPlaylist.length) {
+          playHighlightReelItem(state.highlightReelIndex + 1);
+        } else {
+          completeHighlightReel();
+        }
+        return;
+      }
+
       if (!Number.isFinite(state.videoPlayback?.clipEndMs)) return;
       const clipEndSeconds = state.videoPlayback.clipEndMs / 1000;
       if (els.recordedReplayVideo.currentTime >= clipEndSeconds) {
@@ -1630,6 +1778,15 @@ function initRecordedReplayControls() {
         els.recordedReplayVideo.currentTime = clipEndSeconds;
       }
     });
+  }
+
+  if (els.highlightReelStart && !els.highlightReelStart.dataset.bound) {
+    els.highlightReelStart.dataset.bound = 'true';
+    els.highlightReelStart.addEventListener('click', startHighlightReel);
+  }
+  if (els.highlightReelStop && !els.highlightReelStop.dataset.bound) {
+    els.highlightReelStop.dataset.bound = 'true';
+    els.highlightReelStop.addEventListener('click', () => stopHighlightReel());
   }
 
   if (els.highlightSetStart && !els.highlightSetStart.dataset.bound) {
@@ -1654,6 +1811,7 @@ function initRecordedReplayControls() {
         showToast('Pick a valid highlight range.');
         return;
       }
+      stopHighlightReel();
       applyHighlightSelection(draft);
       await shareHighlightClip(draft);
     });
@@ -1669,6 +1827,7 @@ function initRecordedReplayControls() {
       if (!button) return;
       const clip = state.videoPlayback?.savedHighlights?.[Number(button.dataset.highlightIndex)];
       if (!clip) return;
+      stopHighlightReel();
       if (clip.mediaUrl) {
         state.clipStartMs = null;
         state.clipEndMs = null;
@@ -1677,6 +1836,7 @@ function initRecordedReplayControls() {
           sourceUrl: clip.mediaUrl,
           publicUrl: clip.mediaUrl,
           title: clip.title || state.videoPlayback?.title || null,
+          isAttachedClip: true,
           durationMs: null,
           clipStartMs: null,
           clipEndMs: null
@@ -1703,6 +1863,7 @@ function initRecordedReplayControls() {
       if (playButton) {
         const clip = state.videoPlayback?.mediaHub?.highlights?.[Number(playButton.dataset.mediaHighlightPlayIndex)];
         if (!canPlayMediaHubHighlight(clip)) return;
+        stopHighlightReel();
         if (els.highlightTitleInput) {
           els.highlightTitleInput.value = clip.title || '';
         }
@@ -1890,6 +2051,17 @@ function renderStats() {
 }
 
 function renderLineup() {
+  if (state.isLive && state.aggregateRows) {
+    // Use the same authoritative game epoch as aggregate producers, including
+    // timestamp-only historical resets whose event marker was written later.
+    applyLiveAggregateTotals(state, state.aggregateRows);
+  }
+  if (els.playerTotalsStatus) {
+    const incomplete = state.isLive && state.game?.trackingEngine !== DIAMOND_ENGINE &&
+      (state.aggregateTotalsError || state.aggregateTotalsStatus !== 'ready');
+    els.playerTotalsStatus.textContent = incomplete ? 'Full-game player totals are not confirmed. Displayed totals may be incomplete.' : '';
+    els.playerTotalsStatus.classList.toggle('hidden', !incomplete);
+  }
   if (!els.lineupOnCourt || !els.lineupBench) return;
   const rendered = renderViewerLineupSections({
     players: state.players,
@@ -2438,6 +2610,26 @@ function startEngagements() {
   }
 }
 
+let aggregateGeneration = 0;
+let unsubscribeAggregateTotals = null;
+function startAggregateTotals() {
+  const generation = ++aggregateGeneration;
+  unsubscribeAggregateTotals?.();
+  state.aggregateRows = null;
+  state.hasAggregateTotals = false;
+  if (!state.isLive || state.game?.trackingEngine === DIAMOND_ENGINE) return;
+  unsubscribeAggregateTotals = subscribeAggregatedStats(state.teamId, state.gameId, rows => {
+    if (generation !== aggregateGeneration || !state.isLive) return;
+    state.aggregateRows = rows;
+    state.aggregateTotalsError = false;
+    renderLineup();
+  }, error => {
+    if (generation !== aggregateGeneration) return;
+    state.aggregateTotalsError = true;
+    renderLineup();
+  });
+}
+
 function startLiveEvents() {
   // Diamond plays come from the sanitized revisioned projection. Never attach
   // the classic flat listener, where a same-path recreation could expose an
@@ -2445,6 +2637,7 @@ function startLiveEvents() {
   if (state.game?.trackingEngine === DIAMOND_ENGINE) return;
   if (state.liveEventsActive) return;
   state.liveEventsActive = true;
+  startAggregateTotals();
   state.liveEventsFirstLoad = true;
   const unsubEvents = subscribeLiveEvents(state.teamId, state.gameId, (events) => {
     setConnectionBanner(false);
@@ -2481,6 +2674,11 @@ function startLiveEvents() {
 }
 
 function stopLiveMode() {
+  aggregateGeneration += 1;
+  unsubscribeAggregateTotals?.();
+  unsubscribeAggregateTotals = null;
+  state.aggregateRows = null;
+  state.hasAggregateTotals = false;
   state.isLive = false;
   if (state.liveClockTimer) window.clearInterval(state.liveClockTimer);
   state.liveClockTimer = null;
@@ -3181,7 +3379,13 @@ async function init() {
   }
 
   checkAuth(async (user) => {
+    const changedPrincipal = state.user?.uid !== user?.uid;
     state.user = user;
+    if (changedPrincipal && state.isLive) {
+      state.aggregateRows = null; state.hasAggregateTotals = false; state.stats = {};
+      renderLineup();
+      startAggregateTotals();
+    }
     state.broadcastRsvp = null;
     const streamingMode = String(state.team?.teamPermissions?.streaming?.mode || '').toLowerCase();
     const legacyStreamingMode = String(state.team?.streamAccessMode || '').toLowerCase();
@@ -3237,7 +3441,7 @@ async function init() {
 
   if (els.watchReplayBtn) {
     els.watchReplayBtn.addEventListener('click', () => {
-      window.location.href = `live-game.html?teamId=${state.teamId}&gameId=${state.gameId}&replay=true`;
+      window.location.href = `live-game-overlay.html?teamId=${state.teamId}&gameId=${state.gameId}&replay=true`;
     });
   }
 
