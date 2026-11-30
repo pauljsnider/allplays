@@ -319,7 +319,8 @@ export function computeAppSearchResults({
     teams: matchedTeams,
     help: helpResults,
     players: matchedPlayers,
-    flat: [...matchedActions, ...matchedTeams, ...helpResults, ...matchedPlayers]
+    // Exact people/team matches come before generic help articles (#5413).
+    flat: [...matchedActions, ...matchedTeams, ...matchedPlayers, ...helpResults]
   };
 }
 

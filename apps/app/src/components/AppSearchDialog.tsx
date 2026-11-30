@@ -65,7 +65,7 @@ export function AppSearchDialog({ auth, open, onClose }: AppSearchDialogProps) {
     () => computeAppSearchResults({ queryText: query, auth, teams, players, helpResults }),
     [auth, helpResults, players, query, teams]
   );
-  const flatResults = results.flat ?? [...results.actions, ...results.teams, ...results.help, ...results.players];
+  const flatResults = results.flat ?? [...results.actions, ...results.teams, ...results.players, ...results.help];
 
   useEffect(() => {
     if (!open) return;
@@ -530,10 +530,23 @@ export function AppSearchDialog({ auth, open, onClose }: AppSearchDialogProps) {
             />
 
             <SearchSection
+              title="Players"
+              items={results.players}
+              activeIndex={activeIndex}
+              offset={results.actions.length + results.teams.length}
+              status={playersStatus}
+              statusTone={playersError && !playersRetrying ? 'error' : 'neutral'}
+              onRetry={playersError ? () => retrySearch('players') : undefined}
+              retrying={teamsRetrying || playersRetrying}
+              onOpen={openResult}
+              onHover={setActiveResultIndex}
+            />
+
+            <SearchSection
               title="Help"
               items={results.help}
               activeIndex={activeIndex}
-              offset={results.actions.length + results.teams.length}
+              offset={results.actions.length + results.teams.length + results.players.length}
               status={helpStatus}
               headerAccessory={hasRealQuery ? (
                 <button
@@ -549,19 +562,6 @@ export function AppSearchDialog({ auth, open, onClose }: AppSearchDialogProps) {
                   More help results
                 </button>
               ) : null}
-              onOpen={openResult}
-              onHover={setActiveResultIndex}
-            />
-
-            <SearchSection
-              title="Players"
-              items={results.players}
-              activeIndex={activeIndex}
-              offset={results.actions.length + results.teams.length + results.help.length}
-              status={playersStatus}
-              statusTone={playersError && !playersRetrying ? 'error' : 'neutral'}
-              onRetry={playersError ? () => retrySearch('players') : undefined}
-              retrying={teamsRetrying || playersRetrying}
               onOpen={openResult}
               onHover={setActiveResultIndex}
             />
