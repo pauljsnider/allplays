@@ -207,9 +207,14 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   }, [authoritativeTeamSchedule, teamId]);
   const authoritativeScheduleDisplayEvents = useMemo(() => {
     if (!authoritativeTeamSchedule) return null;
+    // The preview builder keeps the first record for an event identity. Partial
+    // observations are appended in arrival order, so visit them newest-first
+    // before falling back to the last complete snapshot. This lets a later
+    // cancellation or venue correction update the row without losing events
+    // omitted by the incomplete response.
     return [
-      ...authoritativeTeamSchedule.events,
-      ...(authoritativeTeamSchedule.partialEvents || [])
+      ...(authoritativeTeamSchedule.partialEvents || []).slice().reverse(),
+      ...authoritativeTeamSchedule.events
     ];
   }, [authoritativeTeamSchedule]);
   const authoritativeUpcomingCount = authoritativeScheduleSummary?.upcomingCount ?? null;
