@@ -7,11 +7,60 @@ import {
   GoogleAIBackend,
   normalizeLineupsForGamePlanPlanner
 } from './adapters/legacyGameDayLineup';
-import { getLineupFormation, getLineupPeriodsForFormation, type AutoFilledLineupPlayer, type LineupFormationPosition } from './gameDayLineupPublish';
+import {
+  getLineupFormation,
+  getLineupPeriodsForFormation,
+  type AutoFilledLineupPlayer,
+  type LineupFormationPosition,
+  type LineupPlayerRsvpStatus
+} from './gameDayLineupPublish';
+
+export type { LineupPlayerRsvpStatus };
 
 export type LineupEditorPlayer = AutoFilledLineupPlayer & {
   availability: 'going' | 'available';
+  rsvpStatus: LineupPlayerRsvpStatus;
 };
+
+export type StaleLineupAssignment = {
+  slotKey: string;
+  period: string;
+  positionId: string;
+  positionName: string;
+  playerId: string;
+  playerName: string;
+  playerNumber: string | null;
+  rsvpStatus: Exclude<LineupPlayerRsvpStatus, 'going'>;
+  rsvpLabel: string;
+};
+
+const RSVP_STATUS_SORT_ORDER: Record<LineupPlayerRsvpStatus, number> = {
+  going: 0,
+  maybe: 1,
+  not_responded: 2,
+  not_going: 3
+};
+
+export function normalizeLineupPlayerRsvpStatus(status: unknown): LineupPlayerRsvpStatus {
+  const normalized = compactString(status).toLowerCase();
+  if (normalized === 'going' || normalized === 'maybe' || normalized === 'not_going' || normalized === 'not_responded') {
+    return normalized;
+  }
+  return 'not_responded';
+}
+
+export function getLineupPlayerRsvpLabel(status: LineupPlayerRsvpStatus): string {
+  switch (status) {
+    case 'going':
+      return 'Going';
+    case 'maybe':
+      return 'Maybe';
+    case 'not_going':
+      return "Can't go";
+    default:
+      return 'No response';
+  }
+}
 
 export type ProjectedPlayingTimeSummaryRow = {
   playerId: string;
@@ -29,14 +78,101 @@ export function getLineupSlotKey(period: string, positionId: string) {
 
 export function buildLineupEditorPlayers(availablePlayers: AutoFilledLineupPlayer[] = [], goingPlayers: AutoFilledLineupPlayer[] = []): LineupEditorPlayer[] {
   const goingIds = new Set((Array.isArray(goingPlayers) ? goingPlayers : []).map((player) => compactString(player?.id)).filter(Boolean));
+  const statusById = new Map<string, LineupPlayerRsvpStatus>();
+  (Array.isArray(availablePlayers) ? availablePlayers : []).forEach((player) => {
+    const id = compactString(player?.id);
+    if (!id || !player?.rsvpStatus) return;
+    statusById.set(id, normalizeLineupPlayerRsvpStatus(player.rsvpStatus));
+  });
+  (Array.isArray(goingPlayers) ? goingPlayers : []).forEach((player) => {
+    const id = compactString(player?.id);
+    if (!id) return;
+    statusById.set(id, 'going');
+  });
+
   const allPlayers = dedupePlayers([
     ...(Array.isArray(goingPlayers) ? goingPlayers : []),
     ...(Array.isArray(availablePlayers) ? availablePlayers : [])
   ]);
-  return allPlayers.map((player) => ({
-    ...player,
-    availability: goingIds.has(player.id) ? 'going' : 'available'
-  }));
+
+  return allPlayers
+    .map((player, index) => {
+      const rsvpStatus: LineupPlayerRsvpStatus = goingIds.has(player.id)
+        ? 'going'
+        : (statusById.get(player.id) || (player.rsvpStatus ? normalizeLineupPlayerRsvpStatus(player.rsvpStatus) : 'not_responded'));
+      return {
+        player: {
+          ...player,
+          availability: rsvpStatus === 'going' ? 'going' as const : 'available' as const,
+          rsvpStatus
+        },
+        index
+      };
+    })
+    .sort((left, right) => (
+      RSVP_STATUS_SORT_ORDER[left.player.rsvpStatus] - RSVP_STATUS_SORT_ORDER[right.player.rsvpStatus]
+      || left.index - right.index
+    ))
+    .map(({ player }) => player);
+}
+
+export function findStaleLineupAssignments(
+  formationId: string,
+  lineups: Record<string, string> | null | undefined,
+  editorPlayers: LineupEditorPlayer[] = []
+): StaleLineupAssignment[] {
+  const safeLineups = lineups && typeof lineups === 'object' ? lineups : {};
+  const playerById = new Map(editorPlayers.map((player) => [player.id, player]));
+  const formation = getLineupFormation(formationId);
+  const stale: StaleLineupAssignment[] = [];
+  const seenSlots = new Set<string>();
+
+  if (formation) {
+    const periods = getOrderedLineupPeriods(formationId, { lineups: safeLineups });
+    periods.forEach((period) => {
+      formation.positions.forEach((position) => {
+        const slotKey = getLineupSlotKey(period, position.id);
+        const playerId = compactString(safeLineups[slotKey]);
+        if (!playerId) return;
+        seenSlots.add(slotKey);
+        const player = playerById.get(playerId);
+        if (!player || player.rsvpStatus === 'going') return;
+        stale.push({
+          slotKey,
+          period,
+          positionId: position.id,
+          positionName: position.name,
+          playerId: player.id,
+          playerName: player.name,
+          playerNumber: player.number || null,
+          rsvpStatus: player.rsvpStatus,
+          rsvpLabel: getLineupPlayerRsvpLabel(player.rsvpStatus)
+        });
+      });
+    });
+  }
+
+  Object.entries(safeLineups).forEach(([slotKey, rawPlayerId]) => {
+    if (seenSlots.has(slotKey)) return;
+    const playerId = compactString(rawPlayerId);
+    const player = playerById.get(playerId);
+    if (!player || player.rsvpStatus === 'going') return;
+    const period = getPeriodKeyFromSlot(slotKey);
+    const positionId = period ? slotKey.slice(period.length + 1) : slotKey;
+    stale.push({
+      slotKey,
+      period: period || slotKey,
+      positionId,
+      positionName: positionId || slotKey,
+      playerId: player.id,
+      playerName: player.name,
+      playerNumber: player.number || null,
+      rsvpStatus: player.rsvpStatus,
+      rsvpLabel: getLineupPlayerRsvpLabel(player.rsvpStatus)
+    });
+  });
+
+  return stale;
 }
 
 export function getOrderedLineupPeriods(formationId: string, gamePlan?: Record<string, any> | null) {
@@ -251,7 +387,8 @@ function dedupePlayers(players: AutoFilledLineupPlayer[] = []) {
     acc.push({
       id,
       name: compactString(player?.name) || 'Player',
-      number: compactString(player?.number) || null
+      number: compactString(player?.number) || null,
+      ...(player?.rsvpStatus ? { rsvpStatus: normalizeLineupPlayerRsvpStatus(player.rsvpStatus) } : {})
     });
     return acc;
   }, []);

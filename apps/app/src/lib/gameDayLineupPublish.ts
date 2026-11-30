@@ -60,10 +60,13 @@ export const LINEUP_FORMATIONS: Record<string, LineupFormation> = {
   }
 };
 
+export type LineupPlayerRsvpStatus = 'going' | 'maybe' | 'not_going' | 'not_responded';
+
 export type AutoFilledLineupPlayer = {
   id: string;
   name: string;
   number?: string | null;
+  rsvpStatus?: LineupPlayerRsvpStatus;
 };
 
 export type AutoFilledLineupDraftInput = {
