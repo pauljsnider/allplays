@@ -1,3 +1,4 @@
+import { upgradeGameViewerUrl } from './game-viewer-links.js?v=1';
 import { normalizeYouTubeEmbedUrl } from './live-stream-utils.js';
 import { getChatMediaDownloadName, isSafeChatMediaUrl } from './team-chat-media.js';
 import { hasStreamTeamAccess } from './team-access.js?v=44338';
@@ -53,7 +54,7 @@ function normalizeSafeVideoUrl(value) {
 function getClipVideoUrl(clip) {
     if (!clip || typeof clip !== 'object') return null;
     const video = clip.video && typeof clip.video === 'object' ? clip.video : {};
-    return normalizeSafeVideoUrl(firstSafeString([
+    return upgradeGameViewerUrl(normalizeSafeVideoUrl(firstSafeString([
         clip.videoUrl,
         clip.url,
         clip.publicUrl,
@@ -64,7 +65,7 @@ function getClipVideoUrl(clip) {
         video.url,
         video.publicUrl,
         video.sourceUrl
-    ]));
+    ])));
 }
 
 function toCleanString(value) {
@@ -619,6 +620,50 @@ export function normalizeSavedHighlightClips(game, options = {}) {
         .sort((a, b) => (a.order - b.order) || (a.startMs - b.startMs));
 }
 
+export function buildHighlightReelPlaylist(clips = [], options = {}) {
+    const durationMs = toFiniteNumber(options.durationMs);
+    const replaySourceUrl = normalizeSafeVideoUrl(options.replaySourceUrl);
+
+    return toArray(clips)
+        .map((clip, index) => {
+            if (!clip || typeof clip !== 'object' || clip.mediaUrl) return null;
+
+            const explicitVideoValue = firstSafeString([
+                clip.videoUrl,
+                clip.sourceUrl
+            ]);
+            const explicitVideoUrl = normalizeSafeVideoUrl(explicitVideoValue);
+            if (explicitVideoValue && (!explicitVideoUrl || !replaySourceUrl || explicitVideoUrl !== replaySourceUrl)) {
+                return null;
+            }
+
+            const rawStartMs = toFiniteNumber(clip.startMs);
+            const rawEndMs = toFiniteNumber(clip.endMs);
+            if (!Number.isFinite(rawStartMs) || rawStartMs < 0 || !Number.isFinite(rawEndMs) || rawEndMs <= rawStartMs) {
+                return null;
+            }
+
+            const normalized = createHighlightClipDraft({
+                startMs: rawStartMs,
+                endMs: rawEndMs,
+                durationMs,
+                title: clip.title || `Highlight ${index + 1}`
+            }, options);
+            if (!normalized) return null;
+
+            return {
+                title: normalized.title || `Highlight ${index + 1}`,
+                startMs: normalized.startMs,
+                endMs: normalized.endMs,
+                order: toFiniteNumber(clip.order ?? clip.sortOrder ?? clip.sequence ?? clip.rank) ?? index,
+                index
+            };
+        })
+        .filter(Boolean)
+        .sort((a, b) => (a.order - b.order) || (a.startMs - b.startMs) || (a.index - b.index))
+        .map(({ title, startMs, endMs }) => ({ title, startMs, endMs }));
+}
+
 export function normalizeGameRecapHighlightClips(game, options = {}) {
     const durationMs = toFiniteNumber(options.durationMs);
     const recorded = hasCompletedReplayLifecycle(game) ? getRecordedReplayConfig(game) : null;
@@ -740,13 +785,14 @@ export function normalizeGameClipRecords(game, { players = [], includeHidden = f
         .sort((a, b) => b.createdAtMs - a.createdAtMs || a.title.localeCompare(b.title));
 }
 
-export function buildHighlightShareUrl({ origin, pathname = '/live-game.html', teamId, gameId, startMs, endMs }) {
+export function buildHighlightShareUrl({ origin, pathname = '/live-game-overlay.html', teamId, gameId, startMs, endMs }) {
     const url = new URL(pathname, origin);
     url.searchParams.set('teamId', teamId);
     url.searchParams.set('gameId', gameId);
     url.searchParams.set('replay', 'true');
     url.searchParams.set('clipStart', `${Math.max(0, toFiniteNumber(startMs) || 0)}`);
     url.searchParams.set('clipEnd', `${Math.max(0, toFiniteNumber(endMs) || 0)}`);
+    if (url.hostname === 'share.allplays.ai' && url.pathname === '/watch') url.searchParams.set('overlay', 'true');
     return url.toString();
 }
 

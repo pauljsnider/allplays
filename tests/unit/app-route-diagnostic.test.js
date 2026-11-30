@@ -89,6 +89,55 @@ describe('authenticated smoke failure diagnostics', () => {
         }
     });
 
+    it('distinguishes the Messages inbox alert from exact chat-pane errors without leaking text', async () => {
+        const page = mockPage();
+        const sensitive = 'private-fixture-team';
+        const invisible = { isVisible: async () => false, first() { return this; } };
+        const visible = { isVisible: async () => true, first() { return this; } };
+        const rawText = vi.fn(() => { throw Error('Diagnostics must not read page text'); });
+        page.url = () => `https://allplays.ai/app/#/messages/${sensitive}?q=private-fixture-query`;
+        page.getByText = (text) => text === 'Messages couldn’t load' ? visible : invisible;
+        page.getByRole = (role) => role === 'alert' ? visible : invisible;
+        page.locator = (selector) => selector === '.chat-window' ? {
+            ...visible,
+            locator: () => invisible,
+            getByRole: (role, options) => role === 'button' && options.name === 'Retry' ? visible : invisible,
+            getByText: (text) => text === 'You do not have access to this team chat.' ? visible : invisible,
+            innerText: rawText, textContent: rawText
+        } : invisible;
+
+        const { data, text } = await captureResponses([], { page, baseline: false, includeApiFailures: true });
+        expect(data.route).toBe('/messages/:id');
+        expect(data.state.alert).toBe(true);
+        expect(data.state.messages).toEqual({ composerVisible: false, inboxLoadError: true,
+            chatRetryVisible: true, accessDenied: true, teamUnavailable: false,
+            contextTimedOut: false, conversationReadError: false });
+        expect(text).not.toMatch(/private-fixture-team|private-fixture-query|You do not have access|https:/i);
+        expect(rawText).not.toHaveBeenCalled();
+    });
+
+    it('identifies resource packet failures without recording private request data', async () => {
+        const { data, text } = await captureResponses([mockResponse({
+            url: 'https://us-central1-game-flow-c6311.cloudfunctions.net/resourcePacketsQuery?player=PRIVATE', status: 401, type: 'fetch'
+        })], { baseline: false, includeApiFailures: true });
+        expect(data.events[0]).toMatchObject({ service: 'firebase-functions', endpoint: 'resourcePacketsQuery', status: 401 });
+        expect(text).not.toContain('PRIVATE');
+    });
+
+    it('classifies production callable failures without exposing unknown paths or credentials', async () => {
+        const urls = [
+            'https://us-central1-game-flow-c6311.cloudfunctions.net/listManagedTeams?token=PRIVATE',
+            'https://us-central1-game-flow-c6311.cloudfunctions.net/PRIVATE',
+            'https://us-central1-game-flow-c6311.cloudfunctions.net/listManagedTeams/PRIVATE',
+            'https://private-project.cloudfunctions.net/listManagedTeams',
+            'https://firebaseappcheck.googleapis.com/PRIVATE'
+        ];
+        const { data, text } = await captureResponses(urls.map((url) => mockResponse({ url, status: 401, type: 'fetch' })), { baseline: false, includeApiFailures: true });
+        expect(data.events.map((event) => event.service)).toEqual(['firebase-functions', 'firebase-functions', 'firebase-functions', '[other-service]', 'firebase-app-check']);
+        expect(data.events.map((event) => event.endpoint)).toEqual(['listManagedTeams', '[other-endpoint]', '[other-endpoint]', '[other-endpoint]', '[other-endpoint]']);
+        expect(text).not.toMatch(/PRIVATE|private-project|token=|cloudfunctions\.net|https:/);
+    });
+
     it('records opt-in API/media failure categories without private request data', async () => {
         const targets = [
             ['identitytoolkit.googleapis.com', 'firebase-auth', 'fetch'],

@@ -23,7 +23,7 @@ describe('marketing pages integration', () => {
             expect(html).toContain('id="hero-cta"');
             expect(html).toContain("renderHeader(document.getElementById('header-container'), null)");
             expect(html).toContain("import { bootHomepage } from './js/homepage-boot.js?v=1'");
-            expect(html).toContain('./js/homepage.js?v=5');
+            expect(html).toContain('./js/homepage.js?v=6');
             expect(html).toContain('./js/public-homepage-games.js?v=2');
             // auth.js must be imported dynamically (not statically at the top of the module) so the header
             // still renders when Firebase is unavailable (e.g. localhost); a static import throws and blanks the page.
@@ -95,5 +95,23 @@ describe('marketing pages integration', () => {
         expect(html).not.toContain("location.replace('/app')");
         expect(html).toContain("renderHeader(document.getElementById('header-container'), null);");
         expect(html).toContain('.catch(() => {');
+    });
+});
+
+describe('TV marketing availability boundaries', () => {
+    it('keeps the concept separate from install availability and links real existing destinations', () => {
+        const home = read('index.html');
+        const app = read('app.html');
+        expect(home).toContain('Roku experience · In development');
+        expect(home).toContain('Concept preview · Illustrative game imagery');
+        expect(home).toContain('href="app.html#platforms"');
+        expect(app).toContain('id="platforms"');
+        const roku = app.match(/<article id="roku-availability"[\s\S]*?<\/article>/)[0];
+        expect(roku).toContain('Not yet publicly available');
+        expect(roku).not.toMatch(/<a\b/);
+        expect(home + app).not.toMatch(/channelstore\.roku\.com|my\.roku\.com/);
+        expect(app).toContain('iPhone or Android browser.');
+        expect(app).not.toMatch(/App Store|Google Play|Free to download/);
+        expect((app.match(/href="\/app\/#\/auth\?mode=signup"/g) || [])).toHaveLength(3);
     });
 });
