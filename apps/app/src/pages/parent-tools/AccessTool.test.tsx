@@ -11,7 +11,8 @@ const accessServiceMocks = vi.hoisted(() => ({
     loadParentAccessTeam: vi.fn(),
     discoverParentAccessTeams: vi.fn(),
     loadParentAccessPlayers: vi.fn(),
-    submitParentAccessRequest: vi.fn()
+    submitParentAccessRequest: vi.fn(),
+    cancelParentAccessRequest: vi.fn()
 }));
 
 vi.mock('../../lib/parentToolsAccessService', () => accessServiceMocks);
@@ -525,5 +526,33 @@ describe('AccessTool manual public team discovery', () => {
 
         expect(view.queryByRole('option', { name: 'Bears' })).toBeNull();
         expect(view.getByRole('option', { name: 'Search or browse teams' })).toBeTruthy();
+    });
+
+    it('renders Cancel request only for pending requests and removes the cancelled item on refresh (#4436)', async () => {
+        accessServiceMocks.loadParentAccessModel
+            .mockResolvedValueOnce({
+                requests: [
+                    { id: 'parent-1__player-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' },
+                    { id: 'parent-1__player-2', teamId: 'team-2', teamName: 'Wolves', playerId: 'player-2', playerName: 'Sam Wing', relation: 'Parent', status: 'approved' }
+                ]
+            })
+            .mockResolvedValueOnce({
+                requests: [
+                    { id: 'parent-1__player-2', teamId: 'team-2', teamName: 'Wolves', playerId: 'player-2', playerName: 'Sam Wing', relation: 'Parent', status: 'approved' }
+                ]
+            });
+        accessServiceMocks.cancelParentAccessRequest.mockResolvedValue({ success: true, requestId: 'parent-1__player-1' });
+
+        const view = renderTool('');
+
+        const cancelButton = await view.findByRole('button', { name: 'Cancel request for Pat Star' });
+        expect(view.queryByRole('button', { name: 'Cancel request for Sam Wing' })).toBeNull();
+
+        fireEvent.click(cancelButton);
+
+        await waitFor(() => expect(accessServiceMocks.cancelParentAccessRequest).toHaveBeenCalledWith('team-1', 'parent-1__player-1', 'parent-1'));
+        await waitFor(() => expect(view.getByText('Access request cancelled.')).toBeTruthy());
+        expect(view.queryByText('Pat Star')).toBeNull();
+        expect(view.getByText('Sam Wing')).toBeTruthy();
     });
 });

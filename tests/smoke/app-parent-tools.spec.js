@@ -389,6 +389,11 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                     window.__accessRequests.push({ teamId, playerId, relation });
                     return { success: true };
                 }
+                export async function cancelParentAccessRequest(teamId, requestId) {
+                    window.__cancelledAccessRequests = window.__cancelledAccessRequests || [];
+                    window.__cancelledAccessRequests.push({ teamId, requestId });
+                    return { success: true, requestId };
+                }
             `
         });
     });
