@@ -39,7 +39,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('stored image URL rules en
             projectId: `allplays-stored-xss-media-${Date.now()}`,
             firestore: { rules }
         });
-    }, 30000);
+    }, 60000);
 
     beforeEach(async () => {
         await testEnv.clearFirestore();
@@ -301,5 +301,62 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('stored image URL rules en
             diagramUrls: ['https://legacy.example/diagram.png', trustedDiagram]
         }));
         await assertSucceeds(updateDoc(legacyRef, { diagramUrls: [trustedDiagram] }));
+    });
+
+    it('enforces safe HTTP/HTTPS clip URLs and bounds on athleteProfiles create and update while preserving public/private reads (#4911)', async () => {
+        const db = testEnv.authenticatedContext('owner-1', {
+            email: 'owner@example.com',
+            email_verified: true
+        }).firestore();
+        const anonDb = testEnv.unauthenticatedContext().firestore();
+
+        const validRef = doc(db, 'athleteProfiles/profile-valid');
+        await assertSucceeds(setDoc(validRef, {
+            parentUserId: 'owner-1',
+            privacy: 'public',
+            clips: []
+        }));
+        await assertSucceeds(updateDoc(validRef, {
+            clips: [
+                { source: 'external', mediaType: 'link', title: 'Hudl Highlight', url: 'https://www.hudl.com/video/123' },
+                { source: 'upload', mediaType: 'video', title: 'Hosted Clip', url: trustedDiagram }
+            ]
+        }));
+        await assertSucceeds(getDoc(doc(anonDb, 'athleteProfiles/profile-valid')));
+
+        const privateRef = doc(db, 'athleteProfiles/profile-private');
+        await assertSucceeds(setDoc(privateRef, {
+            parentUserId: 'owner-1',
+            privacy: 'private'
+        }));
+        await assertFails(getDoc(doc(anonDb, 'athleteProfiles/profile-private')));
+
+        const unsafeUrls = [
+            'javascript:alert(1)',
+            'data:text/html,<script>alert(1)</script>',
+            '//evil.example/clip',
+            'https://user:pass@evil.example/clip',
+            'https://example.com/clip\nnewline',
+            'ftp://example.com/clip.mp4'
+        ];
+        for (const [idx, badUrl] of unsafeUrls.entries()) {
+            await assertFails(setDoc(doc(db, `athleteProfiles/profile-bad-create-${idx}`), {
+                parentUserId: 'owner-1',
+                privacy: 'public',
+                clips: [{ source: 'external', mediaType: 'link', title: 'Bad', url: badUrl }]
+            }));
+            await assertFails(updateDoc(validRef, {
+                clips: [{ source: 'upload', mediaType: 'video', title: 'Bad Update', url: badUrl }]
+            }));
+        }
+
+        await assertFails(updateDoc(validRef, {
+            clips: Array.from({ length: 11 }, (_, i) => ({
+                source: 'external',
+                mediaType: 'link',
+                title: `Clip ${i}`,
+                url: `https://example.com/clip-${i}`
+            }))
+        }));
     });
 });
