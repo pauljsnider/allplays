@@ -354,7 +354,6 @@
         import {
             getParentDashboardData,
             listParentRegistrationApplicationsPage,
-            redeemParentInvite,
             getTeam,
             getTeams,
             getPlayers,
@@ -388,8 +387,8 @@
             listFamilyShareTokens,
             revokeFamilyShareToken,
             updateFamilyShareTokenCalendars
-        } from './js/db.js?v=4433206';
-        import { renderHeader, renderFooter, escapeHtml, fetchAndParseCalendar, extractOpponent, isPracticeEvent, expandRecurrence, getCalendarEventTrackingId, isTrackedCalendarEvent } from './js/utils.js?v=443382';
+        } from './js/db.js?v=4433217';
+        import { renderHeader, renderFooter, escapeHtml, fetchAndParseCalendar, extractOpponent, isPracticeEvent, expandRecurrence, getCalendarEventTrackingId, isTrackedCalendarEvent } from './js/utils.js?v=443393';
         import {
             getIncentiveRules,
             saveIncentiveRule as saveIncentiveRuleFn,
@@ -406,11 +405,11 @@
             renderRuleBuilder,
             getCapSetting,
             saveCapSetting as saveCapSettingFn,
-        } from './js/parent-incentives.js?v=9';
-        import { functions, httpsCallable } from './js/firebase.js?v=33';
-        import { requireAuth, checkAuth } from './js/auth.js?v=4433210';
-        import { assertCompletePlayerStatEvidence, loadCompletePlayerStatsForGames } from './js/diamond-legacy-game-context.js?v=1';
-        import { hasReplayVideoEvidence, resolveScheduleWatchCta } from './js/schedule-watch-cta.js?v=3';
+        } from './js/parent-incentives.js?v=11';
+        import { functions, httpsCallable } from './js/firebase.js?v=4433197';
+        import { requireAuth, checkAuth } from './js/auth.js?v=4433222';
+        import { assertCompletePlayerStatEvidence, loadCompletePlayerStatsForGames } from './js/diamond-legacy-game-context.js?v=3';
+        import { hasReplayVideoEvidence, resolveScheduleWatchCta } from './js/schedule-watch-cta.js?v=4';
         import {
             resolvePracticePacketSessionIdForEvent as resolvePracticePacketSessionIdForEventBase,
             resolvePracticePacketContextForEvent as resolvePracticePacketContextForEventBase,
@@ -425,9 +424,9 @@
         import { resolveSelectedRideChildId, getRideOfferUiState, createRideRequestHandlers } from './js/parent-dashboard-rideshare-controls.js?v=2';
         import { applyRsvpHydration } from './js/rsvp-hydration.js?v=1';
         import { handleParentTeamFeeCheckoutClick, renderParentTeamFees } from './js/parent-dashboard-fees.js?v=7';
-        import { initiateTeamFeeCheckout } from './js/stripe-service.js?v=8';
-        import { renderFamilyPlanSection } from './js/family-plan.js?v=12';
-        import { buildAppJoinUrl } from './js/join-code.js?v=2';
+        import { initiateTeamFeeCheckout } from './js/stripe-service.js?v=10';
+        import { renderFamilyPlanSection } from './js/family-plan.js?v=15';
+        import { buildAppJoinUrl } from './js/join-code.js?v=3';
         import { buildAvailabilityNoteRows, formatAvailabilityCutoff, isAvailabilityLocked, normalizeAvailabilityPreferences } from './js/availability-preferences.js?v=1';
 
         const paymentsEnabled = window.__ALLPLAYS_CONFIG__?.paymentsEnabled === true;
@@ -1607,27 +1606,11 @@
                 queueParentDashboardHydration(data.children, user.uid);
 
                 // Redeem Code Logic
-                document.getElementById('redeem-code-btn').addEventListener('click', async () => {
+                document.getElementById('redeem-code-btn').addEventListener('click', () => {
                     const code = document.getElementById('redeem-code-input').value.trim();
                     if(!code) return alert('Please enter a code');
 
-                    const btn = document.getElementById('redeem-code-btn');
-                    const originalText = btn.textContent;
-                    btn.textContent = 'Processing...';
-                    btn.disabled = true;
-
-                    try {
-                        console.log('[parent-dashboard] redeem click', { code });
-                        await redeemParentInvite(user.uid, code);
-                        console.log('[parent-dashboard] redeem completed successfully');
-                        alert('Player added successfully!');
-                        location.reload();
-                    } catch (e) {
-                        console.error('[parent-dashboard] redeem error', e);
-                        alert('Error: ' + e.message);
-                        btn.textContent = originalText;
-                        btn.disabled = false;
-                    }
+                    location.assign(`/app/#/accept-invite?code=${encodeURIComponent(code)}`);
                 });
                 document.getElementById('request-team-select')?.addEventListener('change', async () => {
                     try {

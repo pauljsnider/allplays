@@ -1,3 +1,7 @@
+import * as statVisibility from '../../js/stat-leaderboards.js';
+import * as liveAggregateStats from '../../js/live-aggregate-stats.js';
+import * as liveAggregatePersistence from '../../js/live-aggregate-persistence.js';
+import { getTeamScorePair } from '../../js/season-record.js';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { hydrateOpponentStats } from '../../js/live-tracker-opponent-stats.js';
@@ -140,7 +144,10 @@ function replaceNamedImportByModulePath(source, modulePath, replacement) {
 function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.js', import.meta.url), 'utf8')) {
   const authHook = `checkAuth(async (user) => {\n  if (!user) {\n    window.location.href = 'login.html';\n    return;\n  }\n  currentUser = user;\n  await init();\n});`;
 
-  let rewritten = source;
+  source = source.replace(/import[^;]+from '\.\/stat-leaderboards\.js[^']*';/, 'const { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } = deps.statVisibility;');
+  source = source.replace(/import[^;]+from '\.\/live-aggregate-stats\.js[^']*';/, 'const { getLiveStatsEpoch, readLiveStatsForWrite } = deps.liveAggregateStats;')
+    .replace(/import[^;]+from '\.\/live-aggregate-persistence\.js[^']*';/, 'const { persistLiveAggregateSnapshot, persistLiveEpochWrites, clearResetPrivateStats } = deps.liveAggregatePersistence;');
+  let rewritten = source.replace("import { getTeamScorePair } from './season-record.js';", `const getTeamScorePair = ${getTeamScorePair.toString()};`);
   rewritten = replaceNamedImportByModulePath(
     rewritten,
     './db.js',
@@ -173,7 +180,7 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
   );
   rewritten = replaceNamedImportByModulePath(
     rewritten,
-    './vendor/firebase-ai.js',
+    './firebase-ai.js',
     'const { getAI, getGenerativeModel, GoogleAIBackend } = deps.firebaseAi;'
   );
   rewritten = replaceNamedImportByModulePath(
@@ -303,6 +310,7 @@ async function bootLiveTracker({
   const scheduledTimeouts = new Map();
   let nextTimeoutId = 1;
   const deps = {
+    liveAggregateStats, liveAggregatePersistence, statVisibility,
     db: {
       getTeam: async () => ({}),
       getTeams: async () => [],
@@ -481,12 +489,12 @@ describe('live tracker opponent stats harness', () => {
   it('rewrites module imports when cache-buster versions and formatting change', () => {
     const source = readFileSync(new URL('../../js/live-tracker.js', import.meta.url), 'utf8')
       .replace(
-        "import { getTeam, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, deleteDoc, query, broadcastLiveEvent, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433203';",
-        "import {\n  getTeam,\n  getTeams,\n  getGame,\n  getPlayers,\n  getConfigs,\n  updateGame,\n  collection,\n  getDocs,\n  deleteDoc,\n  query,\n  broadcastLiveEvent,\n  subscribeLiveChat,\n  postLiveChatMessage,\n  setGameLiveStatus\n} from './db.js?v=4433203';"
+        "import { getTeam, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, deleteDoc, query, broadcastLiveEvent, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433217';",
+        "import {\n  getTeam,\n  getTeams,\n  getGame,\n  getPlayers,\n  getConfigs,\n  updateGame,\n  collection,\n  getDocs,\n  deleteDoc,\n  query,\n  broadcastLiveEvent,\n  subscribeLiveChat,\n  postLiveChatMessage,\n  setGameLiveStatus\n} from './db.js?v=4433217';"
       )
-      .replace('./firebase.js?v=33', './firebase.js?v=33')
-      .replace('./utils.js?v=443382', './utils.js?v=443382')
-      .replace('./auth.js?v=4433207', './auth.js?v=4433207');
+      .replace('./firebase.js?v=4433197', './firebase.js?v=4433197')
+      .replace('./utils.js?v=443393', './utils.js?v=443393')
+      .replace('./auth.js?v=4433222', './auth.js?v=4433222');
 
     const rewritten = buildModuleSource(source);
 

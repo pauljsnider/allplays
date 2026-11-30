@@ -15,7 +15,7 @@ import {
     getTelemetryRouteDaily,
     getTelemetryEventDaily,
     getTelemetrySessions
-} from './db.js?v=4433206';
+} from './db.js?v=4433217';
 import {
     db,
     collection,
@@ -29,10 +29,11 @@ import {
     startAfter,
     updateDoc,
     serverTimestamp
-} from './firebase.js?v=33';
-import { renderHeader, renderFooter, escapeHtml } from './utils.js?v=443382';
-import { checkAuth } from './auth.js?v=4433210';
-import { DEFAULT_ADMIN_PAGE_SIZE, buildBoundedAdminDashboardScope, loadAdminCollectionPage, loadInitialAdminBootstrap } from './admin-bootstrap.js?v=2';
+} from './firebase.js?v=4433197';
+import { renderHeader, renderFooter, escapeHtml } from './utils.js?v=443393';
+import { checkAuth } from './auth.js?v=4433222';
+import { DEFAULT_ADMIN_PAGE_SIZE, buildBoundedAdminDashboardScope, loadAdminCollectionPage, loadInitialAdminBootstrap } from './admin-bootstrap.js?v=3';
+import { loadTelemetryOnTabActivation, reloadTelemetryDashboard } from './admin-telemetry-lazy-load.js?v=1';
 import {
     adminRegistrationDefaults,
     buildAdminRegistrationFormPayload,
@@ -59,7 +60,7 @@ import {
     normalizeAdminTeamSearchTerm,
     resolveAdminTeamSearchResult,
     searchAdminTeams
-} from './admin-team-search.js?v=7';
+} from './admin-team-search.js?v=9';
 import {
     createDebouncedAdminUserSearch,
     normalizeAdminSearchTerm,
@@ -72,7 +73,7 @@ import {
     formatPerformanceDuration,
     formatPerformanceValue
 } from './telemetry-performance.js?v=4';
-import { createAdminPremiumAccessControl } from './admin-premium-access-control.js?v=7';
+import { createAdminPremiumAccessControl } from './admin-premium-access-control.js?v=9';
 
 let allTeams = [];
 let allUsers = [];
@@ -343,10 +344,9 @@ async function loadData() {
         officialUserLookup = new Map();
         officialsByTeamId = new Map();
 
-        const { teamsPage, usersPage, telemetryPromise } = await loadInitialAdminBootstrap({
+        const { teamsPage, usersPage } = await loadInitialAdminBootstrap({
             getTeamsPage: getAdminTeamsPage,
-            getUsersPage: getAdminUsersPage,
-            loadTelemetryData
+            getUsersPage: getAdminUsersPage
         });
 
         setTeamsPage(teamsPage.teams, teamsPage.nextCursor);
@@ -356,12 +356,6 @@ async function loadData() {
             teams: teamsPage.teams,
             users: usersPage.users
         });
-        telemetryPromise.then(() => {
-            if (activeTab === 'telemetry') {
-                updateTelemetryDashboard();
-            }
-        });
-
         updateDashboard();
         renderTeams(getVisibleTeams());
         renderUsers(allUsers);
@@ -653,7 +647,7 @@ function updateDashboard() {
                     <p class="text-xs text-gray-500">${escapeHtml(team.sport || 'Unknown')} • ${team.createdAt?.toDate ? team.createdAt.toDate().toLocaleDateString() : 'Unknown date'}</p>
                 </div>
             </div>
-            <a href="edit-team.html?teamId=${team.id}" class="text-xs text-indigo-600 hover:text-indigo-800">View →</a>
+            <a href="edit-team.html?teamId=${encodeURIComponent(team.id)}" class="text-xs text-indigo-600 hover:text-indigo-800">View →</a>
         </div>
     `).join('');
 
@@ -1941,10 +1935,12 @@ async function handleTabChange(tab) {
         renderCurrentUsersView();
         return;
     }
-    if (tab === 'telemetry' && !telemetryState.loaded && !telemetryState.loading) {
-        await loadTelemetryData();
-        updateTelemetryDashboard();
-    }
+    await loadTelemetryOnTabActivation({
+        tab,
+        telemetryState,
+        loadTelemetryData,
+        updateTelemetryDashboard
+    });
 }
 
 function setupTabs() {
@@ -1999,13 +1995,11 @@ function setupSearch() {
     const telemetryPageFilter = document.getElementById('telemetry-page-filter');
 
     telemetryRange?.addEventListener('change', async () => {
-        await loadTelemetryData();
-        updateTelemetryDashboard();
+        await reloadTelemetryDashboard({ loadTelemetryData, updateTelemetryDashboard });
     });
 
     telemetryRefresh?.addEventListener('click', async () => {
-        await loadTelemetryData();
-        updateTelemetryDashboard();
+        await reloadTelemetryDashboard({ loadTelemetryData, updateTelemetryDashboard });
     });
 
     telemetryEventFilter?.addEventListener('change', renderTelemetryEventsTable);

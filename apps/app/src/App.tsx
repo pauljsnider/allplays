@@ -40,6 +40,7 @@ const TeamRegistrationReview = lazyNamedPage(() => import('./pages/TeamRegistrat
 const TeamRegistrationForms = lazyNamedPage(() => import('./pages/TeamRegistrationForms'), 'TeamRegistrationForms');
 const PlayerDetail = lazyNamedPage(() => import('./pages/PlayerDetail'), 'PlayerDetail');
 const PrivateAiChat = lazyNamedPage(() => import('./pages/PrivateAiChat'), 'PrivateAiChat');
+const McpActionReview = lazyNamedPage(() => import('./pages/McpActionReview'), 'McpActionReview');
 const Profile = lazyNamedPage(() => import('./pages/Profile'), 'Profile');
 const FriendProfile = lazyNamedPage(() => import('./pages/FriendProfile'), 'FriendProfile');
 const PublicTeamsBrowse = lazyNamedPage(() => import('./pages/PublicTeamsBrowse'), 'PublicTeamsBrowse');
@@ -58,6 +59,8 @@ const TeamDetail = lazyNamedPage(() => import('./pages/TeamDetail'), 'TeamDetail
 const TeamSettings = lazyNamedPage(() => import('./pages/TeamSettings'), 'TeamSettings');
 const TeamCertificates = lazyNamedPage(() => import('./pages/TeamCertificates'), 'TeamCertificates');
 const TeamDrills = lazyNamedPage(() => import('./pages/TeamDrills'), 'TeamDrills');
+const PlayerResourcePackets = lazyNamedPage(() => import('./pages/PlayerResourcePackets'), 'PlayerResourcePackets');
+const ResourcePackets = lazyNamedPage(() => import('./pages/ResourcePackets'), 'ResourcePackets');
 const TeamFees = lazyNamedPage(() => import('./pages/TeamFees'), 'TeamFees');
 const TeamMedia = lazyNamedPage(() => import('./pages/TeamMedia'), 'TeamMedia');
 const Teams = lazyNamedPage(() => import('./pages/Teams'), 'Teams');
@@ -379,6 +382,14 @@ export default function App() {
           }
         />
         <Route
+          path="/ai/mcp/:requestId"
+          element={
+            <Protected auth={auth}>
+              <McpActionReview key={auth.user?.uid} auth={auth} />
+            </Protected>
+          }
+        />
+        <Route
           path="/ai"
           element={
             <Protected auth={auth}>
@@ -448,6 +459,9 @@ export default function App() {
             </Protected>
           }
         />
+        <Route path="/practice-resources" element={<Protected auth={auth}><PlayerResourcePackets auth={auth} /></Protected>} />
+        <Route path="/players/:teamId/:playerId/resources" element={<Protected auth={auth}><PlayerResourcePackets auth={auth} /></Protected>} />
+        <Route path="/teams/:teamId/resources" element={<Protected auth={auth}><ResourcePackets auth={auth} /></Protected>} />
         <Route
           path="/teams/:teamId/drills"
           element={
@@ -660,6 +674,10 @@ function Protected({ auth, children }: { auth: AuthState; children: ReactNode })
   }
 
   if (!auth.user) {
+    const assignmentDestination = location.pathname === '/practice-resources'
+      || /^\/players\/[^/]+\/[^/]+\/resources$/.test(location.pathname)
+      || /^\/ai\/mcp\/[a-f0-9-]{36}$/.test(location.pathname);
+    if (assignmentDestination) return <Navigate to={`/auth?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
     return <Navigate to="/auth" replace />;
   }
 

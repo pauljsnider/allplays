@@ -166,7 +166,8 @@ const {
   buildGameReportShareMetadata,
   buildLiveGameShareHtml,
   buildLiveGameShareMetadata,
-  buildLiveGameShareParams
+  buildLiveGameShareParams,
+  resolveLiveGameShareViewer
 } = require('./live-game-share-preview-core.cjs');
 const {
   buildPlayerShareHtml,
@@ -380,6 +381,7 @@ const {
 } = require('./friend-invite-redemption-core.cjs');
 const { hasTeamAdminAccess } = require('./team-admin-access-core.cjs');
 const { createRedeemAdminInviteHandler } = require('./admin-invite-redemption-core.cjs');
+const { createRedeemParentInviteHandler } = require('./parent-invite-redemption-core.cjs');
 const {
   serializeManagedTeamDocument,
   serializeManagedTeamProfile,
@@ -507,7 +509,7 @@ const {
   appendUniqueValue,
   buildAutoAcceptedParentLink
 } = require('./parent-invite-auto-link-core.cjs');
-const { resolveAuthenticatedFamilyInviteEmail } = require('./family-invite-identity-core.cjs');
+const { resolveAuthenticatedFamilyInviteIdentity } = require('./family-invite-identity-core.cjs');
 const { createParentInviteHandler } = require('./parent-invite-creation-core.cjs');
 const { createCoParentInviteHandler } = require('./co-parent-invite-core.cjs');
 const { createNativeWebAuthTokenHandler } = require('./native-web-auth-token-core.cjs');
@@ -530,6 +532,28 @@ if (admin.apps.length === 0) {
 }
 
 const firestore = admin.firestore();
+const { createResourcePacketHandlers } = require('./resource-packets-handlers.cjs');
+const { createResourcePacketTriggers } = require('./resource-packets-triggers.cjs');
+const { cleanupResourcePacketAccount } = require('./resource-packets-deletion.cjs');
+const resourcePacketsEnabled = () => process.env.RESOURCE_PACKETS_ENABLED === 'true';
+const resourcePacketHandlers = createResourcePacketHandlers({ functions, db: firestore, auth: admin.auth(), enabled: resourcePacketsEnabled });
+exports.resourcePacketsCommand = resourcePacketHandlers.command;
+exports.resourcePacketsQuery = resourcePacketHandlers.query;
+const resourcePacketTriggers = createResourcePacketTriggers({
+  functions,
+  db: firestore, auth: admin.auth(), enabled: resourcePacketsEnabled,
+  resolveTargets: (teamId, uids, actorUid) => getTargetsForCategoryUserIds(teamId, 'practice', uids, actorUid),
+  dispatch: ({ teamId, assignmentId, deliveryId, targets, beforeEffects }) => sendDirectTargetsNotification({
+    teamId, targets, category: 'practice', title: 'New video assignment',
+    body: 'Open your assignment. Opening each video completes the item.',
+    appRouteOverride: `/practice-resources?teamId=${encodeURIComponent(teamId)}&assignmentId=${encodeURIComponent(assignmentId)}`,
+    linkOverride: `https://allplays.ai/app/#/practice-resources?teamId=${encodeURIComponent(teamId)}&assignmentId=${encodeURIComponent(assignmentId)}`,
+    deliveryIdempotencyKey: deliveryId, requireCanonicalTeamAccess: true, beforeEffects
+  })
+});
+exports.resourcePacketPublished = resourcePacketTriggers.published;
+exports.resourcePacketAccountDeleted = resourcePacketTriggers.accountDeleted;
+
 const assertSensitiveEmailVerified = createVerifiedEmailSensitiveActionGuard({
   firestore,
   HttpsError: functions.https.HttpsError,
@@ -4250,9 +4274,10 @@ const autoAcceptParentInviteHandler = createAutoAcceptParentInviteHandler({
 
 const inviteEmailOnCreateHandler = createInviteEmailOnCreateHandler({
   shouldQueueInviteEmail: shouldQueueInviteEmailOnCreate,
-  autoLinkParentInvite: (codeId, generatedBy) => autoAcceptParentInviteHandler(
+  getIssuerAuthUser: (uid) => admin.auth().getUser(uid),
+  autoLinkParentInvite: (codeId, context) => autoAcceptParentInviteHandler(
     { codeId },
-    { auth: { uid: generatedBy, token: {} } }
+    context
   ),
   loadLatestInvite: async (snapshot) => {
     const latestSnapshot = await snapshot.ref.get();
@@ -5251,143 +5276,31 @@ const createCoParentInviteCallableHandler = createCoParentInviteHandler({
 
 exports.createCoParentInvite = functions.https.onCall(createCoParentInviteCallableHandler);
 
-function assertFamilyInviteRecipientEmail(codeData, signedInEmail) {
+function assertFamilyInviteRecipientEmail(codeData, signedInEmail, emailVerified) {
   const invitedEmail = normalizeParentInviteEmail(codeData?.email);
-  if (invitedEmail && !signedInEmail) {
+  if (invitedEmail && signedInEmail && invitedEmail !== signedInEmail) {
+    throw new functions.https.HttpsError('permission-denied', `This invite was sent to ${invitedEmail}. Sign in with that email to accept it.`);
+  }
+  if (invitedEmail && (!signedInEmail || emailVerified !== true)) {
     throw new functions.https.HttpsError(
       'permission-denied',
       'Verify your email before accepting this family invite.',
       { reason: 'email-verification-required' }
     );
   }
-  if (invitedEmail && invitedEmail !== signedInEmail) {
-    throw new functions.https.HttpsError('permission-denied', `This invite was sent to ${invitedEmail}. Sign in with that email to accept it.`);
-  }
 }
 
-exports.redeemParentInvite = functions.https.onCall(async (data, context) => {
-  if (!context.auth?.uid) {
-    throw new functions.https.HttpsError('unauthenticated', 'Sign in before accepting a parent invite.');
-  }
-
-  const userId = normalizeFirestoreId(data?.userId || context.auth.uid, 'userId');
-  if (userId !== context.auth.uid) {
-    throw new functions.https.HttpsError('permission-denied', 'You can only accept an invite for your own account.');
-  }
-
-  const code = String(data?.code || '').trim().toUpperCase();
-  if (!code) {
-    throw new functions.https.HttpsError('invalid-argument', 'Access code is required.');
-  }
-
-  const signedInEmail = await resolveAuthenticatedFamilyInviteEmail({
-    auth: context.auth,
-    getUser: (uid) => admin.auth().getUser(uid)
-  });
-
-  const codeQuerySnap = await firestore.collection('accessCodes').where('code', '==', code).limit(1).get();
-  if (codeQuerySnap.empty) {
-    throw new functions.https.HttpsError('not-found', 'Parent invite could not be found.');
-  }
-
-  const codeRef = codeQuerySnap.docs[0].ref;
-  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail);
-  let responsePayload = null;
-
-  await firestore.runTransaction(async (transaction) => {
-    const latestCodeSnap = await transaction.get(codeRef);
-    if (!latestCodeSnap.exists) {
-      throw new functions.https.HttpsError('not-found', 'Parent invite could not be found.');
-    }
-
-    const codeData = latestCodeSnap.data() || {};
-    if (codeData.type !== 'parent_invite') {
-      throw new functions.https.HttpsError('failed-precondition', 'Not a parent invite code.');
-    }
-    if (codeData.used || codeData.revoked === true || codeData.status === 'removed') {
-      throw new functions.https.HttpsError('failed-precondition', 'Parent invite is no longer available.');
-    }
-    if (isParentInviteExpired(codeData.expiresAt)) {
-      throw new functions.https.HttpsError('failed-precondition', 'Parent invite has expired.');
-    }
-
-    assertFamilyInviteRecipientEmail(codeData, signedInEmail);
-
-    const teamId = normalizeFirestoreId(codeData.teamId, 'teamId');
-    const playerId = normalizeFirestoreId(codeData.playerId, 'playerId');
-    const userRef = firestore.doc(`users/${userId}`);
-    const teamRef = firestore.doc(`teams/${teamId}`);
-    const playerRef = firestore.doc(`teams/${teamId}/players/${playerId}`);
-    const privateProfileRef = firestore.doc(`teams/${teamId}/players/${playerId}/private/profile`);
-    const publicProfileRef = firestore.doc(`publicUserProfiles/${userId}`);
-
-    const [teamSnap, playerSnap, userSnap] = await Promise.all([
-      transaction.get(teamRef),
-      transaction.get(playerRef),
-      transaction.get(userRef)
-    ]);
-
-    if (!teamSnap.exists) {
-      throw new functions.https.HttpsError('not-found', 'Team not found.');
-    }
-    if (!playerSnap.exists) {
-      throw new functions.https.HttpsError('not-found', 'Player not found.');
-    }
-
-    const team = { id: teamSnap.id, ...(teamSnap.data() || {}) };
-    const player = { id: playerSnap.id, ...(playerSnap.data() || {}) };
-    const userData = userSnap.exists ? userSnap.data() || {} : {};
-    const parentLink = buildAutoAcceptedParentLink({ codeData: { ...codeData, teamId, playerId }, team, player });
-    const playerKey = `${teamId}::${playerId}`;
-    const now = admin.firestore.Timestamp.now();
-    const nextUserData = {
-      ...userData,
-      parentOf: appendUniqueParentLink(userData.parentOf, parentLink),
-      parentTeamIds: appendUniqueValue(userData.parentTeamIds, teamId),
-      parentPlayerKeys: appendUniqueValue(userData.parentPlayerKeys, playerKey),
-      roles: appendUniqueValue(userData.roles, 'parent')
-    };
-
-    transaction.set(userRef, {
-      parentOf: nextUserData.parentOf,
-      parentTeamIds: nextUserData.parentTeamIds,
-      parentPlayerKeys: nextUserData.parentPlayerKeys,
-      roles: nextUserData.roles
-    }, { merge: true });
-
-    transaction.set(publicProfileRef, buildTrustedPublicUserProfileProjectionPayload(nextUserData, {
-      trustedEmail: signedInEmail || null
-    }), { merge: true });
-
-    transaction.set(privateProfileRef, {
-      parents: admin.firestore.FieldValue.arrayUnion({
-        userId,
-        email: codeData.email || signedInEmail || 'pending',
-        relation: codeData.relation || null,
-        addedAt: now
-      })
-    }, { merge: true });
-
-    transaction.update(codeRef, {
-      used: true,
-      usedBy: userId,
-      usedAt: now,
-      status: 'accepted'
-    });
-
-    responsePayload = {
-      success: true,
-      codeId: latestCodeSnap.id,
-      teamId,
-      teamName: parentLink.teamName,
-      playerId,
-      playerName: parentLink.playerName,
-      playerNum: parentLink.playerNumber
-    };
-  });
-
-  return responsePayload;
+const redeemParentInviteHandler = createRedeemParentInviteHandler({
+  firestore,
+  getAuthUser: (uid) => admin.auth().getUser(uid),
+  getTimestamp: () => admin.firestore.Timestamp.now(),
+  arrayUnion: (value) => admin.firestore.FieldValue.arrayUnion(value),
+  HttpsError: functions.https.HttpsError,
+  normalizeFirestoreId,
+  buildPublicProfilePayload: buildTrustedPublicUserProfileProjectionPayload
 });
+
+exports.redeemParentInvite = functions.https.onCall(redeemParentInviteHandler);
 
 exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => {
   if (!context.auth?.uid) {
@@ -5404,7 +5317,7 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
     throw new functions.https.HttpsError('invalid-argument', 'Access code is required.');
   }
 
-  const signedInEmail = await resolveAuthenticatedFamilyInviteEmail({
+  const { email: signedInEmail, emailVerified } = await resolveAuthenticatedFamilyInviteIdentity({
     auth: context.auth,
     getUser: (uid) => admin.auth().getUser(uid)
   });
@@ -5415,7 +5328,7 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
   }
 
   const codeRef = codeQuerySnap.docs[0].ref;
-  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail);
+  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail, emailVerified);
   let responsePayload = null;
 
   await firestore.runTransaction(async (transaction) => {
@@ -5435,7 +5348,7 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
       throw new functions.https.HttpsError('failed-precondition', 'Household invite has expired.');
     }
 
-    assertFamilyInviteRecipientEmail(codeData, signedInEmail);
+    assertFamilyInviteRecipientEmail(codeData, signedInEmail, emailVerified);
 
     const teamId = normalizeFirestoreId(codeData.teamId, 'teamId');
     const playerId = normalizeFirestoreId(codeData.playerId, 'playerId');
@@ -5700,7 +5613,7 @@ exports.redeemCoParentInvite = functions.https.onCall(async (data, context) => {
     throw new functions.https.HttpsError('invalid-argument', 'Access code is required.');
   }
 
-  const signedInEmail = await resolveAuthenticatedFamilyInviteEmail({
+  const { email: signedInEmail, emailVerified } = await resolveAuthenticatedFamilyInviteIdentity({
     auth: context.auth,
     getUser: (uid) => admin.auth().getUser(uid)
   });
@@ -5711,7 +5624,7 @@ exports.redeemCoParentInvite = functions.https.onCall(async (data, context) => {
   }
 
   const codeRef = codeQuerySnap.docs[0].ref;
-  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail);
+  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail, emailVerified);
   let responsePayload = null;
 
   await firestore.runTransaction(async (transaction) => {
@@ -5731,7 +5644,7 @@ exports.redeemCoParentInvite = functions.https.onCall(async (data, context) => {
       throw new functions.https.HttpsError('failed-precondition', 'Co-parent invite has expired.');
     }
 
-    assertFamilyInviteRecipientEmail(codeData, signedInEmail);
+    assertFamilyInviteRecipientEmail(codeData, signedInEmail, emailVerified);
 
     const teamId = normalizeFirestoreId(codeData.teamId, 'teamId');
     const playerId = normalizeFirestoreId(codeData.playerId, 'playerId');
@@ -11934,7 +11847,7 @@ function buildNotificationLink({ category, teamId, gameId, eventId = null, batch
     return buildAppUrl(route, conversationId ? { conversationId } : {});
   }
   if (category === 'liveScore' && gameId) {
-    return `https://allplays.ai/live-game.html?teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(gameId)}`;
+    return `https://allplays.ai/live-game-overlay.html?teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(gameId)}`;
   }
   if (category === 'rsvp') {
     if (teamId && gameId) {
@@ -12443,64 +12356,99 @@ async function dispatchDueTeamMediaNotificationBatches(now = new Date(), options
   return summary;
 }
 
-async function getUserIdsByEmails(emails) {
+const NOTIFICATION_AUTH_GET_USERS_BATCH_SIZE = 100;
+
+function normalizeNotificationAuthEmail(email) {
+  return String(email || '').trim().toLowerCase();
+}
+
+function normalizeNotificationAuthUid(uid) {
+  const normalizedUid = String(uid || '').trim();
+  return normalizedUid
+    && normalizedUid.length <= 128
+    && !/[\u0000-\u001f\u007f]/.test(normalizedUid)
+    ? normalizedUid
+    : '';
+}
+
+async function getNotificationAuthUsersBatch(identifiers) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await admin.auth().getUsers(identifiers);
+    } catch (error) {
+      const code = String(error?.code || error?.errorInfo?.code || '').toLowerCase();
+      const retryable = [
+        'auth/internal-error',
+        'auth/network-request-failed',
+        'auth/too-many-requests',
+        'auth/service-unavailable',
+        'unavailable',
+        'deadline-exceeded'
+      ].some((candidate) => code === candidate || code.endsWith(`/${candidate}`));
+      if (!retryable || attempt === 2) {
+        const taggedError = error instanceof Error
+          ? error
+          : new Error(String(error || 'Firebase Auth user resolution failed.'));
+        taggedError.notificationAuthResolutionFailed = true;
+        throw taggedError;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50 * (2 ** attempt)));
+    }
+  }
+  return { users: [], notFound: [] };
+}
+
+async function resolveEnabledNotificationAuthIdentities({ emails = [], userIds = [] } = {}) {
   const uniqueEmails = Array.from(new Set(
     (Array.isArray(emails) ? emails : [])
-      .map((email) => String(email || '').trim().toLowerCase())
+      .map(normalizeNotificationAuthEmail)
+      .filter(isValidAuthEmail)
+  ));
+  const uniqueUserIds = Array.from(new Set(
+    (Array.isArray(userIds) ? userIds : [])
+      .map(normalizeNotificationAuthUid)
       .filter(Boolean)
   ));
-  if (!uniqueEmails.length) return [];
+  const identifiers = [
+    ...uniqueEmails.map((email) => ({ email })),
+    ...uniqueUserIds.map((uid) => ({ uid }))
+  ];
+  const usersByEmail = new Map();
+  const enabledUserIds = new Set();
 
-  const ids = new Set();
-  const lookupResults = await Promise.allSettled(
-    uniqueEmails.map((email) => admin.auth().getUserByEmail(email))
-  );
-  lookupResults.forEach((result) => {
-    if (
-      result.status === 'fulfilled'
-      && result.value?.uid
-      && result.value?.disabled !== true
-    ) {
-      ids.add(result.value.uid);
-    }
-  });
-  return Array.from(ids);
+  for (let offset = 0; offset < identifiers.length; offset += NOTIFICATION_AUTH_GET_USERS_BATCH_SIZE) {
+    const result = await getNotificationAuthUsersBatch(
+      identifiers.slice(offset, offset + NOTIFICATION_AUTH_GET_USERS_BATCH_SIZE)
+    );
+    (result.users || []).forEach((authUser) => {
+      const uid = normalizeNotificationAuthUid(authUser?.uid);
+      if (!uid || authUser?.disabled === true) return;
+      enabledUserIds.add(uid);
+      const email = normalizeNotificationAuthEmail(authUser?.email);
+      if (email) usersByEmail.set(email, authUser);
+    });
+  }
+
+  return { usersByEmail, enabledUserIds };
+}
+
+async function getUserIdsByEmails(emails) {
+  const { usersByEmail } = await resolveEnabledNotificationAuthIdentities({ emails });
+  return Array.from(new Set(Array.from(usersByEmail.values()).map((authUser) => authUser.uid)));
 }
 
 async function getEnabledNotificationAuthUsers(userIds) {
   const uniqueUserIds = Array.from(new Set(
     (Array.isArray(userIds) ? userIds : [])
-      .map((uid) => String(uid || '').trim())
-      .filter((uid) => uid && uid.length <= 128 && !/[\u0000-\u001f\u007f]/.test(uid))
+      .map(normalizeNotificationAuthUid)
+      .filter(Boolean)
   ));
   const enabledUsers = new Map();
-  for (let offset = 0; offset < uniqueUserIds.length; offset += 100) {
-    const identifiers = uniqueUserIds.slice(offset, offset + 100).map((uid) => ({ uid }));
-    let result;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        result = await admin.auth().getUsers(identifiers);
-        break;
-      } catch (error) {
-        const code = String(error?.code || error?.errorInfo?.code || '').toLowerCase();
-        const retryable = [
-          'auth/internal-error',
-          'auth/network-request-failed',
-          'auth/too-many-requests',
-          'auth/service-unavailable',
-          'unavailable',
-          'deadline-exceeded'
-        ].some((candidate) => code === candidate || code.endsWith(`/${candidate}`));
-        if (!retryable || attempt === 2) {
-          const taggedError = error instanceof Error
-            ? error
-            : new Error(String(error || 'Firebase Auth user resolution failed.'));
-          taggedError.notificationAuthResolutionFailed = true;
-          throw taggedError;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 50 * (2 ** attempt)));
-      }
-    }
+  for (let offset = 0; offset < uniqueUserIds.length; offset += NOTIFICATION_AUTH_GET_USERS_BATCH_SIZE) {
+    const identifiers = uniqueUserIds
+      .slice(offset, offset + NOTIFICATION_AUTH_GET_USERS_BATCH_SIZE)
+      .map((uid) => ({ uid }));
+    const result = await getNotificationAuthUsersBatch(identifiers);
     (result.users || []).forEach((authUser) => {
       const uid = String(authUser?.uid || '').trim();
       if (uid && authUser?.disabled !== true) enabledUsers.set(uid, authUser);
@@ -12834,10 +12782,12 @@ async function revalidateNotificationEffectTargets({
   return logicalTargets.filter((target) => eligibleUserIds.has(String(target?.uid || '').trim()));
 }
 
-async function getLegacyTargetsForCategory(teamId, category, users, actorUid = null, audienceContext = {}) {
-  const enabledUserIds = await getEnabledNotificationAuthUserIds(
-    (Array.isArray(users) ? users : []).map((user) => user?.uid)
-  );
+async function getLegacyTargetsForCategory(teamId, category, users, actorUid = null, audienceContext = {}, options = {}) {
+  const enabledUserIds = options.enabledUserIds instanceof Set
+    ? options.enabledUserIds
+    : await getEnabledNotificationAuthUserIds(
+      (Array.isArray(users) ? users : []).map((user) => user?.uid)
+    );
   const queryTasks = users
     .filter((user) => enabledUserIds.has(String(user?.uid || '').trim()))
     .filter((user) => user?.uid && user.uid !== actorUid && canReceiveCategoryNotification(category, user, audienceContext))
@@ -14374,8 +14324,10 @@ async function sendDirectTargetsNotification({
   requireCanonicalTeamAccess = false,
   audienceContext = {},
   beforeEffects = null,
-  onEffectsStarting = null
+  onEffectsStarting = null,
+  deliveryIdempotencyKey = null
 }) {
+  const normalizedDeliveryIdempotencyKey = normalizeNotificationDeliveryIdempotencyKey(deliveryIdempotencyKey);
   const logicalTargets = Array.isArray(targets) ? targets : [];
   const requestedInboxTargets = Array.isArray(inboxUids)
     ? inboxUids.map((uid) => ({ uid }))
@@ -14404,6 +14356,10 @@ async function sendDirectTargetsNotification({
   if (typeof beforeEffects === 'function') {
     const beforeEffectsResult = await beforeEffects({ authorizedTargets, pushTargets, inboxTargets });
     if (beforeEffectsResult === false) return null;
+    if (Array.isArray(beforeEffectsResult?.allowedTargetKeys)) {
+      const allowedKeys = new Set(beforeEffectsResult.allowedTargetKeys);
+      pushTargets = pushTargets.filter((target) => allowedKeys.has(`${target.uid}:${target.deviceId || ''}:${target.token || ''}`));
+    }
     if (Array.isArray(beforeEffectsResult?.allowedUserIds)) {
       const allowedUserIds = new Set(
         beforeEffectsResult.allowedUserIds.map((uid) => String(uid || '').trim()).filter(Boolean)
@@ -14457,7 +14413,8 @@ async function sendDirectTargetsNotification({
     teamId,
     gameId,
     eventId: eventId || gameId,
-    conversationId
+    conversationId,
+    deliveryIdempotencyKey: normalizedDeliveryIdempotencyKey
   });
 
   try {
@@ -14511,7 +14468,7 @@ async function sendDirectTargetsNotification({
     conversationId,
     batchId,
     recipientId,
-    dedupGuardApplied: false
+    dedupGuardApplied: Boolean(normalizedDeliveryIdempotencyKey)
   });
 
   return {
@@ -16815,17 +16772,13 @@ async function buildTeamChatNotificationContext(teamId, options = {}) {
 
   addRole(team.ownerId, 'staff');
 
-  const [parentSnap, indexedTargetSnap, adminUserIds, participantEmailUserIds, playersSnap] = await Promise.all([
+  const [parentSnap, indexedTargetSnap, playersSnap] = await Promise.all([
     firestore.collection('users').where('parentTeamIds', 'array-contains', teamId).get(),
     firestore.collection(`teams/${teamId}/notificationTargets`).get(),
-    getUserIdsByEmails(team.adminEmails || []),
-    scopedParticipantEmails.length > 0 ? getUserIdsByEmails(scopedParticipantEmails) : Promise.resolve([]),
     firestore.collection(`teams/${teamId}/players`).get()
   ]);
 
   parentSnap.forEach((docSnap) => addRole(docSnap.id, 'parent'));
-  adminUserIds.forEach((uid) => addRole(uid, 'staff'));
-  participantEmailUserIds.forEach((uid) => scopedParticipantUids.add(uid));
 
   const rosterContactAliasesByEmail = new Map();
   const scopedRosterContactEmails = new Set();
@@ -16859,18 +16812,34 @@ async function buildTeamChatNotificationContext(teamId, options = {}) {
     });
   });
 
-  const rosterEmailUserIdEntries = await Promise.all(
-    Array.from(rosterContactAliasesByEmail.entries()).map(async ([email, aliasSet]) => ({
-      email,
-      aliases: Array.from(aliasSet),
-      uids: await getUserIdsByEmails([email])
-    }))
-  );
-  rosterEmailUserIdEntries.forEach(({ email, aliases, uids }) => {
-    (Array.isArray(uids) ? uids : []).forEach((uid) => {
-      addRole(uid, 'parent', aliases);
+  const adminEmails = Array.from(new Set(
+    (Array.isArray(team.adminEmails) ? team.adminEmails : [])
+      .map(normalizeNotificationAuthEmail)
+      .filter(Boolean)
+  ));
+  const { usersByEmail, enabledUserIds } = await resolveEnabledNotificationAuthIdentities({
+    emails: [
+      ...adminEmails,
+      ...scopedParticipantEmails,
+      ...rosterContactAliasesByEmail.keys()
+    ],
+    userIds: Array.from(users.keys())
+  });
+
+  adminEmails.forEach((email) => {
+    const uid = usersByEmail.get(email)?.uid;
+    if (uid) addRole(uid, 'staff');
+  });
+  scopedParticipantEmails.forEach((email) => {
+    const uid = usersByEmail.get(email)?.uid;
+    if (uid) scopedParticipantUids.add(uid);
+  });
+  rosterContactAliasesByEmail.forEach((aliasSet, email) => {
+    const uid = usersByEmail.get(email)?.uid;
+    if (uid) {
+      addRole(uid, 'parent', Array.from(aliasSet));
       if (scopedRosterContactEmails.has(email)) scopedParticipantUids.add(uid);
-    });
+    }
   });
 
   let members = Array.from(users.values()).map((entry) => ({
@@ -16968,7 +16937,14 @@ async function buildTeamChatNotificationContext(teamId, options = {}) {
       && !indexedUserIdsByCategory[category].has(member.uid)
     ));
     if (!missingUsers.length) continue;
-    fallbackTargetsByCategory[category] = await getLegacyTargetsForCategory(teamId, category, missingUsers, null);
+    fallbackTargetsByCategory[category] = await getLegacyTargetsForCategory(
+      teamId,
+      category,
+      missingUsers,
+      null,
+      {},
+      { enabledUserIds }
+    );
   }
 
   const hydratedMembers = members.map((member) => {
@@ -17934,6 +17910,12 @@ exports.sendTeamEmail = functions.https.onCall(async (data, context) => {
     throw new functions.https.HttpsError('resource-exhausted', 'Team email is limited to 400 eligible recipients.');
   }
 
+  // Resolve fallible inbox enrichment before queuing delivery, so an Auth
+  // outage cannot report failure after mail jobs have already been committed.
+  const emailRecipientUids = postToTeamChat
+    ? []
+    : await getUserIdsByEmails(recipients.map((recipient) => recipient.email));
+
   const now = admin.firestore.FieldValue.serverTimestamp();
   const messageRef = firestore.collection(`teams/${teamId}/teamEmails`).doc();
   const chatMessageRef = postToTeamChat
@@ -18055,7 +18037,6 @@ exports.sendTeamEmail = functions.https.onCall(async (data, context) => {
     const directRecipientUids = recipients.flatMap((recipient) => (
       Array.isArray(recipient.userIds) ? recipient.userIds : []
     ));
-    const emailRecipientUids = await getUserIdsByEmails(recipients.map((recipient) => recipient.email));
     const inboxRecipientUids = Array.from(new Set([...directRecipientUids, ...emailRecipientUids]
       .map((uid) => String(uid || '').trim())
       .filter((uid) => uid && uid !== context.auth.uid)));
@@ -21989,8 +21970,10 @@ exports.liveGameSharePreview = functions
         overlay: req.query?.overlay
       });
       const query = shareParams.toString();
-      const useDiamondViewer = game.trackingEngine === 'diamond-v2';
-      const viewerPath = useDiamondViewer ? 'live-game-diamond-v2.html' : 'live-game.html';
+      const viewerPath = resolveLiveGameShareViewer({
+        trackingEngine: game.trackingEngine,
+        overlay: shareParams.get('overlay')
+      });
       const redirectUrl = `https://allplays.ai/${viewerPath}?${query}`;
       const shareUrl = `${PUBLIC_SHARE_PREVIEW_ORIGIN}/watch?${query}`;
       const hasHighlightRange = shareParams.has('clipStart') && shareParams.has('clipEnd');
@@ -22705,6 +22688,8 @@ exports.processAccountDeletionRequest = functions
         throw migrationError;
       }
 
+      await cleanupResourcePacketAccount(firestore, uid);
+
       await cleanupAccountDiamondPrivateNotes({
         firestore,
         uid,
@@ -22856,3 +22841,14 @@ exports.processDiamondScorebookEffect = functions
   .firestore
   .document('teams/{teamId}/games/{gameId}/diamondScorebooks/v2/effects/{effectId}')
   .onWrite(diamondScorebookEffectHandlers.onDiamondEffectWrite);
+
+// Dedicated, revocable, team-scoped physical scoreboard controllers.
+const badgeScoreApi = require('./badge-score-api.cjs').createBadgeApi({
+  db: firestore,
+  auth: admin.auth(),
+  HttpsError: functions.https.HttpsError,
+  verifySensitive: assertSensitiveEmailVerified,
+  timestamp: () => FirestoreFieldValue.serverTimestamp()
+});
+exports.configureBadgeScoreController = functions.https.onCall(badgeScoreApi.configure);
+exports.badgeScoreController = functions.runWith({ timeoutSeconds: 30, memory: '256MB' }).https.onRequest(badgeScoreApi.handler);

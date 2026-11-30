@@ -1,3 +1,5 @@
+import * as aggregateStats from '../../js/live-aggregate-stats.js';
+import * as aggregatePersistence from '../../js/live-aggregate-persistence.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
@@ -65,6 +67,7 @@ function createGoalSportDomHarness() {
   const alert = vi.fn();
 
   Object.assign(dom.window, {
+    __aggregateStats: aggregateStats, __aggregatePersistence: aggregatePersistence,
     __goalSportHelpers: { applyGoalSportScore, buildGoalSportEvent, resolveGoalSportScorer },
     __noteHelpers: {
       appendGameSummaryLine,
@@ -105,6 +108,14 @@ function createGoalSportDomHarness() {
     const writeBatch = () => ({ set() {}, update() {}, delete() {}, commit: async () => {} });
     const doc = (...parts) => ({ path: parts.join('/') });
     const setDoc = window.__dbCalls.setDoc;
+    const { getLiveStatsEpoch, readLiveStatsForWrite } = window.__aggregateStats;
+    const splitPlayerStatsByVisibility = (_config, stats) => ({ publicStats: stats, privateStats: {} });
+    const getPrivatePlayerStatIds = () => new Set();
+    const { persistLiveAggregateSnapshot, persistLiveEpochWrites, clearResetPrivateStats } = window.__aggregatePersistence;
+    const runTransaction = async (_db, callback) => callback({
+      get: async (ref) => ({ data: () => ref.path.includes('/aggregatedStats/') ? {} : currentGame }),
+      set: setDoc, update: async () => {}, delete: async () => {}
+    });
     const addDoc = async () => ({ id: 'doc-1' });
     const onSnapshot = () => () => {};
     const orderBy = () => ({});
@@ -260,7 +271,7 @@ describe('track-live Simple goal-sport DOM recording', () => {
     expect(document.getElementById('live-notes-list').textContent).toContain('Home FC goal: Header off corner');
 
     await harness.runScheduledSyncs();
-    expect(harness.updateGame).toHaveBeenCalledWith('team-1', 'game-1', { homeScore: 1, awayScore: 0 });
+    expect(harness.updateGame).toHaveBeenCalledWith('team-1', 'game-1', { homeScore: 1, awayScore: 0, scoreOrientation: 'team-opponent' });
     expect(harness.setDoc).toHaveBeenCalledWith(expect.objectContaining({
       path: expect.stringContaining('aggregatedStats/p9')
     }), expect.objectContaining({
@@ -268,7 +279,7 @@ describe('track-live Simple goal-sport DOM recording', () => {
       playerNumber: '9',
       stats: { goals: 1 },
       timeMs: 0
-    }), { merge: true });
+    }), { mergeFields: ['playerName', 'playerNumber', 'stats', 'timeMs', 'liveStatsVersion', 'liveStatsEpoch'] });
   });
 
   it('records an away goal with opponent stat sync and resolved opponent display name in the live note', async () => {
@@ -303,7 +314,7 @@ describe('track-live Simple goal-sport DOM recording', () => {
     expect(document.getElementById('gameSummary').value).toContain('Rivals goal: Power play');
 
     await harness.runScheduledSyncs();
-    expect(harness.updateGame).toHaveBeenCalledWith('team-1', 'game-1', { homeScore: 2, awayScore: 2 });
+    expect(harness.updateGame).toHaveBeenCalledWith('team-1', 'game-1', { homeScore: 2, awayScore: 2, scoreOrientation: 'team-opponent' });
     expect(harness.updateGame).toHaveBeenCalledWith('team-1', 'game-1', {
       opponentStats: {
         opp7: {
