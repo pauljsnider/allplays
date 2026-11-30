@@ -111,7 +111,7 @@ function hasFullTeamAccess({ uid, email, user }, team) {
     && legacyOwnerEmails[0] === email;
 }
 
-function resolveDelegatedAccess({ uid, email, user, teamId, team, game, rsvp }) {
+function resolveDelegatedAccess({ uid, email, emailVerified = false, user, teamId, team, game, rsvp }) {
   const full = hasFullTeamAccess({ uid, email, user }, team);
   const parent = normalizeStringList(user?.parentTeamIds).includes(teamId);
   const scorekeeping = full
@@ -124,6 +124,7 @@ function resolveDelegatedAccess({ uid, email, user, teamId, team, game, rsvp }) 
   const legacyStreamMode = cleanText(team?.streamAccessMode, 40).toLowerCase();
   const legacySelectedStreaming = Boolean(
     email
+    && emailVerified === true
     && ['selected_volunteers', 'selected'].includes(legacyStreamMode)
     && normalizeStringList(team?.streamVolunteerEmails).map(normalizeEmail).includes(email)
   );
@@ -236,7 +237,8 @@ function createDelegatedTeamContextHandler({ loadTeam, loadUser, loadGame, loadR
     if (gameId && !game) throw makeError('not-found', 'Game not found.');
 
     const email = normalizeEmail(context?.auth?.token?.email);
-    const access = resolveDelegatedAccess({ uid, email, user: user || {}, teamId, team, game, rsvp });
+    const emailVerified = context?.auth?.token?.email_verified === true;
+    const access = resolveDelegatedAccess({ uid, email, emailVerified, user: user || {}, teamId, team, game, rsvp });
     if (!access.full && !access.parent && !access.scorekeeping && !access.videography && !access.streaming && !access.media) {
       throw makeError('permission-denied', 'No current delegated team access was found.');
     }
