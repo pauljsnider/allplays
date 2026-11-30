@@ -803,7 +803,7 @@ function OverviewTab({
   scheduleError: string;
 }) {
   const nextEventValue = nextEvent
-    ? formatEventDate(nextEvent.date)
+    ? formatNextEventWhen(nextEvent.date)
     : scheduleLoading
       ? 'Checking schedule…'
       : scheduleError
@@ -1580,6 +1580,11 @@ function cleanStandingsCell(value: unknown) {
 
 function formatEventDate(date: Date) {
   return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+// Parents plan around the start time, so the Next event card shows it alongside the date (#5394).
+export function formatNextEventWhen(date: Date) {
+  return `${formatEventDate(date)} · ${date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 }
 
 function getInitials(name: string) {
