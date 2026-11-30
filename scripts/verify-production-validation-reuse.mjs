@@ -1,3 +1,5 @@
+import { verifyPaulBotValidationProof } from './verify-paulbot-validation-proof.mjs';
+
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
@@ -49,7 +51,10 @@ function matchingWorkflowRuns(runs, { repository, prNumber, headBranch, headSha,
         || new Set(rows.map((run) => run?.id)).size !== rows.length) return [];
     // Select the latest execution before considering its conclusion. A pending
     // retry or newer failed run must never reveal an older green execution.
-    const run = latestByUpdatedAt(rows);
+    if (rows.some((run) => !Number.isSafeInteger(run?.run_number) || run.run_number <= 0
+            || !Number.isFinite(Date.parse(run?.updated_at)))
+        || new Set(rows.map((run) => run.run_number)).size !== rows.length) return [];
+    const run = [...rows].sort((a, b) => a.run_number - b.run_number).at(-1);
     return [run].filter((run) => (
         Number.isInteger(run?.id)
         && run.id > 0
@@ -73,7 +78,7 @@ function requiredJobsPassed(runJobs, requiredNames, run) {
     if (runJobs?.total_count !== jobs.length
         || new Set(jobs.map((job) => job?.id)).size !== jobs.length
         || !current
-        || ['id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'display_title', 'event',
+        || ['id', 'run_number', 'run_attempt', 'head_sha', 'head_branch', 'path', 'display_title', 'event',
             'status', 'conclusion', 'updated_at'].some((key) => current[key] !== run[key])
         || current.head_repository?.full_name !== run.head_repository?.full_name) return false;
     return requiredNames.every((name) => {
@@ -99,7 +104,9 @@ export function evaluateProductionValidationReuse({
     prFastRuns,
     prIntegrationRuns,
     runJobs,
-    statuses
+    statuses,
+    checkRuns,
+    checkSuites
 }) {
     if (!repository || !isSha(mergeSha)) {
         return { reusable: false, reason: 'invalid repository or production SHA' };
@@ -118,16 +125,17 @@ export function evaluateProductionValidationReuse({
     }
 
     const association = matchingPulls[0];
-    const prNumber = Number(association.number);
+    const prNumber = association.number;
     const pull = pullDetail;
-    const headSha = String(pull?.head?.sha || '');
-    const headBranch = String(pull?.head?.ref || '');
-    if (!Number.isInteger(prNumber) || prNumber <= 0 || !isSha(headSha) || !headBranch) {
+    const headSha = pull?.head?.sha;
+    const headBranch = pull?.head?.ref;
+    if (!Number.isInteger(prNumber) || prNumber <= 0 || !isSha(headSha) || typeof headBranch !== 'string' || !headBranch) {
         return { reusable: false, reason: 'merged PR identity is incomplete' };
     }
     if (pull?.number !== prNumber
         || pull?.state !== 'closed'
         || !pull?.merged_at
+        || pull.merged_at !== association.merged_at
         || pull?.merge_commit_sha !== mergeSha
         || pull?.base?.ref !== 'master'
         || pull?.base?.repo?.full_name !== repository
@@ -186,16 +194,21 @@ export function evaluateProductionValidationReuse({
         return { reusable: false, reason: 'exact PR-bound workflows and required jobs are incomplete' };
     }
 
+    const v2 = verifyPaulBotValidationProof({ checkRuns, checkSuites, repository, prNumber, headSha, mergeCommit,
+        mergedAt: pull.merged_at, fastRun, integrationRun, runJobs });
+    if (v2 === false) return { reusable: false, reason: 'latest App approval or complete check evidence is invalid' };
+    if (v2 === true) return { reusable: true,
+        reason: 'identical production tree has genuine App-bound PR validation', prNumber, headSha, impact };
+
     const expectedTarget = `https://github.com/${repository}/pull/${prNumber}`;
-    const trustedStatusHistory = (Array.isArray(statuses) ? statuses : []).filter((status) => (
-        status?.context === 'paulbot-review-gate'
-        && status?.creator?.id === trustedPaulBot.id
+    const trustedStatusHistory = (Array.isArray(statuses) ? statuses : []).filter((status) => status?.context === 'paulbot-review-gate');
+    const paulBotStatus = latestByUpdatedAt(trustedStatusHistory);
+    const trustedIssuer = (status) => (status?.creator?.id === trustedPaulBot.id
         && status?.creator?.login === trustedPaulBot.login
         && status?.creator?.type === trustedPaulBot.type
         && status?.target_url === expectedTarget
-    ));
-    const paulBotStatus = latestByUpdatedAt(trustedStatusHistory);
-    if (paulBotStatus?.state !== 'success' || paulBotStatus?.description !== successDescriptions[impact]) {
+    );
+    if (!trustedIssuer(paulBotStatus) || paulBotStatus?.state !== 'success' || paulBotStatus?.description !== successDescriptions[impact]) {
         return { reusable: false, reason: 'trusted PR-bound PaulBot approval is missing' };
     }
 
@@ -247,7 +260,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
             prFastRuns: readJson(args['pr-fast-runs']),
             prIntegrationRuns: readJson(args['pr-integration-runs']),
             runJobs: readJson(args['run-jobs']),
-            statuses: readJson(args.statuses)
+            statuses: readJson(args.statuses),
+            checkRuns: readJson(args['check-runs']),
+            checkSuites: readJson(args['check-suites'])
         });
     } catch {
         result = { reusable: false, reason: 'production validation evidence could not be read' };

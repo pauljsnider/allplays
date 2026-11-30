@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import { v2Evidence } from '../helpers/paulbot-validation-evidence.js';
 import { evaluateProductionValidationReuse } from '../../scripts/verify-production-validation-reuse.mjs';
 
 const workflowSource = readFileSync('.github/workflows/deploy-prod.yml', 'utf8');
@@ -18,6 +19,7 @@ function workflowRun(name) {
     return {
         id: name === 'pr-fast' ? 101 : 102,
         run_attempt: 2,
+        run_number: 1,
         status: 'completed',
         conclusion: 'success',
         event: 'pull_request',
@@ -101,6 +103,8 @@ function evidence() {
                 }))
             }
         },
+        checkRuns: { total_count: 0, check_runs: [] },
+        checkSuites: {},
         statuses: [{
             id: 3001,
             context: 'paulbot-review-gate',
@@ -116,7 +120,7 @@ function evidence() {
 function cliArgs(input, directory) {
     const args = ['--repository', input.repository, '--merge-sha', input.mergeSha];
     for (const key of ['pulls', 'pullDetail', 'mergeCommit', 'headCommit', 'pullFiles',
-        'prFastRuns', 'prIntegrationRuns', 'runJobs', 'statuses']) {
+        'prFastRuns', 'prIntegrationRuns', 'runJobs', 'statuses', 'checkRuns', 'checkSuites']) {
         const flag = key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
         const file = join(directory, `${flag}.json`);
         writeFileSync(file, JSON.stringify(input[key]));
@@ -129,6 +133,8 @@ function cliArgs(input, directory) {
 // read-only GitHub transport. Two-page responses exercise flattening, not just
 // the evaluator's hand-assembled object interface.
 function collectEvidence(input, { failRoute, alterRoutes = () => {} } = {}) {
+    const { mergeSha } = input;
+    const headSha = input.pullDetail.head.sha, prNumber = input.pullDetail.number;
     const directory = mkdtempSync(join(tmpdir(), 'production-validation-'));
     try {
         const bin = join(directory, 'bin');
@@ -136,11 +142,12 @@ function collectEvidence(input, { failRoute, alterRoutes = () => {} } = {}) {
         const routes = {};
         const root = `repos/${input.repository}`;
         routes[`${root}/commits/${mergeSha}/pulls?per_page=100`] = [input.pulls];
-        routes[`${root}/pulls/4605`] = input.pullDetail;
-        routes[`${root}/pulls/4605/files?per_page=100`] = [input.pullFiles];
+        routes[`${root}/pulls/${prNumber}`] = input.pullDetail;
+        routes[`${root}/pulls/${prNumber}/files?per_page=100`] = [input.pullFiles];
         routes[`${root}/git/commits/${mergeSha}`] = input.mergeCommit;
         routes[`${root}/git/commits/${headSha}`] = input.headCommit;
         routes[`${root}/commits/${headSha}/statuses?per_page=100`] = [[], input.statuses];
+        routes[`${root}/commits/${headSha}/check-runs?filter=all&per_page=100`] = [{ total_count: input.checkRuns.total_count, check_runs: [] }, input.checkRuns];
         for (const [name, runs] of [['pr-fast', input.prFastRuns], ['pr-integration', input.prIntegrationRuns]]) {
             routes[`${root}/actions/workflows/${name}.yml/runs?head_sha=${headSha}&event=pull_request&per_page=100`] = [
                 { total_count: runs.total_count, workflow_runs: [] }, runs
@@ -154,6 +161,7 @@ function collectEvidence(input, { failRoute, alterRoutes = () => {} } = {}) {
                 routes[`${root}/actions/runs/${run.id}`] = jobs.current_run;
             }
         }
+        for (const [suiteId, suite] of Object.entries(input.checkSuites)) routes[`${root}/check-suites/${suiteId}`] = suite;
         alterRoutes(routes, root);
         const data = join(directory, 'routes.json');
         const calls = join(directory, 'calls.jsonl');
@@ -339,11 +347,20 @@ describe('production exact-head validation reuse', () => {
     it.each(['prFastRuns', 'prIntegrationRuns'])('rejects superseding pending/failed executions in %s', (key) => {
         for (const [status, conclusion] of [['in_progress', null], ['completed', 'failure'], ['completed', 'cancelled']]) {
             const input = evidence();
-            const newer = { ...input[key].workflow_runs[0], id: 999, status, conclusion, updated_at: '2026-08-12T08:10:10Z' };
+            const newer = { ...input[key].workflow_runs[0], id: 999, run_number: 2, status, conclusion, updated_at: '2026-08-12T08:10:10Z' };
             input[key].workflow_runs.push(newer);
             input[key].total_count++;
             expect(evaluateProductionValidationReuse(input).reusable).toBe(false);
         }
+    });
+
+    it('a later-finishing old run cannot hide a newer pending execution', () => {
+        const input = evidence(), old = input.prFastRuns.workflow_runs[0];
+        old.updated_at = '2026-08-12T08:10:20Z';
+        input.prFastRuns.workflow_runs.push({ ...old, id: 999, run_number: 2,
+            status: 'in_progress', conclusion: null, updated_at: '2026-08-12T08:10:10Z' });
+        input.prFastRuns.total_count++;
+        expect(evaluateProductionValidationReuse(input).reusable).toBe(false);
     });
 
     it.each(['prFastRuns', 'prIntegrationRuns'])('requires complete, unambiguous workflow history in %s', (key) => {
@@ -409,7 +426,7 @@ describe('production exact-head validation reuse', () => {
             external_id: 'paulbot-v2:335ed327d21be4c9ed8ca6ff398efe7248933cca8dddc33cf62b705e8f56e67b'
         }];
         expect(evaluateProductionValidationReuse(input)).toEqual({
-            reusable: false, reason: 'trusted PR-bound PaulBot approval is missing'
+            reusable: false, reason: 'latest App approval or complete check evidence is invalid'
         });
     });
 
@@ -448,6 +465,41 @@ describe('production exact-head validation reuse', () => {
         expect(result.calls.flat().join(' ')).not.toContain('status=success');
     });
 
+    it('collects genuine v2 emitter proof through the actual shell and CLI', () => {
+        const result = collectEvidence(v2Evidence());
+        expect(result.status).toBe(0);
+        expect(result.output).toContain('reuse_pr_validation=true');
+        expect(result.calls.flat().join(' ')).toContain('check-runs?filter=all&per_page=100');
+        expect(result.calls.flat().join(' ')).toContain('check-suites/3000');
+    });
+
+    it.each(['pulls','detail','files','merge','head','checks','gate-suite','actions-suite','fast','integration','jobs','current','statuses'])(
+        'v2 collection fails closed on unreadable %s', (kind) => {
+            const input = v2Evidence(), root = `repos/${input.repository}`, head = input.pullDetail.head.sha;
+            const routes = { pulls: `/commits/${input.mergeSha}/pulls?per_page=100`, detail: '/pulls/5252',
+                files: '/pulls/5252/files?per_page=100', merge: `/git/commits/${input.mergeSha}`, head: `/git/commits/${head}`,
+                checks: `/commits/${head}/check-runs?filter=all&per_page=100`, 'gate-suite': '/check-suites/3000',
+                'actions-suite': '/check-suites/3100', fast: `/actions/workflows/pr-fast.yml/runs?head_sha=${head}&event=pull_request&per_page=100`,
+                integration: `/actions/workflows/pr-integration.yml/runs?head_sha=${head}&event=pull_request&per_page=100`,
+                jobs: '/actions/runs/1100/attempts/1/jobs?per_page=100', current: '/actions/runs/1100',
+                statuses: `/commits/${head}/statuses?per_page=100` };
+            const result = collectEvidence(input, { failRoute: root + routes[kind] });
+            expect(result.output).not.toContain('reuse_pr_validation=true');
+        });
+
+    it('falls back when a superseding gate appears during collection', () => {
+        const input = v2Evidence();
+        const result = collectEvidence(input, { alterRoutes(routes, root) {
+            const route = `${root}/commits/${input.pullDetail.head.sha}/check-runs?filter=all&per_page=100`;
+            const first = routes[route], final = structuredClone(first);
+            final[0].total_count++; final[1].total_count++;
+            final[1].check_runs.push({ ...final[1].check_runs[0], id: 99999, status: 'in_progress', conclusion: null });
+            routes[route] = { sequence: [first, final] };
+        } });
+        expect(result.output).not.toContain('reuse_pr_validation=true');
+        expect(result.stdout).toContain('Check history changed or unreadable');
+    });
+
     it('keeps fallback when a later status page revokes approval', () => {
         const input = evidence();
         input.statuses.push({ ...input.statuses[0], id: 3002, state: 'pending', updated_at: '2026-08-12T08:10:40Z' });
@@ -456,13 +508,14 @@ describe('production exact-head validation reuse', () => {
         expect(result.output).not.toContain('reuse_pr_validation=true');
     });
 
-    it.each(['history', 'jobs', 'current-run', 'statuses'])('keeps fallback on a %s read failure', (kind) => {
+    it.each(['history', 'jobs', 'current-run', 'statuses', 'checks'])('keeps fallback on a %s read failure', (kind) => {
         const root = 'repos/pauljsnider/allplays';
         const failRoute = {
             history: `${root}/actions/workflows/pr-fast.yml/runs?head_sha=${headSha}&event=pull_request&per_page=100`,
             jobs: `${root}/actions/runs/101/attempts/2/jobs?per_page=100`,
             'current-run': `${root}/actions/runs/101`,
-            statuses: `${root}/commits/${headSha}/statuses?per_page=100`
+            statuses: `${root}/commits/${headSha}/statuses?per_page=100`,
+            checks: `${root}/commits/${headSha}/check-runs?filter=all&per_page=100`
         }[kind];
         const result = collectEvidence(evidence(), { failRoute });
         expect(result.status).toBe(0);
@@ -484,7 +537,7 @@ describe('production exact-head validation reuse', () => {
             const final = structuredClone(first);
             final[0].total_count++;
             final[1].total_count++;
-            final[1].workflow_runs.push({ ...workflowRun('pr-fast'), id: 999, status: 'in_progress', conclusion: null });
+            final[1].workflow_runs.push({ ...workflowRun('pr-fast'), id: 999, run_number: 2, status: 'in_progress', conclusion: null });
             routes[route] = { sequence: [first, final] };
         } });
         expect(result.status).toBe(0);
