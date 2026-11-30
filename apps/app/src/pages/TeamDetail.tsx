@@ -52,6 +52,10 @@ type AuthoritativeTeamSchedule = {
   teamId: string;
   userId: string;
   events: ParentScheduleEvent[];
+  // Events observed while one or more schedule sources were unavailable.
+  // Keep these separate so they can be displayed without changing the last
+  // complete snapshot used by the header and Overview summary.
+  partialEvents?: ParentScheduleEvent[];
   // True when the load that produced these events only reached some sources.
   // The header count and Overview next-event only trust complete schedules.
   isPartial?: boolean;
@@ -201,6 +205,13 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
       nextEvent: getNextTeamScheduleEvent(authoritativeTeamSchedule.events, teamId, now)
     };
   }, [authoritativeTeamSchedule, teamId]);
+  const authoritativeScheduleDisplayEvents = useMemo(() => {
+    if (!authoritativeTeamSchedule) return null;
+    return [
+      ...authoritativeTeamSchedule.events,
+      ...(authoritativeTeamSchedule.partialEvents || [])
+    ];
+  }, [authoritativeTeamSchedule]);
   const authoritativeUpcomingCount = authoritativeScheduleSummary?.upcomingCount ?? null;
   const authoritativeNextEvent = authoritativeScheduleSummary ? authoritativeScheduleSummary.nextEvent : undefined;
   const authoritativeSchedulePending = authoritativeScheduleLoading || Boolean(
@@ -352,28 +363,43 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
         // load are shown with a partial-data notice (#5318). Refusing to show
         // anything left the tab empty whenever any source lagged.
         let partial = result.isPartial !== false;
+        const partialResults = partial ? [result] : [];
         if (partial) {
           result = await loadParentSchedule(authUserRef.current, loadOptions);
           partial = result.isPartial !== false;
+          if (partial) partialResults.push(result);
         }
         if (!cancelled) {
           const teamEvents = result.events.filter((event) => event.teamId === teamId);
-          if (partial && teamEvents.length === 0) {
-            // An empty partial result proves nothing: a lagging source could
-            // explain the emptiness. Keep the last schedule we have (if any)
-            // instead of wiping known events, but still flag the tab partial
-            // so it shows the notice and merges the model overview events.
+          if (partial) {
+            const partialTeamEvents = partialResults.flatMap((partialResult) =>
+              partialResult.events.filter((event) => event.teamId === teamId)
+            );
+            // A partial result cannot replace a complete snapshot, even when
+            // it contains some events: every omitted event remains unknown.
+            // Accumulate partial discoveries separately for display until a
+            // complete response authoritatively replaces all schedule state.
             setAuthoritativeSchedule((current) =>
               current?.teamId === teamId && current.userId === authUserId
-                ? current
-                : { teamId, userId: authUserId, events: [], isPartial: true }
+                ? {
+                    ...current,
+                    partialEvents: [...(current.partialEvents || []), ...partialTeamEvents]
+                  }
+                : {
+                    teamId,
+                    userId: authUserId,
+                    events: [],
+                    partialEvents: partialTeamEvents,
+                    isPartial: true
+                  }
             );
           } else {
             setAuthoritativeSchedule({
               teamId,
               userId: authUserId,
               events: teamEvents,
-              isPartial: partial
+              partialEvents: [],
+              isPartial: false
             });
           }
           setAuthoritativeSchedulePartial(partial);
@@ -750,7 +776,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
         <ScheduleTab
           model={model}
           auth={auth}
-          authoritativeEvents={authoritativeTeamSchedule?.events || null}
+          authoritativeEvents={authoritativeScheduleDisplayEvents}
           scheduleLoading={authoritativeSchedulePending}
           scheduleError={authoritativeScheduleError}
           schedulePartial={authoritativeSchedulePartial}
@@ -1212,7 +1238,7 @@ function ScheduleTab({
       buildTeamSchedulePreviewEvents(authoritativeEvents || [], modelEvents, model.team.id, Date.now(), {
         includeModelOnlyEvents: authoritativeEvents === null || schedulePartial
       }),
-    [authoritativeEvents, model.team.id, modelEvents]
+    [authoritativeEvents, model.team.id, modelEvents, schedulePartial]
   );
   const reminderPreviewLoader = useMemo(() => createStaffRsvpReminderPreviewLoader(), []);
 
@@ -1247,7 +1273,7 @@ function ScheduleTab({
           </div>
         ) : null}
         {events.length ? events.map((event) => <TeamEventRow key={`${event.id}-${event.date.toISOString()}`} event={event} model={model} auth={auth} reminderPreviewLoader={reminderPreviewLoader} onOpenStatTrackerConfigs={onOpenStatTrackerConfigs} />) : (
-          !scheduleLoading && !scheduleError ? <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm font-semibold text-gray-500">No team events found.</div> : null
+          !scheduleLoading && !scheduleError && !schedulePartial ? <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm font-semibold text-gray-500">No team events found.</div> : null
         )}
       </div>
     </section>
