@@ -2474,6 +2474,59 @@ describe('TeamDetail', () => {
     expect(status.closest('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
   });
 
+  it('warns before adding a player whose jersey number is already on the active roster (#5365)', async () => {
+    const managedModel = { ...model, canManageTeam: true };
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue(managedModel);
+    teamDetailServiceMocks.loadRosterFieldDefinitionsForApp.mockResolvedValue([]);
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /roster/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add player' }));
+    fireEvent.change(screen.getByPlaceholderText('Player name'), { target: { value: 'Alex New' } });
+    fireEvent.change(screen.getByPlaceholderText('Optional'), { target: { value: ' 9 ' } });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('#9 is already worn by Pat Star.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save player' }));
+    expect(teamDetailServiceMocks.addRosterPlayerForApp).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Select Save player again to keep the duplicate.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save player' }));
+    await waitFor(() => expect(teamDetailServiceMocks.addRosterPlayerForApp).toHaveBeenCalledTimes(1));
+  });
+
+  it('adds a player with an unused jersey number without a duplicate warning', async () => {
+    const managedModel = { ...model, canManageTeam: true };
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue(managedModel);
+    teamDetailServiceMocks.loadRosterFieldDefinitionsForApp.mockResolvedValue([]);
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /roster/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add player' }));
+    fireEvent.change(screen.getByPlaceholderText('Player name'), { target: { value: 'Alex New' } });
+    fireEvent.change(screen.getByPlaceholderText('Optional'), { target: { value: '90' } });
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save player' }));
+    await waitFor(() => expect(teamDetailServiceMocks.addRosterPlayerForApp).toHaveBeenCalledTimes(1));
+  });
+
   it('closes and refreshes after a player is created even when its photo reports a partial-save warning', async () => {
     const managedModel = { ...model, canManageTeam: true };
     teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValueOnce(managedModel).mockResolvedValueOnce({

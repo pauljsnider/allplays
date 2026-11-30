@@ -109,7 +109,7 @@ export function RosterTab({
       ) : null}
       {model.canManageTeam && rosterInviteLoading ? <div className="mt-3 text-xs font-semibold text-gray-500">Loading parent invite status…</div> : null}
       {model.canManageTeam && rosterInviteError ? <div className="mt-3 text-xs font-black text-rose-700">{rosterInviteError}</div> : null}
-      {model.canManageTeam ? <AddPlayerCard teamId={model.team.id} authUser={authUser} onCreated={onRefresh} /> : null}
+      {model.canManageTeam ? <AddPlayerCard teamId={model.team.id} authUser={authUser} activePlayers={activePlayers} onCreated={onRefresh} /> : null}
       {model.canManageTeam ? <RosterAiChatLauncher teamId={model.team.id} teamName={model.team.name} /> : null}
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {activePlayers.length ? visibleActivePlayers.map((player) => <PlayerRow key={player.id} teamId={model.team.id} teamName={model.team.name} authUser={authUser} player={player} canManageTeam={model.canManageTeam} pending={pendingPlayerId === player.id} onToggleActive={togglePlayerActiveState} inviteSummary={rosterInviteSummaries[player.id]} inviteExpanded={expandedInvite?.teamId === model.team.id && expandedInvite.playerId === player.id} onToggleInvite={() => toggleInviteEditor(player.id)} onInviteCreated={onInviteCreated} />) : (
@@ -175,9 +175,18 @@ function RosterAiChatLauncher({ teamId, teamName }: { teamId: string; teamName: 
   );
 }
 
-function AddPlayerCard({ teamId, authUser, onCreated }: {
+// The game tracker identifies players by jersey button, so two active players sharing a number
+// makes scoring ambiguous (#5365). Returns the active players already wearing this number.
+export function findActiveJerseyConflicts(number: string, activePlayers: Array<Pick<TeamDetailPlayer, 'id' | 'name' | 'number'>>) {
+  const normalized = String(number || '').trim();
+  if (!normalized) return [];
+  return activePlayers.filter((player) => String(player.number ?? '').trim() === normalized);
+}
+
+function AddPlayerCard({ teamId, authUser, activePlayers, onCreated }: {
   teamId: string;
   authUser: AuthState['user'];
+  activePlayers: TeamDetailPlayer[];
   onCreated: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -190,6 +199,12 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
   const [rosterFieldValues, setRosterFieldValues] = useState<Record<string, unknown>>({});
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<{ success: boolean; message: string } | null>(null);
+  const [confirmedDuplicateNumber, setConfirmedDuplicateNumber] = useState('');
+  const jerseyConflicts = findActiveJerseyConflicts(number, activePlayers);
+  const duplicateWarning = jerseyConflicts.length
+    ? `#${number.trim()} is already worn by ${jerseyConflicts.map((player) => player.name || 'another player').join(', ')}. Two active players with the same number make game-day scoring ambiguous.`
+    : '';
+  const needsDuplicateConfirmation = Boolean(duplicateWarning) && confirmedDuplicateNumber !== number.trim();
 
   async function openForm() {
     setOpen(true);
@@ -208,6 +223,7 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
   function resetForm() {
     setName('');
     setNumber('');
+    setConfirmedDuplicateNumber('');
     setPhotoFile(null);
     setRosterFieldValues({});
   }
@@ -215,6 +231,11 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
+    if (needsDuplicateConfirmation) {
+      setConfirmedDuplicateNumber(number.trim());
+      setStatus(null);
+      return;
+    }
     setSubmitting(true);
     setStatus(null);
     try {
@@ -281,7 +302,13 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
               className="mt-2 min-h-10 w-full rounded-xl border border-primary-200 bg-white px-3 text-sm font-semibold text-gray-950 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
               placeholder="Optional"
               disabled={submitting}
+              aria-describedby={duplicateWarning ? 'roster-add-jersey-warning' : undefined}
             />
+            {duplicateWarning ? (
+              <div id="roster-add-jersey-warning" role="alert" className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+                {duplicateWarning} {confirmedDuplicateNumber === number.trim() ? 'Select Save player again to keep the duplicate.' : 'Pick a different number, or save to review it.'}
+              </div>
+            ) : null}
           </label>
           <label className="block">
             <span className="text-[11px] font-black uppercase tracking-[0.04em] text-primary-700">Photo</span>
