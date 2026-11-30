@@ -19,8 +19,12 @@ function isSha(value) {
 }
 
 function latestByUpdatedAt(values) {
+    if (new Set(values.map((value) => value?.id)).size !== values.length
+        || values.some((value) => !Number.isSafeInteger(value?.id) || value.id <= 0
+            || typeof value?.updated_at !== 'string' || !Number.isFinite(Date.parse(value.updated_at)))) return undefined;
     return [...values].sort((left, right) => (
         Date.parse(left?.updated_at || '') - Date.parse(right?.updated_at || '')
+        || left.id - right.id
     )).at(-1);
 }
 
@@ -40,9 +44,17 @@ function pullAssociationMatches(run, { prNumber, headBranch, headSha }) {
 }
 
 function matchingWorkflowRuns(runs, { repository, prNumber, headBranch, headSha, path, title }) {
-    return (runs?.workflow_runs || []).filter((run) => (
+    const rows = runs?.workflow_runs;
+    if (!Array.isArray(rows) || runs?.total_count !== rows.length
+        || new Set(rows.map((run) => run?.id)).size !== rows.length) return [];
+    // Select the latest execution before considering its conclusion. A pending
+    // retry or newer failed run must never reveal an older green execution.
+    const run = latestByUpdatedAt(rows);
+    return [run].filter((run) => (
         Number.isInteger(run?.id)
         && run.id > 0
+        && Number.isInteger(run?.run_attempt)
+        && run.run_attempt > 0
         && run?.status === 'completed'
         && run?.conclusion === 'success'
         && run?.event === 'pull_request'
@@ -55,11 +67,22 @@ function matchingWorkflowRuns(runs, { repository, prNumber, headBranch, headSha,
     ));
 }
 
-function requiredJobsPassed(runJobs, requiredNames) {
+function requiredJobsPassed(runJobs, requiredNames, run) {
     const jobs = Array.isArray(runJobs?.jobs) ? runJobs.jobs : [];
+    const current = runJobs?.current_run;
+    if (runJobs?.total_count !== jobs.length
+        || new Set(jobs.map((job) => job?.id)).size !== jobs.length
+        || !current
+        || ['id', 'run_attempt', 'head_sha', 'head_branch', 'path', 'display_title', 'event',
+            'status', 'conclusion', 'updated_at'].some((key) => current[key] !== run[key])
+        || current.head_repository?.full_name !== run.head_repository?.full_name) return false;
     return requiredNames.every((name) => {
         const namedJobs = jobs.filter((job) => job?.name === name);
         return namedJobs.length === 1
+            && Number.isSafeInteger(namedJobs[0].id) && namedJobs[0].id > 0
+            && namedJobs[0].run_id === run.id
+            && namedJobs[0].run_attempt === run.run_attempt
+            && namedJobs[0].head_sha === run.head_sha
             && namedJobs[0].status === 'completed'
             && namedJobs[0].conclusion === 'success';
     });
@@ -138,7 +161,8 @@ export function evaluateProductionValidationReuse({
         title: `pr-fast #${prNumber} -> master @ ${headSha}`
     }).find((run) => requiredJobsPassed(
         runJobs?.[run.id],
-        ['change-impact', 'unit-tests', 'cache-bust-guard', 'app-quality']
+        ['change-impact', 'unit-tests', 'cache-bust-guard', 'app-quality'],
+        run
     ));
     const integrationRun = matchingWorkflowRuns(prIntegrationRuns, {
         ...runIdentity,
@@ -155,7 +179,8 @@ export function evaluateProductionValidationReuse({
                 'regression-integration / classic-browser-rules-contract',
                 'mobile-build',
                 'preview-smoke'
-            ]
+            ],
+        run
     ));
     if (!fastRun || !integrationRun) {
         return { reusable: false, reason: 'exact PR-bound workflows and required jobs are incomplete' };
@@ -178,7 +203,8 @@ export function evaluateProductionValidationReuse({
         Date.parse(fastRun.updated_at || ''),
         Date.parse(integrationRun.updated_at || '')
     );
-    if (!Number.isFinite(workflowCompletedAt) || Date.parse(paulBotStatus.updated_at || '') < workflowCompletedAt) {
+    if (!Number.isFinite(workflowCompletedAt) || !Number.isFinite(Date.parse(paulBotStatus.updated_at || ''))
+        || Date.parse(paulBotStatus.updated_at || '') < workflowCompletedAt) {
         return { reusable: false, reason: 'PaulBot approval predates exact-head workflow completion' };
     }
 
@@ -207,19 +233,24 @@ function readJson(path) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    const args = parseArgs(process.argv.slice(2));
-    const result = evaluateProductionValidationReuse({
-        repository: args.repository,
-        mergeSha: args['merge-sha'],
-        pulls: readJson(args.pulls),
-        pullDetail: readJson(args['pull-detail']),
-        mergeCommit: readJson(args['merge-commit']),
-        headCommit: readJson(args['head-commit']),
-        pullFiles: readJson(args['pull-files']),
-        prFastRuns: readJson(args['pr-fast-runs']),
-        prIntegrationRuns: readJson(args['pr-integration-runs']),
-        runJobs: readJson(args['run-jobs']),
-        statuses: readJson(args.statuses)
-    });
+    let result;
+    try {
+        const args = parseArgs(process.argv.slice(2));
+        result = evaluateProductionValidationReuse({
+            repository: args.repository,
+            mergeSha: args['merge-sha'],
+            pulls: readJson(args.pulls),
+            pullDetail: readJson(args['pull-detail']),
+            mergeCommit: readJson(args['merge-commit']),
+            headCommit: readJson(args['head-commit']),
+            pullFiles: readJson(args['pull-files']),
+            prFastRuns: readJson(args['pr-fast-runs']),
+            prIntegrationRuns: readJson(args['pr-integration-runs']),
+            runJobs: readJson(args['run-jobs']),
+            statuses: readJson(args.statuses)
+        });
+    } catch {
+        result = { reusable: false, reason: 'production validation evidence could not be read' };
+    }
     process.stdout.write(`${JSON.stringify(result)}\n`);
 }
