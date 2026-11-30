@@ -165,6 +165,108 @@ describe('React app public URL actions', () => {
         expect(writeText).toHaveBeenCalledWith('Bears vs Falcons · May 21\nhttps://allplays.ai/game.html#teamId=team-1&gameId=game-1');
     });
 
+    it('falls back to textarea execCommand copy when Web Share is unavailable and Clipboard API rejects or is absent (#5141)', async () => {
+        const { sharePublicUrl } = await loadPublicActions();
+        const writeText = vi.fn().mockRejectedValue(Object.assign(new Error('Write permission denied'), { name: 'NotAllowedError' }));
+        Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        document.execCommand = vi.fn(() => true);
+
+        await expect(sharePublicUrl({
+            title: 'ALL PLAYS invite',
+            text: 'Join ALL PLAYS',
+            url: 'https://example.invalid/share-test',
+            clipboardText: 'https://example.invalid/share-test'
+        })).resolves.toBe('copied');
+        expect(writeText).toHaveBeenCalledWith('https://example.invalid/share-test');
+        expect(document.execCommand).toHaveBeenCalledWith('copy');
+
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+        document.execCommand = vi.fn(() => true);
+        await expect(sharePublicUrl({
+            title: 'ALL PLAYS invite',
+            text: 'Join ALL PLAYS',
+            url: 'https://example.invalid/share-test',
+            clipboardText: 'https://example.invalid/share-test'
+        })).resolves.toBe('copied');
+        expect(document.execCommand).toHaveBeenCalledWith('copy');
+    });
+
+    it('falls back to copyPublicText when Web Share rejects with a non-Abort error (#5141)', async () => {
+        const { sharePublicUrl } = await loadPublicActions();
+        const share = vi.fn().mockRejectedValue(Object.assign(new Error('Share unavailable'), { name: 'NotAllowedError' }));
+        const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked'));
+        Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        document.execCommand = vi.fn(() => true);
+
+        await expect(sharePublicUrl({
+            title: 'ALL PLAYS invite',
+            text: 'Join ALL PLAYS',
+            url: 'https://example.invalid/share-test',
+            clipboardText: 'https://example.invalid/share-test'
+        })).resolves.toBe('copied');
+        expect(share).toHaveBeenCalledTimes(1);
+        expect(document.execCommand).toHaveBeenCalledWith('copy');
+    });
+
+    it('returns failed only when both Web Share and all copy fallbacks fail (#5141)', async () => {
+        const { sharePublicUrl } = await loadPublicActions();
+        const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked'));
+        Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        document.execCommand = vi.fn(() => false);
+
+        await expect(sharePublicUrl({
+            title: 'ALL PLAYS invite',
+            text: 'Join ALL PLAYS',
+            url: 'https://example.invalid/share-test',
+            clipboardText: 'https://example.invalid/share-test'
+        })).resolves.toBe('failed');
+    });
+
+    it('returns cancelled without copying when Web Share rejects with AbortError (#5141)', async () => {
+        const { sharePublicUrl } = await loadPublicActions();
+        const share = vi.fn().mockRejectedValue(Object.assign(new Error('User cancelled'), { name: 'AbortError' }));
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'share', { configurable: true, value: share });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        document.execCommand = vi.fn(() => true);
+
+        await expect(sharePublicUrl({
+            title: 'ALL PLAYS invite',
+            text: 'Join ALL PLAYS',
+            url: 'https://example.invalid/share-test',
+            clipboardText: 'https://example.invalid/share-test'
+        })).resolves.toBe('cancelled');
+        expect(writeText).not.toHaveBeenCalled();
+        expect(document.execCommand).not.toHaveBeenCalled();
+    });
+
+    it('preserves native Share cancellation and failure semantics without silently copying (#5141)', async () => {
+        installNativeCapacitor(['Share']);
+        const { sharePublicUrl } = await loadPublicActions();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        document.execCommand = vi.fn(() => true);
+
+        shareMocks.share.mockRejectedValueOnce(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));
+        await expect(sharePublicUrl({
+            title: 'ALL PLAYS invite',
+            text: 'Join ALL PLAYS',
+            url: 'https://example.invalid/share-test'
+        })).resolves.toBe('cancelled');
+
+        shareMocks.share.mockRejectedValueOnce(new Error('Native share sheet failed'));
+        await expect(sharePublicUrl({
+            title: 'ALL PLAYS invite',
+            text: 'Join ALL PLAYS',
+            url: 'https://example.invalid/share-test'
+        })).resolves.toBe('failed');
+        expect(writeText).not.toHaveBeenCalled();
+        expect(document.execCommand).not.toHaveBeenCalled();
+    });
+
     it('copies public text with clipboard and textarea fallback paths', async () => {
         const { copyPublicText } = await loadPublicActions();
         const writeText = vi.fn().mockResolvedValue(undefined);
