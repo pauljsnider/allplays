@@ -532,6 +532,16 @@ describe('TeamDetail', () => {
     });
   });
 
+  it.each([false, true])('does not revive a stale bootstrap game after a dated observation (cancelled=%s)', (cancelled) => {
+    const date = new Date(Date.now() + 86400000);
+    const oldGame = { ...createTeamDetailEvent({ id: 'stable-game', title: 'Old bootstrap game', date, isDbGame: true }), isDbGame: undefined };
+    const firstOccurrence = createTeamDetailEvent({ id: 'series', title: 'Occurrence one', date, isDbGame: false });
+    const secondOccurrence = { ...firstOccurrence, title: 'Occurrence two', date: new Date(date.getTime() + 86400000) };
+    const latest = { ...createParentScheduleEvent({ id: oldGame.id, title: 'Latest observed game', date: new Date(date.getTime() + 2 * 86400000), isDbGame: true }), isCancelled: cancelled, status: cancelled ? 'cancelled' : 'scheduled' };
+    const events = buildTeamSchedulePreviewEvents([latest], [oldGame, firstOccurrence, secondOccurrence], 'team-1', Date.now(), { includeModelOnlyEvents: true });
+    expect(events.map((event) => event.title)).toEqual(cancelled ? ['Occurrence one', 'Occurrence two'] : ['Occurrence one', 'Occurrence two', 'Latest observed game']);
+  });
+
   it('shows the shared team skeleton while team detail is loading', () => {
     teamDetailServiceMocks.loadParentTeamDetail.mockReturnValue(new Promise(() => {}));
 
@@ -1185,7 +1195,7 @@ describe('TeamDetail', () => {
     const firstOccurrence = createParentScheduleEvent({ id: 'calendar-series', title: 'First imported occurrence', date: eventDate, isDbGame: false });
     const secondOccurrence = { ...firstOccurrence, title: 'Second imported occurrence', date: new Date(eventDate.getTime() + 86400000) };
     const recovered = { ...original, title: 'Recovered appointment', date: new Date(eventDate.getTime() + 3 * 86400000) };
-    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({ ...model, upcomingEvents: [], recentResults: [], nextEvent: null });
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({ ...model, upcomingEvents: [createTeamDetailEvent({ id: original.id, title: 'Stale bootstrap appointment', date: eventDate, isDbGame: true })], recentResults: [], nextEvent: null });
     scheduleServiceMocks.loadParentSchedule
       .mockResolvedValueOnce(createScheduleLoadResult([original, firstOccurrence, secondOccurrence], false))
       .mockResolvedValueOnce(createScheduleLoadResult([interim], true))
@@ -1199,6 +1209,7 @@ describe('TeamDetail', () => {
     await screen.findByText('Some schedule sources could not be loaded, so this list may be incomplete.');
     await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(3));
     expect(screen.queryByText('Original appointment')).toBeNull();
+    expect(screen.queryByText('Stale bootstrap appointment')).toBeNull();
     expect(screen.queryByText('Interim appointment')).toBeNull();
     if (cancelled) expect(screen.queryByText('Latest appointment')).toBeNull();
     else expect(screen.getByText('Latest appointment')).toBeTruthy();

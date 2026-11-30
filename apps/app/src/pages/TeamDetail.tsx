@@ -1136,6 +1136,12 @@ function StandingsSection({ model }: { model: TeamDetailModel }) {
   );
 }
 
+function teamScheduleEventIdentity(event: Pick<TeamDetailEvent, 'id' | 'date' | 'isDbGame'>) {
+  // Legacy bootstrap database games can omit isDbGame; only explicit false
+  // denotes imported occurrences whose date belongs to their identity.
+  return event.isDbGame !== false ? `game:${event.id}` : `occurrence:${event.id}:${event.date.getTime()}`;
+}
+
 export function buildTeamSchedulePreviewEvents(
   scheduleEvents: ParentScheduleEvent[],
   modelEvents: TeamDetailEvent[],
@@ -1150,9 +1156,9 @@ export function buildTeamSchedulePreviewEvents(
 
   for (const scheduleEvent of scheduleEvents) {
     if (scheduleEvent.teamId !== teamId || !scheduleEvent.id || !scheduleEvent.date) continue;
-    const identity = `${scheduleEvent.id}:${scheduleEvent.date.getTime()}`;
+    const identity = teamScheduleEventIdentity(scheduleEvent);
     if (uniqueEvents.has(identity)) continue;
-    const existingEvent = modelEventsByIdentity.get(identity);
+    const existingEvent = modelEventsByIdentity.get(`${scheduleEvent.id}:${scheduleEvent.date.getTime()}`);
     uniqueEvents.set(identity, {
       id: scheduleEvent.id,
       isDbGame: scheduleEvent.isDbGame,
@@ -1183,7 +1189,7 @@ export function buildTeamSchedulePreviewEvents(
 
   if (options.includeModelOnlyEvents !== false) {
     for (const modelEvent of modelEvents) {
-      const identity = `${modelEvent.id}:${modelEvent.date.getTime()}`;
+      const identity = teamScheduleEventIdentity(modelEvent);
       if (!uniqueEvents.has(identity)) uniqueEvents.set(identity, modelEvent);
     }
   }
