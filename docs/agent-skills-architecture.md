@@ -9,7 +9,7 @@ ALL PLAYS separates agent context into four layers so always-on instructions sta
 | Layer | Location | Loading Mode | Purpose | Size Budget |
 | --- | --- | --- | --- | --- |
 | **1. Always-On Rules** | `AGENTS.md`, nested `*/AGENTS.md`, `CLAUDE.md` shims, `.agents/rules/*.md` | Loaded automatically at session start or directory entry | Universal facts, commands, source boundaries, PaulBot handoff, skill index | Root `AGENTS.md` ≤ 14 KiB; root + deepest nested ≤ 20 KiB (Codex hard cap is 32 KiB) |
-| **2. On-Demand Skills** | `.agents/skills/<name>/SKILL.md` (canonical) + `.claude/skills/<name>` (symlink bridge) | Progressive disclosure: `name` + `description` at startup; full `SKILL.md` body only on match/invocation | Repeatable multi-step procedures, high-risk safety checklists, domain workflows | Each `SKILL.md` ≤ 500 lines; combined startup metadata < 4,000 chars |
+| **2. On-Demand Skills** | `.agents/skills/<name>/SKILL.md` (canonical) + `.claude/skills/<name>` (symlink bridge) | Progressive disclosure: `name` + `description` at startup; full `SKILL.md` body only on match/invocation | Repeatable multi-step procedures, high-risk safety checklists, domain workflows | Each `SKILL.md` ≤ 500 lines; combined startup metadata < 5,000 chars |
 | **3. Deep References** | `docs/codebase/*.md`, `docs/*-runbook.md`, `docs/landing-process.md`, optional skill `references/` | Read on demand when linked from a skill or task | Architecture evidence, CI topology, runbooks, threat models | Unbounded; never copy-pasted into `AGENTS.md` |
 | **4. Automated Enforcement** | `tests/unit/agent-guidance.test.js`, `tests/unit/agent-skills.test.js`, domain contract tests | Runs in `pr-fast.yml` (`unit-tests`) on every code/agent PR | Verifies frontmatter spec, symlinks, byte budgets, link integrity, and safety invariants | Fast deterministic Node/Vitest checks |
 
@@ -97,4 +97,4 @@ Every `.agents/skills/<name>/SKILL.md` MUST conform to the open Agent Skills spe
   2. Create the relative symlink: `ln -s ../../.agents/skills/<allplays-slug> .claude/skills/<allplays-slug>`.
   3. Register it in the Skill Catalog table above and in root `AGENTS.md`.
   4. Run `npx vitest run tests/unit/agent-skills.test.js tests/unit/agent-guidance.test.js --reporter=verbose`.
-- **Retiring or merging skills:** Keep total repository skills at or below ~15 so startup catalog metadata stays well below 4,000 characters across all four agents.
+- **Retiring or merging skills:** Keep total repository skills at or below ~15 so startup catalog metadata stays well below 5,000 characters across all four agents.

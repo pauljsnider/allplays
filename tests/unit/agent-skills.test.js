@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -186,6 +187,29 @@ describe('cross-agent instructions and skills architecture', () => {
             expect(rootAgents, `${skillName} must be indexed in AGENTS.md`).toContain(`\`${skillName}\``);
         }
 
-        expect(totalCatalogChars, 'Combined skill metadata should stay under 4,000 chars').toBeLessThan(4000);
+        // Every skill documented in the architecture catalog table must exist on disk.
+        const documentedCatalogSkills = [...archDoc.matchAll(/^\|\s*`(allplays-[a-z0-9-]+)`\s*\|/gm)]
+            .map((match) => match[1])
+            .sort();
+        expect(documentedCatalogSkills.length).toBeGreaterThanOrEqual(12);
+        expect(canonicalSkills).toEqual(documentedCatalogSkills);
+
+        expect(totalCatalogChars, 'Combined skill metadata should stay under 5,000 chars').toBeLessThan(5000);
+    });
+
+    it('keeps .claude/skills symlinks and .agents/skills trackable in git while ignoring local .claude state', () => {
+        const isIgnored = (repoPath) => {
+            try {
+                execFileSync('git', ['check-ignore', '-q', repoPath], { cwd: repoRoot });
+                return true;
+            } catch (error) {
+                if (error && error.status === 1) return false;
+                throw error;
+            }
+        };
+
+        expect(isIgnored('.agents/skills/allplays-rules-rollout/SKILL.md')).toBe(false);
+        expect(isIgnored('.claude/skills/allplays-rules-rollout')).toBe(false);
+        expect(isIgnored('.claude/settings.local.json')).toBe(true);
     });
 });

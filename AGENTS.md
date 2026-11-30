@@ -270,6 +270,14 @@ and authoring SOP.
 - `allplays-mcp-tools`: `services/chatgpt-mcp/` user-credentialed reads, 46
   app-confirmed write-review tools, `writeCatalog.json` parity, and isolated
   OAuth grants.
+- `allplays-verify-change`: Producer verification playbook mapped to the
+  Change-to-Test Matrix (Vitest, emulators, Playwright, builds, coverage map).
+- `allplays-ci-and-deploy`: GitHub Actions trust boundaries, untrusted vs.
+  trusted preview OIDC split, exact-SHA production deploys, and CI triage.
+- `allplays-pr-handoff`: Exact-head `external-claim` lifecycle, PR sizing and
+  evidence checklist, and PaulBot post-handoff hands-off discipline.
+- `allplays-code-review`: Cross-agent exact-head `[ACTIONABLE:P0-P3]` /
+  `[NO-ACTION]` PaulBot-safe code review rubric.
 
 Keep the untrusted reusable `deploy-preview.yml` builder separate from the
 default-branch `deploy-preview-trusted.yml` OIDC workflow. The trusted verifier
