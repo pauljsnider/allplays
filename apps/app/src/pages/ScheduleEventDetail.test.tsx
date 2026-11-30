@@ -3585,7 +3585,7 @@ describe('ScheduleEventDetail assignments', () => {
         title: 'Watch live',
         detail: 'Open the live stream.',
         actionLabel: 'Watch live',
-        url: 'https://allplays.ai/live-game.html?teamId=team-1&gameId=game-1',
+        url: 'https://allplays.ai/live-game-overlay.html?teamId=team-1&gameId=game-1',
         shareTitle: 'Watch live',
         shareText: 'Watch live',
         shareLabel: 'Watch live',
@@ -3636,7 +3636,7 @@ describe('ScheduleEventDetail assignments', () => {
     expect((screen.getByLabelText('Live chat message') as HTMLTextAreaElement).value).toBe('');
 
     fireEvent.click(screen.getByRole('button', { name: 'Watch live' }));
-    expect(publicActionMocks.openPublicUrl).toHaveBeenCalledWith('https://allplays.ai/live-game.html?teamId=team-1&gameId=game-1');
+    expect(publicActionMocks.openPublicUrl).toHaveBeenCalledWith('https://allplays.ai/live-game-overlay.html?teamId=team-1&gameId=game-1');
 
     const unsubscribe = liveGameChatServiceMocks.subscribeToLiveGameChat.mock.results[0]?.value as ReturnType<typeof vi.fn>;
     unmount();
@@ -4258,7 +4258,6 @@ describe('ScheduleEventDetail assignments', () => {
     });
     scheduleServiceMocks.loadGameDayLiveEventsForApp.mockResolvedValue([]);
     scheduleServiceMocks.cancelScheduledGameForApp.mockResolvedValue({ notificationError: null });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     renderScheduleEventDetail();
 
@@ -4274,6 +4273,7 @@ describe('ScheduleEventDetail assignments', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Confirm cancel game' })).getByRole('button', { name: 'Cancel game' }));
 
     await waitFor(() => {
       expect(scheduleServiceMocks.cancelScheduledGameForApp).toHaveBeenCalledWith(expect.any(Object), auth.user);
@@ -4295,6 +4295,29 @@ describe('ScheduleEventDetail assignments', () => {
       children: []
     });
     scheduleServiceMocks.cancelScheduledGameForApp.mockResolvedValue({ notificationError: null });
+
+    renderScheduleEventDetail();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Cancel game' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Confirm cancel game' });
+    expect(within(dialog).getByText(/notifies the team in chat/)).toBeTruthy();
+    expect(within(dialog).queryByText(/both team chats/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel game' }));
+    await waitFor(() => {
+      expect(screen.getByText('Game cancelled and team chat notified.')).toBeTruthy();
+    });
+  });
+
+  it('opens an in-app cancel confirmation instead of relying on window.confirm (#5325)', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ canUpdateScore: true })],
+      children: []
+    });
+    scheduleServiceMocks.cancelScheduledGameForApp.mockResolvedValue({ notificationError: null });
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     renderScheduleEventDetail();
@@ -4304,11 +4327,26 @@ describe('ScheduleEventDetail assignments', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
 
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('notifies the team in chat'));
-    expect(confirmSpy).not.toHaveBeenCalledWith(expect.stringContaining('both team chats'));
+    // The dialog appears immediately, before any service call, and the
+    // native confirm is never consulted.
+    const dialog = screen.getByRole('dialog', { name: 'Confirm cancel game' });
+    expect(within(dialog).getByText('Cancel this game?')).toBeTruthy();
+    expect(scheduleServiceMocks.cancelScheduledGameForApp).not.toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
+
+    // Dismissing leaves the game alone.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep game' }));
+    expect(screen.queryByRole('dialog', { name: 'Confirm cancel game' })).toBeNull();
+    expect(scheduleServiceMocks.cancelScheduledGameForApp).not.toHaveBeenCalled();
+
+    // Confirming cancels and surfaces the result.
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel game' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Confirm cancel game' })).getByRole('button', { name: 'Cancel game' }));
     await waitFor(() => {
+      expect(scheduleServiceMocks.cancelScheduledGameForApp).toHaveBeenCalledWith(expect.any(Object), auth.user);
       expect(screen.getByText('Game cancelled and team chat notified.')).toBeTruthy();
     });
+    confirmSpy.mockRestore();
   });
 
   it('does not offer Diamond cancellation to a delegated scorekeeper without manager access', async () => {
@@ -4353,7 +4391,6 @@ describe('ScheduleEventDetail assignments', () => {
       masterId: 'practice-master',
       instanceDate: '2026-06-04'
     });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
     renderScheduleEventDetail();
 
@@ -4362,6 +4399,7 @@ describe('ScheduleEventDetail assignments', () => {
     });
     fireEvent.click(screen.getAllByRole('button', { name: 'More' })[0]);
     fireEvent.click(screen.getByRole('button', { name: 'Cancel this occurrence' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Confirm cancel practice occurrence' })).getByRole('button', { name: 'Cancel this occurrence' }));
 
     await waitFor(() => {
       expect(scheduleServiceMocks.cancelPracticeOccurrenceForApp).toHaveBeenCalledWith(
@@ -4798,6 +4836,143 @@ describe('ScheduleEventDetail assignments', () => {
     expect(scheduleServiceMocks.claimParentScheduleAssignmentSlot).not.toHaveBeenCalled();
     expect(await screen.findByRole('heading', { name: 'Availability' })).toBeTruthy();
     expect(screen.getByTestId('event-route').textContent).toBe('/schedule/team-1/game-1?childId=player-1&section=availability');
+  });
+
+  it.each([
+    'not_responded',
+    'maybe',
+    'not_going'
+  ] as const)('resumes a blocked assignment claim after %s changes to going', async (myRsvp) => {
+    const assignments = [{ role: 'Snacks', value: '', claimable: true, claim: null }];
+    let resolveRsvp!: (summary: unknown) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ myRsvp, assignments })],
+      children: []
+    });
+    scheduleServiceMocks.loadParentScheduleAssignments.mockResolvedValue(assignments);
+    scheduleServiceMocks.submitParentScheduleRsvp.mockImplementation(() => new Promise((resolve) => {
+      resolveRsvp = resolve;
+    }));
+    scheduleServiceMocks.claimParentScheduleAssignmentSlot.mockResolvedValue(undefined);
+
+    renderScheduleEventDetailWithLocation('/schedule/team-1/game-1?childId=player-1&section=assignments');
+
+    const assignmentCard = (await screen.findByText('Snacks')).closest('article') as HTMLElement;
+    fireEvent.click(within(assignmentCard).getByRole('button', { name: 'Sign up' }));
+
+    expect(scheduleServiceMocks.claimParentScheduleAssignmentSlot).not.toHaveBeenCalled();
+    expect(await screen.findByRole('heading', { name: 'Availability' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Going' }));
+
+    expect(scheduleServiceMocks.submitParentScheduleRsvp).toHaveBeenCalledTimes(1);
+    expect(scheduleServiceMocks.claimParentScheduleAssignmentSlot).not.toHaveBeenCalled();
+    expect(screen.getByTestId('event-route').textContent).toBe('/schedule/team-1/game-1?childId=player-1&section=availability');
+
+    await act(async () => {
+      resolveRsvp({ going: 1, maybe: 0, notGoing: 0, notResponded: 0, total: 1 });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('event-route').textContent).toBe('/schedule/team-1/game-1?childId=player-1&section=assignments');
+    });
+    const refreshedCard = (await screen.findByText('Snacks')).closest('article') as HTMLElement;
+    expect(within(refreshedCard).queryByText(/Current availability:/)).toBeNull();
+    const signUpButton = within(refreshedCard).getByRole('button', { name: 'Sign up' });
+    expect(signUpButton.getAttribute('data-claim-readiness')).toBe('ready');
+
+    fireEvent.click(signUpButton);
+
+    await waitFor(() => {
+      expect(scheduleServiceMocks.claimParentScheduleAssignmentSlot).toHaveBeenCalledTimes(1);
+    });
+    expect(scheduleServiceMocks.claimParentScheduleAssignmentSlot).toHaveBeenCalledWith(
+      expect.objectContaining({ myRsvp: 'going' }),
+      auth.user,
+      'Snacks'
+    );
+  });
+
+  it('does not resume a blocked assignment claim after the parent navigates to another section', async () => {
+    const assignments = [{ role: 'Snacks', value: '', claimable: true, claim: null }];
+    let resolveRsvp!: (summary: unknown) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ myRsvp: 'not_responded', assignments })],
+      children: []
+    });
+    scheduleServiceMocks.loadParentScheduleAssignments.mockResolvedValue(assignments);
+    scheduleServiceMocks.loadParentScheduleRideOffers.mockResolvedValue([]);
+    scheduleServiceMocks.submitParentScheduleRsvp.mockImplementation(() => new Promise((resolve) => {
+      resolveRsvp = resolve;
+    }));
+
+    renderScheduleEventDetailWithLocation('/schedule/team-1/game-1?childId=player-1&section=assignments');
+
+    const assignmentCard = (await screen.findByText('Snacks')).closest('article') as HTMLElement;
+    fireEvent.click(within(assignmentCard).getByRole('button', { name: 'Sign up' }));
+    await screen.findByRole('heading', { name: 'Availability' });
+    fireEvent.click(screen.getByRole('button', { name: 'Going' }));
+    await waitFor(() => {
+      expect(scheduleServiceMocks.submitParentScheduleRsvp).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rideshare' })[0]);
+    await waitFor(() => {
+      expect(screen.getByTestId('event-route').textContent).toBe('/schedule/team-1/game-1?childId=player-1&section=rideshare');
+    });
+
+    await act(async () => {
+      resolveRsvp({ going: 1, maybe: 0, notGoing: 0, notResponded: 0, total: 1 });
+    });
+
+    expect(screen.getByTestId('event-route').textContent).toBe('/schedule/team-1/game-1?childId=player-1&section=rideshare');
+    expect(screen.queryByRole('heading', { name: 'Assignments' })).toBeNull();
+  });
+
+  it('does not resume a blocked assignment claim after the parent switches events', async () => {
+    const assignments = [{ role: 'Snacks', value: '', claimable: true, claim: null }];
+    let resolveRsvp!: (summary: unknown) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [
+        buildEvent({ myRsvp: 'not_responded', assignments }),
+        buildEvent({
+          eventKey: 'team-1::game-1::player-2::2026-06-04T18:00:00.000Z::game',
+          childId: 'player-2',
+          childName: 'Sam Lee',
+          myRsvp: 'not_responded',
+          myRsvpNote: 'Different saved note',
+          assignments
+        })
+      ],
+      children: []
+    });
+    scheduleServiceMocks.loadParentScheduleAssignments.mockResolvedValue(assignments);
+    scheduleServiceMocks.submitParentScheduleRsvp.mockImplementation(() => new Promise((resolve) => {
+      resolveRsvp = resolve;
+    }));
+
+    renderScheduleEventDetailWithLocation('/schedule/team-1/game-1?childId=player-1&section=assignments');
+
+    const assignmentCard = (await screen.findByText('Snacks')).closest('article') as HTMLElement;
+    fireEvent.click(within(assignmentCard).getByRole('button', { name: 'Sign up' }));
+    await screen.findByRole('heading', { name: 'Availability' });
+    fireEvent.click(screen.getByRole('button', { name: 'Going' }));
+    await waitFor(() => {
+      expect(scheduleServiceMocks.submitParentScheduleRsvp).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('event-route').textContent).toBe('/schedule/team-1/game-1?childId=player-2&section=availability');
+    });
+
+    await act(async () => {
+      resolveRsvp({ going: 1, maybe: 0, notGoing: 0, notResponded: 0, total: 2 });
+    });
+
+    expect(screen.getByTestId('event-route').textContent).toBe('/schedule/team-1/game-1?childId=player-2&section=availability');
+    expect(screen.queryByRole('heading', { name: 'Assignments' })).toBeNull();
+    expect(screen.getByText('Is Sam Lee going?')).toBeTruthy();
   });
 });
 
