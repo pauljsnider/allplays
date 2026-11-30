@@ -2,6 +2,19 @@ name: preview-smoke
 
 on:
   workflow_call:
+    outputs:
+      changes-result:
+        description: Preview change detector result
+        value: ${{ jobs.changes.result }}
+      web:
+        description: Explicit preview smoke selection
+        value: ${{ jobs.changes.outputs.web }}
+      run-result:
+        description: Selected heavy smoke job result
+        value: ${{ jobs.preview-smoke-run.result }}
+      head-sha:
+        description: Event head bound to this selection
+        value: ${{ jobs.changes.outputs.head-sha }}
   workflow_dispatch:
 
 concurrency:
@@ -13,12 +26,10 @@ permissions:
 
 jobs:
   changes:
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     outputs:
       web: ${{ steps.filter.outputs.web }}
+      head-sha: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -29,10 +40,22 @@ jobs:
       - name: Detect preview-relevant changes
         id: filter
         env:
+          IS_ELIGIBLE_EVENT: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+
+          # Record fork non-applicability explicitly without running the smoke.
+          if [ "$IS_ELIGIBLE_EVENT" = "false" ]; then
+            echo "Fork PR — preview-smoke is not eligible to run."
+            echo "web=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$IS_ELIGIBLE_EVENT" != "true" ]; then
+            echo "Preview eligibility is unknown — failing closed." >&2
+            exit 1
+          fi
 
           # Fail open: if we cannot compute a diff (new branch, missing base),
           # run the smoke so we never silently skip a real regression.
@@ -240,14 +263,12 @@ jobs:
         env:
           PLAYWRIGHT_CACHE_HIT: ${{ steps.pw-cache.outputs.cache-hit }}
 
-  # Required-check aggregate: always runs and reports the branch-protection status
-  # named "preview-smoke". Passes when the heavy job succeeded OR was skipped as
-  # not-applicable to this change (backend/native/docs-only); fails only on a real
-  # failure. Mirrors the mobile-build aggregate so a skipped run never blocks merge.
+  # Manual validation still needs a result job. PR calls export direct job
+  # evidence above to the caller's single public preview-smoke aggregate instead.
   preview-smoke:
     name: preview-smoke
     needs: [changes, preview-smoke-run]
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Report preview-smoke result
