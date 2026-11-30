@@ -47,13 +47,26 @@ const parentHouseholdServiceMock = `
         window.__parentToolLoadCounts.household += 1;
         return {
             linkedPlayers: [{ teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', playerNumber: '9' }],
-            members: []
+            members: window.__householdRevoked ? [] : [{
+                id: 'member-1',
+                displayName: 'Casey Caregiver',
+                email: 'caregiver@example.com',
+                status: 'active',
+                organizerUserId: 'user-1',
+                relation: 'Caregiver',
+                teamName: 'Bears',
+                playerName: 'Pat Star',
+                playerNumber: '9'
+            }]
         };
     }
     export async function createParentHouseholdMemberInvite() {
         return { code: 'HOUSE123', inviteUrl: 'https://allplays.ai/accept-invite.html?code=HOUSE123' };
     }
     export async function revokeParentHouseholdMemberAccess() {
+        window.__householdRevocations.push('member-1');
+        if (window.__householdRevocationShouldFail) throw new Error('Unable to revoke household access.');
+        window.__householdRevoked = true;
         return { success: true };
     }
 `;
@@ -258,6 +271,9 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
         window.__playerLoads = [];
         window.__downloads = [];
         window.__familyCreates = [];
+        window.__householdRevoked = false;
+        window.__householdRevocations = [];
+        window.__householdRevocationShouldFail = false;
         window.__clipboardShouldFail = false;
         window.__parentToolLoadCounts = {
             fees: 0,
@@ -362,7 +378,10 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                 export async function loadParentAccessPlayers(teamId) {
                     window.__playerLoads.push(String(teamId));
                     if (String(teamId) === 'team-2') {
-                        return [{ id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null }];
+                        return [
+                            { id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null },
+                            { id: 'player-3', name: 'Sam Comet', number: '31', photoUrl: null }
+                        ];
                     }
                     return [{ id: 'player-1', name: 'Pat Star', number: '9', photoUrl: null }];
                 }
@@ -445,7 +464,10 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                 export async function loadParentAccessPlayers(teamId) {
                     window.__playerLoads.push(String(teamId));
                     if (String(teamId) === 'team-2') {
-                        return [{ id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null }];
+                        return [
+                            { id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null },
+                            { id: 'player-3', name: 'Sam Comet', number: '31', photoUrl: null }
+                        ];
                     }
                     return [{ id: 'player-1', name: 'Pat Star', number: '9', photoUrl: null }];
                 }
@@ -623,9 +645,19 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(2);
     await page.getByLabel('Team', { exact: true }).selectOption('team-2');
     await expect.poll(() => page.evaluate(() => window.__playerLoads)).toEqual(['team-2']);
-    await page.getByLabel('Player').selectOption('player-2');
-    await page.getByRole('button', { name: /Send request/ }).click();
-    await expect.poll(() => page.evaluate(() => window.__accessRequests.at(-1))).toEqual({ teamId: 'team-2', playerId: 'player-2', relation: 'Parent' });
+    const playerChooser = page.getByLabel('Player');
+    const sendRequestButton = page.getByRole('button', { name: /Send request/ });
+    await expect(playerChooser).toBeVisible();
+    await expect(playerChooser.getByRole('option', { name: '#22 Cam Comet' })).toHaveCount(1);
+    await expect(playerChooser.getByRole('option', { name: '#31 Sam Comet' })).toHaveCount(1);
+    await expect(playerChooser).toHaveValue('');
+    await expect(sendRequestButton).toBeDisabled();
+    await expect.poll(() => page.evaluate(() => window.__accessRequests)).toEqual([]);
+    await playerChooser.selectOption('player-3');
+    await expect(sendRequestButton).toBeEnabled();
+    await expect.poll(() => page.evaluate(() => window.__accessRequests)).toEqual([]);
+    await sendRequestButton.click();
+    await expect.poll(() => page.evaluate(() => window.__accessRequests.at(-1))).toEqual({ teamId: 'team-2', playerId: 'player-3', relation: 'Parent' });
 
     await page.getByRole('navigation', { name: 'Family tools' }).getByRole('link', { name: 'Fees' }).click();
     await expect(page.getByText('Team dues')).toBeVisible();
@@ -686,6 +718,49 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await page.getByRole('button', { name: 'Share' }).last().click();
     await expect.poll(() => page.evaluate(() => window.__sharedUrls.at(-1)?.url)).toBe('https://allplays.ai/certificates.html#teamId=team-1&certificateId=cert-1');
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});
+
+test('mobile household panel confirms revocation and removes the caregiver membership', async ({ page, baseURL }) => {
+    await mockParentToolsModules(page);
+    await page.goto(appUrl(baseURL, '/parent-tools/household'), { waitUntil: 'domcontentloaded' });
+
+    await expect(page.getByText('Casey Caregiver')).toBeVisible({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Revoke Casey Caregiver access to Pat Star' }).click();
+
+    const confirmation = page.getByRole('dialog', { name: 'Revoke household access?' });
+    await expect(confirmation).toContainText('Casey Caregiver will lose access to Pat Star.');
+    const householdLoadsBeforeRevocation = await page.evaluate(() => window.__parentToolLoadCounts.household);
+    await confirmation.getByRole('button', { name: 'Revoke access' }).click();
+
+    await expect.poll(() => page.evaluate(() => window.__householdRevocations)).toEqual(['member-1']);
+    await expect.poll(() => page.evaluate(() => window.__parentToolLoadCounts.household)).toBe(householdLoadsBeforeRevocation + 1);
+    await expect(page.getByText('No active household access')).toBeVisible();
+    await expect(page.getByText('Casey Caregiver')).toHaveCount(0);
+    await expect(page.getByText('Pat Star')).toHaveCount(1);
+});
+
+test('mobile household panel preserves membership when revocation fails', async ({ page, baseURL }) => {
+    await mockParentToolsModules(page);
+    await page.goto(appUrl(baseURL, '/parent-tools/household'), { waitUntil: 'domcontentloaded' });
+    await page.evaluate(() => {
+        window.__householdRevocationShouldFail = true;
+    });
+
+    const householdPanel = page.locator('section.app-card').filter({ hasText: 'Active household access' });
+    await expect(householdPanel.getByText('Casey Caregiver')).toBeVisible({ timeout: 15000 });
+    await expect(householdPanel).toContainText('Caregiver for Pat Star #9 - Bears');
+    await page.getByRole('button', { name: 'Revoke Casey Caregiver access to Pat Star' }).click();
+    await page.getByRole('dialog', { name: 'Revoke household access?' }).getByRole('button', { name: 'Revoke access' }).click();
+
+    await expect(page.getByText('Unable to revoke household access.')).toBeVisible();
+    await expect(householdPanel.getByText('Casey Caregiver')).toBeVisible();
+    await expect(householdPanel).toContainText('Caregiver for Pat Star #9 - Bears');
+
+    const householdLoadsBeforeRefresh = await page.evaluate(() => window.__parentToolLoadCounts.household);
+    await page.getByRole('button', { name: 'Refresh' }).first().click();
+    await expect.poll(() => page.evaluate(() => window.__parentToolLoadCounts.household)).toBe(householdLoadsBeforeRefresh + 1);
+    await expect(householdPanel.getByText('Casey Caregiver')).toBeVisible();
+    await expect(householdPanel).toContainText('Caregiver for Pat Star #9 - Bears');
 });
 
 for (const viewport of [{ width: 320, height: 720 }, { width: 390, height: 844 }]) {
