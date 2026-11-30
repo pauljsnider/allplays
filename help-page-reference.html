@@ -19,7 +19,7 @@
 
   <script src="https://cdn.tailwindcss.com"></script>
   <script type="module" src="/js/telemetry.js?v=4"></script>
-  <script type="module" src="./js/help-context.js?v=1"></script>
+  <script type="module" src="./js/help-context.js?v=2"></script>
 </head>
 <body class="bg-slate-50 text-slate-900 min-h-screen">
   <main class="max-w-7xl mx-auto px-4 py-8">
@@ -70,14 +70,15 @@
 
           <tr><td class="px-4 py-3 font-mono">track.html</td><td class="px-4 py-3">Standard game tracking</td><td class="px-4 py-3">Coach, Admin</td></tr>
           <tr><td class="px-4 py-3 font-mono">track-live.html</td><td class="px-4 py-3">Live tracker (multi-sport), chat, unified notes, game log</td><td class="px-4 py-3">Coach, Admin</td></tr>
+          <tr><td class="px-4 py-3 font-mono">badge-controller.html</td><td class="px-4 py-3">Pair a badge scoreboard controller and release game control</td><td class="px-4 py-3">Coach, Admin</td></tr>
           <tr><td class="px-4 py-3 font-mono">live-tracker.html</td><td class="px-4 py-3">Basketball-specific live tracker</td><td class="px-4 py-3">Coach, Admin</td></tr>
           <tr><td class="px-4 py-3 font-mono">track-basketball.html</td><td class="px-4 py-3">Basketball beta tracker flow</td><td class="px-4 py-3">Coach, Admin</td></tr>
           <tr><td class="px-4 py-3 font-mono">track-statsheet.html</td><td class="px-4 py-3">Statsheet tracking/import path</td><td class="px-4 py-3">Coach, Admin</td></tr>
           <tr><td class="px-4 py-3 font-mono">officials.html</td><td class="px-4 py-3">Official assignments, self-claiming open slots, and result submission</td><td class="px-4 py-3">Officials</td></tr>
 
           <tr><td class="px-4 py-3 font-mono">game.html</td><td class="px-4 py-3">Post-game report view, score/stats outcomes</td><td class="px-4 py-3">Parent, Coach, Admin, Member</td></tr>
-          <tr><td class="px-4 py-3 font-mono">live-game.html</td><td class="px-4 py-3">Live/replay game viewing and chat eligibility</td><td class="px-4 py-3">Parent, Coach, Admin, Member</td></tr>
-          <tr><td class="px-4 py-3 font-mono">live-game-overlay.html</td><td class="px-4 py-3">Passive game-state live/replay broadcast with signed-in chat participation</td><td class="px-4 py-3">All</td></tr>
+          <tr><td class="px-4 py-3 font-mono">live-game.html</td><td class="px-4 py-3">Legacy viewer for previously shared links; new viewing uses live-game-overlay.html</td><td class="px-4 py-3">Parent, Coach, Admin, Member</td></tr>
+          <tr><td class="px-4 py-3 font-mono">live-game-overlay.html</td><td class="px-4 py-3">Default live/replay viewer with bounded highlight playback and signed-in chat</td><td class="px-4 py-3">All</td></tr>
           <tr><td class="px-4 py-3 font-mono">live-game-overlay-poc.html</td><td class="px-4 py-3">Compatibility redirect to the broadcast overlay preview</td><td class="px-4 py-3">All</td></tr>
           <tr><td class="px-4 py-3 font-mono">live-game-diamond-v2.html</td><td class="px-4 py-3">Access-checked Diamond live/replay viewer shell; rollout remains disabled</td><td class="px-4 py-3">Authorized viewers</td></tr>
           <tr><td class="px-4 py-3 font-mono">player.html</td><td class="px-4 py-3">Player profile and game report drilldown</td><td class="px-4 py-3">Parent, Coach, Admin</td></tr>

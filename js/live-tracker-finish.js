@@ -81,6 +81,8 @@ export function buildFinishCompletionPlan({
   sendEmail = false,
   teamId,
   gameId,
+  isHome = true,
+  isSharedMirror = false,
   teamName = '',
   opponentName = 'Unknown Opponent',
   recipientEmail = '',
@@ -92,6 +94,7 @@ export function buildFinishCompletionPlan({
   substitutions = [],
   opponentEntries = [],
   currentUserUid = null,
+  statsEpoch,
   buildEmailBody = () => ''
 } = {}) {
   const privateStatIds = getPrivatePlayerStatIds(statTrackerConfig);
@@ -183,11 +186,13 @@ export function buildFinishCompletionPlan({
       playerId: player.id,
       data: {
         ...baseData,
+        ...(typeof statsEpoch === 'string' ? { liveStatsVersion: 1, liveStatsEpoch: statsEpoch } : {}),
         stats: publicStats
       }
     };
     if (Object.keys(privateStats).length > 0) {
       write.privateData = {
+        ...(typeof statsEpoch === 'string' ? { liveStatsVersion: 1, liveStatsEpoch: statsEpoch } : {}),
         participated: baseData.participated,
         participationSource: baseData.participationSource,
         stats: privateStats
@@ -197,8 +202,9 @@ export function buildFinishCompletionPlan({
   });
 
   const gameUpdate = {
-    homeScore: finalHome,
-    awayScore: finalAway,
+    scoreOrientation: isSharedMirror ? 'team-opponent' : 'venue',
+    homeScore: isHome === false && !isSharedMirror ? finalAway : finalHome,
+    awayScore: isHome === false && !isSharedMirror ? finalHome : finalAway,
     summary,
     status: 'completed',
     liveStatus: 'completed',
@@ -235,6 +241,7 @@ export function buildFinishCompletionPlan({
   return {
     finalHome,
     finalAway,
+    ...(typeof statsEpoch === 'string' ? { statsEpoch } : {}),
     scoreReconciliation,
     reconciliationNote,
     eventWrites,
