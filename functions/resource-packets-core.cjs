@@ -268,17 +268,71 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     }
     if (input.view === 'staff') {
       if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
+      const requestedAssignmentId = input.assignmentId !== undefined ? id(input.assignmentId) : null;
+      const requestedPlayerIds = input.playerIds !== undefined
+        ? (Array.isArray(input.playerIds) && input.playerIds.length > 0 && input.playerIds.length <= MAX_PLAYERS
+          ? new Set(input.playerIds.map((value) => id(value)))
+          : fail('invalid-argument', 'Choose between 1 and 100 players.'))
+        : (input.playerId !== undefined ? new Set([id(input.playerId)]) : null);
       const [resources, assignments, tasks, players, outbox, practices] = await Promise.all([
-        page('resources', db.collection(`${ROOT}/${teamId}/resources`)), page('assignments', db.collection(`${ROOT}/${teamId}/assignments`)), page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)), page('players', db.collection(`teams/${teamId}/players`)), page('deliveries', db.collection(`${ROOT}/${teamId}/outbox`)), page('practices', db.collection(`teams/${teamId}/games`).where('type', 'in', ['practice', 'Practice']))
+        page('resources', db.collection(`${ROOT}/${teamId}/resources`)),
+        page('assignments', db.collection(`${ROOT}/${teamId}/assignments`)),
+        page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)),
+        page('players', db.collection(`teams/${teamId}/players`)),
+        page('deliveries', db.collection(`${ROOT}/${teamId}/outbox`)),
+        page('practices', db.collection(`teams/${teamId}/games`).where('type', 'in', ['practice', 'Practice']))
       ]);
+      const activePlayers = players.docs
+        .filter((d) => active(d.data()))
+        .map((d) => ({ id: d.id, name: String(d.data().name || 'Player') }));
+      const activePlayerIds = new Set(activePlayers.map((p) => p.id));
+      const authorizedAssignments = assignments.docs
+        .map((d) => d.data())
+        .filter((a) => {
+          if (!a || (a.teamId && a.teamId !== teamId)) return false;
+          if (requestedAssignmentId && a.assignmentId !== requestedAssignmentId) return false;
+          const recipients = Array.isArray(a.playerIds) ? a.playerIds.filter((pid) => activePlayerIds.has(pid)) : [];
+          if (requestedPlayerIds) {
+            return recipients.some((pid) => requestedPlayerIds.has(pid));
+          }
+          return true;
+        });
+      const targetedPlayersByAssignment = new Map();
+      const authorizedRecipientIds = new Set();
+      for (const assignment of authorizedAssignments) {
+        const allowedRecipients = new Set(
+          (Array.isArray(assignment.playerIds) ? assignment.playerIds : [])
+            .filter((pid) => activePlayerIds.has(pid) && (!requestedPlayerIds || requestedPlayerIds.has(pid)))
+        );
+        targetedPlayersByAssignment.set(assignment.assignmentId, allowedRecipients);
+        for (const pid of allowedRecipients) authorizedRecipientIds.add(pid);
+      }
+      const authorizedTasks = tasks.docs
+        .map((d) => d.data())
+        .filter((t) => {
+          if (!t || t.withdrawn || t.teamId !== teamId) return false;
+          const allowedRecipients = targetedPlayersByAssignment.get(t.assignmentId);
+          return Boolean(allowedRecipients && allowedRecipients.has(t.playerId));
+        });
+      const authorizedDeliveries = outbox.docs
+        .filter((d) => {
+          const data = d.data();
+          if (!data || (data.teamId && data.teamId !== teamId)) return false;
+          return targetedPlayersByAssignment.has(data.assignmentId);
+        })
+        .map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }));
+      const scopedPlayers = (requestedAssignmentId || requestedPlayerIds)
+        ? activePlayers.filter((p) => authorizedRecipientIds.has(p.id))
+        : activePlayers;
       return {
         teamName: String(scope.team?.name || 'Team'),
         cursors: { resources: resources.cursor, assignments: assignments.cursor, tasks: tasks.cursor, players: players.cursor, deliveries: outbox.cursor, practices: practices.cursor },
         practices: practices.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, title: String(d.data().title || d.data().name || 'Practice') })),
-        resources: resources.docs.map((d) => d.data()), assignments: assignments.docs.map((d) => d.data()),
-        tasks: tasks.docs.filter((d) => !d.data().withdrawn).map((d) => d.data()),
-        players: players.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, name: String(d.data().name || 'Player') })),
-        deliveries: outbox.docs.map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }))
+        resources: resources.docs.map((d) => d.data()),
+        assignments: authorizedAssignments,
+        tasks: authorizedTasks,
+        players: scopedPlayers,
+        deliveries: authorizedDeliveries
       };
     }
     if (input.view !== 'family') fail('invalid-argument', 'Unknown packet view.');
