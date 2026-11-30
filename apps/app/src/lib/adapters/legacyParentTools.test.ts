@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const legacyRemoveFamilyMember = vi.hoisted(() => vi.fn());
+const legacyUpdateDoc = vi.hoisted(() => vi.fn());
 
 vi.mock('@legacy/db.js', () => ({}));
 vi.mock('@legacy/family-plan.js', () => ({
@@ -14,6 +15,7 @@ vi.mock('@legacy/firebase.js', () => ({
     collection: vi.fn(),
     doc: vi.fn(),
     getDoc: vi.fn(),
+    updateDoc: legacyUpdateDoc,
     httpsCallable: vi.fn(),
     serverTimestamp: vi.fn(),
     runTransaction: vi.fn()
@@ -53,11 +55,12 @@ vi.mock('@legacy/team-media-utils.js', () => ({
     sortByMediaOrder: vi.fn()
 }));
 
-import { removeFamilyMember } from './legacyParentTools';
+import { removeFamilyMember, updateDoc } from './legacyParentTools';
 
 describe('legacyParentTools household revocation adapter', () => {
     beforeEach(() => {
         legacyRemoveFamilyMember.mockReset();
+        legacyUpdateDoc.mockReset();
     });
 
     it('delegates removeFamilyMember with unchanged arguments and result', async () => {
@@ -74,5 +77,18 @@ describe('legacyParentTools household revocation adapter', () => {
         legacyRemoveFamilyMember.mockRejectedValue(error);
 
         await expect(removeFamilyMember('parent-1', 'member-1')).rejects.toBe(error);
+    });
+
+    it('delegates updateDoc with unchanged arguments and preserves rejections', async () => {
+        const docRef = { path: 'teams/team-1/registrationForms/form-1/registrations/reg-1' };
+        const payload = { screeningStatus: 'cleared' };
+        legacyUpdateDoc.mockResolvedValueOnce(undefined);
+
+        await expect(updateDoc(docRef, payload)).resolves.toBeUndefined();
+        expect(legacyUpdateDoc).toHaveBeenCalledWith(docRef, payload);
+
+        const error = new Error('update denied');
+        legacyUpdateDoc.mockRejectedValueOnce(error);
+        await expect(updateDoc(docRef, payload)).rejects.toBe(error);
     });
 });
