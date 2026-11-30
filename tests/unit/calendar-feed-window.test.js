@@ -5,9 +5,13 @@ const require = createRequire(import.meta.url);
 const {
     CALENDAR_FEED_LOOKAHEAD_DAYS,
     CALENDAR_FEED_LOOKBACK_DAYS,
+    CALENDAR_FEED_MAX_RECURRING_MASTERS,
     buildCalendarFeedGamesQuery,
     buildCalendarFeedRecurringMastersQuery,
-    getCalendarFeedDateWindow
+    buildRecurringMastersOverflowLogContext,
+    getCalendarFeedDateWindow,
+    isCalendarFeedRecurringMastersOverflow,
+    normalizeCalendarFeedRecurringMastersLimit
 } = require('../../functions/calendar-feed-window-core.cjs');
 
 describe('calendar feed game query window', () => {
@@ -38,21 +42,51 @@ describe('calendar feed game query window', () => {
         expect(result).toBe(query);
     });
 
-    it('loads recurring masters independently of their original start date', () => {
+    it('loads recurring masters independently of original start date with a max + 1 overflow probe', () => {
         const query = {
-            where: vi.fn()
+            where: vi.fn(),
+            limit: vi.fn()
         };
         query.where.mockReturnValue(query);
+        query.limit.mockReturnValue(query);
 
         const result = buildCalendarFeedRecurringMastersQuery(query);
 
+        expect(CALENDAR_FEED_MAX_RECURRING_MASTERS).toBe(200);
         expect(query.where).toHaveBeenCalledWith('isSeriesMaster', '==', true);
+        expect(query.limit).toHaveBeenCalledWith(CALENDAR_FEED_MAX_RECURRING_MASTERS + 1);
         expect(result).toBe(query);
     });
 
-    it('rejects invalid anchors and unqueryable collections', () => {
+    it('supports custom positive recurring-master limits and detects exact-limit vs overflow snapshots', () => {
+        const query = {
+            where: vi.fn(),
+            limit: vi.fn()
+        };
+        query.where.mockReturnValue(query);
+        query.limit.mockReturnValue(query);
+
+        buildCalendarFeedRecurringMastersQuery(query, { maxRecurringMasters: 25 });
+        expect(query.limit).toHaveBeenCalledWith(26);
+
+        expect(isCalendarFeedRecurringMastersOverflow({ docs: new Array(25).fill({}) }, { maxRecurringMasters: 25 })).toBe(false);
+        expect(isCalendarFeedRecurringMastersOverflow({ docs: new Array(26).fill({}) }, { maxRecurringMasters: 25 })).toBe(true);
+        expect(buildRecurringMastersOverflowLogContext('team-42', { maxRecurringMasters: 25, returnedCount: 26 })).toEqual({
+            teamId: 'team-42',
+            maxRecurringMasters: 25,
+            returnedCount: 26
+        });
+    });
+
+    it('rejects invalid anchors, invalid limits, and unqueryable collections', () => {
         expect(() => getCalendarFeedDateWindow('not-a-date')).toThrow('requires a valid date');
         expect(() => buildCalendarFeedGamesQuery(null)).toThrow('must support bounded queries');
         expect(() => buildCalendarFeedRecurringMastersQuery(null)).toThrow('must support recurring-master queries');
+        expect(() => buildCalendarFeedRecurringMastersQuery({ where: () => ({}) })).toThrow('must support limit()');
+        for (const invalid of [0, -1, 1.5, NaN, Infinity, '10', null]) {
+            expect(() => normalizeCalendarFeedRecurringMastersLimit(invalid)).toThrow('positive integer');
+            expect(() => buildCalendarFeedRecurringMastersQuery({ where: () => ({ limit: () => ({}) }) }, { maxRecurringMasters: invalid })).toThrow('positive integer');
+            expect(() => isCalendarFeedRecurringMastersOverflow({ docs: [] }, { maxRecurringMasters: invalid })).toThrow('positive integer');
+        }
     });
 });
