@@ -294,6 +294,47 @@ test('malformed game identifiers fail before any data subscription module loads'
     expect(pageErrors).toEqual([]);
 });
 
+test('overlay keeps loading scores neutral and explains a game without a stream', async ({ page, baseURL }, testInfo) => {
+    const pageErrors = collectPageErrors(page);
+    await page.addInitScript(() => {
+        window.__OVERLAY_NO_PUBLIC_VIDEO__ = true;
+        window.__OVERLAY_NO_RESOLVED_VIDEO__ = true;
+        window.__OVERLAY_DELAY_GAME__ = true;
+    });
+    await stubRealOverlayModules(page);
+
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => typeof window.__OVERLAY_RELEASE_GAME__)).toBe('function');
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#home-score')).toHaveText('–');
+    await expect(page.locator('#away-score')).toHaveText('–');
+    await expect(page.locator('#period')).toHaveText('–');
+    await expect(page.locator('#game-clock')).toHaveText('--:--');
+
+    await page.evaluate(() => window.__OVERLAY_RELEASE_GAME__());
+    await expect(page.locator('#video-fallback-title')).toHaveText('No stream for this game yet');
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#video-fallback-copy')).toContainText('scoreboard, plays, and chat stay live');
+    await expect(page.locator('#video-fallback-copy')).toContainText('check back at game time');
+    await expect(page.locator('#home-score')).toHaveText('3');
+    await expect(page.locator('#away-score')).toHaveText('2');
+    await expect(page.locator('#period')).toHaveText('H2');
+    await expect(page.locator('#overlay-video')).toBeHidden();
+    const copyBounds = await page.locator('#video-fallback-copy').boundingBox();
+    const playsBounds = await page.locator('#plays-panel').boundingBox();
+    const insightsBounds = await page.locator('#insights-panel').boundingBox();
+    expect(copyBounds.x).toBeGreaterThanOrEqual(playsBounds.x + playsBounds.width);
+    expect(copyBounds.x + copyBounds.width).toBeLessThanOrEqual(insightsBounds.x);
+    await page.screenshot({ path: testInfo.outputPath('no-stream.png') });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('#video-fallback-copy')).toBeVisible();
+    const mobileBounds = await page.locator('#video-fallback-copy').boundingBox();
+    expect(mobileBounds.x).toBeGreaterThanOrEqual(0);
+    expect(mobileBounds.x + mobileBounds.width).toBeLessThanOrEqual(390);
+    await page.screenshot({ path: testInfo.outputPath('no-stream-mobile.png') });
+});
+
 test('local replay demo exposes the complete playback flow without Firebase', async ({ page, baseURL }) => {
     const pageErrors = collectPageErrors(page);
     await stubYouTubeEmbed(page);
@@ -2264,6 +2305,10 @@ test('replay history retries a transient first-load failure before exposing the 
 });
 
 test('replay chat remains aligned when the first tracked event starts mid-game', async ({ page, baseURL }) => {
+    // This scenario injects acknowledgements within the 1.6s stale-seek window.
+    // Iframe navigation uses real time; keep Date stable so slow CI cannot
+    // expire that window before the deliberately stale acknowledgement arrives.
+    await page.clock.setFixedTime(new Date('2026-11-28T12:00:00Z'));
     const pageErrors = collectPageErrors(page);
     await page.addInitScript(() => { window.__OVERLAY_RESUMED_REPLAY__ = true; });
     await stubRealOverlayModules(page);

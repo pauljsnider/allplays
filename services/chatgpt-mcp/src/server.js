@@ -21,11 +21,13 @@ import {
     resolveUserContext,
     listMyTeams,
     getFamilySchedule,
-    getGameSummary
+    getGameSummary,
+    getWriteActionCatalog,
+    validateWriteActionArguments
 } from './core.js';
 import { createIdentityResolver, extractBearerToken } from './identity.js';
 import { createUserDb } from './firestoreRest.js';
-import { writeCatalog, prepareWriteReview, getWriteReviewStatus } from './writeReview.js';
+import { prepareWriteReview, getWriteReviewStatus } from './writeReview.js';
 import { getManagedTeamRoster } from './rosterDiscovery.js';
 import { createOAuthBroker, metadataFor, OAuthError, requestedReviewScope } from './oauth.js';
 import {
@@ -187,7 +189,11 @@ function toolError(error) {
     if (!(error instanceof DomainError)) console.error('[chatgpt-mcp] tool failure:', error);
     return {
         isError: true,
-        content: [{ type: 'text', text: JSON.stringify({ error: code, message }) }],
+        content: [{ type: 'text', text: JSON.stringify({
+            error: code,
+            message,
+            ...(error instanceof DomainError && error.details ? { details: error.details } : {})
+        }) }],
         ...(code === 'insufficient_scope' ? { _meta: { 'mcp/www_authenticate': ['Bearer error="insufficient_scope", scope="allplays.review"'] } } : {})
     };
 }
@@ -268,7 +274,7 @@ function buildServer(identity, { reviewRequests = false } = {}) {
         annotations: { readOnlyHint: true }
     }, run((context, args) => getGameSummary(db, context, args)));
 
-    for (const definition of writeCatalog) {
+    for (const definition of getWriteActionCatalog()) {
         server.registerTool(definition.name, {
             title: `Review ${definition.name.replaceAll('_', ' ')}`,
             description: `Save a request for review in the signed-in AllPlays app; this tool does NOT execute the action. Open the returned reviewUrl for validation and explicit final confirmation. ${definition.teamScoped ? 'An exact managed teamId is required in arguments. ' : ''}${definition.description}`,
@@ -277,7 +283,10 @@ function buildServer(identity, { reviewRequests = false } = {}) {
                 arguments: z.record(z.string(), z.unknown()).describe('Action arguments described above. Do not include credentials, files, internal confirmation fields, or inferred approvals.')
             },
             annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }
-        }, runReview((context, args) => prepareWriteReview(db, context, { ...args, action: definition.name })));
+        }, runReview((context, args) => {
+            validateWriteActionArguments(definition, args.arguments);
+            return prepareWriteReview(db, context, { ...args, action: definition.name });
+        }));
     }
     server.registerTool('get_action_status', {
         title: 'Get action review status',
