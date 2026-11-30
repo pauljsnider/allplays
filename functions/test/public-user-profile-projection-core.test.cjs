@@ -68,14 +68,14 @@ test('uses Firebase Auth identity when a legacy user profile has only an email',
   }, {
     trustedEmail: 'Tim@Example.com',
     trustedDisplayName: 'Tim Coach',
-    trustedPhotoUrl: 'https://example.com/tim.jpg',
+    trustedPhotoUrl: 'https://lh3.googleusercontent.com/a/tim-avatar',
     discoveryTeamIds: ['team-coach']
   });
 
   assert.deepEqual(projection, {
     displayName: 'Tim Coach',
     fullName: 'Tim Coach',
-    photoUrl: 'https://example.com/tim.jpg',
+    photoUrl: 'https://lh3.googleusercontent.com/a/tim-avatar',
     discoveryTeamIds: ['team-coach'],
     emailHash: hashPublicProfileEmail('tim@example.com')
   });
@@ -94,21 +94,55 @@ test('projects only fields accepted by public profile security rules', () => {
 });
 
 test('prefers private presentation fields over Auth fallbacks', () => {
+  const privatePhoto = 'https://firebasestorage.googleapis.com/v0/b/game-flow-c6311.firebasestorage.app/o/user-photos%2Fbrian.jpg?alt=media';
   const projection = buildPublicUserProfileProjection({
     email: 'parent@example.com',
     fullName: 'Brian Parent',
-    photoUrl: 'https://example.com/private.jpg',
+    photoUrl: privatePhoto,
     parentTeamIds: ['team-parent']
   }, {
     trustedDisplayName: 'Auth Name',
-    trustedPhotoUrl: 'https://example.com/auth.jpg',
+    trustedPhotoUrl: 'https://lh3.googleusercontent.com/a/auth-avatar',
     discoveryTeamIds: ['team-staff']
   });
 
   assert.equal(projection.displayName, 'Brian Parent');
   assert.equal(projection.fullName, 'Brian Parent');
-  assert.equal(projection.photoUrl, 'https://example.com/private.jpg');
+  assert.equal(projection.photoUrl, privatePhoto);
   assert.deepEqual(projection.discoveryTeamIds, ['team-parent', 'team-staff']);
+});
+
+test('normalizes arbitrary tracking hosts, attacker storage buckets, credentials, and unsupported schemes to null', () => {
+  const unsafeUrls = [
+    'https://tracker.evil.example/avatar.png',
+    'https://firebasestorage.googleapis.com/v0/b/attacker-project.firebasestorage.app/o/user-photos%2F1.jpg?alt=media',
+    'https://storage.googleapis.com/attacker-project.firebasestorage.app/1.jpg',
+    'https://user:pass@allplays.ai/img/a.png',
+    'https://allplays.ai:8443/img/a.png',
+    'http://allplays.ai/img/a.png',
+    'javascript:alert(1)',
+    'not-a-url'
+  ];
+
+  for (const unsafeUrl of unsafeUrls) {
+    const projection = buildPublicUserProfileProjection(
+      { email: 'parent@example.com', photoUrl: unsafeUrl },
+      { trustedPhotoUrl: unsafeUrl }
+    );
+    assert.equal(projection.photoUrl, null, `expected null for ${unsafeUrl}`);
+  }
+
+  const approvedUrls = [
+    'https://firebasestorage.googleapis.com/v0/b/game-flow-c6311.firebasestorage.app/o/user-photos%2Fp.jpg?alt=media',
+    'https://firebasestorage.googleapis.com/v0/b/game-flow-img.firebasestorage.app/o/user-photos%2Fp.jpg?alt=media',
+    'https://storage.googleapis.com/game-flow-c6311.firebasestorage.app/user-photos/p.jpg',
+    'https://lh3.googleusercontent.com/a/google-photo',
+    'https://allplays.ai/img/logo.png'
+  ];
+  for (const approvedUrl of approvedUrls) {
+    const projection = buildPublicUserProfileProjection({ email: 'parent@example.com', photoUrl: approvedUrl });
+    assert.equal(projection.photoUrl, approvedUrl);
+  }
 });
 
 test('normalizes staff membership keys so unrelated team edits do not resync profiles', () => {

@@ -1,3 +1,5 @@
+import { resolveTrustedAvatarUrl } from './trustedAvatarUrl';
+
 export type SocialPostType =
   | 'game_recap'
   | 'player_moment'
@@ -279,7 +281,7 @@ export function normalizeSocialFriend(candidate: any, currentUserId: string, fri
     userId,
     name: fullName || email || 'ALL PLAYS user',
     email: email || null,
-    photoUrl: candidate?.photoUrl || candidate?.photoURL || null,
+    photoUrl: resolveTrustedAvatarUrl(candidate?.photoUrl || candidate?.photoURL),
     sharedTeamIds: Array.isArray(candidate?.sharedTeamIds) ? candidate.sharedTeamIds.map(String) : [],
     sharedTeamNames: Array.isArray(candidate?.sharedTeamNames) ? candidate.sharedTeamNames.map(String) : [],
     status: friendship ? getFriendshipStatusForUser(friendship, currentUserId) : 'none',

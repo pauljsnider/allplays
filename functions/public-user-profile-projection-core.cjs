@@ -59,6 +59,58 @@ function buildPublicProfileStaffMembershipId(teamId, userId) {
     .digest('hex');
 }
 
+const MAX_PROFILE_PHOTO_URL_LENGTH = 2048;
+const FIRST_PARTY_STORAGE_BUCKETS = new Set([
+  'game-flow-c6311.firebasestorage.app',
+  'game-flow-img.firebasestorage.app'
+]);
+
+function normalizeTrustedProfilePhotoUrl(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_PROFILE_PHOTO_URL_LENGTH) {
+    return null;
+  }
+  if (value.trim() !== value || /[\s<>"'`\\\u0000-\u001f\u007f]/.test(value)) {
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return null;
+  }
+  if (parsed.port && parsed.port !== '443') {
+    return null;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || hostname.endsWith('.')) return null;
+
+  if (
+    hostname === 'allplays.ai'
+    || hostname === 'www.allplays.ai'
+    || (hostname.endsWith('.googleusercontent.com') && hostname.length > '.googleusercontent.com'.length)
+    || FIRST_PARTY_STORAGE_BUCKETS.has(hostname)
+  ) {
+    return parsed.href;
+  }
+
+  for (const bucket of FIRST_PARTY_STORAGE_BUCKETS) {
+    if (hostname === 'firebasestorage.googleapis.com' && parsed.pathname.startsWith(`/v0/b/${bucket}/o/`)) {
+      return parsed.href;
+    }
+    if (
+      hostname === 'storage.googleapis.com'
+      && (parsed.pathname.startsWith(`/${bucket}/`) || parsed.pathname.startsWith(`/download/storage/v1/b/${bucket}/o/`))
+    ) {
+      return parsed.href;
+    }
+  }
+
+  return null;
+}
+
 function buildPublicUserProfileProjection(userData = {}, options = {}) {
   const trustedDisplayName = compactPublicProfileString(options.trustedDisplayName);
   const fullName = compactPublicProfileString(
@@ -68,12 +120,14 @@ function buildPublicUserProfileProjection(userData = {}, options = {}) {
     userData.displayName || userData.fullName || userData.name || trustedDisplayName
   );
   const trustedEmail = options.trustedEmail ?? userData.email;
-  const photoUrl = compactPublicProfileString(userData.photoUrl || options.trustedPhotoUrl);
+  const photoUrl = normalizeTrustedProfilePhotoUrl(userData.photoUrl)
+    || normalizeTrustedProfilePhotoUrl(options.trustedPhotoUrl)
+    || null;
 
   return {
     displayName: displayName || null,
     fullName: fullName || null,
-    photoUrl: photoUrl || null,
+    photoUrl,
     discoveryTeamIds: derivePublicProfileTeamIds(userData, options.discoveryTeamIds),
     emailHash: hashPublicProfileEmail(trustedEmail)
   };
@@ -94,7 +148,7 @@ function buildPublicProfileUserSourceKey(userData = null) {
     displayName: compactPublicProfileString(userData.displayName),
     fullName: compactPublicProfileString(userData.fullName),
     name: compactPublicProfileString(userData.name),
-    photoUrl: compactPublicProfileString(userData.photoUrl),
+    photoUrl: normalizeTrustedProfilePhotoUrl(userData.photoUrl) || '',
     email: compactPublicProfileString(userData.email).toLowerCase(),
     discoveryTeamIds: derivePublicProfileTeamIds(userData).sort()
   });
@@ -110,5 +164,6 @@ module.exports = {
   hashPublicProfileEmail,
   isValidPublicProfileTeamId,
   isPublicProfileAuthUserNotFound,
+  normalizeTrustedProfilePhotoUrl,
   uniquePublicProfileStrings
 };
