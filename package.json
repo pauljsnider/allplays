@@ -40,6 +40,7 @@
     "test:diamond:functions": "node --test --test-reporter=dot functions/test/diamond-*.test.cjs",
     "test:diamond:app": "npm --prefix apps/app run test -- --run src/lib/diamondScorebook/diamondGoldenGames.test.ts src/lib/diamondScorebook/diamondScorebook.test.ts src/lib/diamondScorebook/opposingLineupIdentity.test.ts src/lib/diamondLiveEngagementService.test.ts src/lib/diamondScorebookAi.test.ts src/lib/diamondScorebookService.test.ts src/lib/diamondSubstitutionTargets.test.ts src/lib/diamondManagerStatsService.test.ts src/lib/diamondStatExport.test.ts src/lib/gameReportService.test.ts src/lib/liveGameChatService.test.ts src/lib/liveGameReactionsService.test.ts src/lib/playerService.test.ts src/lib/publicActions.test.ts src/lib/teamCreationService.test.ts src/lib/teamDetailService.test.ts src/components/schedule/GameReportSections.test.tsx src/pages/CreateTeam.test.tsx src/pages/DiamondScorebook.test.tsx src/pages/DiamondScorebookRoute.test.tsx src/pages/ScheduleEventDetail.test.tsx --reporter=dot",
     "test:diamond:ci": "npm run check:diamond-engine && npm run test:diamond:root && npm run test:diamond:functions && npm run test:diamond:app",
+    "test:diamond:pr": "npm run check:diamond-engine && npm run test:diamond:functions && npm run test:diamond:app",
     "app:check-bundle-size": "node scripts/check-app-bundle-size.mjs",
     "serve:firebase": "node scripts/serve-firebase-local.mjs demo-allplays",
     "serve:firebase:safe": "node scripts/serve-firebase-local.mjs demo-allplays",
