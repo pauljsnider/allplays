@@ -479,23 +479,46 @@ export function normalizeRsvpResponse(response: unknown): RsvpResponse {
   return 'not_responded';
 }
 
-export type ScheduleEventRsvpCapability = 'editable' | 'calendar_only' | 'locked' | 'cancelled' | 'untracked';
+export type ScheduleEventRsvpCapability = 'editable' | 'ended' | 'calendar_only' | 'locked' | 'cancelled' | 'untracked';
 
-export function getScheduleEventRsvpCapability(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType'>): ScheduleEventRsvpCapability {
+type RsvpCapabilityEvent = Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType'>
+  & Partial<Pick<ParentScheduleEvent, 'date' | 'endDate'>>;
+
+// When an event has no end time, keep availability open this long after the start.
+export const RSVP_OPEN_AFTER_START_WITHOUT_END_MS = 3 * 60 * 60 * 1000;
+
+function toValidTime(value: unknown) {
+  if (!(value instanceof Date)) return null;
+  const time = value.getTime();
+  return Number.isFinite(time) ? time : null;
+}
+
+// An event is over once its end time has passed (or, with no end time, a few hours after it starts).
+// Past events no longer ask for availability (#5419).
+export function hasScheduleEventEnded(event: Partial<Pick<ParentScheduleEvent, 'date' | 'endDate'>>, now: Date = new Date()) {
+  const start = toValidTime(event.date);
+  if (start === null) return false;
+  const end = toValidTime(event.endDate);
+  const closesAt = end !== null && end > start ? end : start + RSVP_OPEN_AFTER_START_WITHOUT_END_MS;
+  return now.getTime() > closesAt;
+}
+
+export function getScheduleEventRsvpCapability(event: RsvpCapabilityEvent, now: Date = new Date()): ScheduleEventRsvpCapability {
   if (event.isCancelled) return 'cancelled';
   if (!event.isDbGame) {
     return event.isImported && event.sourceType === 'calendar' ? 'calendar_only' : 'untracked';
   }
   if (event.availabilityLocked) return 'locked';
+  if (hasScheduleEventEnded(event, now)) return 'ended';
   return 'editable';
 }
 
-export function canSubmitScheduleEventRsvp(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType'>) {
-  return getScheduleEventRsvpCapability(event) === 'editable';
+export function canSubmitScheduleEventRsvp(event: RsvpCapabilityEvent, now: Date = new Date()) {
+  return getScheduleEventRsvpCapability(event, now) === 'editable';
 }
 
-export function isScheduleEventAvailabilityNeeded(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType' | 'myRsvp'>) {
-  return canSubmitScheduleEventRsvp(event) && normalizeRsvpResponse(event.myRsvp) === 'not_responded';
+export function isScheduleEventAvailabilityNeeded(event: RsvpCapabilityEvent & Pick<ParentScheduleEvent, 'myRsvp'>, now: Date = new Date()) {
+  return canSubmitScheduleEventRsvp(event, now) && normalizeRsvpResponse(event.myRsvp) === 'not_responded';
 }
 
 function compactString(value: unknown) {
