@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import publicTeamApiCore from '../../functions/public-team-api-core.cjs';
 import {
     DomainError,
+    getWriteActionCatalog,
+    validateWriteActionArguments,
     loadManagedTeamsFromCallable,
     loadPublicTeamCalendarProjection,
     resolveUserContext,
@@ -82,6 +84,302 @@ function fakeDb({ docs = {}, queries = {} } = {}) {
 }
 
 const parentIdentity = { uid: 'parent-1', email: 'Parent@Example.com' };
+
+describe('chatgpt-mcp write-action catalog', () => {
+    it('contains every canonical action exactly once with discovery metadata', () => {
+        const expectedNames = [
+            'apply_roster_import', 'apply_schedule_import', 'cancel_ride_request', 'cancel_schedule_event',
+            'claim_assignment', 'complete_game_wrapup', 'create_family_share_link', 'create_household_invite',
+            'create_ride_offer', 'create_schedule_event', 'create_team', 'create_team_fee', 'invite_roster_parent',
+            'invite_team_admin', 'manage_schedule_assignment', 'mark_player_incentive_paid',
+            'mark_practice_packet_complete', 'prepare_resource_packet', 'release_assignment', 'request_ride_spot',
+            'resend_roster_parent_invite', 'retire_player_incentive_rule', 'review_registration',
+            'revoke_family_share_link', 'save_player_incentive_rule', 'save_practice_attendance',
+            'save_practice_packet', 'save_practice_timeline', 'save_stat_configuration', 'save_team_tracking_item',
+            'send_rsvp_reminder', 'send_team_email', 'send_team_message', 'set_player_incentive_cap',
+            'set_player_tracking_status', 'set_ride_offer_status', 'set_team_drill_favorite',
+            'submit_access_request', 'toggle_player_incentive_rule', 'update_family_share_calendars',
+            'update_game_score', 'update_player_profile', 'update_rsvp', 'update_rsvps_for_children',
+            'update_schedule_event', 'update_team_settings'
+        ];
+        const catalog = getWriteActionCatalog();
+
+        expect(catalog.map(({ name }) => name)).toEqual(expectedNames);
+        expect(new Set(catalog.map(({ name }) => name)).size).toBe(expectedNames.length);
+        for (const entry of catalog) {
+            expect(entry.name).toEqual(expect.any(String));
+            expect(entry.teamScoped).toEqual(expect.any(Boolean));
+            expect(entry.description).toEqual(expect.any(String));
+            expect(entry.description.trim()).not.toBe('');
+        }
+    });
+
+    it('defines and enforces a validated schema for every canonical action', () => {
+        const catalog = getWriteActionCatalog();
+        for (const definition of catalog) {
+            const schema = definition.inputSchema;
+            expect(schema).toMatchObject({ type: 'object', additionalProperties: true });
+            expect(schema.required.length).toBeGreaterThan(0);
+            const valid = {};
+            for (const [key, property] of Object.entries(schema.properties)) {
+                const types = Array.isArray(property.type) ? property.type : [property.type];
+                valid[key] = types.includes('array') ? []
+                    : types.includes('boolean') ? true
+                        : types.includes('number') ? 1
+                            : types.includes('object') ? {} : 'value';
+            }
+            for (const [discriminator, cases] of Object.entries(schema.requiredBy || {})) {
+                valid[discriminator] = Object.keys(cases)[0];
+            }
+            for (const alternatives of schema.anyOf || []) valid[alternatives[0]] = 'value';
+            expect(() => validateWriteActionArguments(definition, valid)).not.toThrow();
+            const missing = { ...valid };
+            delete missing[schema.required[0]];
+            expect(() => validateWriteActionArguments(definition, missing)).toThrowError(
+                expect.objectContaining({ code: 'invalid_argument', details: expect.any(Array) })
+            );
+            const malformed = { ...valid, [schema.required[0]]: 42 };
+            expect(() => validateWriteActionArguments(definition, malformed)).toThrowError(
+                expect.objectContaining({ code: 'invalid_argument' })
+            );
+        }
+    });
+
+    it('rejects malformed documented optional and action-specific inputs', () => {
+        const catalog = new Map(getWriteActionCatalog().map((definition) => [definition.name, definition]));
+        const documentedFieldsByAction = {
+            create_family_share_link: { extraCalendarUrls: 'array' },
+            create_household_invite: { displayName: 'string', relation: 'string' },
+            create_ride_offer: { note: 'string' },
+            create_team: { zip: 'string', isPublic: 'boolean' },
+            create_team_fee: {
+                dueDate: 'string', recipientIds: 'array', applyToWholeRoster: 'boolean', installmentPlan: 'object'
+            },
+            manage_schedule_assignment: { role: 'string', currentRole: 'string' },
+            mark_practice_packet_complete: { childId: 'string', playerId: 'string', playerName: 'string' },
+            prepare_resource_packet: {
+                title: 'string', url: 'string', teachingPoint: 'string', resourceId: 'string', drillId: 'string',
+                resourceIds: 'array', playerIds: 'array', resourceVersions: 'array', notes: 'string',
+                practiceId: 'string', dueAt: 'string', timeZone: 'string', assignmentId: 'string', notify: 'boolean'
+            },
+            request_ride_spot: { childId: 'string', playerId: 'string' },
+            review_registration: { playerId: 'string', decisionNote: 'string' },
+            save_player_incentive_rule: { threshold: 'number', thresholdOp: 'string' },
+            save_practice_timeline: { sessionId: 'string', title: 'string', date: 'string', location: 'string' },
+            save_team_tracking_item: {
+                itemId: 'string', description: 'string', dueDate: 'string', required: 'boolean'
+            },
+            send_team_email: { recipientIds: 'array' },
+            update_player_profile: {
+                emergencyContactName: 'string', emergencyContactPhone: 'string', medicalInfo: 'string'
+            },
+            update_rsvp: { childId: 'string', playerId: 'string', note: 'string' },
+            update_rsvps_for_children: { note: 'string' },
+            update_schedule_event: {
+                input: 'object', opponent: 'string', title: 'string', startDate: 'string', startsAt: 'string',
+                date: 'string', time: 'string', startTime: 'string', timeZone: 'string', timezone: 'string',
+                endDate: 'string', endsAt: 'string', location: 'string', arrivalTime: 'string', arrival: 'string',
+                isHome: 'boolean', notes: 'string', statTrackerConfigId: 'string', competitionType: 'string',
+                countsTowardSeasonRecord: 'boolean', opponentTeamId: 'string', opponentTeamName: 'string',
+                opponentTeamPhoto: 'string', scheduleNotifications: 'object', recurrence: 'object', scope: 'string',
+                instanceDate: 'string', trackingEngine: 'string'
+            }
+        };
+        const validValue = {
+            string: 'value', number: 1, boolean: true, array: [], object: {}
+        };
+        const malformedValue = {
+            string: {}, number: {}, boolean: {}, array: {}, object: []
+        };
+
+        for (const [action, documentedFields] of Object.entries(documentedFieldsByAction)) {
+            const definition = catalog.get(action);
+            const { inputSchema: schema } = definition;
+            const base = Object.fromEntries(schema.required.map((key) => {
+                const type = Array.isArray(schema.properties[key].type)
+                    ? schema.properties[key].type[0]
+                    : schema.properties[key].type;
+                return [key, validValue[type]];
+            }));
+            for (const [discriminator, cases] of Object.entries(schema.requiredBy || {})) {
+                const [value, required] = Object.entries(cases)[0];
+                base[discriminator] = value;
+                for (const key of required) {
+                    const type = Array.isArray(schema.properties[key].type)
+                        ? schema.properties[key].type[0]
+                        : schema.properties[key].type;
+                    base[key] = validValue[type];
+                }
+            }
+            for (const alternatives of schema.anyOf || []) {
+                const key = alternatives[0];
+                const type = Array.isArray(schema.properties[key].type)
+                    ? schema.properties[key].type[0]
+                    : schema.properties[key].type;
+                base[key] = validValue[type];
+            }
+            for (const [field, type] of Object.entries(documentedFields)) {
+                expect(schema.properties[field], `${action}.${field}`).toEqual({ type });
+                expect(() => validateWriteActionArguments(definition, {
+                    ...base, [field]: validValue[type]
+                }), `${action}.${field} valid`).not.toThrow();
+                expect(() => validateWriteActionArguments(definition, {
+                    ...base, [field]: malformedValue[type]
+                }), `${action}.${field} malformed`).toThrowError(
+                    expect.objectContaining({ code: 'invalid_argument' })
+                );
+            }
+        }
+    });
+
+    it('requires the documented inputs for each resource packet action', () => {
+        const definition = getWriteActionCatalog().find(({ name }) => name === 'prepare_resource_packet');
+        const cases = {
+            saveResource: { title: 'Footwork', url: 'https://example.com/footwork' },
+            saveDraft: { title: 'At-home practice', resourceIds: ['resource-1'], playerIds: ['player-1'] },
+            publish: { assignmentId: 'assignment-1', notify: false }
+        };
+
+        expect(definition.inputSchema.requiredBy).toEqual({
+            action: {
+                saveResource: ['title', 'url'],
+                saveDraft: ['title', 'resourceIds', 'playerIds'],
+                publish: ['assignmentId', 'notify']
+            }
+        });
+        for (const [action, actionArguments] of Object.entries(cases)) {
+            const valid = { teamId: 'team-1', action, ...actionArguments };
+            expect(() => validateWriteActionArguments(definition, valid), action).not.toThrow();
+            for (const field of definition.inputSchema.requiredBy.action[action]) {
+                const missing = { ...valid };
+                delete missing[field];
+                expect(() => validateWriteActionArguments(definition, missing), `${action}.${field}`).toThrowError(
+                    expect.objectContaining({
+                        code: 'invalid_argument',
+                        details: expect.arrayContaining([expect.objectContaining({ path: [field] })])
+                    })
+                );
+            }
+        }
+        expect(() => validateWriteActionArguments(definition, {
+            teamId: 'team-1', action: 'unknown'
+        })).toThrowError(expect.objectContaining({
+            code: 'invalid_argument',
+            details: expect.arrayContaining([expect.objectContaining({ path: ['action'] })])
+        }));
+    });
+
+    it('accepts every documented alternative input field', () => {
+        const catalog = new Map(getWriteActionCatalog().map((definition) => [definition.name, definition]));
+        const alternativesByAction = {
+            apply_roster_import: [['teamId', 'teamName']],
+            apply_schedule_import: [['teamId', 'teamName']],
+            create_schedule_event: [['teamId', 'teamName']],
+            invite_team_admin: [['teamId', 'teamName']],
+            save_stat_configuration: [['teamId', 'teamName']],
+            save_team_tracking_item: [['teamId', 'teamName']],
+            send_team_email: [['teamId', 'teamName']],
+            set_player_tracking_status: [['teamId', 'teamName'], ['playerId', 'playerName']],
+            update_team_settings: [['teamId', 'teamName']],
+            create_team: [['name', 'teamName']],
+            invite_roster_parent: [['playerId', 'playerName']],
+            resend_roster_parent_invite: [['playerId', 'playerName']],
+            mark_player_incentive_paid: [['playerId', 'playerName'], ['amountCents', 'amount']],
+            save_player_incentive_rule: [['playerId', 'playerName'], ['amountCents', 'amount']],
+            set_player_incentive_cap: [['playerId', 'playerName'], ['maxPerGameCents', 'maxPerGameAmount']],
+            send_team_message: [['teamId', 'teamName'], ['text', 'message']]
+        };
+        const valueFor = (property) => {
+            const types = Array.isArray(property.type) ? property.type : [property.type];
+            return types.includes('array') ? []
+                : types.includes('boolean') ? true
+                    : types.includes('number') ? 1
+                        : types.includes('object') ? {} : 'value';
+        };
+        const validWith = (definition, selectedAlternatives) => {
+            const { inputSchema: schema } = definition;
+            const input = Object.fromEntries(schema.required.map((key) => [key, valueFor(schema.properties[key])]));
+            for (const alternatives of schema.anyOf || []) {
+                const selected = selectedAlternatives.find((key) => alternatives.includes(key)) || alternatives[0];
+                input[selected] = valueFor(schema.properties[selected]);
+            }
+            return input;
+        };
+
+        for (const [action, groups] of Object.entries(alternativesByAction)) {
+            const definition = catalog.get(action);
+            for (const group of groups) {
+                for (const key of group) {
+                    const selected = groups.map((candidate) => candidate === group ? key : candidate[0]);
+                    expect(() => validateWriteActionArguments(definition, validWith(definition, selected)), `${action}.${key}`).not.toThrow();
+                }
+            }
+        }
+    });
+
+    it('rejects malformed alternative identifiers and missing mutation targets', () => {
+        const catalog = new Map(getWriteActionCatalog().map((definition) => [definition.name, definition]));
+        const identifiersByAction = {
+            complete_game_wrapup: ['gameId', 'eventId'],
+            mark_player_incentive_paid: ['playerId', 'playerName'],
+            retire_player_incentive_rule: ['playerId', 'playerName'],
+            save_player_incentive_rule: ['playerId', 'playerName'],
+            set_player_incentive_cap: ['playerId', 'playerName'],
+            set_player_tracking_status: ['playerId', 'playerName'],
+            toggle_player_incentive_rule: ['playerId', 'playerName']
+        };
+        const baseArguments = (definition) => Object.fromEntries(definition.inputSchema.required.map((key) => {
+            const property = definition.inputSchema.properties[key];
+            const types = Array.isArray(property.type) ? property.type : [property.type];
+            const value = types.includes('array') ? []
+                : types.includes('boolean') ? true
+                    : types.includes('number') ? 1
+                        : types.includes('object') ? {} : 'value';
+            return [key, value];
+        }));
+
+        for (const [action, identifiers] of Object.entries(identifiersByAction)) {
+            const definition = catalog.get(action);
+            for (const identifier of identifiers) {
+                for (const malformed of [42, {}]) {
+                    const input = baseArguments(definition);
+                    for (const alternatives of definition.inputSchema.anyOf || []) {
+                        const selected = alternatives.includes(identifier) ? identifier : alternatives[0];
+                        input[selected] = selected === identifier ? malformed : 'value';
+                    }
+                    expect(() => validateWriteActionArguments(definition, input), `${action}.${identifier}`).toThrowError(
+                        expect.objectContaining({ code: 'invalid_argument' })
+                    );
+                }
+            }
+        }
+
+        const householdInvite = catalog.get('create_household_invite');
+        expect(() => validateWriteActionArguments(householdInvite, { email: 'parent@example.com' })).toThrowError(
+            expect.objectContaining({ code: 'invalid_argument' })
+        );
+        expect(() => validateWriteActionArguments(householdInvite, { email: 'parent@example.com', teamId: 'team-1' })).toThrowError(
+            expect.objectContaining({ code: 'invalid_argument' })
+        );
+        expect(() => validateWriteActionArguments(householdInvite, { email: 'parent@example.com', playerId: 'player-1' })).toThrowError(
+            expect.objectContaining({ code: 'invalid_argument' })
+        );
+        expect(() => validateWriteActionArguments(householdInvite, {
+            email: 'parent@example.com', teamId: 'team-1', playerId: 'player-1'
+        })).not.toThrow();
+        expect(() => validateWriteActionArguments(householdInvite, {
+            email: 'parent@example.com', playerKey: 'team-1:player-1'
+        })).not.toThrow();
+
+        const updateScore = catalog.get('update_game_score');
+        const score = { teamId: 'team-1', homeScore: 1, awayScore: 0 };
+        expect(() => validateWriteActionArguments(updateScore, score)).toThrowError(
+            expect.objectContaining({ code: 'invalid_argument' })
+        );
+        expect(() => validateWriteActionArguments(updateScore, { ...score, eventId: 'event-1' })).not.toThrow();
+        expect(() => validateWriteActionArguments(updateScore, { ...score, gameId: 'game-1' })).not.toThrow();
+    });
+});
 
 function parentDb(extra = {}) {
     return fakeDb({
@@ -478,7 +776,7 @@ describe('chatgpt-mcp core: getFamilySchedule', () => {
         expect(game.myRsvp.response).toBe('going');
         // RSVP player ids are filtered to the caller's linked players.
         expect(game.myRsvp.playerIds).toEqual(['player-1']);
-        expect(game.deepLink).toContain('live-game.html?teamId=team-a&gameId=game-1');
+        expect(game.deepLink).toContain('live-game-overlay.html?teamId=team-a&gameId=game-1');
         const serialized = JSON.stringify(result);
         expect(serialized).not.toContain('secret');
         expect(serialized).not.toContain('private rsvp note');
@@ -1071,7 +1369,7 @@ describe('chatgpt-mcp core: getGameSummary', () => {
         expect(result.playerStats).toEqual([
             { playerId: 'player-1', playerName: 'Sam', playerNumber: 12, stats: { hits: 2, runs: 1 } }
         ]);
-        expect(result.deepLink).toContain('replay=true');
+        expect(result.deepLink).toContain('live-game-overlay.html?teamId=team-a&gameId=game-1&replay=true');
     });
 
     it('denies access to a team the user is not a member of (foreign team id from the model)', async () => {

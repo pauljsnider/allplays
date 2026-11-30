@@ -1,3 +1,6 @@
+import { parseOverlayParams, resolveOverlayClip, getOverlayReplayBounds, buildOverlayReplayUrl } from './live-game-overlay-clip.js?v=1';
+import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
+import { createOverlayFeedController } from './live-game-overlay-feed.js?v=4';
 import {
     applyOverlayEvents,
     applyOverlayGame,
@@ -18,7 +21,7 @@ import {
     reconcileOverlayLiveEvents,
     resolvePublicProjectionVideoOptions,
     replaceOverlayChat
-} from './live-game-overlay-model.js?v=28';
+} from './live-game-overlay-model.js?v=34';
 import {
     buildReplaySessionState,
     collectReplayEventWindow,
@@ -33,9 +36,9 @@ import {
     resolveSafeProfilePhotoUrl,
     resolveSafeProfilePhotoWriteUrl
 } from './safe-image-url.js?v=1';
-import { buildGameWatchShareUrl } from './game-share-links.js?v=1';
-import { shareOrCopy } from './utils.js?v=443382';
-import { createPlayAnnouncer } from './live-game-announcer.js?v=1';
+import { buildGameWatchShareUrl } from './game-share-links.js?v=2';
+import { shareOrCopy } from './utils.js?v=443393';
+import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import { DIAMOND_ENGINE, buildDiamondViewerUrl } from './diamond-scorebook-routing.js?v=2';
 
 const elements = {
@@ -43,6 +46,7 @@ const elements = {
     iframe: document.querySelector('#overlay-video'),
     recordedVideo: document.querySelector('#overlay-recorded-video'),
     videoFallback: document.querySelector('#video-fallback'),
+    videoFallbackTitle: document.querySelector('#video-fallback-title'),
     videoFallbackCopy: document.querySelector('#video-fallback-copy'),
     openStream: document.querySelector('#open-stream'),
     openStreamLabel: document.querySelector('#open-stream-label'),
@@ -60,8 +64,6 @@ const elements = {
     gameActionsMenu: document.querySelector('#game-actions-menu'),
     matchReportLink: document.querySelector('#match-report-link'),
     gameDetailsLink: document.querySelector('#game-details-link'),
-    classicViewLink: document.querySelector('#classic-view-link'),
-    classicViewLinkLabel: document.querySelector('#classic-view-link-label'),
     providerMenuLink: document.querySelector('#provider-menu-link'),
     providerMenuLabel: document.querySelector('#provider-menu-label'),
     replayAccessGate: document.querySelector('#replay-access-gate'),
@@ -80,6 +82,10 @@ const elements = {
     period: document.querySelector('#period'),
     gameClock: document.querySelector('#game-clock'),
     eventList: document.querySelector('#event-list'),
+    olderPlays: document.querySelector('#older-plays'),
+    newerPlays: document.querySelector('#newer-plays'),
+    playPage: document.querySelector('#play-page'),
+    historyStatus: document.querySelector('#history-status'),
     heroEvent: document.querySelector('#hero-event'),
     heroEventLabel: document.querySelector('#hero-event-label'),
     heroEventDescription: document.querySelector('#hero-event-description'),
@@ -88,8 +94,10 @@ const elements = {
     insightsPanel: document.querySelector('#insights-panel'),
     onFieldList: document.querySelector('#on-field-list'),
     benchList: document.querySelector('#bench-list'),
+    playerTotalsStatus: document.querySelector('#player-totals-status'),
     leaderList: document.querySelector('#leader-list'),
     opponentList: document.querySelector('#opponent-list'),
+    chatView: document.querySelector('#chat-view'),
     chatList: document.querySelector('#chat-list'),
     chatForm: document.querySelector('#chat-form'),
     chatInput: document.querySelector('#chat-input'),
@@ -122,12 +130,16 @@ const elements = {
     demoLabClose: document.querySelector('#demo-lab-close'),
     demoActions: [...document.querySelectorAll('[data-action]')],
     replayControls: document.querySelector('#replay-controls'),
+    replayClip: document.querySelector('#replay-clip'),
+    replayClipLabel: document.querySelector('#replay-clip-label'),
+    replayFullGame: document.querySelector('#replay-full-game'),
     replayRestart: document.querySelector('#replay-restart'),
     replayPlay: document.querySelector('#replay-play'),
     replayProgress: document.querySelector('#replay-progress'),
     replayCurrent: document.querySelector('#replay-current'),
     replayDuration: document.querySelector('#replay-duration'),
     replaySpeeds: [...document.querySelectorAll('[data-replay-speed]')],
+    landscapeSpeed: document.querySelector('#landscape-speed'),
     replayScanStatus: document.querySelector('#replay-scan-status'),
     replayScanSpeed: document.querySelector('#replay-scan-speed'),
     connectionMessage: document.querySelector('#connection-message'),
@@ -155,6 +167,9 @@ const uiState = {
     reactionIds: new Set(),
     isReplay: false,
     replaySession: null,
+    clipParams: {},
+    replayClip: { status: 'none' },
+    clipInitialized: false,
     replayPlaying: false,
     replaySpeed: 1,
     replayStartTime: null,
@@ -182,6 +197,7 @@ const uiState = {
     chatEnabled: false,
     chatBusy: false,
     chatControlsReady: false,
+    chatAuthReady: false,
     chatSubmitBound: false,
     chatParityBound: false,
     unreadChatCount: 0,
@@ -220,7 +236,7 @@ function getRecordedReplayGameGateOverride(game = {}) {
 }
 
 function getQueryParams() {
-    return Object.fromEntries(new URLSearchParams(window.location.search).entries());
+    return parseOverlayParams(window.location.search, window.location.hash);
 }
 
 function isValidDocumentId(value) {
@@ -229,13 +245,26 @@ function isValidDocumentId(value) {
     return new TextEncoder().encode(candidate).length <= 1500;
 }
 
+function usesLandscapeLayout() {
+    return window.matchMedia('(orientation: landscape) and (max-height: 500px)').matches;
+}
+
+function updateVisibleViewport() {
+    const viewport = window.visualViewport;
+    const keyboard = usesLandscapeLayout() && document.activeElement === elements.chatInput &&
+        Boolean(viewport && viewport.height < window.innerHeight - 80);
+    elements.body.dataset.keyboard = String(keyboard);
+    elements.body.style.setProperty('--visible-height', `${viewport?.height || window.innerHeight}px`);
+    elements.body.style.setProperty('--visible-top', `${viewport?.offsetTop || 0}px`);
+}
+
 function usesCompactPanelLayout() {
-    return window.matchMedia('(max-width: 900px)').matches ||
+    return usesLandscapeLayout() || window.matchMedia('(max-width: 900px)').matches ||
         (uiState.isReplay && window.matchMedia('(max-width: 1320px)').matches);
 }
 
 function loadOverlayDatabase() {
-    return import('./db.js?v=4433206');
+    return import('./db.js?v=4433217');
 }
 
 function getTimestampMs(value) {
@@ -330,6 +359,7 @@ function captureLiveClockState() {
     return {
         displayedClockMs: getDisplayedLiveClockMs(),
         gameClockMs: Number(uiState.game?.gameClockMs) || 0,
+        clockSnapshotAt: Number(uiState.game?.clockSnapshotAt) || 0,
         clockRunning: uiState.game?.clockRunning === true,
         completed: isCompletedGame()
     };
@@ -339,6 +369,12 @@ function syncLiveClockAnchor(previous = null) {
     const gameClockMs = Math.max(0, Number(uiState.game?.gameClockMs) || 0);
     const clockRunning = uiState.game?.clockRunning === true;
     const completed = isCompletedGame();
+    const snapshotAt = Number(uiState.game?.clockSnapshotAt) || 0;
+    if (snapshotAt > 0) {
+        uiState.liveClockSnapshotMs = gameClockMs;
+        uiState.liveClockSnapshotAt = Math.min(snapshotAt, Date.now());
+        return;
+    }
     if (!previous || gameClockMs !== previous.gameClockMs) {
         uiState.liveClockSnapshotMs = gameClockMs;
         uiState.liveClockSnapshotAt = Date.now();
@@ -359,10 +395,6 @@ function getOverlayReplayHref() {
 function configureGameActions() {
     if (!uiState.teamId || !uiState.gameId) return;
     const gameHref = `game.html#teamId=${encodeURIComponent(uiState.teamId)}&gameId=${encodeURIComponent(uiState.gameId)}`;
-    const replayParam = uiState.isReplay ? '&replay=true' : '';
-    elements.classicViewLink.href = `live-game.html?teamId=${encodeURIComponent(uiState.teamId)}&gameId=${encodeURIComponent(uiState.gameId)}${replayParam}`;
-    elements.classicViewLink.hidden = false;
-    elements.classicViewLinkLabel.textContent = uiState.isReplay ? 'Game Recap' : 'Game Center';
     elements.matchReportLink.href = gameHref;
     elements.matchReportLink.hidden = !(uiState.isReplay || isCompletedGame());
     elements.gameDetailsLink.href = gameHref;
@@ -377,15 +409,20 @@ function configureGameActions() {
 async function shareGame() {
     if (!uiState.teamId || !uiState.gameId || !uiState.game) return;
     const shareReplay = hasReplayExperienceAvailable();
-    const url = buildGameWatchShareUrl({
+    // Keep requested ranges intact before metadata loads and in error states.
+    const isHighlight = uiState.clipParams.clipStart !== undefined || uiState.clipParams.clipEnd !== undefined;
+    const isActiveHighlight = uiState.replayClip.status === 'active';
+    const url = isHighlight && !isActiveHighlight ? buildOverlayReplayUrl(window.location.href) : buildGameWatchShareUrl({
         teamId: uiState.teamId,
         gameId: uiState.gameId,
-        replay: shareReplay
+        replay: shareReplay,
+        clipStartMs: isActiveHighlight ? uiState.replayClip.startMs : null,
+        clipEndMs: isActiveHighlight ? uiState.replayClip.endMs : null
     });
     const homeName = uiState.game.homeName || 'Team';
     const awayName = uiState.game.awayName || 'Opponent';
     const text = `Watch ${homeName} vs ${awayName}`;
-    const shareTitle = shareReplay ? 'Watch Replay' : isCompletedGame() ? 'Game Center' : 'Watch Live';
+    const shareTitle = isHighlight ? 'Watch Highlight' : shareReplay ? 'Watch Replay' : isCompletedGame() ? 'Game Center' : 'Watch Live';
     const result = await shareOrCopy({
         title: shareTitle,
         text,
@@ -539,8 +576,8 @@ function renderScoreboard() {
         : uiState.isDemo ? state.gameClockMs : getDisplayedLiveClockMs();
     elements.homeName.textContent = state.homeName;
     elements.awayName.textContent = state.awayName;
-    renderTeamPhoto(elements.homeTeamPhoto, state.team?.photoUrl, `${state.homeName} team photo`);
-    renderTeamPhoto(elements.awayTeamPhoto, state.game?.opponentTeamPhoto, `${state.awayName} team photo`);
+    renderTeamPhoto(elements.homeTeamPhoto, state.homePhoto, `${state.homeName} team photo`);
+    renderTeamPhoto(elements.awayTeamPhoto, state.awayPhoto, `${state.awayName} team photo`);
     elements.homeScore.textContent = String(state.homeScore);
     elements.awayScore.textContent = String(state.awayScore);
     elements.period.textContent = state.period;
@@ -593,6 +630,13 @@ function renderEvents() {
         latestId !== uiState.latestRenderedEventId &&
         (uiState.latestRenderedEventId || uiState.hasLiveEventSnapshot || uiState.isReplay)
     );
+    const pageSize = 60;
+    uiState.playPage = Math.min(uiState.playPage || 0, Math.max(0, Math.ceil(state.events.length / pageSize) - 1));
+    const pageStart = uiState.playPage * pageSize;
+    if (elements.olderPlays) elements.olderPlays.disabled = pageStart + pageSize >= state.events.length;
+    if (elements.newerPlays) elements.newerPlays.disabled = pageStart === 0;
+    if (elements.playPage) elements.playPage.textContent = state.events.length
+        ? `Plays ${pageStart + 1}–${Math.min(pageStart + pageSize, state.events.length)} of ${state.events.length}` : 'No plays yet';
     elements.eventList.replaceChildren();
     if (!state.events.length) {
         const emptyCopy = uiState.isReplay && uiState.replayHistoryStatus === 'failed'
@@ -602,8 +646,8 @@ function renderEvents() {
             : 'Connected. Waiting for the first play…';
         elements.eventList.appendChild(createTextElement('li', 'empty-state', emptyCopy));
     } else {
-        state.events.slice(0, 60).forEach((event, index) => {
-            elements.eventList.appendChild(renderEventCard(event, isNewLatest && index === 0));
+        state.events.slice(pageStart, pageStart + pageSize).forEach((event, index) => {
+            elements.eventList.appendChild(renderEventCard(event, isNewLatest && pageStart === 0 && index === 0));
         });
     }
 
@@ -800,36 +844,28 @@ function updateChatUnread() {
 }
 
 function getChatSenderName() {
-    const name = uiState.anonName || uiState.chatUser?.displayName || 'Fan';
-    return isReservedChatDisplayName(name) ? 'Fan' : String(name).trim().slice(0, 80) || 'Fan';
+    const name = uiState.chatUser?.uid ? uiState.chatUser.displayName : uiState.anonName;
+    return isReservedChatDisplayName(name) ? 'Fan' : String(name || 'Fan').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Fan';
 }
 
 function isReservedChatDisplayName(value) {
     return String(value || '').replace(/\s+/g, ' ').trim().toUpperCase() === 'ALL PLAYS';
 }
 
-function getChatNameStorageKey() {
-    return uiState.chatUser?.uid
-        ? `liveChatDisplayName:${uiState.chatUser.uid}`
-        : 'liveChatAnonName';
-}
-
 function ensureChatDisplayName() {
     if (uiState.anonName) return uiState.anonName;
     let saved = '';
     try {
-        saved = String(sessionStorage.getItem(getChatNameStorageKey()) || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+        saved = String(sessionStorage.getItem('liveChatAnonName') || '').replace(/\s+/g, ' ').trim().slice(0, 20);
     } catch {
         // Storage can be unavailable in privacy-restricted browsers. The
         // generated name still works for this page view.
     }
-    const authenticatedName = String(uiState.chatUser?.displayName || '').replace(/\s+/g, ' ').trim().slice(0, 20);
-    const preferredName = saved.length >= 2 ? saved : authenticatedName;
-    uiState.anonName = preferredName && !isReservedChatDisplayName(preferredName)
-        ? preferredName
+    uiState.anonName = saved.length >= 2 && !isReservedChatDisplayName(saved)
+        ? saved
         : `Fan${Math.floor(1000 + Math.random() * 9000)}`;
     try {
-        sessionStorage.setItem(getChatNameStorageKey(), uiState.anonName);
+        sessionStorage.setItem('liveChatAnonName', uiState.anonName);
     } catch {
         // Display-name persistence is optional and must not affect the game.
     }
@@ -838,7 +874,7 @@ function ensureChatDisplayName() {
 }
 
 function openAnonNameEditor() {
-    if (!elements.anonEdit || !elements.anonInput) return;
+    if (!uiState.chatAuthReady || uiState.chatUser?.uid || !elements.anonEdit || !elements.anonInput) return;
     elements.anonEdit.hidden = false;
     elements.anonInput.value = ensureChatDisplayName();
     elements.anonInput.focus();
@@ -849,7 +885,7 @@ function closeAnonNameEditor() {
 }
 
 function saveAnonName() {
-    if (!elements.anonInput) return;
+    if (!uiState.chatAuthReady || uiState.chatUser?.uid || !elements.anonInput) return;
     const cleaned = elements.anonInput.value.replace(/\s+/g, ' ').trim();
     if (cleaned.length < 2) {
         setChatStatus('Name must be at least 2 characters.', 'error');
@@ -861,7 +897,7 @@ function saveAnonName() {
     }
     uiState.anonName = cleaned.slice(0, 20);
     try {
-        sessionStorage.setItem(getChatNameStorageKey(), uiState.anonName);
+        sessionStorage.setItem('liveChatAnonName', uiState.anonName);
     } catch {
         // The in-memory name remains usable when storage is unavailable.
     }
@@ -945,7 +981,7 @@ async function generateAiResponse(question) {
     if (elements.aiThinking) elements.aiThinking.hidden = false;
     try {
         const [aiTools, appTools] = await Promise.all([
-            import('./vendor/firebase-ai.js'),
+            import('./firebase-ai.js?v=1'),
             import('./vendor/firebase-app.js')
         ]);
         const ai = aiTools.getAI(appTools.getApp(), { backend: new aiTools.GoogleAIBackend() });
@@ -1022,12 +1058,13 @@ function setChatStatus(message, tone = 'neutral') {
 
 function getChatSignInUrl() {
     const returnPath = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    return `login.html?next=${encodeURIComponent(returnPath)}`;
+    return `/app/#/auth?next=${encodeURIComponent(returnPath)}`;
 }
 
 function renderChatComposer(statusOverride = null) {
     if (!elements.chatForm || !elements.chatInput || !elements.chatSend) return;
     const canShowComposer = !uiState.isDemo && !uiState.isReplay;
+    elements.chatView.dataset.compose = String(canShowComposer);
     elements.chatForm.hidden = !canShowComposer;
     if (!canShowComposer) {
         hideMentionMenu();
@@ -1040,22 +1077,22 @@ function renderChatComposer(statusOverride = null) {
     elements.chatInput.disabled = !canSend;
     elements.chatSend.disabled = !canSend;
     elements.chatInput.placeholder = uiState.chatEnabled
-        ? (signedIn ? 'Send a message…' : 'Sign in to join chat')
+        ? (!uiState.chatAuthReady ? 'Checking sign-in…' : signedIn ? 'Send a message…' : 'Sign in to join chat')
         : 'Chat opens on game day';
 
     if (elements.chatSignIn) {
         elements.chatSignIn.href = getChatSignInUrl();
-        elements.chatSignIn.hidden = !uiState.chatControlsReady || !uiState.chatEnabled || signedIn;
+        elements.chatSignIn.hidden = !uiState.chatControlsReady || !uiState.chatAuthReady || !uiState.chatEnabled || signedIn;
     }
-    if (signedIn) ensureChatDisplayName();
-    if (elements.chatAnonNotice) elements.chatAnonNotice.hidden = !uiState.chatEnabled || !signedIn;
+    if (uiState.chatAuthReady && !signedIn) ensureChatDisplayName();
+    if (elements.chatAnonNotice) elements.chatAnonNotice.hidden = !uiState.chatEnabled || !uiState.chatAuthReady || signedIn;
     if (elements.chatTip) elements.chatTip.hidden = !uiState.chatEnabled;
     if (elements.chatReactions) elements.chatReactions.hidden = !canSend;
     elements.chatReactionButtons.forEach((button) => {
         if (!button.dataset.cooldown) button.disabled = !canSend;
     });
     if (!canSend) hideMentionMenu();
-    if (!signedIn) closeAnonNameEditor();
+    if (signedIn || !uiState.chatEnabled || !uiState.chatAuthReady) closeAnonNameEditor();
 
     if (statusOverride) {
         setChatStatus(statusOverride.message, statusOverride.tone);
@@ -1063,6 +1100,8 @@ function renderChatComposer(statusOverride = null) {
         setChatStatus('Chat controls are temporarily unavailable. Live updates continue.', 'error');
     } else if (!uiState.chatEnabled) {
         setChatStatus('Chat is read-only until game day.');
+    } else if (!uiState.chatAuthReady) {
+        setChatStatus('Checking your sign-in…');
     } else if (!signedIn) {
         setChatStatus('Sign in to join the live conversation.');
     } else if (uiState.chatBusy) {
@@ -1131,7 +1170,7 @@ async function initializeChatComposer(database, teamId, gameId) {
 
     try {
         const [authTools, chatTools] = await Promise.all([
-            import('./auth.js?v=4433210'),
+            import('./auth.js?v=4433222'),
             import('./live-game-chat.js?v=4')
         ]);
         uiState.chatServices = {
@@ -1172,8 +1211,9 @@ async function initializeChatComposer(database, teamId, gameId) {
             const previousUid = uiState.chatUser?.uid || '';
             const nextUid = user?.uid || '';
             uiState.chatUser = user;
+            uiState.chatAuthReady = true;
+            uiState.liveFeeds?.authChanged(nextUid);
             if (previousUid !== nextUid) uiState.anonName = '';
-            if (user) ensureChatDisplayName();
             refreshChatAvailability();
             if (previousUid !== nextUid) void uiState.refreshReplayPlayback?.();
         }, { skipEmailVerificationCheck: true });
@@ -1188,6 +1228,17 @@ async function initializeChatComposer(database, teamId, gameId) {
 }
 
 function renderAll() {
+    if (!uiState.isReplay && uiState.aggregateRows) {
+        const game = uiState.game;
+        // Producers certify the game document's epoch. A separately delivered
+        // historical reset marker may be later without identifying a new epoch.
+        applyLiveAggregateTotals(game, uiState.aggregateRows);
+        if (elements.playerTotalsStatus) {
+            elements.playerTotalsStatus.hidden = game.aggregateTotalsStatus === 'ready';
+            elements.playerTotalsStatus.textContent = game.aggregateTotalsStatus === 'ready' ? ''
+                : 'Full-game player totals are not confirmed. Displayed totals may be incomplete.';
+        }
+    }
     renderScoreboard();
     renderEvents();
     renderLineup();
@@ -1287,15 +1338,46 @@ function clearReplayReactions() {
     elements.reactionsOverlay?.replaceChildren();
 }
 
+function replayBounds() {
+    return getOverlayReplayBounds(uiState.replayClip, uiState.replayDurationMs);
+}
+
+function refreshReplayClip() {
+    if (!uiState.isReplay) return;
+    uiState.replayClip = resolveOverlayClip(uiState.clipParams, {
+        durationMs: uiState.videoDurationMs,
+        videoMode: uiState.videoMode
+    });
+    if (uiState.replayClip.status === 'active' && uiState.replaySession && !uiState.clipInitialized) {
+        uiState.clipInitialized = true;
+        resetReplayToElapsed(uiState.replayClip.startMs, uiState.replayStateTools);
+        void syncReplayMedia({ seek: true, play: false });
+    } else if (!['none', 'active'].includes(uiState.replayClip.status)) {
+        pauseReplay();
+    }
+    setReplayControlState();
+}
+
 function setReplayControlState() {
-    const duration = uiState.replayDurationMs;
-    const historyAvailable = uiState.replayHistoryStatus === 'ready';
-    const elapsed = Math.min(duration, Math.max(0, uiState.replayElapsedMs));
+    const { startMs, endMs } = replayBounds();
+    const duration = endMs;
+    const clip = uiState.replayClip;
+    const highlight = clip.status === 'active';
+    const historyAvailable = uiState.replayHistoryStatus === 'ready' && ['none', 'active'].includes(clip.status);
+    const elapsed = Math.min(duration, Math.max(startMs, uiState.replayElapsedMs));
+    elements.replayClip.hidden = clip.status === 'none';
+    elements.body.dataset.highlight = String(clip.status !== 'none');
+    elements.replayClipLabel.textContent = highlight
+        ? `Highlight · ${formatOverlayClock(startMs)}–${formatOverlayClock(endMs)}`
+        : clip.message || '';
+    elements.replayRestart.setAttribute('aria-label', highlight ? 'Replay highlight' : 'Restart replay');
+    elements.replayProgress.setAttribute('aria-label', highlight ? 'Highlight position' : 'Replay position');
+    elements.replayProgress.setAttribute('aria-valuetext', `${formatOverlayClock(elapsed)} of ${formatOverlayClock(endMs)}`);
     elements.replayCurrent.textContent = formatOverlayClock(elapsed);
     elements.replayDuration.textContent = formatOverlayClock(duration);
     elements.replayCurrent.dateTime = `PT${Math.floor(elapsed / 60000)}M${Math.floor((elapsed % 60000) / 1000)}S`;
     elements.replayDuration.dateTime = `PT${Math.floor(duration / 60000)}M${Math.floor((duration % 60000) / 1000)}S`;
-    elements.replayProgress.value = duration > 0 ? String((elapsed / duration) * 100) : '0';
+    elements.replayProgress.value = duration > startMs ? String(((elapsed - startMs) / (duration - startMs)) * 100) : '0';
     elements.replayProgress.disabled = duration <= 0 || !historyAvailable;
     elements.replayPlay.disabled = duration <= 0 || !historyAvailable;
     elements.replayRestart.disabled = duration <= 0 || !historyAvailable;
@@ -1304,6 +1386,7 @@ function setReplayControlState() {
     elements.replaySpeeds.forEach((button) => {
         button.setAttribute('aria-pressed', String(Number(button.dataset.replaySpeed) === uiState.replaySpeed));
     });
+    elements.landscapeSpeed.value = String(uiState.replaySpeed);
     const isScanning = uiState.replayPlaying && uiState.replaySpeed > 2;
     const scanLabel = `${uiState.replaySpeed}× game scan`;
     if (elements.replayScanSpeed.textContent !== scanLabel) {
@@ -1337,6 +1420,7 @@ function updateReplayVideoDuration(durationMs) {
         ...uiState.replaySession,
         videoDurationMs: uiState.videoDurationMs
     });
+    refreshReplayClip();
     setReplayControlState();
 }
 
@@ -1345,17 +1429,48 @@ function isStaleMediaSeekEcho(mediaElapsedMs) {
     uiState.recentMediaSeekTargets = uiState.recentMediaSeekTargets
         .filter((seek) => nowMs - seek.atMs <= 1600);
     const latestTarget = uiState.recentMediaSeekTargets.at(-1);
-    if (latestTarget && Math.abs(mediaElapsedMs - latestTarget.targetMs) <= 1800) return false;
-    return uiState.recentMediaSeekTargets.slice(0, -1).some((seek) =>
-        Math.abs(mediaElapsedMs - seek.targetMs) <= 1800
-    );
+    if (!latestTarget) return false;
+    const latestDistanceMs = Math.abs(mediaElapsedMs - latestTarget.targetMs);
+    // Tighten the old-target window for adjacent seeks so short highlights can
+    // reject delayed acknowledgements without suppressing current playback.
+    return uiState.recentMediaSeekTargets.slice(0, -1).some((seek) => {
+        const previousDistanceMs = Math.abs(mediaElapsedMs - seek.targetMs);
+        const toleranceMs = Math.min(1800, Math.abs(seek.targetMs - latestTarget.targetMs) / 10);
+        return previousDistanceMs <= toleranceMs && previousDistanceMs < latestDistanceMs;
+    });
 }
 
 function syncReplayFromMediaTime(mediaElapsedMs, stateTools) {
     if (!uiState.isReplay || !uiState.replaySession || !stateTools || !Number.isFinite(mediaElapsedMs)) return false;
+    if (!['none', 'active'].includes(uiState.replayClip.status)) {
+        if (uiState.videoMode === 'recorded' && !elements.recordedVideo.paused) pauseReplay();
+        return true;
+    }
+    // Native time is read directly; YouTube may deliver old seek acknowledgements.
+    if (uiState.videoMode === 'youtube' && isStaleMediaSeekEcho(mediaElapsedMs)) return true;
+    const { startMs, endMs } = replayBounds();
+    if (uiState.replayClip.status === 'active' && mediaElapsedMs < startMs) {
+        if (uiState.replayElapsedMs !== startMs) resetReplayToElapsed(startMs, stateTools);
+        if (uiState.replayPlaying) {
+            uiState.replayStartTime = rebaseReplayStartTimeMs(Date.now(), startMs, uiState.replaySpeed);
+        }
+        rememberMediaSeek(startMs);
+        if (uiState.videoMode === 'recorded') elements.recordedVideo.currentTime = startMs / 1000;
+        if (uiState.videoMode === 'youtube') sendYouTubeCommand('seekTo', [startMs / 1000, true]);
+        // Preserve the provider's playing/paused state while correcting its position.
+        return false;
+    }
+    if (uiState.replayClip.status === 'active' && mediaElapsedMs >= endMs) {
+        const needsStop = uiState.replayPlaying || (uiState.videoMode === 'recorded' && !elements.recordedVideo.paused);
+        if (uiState.replayElapsedMs !== endMs) resetReplayToElapsed(endMs, stateTools);
+        if (needsStop) pauseReplay({ syncMedia: false });
+        if (needsStop || mediaElapsedMs > endMs) {
+            void syncReplayMedia({ seek: true, play: false });
+        }
+        return true;
+    }
     if (uiState.replayPlaying && uiState.replaySpeed > 2) return false;
-    const boundedElapsedMs = Math.min(uiState.replayDurationMs, Math.max(0, mediaElapsedMs));
-    if (isStaleMediaSeekEcho(boundedElapsedMs)) return true;
+    const boundedElapsedMs = Math.min(endMs, Math.max(startMs, mediaElapsedMs));
 
     const allowedDriftMs = uiState.replayPlaying ? 1800 : 250;
     if (Math.abs(boundedElapsedMs - uiState.replayElapsedMs) <= allowedDriftMs) return false;
@@ -1367,7 +1482,8 @@ function syncReplayFromMediaTime(mediaElapsedMs, stateTools) {
 }
 
 function resumeReplayFromMedia(stateTools) {
-    if (uiState.replayPlaying || uiState.replayDurationMs <= 0 || uiState.replayElapsedMs >= uiState.replayDurationMs) return;
+    if (uiState.replayPlaying || !uiState.replaySession || !['none', 'active'].includes(uiState.replayClip.status) ||
+        uiState.replayDurationMs <= 0 || uiState.replayElapsedMs >= replayBounds().endMs) return;
     uiState.replayPlaying = true;
     uiState.replayStartTime = rebaseReplayStartTimeMs(Date.now(), uiState.replayElapsedMs, uiState.replaySpeed);
     setReplayControlState();
@@ -1381,8 +1497,15 @@ function handleYouTubeReplayMessage(event, stateTools) {
     if (!telemetry) return;
 
     updateReplayVideoDuration(telemetry.durationMs);
-    const staleSeekEcho = syncReplayFromMediaTime(telemetry.currentTimeMs, stateTools);
-    if (staleSeekEcho) return;
+    const staleSeekEcho = isStaleMediaSeekEcho(telemetry.currentTimeMs);
+    const handledMediaTime = syncReplayFromMediaTime(telemetry.currentTimeMs, stateTools);
+    if (handledMediaTime) {
+        if (telemetry.playerState === 1 && uiState.replayClip.status !== 'none' &&
+            (uiState.replayClip.status !== 'active' || (!staleSeekEcho && telemetry.currentTimeMs >= replayBounds().endMs))) {
+            sendYouTubeCommand('pauseVideo');
+        }
+        return;
+    }
     if (telemetry.playerState === 2 && uiState.replayPlaying && uiState.replaySpeed <= 2) {
         pauseReplay({ syncMedia: false });
     }
@@ -1458,8 +1581,8 @@ function applyReplayStreams(elapsedMs, { animateReactions = true } = {}) {
 }
 
 function resetReplayToElapsed(targetMs, stateTools, { animateReactions = false } = {}) {
-    const duration = uiState.replayDurationMs;
-    const elapsed = Math.min(duration, Math.max(0, Number(targetMs) || 0));
+    const { startMs, endMs } = replayBounds();
+    const elapsed = Math.min(endMs, Math.max(startMs, Number(targetMs) || 0));
     uiState.game = createReplayBaseState();
     uiState.previousHomeScore = null;
     uiState.previousAwayScore = null;
@@ -1486,7 +1609,8 @@ function resetReplayToElapsed(targetMs, stateTools, { animateReactions = false }
 }
 
 function advanceReplayToElapsed(elapsedMs, stateTools) {
-    const elapsed = Math.min(uiState.replayDurationMs, Math.max(0, elapsedMs));
+    const { startMs, endMs } = replayBounds();
+    const elapsed = Math.min(endMs, Math.max(startMs, elapsedMs));
     const session = uiState.replaySession;
     const eventWindow = collectReplayEventWindow({
         replayEvents: session.replayEvents,
@@ -1519,21 +1643,23 @@ function pauseReplay({ syncMedia = true } = {}) {
 function replayTick(stateTools) {
     if (!uiState.replayPlaying) return;
     const elapsed = Math.min(
-        uiState.replayDurationMs,
+        replayBounds().endMs,
         getReplayElapsedMs(Date.now(), uiState.replayStartTime, uiState.replaySpeed)
     );
     advanceReplayToElapsed(elapsed, stateTools);
-    if (elapsed >= uiState.replayDurationMs) {
+    if (elapsed >= replayBounds().endMs) {
         pauseReplay();
+        if (uiState.replayClip.status === 'active') void syncReplayMedia({ seek: true, play: false });
         return;
     }
     uiState.replayFrame = requestAnimationFrame(() => replayTick(stateTools));
 }
 
 async function playReplay(stateTools) {
-    if (uiState.replayDurationMs <= 0 || uiState.replayHistoryStatus === 'failed') return;
-    if (uiState.replayElapsedMs >= uiState.replayDurationMs) {
-        resetReplayToElapsed(0, stateTools);
+    if (uiState.replayDurationMs <= 0 || uiState.replayHistoryStatus !== 'ready' ||
+        !['none', 'active'].includes(uiState.replayClip.status)) return;
+    if (uiState.replayElapsedMs >= replayBounds().endMs) {
+        resetReplayToElapsed(replayBounds().startMs, stateTools);
     }
     const waitsForYouTube = uiState.videoMode === 'youtube' && uiState.replaySpeed <= 2;
     const mediaStarted = await syncReplayMedia({ seek: true, play: true });
@@ -1558,17 +1684,27 @@ function seekReplay(targetMs, stateTools) {
 }
 
 function bindReplayControls(stateTools) {
+    elements.replayFullGame.onclick = () => {
+        pauseReplay();
+        uiState.clipParams = {};
+        uiState.replayClip = { status: 'none' };
+        uiState.clipInitialized = false;
+        window.history.replaceState(null, '', buildOverlayReplayUrl(window.location.href, { fullGame: true }));
+        setReplayControlState();
+        elements.replayPlay.focus();
+    };
     elements.replayPlay.onclick = () => {
         if (uiState.replayPlaying) pauseReplay();
         else void playReplay(stateTools);
     };
     elements.replayRestart.onclick = () => {
-        seekReplay(0, stateTools);
+        seekReplay(replayBounds().startMs, stateTools);
         void playReplay(stateTools);
     };
     elements.replayProgress.oninput = (event) => {
         const ratio = Math.min(1, Math.max(0, Number(event.target.value) / 100));
-        seekReplay(uiState.replayDurationMs * ratio, stateTools);
+        const { startMs, endMs } = replayBounds();
+        seekReplay(startMs + (endMs - startMs) * ratio, stateTools);
     };
     elements.replaySpeeds.forEach((button) => {
         button.onclick = () => {
@@ -1651,6 +1787,7 @@ async function loadReplaySnapshot(database, stateTools, teamId, gameId) {
     uiState.replayElapsedMs = 0;
     bindReplayControls(stateTools);
     resetReplayToElapsed(0, stateTools);
+    refreshReplayClip();
 
     const failedResults = [eventsResult, chatResult, reactionsResult].filter((result) => !result.ok);
     setConnectionMessage('');
@@ -1693,10 +1830,12 @@ function resetVideoElements() {
     updateMuteControl();
 }
 
-function showVideoFallback(message = 'The scoreboard and live context stay ready while video connects.') {
+function showVideoFallback(message = 'The scoreboard and live context stay ready while video connects.', title = 'Waiting for the game feed') {
     resetVideoElements();
+    if (elements.videoFallbackTitle) elements.videoFallbackTitle.textContent = title;
     elements.videoFallbackCopy.textContent = message;
     elements.videoFallback.hidden = false;
+    refreshReplayClip();
 }
 
 function showReplayAccessGate({ state = 'checking' } = {}) {
@@ -1724,6 +1863,7 @@ function showReplayAccessGate({ state = 'checking' } = {}) {
     elements.replayAccessTitle.textContent = presentation.title;
     elements.replayAccessCopy.textContent = presentation.copy;
     elements.replayAccessGate.hidden = false;
+    refreshReplayClip();
 }
 
 function showEmbedVideo(sourceUrl, publicUrl = '', { controllableReplay = false, publicLabel = 'Open video ↗' } = {}) {
@@ -1751,6 +1891,7 @@ function showEmbedVideo(sourceUrl, publicUrl = '', { controllableReplay = false,
     }
     setProviderLink(publicUrl, publicLabel);
     updateMuteControl();
+    refreshReplayClip();
 }
 
 function showRecordedVideo(sourceUrl, publicUrl = '', publicLabel = 'Open replay video ↗') {
@@ -1769,6 +1910,7 @@ function showRecordedVideo(sourceUrl, publicUrl = '', publicLabel = 'Open replay
     uiState.videoMuted = elements.recordedVideo.muted;
     setProviderLink(publicUrl, publicLabel);
     updateMuteControl();
+    refreshReplayClip();
 }
 
 function getDemoVideoId(params) {
@@ -1777,6 +1919,8 @@ function getDemoVideoId(params) {
 }
 
 function renderPanelVisibility() {
+    elements.body.dataset.landscape = String(usesLandscapeLayout());
+    updateVisibleViewport();
     const compact = usesCompactPanelLayout();
     if (compact) {
         elements.playsPanel.hidden = uiState.activeMobilePanel !== 'plays';
@@ -1802,10 +1946,14 @@ function renderPanelVisibility() {
         button.setAttribute('aria-pressed', String(pressed));
         button.setAttribute('aria-expanded', String(pressed));
     });
+    if (uiState.activeInsight === 'chat' && !elements.insightsPanel.hidden) {
+        elements.chatList.scrollTop = elements.chatList.scrollHeight;
+    }
 }
 
 function selectInsight(name) {
     uiState.activeInsight = name;
+    elements.insightsPanel.dataset.view = name;
     if (name === 'chat' && !usesCompactPanelLayout()) markChatSeen();
     elements.insightTabs.forEach((tab) => {
         tab.setAttribute('aria-selected', String(tab.id === `${name}-tab`));
@@ -1836,6 +1984,7 @@ function togglePanel(panel) {
 }
 
 function toggleFocusMode() {
+    if (usesLandscapeLayout()) return;
     const enabled = elements.body.dataset.focus !== 'true';
     elements.body.dataset.focus = String(enabled);
     elements.focusToggle.setAttribute('aria-pressed', String(enabled));
@@ -1961,7 +2110,7 @@ async function startDemoReplayMode(params) {
         { controllableReplay: true }
     );
     uiState.videoDurationMs = 15_000;
-    const stateTools = await import('./live-game-state.js?v=53');
+    const stateTools = await import('./live-game-state.js?v=65');
     await loadReplaySnapshot({
         getLiveEvents: async () => replayEvents,
         getLiveChatHistory: async () => replayChat,
@@ -1970,6 +2119,15 @@ async function startDemoReplayMode(params) {
 }
 
 function bindInteractions() {
+    elements.landscapeSpeed.addEventListener('change', (event) => {
+        elements.replaySpeeds.find((button) => button.dataset.replaySpeed === event.target.value)?.click();
+    });
+    window.visualViewport?.addEventListener('resize', updateVisibleViewport);
+    window.visualViewport?.addEventListener('scroll', updateVisibleViewport);
+    elements.chatInput.addEventListener('focus', updateVisibleViewport);
+    elements.chatInput.addEventListener('blur', updateVisibleViewport);
+    elements.olderPlays?.addEventListener('click', () => { uiState.playPage = (uiState.playPage || 0) + 1; renderEvents(); });
+    elements.newerPlays?.addEventListener('click', () => { uiState.playPage = Math.max(0, (uiState.playPage || 0) - 1); renderEvents(); });
     elements.panelToggles.forEach((button) => button.addEventListener('click', () => togglePanel(button.dataset.panel)));
     elements.insightTabs.forEach((tab) => tab.addEventListener('click', () => selectInsight(tab.id.replace('-tab', ''))));
     elements.focusToggle.addEventListener('click', toggleFocusMode);
@@ -2017,15 +2175,13 @@ function bindInteractions() {
     });
     elements.recordedVideo.addEventListener('loadedmetadata', () => {
         if (!uiState.isReplay || !Number.isFinite(elements.recordedVideo.duration)) return;
-        uiState.videoDurationMs = Math.max(0, elements.recordedVideo.duration * 1000);
-        if (uiState.replaySession) {
-            uiState.replayDurationMs = getOverlayReplayDurationMs({
-                ...uiState.replaySession,
-                videoDurationMs: uiState.videoDurationMs
-            });
-            setReplayControlState();
-            syncReplayMedia({ seek: true, play: uiState.replayPlaying });
-        }
+        updateReplayVideoDuration(Math.max(0, elements.recordedVideo.duration * 1000));
+        if (uiState.replaySession) syncReplayMedia({ seek: true, play: uiState.replayPlaying });
+    });
+    elements.recordedVideo.addEventListener('error', () => {
+        if (uiState.replayClip.status === 'none') return;
+        uiState.replayClip = { status: 'unavailable', message: 'The highlight video could not load. Refresh to retry.' };
+        pauseReplay();
     });
     elements.recordedVideo.addEventListener('timeupdate', () => {
         if (!uiState.isReplay) return;
@@ -2068,7 +2224,12 @@ function bindInteractions() {
         if (event.key.toLowerCase() === 'f' && event.shiftKey) void toggleFullscreen();
         else if (event.key.toLowerCase() === 'f') toggleFocusMode();
     });
-    window.addEventListener('beforeunload', () => {
+    window.addEventListener('pageshow', (event) => {
+        // pagehide tears down both live subscriptions and replay animation.
+        // Rebuild either mode when restoring the discarded execution state.
+        if (event.persisted) window.location.reload();
+    });
+    window.addEventListener('pagehide', () => {
         window.clearInterval(uiState.clockTimer);
         if (uiState.replayFrame !== null) cancelAnimationFrame(uiState.replayFrame);
         uiState.unsubscribers.forEach((unsubscribe) => {
@@ -2098,7 +2259,7 @@ async function startRealMode(params) {
     const teamId = String(params.teamId || '').trim();
     const gameId = String(params.gameId || '').trim();
     if (!isValidDocumentId(teamId) || !isValidDocumentId(gameId)) {
-        showVideoFallback('Add valid teamId and gameId values to load a real game, or add ?demo=1 to explore the preview.');
+        showVideoFallback('Add valid teamId and gameId values to load a real game, or add ?demo=1 to explore the preview.', 'Game link incomplete');
         setConnectionMessage('This broadcast view needs a teamId and gameId. Add ?demo=1 for the interactive local demo.');
         setStatus('scheduled');
         return;
@@ -2108,15 +2269,17 @@ async function startRealMode(params) {
     uiState.teamId = teamId;
     uiState.gameId = gameId;
     uiState.isReplay = isReplay;
+    if (elements.historyStatus) elements.historyStatus.hidden = isReplay;
     elements.body.dataset.replay = String(isReplay);
     configureGameActions();
 
     setConnectionMessage('Connecting to the game, event feed, and chat…', 'info');
     try {
-        const [database, videoTools, stateTools] = await Promise.all([
+        const [database, videoTools, stateTools, historyTools] = await Promise.all([
             loadOverlayDatabase(),
-            import('./live-game-video.js?v=443319'),
-            import('./live-game-state.js?v=53')
+            import('./live-game-video.js?v=443321'),
+            import('./live-game-state.js?v=65'),
+            import('./live-game-overlay-history.js?v=4')
         ]);
         uiState.optionalTeamStatus = 'pending';
         const teamPromise = loadWithBoundedRetry(
@@ -2193,10 +2356,10 @@ async function startRealMode(params) {
                     // player. Changed projection data and raw auth events still
                     // invalidate immediately; denial/failure clears below.
                     const projection = JSON.stringify(playbackGame);
-                    if (projection !== replayPlaybackProjection) showVideoFallback('Checking replay access…');
+                    if (projection !== replayPlaybackProjection) showVideoFallback('Checking replay access…', 'Checking replay access');
                     replayPlaybackProjection = projection;
                     if (!await playbackAuthReady || requestId !== uiState.videoRequestId) return false;
-                    const { resolveAuthorizedReplayPlayback } = await import('./game-replay-playback.js?v=3');
+                    const { resolveAuthorizedReplayPlayback } = await import('./game-replay-playback.js?v=5');
                     if (requestId !== uiState.videoRequestId) return false;
                     options = await resolveAuthorizedReplayPlayback({ teamId, gameId });
                     if (requestId !== uiState.videoRequestId) return false;
@@ -2224,7 +2387,7 @@ async function startRealMode(params) {
                         showReplayAccessGate({ state: 'unavailable' });
                         return true;
                     }
-                    const entitlements = await import('./team-entitlements.js?v=9');
+                    const entitlements = await import('./team-entitlements.js?v=11');
                     if (requestId !== uiState.videoRequestId) return false;
                     const gateEnabled = entitlements.isRecordedReplayTeamPassGateEnabled({
                         game: playbackGame,
@@ -2268,13 +2431,16 @@ async function startRealMode(params) {
                 else if (options.mode === 'recorded' && options.sourceUrl) {
                     showRecordedVideo(options.sourceUrl, options.publicUrl, options.publicLabel);
                 }
-                else showVideoFallback(options.replayState?.message || 'No video feed is configured for this game yet.');
+                else showVideoFallback(
+                    options.replayState?.message || 'The scoreboard, plays, and chat stay live here. If the coach adds a stream, it will appear here — check back at game time.',
+                    'No stream for this game yet'
+                );
                 return true;
             } catch (error) {
                 if (requestId !== uiState.videoRequestId) return false;
                 console.warn('Overlay video refresh failed:', error);
                 if (needsAuthorizedReplay || elements.iframe.hidden && elements.recordedVideo.hidden) {
-                    showVideoFallback('The video feed is temporarily unavailable. Live score and play updates remain connected.');
+                    showVideoFallback('The video feed is temporarily unavailable. Live score and play updates remain connected.', 'Video temporarily unavailable');
                 }
                 setConnectionIssue('video', 'Video refresh is delayed. Score, clock, plays, and chat continue independently.');
                 return false;
@@ -2289,7 +2455,7 @@ async function startRealMode(params) {
             // Do not delay score/chat subscriptions on a video-only module.
             // Authorized playback itself waits until this observer is installed.
             playbackAuthReady = (async () => {
-                const { observeReplayPlaybackAuth, createReplayPlaybackRevalidator } = await import('./game-replay-playback.js?v=3');
+                const { observeReplayPlaybackAuth, createReplayPlaybackRevalidator } = await import('./game-replay-playback.js?v=5');
                 if (isReplay && game.hasRecordedReplay !== false && hasCompletedReplayLifecycle(game)) {
                     replayPlaybackRevalidator = createReplayPlaybackRevalidator({
                         refresh: renderVideoNow,
@@ -2307,7 +2473,7 @@ async function startRealMode(params) {
                     const playbackGame = isReplay ? game : uiState.game.game;
                     if (!hasCompletedReplayLifecycle(playbackGame)) return;
                     ++uiState.videoRequestId;
-                    showVideoFallback('Checking replay access…');
+                    showVideoFallback('Checking replay access…', 'Checking replay access');
                     void renderVideoSafely();
                 });
                 if (replayPlaybackRevalidator) {
@@ -2320,7 +2486,7 @@ async function startRealMode(params) {
                 return true;
             })().catch(() => {
                 ++uiState.videoRequestId;
-                showVideoFallback('Replay video is temporarily unavailable. Reload to try again.');
+                showVideoFallback('Replay video is temporarily unavailable. Reload to try again.', 'Replay unavailable');
                 return false;
             });
         }
@@ -2340,6 +2506,8 @@ async function startRealMode(params) {
             uiState.game.playerMap = context.playerMap;
             uiState.game.homeName = context.homeName;
             uiState.game.awayName = context.awayName;
+            uiState.game.homePhoto = context.homePhoto;
+            uiState.game.awayPhoto = context.awayPhoto;
             if (!uiState.game.sport) uiState.game.sport = context.sport;
             if (!uiState.game.periods && context.periods) uiState.game.periods = context.periods;
             renderScoreboard();
@@ -2413,29 +2581,65 @@ async function startRealMode(params) {
             setConnectionIssue('game', 'Live score refresh is delayed. The video remains available; try refreshing if it does not recover.');
         }, { publicProjection: game.isPublicProjection === true }));
 
-        uiState.unsubscribers.push(database.subscribeLiveEvents(teamId, gameId, (events) => {
-            try {
-                uiState.lastLiveEvents = Array.isArray(events) ? [...events] : [];
+        uiState.liveFeeds = createOverlayFeedController({
+            subscribeEvents: (next, error) => database.subscribeLiveEvents(teamId, gameId, next, error),
+            subscribeStats: (next, error) => database.subscribeAggregatedStats(teamId, gameId, next, error),
+            onStats: (rows) => { uiState.aggregateRows = rows; renderAll(); },
+            subscribeChat: (next, error) => database.subscribeLiveChat(teamId, gameId, { limit: 100 }, next, error),
+            loadHistory: (cancelled) => historyTools.getOverlayLiveEventHistory(teamId, gameId, cancelled),
+            readEvents: (ids, cancelled) => historyTools.readOverlayLiveEvents(teamId, gameId, ids, cancelled),
+            isVisible: () => document.visibilityState !== 'hidden',
+            onFreshness: ({ lastConfirmedAt, loading, verifying, visible, failed }) => {
+                if (!elements.historyStatus) return;
+                elements.historyStatus.textContent = !visible ? 'History refresh paused while hidden.'
+                    : verifying ? 'Confirming removed plays; totals may be stale.'
+                    : loading ? 'Checking full history; totals may be incomplete.'
+                    : failed ? 'History refresh unavailable; older plays and totals may be stale.'
+                    : lastConfirmedAt ? `History checked ${Math.max(0, Math.floor((Date.now() - lastConfirmedAt) / 60000))} min ago. Older removals are rechecked every 5 minutes while visible.`
+                    : 'Full history has not been checked; totals may be incomplete.';
+            },
+            onEvents: (events) => {
+                uiState.lastLiveEvents = events;
                 uiState.hasLiveEventSnapshot = true;
-                processLiveEventSnapshot(uiState.lastLiveEvents, stateTools);
-                setConnectionIssue('events');
-            } catch (error) {
-                console.warn('Overlay event update could not be applied:', error);
-                setConnectionIssue('events', 'One play update was skipped. Video, scoreboard refresh, and chat continue independently.');
+                processLiveEventSnapshot(events, stateTools);
+            },
+            onChat: (messages) => {
+                replaceOverlayChat(uiState.game, messages);
+                renderChat();
+            },
+            onReady: (kind) => setConnectionIssue(kind),
+            onError: (kind, error) => {
+                console.warn(`Overlay ${kind} feed unavailable:`, error);
+                setConnectionIssue(kind, kind === 'history'
+                    ? 'Full play history and player totals are incomplete or awaiting refresh. Recent plays and score remain available.'
+                    : kind === 'events'
+                        ? 'Play-by-play is temporarily unavailable. Other feeds continue independently.'
+                        : kind === 'stats' ? 'Full-game player totals are temporarily unavailable.'
+                        : kind === 'chat' ? 'Live chat is temporarily unavailable. Other feeds continue independently.'
+                            : 'Some removed plays are awaiting confirmation; totals may be stale.');
+            },
+            onInvalidate: () => {
+                uiState.aggregateRows = null;
+                uiState.game.hasAggregateTotals = false;
+                uiState.game.stats = {};
+                uiState.lastLiveEvents = [];
+                uiState.hasLiveEventSnapshot = false;
+                processLiveEventSnapshot([], stateTools);
+                replaceOverlayChat(uiState.game, []);
+                renderChat();
             }
-        }, (error) => {
-            console.warn('Overlay event subscription failed:', error);
-            setConnectionIssue('events', 'Play-by-play is temporarily unavailable. Video and scoreboard updates continue independently.');
-        }));
-
-        uiState.unsubscribers.push(database.subscribeLiveChat(teamId, gameId, { limit: 100 }, (messages) => {
-            replaceOverlayChat(uiState.game, messages);
-            renderChat();
-            setConnectionIssue('chat');
-        }, (error) => {
-            console.warn('Overlay chat subscription failed:', error);
-            setConnectionIssue('chat', 'Live chat is temporarily unavailable. Video, score, and play updates continue independently.');
-        }));
+        });
+        uiState.liveFeeds.start();
+        const resumeFeeds = () => {
+            uiState.liveFeeds.resume();
+        };
+        window.addEventListener('online', resumeFeeds);
+        document.addEventListener('visibilitychange', resumeFeeds);
+        uiState.unsubscribers.push(() => {
+            uiState.liveFeeds.stop();
+            window.removeEventListener('online', resumeFeeds);
+            document.removeEventListener('visibilitychange', resumeFeeds);
+        });
 
         uiState.unsubscribers.push(database.subscribeReactions(teamId, gameId, (reaction) => {
             showFloatingReaction(reaction);
@@ -2449,7 +2653,7 @@ async function startRealMode(params) {
         setConnectionMessage('');
     } catch (error) {
         console.warn('Overlay broadcast failed to connect:', error);
-        showVideoFallback('The game could not be loaded. The interactive preview remains available.');
+        showVideoFallback('The game could not be loaded. The interactive preview remains available.', 'Game could not be loaded');
         setConnectionMessage(`Could not load this game. Open ${window.location.pathname}?demo=1 to use the interactive preview.`);
         setStatus('scheduled');
     }
@@ -2460,6 +2664,8 @@ async function init() {
     updateScoreboardVisibility();
     renderPanelVisibility();
     const params = getQueryParams();
+    uiState.clipParams = params;
+    if (params.clipStart !== undefined || params.clipEnd !== undefined) params.replay = 'true';
     if (params.demo === '1' || params.demo === 'true') await startDemoMode(params);
     else await startRealMode(params);
     startDisplayClock();
@@ -2467,6 +2673,6 @@ async function init() {
 
 init().catch((error) => {
     console.error('Overlay broadcast failed to start:', error);
-    showVideoFallback('The overlay broadcast could not start. Refresh the page to try again.');
+    showVideoFallback('The overlay broadcast could not start. Refresh the page to try again.', 'Broadcast could not start');
     setConnectionMessage('The overlay broadcast could not start. Refresh the page to try again.');
 });

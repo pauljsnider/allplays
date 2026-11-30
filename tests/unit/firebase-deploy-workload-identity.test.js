@@ -4,11 +4,14 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
+import { verifyFirebaseFunctionsDeployLog } from '../../scripts/verify-firebase-functions-deploy-log.mjs';
+
 function read(path) {
     return readFileSync(resolve(process.cwd(), path), 'utf8');
 }
 
 const production = read('.github/workflows/deploy-prod.yml');
+const postDeploy = read('.github/workflows/post-deploy-smoke.yml');
 const functionsSource = read('functions/index.js');
 const preview = read('.github/workflows/deploy-preview-trusted.yml');
 const candidate = read('.github/workflows/deploy-candidate-host.yml');
@@ -18,9 +21,25 @@ const productionExtractorSha256 = createHash('sha256')
 const productionNativeWebAuthIamVerifierSha256 = createHash('sha256')
     .update(read('scripts/verify-native-web-auth-iam.mjs'))
     .digest('hex');
+const productionFirebaseApplicationVerifierSha256 = createHash('sha256')
+    .update(read('scripts/verify-firebase-application-deployment.mjs'))
+    .digest('hex');
+const productionFirebaseFunctionsDeployLogVerifierSha256 = createHash('sha256')
+    .update(read('scripts/verify-firebase-functions-deploy-log.mjs'))
+    .digest('hex');
 const previewVerifierSha256 = createHash('sha256')
     .update(read('scripts/verify-preview-deploy-trigger.mjs'))
     .digest('hex');
+const artifactSha = '1234567890abcdef1234567890abcdef12345678';
+
+function verifyFunctionsDeployLog(deployLog) {
+    return verifyFirebaseFunctionsDeployLog({
+        deployLog,
+        targets: 'functions:createTeam,functions:sendInvite',
+        artifactSha,
+        projectId: 'game-flow-c6311'
+    });
+}
 
 function workflowJobs(source) {
     return Object.values(parseYaml(source).jobs);
@@ -206,11 +225,182 @@ describe('Firebase deploy Workload Identity boundary', () => {
             retryEnabledExports.add(`functions:${match[1]}`);
         }
 
-        expect(retryEnabledExports.size).toBe(49);
+        const resourceTriggerSource = read('functions/resource-packets-triggers.cjs');
+        for (const match of resourceTriggerSource.matchAll(/([A-Za-z0-9_]+): functions\.runWith\(\{ failurePolicy: true \}\)/g)) {
+            const exported = functionsSource.match(new RegExp('exports\\.([A-Za-z0-9_]+) = resourcePacketTriggers\\.' + match[1] + ';'));
+            expect(exported).not.toBeNull();
+            retryEnabledExports.add(`functions:${exported[1]}`);
+        }
+        expect(retryEnabledExports.size).toBe(51);
         expect([...targets].sort()).toEqual([...retryEnabledExports].sort());
         expect(production.indexOf('"retry-enabled-functions"')).toBeLessThan(
             production.lastIndexOf('retry_firebase_deploy "hosting,functions" "application"')
         );
+    });
+
+    it('gates production progress on targeted Functions deployment evidence', () => {
+        const targetedDeploy = production.indexOf(
+            'retry_firebase_deploy \\\n            "$retry_enabled_function_targets"'
+        );
+        const verification = production.indexOf(
+            'verify_targeted_function_deployment \\\n            "$firebase_deploy_log" \\\n            "$retry_enabled_function_targets" \\\n            "$firebase_deploy_status"'
+        );
+        const migration = production.indexOf(
+            'if [[ "$TEAM_FEE_CHECKOUT_BACKFILL_NEEDED" == "true"',
+            targetedDeploy
+        );
+        const applicationDeploy = production.lastIndexOf(
+            'retry_firebase_deploy "hosting,functions" "application"'
+        );
+        const componentMarkers = production.indexOf(
+            'name: Record Firebase component deployment markers'
+        );
+
+        expect(targetedDeploy).toBeGreaterThan(-1);
+        expect(verification).toBeGreaterThan(targetedDeploy);
+        expect(migration).toBeGreaterThan(verification);
+        expect(applicationDeploy).toBeGreaterThan(verification);
+        expect(componentMarkers).toBeGreaterThan(verification);
+        expect(production).toContain(
+            `expected_firebase_application_verifier_sha256='${productionFirebaseApplicationVerifierSha256}'`
+        );
+        expect(production).toContain(
+            `expected_firebase_functions_deploy_log_verifier_sha256='${productionFirebaseFunctionsDeployLogVerifierSha256}'`
+        );
+        expect(production).toContain(
+            'cp scripts/verify-firebase-application-deployment.mjs "$FIREBASE_PRODUCTION_BUNDLE/context/"'
+        );
+        expect(production).toContain(
+            'cp scripts/verify-firebase-functions-deploy-log.mjs "$FIREBASE_PRODUCTION_BUNDLE/context/"'
+        );
+        expect(production.slice(targetedDeploy, verification)).not.toContain('|| true');
+        expect(production.slice(verification, migration)).not.toContain('continue-on-error');
+        expect(production).toContain('--exit-code \"$deploy_status\"');
+    });
+
+    it('gates production success on combined Functions and Hosting evidence', () => {
+        const workflow = parseYaml(production);
+        const deployJob = workflow.jobs.deploy;
+        const releaseMarkerJob = workflow.jobs['release-marker'];
+        const releaseMarkerStep = releaseMarkerJob.steps.find(
+            (step) => step.name === 'Record complete release marker'
+        );
+        const postDeployWorkflow = parseYaml(postDeploy);
+        const deployStep = deployJob.steps.find(
+            (step) => step.name === 'Deploy Firebase production'
+        );
+        const applicationDeploy = production.lastIndexOf(
+            'retry_firebase_deploy "hosting,functions" "application"'
+        );
+        const applicationVerification = production.indexOf(
+            'verify_application_deployment',
+            applicationDeploy
+        );
+        const firestoreFinalization = production.indexOf(
+            'if [[ "$finalize_firestore_rules" == "true" ]]',
+            applicationDeploy
+        );
+        const componentMarkers = production.indexOf(
+            'name: Record Firebase component deployment markers'
+        );
+
+        expect(applicationDeploy).toBeGreaterThan(-1);
+        expect(applicationVerification).toBeGreaterThan(applicationDeploy);
+        expect(firestoreFinalization).toBeGreaterThan(applicationVerification);
+        expect(componentMarkers).toBeGreaterThan(applicationVerification);
+        expect(production).toContain('functions_deploy_log="$firebase_deploy_log"');
+        expect(production).toContain('functions_deploy_status="$firebase_deploy_status"');
+        expect(production).toContain('--application-deploy-log "$firebase_deploy_log"');
+        expect(production).toContain('--application-exit-code "$firebase_deploy_status"');
+        expect(production).toContain('--artifact-sha "$GITHUB_SHA"');
+        expect(production).toContain('--project-id game-flow-c6311');
+        expect(production).toContain('--site-id game-flow-c6311');
+        expect(deployStep.id).toBe('firebase_application');
+        expect(deployJob.outputs.application_verified).toBe(
+            '${{ steps.firebase_application.outputs.application_verified }}'
+        );
+        expect(deployStep.run.indexOf('echo "application_verified=true" >> "$GITHUB_OUTPUT"'))
+            .toBeGreaterThan(deployStep.run.indexOf('verify_application_deployment'));
+        expect(workflow.jobs['deploy-pages'].if).toContain(
+            "needs.deploy.outputs.application_verified == 'true'"
+        );
+        expect(releaseMarkerJob.if).toContain(
+            "needs.deploy.outputs.application_verified == 'true'"
+        );
+        expect(releaseMarkerStep.run).toContain('--arg ref "$GITHUB_SHA"');
+        expect(releaseMarkerStep.run.match(
+            /payload:\{release_kind:"deploy", artifact_sha:\$ref\}/g
+        )).toHaveLength(2);
+        expect(postDeployWorkflow.jobs['release-proof'].if).toBe(
+            "github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'master'"
+        );
+        expect(postDeployWorkflow.jobs['post-deploy-smoke'].needs).toBe('release-proof');
+        expect(production.slice(applicationDeploy, applicationVerification))
+            .not.toContain('|| true');
+        expect(production.slice(applicationVerification, firestoreFinalization))
+            .not.toContain('continue-on-error');
+    });
+
+    it('maps successful and unchanged Firebase CLI results for every intended Function', () => {
+        const verified = verifyFunctionsDeployLog([
+            '\u001b[32m✔\u001b[0m  functions[createTeam(us-central1)] Successful update operation.',
+            '✔  functions[sendInvite(us-central1)] Skipped (No changes detected)'
+        ].join('\n'));
+
+        expect(verified).toEqual([
+            {
+                status: 'updated',
+                targetType: 'firebase-function',
+                projectId: 'game-flow-c6311',
+                functionTarget: 'createTeam',
+                artifactSha,
+                deploymentId: 'firebase-cli-result:createTeam'
+            },
+            {
+                status: 'unchanged',
+                targetType: 'firebase-function',
+                projectId: 'game-flow-c6311',
+                functionTarget: 'sendInvite',
+                artifactSha,
+                deploymentId: 'firebase-cli-result:sendInvite'
+            }
+        ]);
+    });
+
+    it.each([
+        {
+            label: 'missing target evidence',
+            deployLog: '✔  functions[createTeam(us-central1)] Successful update operation.',
+            error: 'incomplete intended function targets: sendInvite'
+        },
+        {
+            label: 'duplicate target evidence',
+            deployLog: [
+                '✔  functions[createTeam(us-central1)] Successful update operation.',
+                '✔  functions[createTeam(us-central1)] Skipped (No changes detected)',
+                '✔  functions[sendInvite(us-central1)] Successful create operation.'
+            ].join('\n'),
+            error: 'duplicate evidence for function target createTeam'
+        },
+        {
+            label: 'malformed terminal evidence',
+            deployLog: [
+                '✔  functions[createTeam(us-central1)] Successful update operation',
+                '✔  functions[sendInvite(us-central1)] Skipped (No changes detected)'
+            ].join('\n'),
+            error: 'incomplete intended function targets: createTeam'
+        },
+        {
+            label: 'unintended target evidence',
+            deployLog: [
+                '✔  functions[createTeam(us-central1)] Successful update operation.',
+                '✔  functions[sendInvite(us-central1)] Skipped (No changes detected)',
+                '✔  functions[deleteLeague(us-central1)] Successful create operation.'
+            ].join('\n'),
+            error: 'deploy log references unexpected function target deleteLeague'
+        }
+    ])('fails closed for $label', ({ deployLog, error }) => {
+        expect(() => verifyFunctionsDeployLog(deployLog)).toThrow(error);
     });
 
     it('keeps rule-changing releases rules-first and skips unchanged rule writes', () => {

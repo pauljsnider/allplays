@@ -956,7 +956,8 @@
             ],
             "legacyPages": [],
             "appPages": [
-                "apps/app/src/pages/PrivateAiChat.tsx"
+                "apps/app/src/pages/PrivateAiChat.tsx",
+                "apps/app/src/pages/McpActionReview.tsx"
             ],
             "cloudFunctions": [],
             "unitTests": [
@@ -966,20 +967,85 @@
                 "tests/unit/app-performance-baseline-contract.test.js",
                 "tests/unit/app-private-ai-service.test.js",
                 "tests/unit/app-protected-route-bootstrap.test.js",
-                "tests/unit/app-service-load-telemetry.test.ts"
+                "tests/unit/app-service-load-telemetry.test.ts",
+                "apps/app/src/lib/mcpActionReviewService.test.ts",
+                "tests/unit/chatgpt-mcp-write-review.test.js",
+                "tests/unit/chatgpt-mcp-review-oauth.test.js",
+                "tests/unit/chatgpt-mcp-roster-discovery.test.js"
             ],
             "integrationTests": [
-                "tests/unit/app-private-ai-integration.test.jsx"
+                "tests/unit/app-private-ai-integration.test.jsx",
+                "apps/app/src/pages/McpActionReview.test.tsx",
+                "tests/unit/chatgpt-mcp-review-rules.test.js"
             ],
             "workflowTests": [
                 "tests/smoke/app-private-ai.spec.js",
-                "tests/smoke/app-production-bootstrap.spec.js"
+                "tests/smoke/app-production-bootstrap.spec.js",
+                "tests/smoke/app-mcp-review-auth.spec.js"
             ],
             "knownGaps": [
                 {
                     "tier": "workflow",
                     "description": "Native deep-link and push-notification routes remain unit-covered only until emulator/device workflow tests are added."
                 }
+            ]
+        },
+        {
+            "id": "practice.web-resource-packets",
+            "label": "Web resource packets and private family engagement",
+            "priority": "high",
+            "targetTiers": [
+                "unit",
+                "integration",
+                "workflow"
+            ],
+            "legacyPages": [],
+            "appPages": [
+                "apps/app/src/pages/ResourcePackets.tsx",
+                "apps/app/src/pages/PlayerResourcePackets.tsx"
+            ],
+            "cloudFunctions": [
+                "resourcePacketsCommand",
+                "resourcePacketsQuery",
+                "resourcePacketPublished",
+                "resourcePacketAccountDeleted"
+            ],
+            "unitTests": [
+                "apps/app/src/lib/resourcePacketsService.test.ts",
+                "tests/unit/app-private-ai-service.test.js",
+                "functions/test/send-category-notification.test.js"
+            ],
+            "integrationTests": [
+                "functions/test/resource-packets.emulator.cjs",
+                "functions/test/resource-packets.trigger.cjs"
+            ],
+            "workflowTests": [
+                "scripts/test-resource-packets-browser.mjs"
+            ]
+        },
+        {
+            "id": "games.badge-score-controller",
+            "label": "Paired badge scoreboard control",
+            "priority": "high",
+            "targetTiers": [
+                "unit",
+                "integration"
+            ],
+            "legacyPages": [
+                "badge-controller.html"
+            ],
+            "cloudFunctions": [
+                "configureBadgeScoreController",
+                "badgeScoreController"
+            ],
+            "unitTests": [
+                "tests/unit/badge-controller.test.js",
+                "tests/unit/live-tracker-resume.test.js",
+                "functions/test/badge-score.test.cjs"
+            ],
+            "integrationTests": [
+                "tests/unit/badge-score-rules.test.js",
+                "tests/smoke/badge-controller.spec.js"
             ]
         }
     ]

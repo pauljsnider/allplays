@@ -2,6 +2,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildPrivateAiLaunchPrompt } from '../../apps/app/src/lib/privateAiLaunch.ts';
 
+const resourcePacketMocks = vi.hoisted(() => ({
+    resourcePacketsAvailable: () => true,
+    loadResourcePacketStaff: vi.fn(),
+    loadResourcePacketFamily: vi.fn(),
+    resourcePacketCommand: vi.fn()
+}));
+vi.mock('../../apps/app/src/lib/resourcePacketsService', () => resourcePacketMocks);
+
 const dbMocks = vi.hoisted(() => ({
     getUserProfile: vi.fn()
 }));
@@ -161,7 +169,7 @@ vi.mock('../../js/firebase.js', () => firebaseMocks);
 vi.mock('../../js/vendor/firebase-app.js', () => ({
     getApp: aiMocks.getApp
 }));
-vi.mock('../../js/vendor/firebase-ai.js', () => ({
+vi.mock('../../js/firebase-ai.js', () => ({
     getAI: aiMocks.getAI,
     getGenerativeModel: aiMocks.getGenerativeModel,
     GoogleAIBackend: aiMocks.GoogleAIBackend,
@@ -4252,6 +4260,23 @@ describe('private AI service', () => {
         });
     });
 
+    it('rejects MCP confirmation when durable arguments changed after the displayed review', async () => {
+        const { runPrivateAiTool, loadPrivateAiPendingAction, executeConfirmedPrivateAiAction, fingerprintPrivateAiAction } = await import('../../apps/app/src/lib/privateAiService.ts');
+        const staged = await runPrivateAiTool(authUser, {
+            name: 'update_rsvp',
+            args: { teamId: 'team-1', eventId: 'game-1', playerId: 'player-1', response: 'going' }
+        });
+        const preview = await loadPrivateAiPendingAction(authUser, staged.confirmationId);
+        const fingerprint = fingerprintPrivateAiAction(preview);
+        firebaseMocks.runTransaction.mockImplementationOnce((_db, callback) => callback({
+            get: async () => ({ exists: () => true, data: () => ({ ...preview, args: { ...preview.args, response: 'not_going' } }) }),
+            set: vi.fn()
+        }));
+        const result = await executeConfirmedPrivateAiAction(authUser, staged.confirmationId, fingerprint);
+        expect(result.ok).toBe(false);
+        expect(scheduleMocks.submitParentScheduleRsvp).not.toHaveBeenCalled();
+    });
+
     it('transactionally executes a pending write only once', async () => {
         const { generatePrivateAiAnswer, runPrivateAiTool } = await import('../../apps/app/src/lib/privateAiService.ts');
         const staged = await runPrivateAiTool(authUser, {
@@ -7803,5 +7828,53 @@ describe('private AI service', () => {
             }
         });
         expect(result.answer).toContain('Forgot password');
+    });
+});
+
+
+describe('resource packet AI confirmation boundary', () => {
+    it('stages publication with exact revision and notification intent before any write', async () => {
+        resourcePacketMocks.loadResourcePacketStaff.mockResolvedValue({
+            resources: [], players: [{ id: 'child-a', name: 'Synthetic child' }],
+            assignments: [{ assignmentId: 'packet', revision: 4, title: 'Footwork', items: [], playerIds: ['child-a'], dueAt: null }]
+        });
+        resourcePacketMocks.resourcePacketCommand.mockResolvedValue({ published: true });
+        const { runPrivateAiTool, generatePrivateAiAnswer } = await import('../../apps/app/src/lib/privateAiService.ts');
+        const staged = await runPrivateAiTool(authUser, { name: 'prepare_resource_packet', args: { teamId: 'team-1', action: 'publish', assignmentId: 'packet', notify: false } });
+        expect(staged).toMatchObject({ ok: true, requiresConfirmation: true });
+        expect(resourcePacketMocks.resourcePacketCommand).not.toHaveBeenCalled();
+        await generatePrivateAiAnswer(authUser, `confirm ${staged.confirmationId}`);
+        expect(resourcePacketMocks.resourcePacketCommand).toHaveBeenCalledWith(authUser.uid, expect.objectContaining({ teamId: 'team-1', action: 'publish', assignmentId: 'packet', expectedRevision: 4, notify: false, confirm: true, requestId: expect.any(String) }));
+    });
+    it('includes later-page recipients in the confirmed audience and forwards read cursors', async () => {
+        const { buildResourcePacketAiTools } = await import('../../apps/app/src/lib/resourcePacketsAiTools.ts');
+        const tools = buildResourcePacketAiTools();
+        resourcePacketMocks.loadResourcePacketStaff.mockResolvedValueOnce({
+            resources: [], players: [{ id: 'child-a', name: 'First child' }],
+            assignments: [{ assignmentId: 'packet', revision: 4, title: 'Footwork', items: [], playerIds: ['child-a', 'child-z'], dueAt: null }],
+            cursors: { resources: null, assignments: null, players: 'child-a' }
+        }).mockResolvedValueOnce({ resources: [], assignments: [], players: [{ id: 'child-z', name: 'Later child' }], cursors: { players: null } });
+        const staged = await tools.find((tool) => tool.name === 'prepare_resource_packet').prepare(authUser, { teamId: 'team-1', action: 'publish', assignmentId: 'packet', notify: false });
+        expect(staged.previewSummary.players.map((player) => player.id)).toEqual(['child-a', 'child-z']);
+        expect(resourcePacketMocks.loadResourcePacketStaff).toHaveBeenLastCalledWith('team-1', expect.objectContaining({ players: 'child-a', tasks: null }));
+        await tools.find((tool) => tool.name === 'get_resource_packets').resolve(authUser, { teamId: 'team-1', view: 'staff', cursors: { resources: 'page-2' } });
+        expect(resourcePacketMocks.loadResourcePacketStaff).toHaveBeenLastCalledWith('team-1', { resources: 'page-2' });
+        expect(resourcePacketMocks.resourcePacketCommand).not.toHaveBeenCalled();
+    });
+    it('rejects an incomplete publication audience before confirmation', async () => {
+        const { buildResourcePacketAiTools } = await import('../../apps/app/src/lib/resourcePacketsAiTools.ts');
+        resourcePacketMocks.loadResourcePacketStaff.mockResolvedValueOnce({ resources: [], players: [], assignments: [{ assignmentId: 'packet', revision: 1, playerIds: ['missing'] }], cursors: {} });
+        await expect(buildResourcePacketAiTools().find((tool) => tool.name === 'prepare_resource_packet').prepare(authUser, { teamId: 'team-1', action: 'publish', assignmentId: 'packet', notify: true })).rejects.toThrow('selected audience changed');
+        expect(resourcePacketMocks.resourcePacketCommand).not.toHaveBeenCalled();
+    });
+    it('does not hide authorization denial as empty data or claim external video content', async () => {
+        const { runPrivateAiTool } = await import('../../apps/app/src/lib/privateAiService.ts');
+        resourcePacketMocks.loadResourcePacketFamily.mockRejectedValueOnce(new Error('This player is not linked to your account.'));
+        const denied = await runPrivateAiTool(authUser, { name: 'get_resource_packets', args: { teamId: 'team-1', playerId: 'other-child' } });
+        expect(denied).toMatchObject({ ok: false, failureStage: 'read' });
+        resourcePacketMocks.loadResourcePacketFamily.mockResolvedValueOnce({ tasks: [], cursors: { tasks: null } });
+        const result = await runPrivateAiTool(authUser, { name: 'get_resource_packets', args: { teamId: 'team-1', playerId: 'child-a' } });
+        expect(result.data).toMatchObject({ externalVideoContentAvailable: false, evidenceMeaning: expect.stringContaining('not proof of watching') });
+        expect(resourcePacketMocks.resourcePacketCommand).not.toHaveBeenCalled();
     });
 });

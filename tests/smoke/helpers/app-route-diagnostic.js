@@ -2,6 +2,27 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const routeTimings = new WeakMap();
+// Public export names only. Unknown endpoint paths remain fully redacted.
+const callableEndpoints = new Set([
+    'resourcePacketsQuery',
+    'getDelegatedTeamContext', 'getDiamondAccess', 'getDiamondManagerStats',
+    'getDiamondRecapSource', 'getDiamondState', 'getFamilyShareSchedule',
+    'getFamilyShareView', 'getGameReplayPlayback', 'getOpportunityInquiry',
+    'getPrivateTeamCalendarFeedToken', 'getPublicDiamondGame', 'getPublicGameProjection',
+    'getPublicOpportunity', 'getPublicRsvp', 'getPublicTeamCalendarProjection',
+    'getPublicTeamGamesProjection', 'getPublicTeamPassStatus', 'getPublicTeamProfile',
+    'getReplayPrivacyMigrationStatus', 'listAuthorizedChatConversations', 'listDiamondEvents',
+    'listDiamondScorerCandidates', 'listManagedPublicOpportunityTeams', 'listManagedTeams',
+    'listMyPublicOpportunities', 'listOfficialLinkedTeamIds', 'listOpportunityInquiries',
+    'listParentTeamFeeRecipients', 'listPublicOpportunities', 'listPublicOpportunityReports',
+    'listPublicTeams', 'markAllNotificationInboxRead', 'markNotificationInboxItemRead',
+    'syncAdminUserSearchIndexOnUserWrite', 'syncApprovedParentMembershipRequestUserLink', 'syncLegacyTeamOwnershipOnAuthCreate',
+    'syncPublicUserProfileOnUserWrite', 'syncPublicUserProfileProjection', 'syncPublicUserProfilesOnTeamWrite',
+    'syncRegistrationProvider', 'syncTeamNotificationRecipientsOnDeviceWrite', 'syncTeamNotificationRecipientsOnPreferenceWrite',
+    'syncTeamNotificationRecipientsOnTeamWrite', 'syncTeamNotificationRecipientsOnUserWrite', 'syncTeamNotificationTargetsOnDeviceWrite',
+    'syncTeamNotificationTargetsOnPreferenceWrite', 'syncTeamOwnerAccessOnCreate',
+]);
+
 const tools = ['access', 'household', 'fees', 'calendar', 'share', 'registrations', 'certificates'];
 
 function routeTemplate(url, baseline = false) {
@@ -41,7 +62,7 @@ function assetPath(url) {
 }
 
 // Fixed categories identify which service failed without serializing hosts,
-// endpoint paths, project/document IDs, query strings or credentials.
+// arbitrary endpoint paths, project/document IDs, query strings or credentials.
 function requestService(url) {
     try {
         const host = new URL(url).hostname;
@@ -50,8 +71,20 @@ function requestService(url) {
         if (host === 'securetoken.googleapis.com') return 'firebase-token';
         if (host === 'firestore.googleapis.com') return 'firestore';
         if (host === 'firebasestorage.googleapis.com') return 'firebase-storage';
+        if (host === 'firebaseappcheck.googleapis.com') return 'firebase-app-check';
+        if (host === 'us-central1-game-flow-c6311.cloudfunctions.net') return 'firebase-functions';
+        if (['www.google.com', 'www.recaptcha.net', 'recaptchaenterprise.googleapis.com'].includes(host)) return 'recaptcha';
     } catch { /* Unknown requests retain only resource type and status. */ }
     return '[other-service]';
+}
+
+function requestEndpoint(url) {
+    try {
+        const parsed = new URL(url);
+        if (parsed.hostname === 'us-central1-game-flow-c6311.cloudfunctions.net'
+            && callableEndpoints.has(parsed.pathname.slice(1))) return parsed.pathname.slice(1);
+    } catch { /* Unknown paths never leave the browser. */ }
+    return '[other-endpoint]';
 }
 
 function responseHeader(name, value) {
@@ -118,6 +151,25 @@ async function collectResponseMetadata(responses) {
     }
 }
 
+// Messages can show a desktop inbox alert while its separate chat pane is
+// loading or failed. Record only fixed probes, never the text under either pane.
+async function readMessagesFailureState(page, visible) {
+    const window = page.locator('.chat-window').first();
+    const hasText = (text) => visible(window.getByText(text, { exact: true }));
+    const [composerVisible, inboxLoadError, chatRetryVisible, accessDenied, teamUnavailable,
+        contextTimedOut, conversationReadError] = await Promise.all([
+        visible(window.locator('.chat-composer-textarea').first()),
+        visible(page.getByText('Messages couldn’t load', { exact: true })),
+        visible(window.getByRole('button', { name: 'Retry', exact: true }).first()),
+        hasText('You do not have access to this team chat.'),
+        hasText('Team not found.'),
+        visible(window.getByText(/^Chat (?:team|profile) load timed out\.$/)),
+        visible(window.getByText(/^(?:We couldn't open this conversation\. Your team access may have changed\.|Unable to load chat messages\.|Unable to load team chat conversations\. Try again\.)$/))
+    ]);
+    return { composerVisible, inboxLoadError, chatRetryVisible, accessDenied, teamUnavailable,
+        contextTimedOut, conversationReadError };
+}
+
 export function createAppFailureRecorder(page, { baseline = false, includeApiFailures = false, sessionIndex } = {}) {
     const startedAt = Date.now();
     routeTimings.delete(page);
@@ -136,7 +188,7 @@ export function createAppFailureRecorder(page, { baseline = false, includeApiFai
         if (!includeApiFailures) return {};
         let route = '[other-route]';
         try { route = routeTemplate(page.url()); } catch { /* The page may have closed. */ }
-        return { resourceType: request.resourceType(), service: requestService(request.url()), responseTimeRoute: route };
+        return { resourceType: request.resourceType(), service: requestService(request.url()), endpoint: requestEndpoint(request.url()), responseTimeRoute: route };
     };
     const listeners = {
         console: (message) => {
@@ -182,6 +234,10 @@ export function createAppFailureRecorder(page, { baseline = false, includeApiFai
                     }
                     state.feesError = await visible(page.getByText('Unable to load fees.', { exact: true }));
                     state.alert = await visible(page.getByRole('alert').first());
+                    const route = routeTemplate(page.url(), baseline);
+                    if (!baseline && route === '/messages/:id') {
+                        state.messages = await readMessagesFailureState(page, visible);
+                    }
                     if (baseline) {
                         state.playerHeaderAttached = await page.locator('#player-header').count().then((count) => count > 0).catch(() => null);
                         state.playerNotFound = await visible(page.getByText('Player not found', { exact: true }));
@@ -201,7 +257,7 @@ export function createAppFailureRecorder(page, { baseline = false, includeApiFai
                     if (!collecting) return;
                     const diagnostic = JSON.stringify({
                         retry: testInfo.retry, elapsedMs: Date.now() - startedAt,
-                        route: routeTemplate(page.url(), baseline), activeTabs: activeTabs.filter(Boolean), state,
+                        route, activeTabs: activeTabs.filter(Boolean), state,
                         navigation: timing ? { route: routeTemplate(timing.url), elapsedMs: Date.now() - timing.startedAt,
                             shellMs: timing.shellMs ?? null, panelMs: timing.panelMs ?? null } : null,
                         events: snapshotEvents, droppedEvents: snapshotDropped,

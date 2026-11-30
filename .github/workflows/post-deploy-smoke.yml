@@ -134,6 +134,8 @@ jobs:
         run: npx playwright test tests/smoke/candidate-host-auth.spec.js --config=playwright.smoke.config.js --reporter=line
         env:
           CANDIDATE_HOST_URL: https://game-flow-c6311.web.app
+          SMOKE_APP_CHECK_REQUIRED: '1'
+          SMOKE_APP_CHECK_DEBUG_TOKEN: ${{ secrets.SMOKE_APP_CHECK_DEBUG_TOKEN }}
           SMOKE_STAFF_EMAIL: ${{ secrets.SMOKE_STAFF_EMAIL }}
           SMOKE_STAFF_PASSWORD: ${{ secrets.SMOKE_STAFF_PASSWORD }}
           SMOKE_AUTH_EMAIL: ${{ secrets.SMOKE_AUTH_EMAIL }}
@@ -211,7 +213,7 @@ jobs:
         id: canonical_prod
         continue-on-error: true
         run: >-
-          npx playwright test
+          node scripts/run-production-smoke.mjs
           tests/smoke/app-production-bootstrap.spec.js
           tests/smoke/static-hosting-bootstrap.spec.js
           tests/smoke/legacy-auth-redirects.spec.js
@@ -219,12 +221,14 @@ jobs:
           --project=smoke
           --retries=1
           --fail-on-flaky-tests
-          --reporter=line
         env:
           SMOKE_BASE_URL: https://allplays.ai
+          SMOKE_APP_CHECK_REQUIRED: '1'
+          SMOKE_APP_CHECK_DEBUG_TOKEN: ${{ secrets.SMOKE_APP_CHECK_DEBUG_TOKEN }}
           SMOKE_APP_BOOT_URL: https://allplays.ai/app/
           SMOKE_APP_BASE_URL: https://allplays.ai/app/
           SMOKE_SUITE: production
+          SMOKE_RESOURCE_PACKETS_ENABLED: ${{ vars.RESOURCE_PACKETS_ENABLED }}
           SMOKE_TEAM_ID: ${{ vars.SMOKE_TEAM_ID }}
           SMOKE_GAME_ID: ${{ vars.SMOKE_GAME_ID }}
           SMOKE_EVENT_ID: ${{ vars.SMOKE_EVENT_ID }}
@@ -255,7 +259,7 @@ jobs:
         id: canonical_core
         continue-on-error: true
         run: >-
-          npx playwright test
+          node scripts/run-production-smoke.mjs
           tests/smoke/app-admin-core.spec.js
           tests/smoke/app-authenticated-core.spec.js
           tests/smoke/legacy-authenticated-core.spec.js
@@ -264,12 +268,14 @@ jobs:
           --workers=1
           --retries=1
           --fail-on-flaky-tests
-          --reporter=line
         env:
           SMOKE_BASE_URL: https://allplays.ai
+          SMOKE_APP_CHECK_REQUIRED: '1'
+          SMOKE_APP_CHECK_DEBUG_TOKEN: ${{ secrets.SMOKE_APP_CHECK_DEBUG_TOKEN }}
           SMOKE_APP_BOOT_URL: https://allplays.ai/app/
           SMOKE_APP_BASE_URL: https://allplays.ai/app/
           SMOKE_SUITE: production
+          SMOKE_RESOURCE_PACKETS_ENABLED: ${{ vars.RESOURCE_PACKETS_ENABLED }}
           SMOKE_TEAM_ID: ${{ vars.SMOKE_TEAM_ID }}
           SMOKE_GAME_ID: ${{ vars.SMOKE_GAME_ID }}
           SMOKE_EVENT_ID: ${{ vars.SMOKE_EVENT_ID }}
