@@ -1,3 +1,7 @@
+import * as statVisibility from '../../js/stat-leaderboards.js';
+import * as liveAggregateStats from '../../js/live-aggregate-stats.js';
+import * as liveAggregatePersistence from '../../js/live-aggregate-persistence.js';
+import { getTeamScorePair } from '../../js/season-record.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
@@ -111,7 +115,10 @@ function replaceNamedImportByModulePath(source, modulePath, replacement) {
 function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.js', import.meta.url), 'utf8')) {
     const authHook = `checkAuth(async (user) => {\n  if (!user) {\n    window.location.href = 'login.html';\n    return;\n  }\n  currentUser = user;\n  await init();\n});`;
 
-    let rewritten = source;
+    source = source.replace(/import[^;]+from '\.\/stat-leaderboards\.js[^']*';/, 'const { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } = deps.statVisibility;');
+  source = source.replace(/import[^;]+from '\.\/live-aggregate-stats\.js[^']*';/, 'const { getLiveStatsEpoch, readLiveStatsForWrite } = deps.liveAggregateStats;')
+    .replace(/import[^;]+from '\.\/live-aggregate-persistence\.js[^']*';/, 'const { persistLiveAggregateSnapshot, persistLiveEpochWrites, clearResetPrivateStats, resetLiveTrackerData } = deps.liveAggregatePersistence;');
+  let rewritten = source.replace("import { getTeamScorePair } from './season-record.js';", `const getTeamScorePair = ${getTeamScorePair.toString()};`);
     rewritten = replaceNamedImportByModulePath(
         rewritten,
         './db.js',
@@ -120,7 +127,7 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
     rewritten = replaceImport(
         rewritten,
         /import\s*\{(?=[\s\S]*\bdb\b)[\s\S]*?\}\s*from\s*['"]\.\/firebase\.js(?:\?v=[^'"]+)?['"];?\s*/,
-        'const { db, writeBatch, doc, setDoc, addDoc, onSnapshot } = deps.firebase;'
+        'const { db, writeBatch, doc, setDoc, addDoc, onSnapshot, serverTimestamp, runTransaction } = deps.firebase;'
     );
     rewritten = replaceNamedImportByModulePath(rewritten, './utils.js', 'const { getUrlParams, escapeHtml } = deps.utils;');
     rewritten = replaceNamedImportByModulePath(rewritten, './auth.js', 'const { checkAuth } = deps.auth;');
@@ -130,7 +137,7 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
         /import\s*\{(?=[\s\S]*\bwriteBatch\b)(?=[\s\S]*\bonSnapshot\b)[\s\S]*?\}\s*from\s*['"]\.\/firebase\.js(?:\?v=[^'"]+)?['"];?\s*/,
         ''
     );
-    rewritten = replaceNamedImportByModulePath(rewritten, './vendor/firebase-ai.js', 'const { getAI, getGenerativeModel, GoogleAIBackend } = deps.firebaseAi;');
+    rewritten = replaceNamedImportByModulePath(rewritten, './firebase-ai.js', 'const { getAI, getGenerativeModel, GoogleAIBackend } = deps.firebaseAi;');
     rewritten = replaceNamedImportByModulePath(rewritten, './vendor/firebase-app.js', 'const { getApp } = deps.firebaseApp;');
     rewritten = replaceNamedImportByModulePath(rewritten, './live-tracker-notes.js', 'const { isVoiceRecognitionSupported, normalizeGameNoteText, appendGameSummaryLine, buildGameNoteLogText } = deps.liveTrackerNotes;');
     rewritten = replaceNamedImportByModulePath(rewritten, './live-tracker-integrity.js', 'const { canApplySubstitution, applySubstitution } = deps.liveTrackerIntegrity;');
@@ -163,6 +170,7 @@ return {
   setContext(context = {}) {
     currentTeamId = context.teamId || null;
     currentGameId = context.gameId || null;
+    currentGame = context.game || {};
   }
 };`);
 }
@@ -183,7 +191,10 @@ async function bootHarness({ broadcastImpl, commitImpl = async () => {}, setGame
     const { document } = createEnvironment();
     const scheduledTimeouts = new Map();
     let nextTimeoutId = 1;
-    const deps = {
+    const deps = { liveAggregateStats, liveAggregatePersistence: {
+            ...liveAggregatePersistence,
+            persistLiveEpochWrites: async ({ writes }) => broadcastImpl('team-1', 'game-9', writes[0].data)
+        }, statVisibility,
         db: {
             getTeam: async () => ({}),
             getTeams: async () => [],
@@ -203,10 +214,12 @@ async function bootHarness({ broadcastImpl, commitImpl = async () => {}, setGame
         firebase: {
             db: {},
             writeBatch: () => ({ set() {}, update() {}, commit: async () => {} }),
-            doc: () => ({}),
+            doc: (_db, ...parts) => ({ path: parts.join('/') }),
             setDoc: async () => {},
             addDoc: async () => {},
-            onSnapshot: () => () => {}
+            onSnapshot: () => () => {},
+            serverTimestamp: () => ({ _methodName: 'serverTimestamp' }),
+            runTransaction: async () => {}
         },
         utils: {
             getUrlParams: () => ({}),
@@ -355,14 +368,17 @@ describe('live tracker retry queue persistence', () => {
         });
         expect(Date.parse(queuedEvent.clientCreatedAt)).toBeGreaterThan(0);
         expect(attempts).toEqual([queuedEvent]);
-        expect(page.liveState.eventQueue).toEqual([queuedEvent]);
-        expect(readPersistedLiveTrackerQueue(page.storage, 'team-1', 'game-9')).toEqual([queuedEvent]);
+        expect(page.liveState.eventQueue).toHaveLength(1);
+        expect(page.liveState.eventQueue[0]).toMatchObject({
+            type: 'stat', statKey: 'pts', value: 2, eventId: 'live-event-1', liveStatsEpoch: ''
+        });
+        expect(readPersistedLiveTrackerQueue(page.storage, 'team-1', 'game-9')).toEqual(page.liveState.eventQueue);
         errorSpy.mockRestore();
     });
 
     it('keeps remaining pending events persisted until each replay succeeds', async () => {
-        const firstEvent = { type: 'stat', statKey: 'pts', value: 2 };
-        const secondEvent = { type: 'lineup', onCourt: ['p1', 'p2', 'p3', 'p4', 'p5'] };
+        const firstEvent = { type: 'stat', statKey: 'pts', value: 2, liveStatsEpoch: '' };
+        const secondEvent = { type: 'lineup', onCourt: ['p1', 'p2', 'p3', 'p4', 'p5'], liveStatsEpoch: '' };
         const randomUUID = vi.fn()
             .mockReturnValueOnce('event-1')
             .mockReturnValueOnce('event-2');
@@ -398,8 +414,13 @@ describe('live tracker retry queue persistence', () => {
         ]);
         expect(attempts[0]).toMatchObject({ ...firstEvent, eventId: 'live-event-1' });
         expect(Date.parse(attempts[0].clientCreatedAt)).toBeGreaterThan(0);
-        expect(page.liveState.eventQueue).toEqual([queuedSecondEvent]);
-        expect(readPersistedLiveTrackerQueue(page.storage, 'team-1', 'game-9')).toEqual([queuedSecondEvent]);
+        expect(page.liveState.eventQueue).toHaveLength(1);
+        expect(page.liveState.eventQueue[0]).toMatchObject({
+            ...secondEvent,
+            eventId: 'live-event-2',
+            liveStatsEpoch: ''
+        });
+        expect(readPersistedLiveTrackerQueue(page.storage, 'team-1', 'game-9')).toEqual(page.liveState.eventQueue);
 
         await page.flushOneTimer();
 
@@ -483,7 +504,7 @@ describe('live tracker retry queue persistence', () => {
         });
 
         page.setContext({ teamId: 'team-1', gameId: 'game-9' });
-        page.liveState.eventQueue = [{ type: 'stat', statKey: 'pts', value: 2 }];
+        page.liveState.eventQueue = [{ type: 'stat', statKey: 'pts', value: 2, liveStatsEpoch: '' }];
         page.persistPendingEventQueue();
         page.liveState.pendingFinish = pendingFinish;
         page.persistPendingFinalization();

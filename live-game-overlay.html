@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
   <title>Live Game Broadcast - ALL PLAYS</title>
   <meta name="description" content="Watch an ALL PLAYS live game with score, clock, plays, lineup, and chat layered over the video.">
@@ -74,6 +74,7 @@
     .broadcast-stage {
       position: relative;
       width: 100%;
+      height: 100vh;
       height: 100dvh;
       isolation: isolate;
       overflow: hidden;
@@ -119,6 +120,10 @@
         linear-gradient(120deg, transparent 0 49%, rgba(97, 228, 219, 0.08) 50%, transparent 51%),
         repeating-linear-gradient(0deg, transparent 0 64px, rgba(255, 255, 255, 0.025) 65px),
         radial-gradient(ellipse at center, #173444 0%, #07111e 66%);
+    }
+
+    .video-fallback > div {
+      width: min(100%, 28ch);
     }
 
     .video-fallback[hidden],
@@ -732,13 +737,21 @@
     }
 
     #chat-view .chat-list {
-      flex: 1;
-      min-height: 0;
+      flex: 1 1 120px;
+      min-height: 80px;
+      align-content: start;
       overflow-y: auto;
     }
 
+    #insights-panel[data-view="chat"] .panel-heading {
+      display: none;
+    }
+
     .chat-composer {
-      flex: 0 0 auto;
+      flex: 0 1 auto;
+      min-height: 100px;
+      max-height: 55%;
+      overflow-y: auto;
       margin-top: 12px;
       padding-top: 12px;
       border-top: 1px solid rgba(97, 228, 219, 0.2);
@@ -800,6 +813,10 @@
       opacity: 0.48;
     }
 
+    .chat-send {
+      align-self: start;
+    }
+
     .chat-helper {
       display: flex;
       align-items: center;
@@ -830,10 +847,8 @@
     }
 
     .chat-mention-menu {
-      position: absolute;
-      right: 0;
-      bottom: calc(100% + 7px);
-      left: 0;
+      position: relative;
+      margin-top: 7px;
       z-index: 4;
       overflow: hidden;
       border: 1px solid rgba(97, 228, 219, 0.32);
@@ -987,6 +1002,7 @@
       transform: none;
     }
 
+    .chat-sign-in[hidden],
     .chat-mention-menu[hidden],
     .chat-secondary[hidden],
     .chat-anon-editor[hidden],
@@ -1142,6 +1158,25 @@
       box-shadow: 0 18px 54px rgba(0, 0, 0, 0.46);
       transform: translateX(-50%);
     }
+
+    .replay-clip {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--paper);
+    }
+    .replay-clip[hidden],
+    body[data-highlight="true"] .hero-event { display: none; }
+    .replay-clip .replay-button { flex-shrink: 0; }
+    body[data-highlight="true"] .connection-message { top: 300px; }
+    body[data-landscape="true"][data-highlight="true"] #replay-controls { height: 92px; }
+    body[data-landscape="true"][data-highlight="true"] .video-layer {
+      bottom: calc(var(--land-bottom) + 100px);
+    }
+    body[data-landscape="true"] .replay-clip { padding-inline: 8px; }
 
     .replay-controls[hidden] {
       display: none;
@@ -1968,7 +2003,209 @@
       .panel-tabs {
         margin: 8px 12px;
       }
+
+      #chat-view[data-compose="true"]:not([hidden]) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(240px, 0.9fr);
+        grid-template-rows: minmax(0, 1fr);
+        gap: 12px;
+        padding-top: 4px;
+      }
+
+      #chat-view[data-compose="true"] > .section-label {
+        display: none;
+      }
+
+      #chat-view[data-compose="true"] .chat-list {
+        grid-area: 1 / 1;
+        min-height: 0;
+      }
+
+      #chat-view[data-compose="true"] .chat-composer {
+        grid-area: 1 / 2;
+        min-height: 0;
+        max-height: none;
+        margin-top: 0;
+        padding-top: 0;
+        padding-left: 12px;
+        border-top: 0;
+        border-left: 1px solid rgba(97, 228, 219, 0.2);
+      }
     }
+
+    @media (max-width: 599px) and (max-height: 620px) {
+      body[data-panel-layout="compact"] #insights-panel[data-view="chat"] {
+        height: calc(100dvh - var(--bottom-safe) - 150px);
+      }
+
+      #chat-view[data-compose="true"]:not([hidden]) {
+        display: flex;
+        gap: 0;
+      }
+
+      #chat-view[data-compose="true"] .chat-list {
+        min-height: 80px;
+      }
+
+      #chat-view[data-compose="true"] .chat-composer {
+        min-height: 44px;
+        max-height: 50%;
+        margin-top: 8px;
+        padding-left: 0;
+        border-left: 0;
+      }
+    }
+
+    /* Short landscape uses three reserved regions; video never sits behind a panel. */
+    body[data-landscape="true"] {
+      --land-top: max(8px, env(safe-area-inset-top));
+      --land-bottom: max(8px, env(safe-area-inset-bottom));
+      --land-left: max(8px, env(safe-area-inset-left));
+      --land-right: max(8px, env(safe-area-inset-right));
+      --land-panel: clamp(240px, 34vw, 320px);
+      --land-reserve: 0px;
+    }
+
+    body[data-landscape="true"][data-panel-open="true"] { --land-reserve: calc(var(--land-panel) + 8px); }
+    body[data-landscape="true"] .broadcast-stage {
+      height: var(--visible-height, 100dvh);
+      top: var(--visible-top, 0px);
+    }
+    body[data-landscape="true"] .video-layer {
+      inset: calc(var(--land-top) + 52px) calc(var(--land-right) + var(--land-reserve)) calc(var(--land-bottom) + 52px) var(--land-left);
+      width: auto;
+      height: auto;
+    }
+    body[data-landscape="true"] .broadcast-topbar {
+      top: var(--land-top);
+      right: var(--land-right);
+      left: auto;
+      gap: 0;
+    }
+    body[data-landscape="true"] .top-actions { gap: 4px; }
+    body[data-landscape="true"] .status-cluster,
+    body[data-landscape="true"] .top-actions > :not(#mute-toggle):not(#game-actions-toggle):not(#fullscreen-toggle):not(#game-actions-menu),
+    body[data-landscape="true"] .hero-event,
+    body[data-landscape="true"] .mode-note { display: none; }
+
+    body[data-landscape="true"] #score-bug {
+      top: var(--land-top);
+      left: var(--land-left);
+      bottom: auto;
+      width: calc(100% - var(--land-left) - var(--land-right) - 152px);
+      min-width: 0;
+      min-height: 44px;
+      height: 44px;
+      grid-template-columns: minmax(0, 1fr) 64px minmax(0, 1fr);
+      border-radius: 12px;
+      transform: none;
+      /* Do not carry the centered transform into the left-anchored layout. */
+      transition-property: opacity, visibility;
+    }
+    body[data-landscape="true"][data-panel-open="true"]:not([data-score-hidden="true"]) #score-bug {
+      visibility: visible;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    body[data-landscape="true"] .score-team { padding: 4px 8px; gap: 6px; }
+    body[data-landscape="true"] .team-photo,
+    body[data-landscape="true"] .team-side { display: none; }
+    body[data-landscape="true"] .team-name { font-size: 12px; }
+    body[data-landscape="true"] .team-score { font-size: 26px; min-width: 18px; }
+    body[data-landscape="true"] .clock-block { min-width: 0; padding: 3px; }
+    body[data-landscape="true"] .game-clock { font-size: 18px; margin-top: 2px; }
+    body[data-landscape="true"] .period-label { font-size: 9px; }
+
+    body[data-landscape="true"][data-panel-layout="compact"] #plays-panel,
+    body[data-landscape="true"][data-panel-layout="compact"] #insights-panel {
+      top: calc(var(--land-top) + 52px);
+      right: var(--land-right) !important;
+      bottom: calc(var(--land-bottom) + 52px);
+      left: auto !important;
+      width: var(--land-panel);
+      min-width: 0;
+      height: auto;
+      border-radius: 12px;
+      transform: none;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    body[data-landscape="true"] .panel-heading { padding: 6px 10px; }
+    body[data-landscape="true"] .panel-heading > :not(.announcer-controls) { display: none; }
+    body[data-landscape="true"] #insights-panel .panel-heading { display: none; }
+    body[data-landscape="true"] .announcer-controls { margin: 0; }
+    body[data-landscape="true"] .panel-tabs { margin: 4px; padding: 0; gap: 0; flex-shrink: 0; }
+    body[data-landscape="true"] .panel-tab { font-size: 10px; padding-inline: 2px; }
+    body[data-landscape="true"] .insight-view { padding: 0 8px 8px; }
+    body[data-landscape="true"] .panel-dock {
+      right: var(--land-right);
+      bottom: var(--land-bottom);
+      left: auto;
+      width: var(--land-panel);
+      gap: 4px;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    body[data-landscape="true"] .panel-toggle { flex: 1; padding-inline: 8px; }
+    body[data-landscape="true"] #replay-controls {
+      top: auto;
+      bottom: var(--land-bottom);
+      left: var(--land-left);
+      width: calc(100% - var(--land-left) - var(--land-right) - var(--land-panel) - 8px);
+      min-height: 44px;
+      height: 44px;
+      padding: 0;
+      gap: 4px;
+      grid-template-columns: 44px 44px minmax(0, 1fr) 56px;
+      border: 0;
+      border-radius: 12px;
+      transform: none;
+      visibility: visible;
+      opacity: 1;
+      pointer-events: auto;
+    }
+    body[data-landscape="true"] .replay-timeline {
+      grid-template-columns: minmax(0, 1fr);
+      height: 44px;
+    }
+    body[data-landscape="true"] .replay-progress { margin: 0; }
+    body[data-landscape="true"] .replay-time,
+    body[data-landscape="true"] .replay-speed-group { display: none; }
+    .landscape-speed { display: none; }
+    body[data-landscape="true"] .landscape-speed {
+      display: block;
+      width: 56px;
+      height: 44px;
+      color: var(--paper);
+      background: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      font: inherit;
+      font-size: 12px;
+    }
+    body[data-landscape="true"] #chat-view[data-compose="true"]:not([hidden]) { display: flex; gap: 0; }
+    body[data-landscape="true"] #chat-view .chat-list { flex: 1 1 80px; min-height: 80px; }
+    body[data-landscape="true"] #chat-view .chat-composer {
+      min-height: 44px;
+      max-height: 55%;
+      margin-top: 4px;
+      padding: 4px 0 0;
+      border-left: 0;
+      border-top: 1px solid var(--line);
+    }
+    body[data-landscape="true"] .chat-input { font-size: 16px; }
+    body[data-landscape="true"] #connection-message {
+      top: calc(var(--land-top) + 54px);
+      max-width: calc(100% - var(--land-left) - var(--land-right) - var(--land-reserve));
+      visibility: visible;
+      opacity: 1;
+    }
+    /* The software keyboard gets composer space, without changing the selected panel. */
+    body[data-landscape="true"][data-keyboard="true"] #insights-panel .panel-tabs,
+    body[data-landscape="true"][data-keyboard="true"] #chat-view > .section-label,
+    body[data-landscape="true"][data-keyboard="true"] .chat-composer > :not(.chat-compose-row) { display: none; }
+    body[data-landscape="true"][data-keyboard="true"] #chat-view .chat-list { min-height: 0; }
+    body[data-landscape="true"][data-keyboard="true"] #chat-view .chat-composer { flex-shrink: 0; max-height: none; }
 
     @media (prefers-reduced-motion: reduce) {
       *,
@@ -1996,7 +2233,7 @@
       <div id="video-fallback" class="video-fallback">
         <div>
           <div class="video-fallback-mark" aria-hidden="true">AP</div>
-          <strong>Waiting for the game feed</strong>
+          <strong id="video-fallback-title">Waiting for the game feed</strong>
           <p id="video-fallback-copy">The scoreboard and live context stay ready while video connects.</p>
         </div>
       </div>
@@ -2046,7 +2283,6 @@
           <button id="share-game-menu" class="game-menu-action" type="button" role="menuitem">Share game <span aria-hidden="true">↗</span></button>
           <button id="scoreboard-menu-toggle" class="game-menu-action" type="button" role="menuitemcheckbox" aria-checked="false"><span id="scoreboard-menu-label">Hide scoreboard</span> <span aria-hidden="true">—</span></button>
           <a id="watch-replay-menu" class="game-menu-action" href="#" role="menuitem" hidden>Watch Replay <span aria-hidden="true">→</span></a>
-          <a id="classic-view-link" class="game-menu-action" href="#" role="menuitem" hidden><span id="classic-view-link-label">Game Center</span> <span aria-hidden="true">→</span></a>
           <a id="match-report-link" class="game-menu-action" href="#" role="menuitem">Match report <span aria-hidden="true">→</span></a>
           <a id="game-details-link" class="game-menu-action" href="#" role="menuitem">Game details <span aria-hidden="true">→</span></a>
           <a id="provider-menu-link" class="game-menu-action" href="#" target="_blank" rel="noopener noreferrer" role="menuitem" hidden><span id="provider-menu-label">Open video</span> <span aria-hidden="true">↗</span></a>
@@ -2084,6 +2320,12 @@
         <p id="announcer-status" class="announcer-status">Opt in to hear new plays during live games and replay.</p>
       </div>
       <div class="panel-scroll">
+        <p id="history-status" class="announcer-status" role="status">Full history has not been checked; totals may be incomplete.</p>
+        <nav aria-label="Play history pages" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+          <button id="newer-plays" type="button" class="panel-tab" disabled>Newer plays</button>
+          <span id="play-page" class="announcer-status">No plays yet</span>
+          <button id="older-plays" type="button" class="panel-tab" disabled>Older plays</button>
+        </nav>
         <ol id="event-list" class="event-list" aria-live="polite" aria-relevant="additions">
           <li class="empty-state">Connecting to the live event feed…</li>
         </ol>
@@ -2109,6 +2351,7 @@
       </section>
       <section id="leaders-view" class="insight-view" role="tabpanel" aria-labelledby="leaders-tab" hidden>
         <h3 class="section-label">Game leaders</h3>
+        <p id="player-totals-status" role="status" hidden></p>
         <ul id="leader-list" class="leader-list"></ul>
       </section>
       <section id="opponent-view" class="insight-view" role="tabpanel" aria-labelledby="opponent-tab" hidden>
@@ -2149,7 +2392,7 @@
           <p id="chat-tip" class="chat-tip">Tip: tag <span class="chat-mention">@ALL PLAYS</span> to ask the live assistant.</p>
           <div class="chat-helper">
             <p id="chat-status" class="chat-status" role="status">Checking chat access…</p>
-            <a id="chat-sign-in" class="chat-sign-in" href="login.html" hidden>Sign in</a>
+            <a id="chat-sign-in" class="chat-sign-in" href="/app/#/auth" hidden>Sign in</a>
           </div>
           <div id="chat-reactions" class="chat-reactions" aria-label="Live reactions" hidden>
             <button class="chat-reaction-button" type="button" data-chat-reaction="fire" aria-label="Send fire reaction">🔥</button>
@@ -2178,6 +2421,10 @@
     </div>
 
     <section id="replay-controls" class="replay-controls" aria-label="Replay controls" hidden>
+      <div id="replay-clip" class="replay-clip" hidden>
+        <span id="replay-clip-label" role="status"></span>
+        <button id="replay-full-game" class="replay-button" type="button">Watch full game</button>
+      </div>
       <button id="replay-restart" class="replay-button" data-kind="restart" type="button" aria-label="Restart replay">↺</button>
       <button id="replay-play" class="replay-button" data-kind="playback" data-replay-action="play" type="button" aria-label="Play replay">
         <svg class="replay-control-icon" viewBox="0 0 24 24" aria-hidden="true">
@@ -2190,6 +2437,10 @@
         <input id="replay-progress" class="replay-progress" type="range" min="0" max="100" step="0.1" value="0" aria-label="Replay position">
         <time id="replay-duration" class="replay-time" datetime="PT0M0S">0:00</time>
       </div>
+      <select id="landscape-speed" class="landscape-speed" aria-label="Replay speed">
+        <option value="1">1×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option>
+        <option value="10">10×</option><option value="20">20×</option><option value="50">50×</option>
+      </select>
       <div class="replay-speed-group" role="group" aria-label="Replay speed">
         <button class="replay-speed" type="button" data-replay-speed="1" aria-pressed="true">1×</button>
         <button class="replay-speed" type="button" data-replay-speed="2" aria-pressed="false">2×</button>
@@ -2210,14 +2461,14 @@
             <span class="team-side">Home</span>
           </div>
         </div>
-        <span id="home-score" class="team-score">0</span>
+        <span id="home-score" class="team-score">–</span>
       </div>
       <div class="clock-block">
-        <span id="period" class="period-label">H1</span>
-        <time id="game-clock" class="game-clock" datetime="PT0M0S">0:00</time>
+        <span id="period" class="period-label">–</span>
+        <time id="game-clock" class="game-clock" datetime="PT0M0S">--:--</time>
       </div>
       <div class="score-team" data-side="away">
-        <span id="away-score" class="team-score">0</span>
+        <span id="away-score" class="team-score">–</span>
         <div class="team-identity">
           <img id="away-team-photo" class="team-photo" alt="" hidden>
           <div>
@@ -2262,6 +2513,6 @@
   </main>
 
   <span id="screen-reader-update" class="visually-hidden" aria-live="polite"></span>
-  <script type="module" src="js/live-game-overlay.js?v=57"></script>
+    <script type="module" src="js/live-game-overlay.js?v=82"></script>
 </body>
 </html>

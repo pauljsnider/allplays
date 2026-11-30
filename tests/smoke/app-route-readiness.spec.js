@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
-import { assertAuthenticatedAppRoute, collectAppRuntimeIssues, openAuthenticatedAppRoute } from './helpers/app-auth.js';
+import { assertAuthenticatedAppRoute, assertNotificationInbox, assertResourcePacketFamilyReady, assertResourcePacketStaffReady, collectAppRuntimeIssues, openAuthenticatedAppRoute } from './helpers/app-auth.js';
 import { withAppFailureDiagnostic } from './helpers/app-route-diagnostic.js';
 
 const base = 'http://smoke.invalid/app/';
@@ -145,4 +145,56 @@ test('Awards panel assertions stay strict when its navigation link has the same 
     await expect(page.getByText('Awards', { exact: true })).toHaveCount(2);
     await expect(page.getByRole('heading', { name: 'Awards', exact: true })).toBeVisible();
     await expect(page.locator('main')).not.toContainText('No published awards');
+});
+
+
+test('resource content waits beyond the shell assertion window within the original route budget', async ({ page }) => {
+    await page.route('http://smoke.invalid/**', (request) => request.fulfill({ contentType: 'text/html', body: '<main><h1>Resources and practice packets</h1><div id="loaded"></div></main>' }));
+    await page.addInitScript(() => window.addEventListener('DOMContentLoaded', () => {
+        setTimeout(() => { document.querySelector('#loaded').innerHTML = '<h2>1. Reusable resources</h2>'; }, 5_200);
+    }));
+    await openAuthenticatedAppRoute(page, base, '/teams/synthetic/resources', { heading: 'Resources and practice packets', panelHeading: '1. Reusable resources' });
+    await expect(page.getByRole('heading', { name: '1. Reusable resources' })).toBeVisible();
+});
+
+test('notification assertion closes its dialog so the next family action is usable', async ({ page }) => {
+    await page.setContent(`<button onclick="document.querySelector('dialog').showModal()">Notifications</button>
+      <dialog aria-label="Notifications"><h2>Notifications</h2><ul><li><a href="#/practice-resources">Synthetic assignment</a></li></ul>
+      <button aria-label="Close notifications" onclick="this.closest('dialog').close()">Close</button></dialog>
+      <a href="#/players/synthetic/child/resources">Child assignment</a>`);
+    await assertNotificationInbox(page);
+    await page.getByRole('link', { name: 'Child assignment' }).click();
+    await expect(page).toHaveURL(/#\/players\/synthetic\/child\/resources$/);
+});
+
+test('family resource readiness waits for its loader while preserving the shell notification live region', async ({ page }) => {
+    await page.setContent('<div role="status" aria-label="Notification status"></div><section aria-labelledby="resources"><h2 id="resources">Practice resources</h2><p role="status">Loading practice resources…</p></section>');
+    const ready = assertResourcePacketFamilyReady(page);
+    await page.evaluate(() => setTimeout(() => {
+        document.querySelector('section [role="status"]').replaceWith(Object.assign(document.createElement('p'), { textContent: 'No resource packets assigned to Synthetic child.' }));
+    }, 100));
+    await ready;
+    await expect(page.getByRole('status', { name: 'Notification status' })).toHaveCount(1);
+    await expect(page.getByText('No resource packets assigned to Synthetic child.')).toBeVisible();
+});
+
+test('family resource readiness rejects a route error even with a shell notification live region', async ({ page }) => {
+    await page.setContent('<div role="status" aria-label="Notification status"></div><section aria-labelledby="resources"><h2 id="resources">Practice resources</h2><div role="alert">Unable to load assignments.</div></section>');
+    await expect(assertResourcePacketFamilyReady(page)).rejects.toThrow();
+});
+
+
+test('staff resource readiness distinguishes the assignment section from the page title', async ({ page }) => {
+    await page.setContent('<main><h1>Video assignments</h1><h2>Assignments</h2></main>');
+    await assertResourcePacketStaffReady(page);
+});
+
+test('staff resource readiness rejects a title-only page without the assignment section', async ({ page }) => {
+    await page.setContent('<main><h1>Video assignments</h1></main>');
+    await expect(assertResourcePacketStaffReady(page)).rejects.toThrow();
+});
+
+test('staff resource readiness rejects a visible assignment error', async ({ page }) => {
+    await page.setContent('<main><h2>Assignments</h2><p role="alert">Unable to load assignments.</p></main>');
+    await expect(assertResourcePacketStaffReady(page)).rejects.toThrow();
 });

@@ -1,3 +1,4 @@
+import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import {
     db,
     auth,
@@ -33,8 +34,8 @@ import {
     uploadBytes,
     getDownloadURL,
     deleteObject
-} from './firebase.js?v=33';
-import { getPrimaryAppCheckHeaders } from './firebase-app-check-rest.js?v=1';
+} from './firebase.js?v=4433197';
+import { getPrimaryAppCheckHeaders } from './firebase-app-check-rest.js?v=2';
 import { imageStorage, ensureImageAuth, requireImageAuth } from './firebase-images.js?v=18';
 import { uploadBytesResumable } from './vendor/firebase-storage.js';
 import { buildDrillDiagramUploadPaths } from './drill-upload-paths.js?v=3';
@@ -89,17 +90,17 @@ import {
     isUserInConversation,
     normalizeConversationParticipantIds,
     normalizeConversationType
-} from './team-chat-conversations.js';
+} from './team-chat-conversations.js?v=3';
 import {
     shouldMirrorSharedGame,
     createSharedScheduleId,
     buildMirroredGamePayload,
     buildSharedScheduleSourceUpdate,
     buildSharedScheduleDetachUpdate
-} from './shared-schedule-sync.js?v=2';
+} from './shared-schedule-sync.js?v=3';
 import { normalizeTeamNotificationPreferences } from './notification-preferences.js?v=1';
 import { normalizeAdSpaceSponsors, normalizeLocalAttractionSponsors } from './local-attractions.js?v=2';
-import { generateJoinCode, normalizeJoinCode } from './join-code.js?v=1';
+import { generateJoinCode, normalizeJoinCode } from './join-code.js?v=3';
 import { buildRosterFieldDefinitionPayload } from './roster-profile-fields.js?v=2';
 import { commitFamilyRsvpWrite } from './rsvp-family-write.js?v=1';
 import {
@@ -114,7 +115,7 @@ import {
     summarizeAthleteProfileCareer,
     collectAthleteGameClipsForPlayer
 } from './athlete-profile-utils.js?v=4';
-import { loadCompleteAthleteProfileSeasonStats } from './diamond-legacy-game-context.js?v=1';
+import { loadCompleteAthleteProfileSeasonStats } from './diamond-legacy-game-context.js?v=3';
 import {
     DIAMOND_PLAYER_STAT_CATALOG,
     resolveDiamondPublicTeamStatDocument
@@ -129,7 +130,7 @@ import {
     FRIEND_INVITE_TYPE,
     buildFriendInviteAccessCodeData
 } from './friend-invite.js?v=1';
-import { commitCertificateDefaults } from './certificates/persistence.js?v=7';
+import { commitCertificateDefaults } from './certificates/persistence.js?v=9';
 
 export async function normalizeParentScopeLinks(parentLinks = []) {
     // Dedupe first (no I/O) so every remaining link is fetched exactly once.
@@ -255,7 +256,7 @@ import {
     loadVolunteerScreeningTargetRegistrations
 } from './volunteer-screening-access.js?v=2';
 import { buildTournamentGroupOverrideKey, buildTournamentPoolOverrideKey, matchesTournamentStandingsGroup } from './tournament-standings.js?v=4';
-import { buildBulkDeleteUpdates, buildMoveUpdates, buildReorderUpdates, isSafeTeamMediaUrl, isSupportedTeamMediaDocument, isSupportedTeamMediaImage, normalizeTeamMediaFolderDraft, normalizeTeamMediaVideoDraft, normalizeAlbumVisibility, sortByMediaOrder } from './team-media-utils.js?v=44339';
+import { buildBulkDeleteUpdates, buildMoveUpdates, buildReorderUpdates, isSafeTeamMediaUrl, isSupportedTeamMediaDocument, isSupportedTeamMediaImage, normalizeTeamMediaFolderDraft, normalizeTeamMediaVideoDraft, normalizeAlbumVisibility, sortByMediaOrder } from './team-media-utils.js?v=44340';
 import { getApp } from './vendor/firebase-app.js';
 import {
     computeOfficiatingCoverageStatus,
@@ -266,7 +267,7 @@ import { buildOfficiatingNotificationRecord } from './officiating-notifications.
 import {
     getTeamEmailAttachmentTotalBytes,
     normalizeTeamEmailAttachments
-} from './team-email-attachments.js?v=9';
+} from './team-email-attachments.js?v=11';
 export {
     TEAM_EMAIL_ATTACHMENT_LIMIT_BYTES,
     assertTeamEmailAttachmentLimit,
@@ -275,7 +276,7 @@ export {
     getTeamEmailDraft,
     normalizeTeamEmailAttachments,
     uploadTeamEmailAttachment
-} from './team-email-attachments.js?v=9';
+} from './team-email-attachments.js?v=11';
 // import { getAI, getGenerativeModel, GoogleAIBackend } from 'https://www.gstatic.com/firebasejs/12.6.0/firebase-vertexai.js';
 export { collection, getDocs, deleteDoc, query };
 const limitQuery = limit;
@@ -824,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443382'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443393'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -4347,6 +4348,8 @@ function mapPublicGameProjection(game = {}, teamId = '') {
         liveStatus: Object.prototype.hasOwnProperty.call(game, 'liveStatus')
             ? String(game?.liveStatus || '')
             : String(game?.status || 'scheduled'),
+        // This mapper reconstructs venue fields from explicit team/opponent totals.
+        scoreOrientation: 'venue',
         homeScore: isHome ? teamScore : opponentScore,
         awayScore: isHome ? opponentScore : teamScore,
         summary: game?.summary || null,
@@ -5349,13 +5352,15 @@ export async function updatePlayerStats(teamId, gameId, playerId, statKey, chang
     const split = splitPlayerStatsByVisibility(options.statTrackerConfig || {}, { [normalizedStatKey]: change });
     const subcollectionName = Object.prototype.hasOwnProperty.call(split.privateStats, normalizedStatKey) ? 'privatePlayerStats' : 'aggregatedStats';
     const docRef = doc(db, `${getGameDocRef(teamId, gameId).path}/${subcollectionName}`, playerId);
-    await setDoc(docRef, {
-        playerName,
-        playerNumber,
-        stats: {
-            [normalizedStatKey]: increment(change)
-        }
-    }, { merge: true });
+    const gameRef = getGameDocRef(teamId, gameId);
+    await runTransaction(db, async transaction => {
+        const [gameSnapshot, statsSnapshot] = await Promise.all([transaction.get(gameRef), transaction.get(docRef)]);
+        const game = gameSnapshot.data() || {};
+        const stats = readLiveStatsForWrite(statsSnapshot.data() || {}, game);
+        stats[normalizedStatKey] = (stats[normalizedStatKey] || 0) + change;
+        const payload = { playerName, playerNumber, stats, ...liveStatsMetadata(game) };
+        transaction.set(docRef, payload, { mergeFields: Object.keys(payload) });
+    });
 }
 
 export async function setCompletedGamePlayerStats(teamId, gameId, playerId, statsPayload = {}) {
@@ -5377,19 +5382,15 @@ export async function setCompletedGamePlayerStats(teamId, gameId, playerId, stat
     const publicDocRef = doc(db, `${gameRef.path}/aggregatedStats`, playerId);
     const privateDocRef = doc(db, `${gameRef.path}/privatePlayerStats`, playerId);
 
-    await setDoc(publicDocRef, {
-        ...basePayload,
-        stats: publicStats
-    }, { merge: true });
-
-    if (Object.keys(privateStats).length > 0) {
-        await setDoc(privateDocRef, {
-            ...basePayload,
-            stats: privateStats
-        }, { merge: true });
-    } else {
-        await deleteDoc(privateDocRef);
-    }
+    if (typeof statsPayload.expectedEpoch !== 'string') throw new Error('Missing player totals reset epoch.');
+    await runTransaction(db, async transaction => {
+        const game = (await transaction.get(gameRef)).data();
+        if (!game || getLiveStatsEpoch(game) !== statsPayload.expectedEpoch) throw new Error('Tracking reset changed; edit was not saved.');
+        const metadata = liveStatsMetadata(game);
+        transaction.set(publicDocRef, { ...basePayload, stats: publicStats, ...metadata });
+        if (Object.keys(privateStats).length) transaction.set(privateDocRef, { ...basePayload, stats: privateStats, ...metadata });
+        else transaction.delete(privateDocRef);
+    });
 }
 
 export async function setCompletedGameTeamStats(teamId, gameId, statsPayload = {}) {
@@ -5581,7 +5582,14 @@ export async function createAccessCode(userId, email, phone, code, options = {})
             phone,
             inviterProfile: {
                 ...friendInviteInviterProfile,
-                discoveryTeamIds: derivePublicProfileTeamIds(friendInviteInviterProfile)
+                discoveryTeamIds: uniqueNonEmptyIds([
+                    ...(Array.isArray(friendInviteInviterProfile.parentOf)
+                        ? friendInviteInviterProfile.parentOf.map((link) => link?.teamId)
+                        : []),
+                    ...(Array.isArray(friendInviteInviterProfile.parentTeamIds)
+                        ? friendInviteInviterProfile.parentTeamIds
+                        : [])
+                ])
             },
             now,
             expiresAt: options.expiresAt || Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000)
@@ -6449,8 +6457,21 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
         : [];
     const isManualPaymentUpdate = Object.prototype.hasOwnProperty.call(recipientUpdates, 'manualPayment')
         || safeLedgerEntries.some((entry) => entry?.type === 'offline_payment');
+    const isBalanceAdjustmentUpdate = Object.prototype.hasOwnProperty.call(recipientUpdates, 'adjustment')
+        || safeLedgerEntries.some((entry) => entry?.type === 'balance_adjustment');
     const isCancellationUpdate = recipientUpdates.status === 'canceled'
         || safeLedgerEntries.some((entry) => entry?.type === 'cancellation');
+    const financialMutationTypeCount = [
+        isManualPaymentUpdate,
+        isBalanceAdjustmentUpdate,
+        isCancellationUpdate
+    ].filter(Boolean).length;
+    if (financialMutationTypeCount > 1) {
+        throw new Error('Only one financial mutation type can be applied at a time.');
+    }
+    if (safeLedgerEntries.filter((entry) => entry?.type === 'balance_adjustment').length > 1) {
+        throw new Error('Only one balance adjustment entry can be applied at a time.');
+    }
     const explicitAdminBilling = adminBilling && typeof adminBilling === 'object' && !Array.isArray(adminBilling)
         ? adminBilling
         : null;
@@ -6506,11 +6527,11 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
         updatePayload.checkoutAmountCents = deleteField();
     }
 
-    if (safeLedgerEntries.length > 0) {
+    if (safeLedgerEntries.length > 0 && !isBalanceAdjustmentUpdate) {
         updatePayload.paymentLedger = arrayUnion(...safeLedgerEntries);
     }
 
-    if (isManualPaymentUpdate || isCancellationUpdate || requestedAuditFields.length > 0) {
+    if (isManualPaymentUpdate || isBalanceAdjustmentUpdate || isCancellationUpdate || requestedAuditFields.length > 0) {
         await runTransaction(db, async (transaction) => {
             const recipientSnapshot = await transaction.get(recipientRef);
             if (!recipientSnapshot.exists()) {
@@ -6518,6 +6539,7 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
             }
             const recipient = recipientSnapshot.data() || {};
             const transactionUpdatePayload = { ...updatePayload };
+            let transactionAdminBillingPayload = adminBillingPayload;
             const amountDueRaw = recipient.amountDueCents ?? recipient.adjustedAmountCents ?? recipient.amountCents ?? 0;
             const amountDueCents = Number.isFinite(Number(amountDueRaw)) ? Math.max(0, Number(amountDueRaw)) : 0;
             const priorPaidRaw = recipient.amountPaidCents ?? recipient.paidAmountCents ?? 0;
@@ -6546,6 +6568,80 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
                 transactionUpdatePayload.paidAt = status === 'paid'
                     ? (recipientUpdates.manualPayment?.paidAt ?? offlinePaymentEntry?.paymentDate ?? serverTimestamp())
                     : null;
+            }
+
+            if (isBalanceAdjustmentUpdate) {
+                const balanceAdjustmentEntry = safeLedgerEntries.find((entry) => entry?.type === 'balance_adjustment');
+                const nestedAdjustmentAmount = recipientUpdates.adjustment?.amountCents;
+                const ledgerAdjustmentAmount = balanceAdjustmentEntry?.amountCents;
+                const nestedAdjustmentCents = Number(nestedAdjustmentAmount);
+                const ledgerAdjustmentCents = Number(ledgerAdjustmentAmount);
+
+                if (
+                    nestedAdjustmentAmount !== undefined
+                    && ledgerAdjustmentAmount !== undefined
+                    && (
+                        !Number.isFinite(nestedAdjustmentCents)
+                        || !Number.isFinite(ledgerAdjustmentCents)
+                        || nestedAdjustmentCents !== ledgerAdjustmentCents
+                    )
+                ) {
+                    throw new Error('Balance adjustment amounts must match.');
+                }
+
+                const adjustmentCents = Number(
+                    nestedAdjustmentAmount
+                    ?? ledgerAdjustmentAmount
+                );
+                if (!Number.isFinite(adjustmentCents) || adjustmentCents === 0) {
+                    throw new Error('Balance adjustment amount is required.');
+                }
+
+                const updatedAmountDueCents = Math.max(0, amountDueCents - adjustmentCents);
+                const updatedRemainingBalanceCents = Math.max(0, updatedAmountDueCents - priorPaidCents);
+                const status = updatedRemainingBalanceCents === 0
+                    ? 'paid'
+                    : priorPaidCents > 0
+                        ? 'partial'
+                        : 'unpaid';
+
+                transactionUpdatePayload.status = status;
+                transactionUpdatePayload.amountDueCents = updatedAmountDueCents;
+                transactionUpdatePayload.remainingBalanceCents = updatedRemainingBalanceCents;
+                ['amountPaidCents', 'paidAmountCents'].forEach((field) => {
+                    if (Object.prototype.hasOwnProperty.call(transactionUpdatePayload, field)) {
+                        transactionUpdatePayload[field] = priorPaidCents;
+                    }
+                });
+                transactionUpdatePayload.adjustment = {
+                    ...(recipientUpdates.adjustment || {}),
+                    amountCents: adjustmentCents,
+                    previousAmountDueCents: amountDueCents,
+                    amountDueCents: updatedAmountDueCents
+                };
+
+                if (safeLedgerEntries.length > 0) {
+                    const reconciledLedgerEntries = safeLedgerEntries.map((entry) => (
+                        entry?.type === 'balance_adjustment'
+                            ? {
+                                ...entry,
+                                amountCents: adjustmentCents,
+                                previousAmountDueCents: amountDueCents,
+                                amountDueCents: updatedAmountDueCents
+                            }
+                            : entry
+                    ));
+                    transactionUpdatePayload.paymentLedger = arrayUnion(...reconciledLedgerEntries);
+                }
+
+                if (transactionAdminBillingPayload) {
+                    transactionAdminBillingPayload = {
+                        ...transactionAdminBillingPayload,
+                        amountCents: adjustmentCents,
+                        previousAmountDueCents: amountDueCents,
+                        amountDueCents: updatedAmountDueCents
+                    };
+                }
             }
 
             if (isCancellationUpdate && priorPaidCents > 0) {
@@ -6578,8 +6674,8 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
             }
 
             transaction.update(recipientRef, transactionUpdatePayload);
-            if (adminBillingPayload) {
-                transaction.set(adminBillingRef, adminBillingPayload, { merge: true });
+            if (transactionAdminBillingPayload) {
+                transaction.set(adminBillingRef, transactionAdminBillingPayload, { merge: true });
             }
         });
         return;

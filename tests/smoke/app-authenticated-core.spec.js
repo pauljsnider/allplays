@@ -3,6 +3,8 @@ import {
     AUTHENTICATED_SMOKE_SETUP_TIMEOUT_MS,
     assertAuthenticatedAppRoute,
     assertNotificationInbox,
+    assertResourcePacketFamilyReady,
+    assertResourcePacketStaffReady,
     buildAppSmokeUrl,
     closeAuthenticatedAppSession,
     createAuthenticatedAppSessions,
@@ -185,6 +187,29 @@ test('parent account reaches every critical family workflow with linked fixtures
         await openAuthenticatedAppRoute(page, config.appBaseUrl, '/profile/settings');
         await assertNotificationInbox(page);
     });
+});
+
+test('resource packet rollout and authorized staff/family reads match the deployed configuration', async () => {
+    const packetsEnabled = process.env.SMOKE_RESOURCE_PACKETS_ENABLED === 'true';
+    await withAuthenticatedPage(staffSession, async (page) => {
+        await openAuthenticatedAppRoute(page, config.appBaseUrl, '/home?section=players', { heading: 'Your day' });
+        const entry = page.getByRole('link', { name: 'My player practice resources', exact: true });
+        if (!packetsEnabled) {
+            await expect(entry).toHaveCount(0);
+            return;
+        }
+        await expect(entry).toBeVisible();
+        await openAuthenticatedAppRoute(page, config.appBaseUrl, `/teams/${encodeURIComponent(config.teamId)}/resources`, { heading: 'Video assignments', panelHeading: 'Assignments' });
+        await assertResourcePacketStaffReady(page);
+    });
+    if (packetsEnabled) await withAuthenticatedPage(parentWorkflowSession, async (page) => {
+        await openAuthenticatedAppRoute(page, config.appBaseUrl, '/practice-resources', { heading: 'Player practice resources' });
+        const route = `/players/${encodeURIComponent(config.teamId)}/${encodeURIComponent(config.playerId)}/resources`;
+        await page.locator(`a[href="#${route}"]`).click();
+        await expect(page.getByRole('heading', { name: 'Video assignments', exact: true })).toBeVisible();
+        await assertResourcePacketFamilyReady(page, 'Video assignments');
+    });
+    // Deliberately no draft, publish, report, open-link or notification actions.
 });
 
 test('role boundaries, logout, refresh persistence, and signed-out rejection hold', async () => {
