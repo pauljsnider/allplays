@@ -5,23 +5,21 @@ function readRepoFile(path) {
     return readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 }
 
-describe('legacy empty family share tokens', () => {
-    it('wires a callable fallback before rendering family page children', () => {
+describe('family share projection-only legacy page wiring', () => {
+    it('loads the family page exclusively through getFamilyShareView without raw token or direct Firestore fallbacks', () => {
         const familyPage = readRepoFile('family.html');
-        const dbSource = readRepoFile('js/db.js');
 
-        expect(dbSource).toContain('export async function resolveFamilyShareTokenChildren(tokenId)');
-        expect(dbSource).toContain("httpsCallable(functions, 'resolveFamilyShareTokenChildren')");
-        expect(dbSource).toContain('return normalizeFamilyShareChildren(response?.data?.children || []);');
-
-        expect(familyPage).toContain('getFamilyShareToken, getFamilyShareView, resolveFamilyShareTokenChildren, getTeam');
+        expect(familyPage).toContain("import { getFamilyShareView } from './js/db.js?v=4433217';");
         expect(familyPage).toContain('viewProjection = await getFamilyShareView(tokenId)');
+        expect(familyPage).toContain('if (Number(viewProjection?.projectionVersion) !== 2)');
         expect(familyPage).toContain('function normalizeFamilyPageChildren(children = [])');
-        expect(familyPage).toContain('async function resolveFamilyPageChildren(token)');
-        expect(familyPage).toContain('const storedChildren = normalizeFamilyPageChildren(token?.children);');
-        expect(familyPage).toContain('if (storedChildren.length > 0) return storedChildren;');
-        expect(familyPage).toContain('return normalizeFamilyPageChildren(await resolveFamilyShareTokenChildren(tokenId));');
-        expect(familyPage).toContain('? normalizeFamilyPageChildren(viewProjection.children)');
+        expect(familyPage).toContain('const children = normalizeFamilyPageChildren(viewProjection.children);');
+        expect(familyPage).not.toContain('getFamilyShareToken');
+        expect(familyPage).not.toContain('resolveFamilyShareTokenChildren');
+        expect(familyPage).not.toContain('getTeam(');
+        expect(familyPage).not.toContain('getGames(');
+        expect(familyPage).not.toContain('getTrackedCalendarEventUids');
+        expect(familyPage).not.toContain('fetchAndParseCalendar');
     });
 
     it('registers a backend resolver that validates the bearer token before reading owner scope', () => {
@@ -35,32 +33,20 @@ describe('legacy empty family share tokens', () => {
     });
 });
 
-describe('family page normalizeFamilyPageChildren edge cases', () => {
+describe('family page normalizeFamilyPageChildren and fail-closed error handling', () => {
     it('filters children without both teamId and playerId', () => {
         const familyPage = readRepoFile('family.html');
 
-        expect(familyPage).toContain("filter(child => child.teamId && child.playerId)");
+        expect(familyPage).toContain('filter(child => child.teamId && child.playerId)');
     });
 
-    it('uses token.children when present and non-empty, skipping the Cloud Function fallback', () => {
+    it('preserves authoritative projection errors and fails closed on generic errors', () => {
         const familyPage = readRepoFile('family.html');
 
-        expect(familyPage).toContain('if (storedChildren.length > 0) return storedChildren;');
-    });
-
-    it('reads the server projection before retaining the staged Firestore compatibility path', () => {
-        const familyPage = readRepoFile('family.html');
-
-        expect(familyPage.indexOf('viewProjection = await getFamilyShareView(tokenId)'))
-            .toBeLessThan(familyPage.indexOf('token = await getFamilyShareToken(tokenId)'));
-        expect(familyPage).toContain("const authoritativeReason = getAuthoritativeFamilyShareProjectionErrorReason(err)");
+        expect(familyPage).toContain('const authoritativeReason = getAuthoritativeFamilyShareProjectionErrorReason(err)');
         expect(familyPage).toContain("return ['invalid', 'revoked', 'expired'].includes(reason) ? reason : '';");
-        const projectionLoadIndex = familyPage.indexOf('viewProjection = await getFamilyShareView(tokenId)');
-        const projectionCatchIndex = familyPage.indexOf('} catch (err)', projectionLoadIndex);
-        expect(familyPage.indexOf('if (authoritativeReason)', projectionCatchIndex))
-            .toBeLessThan(familyPage.indexOf('token = await getFamilyShareToken(tokenId)', projectionCatchIndex));
-        expect(familyPage).toContain("if (!token || token.active === false)");
-        expect(familyPage).toContain("if (isFamilyShareTokenExpired(token))");
+        expect(familyPage).toContain("showError('Unable to load family page'");
+        expect(familyPage).toContain('if (isFamilyShareTokenExpired(token))');
     });
 
     it('creates tokens with a 30-day expiry window', () => {

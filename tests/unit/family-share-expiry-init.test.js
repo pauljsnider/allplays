@@ -28,7 +28,11 @@ async function flushAsyncWork() {
     await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function createHarness({ token, url = 'https://example.test/family.html?token=share-token' }) {
+function createHarness({
+    projection,
+    projectionError = null,
+    url = 'https://example.test/family.html?token=share-token'
+}) {
     const familyPage = readFamilyPage();
     const moduleScript = extractFamilyModuleScript(familyPage);
     const dom = new JSDOM(familyPage, {
@@ -37,12 +41,15 @@ function createHarness({ token, url = 'https://example.test/family.html?token=sh
     });
 
     const mocks = {
-        getFamilyShareView: vi.fn().mockRejectedValue(new Error('projection unavailable')),
-        getFamilyShareToken: vi.fn().mockResolvedValue(token),
-        resolveFamilyShareTokenChildren: vi.fn().mockResolvedValue([]),
-        getTeam: vi.fn().mockResolvedValue({ name: 'Team Rocket', calendarUrls: [] }),
-        getGames: vi.fn().mockResolvedValue([]),
-        getTrackedCalendarEventUids: vi.fn().mockResolvedValue([]),
+        getFamilyShareView: projectionError
+            ? vi.fn().mockRejectedValue(projectionError)
+            : vi.fn().mockResolvedValue(projection),
+        getFamilyShareToken: vi.fn().mockRejectedValue(new Error('raw token fallback must not run')),
+        resolveFamilyShareTokenChildren: vi.fn().mockRejectedValue(new Error('legacy resolver must not run')),
+        getTeam: vi.fn().mockRejectedValue(new Error('direct team read must not run')),
+        getGames: vi.fn().mockRejectedValue(new Error('direct games read must not run')),
+        getTrackedCalendarEventUids: vi.fn().mockRejectedValue(new Error('direct tracking read must not run')),
+        hasReplayVideoEvidence: vi.fn().mockReturnValue(false),
         resolveScheduleWatchCta: vi.fn().mockReturnValue(null),
         renderHeader: vi.fn(),
         renderFooter: vi.fn(),
@@ -52,12 +59,7 @@ function createHarness({ token, url = 'https://example.test/family.html?token=sh
             .replaceAll('>', '&gt;')
             .replaceAll('"', '&quot;')
             .replaceAll("'", '&#39;'),
-        fetchAndParseCalendar: vi.fn().mockResolvedValue([]),
-        extractOpponent: vi.fn().mockReturnValue('Opponent'),
-        isPracticeEvent: vi.fn().mockReturnValue(false),
         expandRecurrence: vi.fn().mockReturnValue([]),
-        getCalendarEventTrackingId: vi.fn().mockReturnValue(null),
-        isTrackedCalendarEvent: vi.fn().mockReturnValue(false),
         alert: vi.fn(),
         console: {
             error: vi.fn(),
@@ -99,21 +101,16 @@ function createHarness({ token, url = 'https://example.test/family.html?token=sh
     };
 }
 
-describe('family share page init expiry handling', () => {
-    it('shows the explicit expired-link message and stops before loading family data', async () => {
+describe('family share page init projection and expiry handling', () => {
+    it('shows the explicit expired-link message when getFamilyShareView reports expired without calling raw token fallback', async () => {
         const harness = createHarness({
-            token: {
-                id: 'share-token',
-                active: true,
-                label: 'Grandma Share',
-                expiresAt: new Date(Date.now() - 60_000).toISOString(),
-                children: [{ teamId: 'team-1', playerId: 'player-1', teamName: 'Rockets', playerName: 'Ava' }]
-            }
+            projectionError: { code: 'functions/permission-denied', details: { reason: 'expired' } }
         });
 
         await flushAsyncWork();
 
-        expect(harness.mocks.getFamilyShareToken).toHaveBeenCalledWith('share-token');
+        expect(harness.mocks.getFamilyShareView).toHaveBeenCalledWith('share-token');
+        expect(harness.mocks.getFamilyShareToken).not.toHaveBeenCalled();
         expect(harness.document.getElementById('page-loading').classList.contains('hidden')).toBe(true);
         expect(harness.document.getElementById('page-error').classList.contains('hidden')).toBe(false);
         expect(harness.document.getElementById('page-error-title').textContent).toBe('This link has expired');
@@ -123,23 +120,69 @@ describe('family share page init expiry handling', () => {
         expect(harness.mocks.getTeam).not.toHaveBeenCalled();
     });
 
-    it('continues through init for a valid non-expired token', async () => {
+    it('fails closed on generic callable errors without reading raw tokens or teams', async () => {
         const harness = createHarness({
-            token: {
-                id: 'share-token',
-                active: true,
-                label: 'Grandma Share',
-                expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+            projectionError: new Error('projection unavailable')
+        });
+
+        await flushAsyncWork();
+
+        expect(harness.mocks.getFamilyShareView).toHaveBeenCalledWith('share-token');
+        expect(harness.mocks.getFamilyShareToken).not.toHaveBeenCalled();
+        expect(harness.mocks.resolveFamilyShareTokenChildren).not.toHaveBeenCalled();
+        expect(harness.mocks.getTeam).not.toHaveBeenCalled();
+        expect(harness.document.getElementById('page-loading').classList.contains('hidden')).toBe(true);
+        expect(harness.document.getElementById('page-error').classList.contains('hidden')).toBe(false);
+        expect(harness.document.getElementById('page-error-title').textContent).toBe('Unable to load family page');
+        expect(harness.document.getElementById('page-main').classList.contains('hidden')).toBe(true);
+    });
+
+    it('fails closed on unsupported projection versions without calling raw token fallback', async () => {
+        const harness = createHarness({
+            projection: {
+                projectionVersion: 1,
+                presentation: { label: 'Legacy Projection' },
                 children: [{ teamId: 'team-1', playerId: 'player-1', teamName: 'Rockets', playerName: 'Ava' }],
-                extraCalendarUrls: []
+                teams: []
+            }
+        });
+
+        await flushAsyncWork();
+
+        expect(harness.mocks.getFamilyShareView).toHaveBeenCalledWith('share-token');
+        expect(harness.mocks.getFamilyShareToken).not.toHaveBeenCalled();
+        expect(harness.document.getElementById('page-error').classList.contains('hidden')).toBe(false);
+        expect(harness.document.getElementById('page-error-title').textContent).toBe('Unable to load family page');
+        expect(harness.document.getElementById('page-main').classList.contains('hidden')).toBe(true);
+        expect(harness.mocks.renderHeader).not.toHaveBeenCalled();
+    });
+
+    it('continues through init for a valid non-expired projectionVersion 2 response', async () => {
+        const harness = createHarness({
+            projection: {
+                projectionVersion: 2,
+                presentation: {
+                    label: 'Grandma Share',
+                    expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString()
+                },
+                children: [{ teamId: 'team-1', playerId: 'player-1', teamName: 'Rockets', playerName: 'Ava' }],
+                teams: [{
+                    teamId: 'team-1',
+                    teamName: 'Rockets',
+                    games: []
+                }],
+                externalEvents: [],
+                calendarWarnings: []
             }
         });
 
         await flushAsyncWork();
         await flushAsyncWork();
 
+        expect(harness.mocks.getFamilyShareView).toHaveBeenCalledWith('share-token');
+        expect(harness.mocks.getFamilyShareToken).not.toHaveBeenCalled();
+        expect(harness.mocks.getTeam).not.toHaveBeenCalled();
         expect(harness.mocks.renderHeader).toHaveBeenCalled();
-        expect(harness.mocks.getTeam).toHaveBeenCalledWith('team-1');
         expect(harness.document.getElementById('page-error').classList.contains('hidden')).toBe(true);
         expect(harness.document.getElementById('page-loading').classList.contains('hidden')).toBe(true);
         expect(harness.document.getElementById('page-main').classList.contains('hidden')).toBe(false);
