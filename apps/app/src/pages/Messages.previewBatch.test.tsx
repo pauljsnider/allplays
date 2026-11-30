@@ -178,6 +178,47 @@ describe('Messages deferred inbox preview batching', () => {
     expect(await screen.findByTestId('chat-window-team')).toHaveTextContent('team-1');
   });
 
+  it('keeps the open desktop chat in step with the search filter (#5368)', async () => {
+    layoutMocks.isDesktopWeb = true;
+    chatServiceMocks.loadChatInbox.mockResolvedValue({
+      teams: [team({ id: 'team-first', name: 'First Team' }), team({ id: 'team-qa', name: 'QA Test Team' })]
+    });
+    await act(async () => {
+      chatWindowModuleMocks.resolveModule();
+      await chatWindowModuleMocks.moduleGate;
+    });
+
+    renderMessages();
+    expect(await screen.findByTestId('chat-window-team')).toHaveTextContent('team-first');
+
+    fireEvent.change(screen.getByPlaceholderText('Search conversations'), { target: { value: 'QA' } });
+
+    await waitFor(() => expect(screen.getByTestId('chat-window-team')).toHaveTextContent('team-qa'));
+  });
+
+  it('explains an empty pane when the search hides a route-pinned chat (#5368)', async () => {
+    layoutMocks.isDesktopWeb = true;
+    chatServiceMocks.loadChatInbox.mockResolvedValue({
+      teams: [team({ id: 'team-first', name: 'First Team' }), team({ id: 'team-qa', name: 'QA Test Team' })]
+    });
+    await act(async () => {
+      chatWindowModuleMocks.resolveModule();
+      await chatWindowModuleMocks.moduleGate;
+    });
+
+    renderMessages('/messages/team-first');
+    expect(await screen.findByTestId('chat-window-team')).toHaveTextContent('team-first');
+
+    fireEvent.change(screen.getByPlaceholderText('Search conversations'), { target: { value: 'QA' } });
+
+    expect(await screen.findByText('No open chat matches "QA"')).toBeInTheDocument();
+    expect(screen.queryByTestId('chat-window-team')).toBeNull();
+
+    const clearButtons = screen.getAllByRole('button', { name: 'Clear search' });
+    fireEvent.click(clearButtons[clearButtons.length - 1]);
+    expect(await screen.findByTestId('chat-window-team')).toHaveTextContent('team-first');
+  });
+
   it('renders placeholder inbox rows, then hydrates a burst of deferred previews through the batch flush', async () => {
     chatServiceMocks.loadChatInbox.mockImplementation(async (_user, options) => {
       window.setTimeout(() => {
