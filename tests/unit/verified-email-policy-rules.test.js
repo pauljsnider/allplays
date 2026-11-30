@@ -40,8 +40,10 @@ describe('staged verified-email policy rules', () => {
     expect(directSignedInWriteLines).toEqual([
       '      allow update: if isSignedIn() &&'
     ]);
-    expect(firestoreRules).toContain('isParentInviteRedemptionUpdate() ||');
-    expect(firestoreRules).toContain('isHouseholdInviteRedemptionUpdate() ||');
+    expect(firestoreRules).not.toContain('isParentInviteRedemptionUpdate()');
+    expect(firestoreRules).not.toContain('isHouseholdInviteRedemptionUpdate()');
+    expect(firestoreRules).toContain('isParentInviteRevocationUpdate() ||');
+    expect(firestoreRules).toContain('isHouseholdInviteRevocationUpdate() ||');
     expect(firestoreRules).toContain('isStandardAccessCodeRedemptionUpdate() ||');
   });
 
