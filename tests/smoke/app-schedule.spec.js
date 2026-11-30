@@ -1273,7 +1273,7 @@ async function mockScheduleModules(page, options = {}) {
                         teamStats: { turnovers: 6, assists: 11 },
                         statSheetPhotoUrl: 'https://allplays.ai/mock-statsheet.jpg',
                         highlightClips: [
-                            { title: 'Fast break', description: 'Pat scores in transition', period: 'Q1', gameTime: '8:12', startMs: 1000, endMs: 5000, url: 'https://allplays.ai/live-game.html?teamId=team-1&gameId=game-1&replay=true&clipStart=1000&clipEnd=5000' }
+                            { title: 'Fast break', description: 'Pat scores in transition', period: 'Q1', gameTime: '8:12', startMs: 1000, endMs: 5000, url: 'https://allplays.ai/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true&clipStart=1000&clipEnd=5000' }
                         ],
                         plays: ${mockReportPlays},
                         teamInsights: [
@@ -1998,10 +1998,10 @@ test('app schedule event detail exposes parent actions and RSVP', async ({ page,
     await expect(reportSections.locator('li').filter({ hasText: 'Shared the ball well' })).toBeVisible();
     await expect(page.getByRole('link', { name: /Team chat/ })).toHaveCount(0);
     await page.getByRole('button', { name: 'Watch replay' }).click();
-    expect(await page.evaluate(() => window.__openedPublicUrls)).toContain('https://allplays.ai/live-game.html?teamId=team-1&gameId=game-1&replay=true');
+    expect(await page.evaluate(() => window.__openedPublicUrls)).toContain('https://allplays.ai/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true');
     await page.getByRole('button', { name: 'Share replay' }).click();
-    expect(await page.evaluate(() => window.__sharedPayloads[0]?.url)).toBe('https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true');
-    expect(await page.evaluate(() => window.__sharedPayloads[0]?.text)).toContain('https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true');
+    expect(await page.evaluate(() => window.__sharedPayloads[0]?.url)).toBe('https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true&overlay=true');
+    expect(await page.evaluate(() => window.__sharedPayloads[0]?.text)).toContain('https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true&overlay=true');
     await expect(page.getByRole('button', { name: 'Open report', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Share match report' }).click();
     expect(await page.evaluate(() => window.__sharedPayloads[1]?.url)).toBe('https://share.allplays.ai/report?teamId=team-1&gameId=game-1');
@@ -2265,6 +2265,39 @@ for (const [response, label] of [
         await expect(snacksCard.getByText('You', { exact: true })).toHaveCount(0);
     });
 }
+
+test('mobile schedule routes blocked sign-up through availability before claiming', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockScheduleModules(page, { gameMyRsvp: 'not_responded' });
+    await page.goto(appUrl(baseURL, '/schedule/team-1/game-1?childId=player-1&section=assignments'), { waitUntil: 'domcontentloaded' });
+
+    const assignmentsSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Assignments' }) });
+    await waitForScheduleRoute(page, assignmentsSection.getByText('4 posted · 1 open'));
+    const snacksCard = assignmentsSection.locator('article').filter({ hasText: 'Snacks' });
+
+    await snacksCard.getByRole('button', { name: 'Sign up' }).click();
+    await expect(page).toHaveURL(/section=availability/);
+    await expect(page.getByRole('heading', { name: 'Availability' })).toBeVisible();
+    expect(await page.evaluate(() => window.__scheduleCalls.assignments.filter((call) => call.action === 'claim'))).toEqual([]);
+
+    const availabilitySection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Availability' }) });
+    await availabilitySection.getByRole('button', { name: 'Going', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__scheduleCalls.rsvps)).toEqual([
+        { eventKey: 'game-1-player-1', childId: 'player-1', userId: 'user-1', response: 'going', note: '' },
+        { eventKey: 'game-1-player-2', childId: 'player-2', userId: 'user-1', response: 'going', note: '' }
+    ]);
+    await expect(page.getByRole('heading', { name: 'Assignments' })).toBeVisible();
+
+    const resumedAssignmentsSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Assignments' }) });
+    const resumedSnacksCard = resumedAssignmentsSection.locator('article').filter({ hasText: 'Snacks' });
+    await expect(resumedSnacksCard.getByRole('button', { name: 'Sign up' })).toBeVisible();
+    await resumedSnacksCard.getByRole('button', { name: 'Sign up' }).click();
+    await expect(resumedAssignmentsSection.getByText('Snacks claimed.')).toBeVisible();
+    await expect(resumedSnacksCard.getByText('You')).toBeVisible();
+    expect(await page.evaluate(() => window.__scheduleCalls.assignments.filter((call) => call.action === 'claim'))).toEqual([
+        { action: 'claim', role: 'Snacks', userId: 'user-1' }
+    ]);
+});
 
 test('app schedule lets team staff create, edit, and remove assignments', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });
