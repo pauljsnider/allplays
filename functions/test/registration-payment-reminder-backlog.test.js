@@ -315,6 +315,7 @@ function buildRegistrationSeed(count, dueIso) {
     for (let index = 1; index <= count; index++) {
         const registrationId = `reg-${String(index).padStart(3, '0')}`;
         const path = `teams/team-1/registrationForms/form-1/registrations/${registrationId}`;
+        const canonicalRetryUrl = `https://allplays.test/app/#/registration?teamId=team-1&formId=form-1&retryPayment=1&publicCheckoutCapability=cap-${String(index).padStart(3, '0')}`;
         seed[path] = {
             id: registrationId,
             teamId: 'team-1',
@@ -330,11 +331,14 @@ function buildRegistrationSeed(count, dueIso) {
             paymentReminder: {
                 status: 'active',
                 recipientEmail: `parent-${String(index).padStart(3, '0')}@example.com`,
-                retryUrl: 'https://allplays.test/registration.html?retryPayment=1',
+                retryUrl: 'https://evil.example/phish',
                 reminderCount: 0,
                 lastEventId: 'evt_failed',
                 nextReminderAt: dueIso
             }
+        };
+        seed[`${path}/checkoutAttempts/current`] = {
+            paymentRetryUrl: canonicalRetryUrl
         };
     }
     return seed;
@@ -403,15 +407,20 @@ test('drains overdue registration payment reminders across ordered cursor pages'
     assert.equal(laterRegistration.paymentReminder.lastReminderKind, 'followup');
     assert.ok(laterRegistration.paymentReminder.nextReminderAt > dueIso);
     assert.equal(Object.prototype.hasOwnProperty.call(laterRegistration.paymentReminder, 'retryUrl'), false);
+    const expectedRetryUrl = 'https://allplays.test/app/#/registration?teamId=team-1&formId=form-1&retryPayment=1&publicCheckoutCapability=cap-055';
     assert.equal(
         firestore.snapshot('teams/team-1/registrationForms/form-1/registrations/reg-055/checkoutAttempts/current').paymentRetryUrl,
-        'https://allplays.test/registration.html?retryPayment=1'
+        expectedRetryUrl
     );
 
     const laterMail = firestore.snapshot(`mail/${laterRegistration.paymentReminder.lastMailId}`);
     assert.equal(laterMail.metadata.registrationId, 'reg-055');
     assert.equal(laterMail.metadata.reminderKind, 'followup');
     assert.equal(laterMail.metadata.reminderNumber, 1);
+    assert.equal(laterMail.metadata.retryUrl, expectedRetryUrl);
+    assert.ok(laterMail.message.text.includes(expectedRetryUrl));
+    assert.ok(!laterMail.message.text.includes('evil.example'));
+    assert.ok(!laterMail.message.html.includes('evil.example'));
 
     const paidRegistration = firestore.snapshot('teams/team-1/registrationForms/form-1/registrations/reg-060');
     assert.equal(paidRegistration.paymentReminder.status, 'paid');
@@ -428,3 +437,66 @@ test('drains overdue registration payment reminders across ordered cursor pages'
     assert.equal(secondSummary.queuedCount, 0);
     assert.equal(firestore.countCollection('mail'), mailCountAfterFirstRun);
 });
+
+test('ignores paymentReminder.retryUrl and omits unapproved checkoutAttempts retry links', async () => {
+    const dueIso = '2026-06-01T12:00:00.000Z';
+    const regNoAttempt = 'teams/team-1/registrationForms/form-1/registrations/reg-phish-only';
+    const regBadAttempt = 'teams/team-1/registrationForms/form-1/registrations/reg-bad-attempt';
+    const { firestore, queueDueRegistrationFailedPaymentReminders } = loadReminderWorker({
+        [regNoAttempt]: {
+            id: 'reg-phish-only',
+            teamId: 'team-1',
+            formId: 'form-1',
+            status: 'pending',
+            paymentStatus: 'payment_failed',
+            programName: 'Fall Soccer',
+            feeAmountCents: 5000,
+            currency: 'USD',
+            guardian: { email: 'parent@example.com' },
+            paymentReminder: {
+                status: 'active',
+                recipientEmail: 'parent@example.com',
+                retryUrl: 'https://phishing.evil/pay-now',
+                reminderCount: 0,
+                lastEventId: 'evt_phish',
+                nextReminderAt: dueIso
+            }
+        },
+        [regBadAttempt]: {
+            id: 'reg-bad-attempt',
+            teamId: 'team-1',
+            formId: 'form-1',
+            status: 'pending',
+            paymentStatus: 'payment_failed',
+            programName: 'Fall Soccer',
+            feeAmountCents: 5000,
+            currency: 'USD',
+            guardian: { email: 'parent2@example.com' },
+            paymentReminder: {
+                status: 'active',
+                recipientEmail: 'parent2@example.com',
+                reminderCount: 0,
+                lastEventId: 'evt_bad_attempt',
+                nextReminderAt: dueIso
+            }
+        },
+        [`${regBadAttempt}/checkoutAttempts/current`]: {
+            paymentRetryUrl: 'https://evil.example/app/#/registration?teamId=team-1&formId=form-1&retryPayment=1&publicCheckoutCapability=cap1'
+        }
+    });
+
+    await queueDueRegistrationFailedPaymentReminders();
+
+    for (const path of [regNoAttempt, regBadAttempt]) {
+        const reg = firestore.snapshot(path);
+        assert.equal(Object.prototype.hasOwnProperty.call(reg.paymentReminder, 'retryUrl'), false);
+        const mail = firestore.snapshot(`mail/${reg.paymentReminder.lastMailId}`);
+        assert.equal(mail.metadata.retryUrl, '');
+        assert.ok(!mail.message.text.includes('Retry payment:'));
+        assert.ok(!mail.message.html.includes('href='));
+        assert.ok(!mail.message.text.includes('phishing.evil'));
+        assert.ok(!mail.message.text.includes('evil.example'));
+    }
+    assert.equal(firestore.snapshot(`${regNoAttempt}/checkoutAttempts/current`), undefined);
+});
+
