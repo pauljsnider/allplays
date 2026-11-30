@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { stubReplayPlayback, expectReplayPlayback, RAW_REPLAY_AUTH_FIXTURE, stubDelayedProfileAuth, verifyRawReplayAuthIsolation, verifyReplayProjectionPolling, verifyExplicitReplayRevalidation } from './replay-playback-fixture.js';
 import { expect, test } from '@playwright/test';
 
@@ -7,10 +8,11 @@ function collectPageErrors(page) {
     return errors;
 }
 
-async function stubYouTubeEmbed(page) {
+async function stubYouTubeEmbed(page, { responseGate, duration = null } = {}) {
     const requests = { count: 0 };
-    await page.route('https://www.youtube.com/embed/**', (route) => {
+    await page.route('https://www.youtube.com/embed/**', async (route) => {
         requests.count += 1;
+        if (responseGate) await responseGate;
         return route.fulfill({
             status: 200,
             contentType: 'text/html',
@@ -25,7 +27,7 @@ async function stubYouTubeEmbed(page) {
                             if (command.func === 'playVideo' || command.func === 'pauseVideo') {
                                 parent.postMessage(JSON.stringify({
                                     event: 'infoDelivery',
-                                    info: { currentTime, playerState: command.func === 'playVideo' ? 1 : 2 }
+                                    info: { currentTime, duration: ${JSON.stringify(duration)}, playerState: command.func === 'playVideo' ? 1 : 2 }
                                 }), '*');
                             }
                         } catch {}
@@ -292,6 +294,47 @@ test('malformed game identifiers fail before any data subscription module loads'
     expect(pageErrors).toEqual([]);
 });
 
+test('overlay keeps loading scores neutral and explains a game without a stream', async ({ page, baseURL }, testInfo) => {
+    const pageErrors = collectPageErrors(page);
+    await page.addInitScript(() => {
+        window.__OVERLAY_NO_PUBLIC_VIDEO__ = true;
+        window.__OVERLAY_NO_RESOLVED_VIDEO__ = true;
+        window.__OVERLAY_DELAY_GAME__ = true;
+    });
+    await stubRealOverlayModules(page);
+
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => typeof window.__OVERLAY_RELEASE_GAME__)).toBe('function');
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#home-score')).toHaveText('–');
+    await expect(page.locator('#away-score')).toHaveText('–');
+    await expect(page.locator('#period')).toHaveText('–');
+    await expect(page.locator('#game-clock')).toHaveText('--:--');
+
+    await page.evaluate(() => window.__OVERLAY_RELEASE_GAME__());
+    await expect(page.locator('#video-fallback-title')).toHaveText('No stream for this game yet');
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#video-fallback-copy')).toContainText('scoreboard, plays, and chat stay live');
+    await expect(page.locator('#video-fallback-copy')).toContainText('check back at game time');
+    await expect(page.locator('#home-score')).toHaveText('3');
+    await expect(page.locator('#away-score')).toHaveText('2');
+    await expect(page.locator('#period')).toHaveText('H2');
+    await expect(page.locator('#overlay-video')).toBeHidden();
+    const copyBounds = await page.locator('#video-fallback-copy').boundingBox();
+    const playsBounds = await page.locator('#plays-panel').boundingBox();
+    const insightsBounds = await page.locator('#insights-panel').boundingBox();
+    expect(copyBounds.x).toBeGreaterThanOrEqual(playsBounds.x + playsBounds.width);
+    expect(copyBounds.x + copyBounds.width).toBeLessThanOrEqual(insightsBounds.x);
+    await page.screenshot({ path: testInfo.outputPath('no-stream.png') });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('#video-fallback-copy')).toBeVisible();
+    const mobileBounds = await page.locator('#video-fallback-copy').boundingBox();
+    expect(mobileBounds.x).toBeGreaterThanOrEqual(0);
+    expect(mobileBounds.x + mobileBounds.width).toBeLessThanOrEqual(390);
+    await page.screenshot({ path: testInfo.outputPath('no-stream-mobile.png') });
+});
+
 test('local replay demo exposes the complete playback flow without Firebase', async ({ page, baseURL }) => {
     const pageErrors = collectPageErrors(page);
     await stubYouTubeEmbed(page);
@@ -348,6 +391,17 @@ test('local replay fires the recorded game timeline in order without manual seek
 });
 
 async function stubRealOverlayModules(page) {
+    await page.route(/\/js\/live-game-overlay-history\.js(?:\?.*)?$/, route => route.fulfill({
+        contentType: 'application/javascript',
+        body: `export async function getOverlayLiveEventHistory() {
+            window.__HISTORY_READS__ = (window.__HISTORY_READS__ || 0) + 1;
+            return window.__OVERLAY_HISTORY__ || [];
+        }
+        export async function readOverlayLiveEvents(_team, _game, ids) {
+            window.__POINT_READS__ = (window.__POINT_READS__ || 0) + ids.length;
+            return ids.map(id => ({ id, row: window.__OVERLAY_HISTORY__?.find(row => row.id === id) || null }));
+        }`
+    }));
     await page.route(/\/js\/firebase\.js(?:\?.*)?$/, route => route.fulfill({
         contentType: 'application/javascript', body: RAW_REPLAY_AUTH_FIXTURE
     }));
@@ -392,7 +446,7 @@ async function stubRealOverlayModules(page) {
                 isPublicProjection: true,
                 ...(typeof window.__OVERLAY_REPLAY_MARKER__ === 'boolean'
                     ? { hasRecordedReplay: window.__OVERLAY_REPLAY_MARKER__ } : {}),
-                liveResetAt: window.__OVERLAY_RESET_REPLAY__ ? 200000 : undefined,
+                liveResetAt: window.__OVERLAY_RESET_REPLAY__ ? 200000 : window.__OVERLAY_GAME_RESET_AT__,
                 liveLineup: { onCourt: ['p9'], bench: ['p4'] },
                 liveStats: { p9: { goals: 5 } },
                 opponentStats: {
@@ -442,10 +496,17 @@ async function stubRealOverlayModules(page) {
                 window.__OVERLAY_GAME_OPTIONS__ = options;
                 return () => {};
             }
+            export async function getOverlayLiveEventHistory() { return window.__OVERLAY_HISTORY__ || []; }
             export function subscribeLiveEvents(_teamId, _gameId, callback, onError) {
                 window.__OVERLAY_LIVE_SUBSCRIPTIONS__ = (window.__OVERLAY_LIVE_SUBSCRIPTIONS__ || 0) + 1;
                 window.__OVERLAY_EVENT_CALLBACK__ = callback;
                 window.__OVERLAY_EVENT_ERROR__ = onError;
+                callback([]);
+                return () => {};
+            }
+            export function subscribeAggregatedStats(_teamId, _gameId, callback, onError) {
+                window.__OVERLAY_STATS_CALLBACK__ = callback;
+                window.__OVERLAY_STATS_ERROR__ = onError;
                 callback([]);
                 return () => {};
             }
@@ -541,6 +602,9 @@ async function stubRealOverlayModules(page) {
                     && (!liveStatus || completedStatuses.has(liveStatus) || liveStatus === 'scheduled'))
                 || (!status && completedStatuses.has(liveStatus));
         }
+        export function buildHighlightReelPlaylist() {
+            return [];
+        }
         export function resolveReplayVideoOptions({ game = {}, isReplay = false } = {}) {
             if (window.__OVERLAY_THROW_VIDEO__) throw new Error('provider refresh failed');
             if (window.__OVERLAY_NO_RESOLVED_VIDEO__) {
@@ -601,7 +665,7 @@ async function stubRealOverlayModules(page) {
             const user = Object.prototype.hasOwnProperty.call(window, '__OVERLAY_AUTH_USER__')
                 ? window.__OVERLAY_AUTH_USER__
                 : { uid: 'viewer-1', displayName: 'Alex Viewer', photoURL: 'https://images.example/avatar.png' };
-            callback(user);
+            if (!window.__OVERLAY_HOLD_AUTH__) callback(user);
             return () => {};
         }`
     }));
@@ -630,7 +694,7 @@ async function stubRealOverlayModules(page) {
             }
         `
     }));
-    await page.route(/\/js\/vendor\/firebase-ai\.js(?:\?.*)?$/, (route) => route.fulfill({
+    await page.route(/\/js\/firebase-ai\.js(?:\?.*)?$/, (route) => route.fulfill({
         status: 200,
         contentType: 'application/javascript',
         body: `
@@ -661,7 +725,7 @@ test('live subscriptions start before signed-in team and roster enrichment finis
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#home-team-name')).toHaveText('Current Academy');
     await expect(page.locator('#home-score')).toHaveText('3');
-    await expect.poll(() => page.evaluate(() => window.__OVERLAY_LIVE_SUBSCRIPTIONS__ || 0)).toBe(4);
+    await expect.poll(() => page.evaluate(() => window.__OVERLAY_LIVE_SUBSCRIPTIONS__ || 0)).toBe(6);
 
     await page.evaluate(() => window.__OVERLAY_EVENT_CALLBACK__([{
         id: 'early-live-goal', type: 'goal', description: 'Realtime before roster hydration',
@@ -705,9 +769,14 @@ test('event corrections rebuild from a stable baseline after a stale public proj
 
     // Removing/correcting the scoring event must return to the original game
     // baseline, not the older score from the intervening projection poll.
-    await page.evaluate(() => window.__OVERLAY_EVENT_CALLBACK__([{
-        id: 'lineup-after-correction', type: 'lineup', onCourt: ['p4'], bench: ['p9'], createdAt: 2_000
-    }]));
+    await page.evaluate(() => {
+        window.__OVERLAY_HISTORY__ = [{
+            id: 'lineup-after-correction', type: 'lineup', onCourt: ['p4'], bench: ['p9'], createdAt: 2_000
+        }];
+        window.__OVERLAY_EVENT_CALLBACK__(window.__OVERLAY_HISTORY__);
+        // A limited listener cannot prove deletion. A fresh server history read can.
+        document.dispatchEvent(new Event('visibilitychange'));
+    });
     await expect(page.locator('#home-score')).toHaveText('3');
     await expect(page.locator('#away-score')).toHaveText('2');
     await expect(page.locator('#period')).toHaveText('H2');
@@ -724,6 +793,15 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#home-team-name')).toHaveText('Current Academy');
     expect(pageErrors).toEqual([]);
+    await page.evaluate(() => {
+        window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__ = rows => {
+            window.__OVERLAY_HISTORY__ = rows;
+            window.__OVERLAY_EVENT_CALLBACK__(rows);
+            // This older fixture explicitly replaces the entire backing collection.
+            // Confirm removals through the server-history path, not window absence.
+            document.dispatchEvent(new Event('visibilitychange'));
+        };
+    });
     await expect(page.locator('#home-score')).toHaveText('3');
     await expect(page.locator('#viewer-count')).toHaveText('19 watching');
     await expect(page.locator('#on-field-list')).toContainText('Avery Lane');
@@ -757,7 +835,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
         { id: 'lineup-1', type: 'lineup', onCourt: ['p4'], bench: ['p9'], createdAt: 1000 },
         { id: 'clock-1', type: 'clock_sync', homeScore: 3, awayScore: 2, period: 'H2', gameClockMs: 700000, createdAt: 1100 }
     ];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), stateOnlySnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), stateOnlySnapshot);
     await expect(page.locator('#home-score')).toHaveText('3');
     await expect(page.locator('#game-clock')).toHaveText('11:40');
     await expect(page.locator('#on-field-list')).toContainText('Sam Gray');
@@ -785,7 +863,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
             homeScore: 4, awayScore: 2, period: 'H2', gameClockMs: 690000, createdAt: 1200
         }
     ];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), liveSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), liveSnapshot);
     await expect(page.locator('#home-score')).toHaveText('4');
     await expect(page.locator('#game-clock')).toHaveText('11:30');
     await expect(page.locator('#on-field-list')).toContainText('Sam Gray');
@@ -794,7 +872,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
     await expect(page.locator('#event-list')).toContainText('Lane scores in transition');
     await page.locator('#leaders-tab').click();
     await expect(page.locator('#leader-list')).toContainText('1 GOALS');
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), liveSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), liveSnapshot);
     await expect(page.locator('#event-list .event-card')).toHaveCount(1);
 
     const opponentStatSnapshot = [
@@ -806,11 +884,11 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
             createdAt: 1210
         }
     ];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), opponentStatSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), opponentStatSnapshot);
     await page.locator('#opponent-tab').click();
     await expect(page.locator('#opponent-list')).toContainText('1 SHOTS');
 
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__([
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__([
         ...events,
         {
             id: 'away-shot-undo', type: 'stat', description: 'Vale shot reversed',
@@ -824,7 +902,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
 
     // A queued offline event can arrive after newer events. Reprocessing the
     // complete ordered snapshot must keep the newest score and clock authoritative.
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__([
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__([
         { id: 'late-offline', type: 'score_update', description: 'Earlier queued score', homeScore: 2, awayScore: 1, period: 'H2', gameClockMs: 600000, clientCreatedAt: new Date(900).toISOString(), createdAt: 1250 },
         ...events
     ]), liveSnapshot);
@@ -840,7 +918,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
         ...liveSnapshot,
         { id: 'clock-start', type: 'clock_start', description: 'Clock started', homeScore: 4, awayScore: 2, period: 'H2', gameClockMs: 690000, createdAt: 1300 }
     ];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), runningSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), runningSnapshot);
     await expect(page.locator('#game-clock')).toHaveText('11:30');
     await page.clock.fastForward(1100);
     await expect(page.locator('#game-clock')).toHaveText('11:31');
@@ -852,7 +930,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
         ...runningSnapshot,
         { id: 'clock-sync-2', type: 'clock_sync', homeScore: 4, awayScore: 2, period: 'H2', gameClockMs: 691000, createdAt: 1350 }
     ];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), syncedRunningSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), syncedRunningSnapshot);
     await expect(page.locator('#game-clock')).toHaveText('11:31');
 
     // A stale public projection must not overwrite the event-authoritative
@@ -867,7 +945,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
         ...syncedRunningSnapshot,
         { id: 'clock-pause', type: 'clock_pause', description: 'Clock paused', homeScore: 4, awayScore: 2, period: 'H2', gameClockMs: 692000, createdAt: 1400 }
     ];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), pausedSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), pausedSnapshot);
     await expect(page.locator('#game-clock')).toHaveText('11:32');
     await page.waitForTimeout(650);
     await expect(page.locator('#game-clock')).toHaveText('11:32');
@@ -966,7 +1044,8 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
     }]);
     await expect(page.locator('#chat-list')).toContainText('👏');
 
-    await page.evaluate(() => window.__OVERLAY_EVENT_CALLBACK__([{
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.evaluate(() => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__([{
         id: 'reset-1', type: 'reset', description: 'Game reset', homeScore: 0, awayScore: 0,
         period: 'H1', gameClockMs: 0, onCourt: ['p9'], bench: ['p4'], createdAt: 2000
     }]));
@@ -974,7 +1053,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
     await expect(page.locator('#away-score')).toHaveText('0');
     await expect(page.locator('#event-list .event-card')).toHaveCount(0);
 
-    await page.evaluate(() => window.__OVERLAY_EVENT_CALLBACK__([{
+    await page.evaluate(() => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__([{
         id: 'stale-goal', type: 'goal', description: 'Old goal must stay hidden', homeScore: 9, awayScore: 0,
         period: 'H1', gameClockMs: 1000,
         clientCreatedAt: new Date(2500).toISOString(), createdAt: 1500
@@ -991,7 +1070,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
     await expect(page.locator('#event-list')).not.toContainText('Old goal must stay hidden');
     await expect(page.locator('#event-list')).toContainText('Fresh goal survives tracker clock skew');
 
-    await page.evaluate(() => window.__OVERLAY_EVENT_CALLBACK__([{
+    await page.evaluate(() => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__([{
         id: 'reset-1', type: 'reset', description: 'First game reset', homeScore: 0, awayScore: 0,
         period: 'H1', gameClockMs: 0, clientCreatedAt: new Date(2500).toISOString(), createdAt: 2200
     }, {
@@ -1020,7 +1099,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
         id: 'post-marker-goal', type: 'goal', description: 'Goal after marker before game update',
         homeScore: 1, awayScore: 0, period: 'H1', gameClockMs: 1000, createdAt: 4100
     }];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), markerFirstSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), markerFirstSnapshot);
     await expect(page.locator('#event-list')).toContainText('Goal after marker before game update');
 
     await page.evaluate(() => window.__OVERLAY_GAME_CALLBACK__({
@@ -1045,7 +1124,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
             homeScore: 1, awayScore: 0, period: 'H1', gameClockMs: 1000, createdAt: 5100
         }
     ];
-    await page.evaluate((events) => window.__OVERLAY_EVENT_CALLBACK__(events), nextMarkerSnapshot);
+    await page.evaluate((events) => window.__OVERLAY_COMPLETE_EVENT_SNAPSHOT__(events), nextMarkerSnapshot);
     await expect(page.locator('#event-list')).toContainText('Goal before markerless fifth reset');
 
     await page.evaluate(() => window.__OVERLAY_GAME_CALLBACK__({
@@ -1059,7 +1138,7 @@ test('real mode follows canonical game, lineup, clock, reset, reaction, and pass
     expect(pageErrors).toEqual([]);
 });
 
-test('live event feed keeps the current 60-play history with explicit team context', async ({ page, baseURL }) => {
+test('live event feed exposes bounded full history with explicit team context', async ({ page, baseURL }) => {
     const pageErrors = collectPageErrors(page);
     await stubRealOverlayModules(page);
     await stubYouTubeEmbed(page);
@@ -1085,6 +1164,10 @@ test('live event feed keeps the current 60-play history with explicit team conte
     await expect(cards.first()).toContainText('Event 69');
     await expect(cards.first().locator('.event-side-tag')).toHaveText('Away');
     await expect(cards.last()).toContainText('Event 10');
+    await page.getByRole('button', { name: 'Older plays', exact: true }).click();
+    await expect(cards).toHaveCount(10);
+    await expect(cards.last()).toContainText('Event 0');
+    await page.getByRole('button', { name: 'Newer plays', exact: true }).click();
 
     await page.evaluate((snapshot) => window.__OVERLAY_EVENT_CALLBACK__([
         ...snapshot,
@@ -1114,8 +1197,10 @@ test('subscription warnings remain isolated until the matching feed recovers', a
     });
     await expect(page.locator('#connection-message')).toContainText('Live chat is temporarily unavailable');
 
+    // Retired callbacks cannot clear failures. Explicit resume creates new listeners.
     await page.evaluate(() => window.__OVERLAY_EVENT_CALLBACK__([]));
     await expect(page.locator('#connection-message')).toContainText('Live chat is temporarily unavailable');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
 
     await page.evaluate(() => window.__OVERLAY_CHAT_CALLBACK__([]));
     await expect(page.locator('#connection-message')).toBeHidden();
@@ -1196,7 +1281,7 @@ test('viewer toolbar shares the canonical watch URL and controls YouTube audio a
     await expect.poll(() => page.evaluate(() => window.__OVERLAY_SHARED__)).toEqual([{
         title: 'Watch Live',
         text: 'Watch Current Academy vs Sporting Blue',
-        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1'
+        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&overlay=true'
     }]);
 
     await page.locator('#scoreboard-toggle').click();
@@ -1230,12 +1315,8 @@ test('viewer toolbar shares the canonical watch URL and controls YouTube audio a
     await expect(page.locator('#match-report-link')).toHaveAttribute('href', 'game.html#teamId=team-1&gameId=game-1');
     await expect(page.locator('#match-report-link')).toBeHidden();
     await expect(page.locator('#game-details-link')).toHaveAttribute('href', 'game.html#teamId=team-1&gameId=game-1');
-    await expect(page.locator('#classic-view-link')).toBeVisible();
-    await expect(page.locator('#classic-view-link')).toContainText('Game Center');
-    await expect(page.locator('#classic-view-link')).toHaveAttribute(
-        'href',
-        'live-game.html?teamId=team-1&gameId=game-1'
-    );
+    await expect(page.locator('#classic-view-link')).toHaveCount(0);
+    await expect(page.locator('#game-details-link')).toHaveAttribute('href', 'game.html#teamId=team-1&gameId=game-1');
     await expect(page.locator('#provider-menu-link')).toContainText('Watch on YouTube');
     await page.locator('#game-actions-toggle').click();
     await expect(page.locator('#game-actions-menu')).toBeHidden();
@@ -1262,11 +1343,8 @@ test('replay navigation stays in replay mode while the initial game load is pend
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`, { waitUntil: 'domcontentloaded' });
 
     await expect.poll(() => page.evaluate(() => typeof window.__OVERLAY_RELEASE_GAME__)).toBe('function');
-    await expect(page.locator('#classic-view-link')).toContainText('Game Recap');
-    await expect(page.locator('#classic-view-link')).toHaveAttribute(
-        'href',
-        'live-game.html?teamId=team-1&gameId=game-1&replay=true'
-    );
+    await expect(page.locator('#classic-view-link')).toHaveCount(0);
+    await expect(page.locator('#game-details-link')).toHaveAttribute('href', 'game.html#teamId=team-1&gameId=game-1');
     await page.evaluate(() => window.__OVERLAY_RELEASE_GAME__());
     await expect(page.locator('#home-team-name')).toHaveText('Current Academy');
     expect(pageErrors).toEqual([]);
@@ -1289,14 +1367,14 @@ test('short replay menus keep every action reachable by keyboard and touch', asy
     await expect(page.locator('#share-game-menu')).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
-    await expect(page.locator('#classic-view-link')).toBeFocused();
+    await expect(page.locator('#match-report-link')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(page.locator('#game-actions-menu')).toBeHidden();
     await expect(menuToggle).toBeFocused();
 
     await menuToggle.click();
     const menu = page.locator('#game-actions-menu');
-    await expect.poll(() => menu.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+    await expect(menu).toBeInViewport({ ratio: 1 });
     await page.locator('#provider-menu-link').scrollIntoViewIfNeeded();
     await expect(page.locator('#provider-menu-link')).toBeInViewport();
     expect(pageErrors).toEqual([]);
@@ -1364,7 +1442,7 @@ test('a completed live game exposes replay actions and shares the replay URL wit
     await expect.poll(() => page.evaluate(() => window.__OVERLAY_SHARED__)).toEqual([{
         title: 'Watch Replay',
         text: 'Watch Current Academy vs Sporting Blue',
-        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true'
+        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true&overlay=true'
     }]);
     expect(pageErrors).toEqual([]);
 });
@@ -1399,7 +1477,7 @@ test('a completed live session keeps its event-timeline replay without a recorde
     await expect.poll(() => page.evaluate(() => window.__OVERLAY_SHARED__)).toEqual([{
         title: 'Watch Replay',
         text: 'Watch Current Academy vs Sporting Blue',
-        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true'
+        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true&overlay=true'
     }]);
     expect(pageErrors).toEqual([]);
 });
@@ -1431,7 +1509,7 @@ test('a report-only statsheet completion does not advertise or share an unavaila
     await expect.poll(() => page.evaluate(() => window.__OVERLAY_SHARED__)).toEqual([{
         title: 'Game Center',
         text: 'Watch Current Academy vs Sporting Blue',
-        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1'
+        url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&overlay=true'
     }]);
     expect(pageErrors).toEqual([]);
 });
@@ -1537,6 +1615,8 @@ test('signed-out viewers can read chat but cannot post from the overlay', async 
 
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#home-team-name')).toHaveText('Current Academy');
+    // The one-shot fixture delivery must follow initial auth-driven resubscription.
+    await expect.poll(() => page.evaluate(() => typeof window.__OVERLAY_AUTH_CALLBACK__)).toBe('function');
     await page.evaluate(() => window.__OVERLAY_CHAT_CALLBACK__([{
         id: 'chat-1', senderName: 'Taylor', text: 'Readable for everyone', createdAt: Date.now()
     }]));
@@ -1546,8 +1626,8 @@ test('signed-out viewers can read chat but cannot post from the overlay', async 
     await expect(page.locator('#chat-input')).toBeDisabled();
     await expect(page.locator('#chat-status')).toContainText('Sign in to join');
     await expect(page.locator('#chat-sign-in')).toBeVisible();
-    await expect(page.locator('#chat-sign-in')).toHaveAttribute('href', /login\.html\?next=/);
-    await expect(page.locator('#chat-anon-notice')).toBeHidden();
+    await expect(page.locator('#chat-sign-in')).toHaveAttribute('href', '/app/#/auth?next=%2Flive-game-overlay.html%3FteamId%3Dteam-1%26gameId%3Dgame-1');
+    await expect(page.locator('#chat-anon-notice')).toContainText('Chatting as Fan Riley');
     await expect(page.locator('#anon-edit')).toBeHidden();
     expect(await page.evaluate(() => sessionStorage.getItem('liveChatAnonName'))).toBe('Fan Riley');
     await expect(page.locator('#chat-reactions')).toBeHidden();
@@ -1570,12 +1650,8 @@ test('signed-out public replay uses the sanitized projected game video when priv
     await expect(page.locator('#open-stream')).toHaveAttribute('href', 'https://www.youtube.com/watch?v=PK1HyC37doc');
     await expect(page.locator('#replay-access-gate')).toBeHidden();
     await page.locator('#game-actions-toggle').click();
-    await expect(page.locator('#classic-view-link')).toBeVisible();
-    await expect(page.locator('#classic-view-link')).toContainText('Game Recap');
-    await expect(page.locator('#classic-view-link')).toHaveAttribute(
-        'href',
-        'live-game.html?teamId=team-1&gameId=game-1&replay=true'
-    );
+    await expect(page.locator('#classic-view-link')).toHaveCount(0);
+    await expect(page.locator('#game-details-link')).toHaveAttribute('href', 'game.html#teamId=team-1&gameId=game-1');
     expect(await page.evaluate(() => window.__OVERLAY_ENTITLEMENT_READS__ || 0)).toBe(0);
     expect(pageErrors).toEqual([]);
 });
@@ -1603,37 +1679,161 @@ test('signed-out public replay can use a server-approved recording without priva
     expect(pageErrors).toEqual([]);
 });
 
-test('signed-in viewers can choose the display name used for their authenticated chat posts', async ({ page, baseURL }) => {
+test('signed-in overlay chat hides the sign-in control', async ({ page, baseURL }) => {
     const pageErrors = collectPageErrors(page);
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page);
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-panel="chat"]').click();
+    await expect(page.locator('#chat-input')).toBeEnabled();
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#chat-sign-in')).toBeHidden();
+});
+
+test('overlay chat waits for the restored session before asking the viewer to sign in', async ({ page, baseURL }) => {
+    const pageErrors = collectPageErrors(page);
+    await page.addInitScript(() => { window.__OVERLAY_HOLD_AUTH__ = true; });
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page);
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => typeof window.__OVERLAY_AUTH_CALLBACK__)).toBe('function');
+    await page.locator('[data-panel="chat"]').click();
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#chat-status')).toHaveText('Checking your sign-in…');
+    await expect(page.locator('#chat-sign-in')).toBeHidden();
+    await expect(page.locator('#chat-input')).toBeDisabled();
+    await page.evaluate(() => window.__OVERLAY_AUTH_CALLBACK__({ uid: 'viewer-1', displayName: 'Alex Viewer' }));
+    await expect(page.locator('#chat-input')).toBeEnabled();
+    await expect(page.locator('#chat-sign-in')).toBeHidden();
+    await page.evaluate(() => window.__OVERLAY_AUTH_CALLBACK__(null));
+    await expect(page.locator('#chat-sign-in')).toBeVisible();
+    await expect(page.locator('#chat-input')).toBeDisabled();
+});
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 390, height: 480 }, { width: 844, height: 390 }, { width: 1280, height: 720 }]) {
+    test(`overlay chat replies stay readable at ${viewport.width}x${viewport.height}`, async ({ page, baseURL }) => {
+        const pageErrors = collectPageErrors(page);
+        await page.setViewportSize(viewport);
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page);
+        await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+        await page.locator('[data-panel="chat"]').click();
+        await expect(page.locator('#chat-input')).toBeEnabled();
+        expect(pageErrors).toEqual([]);
+        await page.locator('#chat-input').fill('@al');
+        await page.locator('#mention-allplays').click();
+        await page.locator('#chat-input').pressSequentially('status?');
+        await page.locator('#chat-send').click();
+        const reply = page.locator('#chat-list .chat-message').filter({ hasText: 'the press is working' });
+        await expect(reply).toContainText('the press is working');
+        await expect(reply).toBeInViewport({ ratio: 1 });
+        const geometry = await page.locator('#chat-list').evaluate((list) => ({
+            height: list.clientHeight,
+            remaining: list.scrollHeight - list.scrollTop - list.clientHeight
+        }));
+        expect(geometry.height, 'the conversation needs room to show a complete reply').toBeGreaterThanOrEqual(80);
+        expect(geometry.remaining, 'the newest reply must be scrolled into view').toBeLessThanOrEqual(1);
+        await expect(page.locator('#chat-input')).toBeInViewport({ ratio: 1 });
+        await page.locator('[data-panel="insights"]').click();
+        await page.evaluate(() => window.__OVERLAY_CHAT_CALLBACK__(Array.from({ length: 30 }, (_, index) => ({
+            id: `incoming-${index}`, senderName: 'Taylor', text: `Incoming reply ${index}`, createdAt: Date.now() + index
+        }))));
+        await page.locator('[data-panel="chat"]').click();
+        await expect(page.locator('#chat-list .chat-message').filter({ hasText: /^Incoming reply 29$/ })).toBeInViewport({ ratio: 1 });
+        expect(pageErrors).toEqual([]);
+    });
+}
+
+for (const query of ['demo=1', 'teamId=team-1&gameId=game-1&replay=true']) {
+    test(`read-only overlay chat uses the full landscape panel: ${query}`, async ({ page, baseURL }) => {
+        const pageErrors = collectPageErrors(page);
+        await page.setViewportSize({ width: 844, height: 390 });
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page);
+        await page.goto(`${baseURL}/live-game-overlay.html?${query}`, { waitUntil: 'domcontentloaded' });
+        await expect(page.locator('#live-status')).not.toHaveText('Loading');
+        expect(pageErrors).toEqual([]);
+        await page.locator('[data-panel="chat"]').click();
+        await expect(page.locator('#chat-form')).toBeHidden();
+        const widths = await page.evaluate(() => ({
+            panel: document.querySelector('#chat-view').clientWidth,
+            list: document.querySelector('#chat-list').clientWidth
+        }));
+        expect(widths.list).toBeGreaterThan(widths.panel * 0.9);
+    });
+}
+
+test('overlay uses the legacy account name instead of a stored chat nickname', async ({ page, baseURL }) => {
+    const pageErrors = collectPageErrors(page);
+    await page.addInitScript(() => {
+        sessionStorage.setItem('liveChatDisplayName:viewer-1', 'Old chat nickname');
+        sessionStorage.setItem('liveChatAnonName', 'Guest nickname');
+        window.__OVERLAY_AUTH_USER__ = { uid: 'viewer-1', displayName: 'Alexandra Long Account Name' };
+    });
     await stubRealOverlayModules(page);
     await stubYouTubeEmbed(page);
 
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-panel="chat"]').click();
-    await expect(page.locator('#chat-anon-notice')).toContainText('Chatting as Alex Viewer');
-    await page.locator('#anon-change-btn').click();
-    await page.locator('#anon-input').fill('ALL PLAYS');
-    await page.locator('#anon-save').click();
-    await expect(page.locator('#chat-status')).toContainText('ALL PLAYS is a reserved name.');
-    await expect(page.locator('#anon-edit')).toBeVisible();
-    await page.locator('#anon-input').fill('  Riley   Blue  ');
-    await page.locator('#anon-save').click();
-    await expect(page.locator('#chat-anon-notice')).toContainText('Chatting as Riley Blue');
-    expect(await page.evaluate(() => sessionStorage.getItem('liveChatDisplayName:viewer-1'))).toBe('Riley Blue');
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#chat-status')).toHaveText('Chatting as Alexandra Long Account Name');
+    await expect(page.locator('#chat-anon-notice')).toBeHidden();
+    await expect(page.locator('#anon-change-btn')).toBeHidden();
+    await expect(page.locator('#anon-edit')).toBeHidden();
 
-    await page.locator('#chat-input').fill('Authenticated name override');
+    await page.locator('#chat-input').fill('Account name message');
     await page.locator('#chat-form').getByRole('button', { name: 'Send', exact: true }).click();
     await expect.poll(() => page.evaluate(() => window.__OVERLAY_POSTED_CHAT__ || [])).toEqual([{
         teamId: 'team-1',
         gameId: 'game-1',
         message: {
-            text: 'Authenticated name override',
+            text: 'Account name message',
             senderId: 'viewer-1',
-            senderName: 'Riley Blue',
+            senderName: 'Alexandra Long Account Name',
             senderPhotoUrl: null,
             isAnonymous: false
         }
     }]);
+    await page.getByRole('button', { name: 'Send clap reaction' }).click();
+    await expect.poll(() => page.evaluate(() => window.__OVERLAY_POSTED_CHAT__?.[1]?.message.senderName)).toBe('Alexandra Long Account Name');
+    await page.evaluate(() => window.__OVERLAY_AUTH_CALLBACK__({ uid: 'viewer-2', displayName: 'Taylor Account' }));
+    await expect(page.locator('#chat-status')).toHaveText('Chatting as Taylor Account');
+    await page.evaluate(() => window.__OVERLAY_AUTH_CALLBACK__({ uid: 'viewer-3' }));
+    await expect(page.locator('#chat-status')).toHaveText('Chatting as Fan');
+    expect(pageErrors).toEqual([]);
+});
+
+test('overlay keeps legacy guest-name controls separate from the signed-in account', async ({ page, baseURL }) => {
+    const pageErrors = collectPageErrors(page);
+    await page.addInitScript(() => {
+        window.__OVERLAY_AUTH_USER__ = null;
+        sessionStorage.setItem('liveChatAnonName', 'Guest Riley');
+    });
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page);
+    const viewerPath = '/live-game-overlay.html?teamId=team-1&gameId=game-1#chat';
+    await page.goto(`${baseURL}${viewerPath}`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-panel="chat"]').click();
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator('#chat-sign-in')).toHaveAttribute('href', `/app/#/auth?next=${encodeURIComponent(viewerPath)}`);
+    await expect(page.locator('#chat-anon-notice')).toContainText('Guest Riley');
+    await page.locator('#anon-change-btn').click();
+    await page.locator('#anon-input').fill('ALL PLAYS');
+    await page.locator('#anon-save').click();
+    await expect(page.locator('#chat-status')).toContainText('ALL PLAYS is a reserved name.');
+    await page.locator('#anon-input').fill('  Guest   Taylor  ');
+    await page.locator('#anon-save').click();
+    await expect(page.locator('#chat-anon-notice')).toContainText('Guest Taylor');
+    expect(await page.evaluate(() => sessionStorage.getItem('liveChatAnonName'))).toBe('Guest Taylor');
+    await expect(page.locator('#chat-input')).toBeDisabled();
+    await page.evaluate(() => window.__OVERLAY_AUTH_CALLBACK__({ uid: 'viewer-1', displayName: 'Alex Viewer' }));
+    await expect(page.locator('#chat-status')).toHaveText('Chatting as Alex Viewer');
+    await expect(page.locator('#chat-anon-notice')).toBeHidden();
+    await expect(page.locator('#anon-edit')).toBeHidden();
+    await expect(page.locator('#chat-input')).toBeEnabled();
+    await page.evaluate(() => window.__OVERLAY_AUTH_CALLBACK__(null));
+    await expect(page.locator('#chat-anon-notice')).toContainText('Guest Taylor');
+    expect(await page.evaluate(() => window.__OVERLAY_POSTED_CHAT__ || [])).toEqual([]);
     expect(pageErrors).toEqual([]);
 });
 
@@ -1645,6 +1845,8 @@ test('signed-in mobile chat keeps mentions and every reaction reachable without 
 
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#home-team-name')).toHaveText('Current Academy');
+    // Initial sign-in replaces the chat subscription; deliver the fixture afterward.
+    await expect(page.locator('#chat-input')).toBeEnabled();
     await page.evaluate(() => window.__OVERLAY_CHAT_CALLBACK__([{
         id: 'mobile-unread', senderName: 'Taylor', text: 'New mobile message', createdAt: Date.now() + 1000
     }]));
@@ -2103,10 +2305,16 @@ test('replay history retries a transient first-load failure before exposing the 
 });
 
 test('replay chat remains aligned when the first tracked event starts mid-game', async ({ page, baseURL }) => {
+    // This scenario injects acknowledgements within the 1.6s stale-seek window.
+    // Iframe navigation uses real time; keep Date stable so slow CI cannot
+    // expire that window before the deliberately stale acknowledgement arrives.
+    await page.clock.setFixedTime(new Date('2026-11-28T12:00:00Z'));
     const pageErrors = collectPageErrors(page);
     await page.addInitScript(() => { window.__OVERLAY_RESUMED_REPLAY__ = true; });
     await stubRealOverlayModules(page);
-    await stubYouTubeEmbed(page);
+    let releaseEmbed;
+    const responseGate = new Promise(resolve => { releaseEmbed = resolve; });
+    await stubYouTubeEmbed(page, { responseGate });
 
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#replay-duration')).toHaveText('21:00');
@@ -2125,6 +2333,10 @@ test('replay chat remains aligned when the first tracked event starts mid-game',
 
     // YouTube may acknowledge rapid seek commands out of order. A delayed
     // echo from the earlier 50% seek must not rewind the latest 100% state.
+    releaseEmbed();
+    // Replay controls can render before the embedded player's navigation commits.
+    // Keep that ordering deterministic and await the frame before injecting echoes.
+    await expect.poll(() => page.frames().some((frame) => frame.url().startsWith('https://www.youtube.com/embed/'))).toBe(true);
     const youtubeFrame = page.frames().find((frame) => frame.url().startsWith('https://www.youtube.com/embed/'));
     expect(youtubeFrame).toBeTruthy();
     await youtubeFrame.evaluate(() => {
@@ -2399,7 +2611,7 @@ for (const scenario of ['allowed', 'denied', 'deleted', 'private', 'error', 'slo
         await stubRealOverlayModules(page);
         await stubReplayPlayback(page, 'allowed');
         await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1${scenario === 'ordinary' ? '' : '&replay=true'}`);
-        await verifyExplicitReplayRevalidation(page, { scenario, selector: '#overlay-video', errors: await errors });
+        await verifyExplicitReplayRevalidation(page, { scenario, selector: '#overlay-video', errors: await errors, reloadOnRestore: true });
     });
 }
 
@@ -2420,6 +2632,594 @@ for (const replay of [true, false]) {
         await page.clock.fastForward(60000);
         expect(await page.evaluate(() => window.__PLAYBACK_READS__?.length || 0)).toBe(0);
         await expect(page.locator('#overlay-video')).not.toHaveAttribute('src', /youtube.com\/embed/);
+        expect(errors).toEqual([]);
+    });
+}
+
+
+test('real overlay boot retains rolling player totals and reconciles pending chat on the same page', async ({ page, baseURL }) => {
+    const errors = collectPageErrors(page);
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page);
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`);
+    await expect(page.locator('#chat-input')).toBeEnabled();
+    await page.evaluate(() => {
+        const rows = Array.from({ length: 81 }, (_, i) => ({
+            id: `rolling-${i}`, type: 'stat', playerId: i < 10 ? 'p9' : 'p4',
+            statKey: 'pts', value: i < 10 ? 10 : 1,
+            description: `Rolling ${i}`, createdAt: 1000 + i,
+            homeScore: i < 10 ? (i + 1) * 10 : 100 + i - 9, awayScore: 0
+        }));
+        window.__OVERLAY_HISTORY__ = rows;
+        for (let n = 1; n <= rows.length; n++) window.__OVERLAY_EVENT_CALLBACK__(rows.slice(Math.max(0, n - 20), n));
+        const older = Array.from({ length: 24 }, (_, i) => ({ id: `older-${i}`, text: `Older ${i}`, createdAt: i + 1 }));
+        window.__CHAT_ROWS__ = [{ id: 'pending-own', text: 'My pending fixture', createdAt: null }, ...older];
+        window.__OVERLAY_CHAT_CALLBACK__(window.__CHAT_ROWS__);
+    });
+    await expect(page.locator('#home-score')).toHaveText('171');
+    await expect(page.locator('#event-list .event-card')).toHaveCount(60);
+    await expect(page.locator('#play-page')).toContainText('of 81');
+    await expect(page.locator('#event-list .event-card').first()).toContainText('Rolling 80');
+    await expect(page.locator('#leader-list .player-row').first()).toContainText('100 PTS');
+    await expect(page.locator('#chat-list')).toContainText('My pending fixture');
+    await page.evaluate(() => {
+        window.__CHAT_ROWS__[0].createdAt = 2000;
+        window.__OVERLAY_CHAT_CALLBACK__(window.__CHAT_ROWS__);
+        window.__OVERLAY_CHAT_CALLBACK__(window.__CHAT_ROWS__);
+    });
+    await expect(page.locator('#chat-list .chat-message').filter({ hasText: 'My pending fixture' })).toHaveCount(1);
+    // A permission failure is terminal; only an actual principal change reconnects.
+    await page.evaluate(() => {
+        window.__OLD_CHAT_CALLBACK__ = window.__OVERLAY_CHAT_CALLBACK__;
+        window.__OVERLAY_CHAT_ERROR__({ code: 'permission-denied' });
+        window.__OVERLAY_AUTH_CALLBACK__({ uid: 'fixture-new-user', displayName: 'New fixture' });
+        window.__OLD_CHAT_CALLBACK__([{ id: 'stale-private', text: 'STALE PRIVATE', createdAt: 5000 }]);
+    });
+    await expect(page.locator('#chat-list')).not.toContainText('STALE PRIVATE');
+    await page.evaluate(() => window.__OVERLAY_CHAT_CALLBACK__([{ id: 'current-user', text: 'Current fixture', createdAt: 6000 }]));
+    await expect(page.locator('#chat-list')).toContainText('Current fixture');
+    expect(errors).toEqual([]);
+});
+
+test('cap-sized real overlay bounds DOM work and throttles visible history reads', async ({ page, baseURL }) => {
+    const errors = collectPageErrors(page);
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page);
+    await page.addInitScript(() => {
+        window.__NOW__ = Date.now();
+        Date.now = () => window.__NOW__;
+        window.__VISIBLE__ = true;
+        Object.defineProperty(document, 'visibilityState', { get: () => window.__VISIBLE__ ? 'visible' : 'hidden' });
+        const interval = window.setInterval;
+        window.setInterval = (fn, ms, ...args) => {
+            if (ms === 10000) window.__HISTORY_TICK__ = fn;
+            return interval(fn, ms, ...args);
+        };
+        window.__OVERLAY_HISTORY__ = Array.from({ length: 2000 }, (_, i) => ({
+            id: `cap-${i}`, type: 'stat', playerId: 'p9', statKey: 'pts', value: 1,
+            description: `Cap play ${i}`, createdAt: 1000 + i, homeScore: i + 1, awayScore: 0
+        }));
+    });
+    const started = Date.now();
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`);
+    await expect(page.locator('#play-page')).toContainText('of 2000');
+    await expect(page.locator('#event-list .event-card')).toHaveCount(60);
+    await expect(page.locator('#history-status')).toContainText('History checked');
+    const coldReadyMs = Date.now() - started;
+    const reads = await page.evaluate(() => window.__HISTORY_READS__);
+    const updateMs = await page.evaluate(() => {
+        const start = performance.now();
+        window.__OVERLAY_EVENT_CALLBACK__(window.__OVERLAY_HISTORY__.slice(-20));
+        return performance.now() - start;
+    });
+    await expect(page.locator('#event-list .event-card').first()).toContainText('Cap play 1999');
+    await page.locator('#older-plays').click();
+    await expect(page.locator('#event-list .event-card')).toHaveCount(60);
+    await expect(page.locator('#event-list .event-card').first()).toContainText('Cap play 1939');
+    await page.evaluate(() => {
+        for (let i = 0; i < 29; i++) {
+            window.__NOW__ += 10000;
+            window.__HISTORY_TICK__();
+            document.dispatchEvent(new Event('visibilitychange'));
+        }
+    });
+    expect(await page.evaluate(() => window.__HISTORY_READS__)).toBe(reads);
+    await page.evaluate(() => {
+        window.__VISIBLE__ = false;
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.__NOW__ += 900000;
+        window.__HISTORY_TICK__();
+    });
+    await expect(page.locator('#history-status')).toContainText('paused while hidden');
+    expect(await page.evaluate(() => window.__HISTORY_READS__)).toBe(reads);
+    await page.evaluate(() => {
+        window.__VISIBLE__ = true;
+        for (let i = 0; i < 10; i++) document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await expect.poll(() => page.evaluate(() => window.__HISTORY_READS__)).toBe(reads + 1);
+    await expect(page.locator('#history-status')).toContainText('History checked');
+    expect(await page.evaluate(() => window.__POINT_READS__ || 0)).toBe(0);
+    // Broad local regression guard, not a production/network latency claim.
+    expect(updateMs).toBeLessThan(1000);
+    console.log(JSON.stringify({ overlayCapMeasurement: { coldReadyMs, updateMs, rows: 2000,
+        renderedRows: 60, coldScanInvocations: reads, active290sExtraScans: 0,
+        hidden900sExtraScans: 0, repeatedStaleResumeExtraScans: 1 } }));
+    expect(errors).toEqual([]);
+});
+
+test('playing replay reboots and advances after persisted page restoration', async ({ page, baseURL }) => {
+    await stubYouTubeEmbed(page);
+    await page.addInitScript(() => {
+        window.__overlayBootId = Math.random().toString(36);
+    });
+    await page.goto(`${baseURL}/live-game-overlay.html?demo=1&replay=true&videoId=PK1HyC37doc`);
+    await expect(page.getByRole('button', { name: 'Play replay' })).toBeVisible();
+    const bootId = await page.evaluate(() => window.__overlayBootId);
+    await page.getByRole('button', { name: 'Play replay' }).click();
+    await expect(page.locator('#replay-progress')).not.toHaveValue('0');
+    // Exercise the browser lifecycle handlers on the real page, without
+    // assuming this headless browser chooses to place a navigation in bfcache.
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false })));
+    expect(await page.evaluate(() => window.__overlayBootId)).toBe(bootId);
+    await Promise.all([
+        page.waitForEvent('domcontentloaded'),
+        page.evaluate(() => {
+            window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+            window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        })
+    ]);
+    expect(await page.evaluate(() => window.__overlayBootId)).not.toBe(bootId);
+    await expect(page.getByRole('button', { name: 'Play replay' })).toBeVisible();
+    await page.getByRole('button', { name: 'Play replay' }).click();
+    await expect(page.locator('#replay-progress')).not.toHaveValue('0');
+});
+
+test('canonical aggregate totals survive bounded event updates and clear on authoritative deletion', async ({ page, baseURL }) => {
+    const errors = collectPageErrors(page);
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page);
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => typeof window.__OVERLAY_STATS_CALLBACK__)).toBe('function');
+    await page.evaluate(() => window.__OVERLAY_STATS_CALLBACK__([{ id: 'p9', stats: { goals: 2012 }, liveStatsVersion: 1, liveStatsEpoch: '' }]));
+    await expect(page.locator('#leader-list')).toContainText('2012 GOALS');
+    await page.evaluate(() => window.__OVERLAY_EVENT_CALLBACK__([]));
+    await expect(page.locator('#leader-list')).toContainText('2012 GOALS');
+    await page.evaluate(() => window.__OVERLAY_STATS_CALLBACK__([{ id: 'p9', stats: { goals: 12 }, liveStatsVersion: 1, liveStatsEpoch: '' }]));
+    await expect(page.locator('#leader-list')).toContainText('12 GOALS');
+    await page.evaluate(() => window.__OVERLAY_STATS_CALLBACK__([]));
+    await expect(page.locator('#leader-list')).not.toContainText('12 GOALS');
+    expect(errors).toEqual([]);
+});
+
+for (const aggregateFirst of [true, false]) {
+    test(`timestamp-only reset retains canonical totals with later marker (${aggregateFirst ? 'aggregate first' : 'marker first'})`, async ({ page, baseURL }) => {
+        const errors = collectPageErrors(page);
+        await page.addInitScript(() => { window.__OVERLAY_GAME_RESET_AT__ = 1000; });
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page);
+        await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+        await expect.poll(() => page.evaluate(() => typeof window.__OVERLAY_STATS_CALLBACK__)).toBe('function');
+        await page.locator('#leaders-tab').click();
+        await page.evaluate(aggregateFirst => {
+            const rows = [
+                { id: 'p9', stats: { goals: 12 }, liveStatsVersion: 1, liveStatsEpoch: 'time:1000' },
+                { id: 'p4', stats: { goals: 37 }, liveStatsVersion: 1, liveStatsEpoch: 'time:1000' }
+            ];
+            const marker = [{ id: 'historical-marker', type: 'reset', createdAt: 2000, onCourt: ['p9', 'p4'], bench: [] }];
+            if (aggregateFirst) window.__OVERLAY_STATS_CALLBACK__(rows);
+            window.__OVERLAY_EVENT_CALLBACK__(marker);
+            if (!aggregateFirst) window.__OVERLAY_STATS_CALLBACK__(rows);
+        }, aggregateFirst);
+        await expect(page.locator('#leader-list')).toContainText('12 GOALS');
+        await expect(page.locator('#leader-list')).toContainText('37 GOALS');
+        await expect(page.locator('#player-totals-status')).toBeHidden();
+        await page.evaluate(() => window.__POLL_REPLAY_GAME__({ liveResetAt: 3000, liveResetEventId: 'new-reset' }));
+        await expect(page.locator('#leader-list')).not.toContainText('37 GOALS');
+        await expect(page.locator('#player-totals-status')).toBeVisible();
+        expect(errors).toEqual([]);
+    });
+}
+
+// Unlike the older overlap checks, these require all three regions to exist.
+async function expectLandscapeCoexistence(page, replay, panel) {
+    // Viewport changes resolve before the application resize handler necessarily runs.
+    await expect(page.locator('body')).toHaveAttribute('data-landscape', 'true');
+    await expect(page.locator('#score-bug')).toBeVisible();
+    await expect(page.locator(panel)).toBeVisible();
+    if (replay) {
+        await expect(page.locator('#replay-play')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('#replay-progress')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('#landscape-speed')).toBeInViewport({ ratio: 1 });
+    }
+    const layout = await getResponsiveLayout(page);
+    expectLayoutInsideViewport(layout);
+    expect(layout.score).not.toBeNull();
+    expect(layout.video.width).toBeGreaterThan(200);
+    expect(layout.video.height).toBeGreaterThan(100);
+    const opened = panel === '#plays-panel' ? layout.plays : layout.insights;
+    expect(opened).not.toBeNull();
+    for (const rectangle of [layout.score, opened, layout.dock, ...(replay ? [layout.replay] : [])]) {
+        expect(rectangle).not.toBeNull();
+        expect(rectanglesOverlap(layout.video, rectangle)).toBe(false);
+    }
+    expect(rectanglesOverlap(layout.score, opened)).toBe(false);
+    expect(rectanglesOverlap(layout.dock, opened)).toBe(false);
+    if (replay) {
+        expect(rectanglesOverlap(layout.replay, opened)).toBe(false);
+        expect(rectanglesOverlap(layout.replay, layout.dock)).toBe(false);
+        const rows = await page.locator('#replay-controls').evaluate((controls) =>
+            [...controls.children].filter((el) => getComputedStyle(el).display !== 'none')
+                .map((el) => el.getBoundingClientRect().top));
+        expect(Math.max(...rows) - Math.min(...rows)).toBeLessThanOrEqual(1);
+    }
+}
+
+for (const viewport of [{ width: 568, height: 320 }, { width: 667, height: 375 }, { width: 844, height: 390 }, { width: 932, height: 430 }]) {
+    for (const replay of [false, true]) {
+        test(`landscape regions coexist through toggles and rotation ${viewport.width}x${viewport.height} replay=${replay}`, async ({ page, baseURL }) => {
+            const errors = collectPageErrors(page);
+            await stubYouTubeEmbed(page);
+            await page.setViewportSize(viewport);
+            await page.goto(`${baseURL}/live-game-overlay.html?demo=1${replay ? '&replay=true' : ''}`);
+            await expect(page.locator('#live-status')).toHaveText(replay ? 'REPLAY' : 'LIVE');
+            await expect(page.locator('body')).toHaveAttribute('data-landscape', 'true');
+            const video = await page.locator('#overlay-video').elementHandle();
+            const closed = await page.locator('.video-layer').boundingBox();
+            if (replay) {
+                await page.locator('#landscape-speed').selectOption('2');
+                await expect(page.locator('[data-replay-speed="2"]')).toHaveAttribute('aria-pressed', 'true');
+                await page.locator('#replay-progress').evaluate((input) => {
+                    input.value = '40';
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            }
+            const position = await page.locator('#replay-progress').inputValue();
+            for (let cycle = 0; cycle < 2; cycle += 1) {
+                for (const [button, panel] of [['plays', '#plays-panel'], ['insights', '#insights-panel'], ['chat', '#insights-panel']]) {
+                    await page.locator(`[data-panel="${button}"]`).click();
+                    await expectLandscapeCoexistence(page, replay, panel);
+                    await page.locator(`[data-panel="${button}"]`).click();
+                    await expect(page.locator(panel)).toBeHidden();
+                    expect((await page.locator('.video-layer').boundingBox()).width).toBe(closed.width);
+                }
+            }
+            await page.locator('[data-panel="chat"]').click();
+            await page.setViewportSize({ width: viewport.height, height: viewport.width });
+            await expect(page.locator('body')).toHaveAttribute('data-landscape', 'false');
+            await expect(page.locator('#chat-view')).toBeVisible();
+            await page.setViewportSize(viewport);
+            await expectLandscapeCoexistence(page, replay, '#insights-panel');
+            expect(await video.evaluate((node) => node === document.querySelector('#overlay-video'))).toBe(true);
+            expect(await page.locator('#replay-progress').inputValue()).toBe(position);
+            if (replay) await expect(page.locator('#landscape-speed')).toHaveValue('2');
+            await page.keyboard.press('Escape');
+            await expect(page.locator('#insights-panel')).toBeHidden();
+            await page.keyboard.press('p');
+            await expectLandscapeCoexistence(page, replay, '#plays-panel');
+            expect(errors).toEqual([]);
+        });
+    }
+}
+
+test('landscape chat keeps input reachable when the visual viewport shrinks', async ({ page, baseURL }) => {
+    // Model the visual viewport signal; this does not simulate an iOS keyboard.
+    await page.addInitScript(() => {
+        const viewport = new EventTarget();
+        Object.assign(viewport, { height: 390, offsetTop: 0 });
+        Object.defineProperty(window, 'visualViewport', { value: viewport, configurable: true });
+    });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page);
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`);
+    await page.locator('[data-panel="chat"]').click();
+    await expect(page.locator('#chat-input')).toBeEnabled();
+    await page.locator('#chat-input').fill('Draft stays through rotation');
+    await page.evaluate(() => {
+        window.visualViewport.height = 210;
+        window.visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await expect(page.locator('body')).toHaveAttribute('data-keyboard', 'true');
+    const input = await page.locator('#chat-input').boundingBox();
+    expect(input.y + input.height).toBeLessThanOrEqual(210);
+    await expect(page.locator('#score-bug')).toBeVisible();
+    await page.evaluate(() => {
+        window.visualViewport.height = 390;
+        window.visualViewport.dispatchEvent(new Event('resize'));
+    });
+    await expect(page.locator('body')).toHaveAttribute('data-keyboard', 'false');
+    await expectLandscapeCoexistence(page, false, '#insights-panel');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page.locator('#chat-input')).toHaveValue('Draft stays through rotation');
+    await expect(page.locator('#chat-sign-in')).toBeHidden();
+});
+
+
+test('landscape rotation preserves a playing replay and its video frame', async ({ page, baseURL }) => {
+    await stubYouTubeEmbed(page);
+    await page.setViewportSize({ width: 932, height: 430 });
+    await page.goto(`${baseURL}/live-game-overlay.html?demo=1&replay=true`);
+    await expect(page.locator('#replay-play')).toBeEnabled();
+    const frame = await page.locator('#overlay-video').elementHandle();
+    await page.locator('#replay-play').click();
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+    await page.locator('[data-panel="insights"]').click();
+    await page.setViewportSize({ width: 430, height: 932 });
+    await expect(page.locator('#lineup-view')).toBeVisible();
+    await page.setViewportSize({ width: 932, height: 430 });
+    await expectLandscapeCoexistence(page, true, '#insights-panel');
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+    expect(await frame.evaluate((node) => node === document.querySelector('#overlay-video'))).toBe(true);
+    await page.locator('#replay-play').click();
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
+});
+
+
+for (const viewport of [{ width: 568, height: 320 }, { width: 844, height: 390 }, { width: 932, height: 430 }]) {
+    test(`landscape sign-in retains the exact game return URL at ${viewport.width}x${viewport.height}`, async ({ page, baseURL }) => {
+        const errors = collectPageErrors(page);
+        await page.addInitScript(() => { window.__OVERLAY_AUTH_USER__ = null; });
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page);
+        await page.setViewportSize(viewport);
+        const viewerPath = '/live-game-overlay.html?teamId=team-1&gameId=game-1&view=live%20game#chat';
+        await page.goto(`${baseURL}${viewerPath}`, { waitUntil: 'domcontentloaded' });
+        await page.locator('[data-panel="chat"]').click();
+        await expectLandscapeCoexistence(page, false, '#insights-panel');
+        const signIn = page.locator('#chat-sign-in');
+        await signIn.scrollIntoViewIfNeeded();
+        await expect(signIn).toBeInViewport({ ratio: 1 });
+        await expect(signIn).toHaveAttribute('href', `/app/#/auth?next=${encodeURIComponent(viewerPath)}`);
+        await page.setViewportSize({ width: viewport.height, height: viewport.width });
+        await page.setViewportSize(viewport);
+        await expect(signIn).toHaveAttribute('href', `/app/#/auth?next=${encodeURIComponent(viewerPath)}`);
+        // Do not sign into a real account; auth completion is tested with the app's fixture suite.
+        const destination = await signIn.getAttribute('href');
+        expect(new URLSearchParams(destination.split('?')[1]).get('next')).toBe(viewerPath);
+        await page.evaluate(() => window.__OVERLAY_AUTH_CALLBACK__({ uid: 'viewer-1', displayName: 'Alex Viewer' }));
+        await expect(signIn).toBeHidden();
+        await expect(page.locator('#chat-status')).toHaveText('Chatting as Alex Viewer');
+        await expect(page.locator('#chat-input')).toBeEnabled();
+        expect(new URL(page.url()).pathname + new URL(page.url()).search + new URL(page.url()).hash).toBe(viewerPath);
+        expect(errors).toEqual([]);
+    });
+}
+
+
+for (const provider of ['recorded', 'youtube']) {
+    for (const [bound, playing] of ['start', 'end'].flatMap(bound => [false, true].map(playing => [bound, playing]))) {
+        test(`highlight corrects ${provider} provider seeks ${bound === 'start' ? 'before the start' : 'past the end'} while ${playing ? 'playing' : 'paused'}`, async ({ page, baseURL }) => {
+            const errors = collectPageErrors(page);
+            await page.clock.install();
+            const mediaTime = bound === 'start' ? 0 : 7;
+            const correctedTime = bound === 'start' ? 2 : 6;
+            const staysPlaying = bound === 'start' && playing;
+            await page.addInitScript((recorded) => {
+                window.__OVERLAY_RECORDED_VIDEO__ = recorded;
+                window.__OVERLAY_COMPLETED_GAME__ = true;
+                window.__OVERLAY_YOUTUBE_COMMANDS__ = [];
+                window.addEventListener('message', (event) => {
+                    if (event.data?.source !== 'overlay-youtube-fixture') return;
+                    try { window.__OVERLAY_YOUTUBE_COMMANDS__.push(JSON.parse(event.data.payload)); } catch {}
+                });
+            }, provider === 'recorded');
+            await stubRealOverlayModules(page);
+            if (provider === 'recorded') {
+                const video = readFileSync(new URL('../fixtures/overlay-highlight.mp4', import.meta.url));
+                await page.route('**/overlay-recording-fixture.mp4', (route) => {
+                    const range = route.request().headers().range;
+                    const start = Number(range?.match(/bytes=(\d+)-/)?.[1] || 0);
+                    return route.fulfill({
+                        status: range ? 206 : 200,
+                        contentType: 'video/mp4',
+                        headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${video.length - 1}/${video.length}` } : {}) },
+                        body: video.subarray(start)
+                    });
+                });
+            } else {
+                await stubYouTubeEmbed(page, { duration: 8 });
+            }
+            await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&clipStart=2000&clipEnd=6000`);
+            expect(errors).toEqual([]);
+            await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 0:02–0:06');
+            // Let initial seek acknowledgements settle before simulating provider controls.
+            await page.clock.fastForward(2000);
+            if (playing) await page.locator('#replay-play').click();
+            await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', playing ? 'pause' : 'play');
+            if (provider === 'recorded') {
+                await page.locator('#overlay-recorded-video').evaluate((video, time) => { video.currentTime = time; }, mediaTime);
+                const position = () => page.locator('#overlay-recorded-video').evaluate(video => video.currentTime);
+                if (bound === 'start') await expect.poll(position).toBeGreaterThanOrEqual(correctedTime);
+                else await expect.poll(position).toBe(correctedTime);
+                expect(await page.locator('#overlay-recorded-video').evaluate(video => video.paused)).toBe(!staysPlaying);
+            } else {
+                await page.evaluate(() => { window.__OVERLAY_YOUTUBE_COMMANDS__ = []; });
+                const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
+                await frame.evaluate(({ playing, mediaTime }) => parent.postMessage(JSON.stringify({
+                    event: 'infoDelivery', info: { currentTime: mediaTime, duration: 8, playerState: playing ? 1 : 2 }
+                }), '*'), { playing, mediaTime });
+                await expect.poll(() => page.evaluate(() => window.__OVERLAY_YOUTUBE_COMMANDS__.filter(command => command.func === 'seekTo').at(-1)?.args[0])).toBe(correctedTime);
+            }
+            await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', staysPlaying ? 'pause' : 'play');
+            expect(errors).toEqual([]);
+        });
+    }
+
+    test(`highlight playback cues, stops, restarts, shares, and exits for ${provider}`, async ({ page, baseURL }) => {
+        const errors = collectPageErrors(page);
+        await page.addInitScript((recorded) => {
+            window.__OVERLAY_RECORDED_VIDEO__ = recorded;
+            window.__OVERLAY_COMPLETED_GAME__ = true;
+            window.__CLIP_SHARES__ = [];
+            Object.defineProperty(navigator, 'share', { value: async (data) => window.__CLIP_SHARES__.push(data) });
+        }, provider === 'recorded');
+        await stubRealOverlayModules(page);
+        if (provider === 'recorded') {
+            const video = readFileSync(new URL('../fixtures/overlay-highlight.mp4', import.meta.url));
+            await page.route('**/overlay-recording-fixture.mp4', (route) => {
+                const range = route.request().headers().range;
+                const start = Number(range?.match(/bytes=(\d+)-/)?.[1] || 0);
+                return route.fulfill({
+                    status: range ? 206 : 200,
+                    contentType: 'video/mp4',
+                    headers: { 'Accept-Ranges': 'bytes', ...(range ? { 'Content-Range': `bytes ${start}-${video.length - 1}/${video.length}` } : {}) },
+                    body: video.subarray(start)
+                });
+            });
+        } else {
+            await stubYouTubeEmbed(page, { duration: 8 });
+        }
+        await page.goto(`${baseURL}/live-game-overlay.html#teamId=team-1&gameId=game-1&replay=true&clipStart=2000&clipEnd=4000`);
+        expect(errors).toEqual([]);
+        await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 0:02–0:04');
+        await expect(page.locator('#replay-current')).toHaveText('0:02');
+        await expect(page.locator('#replay-progress')).toHaveValue('0');
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
+        if (provider === 'recorded') {
+            await expect.poll(() => page.locator('#overlay-recorded-video').evaluate(v => v.currentTime)).toBeCloseTo(2, 1);
+            expect(await page.locator('#overlay-recorded-video').evaluate(v => v.paused)).toBe(true);
+        }
+        await page.locator('#replay-play').click();
+        await expect(page.locator('#replay-progress')).toHaveValue('100');
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
+        if (provider === 'recorded') {
+            expect(await page.locator('#overlay-recorded-video').evaluate(v => ({ time: v.currentTime, paused: v.paused })))
+                .toEqual({ time: 4, paused: true });
+        }
+        await page.getByRole('button', { name: 'Replay highlight', exact: true }).click();
+        await expect(page.locator('#replay-progress')).not.toHaveValue('100');
+        await page.locator('#replay-play').click();
+        await page.locator('#replay-progress').fill('50');
+        await expect(page.locator('#replay-current')).toHaveText('0:03');
+        await page.locator('#share-game').click();
+        await expect.poll(() => page.evaluate(() => window.__CLIP_SHARES__.length)).toBe(1);
+        const shared = new URL(await page.evaluate(() => window.__CLIP_SHARES__[0].url));
+        expect(shared.searchParams.get('clipStart')).toBe('2000');
+        expect(shared.searchParams.get('clipEnd')).toBe('4000');
+        await page.getByRole('button', { name: 'Watch full game', exact: true }).click();
+        await expect(page.locator('#replay-clip')).toBeHidden();
+        expect(page.url()).not.toContain('clipStart');
+        expect(page.url()).not.toContain('clipEnd');
+        expect(page.url()).toContain('teamId=team-1');
+        expect(page.url()).toContain('gameId=game-1');
+        await page.locator('#share-game').click();
+        const full = new URL(await page.evaluate(() => window.__CLIP_SHARES__[1].url));
+        expect(full.searchParams.has('clipStart')).toBe(false);
+        expect(full.searchParams.has('clipEnd')).toBe(false);
+        expect(errors).toEqual([]);
+    });
+}
+
+for (const [endMs, playerState] of [3000, 4000].flatMap(endMs => [1, 2].map(playerState => [endMs, playerState]))) {
+    test(`restarting a highlight ignores a delayed YouTube acknowledgement at the old end (end=${endMs}, state=${playerState})`, async ({ page, baseURL }) => {
+        const errors = collectPageErrors(page);
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page, { duration: 8 });
+        await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&clipStart=2000&clipEnd=${endMs}`);
+        expect(errors).toEqual([]);
+        await expect(page.locator('#replay-clip-label')).toHaveText(`Highlight · 0:02–0:0${endMs / 1000}`);
+        await page.locator('#replay-progress').fill('100');
+        await page.getByRole('button', { name: 'Replay highlight', exact: true }).click();
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+        const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
+        await frame.evaluate(({ endMs, playerState }) => parent.postMessage(JSON.stringify({
+            event: 'infoDelivery', info: { currentTime: endMs / 1000, duration: 8, playerState }
+        }), '*'), { endMs, playerState });
+        await page.waitForTimeout(50);
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+        await expect(page.locator('#replay-progress')).not.toHaveValue('100');
+        expect(errors).toEqual([]);
+    });
+}
+
+for (const state of ['pending', 'invalid', 'unavailable']) {
+    test(`sharing a ${state} highlight preserves its range until explicit full-game exit`, async ({ page, baseURL }) => {
+        const errors = collectPageErrors(page);
+        await page.addInitScript((state) => {
+            window.__OVERLAY_COMPLETED_GAME__ = true;
+            window.__OVERLAY_NO_RESOLVED_VIDEO__ = state === 'unavailable';
+            window.__OVERLAY_NO_PUBLIC_VIDEO__ = state === 'unavailable';
+            window.__CLIP_SHARES__ = [];
+            Object.defineProperty(navigator, 'share', { value: async (data) => window.__CLIP_SHARES__.push(data) });
+        }, state);
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page, { duration: state === 'pending' ? null : 8 });
+        const end = state === 'invalid' ? '9000' : '4000';
+        await page.goto(`${baseURL}/live-game-overlay.html#teamId=team-1&gameId=game-1&replay=true&clipStart=2000&clipEnd=${end}`);
+        expect(errors).toEqual([]);
+        await expect(page.locator('#replay-clip-label')).toContainText(
+            state === 'pending' ? 'Loading highlight' : state === 'invalid' ? 'outside the available recording' : 'unavailable'
+        );
+        await page.locator('#share-game').click();
+        await expect.poll(() => page.evaluate(() => window.__CLIP_SHARES__.length)).toBe(1);
+        const shared = new URL(await page.evaluate(() => window.__CLIP_SHARES__[0].url));
+        expect(shared.searchParams.get('clipStart')).toBe('2000');
+        expect(shared.searchParams.get('clipEnd')).toBe(end);
+        expect(shared.searchParams.get('teamId')).toBe('team-1');
+        expect(shared.searchParams.get('gameId')).toBe('game-1');
+        await page.getByRole('button', { name: 'Watch full game', exact: true }).click();
+        await page.locator('#share-game').click();
+        await expect.poll(() => page.evaluate(() => window.__CLIP_SHARES__.length)).toBe(2);
+        const full = new URL(await page.evaluate(() => window.__CLIP_SHARES__[1].url));
+        expect(full.searchParams.has('clipStart')).toBe(false);
+        expect(full.searchParams.has('clipEnd')).toBe(false);
+        expect(errors).toEqual([]);
+    });
+}
+
+test('invalid highlight requires an intentional full-game exit', async ({ page, baseURL }) => {
+    const errors = collectPageErrors(page);
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page, { duration: 8 });
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&clipStart=6000&clipEnd=9000`);
+    expect(errors).toEqual([]);
+    await expect(page.locator('#replay-clip-label')).toContainText('outside the available recording');
+    await expect(page.locator('#replay-play')).toBeDisabled();
+    await page.getByRole('button', { name: 'Watch full game', exact: true }).click();
+    await expect(page.locator('#replay-play')).toBeEnabled();
+    expect(errors).toEqual([]);
+});
+
+test('highlight score and plays use absolute recording time', async ({ page, baseURL }) => {
+    const errors = collectPageErrors(page);
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page, { duration: 800 });
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true&clipStart=340000&clipEnd=360000`);
+    expect(errors).toEqual([]);
+    await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 5:40–6:00');
+    await expect(page.locator('#home-score')).toHaveText('0');
+    await page.locator('#replay-progress').fill('50');
+    await expect(page.locator('#replay-current')).toHaveText('5:50');
+    await expect(page.locator('#home-score')).toHaveText('1');
+    await expect(page.locator('#event-list')).toContainText('Lane opens the replay scoring');
+    await expect(page.locator('#event-list')).not.toContainText('Lane scores the replay winner');
+    await page.locator('#replay-progress').fill('0');
+    await expect(page.locator('#home-score')).toHaveText('0');
+    expect(errors).toEqual([]);
+});
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 844, height: 390 }]) {
+    test(`highlight controls remain usable at ${viewport.width}x${viewport.height}`, async ({ page, baseURL }, testInfo) => {
+        const errors = collectPageErrors(page);
+        await page.setViewportSize(viewport);
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page, { duration: 8 });
+        await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&clipStart=2000&clipEnd=4000`);
+        expect(errors).toEqual([]);
+        await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 0:02–0:04');
+        await expect(page.locator('#replay-full-game')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('#replay-progress')).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('#hero-event')).toBeHidden();
+        const layout = await getResponsiveLayout(page);
+        expectLayoutInsideViewport(layout);
+        expect(rectanglesOverlap(layout.score, layout.replay)).toBe(false);
+        expect(rectanglesOverlap(layout.dock, layout.replay)).toBe(false);
+        await page.screenshot({ path: testInfo.outputPath('highlight.png') });
+        await page.locator('#replay-full-game').focus();
+        await page.keyboard.press('Enter');
+        await expect(page.locator('#replay-play')).toBeFocused();
+        await expect(page.locator('#replay-clip')).toBeHidden();
         expect(errors).toEqual([]);
     });
 }

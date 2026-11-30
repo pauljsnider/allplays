@@ -346,10 +346,10 @@
     </div>
 
     <script type="module">
-        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443383';
-        import { checkAuth } from './js/auth.js?v=4433211';
-        import { getTeam, getUserProfile, getPlayers, getGames, getGameEvents, getAggregatedStatsForGames, getChatConversations, upsertChatConversation, repairLegacyDirectConversation, getChatMessages, postChatMessage, editChatMessage, deleteChatMessage, getTeamEmailDrafts, saveTeamEmailDraft, getTeamEmailTemplates, saveTeamEmailTemplate, deleteTeamEmailTemplate, canAccessTeamChat, canModerateChat, updateChatLastRead, subscribeToChatMessages, sendTeamEmail, getSentTeamEmails, uploadChatImage, deleteUploadedChatAttachments, toggleChatReaction } from './js/db.js?v=4433207';
-        import { DEFAULT_TEAM_CONVERSATION_ID, buildDefaultTeamConversation, getConversationDisplayName, isDefaultTeamConversation } from './js/team-chat-conversations.js?v=2';
+        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443393';
+        import { checkAuth } from './js/auth.js?v=4433222';
+        import { getTeam, getUserProfile, getPlayers, getGames, getGameEvents, getAggregatedStatsForGames, getChatConversations, upsertChatConversation, repairLegacyDirectConversation, getChatMessages, postChatMessage, editChatMessage, deleteChatMessage, getTeamEmailDrafts, saveTeamEmailDraft, getTeamEmailTemplates, saveTeamEmailTemplate, deleteTeamEmailTemplate, canAccessTeamChat, canModerateChat, updateChatLastRead, subscribeToChatMessages, sendTeamEmail, getSentTeamEmails, uploadChatImage, deleteUploadedChatAttachments, toggleChatReaction } from './js/db.js?v=4433217';
+        import { DEFAULT_TEAM_CONVERSATION_ID, buildDefaultTeamConversation, getConversationDisplayName, isDefaultTeamConversation } from './js/team-chat-conversations.js?v=3';
         import { shouldUpdateChatLastRead, shouldRetryChatLastReadOnViewReturn } from './js/team-chat-last-read.js?v=3';
         import {
             MAX_CHAT_MEDIA_SIZE,
@@ -360,10 +360,9 @@
             getChatMediaActionState,
             getChatMediaDownloadName
         } from './js/team-chat-media.js?v=3';
-        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443358';
-        import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=1';
-        import { functions, httpsCallable } from './js/firebase.js?v=33';
-        import { getAI, getGenerativeModel, GoogleAIBackend } from './js/vendor/firebase-ai.js';
+        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443368';
+        import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=3';
+        import { functions, httpsCallable } from './js/firebase.js?v=4433197';
         import { getApp } from './js/vendor/firebase-app.js';
 
         const sendAuthorizedDirectMessageCallable = httpsCallable(functions, 'sendAuthorizedDirectMessage');
@@ -2611,6 +2610,9 @@
         }
 
         async function getAiModel() {
+            if (aiModelCache) return aiModelCache;
+            const { getAI, getGenerativeModel, GoogleAIBackend } = await import('./js/firebase-ai.js?v=1');
+            // Concurrent requests may have initialized the model during import.
             if (aiModelCache) return aiModelCache;
             const firebaseApp = getApp();
             const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });

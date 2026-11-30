@@ -166,7 +166,8 @@ const {
   buildGameReportShareMetadata,
   buildLiveGameShareHtml,
   buildLiveGameShareMetadata,
-  buildLiveGameShareParams
+  buildLiveGameShareParams,
+  resolveLiveGameShareViewer
 } = require('./live-game-share-preview-core.cjs');
 const {
   buildPlayerShareHtml,
@@ -380,6 +381,7 @@ const {
 } = require('./friend-invite-redemption-core.cjs');
 const { hasTeamAdminAccess } = require('./team-admin-access-core.cjs');
 const { createRedeemAdminInviteHandler } = require('./admin-invite-redemption-core.cjs');
+const { createRedeemParentInviteHandler } = require('./parent-invite-redemption-core.cjs');
 const {
   serializeManagedTeamDocument,
   serializeManagedTeamProfile,
@@ -507,7 +509,7 @@ const {
   appendUniqueValue,
   buildAutoAcceptedParentLink
 } = require('./parent-invite-auto-link-core.cjs');
-const { resolveAuthenticatedFamilyInviteEmail } = require('./family-invite-identity-core.cjs');
+const { resolveAuthenticatedFamilyInviteIdentity } = require('./family-invite-identity-core.cjs');
 const { createParentInviteHandler } = require('./parent-invite-creation-core.cjs');
 const { createCoParentInviteHandler } = require('./co-parent-invite-core.cjs');
 const { createNativeWebAuthTokenHandler } = require('./native-web-auth-token-core.cjs');
@@ -4273,9 +4275,10 @@ const autoAcceptParentInviteHandler = createAutoAcceptParentInviteHandler({
 
 const inviteEmailOnCreateHandler = createInviteEmailOnCreateHandler({
   shouldQueueInviteEmail: shouldQueueInviteEmailOnCreate,
-  autoLinkParentInvite: (codeId, generatedBy) => autoAcceptParentInviteHandler(
+  getIssuerAuthUser: (uid) => admin.auth().getUser(uid),
+  autoLinkParentInvite: (codeId, context) => autoAcceptParentInviteHandler(
     { codeId },
-    { auth: { uid: generatedBy, token: {} } }
+    context
   ),
   loadLatestInvite: async (snapshot) => {
     const latestSnapshot = await snapshot.ref.get();
@@ -5274,143 +5277,31 @@ const createCoParentInviteCallableHandler = createCoParentInviteHandler({
 
 exports.createCoParentInvite = functions.https.onCall(createCoParentInviteCallableHandler);
 
-function assertFamilyInviteRecipientEmail(codeData, signedInEmail) {
+function assertFamilyInviteRecipientEmail(codeData, signedInEmail, emailVerified) {
   const invitedEmail = normalizeParentInviteEmail(codeData?.email);
-  if (invitedEmail && !signedInEmail) {
+  if (invitedEmail && signedInEmail && invitedEmail !== signedInEmail) {
+    throw new functions.https.HttpsError('permission-denied', `This invite was sent to ${invitedEmail}. Sign in with that email to accept it.`);
+  }
+  if (invitedEmail && (!signedInEmail || emailVerified !== true)) {
     throw new functions.https.HttpsError(
       'permission-denied',
       'Verify your email before accepting this family invite.',
       { reason: 'email-verification-required' }
     );
   }
-  if (invitedEmail && invitedEmail !== signedInEmail) {
-    throw new functions.https.HttpsError('permission-denied', `This invite was sent to ${invitedEmail}. Sign in with that email to accept it.`);
-  }
 }
 
-exports.redeemParentInvite = functions.https.onCall(async (data, context) => {
-  if (!context.auth?.uid) {
-    throw new functions.https.HttpsError('unauthenticated', 'Sign in before accepting a parent invite.');
-  }
-
-  const userId = normalizeFirestoreId(data?.userId || context.auth.uid, 'userId');
-  if (userId !== context.auth.uid) {
-    throw new functions.https.HttpsError('permission-denied', 'You can only accept an invite for your own account.');
-  }
-
-  const code = String(data?.code || '').trim().toUpperCase();
-  if (!code) {
-    throw new functions.https.HttpsError('invalid-argument', 'Access code is required.');
-  }
-
-  const signedInEmail = await resolveAuthenticatedFamilyInviteEmail({
-    auth: context.auth,
-    getUser: (uid) => admin.auth().getUser(uid)
-  });
-
-  const codeQuerySnap = await firestore.collection('accessCodes').where('code', '==', code).limit(1).get();
-  if (codeQuerySnap.empty) {
-    throw new functions.https.HttpsError('not-found', 'Parent invite could not be found.');
-  }
-
-  const codeRef = codeQuerySnap.docs[0].ref;
-  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail);
-  let responsePayload = null;
-
-  await firestore.runTransaction(async (transaction) => {
-    const latestCodeSnap = await transaction.get(codeRef);
-    if (!latestCodeSnap.exists) {
-      throw new functions.https.HttpsError('not-found', 'Parent invite could not be found.');
-    }
-
-    const codeData = latestCodeSnap.data() || {};
-    if (codeData.type !== 'parent_invite') {
-      throw new functions.https.HttpsError('failed-precondition', 'Not a parent invite code.');
-    }
-    if (codeData.used || codeData.revoked === true || codeData.status === 'removed') {
-      throw new functions.https.HttpsError('failed-precondition', 'Parent invite is no longer available.');
-    }
-    if (isParentInviteExpired(codeData.expiresAt)) {
-      throw new functions.https.HttpsError('failed-precondition', 'Parent invite has expired.');
-    }
-
-    assertFamilyInviteRecipientEmail(codeData, signedInEmail);
-
-    const teamId = normalizeFirestoreId(codeData.teamId, 'teamId');
-    const playerId = normalizeFirestoreId(codeData.playerId, 'playerId');
-    const userRef = firestore.doc(`users/${userId}`);
-    const teamRef = firestore.doc(`teams/${teamId}`);
-    const playerRef = firestore.doc(`teams/${teamId}/players/${playerId}`);
-    const privateProfileRef = firestore.doc(`teams/${teamId}/players/${playerId}/private/profile`);
-    const publicProfileRef = firestore.doc(`publicUserProfiles/${userId}`);
-
-    const [teamSnap, playerSnap, userSnap] = await Promise.all([
-      transaction.get(teamRef),
-      transaction.get(playerRef),
-      transaction.get(userRef)
-    ]);
-
-    if (!teamSnap.exists) {
-      throw new functions.https.HttpsError('not-found', 'Team not found.');
-    }
-    if (!playerSnap.exists) {
-      throw new functions.https.HttpsError('not-found', 'Player not found.');
-    }
-
-    const team = { id: teamSnap.id, ...(teamSnap.data() || {}) };
-    const player = { id: playerSnap.id, ...(playerSnap.data() || {}) };
-    const userData = userSnap.exists ? userSnap.data() || {} : {};
-    const parentLink = buildAutoAcceptedParentLink({ codeData: { ...codeData, teamId, playerId }, team, player });
-    const playerKey = `${teamId}::${playerId}`;
-    const now = admin.firestore.Timestamp.now();
-    const nextUserData = {
-      ...userData,
-      parentOf: appendUniqueParentLink(userData.parentOf, parentLink),
-      parentTeamIds: appendUniqueValue(userData.parentTeamIds, teamId),
-      parentPlayerKeys: appendUniqueValue(userData.parentPlayerKeys, playerKey),
-      roles: appendUniqueValue(userData.roles, 'parent')
-    };
-
-    transaction.set(userRef, {
-      parentOf: nextUserData.parentOf,
-      parentTeamIds: nextUserData.parentTeamIds,
-      parentPlayerKeys: nextUserData.parentPlayerKeys,
-      roles: nextUserData.roles
-    }, { merge: true });
-
-    transaction.set(publicProfileRef, buildTrustedPublicUserProfileProjectionPayload(nextUserData, {
-      trustedEmail: signedInEmail || null
-    }), { merge: true });
-
-    transaction.set(privateProfileRef, {
-      parents: admin.firestore.FieldValue.arrayUnion({
-        userId,
-        email: codeData.email || signedInEmail || 'pending',
-        relation: codeData.relation || null,
-        addedAt: now
-      })
-    }, { merge: true });
-
-    transaction.update(codeRef, {
-      used: true,
-      usedBy: userId,
-      usedAt: now,
-      status: 'accepted'
-    });
-
-    responsePayload = {
-      success: true,
-      codeId: latestCodeSnap.id,
-      teamId,
-      teamName: parentLink.teamName,
-      playerId,
-      playerName: parentLink.playerName,
-      playerNum: parentLink.playerNumber
-    };
-  });
-
-  return responsePayload;
+const redeemParentInviteHandler = createRedeemParentInviteHandler({
+  firestore,
+  getAuthUser: (uid) => admin.auth().getUser(uid),
+  getTimestamp: () => admin.firestore.Timestamp.now(),
+  arrayUnion: (value) => admin.firestore.FieldValue.arrayUnion(value),
+  HttpsError: functions.https.HttpsError,
+  normalizeFirestoreId,
+  buildPublicProfilePayload: buildTrustedPublicUserProfileProjectionPayload
 });
+
+exports.redeemParentInvite = functions.https.onCall(redeemParentInviteHandler);
 
 exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => {
   if (!context.auth?.uid) {
@@ -5427,7 +5318,7 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
     throw new functions.https.HttpsError('invalid-argument', 'Access code is required.');
   }
 
-  const signedInEmail = await resolveAuthenticatedFamilyInviteEmail({
+  const { email: signedInEmail, emailVerified } = await resolveAuthenticatedFamilyInviteIdentity({
     auth: context.auth,
     getUser: (uid) => admin.auth().getUser(uid)
   });
@@ -5438,7 +5329,7 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
   }
 
   const codeRef = codeQuerySnap.docs[0].ref;
-  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail);
+  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail, emailVerified);
   let responsePayload = null;
 
   await firestore.runTransaction(async (transaction) => {
@@ -5458,7 +5349,7 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
       throw new functions.https.HttpsError('failed-precondition', 'Household invite has expired.');
     }
 
-    assertFamilyInviteRecipientEmail(codeData, signedInEmail);
+    assertFamilyInviteRecipientEmail(codeData, signedInEmail, emailVerified);
 
     const teamId = normalizeFirestoreId(codeData.teamId, 'teamId');
     const playerId = normalizeFirestoreId(codeData.playerId, 'playerId');
@@ -5723,7 +5614,7 @@ exports.redeemCoParentInvite = functions.https.onCall(async (data, context) => {
     throw new functions.https.HttpsError('invalid-argument', 'Access code is required.');
   }
 
-  const signedInEmail = await resolveAuthenticatedFamilyInviteEmail({
+  const { email: signedInEmail, emailVerified } = await resolveAuthenticatedFamilyInviteIdentity({
     auth: context.auth,
     getUser: (uid) => admin.auth().getUser(uid)
   });
@@ -5734,7 +5625,7 @@ exports.redeemCoParentInvite = functions.https.onCall(async (data, context) => {
   }
 
   const codeRef = codeQuerySnap.docs[0].ref;
-  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail);
+  assertFamilyInviteRecipientEmail(codeQuerySnap.docs[0].data() || {}, signedInEmail, emailVerified);
   let responsePayload = null;
 
   await firestore.runTransaction(async (transaction) => {
@@ -5754,7 +5645,7 @@ exports.redeemCoParentInvite = functions.https.onCall(async (data, context) => {
       throw new functions.https.HttpsError('failed-precondition', 'Co-parent invite has expired.');
     }
 
-    assertFamilyInviteRecipientEmail(codeData, signedInEmail);
+    assertFamilyInviteRecipientEmail(codeData, signedInEmail, emailVerified);
 
     const teamId = normalizeFirestoreId(codeData.teamId, 'teamId');
     const playerId = normalizeFirestoreId(codeData.playerId, 'playerId');
@@ -11957,7 +11848,7 @@ function buildNotificationLink({ category, teamId, gameId, eventId = null, batch
     return buildAppUrl(route, conversationId ? { conversationId } : {});
   }
   if (category === 'liveScore' && gameId) {
-    return `https://allplays.ai/live-game.html?teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(gameId)}`;
+    return `https://allplays.ai/live-game-overlay.html?teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(gameId)}`;
   }
   if (category === 'rsvp') {
     if (teamId && gameId) {
@@ -22080,8 +21971,10 @@ exports.liveGameSharePreview = functions
         overlay: req.query?.overlay
       });
       const query = shareParams.toString();
-      const useDiamondViewer = game.trackingEngine === 'diamond-v2';
-      const viewerPath = useDiamondViewer ? 'live-game-diamond-v2.html' : 'live-game.html';
+      const viewerPath = resolveLiveGameShareViewer({
+        trackingEngine: game.trackingEngine,
+        overlay: shareParams.get('overlay')
+      });
       const redirectUrl = `https://allplays.ai/${viewerPath}?${query}`;
       const shareUrl = `${PUBLIC_SHARE_PREVIEW_ORIGIN}/watch?${query}`;
       const hasHighlightRange = shareParams.has('clipStart') && shareParams.has('clipEnd');

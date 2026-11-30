@@ -114,6 +114,7 @@ export function limit(count) { return count; }
 export function writeBatch() { return { set() {}, update() {}, delete() {}, commit: async () => {} }; }
 export function doc(_db, path) { return { path }; }
 export async function setDoc() {}
+export async function runTransaction() { throw new Error('Unexpected transaction in boot-only fixture'); }
 export async function addDoc() { return { id: 'event-1' }; }
 export function onSnapshot() { return () => {}; }
 export function orderBy() { return {}; }
@@ -154,7 +155,7 @@ test.beforeEach(async ({ page }) => {
         contentType: 'application/javascript',
         body: "export function serverTimestamp() { return 'server-timestamp'; }"
     }));
-    await page.route(/\/js\/vendor\/firebase-ai\.js$/, (route) => route.fulfill({
+    await page.route(/\/js\/firebase-ai\.js(?:\?v=\d+)?$/, (route) => route.fulfill({
         status: 200,
         contentType: 'application/javascript',
         body: 'export class GoogleAIBackend {} export const Schema = {}; export function getAI() { return {}; } export function getGenerativeModel() { return {}; }'
