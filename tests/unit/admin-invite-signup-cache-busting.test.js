@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 
 function collectVersionedSourceFiles(dir, root = dir) {
     const ignoredDirs = new Set([
+        '.agents',
         '.claude',
         '.git',
         '_temp',

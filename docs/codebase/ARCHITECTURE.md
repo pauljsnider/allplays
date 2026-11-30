@@ -69,7 +69,7 @@ it must not become an application-data bypass.
 | React legacy adapters | Compatibility translation | A second independent source of business truth | `apps/app/src/lib/adapters/` |
 | Firebase rules | Authorization and write validation | Presentation policy | `firestore.rules`, `storage.rules` |
 | Firebase Functions | Privileged triggers, email, payments, external services | Browser-only UI state | `functions/index.js` |
-| MCP service | Read-only user-scoped tools and OAuth grants | Service-credentialed app reads | `services/chatgpt-mcp/src/` |
+| MCP service | User-scoped read tools, app-confirmed write-review requests, and OAuth grants | Service-credentialed app reads or direct in-chat mutations | `services/chatgpt-mcp/src/`, `WRITE_WORKFLOWS.md` |
 | Staging scripts | Reproducible static/deploy artifacts | Production credential acquisition | `scripts/stage-pages-bundle.mjs` |
 | Trusted deploy jobs | Artifact verification, OIDC, exact-target deploy | Execution of untrusted PR code | Trusted workflow files |
 
