@@ -10,17 +10,17 @@ describe('RSVP precedence cache delivery', () => {
         const dbSource = readRepoFile('js/db.js');
         const breakdownSource = readRepoFile('js/game-day-rsvp-breakdown.js');
         const runtimeSources = {
-            'accept-invite.html': 'db.js?v=4433215',
-            'calendar.html': 'db.js?v=4433215',
-            'edit-schedule.html': 'db.js?v=4433215',
-            'game-day.html': 'db.js?v=4433215',
-            'login.html': 'db.js?v=4433215',
-            'parent-dashboard.html': 'db.js?v=4433215',
-            'team.html': 'db.js?v=4433215',
-            'team-chat.html': 'db.js?v=4433215',
-            'js/auth.js': 'db.js?v=4433215',
-            'profile.html': 'db.js?v=4433215',
-            'js/team-media.js': 'db.js?v=4433215'
+            'accept-invite.html': 'db.js?v=4433217',
+            'calendar.html': 'db.js?v=4433217',
+            'edit-schedule.html': 'db.js?v=4433217',
+            'game-day.html': 'db.js?v=4433217',
+            'login.html': 'db.js?v=4433217',
+            'parent-dashboard.html': 'db.js?v=4433217',
+            'team.html': 'db.js?v=4433217',
+            'team-chat.html': 'db.js?v=4433217',
+            'js/auth.js': 'db.js?v=4433217',
+            'profile.html': 'db.js?v=4433217',
+            'js/team-media.js': 'db.js?v=4433217'
         };
 
         for (const [path, expectedVersion] of Object.entries(runtimeSources)) {
@@ -33,18 +33,18 @@ describe('RSVP precedence cache delivery', () => {
 
     it('versions every deployed auth consumer after auth adopts the fresh db key', () => {
         const authConsumers = {
-            'scripts/build-help-workflow-html-loop.mjs': 'auth.js?v=4433220',
-            'accept-invite.html': 'auth.js?v=4433220',
-            'dashboard.html': 'auth.js?v=4433220',
-            'edit-team.html': 'auth.js?v=4433220',
-            'login.html': 'auth.js?v=4433220',
-            'profile.html': 'auth.js?v=4433220',
-            'parent-dashboard.html': 'auth.js?v=4433220',
-            'js/admin.js': 'auth.js?v=4433220',
-            'js/live-game.js': 'auth.js?v=4433220',
-            'js/live-tracker.js': 'auth.js?v=4433220',
-            'js/team-media.js': 'auth.js?v=4433220',
-            'js/utils.js': 'auth.js?v=4433220'
+            'scripts/build-help-workflow-html-loop.mjs': 'auth.js?v=4433222',
+            'accept-invite.html': 'auth.js?v=4433222',
+            'dashboard.html': 'auth.js?v=4433222',
+            'edit-team.html': 'auth.js?v=4433222',
+            'login.html': 'auth.js?v=4433222',
+            'profile.html': 'auth.js?v=4433222',
+            'parent-dashboard.html': 'auth.js?v=4433222',
+            'js/admin.js': 'auth.js?v=4433222',
+            'js/live-game.js': 'auth.js?v=4433222',
+            'js/live-tracker.js': 'auth.js?v=4433222',
+            'js/team-media.js': 'auth.js?v=4433222',
+            'js/utils.js': 'auth.js?v=4433222'
         };
 
         for (const [path, expectedVersion] of Object.entries(authConsumers)) {
@@ -55,25 +55,25 @@ describe('RSVP precedence cache delivery', () => {
     it('propagates fresh keys through cached wrapper and shared utility entry modules', () => {
         const consumerVersions = {
             'admin.html': 'js/admin.js?v=443370',
-            'certificates.html': 'js/certificates/studio.js?v=443385',
+            'certificates.html': 'js/certificates/studio.js?v=443387',
             'live-game.html': 'js/live-game.js?v=443384',
             'live-tracker.html': 'js/live-tracker.js?v=443342',
-            'team-fees.html': 'js/team-fees-admin.js?v=443381',
+            'team-fees.html': 'js/team-fees-admin.js?v=443383',
             'team-media.html': 'js/team-media.js?v=44552',
             'track-basketball.html': 'js/track-basketball.js?v=443338',
-            'tracking-items.html': 'js/tracking-items-admin.js?v=443379',
-            'team.html': 'js/team-staff-permissions.js?v=443364',
-            'game-day.html': 'js/team-admin-banner.js?v=443366'
+            'tracking-items.html': 'js/tracking-items-admin.js?v=443381',
+            'team.html': 'js/team-staff-permissions.js?v=443366',
+            'game-day.html': 'js/team-admin-banner.js?v=443368'
         };
 
         for (const [path, expectedVersion] of Object.entries(consumerVersions)) {
             expect(readRepoFile(path)).toContain(expectedVersion);
         }
 
-        expect(readRepoFile('js/utils.js')).toContain("import('./global-search.js?v=443372')");
-        expect(readRepoFile('js/db.js')).toContain("from './utils.js?v=443391';");
-        expect(readRepoFile('parent-dashboard.html')).toContain('js/utils.js?v=443391');
-        expect(readRepoFile('js/live-game.js')).toContain("from './live-game-state.js?v=63';");
+        expect(readRepoFile('js/utils.js')).toContain("import('./global-search.js?v=443374')");
+        expect(readRepoFile('js/db.js')).toContain("from './utils.js?v=443393';");
+        expect(readRepoFile('parent-dashboard.html')).toContain('js/utils.js?v=443393');
+        expect(readRepoFile('js/live-game.js')).toContain("from './live-game-state.js?v=65';");
     });
 
     it('guards the shared utils cache key and all of its production consumers', () => {
