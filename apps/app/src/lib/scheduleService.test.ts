@@ -1699,7 +1699,7 @@ describe('linked parent team schedule access (#5247)', () => {
     }[teamId] || null) as any);
     vi.mocked(getDoc).mockImplementation(async (ref: any) => {
       if (ref?.path === 'teams/sun-devils/players/will-1') {
-        return playerSnapshot('will-1', { name: 'Will Snider', active: true }) as any;
+        return playerSnapshot('will-1', { name: 'Will Snider', active: true, parents: [{ userId: 'parent-1' }] }) as any;
       }
       if (ref?.path === 'teams/wildcats/players/madison-1') {
         return playerSnapshot('madison-1', { name: 'Madison Snider', active: true }) as any;
