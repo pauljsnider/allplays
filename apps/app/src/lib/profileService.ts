@@ -4,6 +4,7 @@ import {
   generateAccessCode,
   getNotificationPreferencesForTeam,
   getParentTeams,
+  getPlayers,
   getUserAccessCodes,
   getUserAccessCodesPage,
   getUserProfile,
@@ -22,7 +23,6 @@ import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeR
 import { captureHandledAppError, createAppTimer } from './telemetry';
 import { getFriendInviteTargetError } from './friendInviteCapabilities';
 import { raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
-import { getPlayers } from './adapters/legacyPlayerDb';
 import {
   getParentScopeLinkKeys,
   mergeParentAccessUser,

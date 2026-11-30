@@ -360,6 +360,10 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
                     };
                 }
 
+                export async function hydrateParentAccessUser(user) {
+                    return user;
+                }
+
                 export async function acquireProfilePhoto() {
                     return new File(['native-photo'], 'native-camera.jpg', { type: 'image/jpeg' });
                 }

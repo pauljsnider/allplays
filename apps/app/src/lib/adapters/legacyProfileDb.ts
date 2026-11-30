@@ -4,6 +4,7 @@ import {
   generateAccessCode as legacyGenerateAccessCode,
   getNotificationPreferencesForTeam as legacyGetNotificationPreferencesForTeam,
   getParentTeams as legacyGetParentTeams,
+  getPlayers as legacyGetPlayers,
   getUserAccessCodes as legacyGetUserAccessCodes,
   getUserAccessCodesPage as legacyGetUserAccessCodesPage,
   getUserProfile as legacyGetUserProfile,
@@ -24,6 +25,7 @@ export const createAccountMergeRequest = legacyCreateAccountMergeRequest as (...
 export const generateAccessCode = legacyGenerateAccessCode as (...args: any[]) => any;
 export const getNotificationPreferencesForTeam = legacyGetNotificationPreferencesForTeam as (...args: any[]) => Promise<any>;
 export const getParentTeams = legacyGetParentTeams as (...args: any[]) => Promise<any>;
+export const getPlayers = legacyGetPlayers as (...args: any[]) => Promise<any[]>;
 export const getUserAccessCodes = legacyGetUserAccessCodes as (...args: any[]) => Promise<any>;
 export const getUserAccessCodesPage = legacyGetUserAccessCodesPage as (...args: any[]) => Promise<any>;
 export const getUserProfile = legacyGetUserProfile as (...args: any[]) => Promise<any>;
