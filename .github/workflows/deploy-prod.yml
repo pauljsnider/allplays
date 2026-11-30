@@ -1030,6 +1030,8 @@ jobs:
             "$FIREBASE_PRODUCTION_BUNDLE/_migration/firebase-admin-credential.mjs"
           cp scripts/extract-production-functions-handoff.py "$FIREBASE_PRODUCTION_BUNDLE/context/"
           cp scripts/verify-native-web-auth-iam.mjs "$FIREBASE_PRODUCTION_BUNDLE/context/"
+          cp scripts/verify-firebase-application-deployment.mjs "$FIREBASE_PRODUCTION_BUNDLE/context/"
+          cp scripts/verify-firebase-functions-deploy-log.mjs "$FIREBASE_PRODUCTION_BUNDLE/context/"
 
       - name: Install isolated Firebase deploy CLI without OIDC or lifecycle scripts
         run: |
@@ -1068,6 +1070,8 @@ jobs:
     needs: prepare-deploy
     if: "!cancelled() && needs.prepare-deploy.result == 'success'"
     runs-on: ubuntu-latest
+    outputs:
+      application_verified: ${{ steps.firebase_application.outputs.application_verified }}
     environment: production
     permissions:
       actions: read
@@ -1139,6 +1143,10 @@ jobs:
           test ! -L "$bundle/context/extract-production-functions-handoff.py"
           test -f "$bundle/context/verify-native-web-auth-iam.mjs"
           test ! -L "$bundle/context/verify-native-web-auth-iam.mjs"
+          test -f "$bundle/context/verify-firebase-application-deployment.mjs"
+          test ! -L "$bundle/context/verify-firebase-application-deployment.mjs"
+          test -f "$bundle/context/verify-firebase-functions-deploy-log.mjs"
+          test ! -L "$bundle/context/verify-firebase-functions-deploy-log.mjs"
           test -f "$bundle/_migration/backfill-admin-user-search-index.mjs"
           test ! -L "$bundle/_migration/backfill-admin-user-search-index.mjs"
           test -f "$bundle/_migration/backfill-legacy-team-owner-ids.mjs"
@@ -1177,6 +1185,16 @@ jobs:
           printf '%s  %s\n' \
             "$expected_native_web_auth_iam_verifier_sha256" \
             "$bundle/context/verify-native-web-auth-iam.mjs" \
+            | sha256sum --check --strict -
+          expected_firebase_application_verifier_sha256='171f06ac35334bbf076bd46a5294d707763cf91d6b3dbac8ba65d68afdd8f78f'
+          printf '%s  %s\n' \
+            "$expected_firebase_application_verifier_sha256" \
+            "$bundle/context/verify-firebase-application-deployment.mjs" \
+            | sha256sum --check --strict -
+          expected_firebase_functions_deploy_log_verifier_sha256='66ef13150a1167722fb6343a9f9ca440f4fce099f4f30bd67101d5381b117c66'
+          printf '%s  %s\n' \
+            "$expected_firebase_functions_deploy_log_verifier_sha256" \
+            "$bundle/context/verify-firebase-functions-deploy-log.mjs" \
             | sha256sum --check --strict -
           python3 "$bundle/context/extract-production-functions-handoff.py" \
             "$bundle/functions-runtime.tar" \
@@ -1324,6 +1342,7 @@ jobs:
           token_format: access_token
 
       - name: Deploy Firebase production
+        id: firebase_application
         # Updating the full first-generation Functions fleet routinely takes
         # longer than four minutes. Leave enough room for one deployment plus
         # the bounded transient retries above without allowing an unbounded job.
@@ -1901,6 +1920,30 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
+          verify_targeted_function_deployment() {
+            local deploy_log="$1"
+            local function_targets="$2"
+            local deploy_status="$3"
+            node "$FIREBASE_PRODUCTION_BUNDLE/context/verify-firebase-functions-deploy-log.mjs" \
+              --exit-code "$deploy_status" \
+              --deploy-log "$deploy_log" \
+              --targets "$function_targets" \
+              --artifact-sha "$GITHUB_SHA" \
+              --project-id game-flow-c6311
+          }
+
+          verify_application_deployment() {
+            node "$FIREBASE_PRODUCTION_BUNDLE/context/verify-firebase-functions-deploy-log.mjs" \
+              --functions-exit-code "$functions_deploy_status" \
+              --functions-deploy-log "$functions_deploy_log" \
+              --application-exit-code "$firebase_deploy_status" \
+              --application-deploy-log "$firebase_deploy_log" \
+              --targets "$retry_enabled_function_targets" \
+              --artifact-sha "$GITHUB_SHA" \
+              --project-id game-flow-c6311 \
+              --site-id game-flow-c6311
+          }
+
           retry_firebase_deploy() {
             local deploy_targets="$1"
             local deploy_label="$2"
@@ -1948,6 +1991,8 @@ jobs:
               set -e
 
               if (( deploy_status == 0 )); then
+                firebase_deploy_log="$deploy_log"
+                firebase_deploy_status="$deploy_status"
                 return 0
               fi
 
@@ -2213,6 +2258,12 @@ jobs:
             3 \
             15 \
             true
+          verify_targeted_function_deployment \
+            "$firebase_deploy_log" \
+            "$retry_enabled_function_targets" \
+            "$firebase_deploy_status"
+          functions_deploy_log="$firebase_deploy_log"
+          functions_deploy_status="$firebase_deploy_status"
           if [[ "$TEAM_FEE_CHECKOUT_BACKFILL_NEEDED" == "true" || "$REGISTRATION_CHECKOUT_BACKFILL_NEEDED" == "true" ]]; then
             # Publish every producer/consumer of the private attempt state first,
             # then atomically move and scrub historical bearer data before the
@@ -2230,6 +2281,8 @@ jobs:
             node "$FIREBASE_PRODUCTION_BUNDLE/_migration/backfill-registration-checkout-attempts.mjs" --apply
           fi
           retry_firebase_deploy "hosting,functions" "application"
+          verify_application_deployment
+          echo "application_verified=true" >> "$GITHUB_OUTPUT"
 
           if [[ "$finalize_firestore_rules" == "true" ]]; then
             if ! activate_firestore_ruleset_with_retry "$final_ruleset_name" "$final_firestore_rules"; then
@@ -2314,6 +2367,7 @@ jobs:
       always() &&
       needs.prepare-deploy.result == 'success' &&
       needs.deploy.result == 'success' &&
+      needs.deploy.outputs.application_verified == 'true' &&
       vars.RELEASE_GITHUB_PAGES_DEPLOY_ENABLED == 'true'
     needs: [prepare-deploy, deploy]
     runs-on: ubuntu-latest
@@ -2427,6 +2481,7 @@ jobs:
     if: >-
       always() &&
       needs.deploy.result == 'success' &&
+      needs.deploy.outputs.application_verified == 'true' &&
       (needs.deploy-pages.result == 'success' || needs.deploy-pages.result == 'skipped')
     needs: [deploy, deploy-pages]
     runs-on: ubuntu-latest

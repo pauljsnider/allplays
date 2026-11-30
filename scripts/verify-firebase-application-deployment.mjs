@@ -1,11 +1,13 @@
 export const FIREBASE_APPLICATION_EVIDENCE_SCHEMA_VERSION = 1;
 export const FIREBASE_APPLICATION_FUNCTIONS_TARGET_TYPE = 'firebase-application-functions';
 export const FIREBASE_FUNCTION_TARGET_TYPE = 'firebase-function';
+export const FIREBASE_HOSTING_TARGET_TYPE = 'firebase-hosting';
 export const FIREBASE_APPLICATION_DEPLOY_TARGETS = 'hosting,functions';
 export const FIREBASE_APPLICATION_DEPLOY_LABEL = 'application';
 
 const SHA_PATTERN = /^[0-9a-f]{40}$/;
 const PROJECT_ID_PATTERN = /^[a-z][a-z0-9-]{4,28}[a-z0-9]$/;
+const SITE_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/;
 const EXPECTED_APPLICATION_DEPLOYMENT_FIELDS = Object.freeze([
     'artifactSha',
     'deployLabel',
@@ -17,6 +19,11 @@ const EXPECTED_FUNCTION_DEPLOYMENT_FIELDS = Object.freeze([
     'deploymentId',
     'functionTarget',
     'projectId'
+]);
+const EXPECTED_HOSTING_DEPLOYMENT_FIELDS = Object.freeze([
+    'artifactSha',
+    'projectId',
+    'siteId'
 ]);
 const APPLICATION_EVIDENCE_FIELDS = Object.freeze([
     'artifactSha',
@@ -49,6 +56,16 @@ const FUNCTION_RESULT_EVIDENCE_FIELDS = Object.freeze([
     'functionTarget',
     'projectId',
     'schemaVersion',
+    'status',
+    'targetType'
+]);
+const HOSTING_EVIDENCE_FIELDS = Object.freeze([
+    'artifactSha',
+    'deploymentSummary',
+    'projectId',
+    'releaseSummary',
+    'schemaVersion',
+    'siteId',
     'status',
     'targetType'
 ]);
@@ -125,6 +142,14 @@ function requireArtifactSha(value, label) {
     return value;
 }
 
+function requireSiteId(value, label) {
+    const siteId = requireNonEmptyString(value, label);
+    if (!SITE_ID_PATTERN.test(siteId)) {
+        fail(`${label} must be a valid Firebase Hosting site ID.`);
+    }
+    return siteId;
+}
+
 function validateExpectedApplicationDeployment(expectedDeployment) {
     requirePlainObject(expectedDeployment, 'expected deployment');
     requireExactFields(
@@ -188,6 +213,30 @@ function validateExpectedFunctionDeployment(expectedDeployment) {
     };
 }
 
+function validateExpectedHostingDeployment(expectedDeployment) {
+    requirePlainObject(expectedDeployment, 'expected deployment');
+    requireExactFields(
+        expectedDeployment,
+        EXPECTED_HOSTING_DEPLOYMENT_FIELDS,
+        'expected deployment'
+    );
+
+    return {
+        projectId: requireProjectId(
+            expectedDeployment.projectId,
+            'expected deployment projectId'
+        ),
+        siteId: requireSiteId(
+            expectedDeployment.siteId,
+            'expected deployment siteId'
+        ),
+        artifactSha: requireArtifactSha(
+            expectedDeployment.artifactSha,
+            'expected deployment artifactSha'
+        )
+    };
+}
+
 function requireMatchingIdentity(evidence, expectedDeployment, field) {
     if (evidence[field] !== expectedDeployment[field]) {
         fail(`evidence ${field} does not match the expected deployment.`);
@@ -235,6 +284,48 @@ function verifyApplicationDeployment(evidence, expectedDeployment) {
         deployTargets: evidence.deployTargets,
         deployLabel: evidence.deployLabel,
         artifactSha: evidence.artifactSha
+    });
+}
+
+function verifyHostingDeployment(evidence, expectedDeployment) {
+    const expected = validateExpectedHostingDeployment(expectedDeployment);
+
+    requirePlainObject(evidence, 'Hosting evidence');
+    requireExactFields(evidence, HOSTING_EVIDENCE_FIELDS, 'Hosting evidence');
+    validateEvidenceEnvelope(evidence, FIREBASE_HOSTING_TARGET_TYPE, 'released');
+
+    requireProjectId(evidence.projectId, 'Hosting evidence projectId');
+    requireSiteId(evidence.siteId, 'Hosting evidence siteId');
+    requireArtifactSha(evidence.artifactSha, 'Hosting evidence artifactSha');
+
+    for (const field of EXPECTED_HOSTING_DEPLOYMENT_FIELDS) {
+        requireMatchingIdentity(evidence, expected, field);
+    }
+
+    const releaseSummary = requireNonEmptyString(
+        evidence.releaseSummary,
+        'Hosting evidence releaseSummary'
+    );
+    if (releaseSummary !== `✔  hosting[${expected.siteId}]: release complete`) {
+        fail('Hosting evidence must contain the authoritative completed release summary.');
+    }
+
+    const deploymentSummary = requireNonEmptyString(
+        evidence.deploymentSummary,
+        'Hosting evidence deploymentSummary'
+    );
+    if (deploymentSummary !== '✔  Deploy complete!') {
+        fail('Hosting evidence must contain the authoritative final deployment summary.');
+    }
+
+    return Object.freeze({
+        status: evidence.status,
+        targetType: evidence.targetType,
+        projectId: evidence.projectId,
+        siteId: evidence.siteId,
+        artifactSha: evidence.artifactSha,
+        releaseSummary: evidence.releaseSummary,
+        deploymentSummary: evidence.deploymentSummary
     });
 }
 
@@ -315,9 +406,11 @@ function functionTargetKey(projectId, functionTarget) {
     return JSON.stringify([projectId, functionTarget]);
 }
 
-function verifyFunctionDeployments(evidence, expectedDeployment) {
-    requireNonEmptyArray(evidence, 'function evidence');
-    requireNonEmptyArray(expectedDeployment, 'expected function deployments');
+function validateExpectedFunctionDeployments(
+    expectedDeployment,
+    label = 'expected function deployments'
+) {
+    requireNonEmptyArray(expectedDeployment, label);
 
     const expectedByTarget = new Map();
     const expectedDeployments = expectedDeployment.map((expected) => {
@@ -330,38 +423,144 @@ function verifyFunctionDeployments(evidence, expectedDeployment) {
         return validated;
     });
 
+    const artifactShas = new Set(
+        expectedDeployments.map(({ artifactSha }) => artifactSha)
+    );
+    if (artifactShas.size !== 1) {
+        fail(`${label} must share one exact artifactSha.`);
+    }
+
+    return { expectedByTarget, expectedDeployments };
+}
+
+function requireMatchingRetryIdentity(
+    expectedByTarget,
+    expectedDeployments,
+    previousExpectedByTarget,
+    previousExpectedDeployments
+) {
+    if (
+        previousExpectedByTarget.size !== expectedByTarget.size
+        || [...previousExpectedByTarget.keys()]
+            .some((key) => !expectedByTarget.has(key))
+    ) {
+        fail(
+            'retry intended function targets do not match '
+            + 'the original deployment attempt.'
+        );
+    }
+
+    if (
+        previousExpectedDeployments[0].artifactSha
+        !== expectedDeployments[0].artifactSha
+    ) {
+        fail('retry artifactSha does not match the original deployment attempt.');
+    }
+}
+
+function indexFunctionEvidence(
+    evidence,
+    expectedByTarget,
+    label,
+    allowEmpty = false
+) {
+    if (
+        !Array.isArray(evidence)
+        || (!allowEmpty && evidence.length === 0)
+    ) {
+        fail(`${label} must be a non-empty array.`);
+    }
+
     const evidenceByTarget = new Map();
     for (const entry of evidence) {
-        requirePlainObject(entry, 'function evidence entry');
+        requirePlainObject(entry, `${label} entry`);
         const projectId = requireProjectId(
             entry.projectId,
-            'function evidence entry projectId'
+            `${label} entry projectId`
         );
         const functionTarget = requireNonEmptyString(
             entry.functionTarget,
-            'function evidence entry functionTarget'
+            `${label} entry functionTarget`
         );
         const key = functionTargetKey(projectId, functionTarget);
         if (!expectedByTarget.has(key)) {
-            fail(`evidence references unexpected function target ${functionTarget}.`);
+            fail(`${label} references unexpected function target ${functionTarget}.`);
         }
         if (evidenceByTarget.has(key)) {
-            fail(`duplicate evidence for function target ${functionTarget}.`);
+            const duplicateLabel = label === 'function evidence' ? 'evidence' : label;
+            fail(`duplicate ${duplicateLabel} for function target ${functionTarget}.`);
         }
         evidenceByTarget.set(key, entry);
     }
+    return evidenceByTarget;
+}
+
+function isCompleteFunctionEvidence(evidence) {
+    return evidence?.status === 'updated' || evidence?.status === 'unchanged';
+}
+
+function verifyFunctionDeployments(
+    evidence,
+    expectedDeployment,
+    previousEvidence,
+    previousExpectedDeployment
+) {
+    const {
+        expectedByTarget,
+        expectedDeployments
+    } = validateExpectedFunctionDeployments(expectedDeployment);
+
+    if (
+        previousEvidence !== undefined
+        && previousExpectedDeployment === undefined
+    ) {
+        fail('previous expected deployment is required with previous evidence.');
+    }
+    if (
+        previousExpectedDeployment !== undefined
+        && previousEvidence === undefined
+    ) {
+        fail('previous evidence is required with previous expected deployment.');
+    }
+    if (previousExpectedDeployment !== undefined) {
+        const {
+            expectedByTarget: previousExpectedByTarget,
+            expectedDeployments: previousExpectedDeployments
+        } = validateExpectedFunctionDeployments(
+            previousExpectedDeployment,
+            'previous expected function deployments'
+        );
+        requireMatchingRetryIdentity(
+            expectedByTarget,
+            expectedDeployments,
+            previousExpectedByTarget,
+            previousExpectedDeployments
+        );
+    }
+
+    const evidenceByTarget = indexFunctionEvidence(
+        evidence,
+        expectedByTarget,
+        'function evidence',
+        true
+    );
+    const previousEvidenceByTarget = previousEvidence === undefined
+        ? new Map()
+        : indexFunctionEvidence(
+            previousEvidence,
+            expectedByTarget,
+            'previous function evidence'
+        );
 
     const incompleteTargets = [];
     const matchedDeployments = expectedDeployments.map((expected) => {
         const key = functionTargetKey(expected.projectId, expected.functionTarget);
-        const matchingEvidence = evidenceByTarget.get(key);
-        if (
-            !matchingEvidence
-            || (
-                matchingEvidence.status !== 'updated'
-                && matchingEvidence.status !== 'unchanged'
-            )
-        ) {
+        const previousTargetEvidence = previousEvidenceByTarget.get(key);
+        const currentTargetEvidence = evidenceByTarget.get(key);
+        const matchingEvidence = isCompleteFunctionEvidence(previousTargetEvidence)
+            ? previousTargetEvidence
+            : currentTargetEvidence;
+        if (!isCompleteFunctionEvidence(matchingEvidence)) {
             incompleteTargets.push(expected.functionTarget);
         }
         return { expected, matchingEvidence };
@@ -371,11 +570,32 @@ function verifyFunctionDeployments(evidence, expectedDeployment) {
         failIncompleteFunctionTargets(incompleteTargets);
     }
 
+    for (const entriesByTarget of [
+        previousEvidenceByTarget,
+        evidenceByTarget
+    ]) {
+        for (const [key, entry] of entriesByTarget) {
+            if (isCompleteFunctionEvidence(entry)) {
+                verifyFunctionDeployment(entry, expectedByTarget.get(key));
+            }
+        }
+    }
+
     const results = matchedDeployments.map(({ expected, matchingEvidence }) => (
         verifyFunctionDeployment(matchingEvidence, expected)
     ));
 
     return Object.freeze(results);
+}
+
+function isHostingDeploymentRequest(evidence, expectedDeployment) {
+    return (
+        isPlainObject(evidence)
+        && evidence.targetType === FIREBASE_HOSTING_TARGET_TYPE
+    ) || (
+        isPlainObject(expectedDeployment)
+        && Object.prototype.hasOwnProperty.call(expectedDeployment, 'siteId')
+    );
 }
 
 function isFunctionDeploymentRequest(evidence, expectedDeployment) {
@@ -388,12 +608,62 @@ function isFunctionDeploymentRequest(evidence, expectedDeployment) {
     );
 }
 
+export function verifyFirebaseApplicationDeploymentBundle({
+    functionEvidence,
+    expectedFunctionDeployments,
+    hostingEvidence,
+    expectedHostingDeployment
+}) {
+    const functions = verifyFunctionDeployments(
+        functionEvidence,
+        expectedFunctionDeployments
+    );
+    const hosting = verifyHostingDeployment(
+        hostingEvidence,
+        expectedHostingDeployment
+    );
+
+    if (functions.some((entry) => (
+        entry.projectId !== hosting.projectId
+        || entry.artifactSha !== hosting.artifactSha
+    ))) {
+        fail(
+            'Functions and Hosting evidence must share the same projectId '
+            + 'and artifactSha.'
+        );
+    }
+
+    return Object.freeze({
+        functions,
+        hosting
+    });
+}
+
 export function verifyFirebaseApplicationDeployment({
     evidence,
-    expectedDeployment
+    expectedDeployment,
+    previousEvidence,
+    previousExpectedDeployment
 }) {
     if (Array.isArray(expectedDeployment)) {
-        return verifyFunctionDeployments(evidence, expectedDeployment);
+        return verifyFunctionDeployments(
+            evidence,
+            expectedDeployment,
+            previousEvidence,
+            previousExpectedDeployment
+        );
+    }
+    if (
+        previousEvidence !== undefined
+        || previousExpectedDeployment !== undefined
+    ) {
+        fail(
+            'previous evidence and expected deployment are supported only '
+            + 'for aggregate function verification.'
+        );
+    }
+    if (isHostingDeploymentRequest(evidence, expectedDeployment)) {
+        return verifyHostingDeployment(evidence, expectedDeployment);
     }
     if (isFunctionDeploymentRequest(evidence, expectedDeployment)) {
         return verifyFunctionDeployment(evidence, expectedDeployment);
