@@ -320,7 +320,19 @@ test('overlay keeps loading scores neutral and explains a game without a stream'
     await expect(page.locator('#away-score')).toHaveText('2');
     await expect(page.locator('#period')).toHaveText('H2');
     await expect(page.locator('#overlay-video')).toBeHidden();
+    const copyBounds = await page.locator('#video-fallback-copy').boundingBox();
+    const playsBounds = await page.locator('#plays-panel').boundingBox();
+    const insightsBounds = await page.locator('#insights-panel').boundingBox();
+    expect(copyBounds.x).toBeGreaterThanOrEqual(playsBounds.x + playsBounds.width);
+    expect(copyBounds.x + copyBounds.width).toBeLessThanOrEqual(insightsBounds.x);
     await page.screenshot({ path: testInfo.outputPath('no-stream.png') });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.locator('#video-fallback-copy')).toBeVisible();
+    const mobileBounds = await page.locator('#video-fallback-copy').boundingBox();
+    expect(mobileBounds.x).toBeGreaterThanOrEqual(0);
+    expect(mobileBounds.x + mobileBounds.width).toBeLessThanOrEqual(390);
+    await page.screenshot({ path: testInfo.outputPath('no-stream-mobile.png') });
 });
 
 test('local replay demo exposes the complete playback flow without Firebase', async ({ page, baseURL }) => {
