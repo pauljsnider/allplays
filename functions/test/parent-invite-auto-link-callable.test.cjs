@@ -406,3 +406,128 @@ test('a completed auto-link still requires current team-manager access', async (
   );
   assert.equal(harness.calls.transactionCount, 1);
 });
+
+test('auto-link resolves canonical Firebase Auth UID instead of an orphaned duplicate users doc with the same email (#5246)', async () => {
+  const { firestore, read } = createFirestore({
+    'accessCodes/code-1': {
+      type: 'parent_invite',
+      teamId: 'team-1',
+      playerId: 'player-1',
+      playerNum: '0',
+      email: 'paul@paulsnider.net',
+      relation: 'Parent',
+      used: false,
+      status: 'pending'
+    },
+    'teams/team-1': { name: 'Sun Devils', ownerId: 'owner-1', adminEmails: [] },
+    'teams/team-1/players/player-1': { name: 'Will Snider', number: '0' },
+    'users/owner-1': { email: 'owner@example.com' },
+    // Orphaned/legacy duplicate doc appears first in Firestore query order!
+    'users/orphaned-stale-uid': {
+      email: 'paul@paulsnider.net',
+      parentOf: [],
+      parentTeamIds: [],
+      parentPlayerKeys: []
+    },
+    // Real signed-in Firebase Auth account (with mixed-case email & coach/admin roles).
+    'users/real-auth-uid': {
+      email: 'Paul@PaulSnider.net',
+      roles: ['admin', 'coach'],
+      coachOf: ['wildcats-team'],
+      parentOf: [{ teamId: 'ai-score', playerId: 'madison', playerName: 'Madison' }],
+      parentTeamIds: ['ai-score'],
+      parentPlayerKeys: ['ai-score::madison']
+    }
+  });
+
+  const handler = createAutoAcceptParentInviteHandler({
+    firestore,
+    Timestamp: { now: () => NOW },
+    HttpsError: TestHttpsError,
+    normalizeFirestoreId: (value) => String(value || '').trim(),
+    validateCode: () => {},
+    getAuthUserByEmail: async (email) => {
+      assert.equal(email, 'paul@paulsnider.net');
+      return {
+        uid: 'real-auth-uid',
+        email: 'paul@paulsnider.net',
+        displayName: 'Paul Snider',
+        disabled: false
+      };
+    }
+  });
+
+  const result = await handler(
+    { codeId: 'code-1' },
+    { auth: { uid: 'owner-1', token: { email: 'owner@example.com' } } }
+  );
+
+  assert.deepEqual(result, { autoLinked: true, existingUser: true, userId: 'real-auth-uid' });
+  // Orphaned stale user doc must NOT be touched.
+  assert.deepEqual(read('users/orphaned-stale-uid').parentPlayerKeys, []);
+  // Real Firebase Auth account receives the child while preserving existing roles & children.
+  assert.deepEqual(read('users/real-auth-uid').parentTeamIds, ['ai-score', 'team-1']);
+  assert.deepEqual(read('users/real-auth-uid').parentPlayerKeys, ['ai-score::madison', 'team-1::player-1']);
+  assert.deepEqual(read('users/real-auth-uid').roles, ['admin', 'coach', 'parent']);
+  assert.equal(read('users/real-auth-uid').parentOf.length, 2);
+  assert.equal(read('accessCodes/code-1').usedBy, 'real-auth-uid');
+  assert.equal(read('teams/team-1/players/player-1/private/profile').parents[0].userId, 'real-auth-uid');
+});
+
+test('auto-link initializes a missing users/{authUid} doc for an existing Auth account and skips orphaned docs with no Auth user', async () => {
+  const { firestore, read } = createFirestore({
+    'accessCodes/code-init': {
+      type: 'parent_invite',
+      teamId: 'team-1',
+      playerId: 'player-1',
+      email: 'authonly@example.com',
+      relation: 'Parent',
+      used: false,
+      status: 'pending'
+    },
+    'accessCodes/code-orphan': {
+      type: 'parent_invite',
+      teamId: 'team-1',
+      playerId: 'player-1',
+      email: 'orphan@example.com',
+      relation: 'Parent',
+      used: false,
+      status: 'pending'
+    },
+    'teams/team-1': { name: 'Sun Devils', ownerId: 'owner-1', adminEmails: [] },
+    'teams/team-1/players/player-1': { name: 'Will Snider', number: '0' },
+    'users/owner-1': { email: 'owner@example.com' },
+    'users/orphan-doc-only': { email: 'orphan@example.com' }
+  });
+
+  const handler = createAutoAcceptParentInviteHandler({
+    firestore,
+    Timestamp: { now: () => NOW },
+    HttpsError: TestHttpsError,
+    normalizeFirestoreId: (value) => String(value || '').trim(),
+    validateCode: () => {},
+    getAuthUserByEmail: async (email) => {
+      if (email === 'authonly@example.com') {
+        return { uid: 'auth-only-uid', email: 'authonly@example.com', displayName: 'Auth Only', disabled: false };
+      }
+      const err = new Error('not found');
+      err.code = 'auth/user-not-found';
+      throw err;
+    }
+  });
+
+  const linked = await handler(
+    { codeId: 'code-init' },
+    { auth: { uid: 'owner-1', token: { email: 'owner@example.com' } } }
+  );
+  assert.deepEqual(linked, { autoLinked: true, existingUser: true, userId: 'auth-only-uid' });
+  assert.deepEqual(read('users/auth-only-uid').parentPlayerKeys, ['team-1::player-1']);
+
+  const skipped = await handler(
+    { codeId: 'code-orphan' },
+    { auth: { uid: 'owner-1', token: { email: 'owner@example.com' } } }
+  );
+  assert.deepEqual(skipped, { autoLinked: false, existingUser: false, reason: 'no-existing-user' });
+  assert.equal(read('users/orphan-doc-only').parentPlayerKeys, undefined);
+});
+
