@@ -1,5 +1,6 @@
 import { stubReplayPlayback, expectReplayPlayback, RAW_REPLAY_AUTH_FIXTURE, stubDelayedProfileAuth, verifyRawReplayAuthIsolation, verifyReplayProjectionPolling, verifyExplicitReplayRevalidation } from './replay-playback-fixture.js';
 import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
 import { shouldReloadVideoPlayback } from '../../js/live-game-video.js';
 
 const PERMISSION_ERROR = `
@@ -575,6 +576,11 @@ const MEDIA_UTILS_STUB = `
 export function canManageTeamMedia() {
     return false;
 }
+export function mergeFilteredMediaOrder(items = [], reorderedIds = []) {
+    const reordered = new Map(reorderedIds.map((id) => [id, items.find((item) => item.id === id)]));
+    let index = 0;
+    return items.map((item) => reordered.has(item.id) ? reordered.get(reorderedIds[index++]) : item);
+}
 export function canContributeTeamMedia() {
     return false;
 }
@@ -628,6 +634,11 @@ export function sortByMediaOrder(items = []) {
 const MEDIA_UTILS_ADMIN_STUB = `
 export function canManageTeamMedia() {
     return true;
+}
+export function mergeFilteredMediaOrder(items = [], reorderedIds = []) {
+    const reordered = new Map(reorderedIds.map((id) => [id, items.find((item) => item.id === id)]));
+    let index = 0;
+    return items.map((item) => reordered.has(item.id) ? reordered.get(reorderedIds[index++]) : item);
 }
 export function canContributeTeamMedia() {
     return true;
@@ -747,10 +758,22 @@ export async function getGame(_teamId, gameId) {
     };
 }
 export async function getPlayers() {
-    return [];
+    return window.__LIVE_GAME_PLAYERS__ || [];
 }
-export function subscribeLiveEvents() {
-    return () => {};
+export function subscribeLiveEvents(_teamId, _gameId, callback) {
+    let active = true;
+    window.__LIVE_GAME_EVENT_SNAPSHOT__ = rows => { if (active) callback(rows); };
+    return () => { active = false; };
+}
+export function subscribeAggregatedStats(_teamId, _gameId, callback, onError) {
+    let active = true;
+    window.__LIVE_GAME_STATS_SNAPSHOT__ = rows => { if (active) callback(rows); };
+    window.__LIVE_GAME_STATS_ERROR__ = error => { if (active) onError?.(error); };
+    callback(window.__LIVE_GAME_AGGREGATES__ || []);
+    return () => {
+        active = false;
+        window.__LIVE_GAME_STATS_UNSUBSCRIBED__ = (window.__LIVE_GAME_STATS_UNSUBSCRIBED__ || 0) + 1;
+    };
 }
 export function subscribeLiveChat() {
     return () => {};
@@ -917,6 +940,9 @@ export function buildBroadcastSetupSession({ existingSession = {}, sessionName =
         streamStatus: status,
         permissions
     };
+}
+export function buildHighlightReelPlaylist() {
+    return [];
 }
 export function buildHighlightShareUrl() {
     return '';
@@ -1091,7 +1117,7 @@ async function routeCommonPageStubs(page) {
     await page.route(/\/js\/firebase\.js(?:\?v=\d+)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: FIREBASE_STUB }));
     await page.route(/\/js\/diamond-legacy-game-context\.js(?:\?v=\d+)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: DIAMOND_LEGACY_GAME_CONTEXT_STUB }));
     await page.route(/\/js\/vendor\/firebase-app\.js(?:\?v=\d+)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: FIREBASE_APP_STUB }));
-    await page.route(/\/js\/vendor\/firebase-ai\.js(?:\?v=\d+)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: FIREBASE_AI_STUB }));
+    await page.route(/\/js\/firebase-ai\.js(?:\?v=\d+)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: FIREBASE_AI_STUB }));
 }
 
 async function routeLiveGameStubs(page, { authStub = AUTH_STUB } = {}) {
@@ -1118,7 +1144,7 @@ async function routeLiveGameStubs(page, { authStub = AUTH_STUB } = {}) {
     await page.route(/\/js\/live-sport-config\.js(?:\?v=\d+)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: LIVE_GAME_SPORT_CONFIG_STUB }));
     await page.route(/\/js\/diamond-live-engagement-subscriptions\.js(?:\?v=\d+)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: LIVE_GAME_DIAMOND_ENGAGEMENT_STUB }));
     await page.route('**/js/vendor/firebase-app.js', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: FIREBASE_APP_STUB }));
-    await page.route('**/js/vendor/firebase-ai.js', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: FIREBASE_AI_STUB }));
+    await page.route('**/js/firebase-ai.js?v=*', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: FIREBASE_AI_STUB }));
     await page.route('https://cdn.example.test/replay.mp4', (route) => route.fulfill({ status: 200, contentType: 'video/mp4', body: '' }));
     return {
         getTelemetryStubRequestCount: () => telemetryStubRequestCount
@@ -1149,6 +1175,34 @@ test('edit roster renders players when optional registration and parent reads ar
     await expect(page.locator('#export-registration-csv-btn')).toBeDisabled();
     await expect(page.locator('#registration-review-list')).toContainText('No registration forms configured for this team.');
 });
+
+for (const isAdmin of [false, true]) {
+    test(`edit roster actions work before optional reads settle (global admin: ${isAdmin})`, async ({ page, baseURL }) => {
+        const pageErrors = await collectPageErrors(page);
+        await routeCommonPageStubs(page);
+        await page.route(/\/js\/auth\.js(?:\?v=\d+)?$/, route => route.fulfill({ status: 200, contentType: 'application/javascript', body: AUTH_STUB.replace('isAdmin: false', `isAdmin: ${isAdmin}`) }));
+        const dbStub = ROSTER_DB_STUB
+            .replace('export async function getGames() {\n    return [];\n}', 'export async function getGames() { return new Promise(resolve => { window.__releaseRosterGames = () => resolve([]); }); }')
+            .replace('export async function getUsersByParentTeamId() {\n    return [];\n}', 'export async function getUsersByParentTeamId() { window.__directoryReads = (window.__directoryReads || 0) + 1; throw permissionDenied(); }')
+            .replace('export async function getUsersByParentPlayerKey() {\n    return [];\n}', 'export async function getUsersByParentPlayerKey() { window.__directoryReads = (window.__directoryReads || 0) + 1; throw permissionDenied(); }');
+        await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({ status: 200, contentType: 'application/javascript', body: dbStub }));
+        await page.route(/\/js\/team-access\.js(?:\?v=\d+)?$/, route => route.fulfill({ status: 200, contentType: 'application/javascript', body: TEAM_ACCESS_STUB }));
+        await page.route(/\/js\/roster-profile-fields\.js(?:\?v=\d+)?$/, route => route.fulfill({ status: 200, contentType: 'application/javascript', body: ROSTER_PROFILE_FIELDS_STUB }));
+        await page.route(/\/js\/edit-roster-registration-import\.js(?:\?v=\d+)?$/, route => route.fulfill({ status: 200, contentType: 'application/javascript', body: REGISTRATION_IMPORT_STUB }));
+        await page.goto(`${baseURL}/edit-roster.html?teamId=team-1`, { waitUntil: 'domcontentloaded' });
+        expect(pageErrors).toEqual([]);
+        await expect(page.locator('#roster-list .edit-btn')).toHaveCount(2);
+        await expect(page.locator('#roster-list')).toContainText('Loading additional roster details');
+        await page.locator('#roster-list .edit-btn').first().click();
+        await expect(page.locator('#playerName')).toHaveValue('Avery Carter');
+        await page.locator('#playerName').fill('Unsaved edit');
+        await page.evaluate(() => window.__releaseRosterGames());
+        await expect(page.locator('#roster-list')).toContainText('Some roster details could not be loaded');
+        await expect(page.locator('#playerName')).toHaveValue('Unsaved edit');
+        expect(await page.evaluate(() => window.__directoryReads || 0)).toBe(isAdmin ? 3 : 0);
+        expect(pageErrors).toEqual([]);
+    });
+}
 
 test('team chat falls back to the team-wide channel when conversation listing is denied', async ({ page, baseURL }) => {
     const pageErrors = await collectPageErrors(page);
@@ -1472,6 +1526,31 @@ test('live game archived replay Team Pass gate is off by default', async ({ page
     expect(pageErrors).toEqual([]);
 });
 
+test('live game boots when browser storage access is denied', async ({ page, baseURL }) => {
+    const pageErrors = await collectPageErrors(page);
+    await page.addInitScript(() => {
+        Object.defineProperty(window, 'localStorage', {
+            configurable: true,
+            get() { throw new DOMException('Storage blocked', 'SecurityError'); }
+        });
+        window.__LIVE_GAME_TEAM__ = {};
+        window.__LIVE_GAME_GAME__ = { status: 'completed', liveStatus: 'scheduled' };
+    });
+    await routeLiveGameStubs(page);
+    await page.unroute(/\/js\/live-game-announcer\.js(?:\?v=\d+)?$/);
+    await page.route(/\/js\/live-game-announcer\.js(?:\?v=\d+)?$/, route => route.fulfill({
+        status: 200,
+        contentType: 'application/javascript',
+        body: readFileSync(new URL('../../js/live-game-announcer.js', import.meta.url), 'utf8')
+    }));
+
+    await page.goto(`${baseURL}/live-game.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('#recorded-replay-video')).toBeVisible();
+    await expect(page.locator('#ended-overlay')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+});
+
 test('statsheet-completed game standard URL promotes the replay experience without a completed live status', async ({ page, baseURL }) => {
     const pageErrors = await collectPageErrors(page);
     await page.addInitScript(() => {
@@ -1538,7 +1617,7 @@ test('private-team parent opens a live game through the bounded team projection'
     await expect.poll(() => page.evaluate(() => window.__CANONICAL_TEAM_READ_COUNT__ || 0)).toBe(0);
     await page.locator('#share-game-btn').click();
     await expect.poll(() => page.evaluate(() => window.__LIVE_GAME_SHARE_PAYLOADS__?.[0]?.url)).toBe(
-        'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1'
+        'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&overlay=true'
     );
     expect(pageErrors).toEqual([]);
 });
@@ -1829,6 +1908,45 @@ for (const replay of [true, false]) {
         await page.clock.fastForward(60000);
         expect(await page.evaluate(() => window.__PLAYBACK_READS__?.length || 0)).toBe(0);
         await expect(page.locator('#youtube-stream-iframe')).not.toHaveAttribute('src', /youtube.com\/embed/);
+        expect(errors).toEqual([]);
+    });
+}
+
+for (const aggregateFirst of [true, false]) {
+    test(`legacy viewer preserves timestamp-only aggregate epoch (${aggregateFirst ? 'aggregate first' : 'marker first'})`, async ({ page, baseURL }) => {
+        const errors = await collectPageErrors(page);
+        await page.addInitScript(() => {
+            window.__LIVE_GAME_GAME__ = { status: 'live', liveStatus: 'live', liveResetAt: 1000,
+                liveLineup: { onCourt: ['a', 'b'], bench: [] } };
+            window.__LIVE_GAME_PLAYERS__ = [{ id: 'a', name: 'Existing Player', number: '7' },
+                { id: 'b', name: 'New Player', number: '4' }];
+        });
+        await routeLiveGameStubs(page);
+        // Exercise real reset reduction and lineup rendering, not the empty replay stub.
+        await page.route(/\/js\/live-game-state\.js(?:\?v=\d+)?$/, route => route.continue());
+        await page.route(/\/js\/live-sport-config\.js(?:\?v=\d+)?$/, route => route.continue());
+        await page.goto(`${baseURL}/live-game.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+        await expect.poll(() => page.evaluate(() => typeof window.__LIVE_GAME_STATS_SNAPSHOT__)).toBe('function');
+        await page.evaluate(aggregateFirst => {
+            const rows = [{ id: 'a', stats: { pts: 12 }, liveStatsVersion: 1, liveStatsEpoch: 'time:1000' },
+                { id: 'b', stats: { pts: 37 }, liveStatsVersion: 1, liveStatsEpoch: 'time:1000' }];
+            if (aggregateFirst) window.__LIVE_GAME_STATS_SNAPSHOT__(rows);
+            window.__LIVE_GAME_EVENT_SNAPSHOT__([{ id: 'historical-marker', type: 'reset', createdAt: 2000,
+                onCourt: ['a', 'b'], bench: [] }]);
+            if (!aggregateFirst) window.__LIVE_GAME_STATS_SNAPSHOT__(rows);
+        }, aggregateFirst);
+        await expect(page.locator('#lineup-oncourt')).toContainText('Existing Player');
+        await expect(page.locator('#lineup-oncourt')).toContainText('12');
+        await expect(page.locator('#lineup-oncourt')).toContainText('New Player');
+        await expect(page.locator('#lineup-oncourt')).toContainText('37');
+        await expect(page.locator('#player-totals-status')).toBeHidden();
+        await page.evaluate(() => window.__LIVE_GAME_STATS_ERROR__({ code: 'unavailable' }));
+        await expect(page.locator('#player-totals-status')).toBeVisible();
+        const unsubscribeCount = await page.evaluate(() => window.__LIVE_GAME_STATS_UNSUBSCRIBED__ || 0);
+        await page.evaluate(() => window.__POLL_REPLAY_GAME__({ status: 'completed', liveStatus: 'completed' }));
+        await expect.poll(() => page.evaluate(() => window.__LIVE_GAME_STATS_UNSUBSCRIBED__ || 0)).toBeGreaterThan(unsubscribeCount);
+        await page.evaluate(() => window.__LIVE_GAME_STATS_SNAPSHOT__([{ id: 'a', stats: { pts: 999 }, liveStatsVersion: 1, liveStatsEpoch: 'time:1000' }]));
+        await expect(page.locator('#lineup-oncourt')).not.toContainText('999');
         expect(errors).toEqual([]);
     });
 }
