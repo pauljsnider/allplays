@@ -338,7 +338,7 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
         if (count === 0) return 0;
         if (count !== 1) throw new Error('bounded restoration subject is ambiguous');
         const container = anchors.locator(
-            'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid][1]'
+            'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid or contains(@class,"rounded-xl")][1]'
         );
         await expect(container).toHaveCount(1, { timeout: 20_000 });
         let visible = 0;
@@ -502,16 +502,17 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
         await assertAllowedPage(page, appBaseUrl, contract.workflowId);
         if (step.action === 'restoreFriendship') {
             const peerEmail = actorCredentials('peer').email;
-            const restorationNames = ['Cancel request', 'Remove friend'];
+            const restorationNames = ['Cancel request', 'Remove friend', 'Remove'];
             const anchors = page.getByText(peerEmail, { exact: true });
             await expect(anchors).toHaveCount(1, { timeout: 20_000 });
             const container = anchors.locator(
-                'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid][1]'
+                'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid or contains(@class,"rounded-xl")][1]'
             );
             await expect(container).toHaveCount(1, { timeout: 20_000 });
             const candidates = [
                 container.getByRole('button', { name: 'Cancel request', exact: true }),
-                container.getByRole('button', { name: 'Remove friend', exact: true })
+                container.getByRole('button', { name: 'Remove friend', exact: true }),
+                container.getByRole('button', { name: 'Remove', exact: true })
             ];
             const visible = [];
             for (const candidate of candidates) {
