@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443393'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443394'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -7546,6 +7546,27 @@ export async function getAthleteProfile(profileId) {
     return profile;
 }
 
+export async function updateAthleteProfilePrivacy(profileId, privacy) {
+    const normalizedProfileId = String(profileId || '').trim();
+    const normalizedPrivacy = String(privacy || '').trim().toLowerCase();
+    if (!normalizedProfileId) {
+        throw new Error('A profile id is required to update athlete profile privacy.');
+    }
+    if (normalizedPrivacy !== 'public' && normalizedPrivacy !== 'private') {
+        throw new Error('Athlete profile privacy must be either "public" or "private".');
+    }
+    const callable = httpsCallable(functions, 'updateAthleteProfilePrivacy');
+    const response = await callable({
+        profileId: normalizedProfileId,
+        privacy: normalizedPrivacy
+    });
+    const data = response?.data;
+    if (!data || data.ok !== true) {
+        throw new Error('Athlete profile privacy update could not be confirmed.');
+    }
+    return data;
+}
+
 export async function saveAthleteProfile(userId, draft, options = {}) {
     const userProfile = await getUserProfile(userId);
     const parentLinks = Array.isArray(userProfile?.parentOf) ? userProfile.parentOf : [];
@@ -7583,6 +7604,20 @@ export async function saveAthleteProfile(userId, draft, options = {}) {
         throw new Error('You do not have permission to edit this athlete profile.');
     }
 
+    const isUnfinalizedReservation = Boolean(
+        existingProfile &&
+        existingProfile.mediaUploadReservation === true &&
+        !Object.prototype.hasOwnProperty.call(existingProfile, 'athlete') &&
+        !Array.isArray(existingProfile.seasons)
+    );
+    const existingPrivacy = existingProfile?.privacy === 'public' ? 'public' : 'private';
+    const targetPrivacy = normalized.privacy === 'public' ? 'public' : 'private';
+    const requiresServerPrivacyTransition = Boolean(
+        existingProfile &&
+        !isUnfinalizedReservation &&
+        existingPrivacy !== targetPrivacy
+    );
+
     const cleanupPaths = collectAthleteProfileMediaCleanupPaths(existingProfile || {}, normalized);
     const payload = {
         parentUserId: userId,
@@ -7591,7 +7626,7 @@ export async function saveAthleteProfile(userId, draft, options = {}) {
             headline: normalized.athlete.headline
         },
         bio: normalized.bio,
-        privacy: normalized.privacy,
+        privacy: requiresServerPrivacyTransition ? existingPrivacy : targetPrivacy,
         clips: normalized.clips,
         gameClips: seasonSummaries.flatMap((season) => Array.isArray(season.gameClips) ? season.gameClips : []),
         seasons: seasonSummaries,
@@ -7613,6 +7648,11 @@ export async function saveAthleteProfile(userId, draft, options = {}) {
         mediaUploadReservation: deleteField()
     }, { merge: true });
 
+    let privacyTransitionResult = null;
+    if (requiresServerPrivacyTransition) {
+        privacyTransitionResult = await updateAthleteProfilePrivacy(profileRef.id, targetPrivacy);
+    }
+
     const cleanupResults = await Promise.allSettled(cleanupPaths.map((path) => deleteAthleteProfileMediaByPath(path)));
     cleanupResults.forEach((result) => {
         if (result.status === 'rejected') {
@@ -7623,7 +7663,12 @@ export async function saveAthleteProfile(userId, draft, options = {}) {
     const savedProfile = {
         id: profileRef.id,
         ...(existingProfile || {}),
-        ...payload
+        ...payload,
+        ...(privacyTransitionResult ? {
+            privacy: privacyTransitionResult.privacy,
+            profilePhotoUrl: privacyTransitionResult.profilePhotoUrl,
+            clips: Array.isArray(privacyTransitionResult.clips) ? privacyTransitionResult.clips : payload.clips
+        } : {})
     };
     delete savedProfile.mediaUploadReservation;
     return savedProfile;

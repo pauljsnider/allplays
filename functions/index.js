@@ -393,6 +393,7 @@ const {
   createDelegatedTeamContextHandler,
   resolveDelegatedAccess
 } = require('./delegated-team-context-core.cjs');
+const { createUpdateAthleteProfilePrivacyHandler } = require('./athlete-profile-privacy-core.cjs');
 const { createDiamondScorebookHandlers } = require('./diamond-scorebook-handlers.cjs');
 const {
   sanitizeDiamondPublicTeamStatDocument,
@@ -716,6 +717,17 @@ const saveAthleteProfileProjectionHandler = createAthleteProfileProjectionSaveHa
   FieldValue: FirestoreFieldValue,
   HttpsError: functions.https.HttpsError,
   assertSensitiveWrite: assertSensitiveEmailVerified
+});
+const updateAthleteProfilePrivacyHandler = createUpdateAthleteProfilePrivacyHandler({
+  firestore,
+  getBucket: (bucketKind) => (
+    bucketKind === 'legacy'
+      ? admin.storage().bucket(process.env.IMAGE_STORAGE_BUCKET || 'game-flow-img.firebasestorage.app')
+      : admin.storage().bucket()
+  ),
+  HttpsError: functions.https.HttpsError,
+  assertSensitiveWrite: assertSensitiveEmailVerified,
+  nowProvider: () => admin.firestore.FieldValue.serverTimestamp()
 });
 const mutateStructuredMediaIdentityHandler = createStructuredMediaWriteHandler({
   firestore,
@@ -6127,6 +6139,7 @@ exports.getPublicTeamPassStatus = functions.https.onCall(async (data, context = 
 });
 
 exports.saveAthleteProfileProjection = functions.https.onCall(saveAthleteProfileProjectionHandler);
+exports.updateAthleteProfilePrivacy = functions.https.onCall(updateAthleteProfilePrivacyHandler);
 exports.mutateStructuredMediaIdentity = functions.https.onCall(mutateStructuredMediaIdentityHandler);
 
 function toReplayArchiveHttpsError(error, fallbackCode = 'internal') {
