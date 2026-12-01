@@ -46,7 +46,7 @@ function validContract({ steps, ...overrides } = {}) {
 function validP12Contract() {
     const name = { kind: 'label', name: 'Full name', exact: true };
     const phone = { kind: 'label', name: 'Phone', exact: true };
-    const save = { kind: 'role', role: 'button', name: 'Save', exact: true };
+    const save = { kind: 'role', role: 'button', name: 'Save profile', exact: true };
     return validContract({
         workflowId: 'P12',
         title: catalog.workflows[11].title,

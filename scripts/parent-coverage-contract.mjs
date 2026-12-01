@@ -207,14 +207,14 @@ const workflowCoverageRequirements = new Map(Object.entries({
     ],
     P12: [
         { action: 'rememberControl', actor: 'primary', target: /^full name$/i },
-        { action: 'rememberControl', actor: 'primary', target: /phone/i },
+        { action: 'rememberControl', actor: 'primary', target: /^phone$/i },
         { action: 'fill', actor: 'primary', target: /^full name$/i, value: /\{RUN_MARKER\}/ },
-        { action: 'fill', actor: 'primary', target: /phone/i },
-        { action: 'click', actor: 'primary', target: /save|update profile/i },
+        { action: 'fill', actor: 'primary', target: /^phone$/i },
+        { action: 'click', actor: 'primary', target: /^save profile$/i },
         { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /saved|updated|\{RUN_MARKER\}/i },
         { action: 'restoreControl', phase: 'cleanup', actor: 'primary', target: /^full name$/i },
-        { action: 'restoreControl', phase: 'cleanup', actor: 'primary', target: /phone/i },
-        { action: 'click', phase: 'cleanup', actor: 'primary', target: /save|update profile/i }
+        { action: 'restoreControl', phase: 'cleanup', actor: 'primary', target: /^phone$/i },
+        { action: 'click', phase: 'cleanup', actor: 'primary', target: /^save profile$/i }
     ],
     P13: [
         { action: 'expectHidden', actor: 'primary', target: /remove image|remove photo/i },
@@ -441,7 +441,7 @@ const mutationTargetCapabilities = new Map(Object.entries({
     P05: { lifecycle: /^(?:email|password|password reset email|forgot password\?|new password|confirm password|send reset email|reset password|continue to login)$/i },
     P08: { lifecycle: /^(?:join code|invite code|access code|redeem|join|apply code|continue with code|sign in to accept|create account with code|accept invite|continue)$/i },
     P09: { primary: /^(?:player search|search|team|player|relationship|request access|send request|cancel request)$/i },
-    P12: { primary: /^(?:full name|phone|save|save changes|update profile)$/i },
+    P12: { primary: /^(?:full name|phone|save profile)$/i },
     P13: { primary: /^(?:profile image|profile photo|image|photo|upload|upload image|remove image|remove photo|save|cancel)$/i },
     P14: { primary: /^(?:child|athlete|player|name|details|image|photo|upload|upload image|remove image|remove photo|save|save changes)$/i },
     P16: { primary: /^(?:team|filter|calendar|date|schedule|event|apply|reset filters)$/i },
@@ -1247,7 +1247,7 @@ export function validateContract(contract, catalog, expectedWorkflowId = '') {
             const commitStep = commitSteps[0];
             const stateCommitStep = executionGroup.find((step) =>
                 step.action === 'click' &&
-                /^(?:save|save changes|update profile|update rsvp|submit)$/i.test(String(step.target?.name || ''))
+                /^(?:save|save profile|save changes|update profile|update rsvp|submit)$/i.test(String(step.target?.name || ''))
             );
             if (executionGroup.some((step) =>
                 step.action === 'click' &&
@@ -1286,7 +1286,7 @@ export function validateContract(contract, catalog, expectedWorkflowId = '') {
                 const hasDirectInverse = directInverseIndex >= 0;
                 if (hasDirectInverse && !boundedRelationshipLifecycle) reservedInverseIndexes.add(directInverseIndex);
                 const isStateCommit = executionStep.action === 'click' &&
-                    /^(?:save|save changes|update profile|update rsvp|submit)$/i.test(String(executionStep.target?.name || '')) &&
+                    /^(?:save|save profile|save changes|update profile|update rsvp|submit)$/i.test(String(executionStep.target?.name || '')) &&
                     executionGroup.some((step) =>
                         persistedControlSteps.includes(step) ||
                         ['uploadSyntheticImage', 'uploadSyntheticDocument'].includes(step.action)
