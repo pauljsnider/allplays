@@ -382,6 +382,7 @@ const {
 const { hasTeamAdminAccess } = require('./team-admin-access-core.cjs');
 const { createRedeemAdminInviteHandler } = require('./admin-invite-redemption-core.cjs');
 const { createRedeemParentInviteHandler } = require('./parent-invite-redemption-core.cjs');
+const { createRemoveParentFromPlayerHandler } = require('./parent-link-removal-core.cjs');
 const {
   serializeManagedTeamDocument,
   serializeManagedTeamProfile,
@@ -570,6 +571,12 @@ const listOfficialLinkedTeamIdsHandler = createOfficialTeamDiscoveryHandler({
   firestore,
   auth: admin.auth(),
   HttpsError: functions.https.HttpsError
+});
+const removeParentFromPlayerHandler = createRemoveParentFromPlayerHandler({
+  firestore,
+  HttpsError: functions.https.HttpsError,
+  nowProvider: () => admin.firestore.FieldValue.serverTimestamp(),
+  syncPublicUserProfile: (uid) => syncPublicUserProfileProjectionForUser(uid)
 });
 const statConfigManagementHandlers = createStatConfigManagementHandlers({
   firestore,
@@ -21647,6 +21654,7 @@ exports.listParentTeamFeeRecipients = functions.https.onCall(async (_data, conte
 });
 
 exports.listOfficialLinkedTeamIds = functions.https.onCall(listOfficialLinkedTeamIdsHandler);
+exports.removeParentFromPlayer = functions.https.onCall(removeParentFromPlayerHandler);
 exports.deleteStatConfig = functions.https.onCall(statConfigManagementHandlers.deleteStatConfig);
 exports.resetTeamStatConfigs = functions.https.onCall(statConfigManagementHandlers.resetTeamStatConfigs);
 

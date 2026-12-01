@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443393'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443394'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -3802,51 +3802,27 @@ export async function rejectTeamRegistration(teamId, formId, registrationId, dec
 }
 
 /**
- * Remove a parent link from both the player document and user profile.
- * Updates player.parents array and user.parentOf/parentTeamIds.
+ * Atomically remove a parent link from the player's private profile and user grants
+ * via the server-authoritative removeParentFromPlayer callable.
  */
 export async function removeParentFromPlayer(teamId, playerId, parentUserId) {
-    // 1. Update player doc
-    const playerRef = doc(db, `teams/${teamId}/players`, playerId);
-    const snap = await getDoc(playerRef);
-    if (snap.exists()) {
-        const data = snap.data() || {};
-        const parents = Array.isArray(data.parents) ? data.parents : [];
-        const updatedParents = parents.filter(p => p.userId !== parentUserId);
-        await updateDoc(playerRef, {
-            parents: updatedParents,
-            updatedAt: Timestamp.now()
-        });
+    const normalizedTeamId = typeof teamId === 'string' ? teamId.trim() : '';
+    const normalizedPlayerId = typeof playerId === 'string' ? playerId.trim() : '';
+    const normalizedParentUserId = typeof parentUserId === 'string' ? parentUserId.trim() : '';
+    if (!normalizedTeamId || !normalizedPlayerId || !normalizedParentUserId) {
+        throw new Error('teamId, playerId, and parentUserId are required to remove a parent connection.');
     }
-
-    // 2. Update user profile (parentOf and parentTeamIds)
-    const userRef = doc(db, "users", parentUserId);
-    const userSnap = await getDoc(userRef);
-    if (userSnap.exists()) {
-        const userData = userSnap.data() || {};
-        const parentOf = Array.isArray(userData.parentOf) ? userData.parentOf : [];
-
-        // Remove the specific parent link
-        const updatedParentOf = parentOf.filter(
-            p => !(p.teamId === teamId && p.playerId === playerId)
-        );
-
-        // Rebuild parentTeamIds from remaining parentOf entries
-        const updatedParentTeamIds = [...new Set(updatedParentOf.map(p => p.teamId).filter(Boolean))];
-        const updatedParentPlayerKeys = [...new Set(
-            updatedParentOf
-                .map(p => (p?.teamId && p?.playerId ? `${p.teamId}::${p.playerId}` : null))
-                .filter(Boolean)
-        )];
-
-        await updateDoc(userRef, {
-            parentOf: updatedParentOf,
-            parentTeamIds: updatedParentTeamIds,
-            parentPlayerKeys: updatedParentPlayerKeys,
-            updatedAt: Timestamp.now()
-        });
-        await syncPublicUserProfile(parentUserId);
+    const callable = httpsCallable(functions, 'removeParentFromPlayer');
+    const response = await callable({
+        teamId: normalizedTeamId,
+        playerId: normalizedPlayerId,
+        parentUserId: normalizedParentUserId
+    });
+    const data = response?.data;
+    if (!data || data.ok !== true) {
+        throw new Error('Parent connection removal could not be confirmed.');
     }
+    return data;
 }
 
 function sortParentMembershipRequests(requests = []) {
