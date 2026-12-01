@@ -160,7 +160,19 @@ test('real Auth, callable and Firestore isolation with separate households', asy
   await t.test('exact assignment reads retain household authorization and replaced videos lose completion', async () => {
     const query = { teamId: 'team-a', view: 'family', playerId: 'child-a', assignmentId: 'packet-1' };
     assert.equal((await call('parent-a', query, 'query')).tasks.length, 1);
+    assert.equal((await call('co-guardian', query, 'query')).tasks.length, 1);
+    assert.equal((await call('player', query, 'query')).tasks.length, 1);
+    // Reject sibling-player, cross-household, and cross-team assignment-specific reads.
+    await denied(call('player', { ...query, playerId: 'sibling' }, 'query'));
     await denied(call('parent-b', query, 'query'));
+    await denied(call('outsider', query, 'query'));
+    await db.doc('teams/team-b').update({ active: true });
+    await db.doc('teams/team-b/players/child-a').set({ name: 'child-a-other-team', active: true });
+    await denied(call('parent-a', { ...query, teamId: 'team-b' }, 'query'));
+    await db.doc('teams/team-b').update({ active: false });
+    // Staff reads and command writes remain authorized and unchanged.
+    const staffView = await call('staff', { teamId: 'team-a', view: 'staff' }, 'query');
+    assert.ok(staffView.assignments.some((item) => item.assignmentId === 'packet-1'));
     assert.deepEqual((await call('parent-a', { ...query, assignmentId: 'unknown' }, 'query')).tasks, []);
     await command('staff', { ...resource, expectedRevision: 2, teachingPoint: '', url: 'https://example.com/replacement' });
     await command('staff', { action: 'saveDraft', assignmentId: 'packet-1', expectedRevision: 4, title: 'New video', resourceIds: ['resource-1'], playerIds: ['child-a'] });
