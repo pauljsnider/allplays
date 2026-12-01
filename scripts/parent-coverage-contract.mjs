@@ -368,11 +368,10 @@ const workflowCoverageRequirements = new Map(Object.entries({
     ],
     P33: [
         { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /media|member|album/i },
-        { actions: ['expectHidden', 'expectNoText'], actor: 'primary', target: /manage upload permissions|bulk delete|moderate all media/i },
-        { action: 'expectUploadDenied', actor: 'primary', target: /manager upload|bulk upload/i },
-        { action: 'uploadSyntheticImage', actor: 'primary', target: /photo|image|upload/i },
-        { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /allplays-parent-census|uploaded|media/i },
-        { action: 'click', phase: 'cleanup', actor: 'primary', target: /remove media|delete media/i }
+        { actions: ['expectHidden', 'expectNoText'], actor: 'primary', target: /create album|delete selected|manage upload permissions|bulk delete|moderate all media/i },
+        { action: 'uploadSyntheticImage', actor: 'primary', target: /^upload photos$/i },
+        { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /\{RUN_MARKER\}\.png|photo uploaded|uploaded|media/i },
+        { action: 'click', phase: 'cleanup', actor: 'primary', target: /^delete \{RUN_MARKER\}\.png$/i }
     ],
     P34: [
         { action: 'fill', actor: 'primary', target: /post|social|caption/i, value: /\{RUN_MARKER\}/ },
@@ -427,7 +426,7 @@ const reversibleClickInversePairs = new Map(Object.entries({
     P25: [['send message', 'delete message']],
     P26: [['add friend', 'remove friend'], ['accept', 'remove friend'], ['send', 'delete message']],
     P28: [['create share', 'revoke share']],
-    P33: [['upload', 'remove media']], P34: [
+    P33: [['upload', 'delete {run_marker}.png']], P34: [
         ['upload', 'remove image'], ['publish', 'delete post'], ['send', 'delete comment'], ['like', 'unlike'],
         ['reaction', 'unlike'], ['moderate', 'unhide post'], ['hide post', 'unhide post']
     ],
@@ -477,7 +476,7 @@ const mutationTargetCapabilities = new Map(Object.entries({
         lifecycle: /^(?:invite code|accept invite|continue)$/i
     },
     P28: { primary: /^(?:label, like grandma or babysitter|create share|revoke share)$/i },
-    P33: { primary: /^(?:media|photo|image|upload|title|caption|share|remove media|delete media)$/i },
+    P33: { primary: /^(?:upload photos|delete \{RUN_MARKER\}\.png)$/i },
     P34: {
         primary: /^(?:social|post|write one short note|image|photo|upload|reaction|like|unlike|comment|moderate|hide post|unhide post|delete post|delete comment|remove image|send|publish)$/i,
         peer: /^(?:social|post|image|photo|upload|reaction|like|unlike|comment|moderate|hide post|unhide post|delete post|delete comment|remove image|send|publish)$/i
@@ -536,6 +535,9 @@ const exactWorkflowActionTargets = new Map([
     ])],
     ['P28', new Map([
         ['fill', { kind: 'placeholder', name: 'Label, like Grandma or babysitter' }]
+    ])],
+    ['P33', new Map([
+        ['uploadSyntheticImage', { kind: 'label', name: 'Upload photos' }]
     ])],
     ['P35', new Map([
         ['fill', { kind: 'placeholder', name: 'Ask ALL PLAYS...' }]
@@ -1349,7 +1351,9 @@ export function validateContract(contract, catalog, expectedWorkflowId = '') {
                 if (createsRunEntity) {
                     const trustedRunScopes = contract.workflowId === 'P36' && /remove attachment/i.test(String(inverseStep.target?.name || ''))
                         ? new Set(['{RUN_MARKER}.png', '{RUN_MARKER}.pdf'])
-                        : new Set(['{RUN_MARKER}']);
+                        : contract.workflowId === 'P33' && /^delete \{RUN_MARKER\}\.png$/i.test(String(inverseStep.target?.name || ''))
+                            ? new Set(['{RUN_MARKER}.png'])
+                            : new Set(['{RUN_MARKER}']);
                     if (!trustedRunScopes.has(inverseStep.scope)) {
                         throw new Error(`reversible mutation ${mutationId} created-entity cleanup must be scoped to the run marker`);
                     }

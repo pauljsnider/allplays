@@ -728,8 +728,8 @@ export function TeamMedia({ auth }: { auth: AuthState }) {
               File
             </button>
           </div>
-          <input ref={photoInputRef} className="hidden" type="file" accept="image/*" multiple onChange={(event) => uploadPhotos(Array.from(event.target.files || []))} />
-          <input ref={fileInputRef} className="hidden" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.ppt,.pptx" multiple onChange={(event) => uploadFiles(Array.from(event.target.files || []))} />
+          <input ref={photoInputRef} className="hidden" type="file" accept="image/*" multiple aria-label="Upload photos" onChange={(event) => uploadPhotos(Array.from(event.target.files || []))} />
+          <input ref={fileInputRef} className="hidden" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.ppt,.pptx" multiple aria-label="Upload files" onChange={(event) => uploadFiles(Array.from(event.target.files || []))} />
           {uploadQueue.length ? (
             <div className="mt-3 space-y-2 rounded-2xl border border-gray-200 bg-gray-50 p-3" aria-live="polite" aria-label="Upload progress list">
               <div className="text-xs font-black uppercase tracking-wide text-gray-600">Upload progress</div>
