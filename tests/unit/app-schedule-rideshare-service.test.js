@@ -8,6 +8,8 @@ const dbMocks = vi.hoisted(() => ({
     getAssignmentClaims: vi.fn(),
     getGames: vi.fn(),
     getPracticePacketCompletions: vi.fn(),
+    getParentPracticeSessionByEvent: vi.fn(),
+    getParentPracticeSessions: vi.fn(),
     getPracticeSessions: vi.fn(),
     getRsvps: vi.fn(),
     getRsvpSummaries: vi.fn(),

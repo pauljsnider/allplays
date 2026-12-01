@@ -61,6 +61,8 @@ vi.mock('./adapters/legacyScheduleDb', () => ({
   getGames: vi.fn(),
   getLiveEvents: vi.fn(),
   getPracticePacketCompletions: vi.fn(),
+  getParentPracticeSessionByEvent: vi.fn().mockResolvedValue(null),
+  getParentPracticeSessions: vi.fn().mockResolvedValue([]),
   getPracticeSession: vi.fn(),
   getPracticeSessionByEvent: vi.fn(),
   getPracticeSessions: vi.fn(),
@@ -248,7 +250,7 @@ vi.mock('./appDataCache', () => ({
   getParentScheduleSummaryCacheKey: (userId: string) => `app-schedule-summary:${userId}`
 }));
 
-import { addGame, addPractice, broadcastLiveEvent, buildSingleLegacyTournamentGameDocument, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, claimOpenOfficiatingSlot, clearOccurrenceOverride, releaseAssignmentClaim, respondToOfficiatingAssignment, updateEvent, updateGame, updateOccurrence, getAssignmentClaims, getDelegatedTeamContext, getGame, getGames, getLiveEvents, getMyRsvps, getOfficialLinkedTeamIds, getPlayers, getPracticeSession, getPracticeSessionByEvent, getPracticeSessions, getPublicTeamCalendarEvents, getRsvpBreakdownByPlayer, getRsvpSummaries, getRsvps, getStaffTeams, getTeam, getTeams, listRideOffersForEvent, postChatMessage, postSharedGameCancellationNotification, submitRsvp, submitRsvpForPlayer, updatePracticeAttendance, getDoc, getDocs } from './adapters/legacyScheduleDb';
+import { addGame, addPractice, broadcastLiveEvent, buildSingleLegacyTournamentGameDocument, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, claimOpenOfficiatingSlot, clearOccurrenceOverride, releaseAssignmentClaim, respondToOfficiatingAssignment, updateEvent, updateGame, updateOccurrence, getAssignmentClaims, getDelegatedTeamContext, getGame, getGames, getLiveEvents, getMyRsvps, getOfficialLinkedTeamIds, getParentPracticeSessionByEvent, getParentPracticeSessions, getPlayers, getPracticeSession, getPracticeSessionByEvent, getPracticeSessions, getPublicTeamCalendarEvents, getRsvpBreakdownByPlayer, getRsvpSummaries, getRsvps, getStaffTeams, getTeam, getTeams, listRideOffersForEvent, postChatMessage, postSharedGameCancellationNotification, submitRsvp, submitRsvpForPlayer, updatePracticeAttendance, getDoc, getDocs } from './adapters/legacyScheduleDb';
 import { getNativeAuthIdToken } from './authService';
 import { expandRecurrence, fetchAndParseCalendar, getCalendarEventTrackingId, isTeamActive, isTrackedCalendarEvent, mergeAssignmentsWithClaims } from './adapters/legacyScheduleHelpers';
 import { getCachedAppData, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
@@ -5315,16 +5317,26 @@ describe('staff practice attendance', () => {
       date: new Date('2026-07-20T18:00:00Z'),
       title: 'Practice'
     }] as any);
-    vi.mocked(getPracticeSessions).mockResolvedValueOnce([{
+    vi.mocked(getParentPracticeSessions).mockResolvedValueOnce([{
       id: 'session-1',
       eventId: 'practice-1',
       date: new Date('2026-07-20T18:00:00Z'),
-      attendance: { players: [] }
+      attendance: null
     }] as any).mockResolvedValueOnce([{
       id: 'session-1',
       eventId: 'practice-1',
       date: new Date('2026-07-20T18:00:00Z'),
-      attendance: { rosterSize: 12, players: [{ playerId: 'p1', status: 'absent' }] }
+      attendance: {
+        hasRecordedAttendance: true,
+        rosterSize: 12,
+        presentCount: 0,
+        onTimeCount: 0,
+        lateCount: 0,
+        absentCount: 1,
+        excusedCount: 0,
+        unrecordedCount: 11,
+        recordedCount: 1
+      }
     }] as any);
 
     const unrecorded = await loadParentSchedule(parent, { hydrateDetails: false, expandStaffPlayers: false });
@@ -5332,6 +5344,7 @@ describe('staff practice attendance', () => {
 
     expect(unrecorded.events[0].practiceAttendanceSummary).toBeNull();
     expect(explicitlyAbsent.events[0].practiceAttendanceSummary).toBe('0/12 present, 1 absent');
+    expect(getPracticeSessions).not.toHaveBeenCalled();
   });
 
   it('rejects coach-only staff without admin write access', async () => {
@@ -5373,6 +5386,12 @@ describe('native parent schedule Firestore mapping', () => {
     vi.mocked(getGames).mockRejectedValue(new Error('offline'));
     vi.mocked(getPracticeSession).mockResolvedValue(null as any);
     vi.mocked(getPracticeSessions).mockResolvedValue([] as any);
+    vi.mocked(getParentPracticeSessionByEvent).mockResolvedValue(null as any);
+    vi.mocked(getParentPracticeSessions).mockResolvedValue([] as any);
+    nativeCallableMock.callNativeFirebaseFunction.mockImplementation(async (name: string) => {
+      if (name === 'listParentPracticeSessions') return { items: [] };
+      return undefined;
+    });
     vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token' as any);
     vi.mocked(getDoc).mockResolvedValue(playerSnapshot('child-1', { id: 'child-1', name: 'Avery', active: true }) as any);
   });
@@ -5516,7 +5535,7 @@ describe('native parent schedule Firestore mapping', () => {
       } as any;
     });
 
-    const result = await loadParentScheduleEventDetail({ uid: 'parent-1', email: 'parent@example.com', roles: [] } as any, {
+    const result = await loadParentScheduleEventDetail({ uid: 'coach-1', email: 'coach@example.com', roles: [] } as any, {
       teamId: 'team-1',
       eventId: 'practice-1',
       hydrateDetails: false,
@@ -5545,7 +5564,7 @@ describe('native parent schedule Firestore mapping', () => {
       json: async () => []
     } as any);
 
-    const result = await loadParentScheduleEventDetail({ uid: 'parent-1', email: 'parent@example.com', roles: [] } as any, {
+    const result = await loadParentScheduleEventDetail({ uid: 'coach-1', email: 'coach@example.com', roles: [] } as any, {
       teamId: 'team-1',
       eventId: 'practice-1',
       hydrateDetails: false,
@@ -5561,6 +5580,58 @@ describe('native parent schedule Firestore mapping', () => {
     });
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     expect(String(vi.mocked(globalThis.fetch).mock.calls[0][0])).toContain('/documents/teams/team-1:runQuery');
+  });
+
+  it('routes non-staff native parent practice detail through listParentPracticeSessions callable without direct practiceSessions fallback (#5063)', async () => {
+    vi.mocked(getGame).mockResolvedValue({
+      id: 'practice-1',
+      type: 'practice',
+      date: new Date('2026-06-20T18:00:00Z'),
+      title: 'Practice'
+    } as any);
+    nativeCallableMock.callNativeFirebaseFunction.mockResolvedValueOnce({
+      items: [{
+        id: 'session-1',
+        eventId: 'practice-1',
+        date: '2026-06-20T18:00:00.000Z',
+        attendance: {
+          hasRecordedAttendance: true,
+          rosterSize: 12,
+          presentCount: 9,
+          onTimeCount: 8,
+          lateCount: 1,
+          absentCount: 2,
+          excusedCount: 0,
+          unrecordedCount: 1,
+          recordedCount: 11
+        },
+        homePacketGenerated: true,
+        homePacketContent: {
+          totalMinutes: 15,
+          blocks: [{ drillTitle: 'Wall Pass', duration: 15 }]
+        }
+      }]
+    });
+
+    const result = await loadParentScheduleEventDetail({ uid: 'parent-1', email: 'parent@example.com', roles: ['parent'] } as any, {
+      teamId: 'team-1',
+      eventId: 'practice-1',
+      hydrateDetails: false,
+      expandStaffPlayers: false
+    });
+
+    expect(nativeCallableMock.callNativeFirebaseFunction).toHaveBeenCalledWith(
+      'listParentPracticeSessions',
+      { teamId: 'team-1', eventId: 'practice-1', limit: 1 },
+      expect.objectContaining({ errorLabel: expect.stringContaining('team-1') })
+    );
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(getPracticeSessionByEvent).not.toHaveBeenCalled();
+    expect(result.events[0]).toMatchObject({
+      practiceSessionId: 'session-1',
+      practiceAttendanceSummary: '9/12 present, 1 late, 2 absent',
+      practiceHomePacketSummary: '1 drill · 15 min'
+    });
   });
 
   it('rejects an exact shared-game path that is unrelated to the authorized requested team', async () => {
@@ -5814,7 +5885,7 @@ describe('native parent schedule Firestore mapping', () => {
       json: async () => ([])
     } as any);
 
-    await loadParentSchedule({ uid: 'parent-1', email: 'parent@example.com', roles: [] } as any, {
+    await loadParentSchedule({ uid: 'coach-1', email: 'coach@example.com', roles: [] } as any, {
       hydrateDetails: false,
       expandStaffPlayers: false,
       scheduleRangeByTeam: { 'team-1': range }
@@ -5838,6 +5909,33 @@ describe('native parent schedule Firestore mapping', () => {
         }
       }))
     );
+  });
+
+  it('routes non-staff native parent schedule practices through listParentPracticeSessions without direct practiceSessions fallback (#5063)', async () => {
+    const startDate = new Date('2026-06-01T00:00:00.000Z');
+    const endDate = new Date('2026-06-30T23:59:59.000Z');
+    vi.mocked(getGames).mockResolvedValue([] as any);
+    nativeCallableMock.callNativeFirebaseFunction.mockRejectedValueOnce(new Error('callable unavailable'));
+
+    await expect(
+      loadParentSchedule({ uid: 'parent-1', email: 'parent@example.com', roles: ['parent'] } as any, {
+        hydrateDetails: false,
+        expandStaffPlayers: false,
+        scheduleRangeByTeam: { 'team-1': { startDate, endDate } }
+      })
+    ).rejects.toThrow();
+
+    expect(nativeCallableMock.callNativeFirebaseFunction).toHaveBeenCalledWith(
+      'listParentPracticeSessions',
+      {
+        teamId: 'team-1',
+        startDate: '2026-06-01T00:00:00.000Z',
+        endDate: '2026-06-30T23:59:59.000Z'
+      },
+      expect.objectContaining({ errorLabel: expect.stringContaining('team-1') })
+    );
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    expect(getPracticeSessions).not.toHaveBeenCalled();
   });
 
   it('merges bounded native practices with games without listing practiceSessions', async () => {
@@ -5910,7 +6008,7 @@ describe('native parent schedule Firestore mapping', () => {
       } as any;
     });
 
-    const result = await loadParentSchedule({ uid: 'parent-1', email: 'parent@example.com', roles: [] } as any, {
+    const result = await loadParentSchedule({ uid: 'coach-1', email: 'coach@example.com', roles: [] } as any, {
       hydrateDetails: false,
       expandStaffPlayers: false,
       scheduleRangeByTeam: { 'team-1': { startDate, endDate } }
@@ -6119,7 +6217,7 @@ describe('partial parent schedule team failures (#3021)', () => {
         : []
     }) as any);
     vi.mocked(getGames).mockResolvedValue([] as any);
-    vi.mocked(getPracticeSessions).mockImplementation(async (teamId: string) => teamId === 'team-1'
+    vi.mocked(getParentPracticeSessions).mockImplementationOnce(async (teamId: string) => teamId === 'team-1'
       ? [{
           id: 'practice-session-1',
           eventId: 'practice-1',
@@ -6380,6 +6478,10 @@ describe('partial parent schedule team failures (#3021)', () => {
 
   it('previews native parent children while the shared native staff loader is pending and reconciles staff', async () => {
     (globalThis as any).window.location.protocol = 'capacitor:';
+    nativeCallableMock.callNativeFirebaseFunction.mockImplementation(async (name: string) => {
+      if (name === 'listParentPracticeSessions') return { items: [] };
+      return undefined;
+    });
     const nativeProfileLoader = vi.fn(async () => ({ parentOf: parentUser.parentOf }));
     let finishStaff!: (value: any) => void;
     const nativeStaffTeamsLoader = vi.fn(() => new Promise<any>((resolve) => { finishStaff = resolve; }));

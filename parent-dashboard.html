@@ -360,7 +360,7 @@
             getGames,
             getTrackedCalendarEventUids,
             getUnreadChatCounts,
-            getPracticeSessions,
+            getParentPracticeSessions,
             getPracticePacketCompletions,
             upsertPracticePacketCompletion,
             updateUserProfile,
@@ -387,8 +387,8 @@
             listFamilyShareTokens,
             revokeFamilyShareToken,
             updateFamilyShareTokenCalendars
-        } from './js/db.js?v=4433217';
-        import { renderHeader, renderFooter, escapeHtml, fetchAndParseCalendar, extractOpponent, isPracticeEvent, expandRecurrence, getCalendarEventTrackingId, isTrackedCalendarEvent } from './js/utils.js?v=443393';
+        } from './js/db.js?v=4433218';
+        import { renderHeader, renderFooter, escapeHtml, fetchAndParseCalendar, extractOpponent, isPracticeEvent, expandRecurrence, getCalendarEventTrackingId, isTrackedCalendarEvent } from './js/utils.js?v=443394';
         import {
             getIncentiveRules,
             saveIncentiveRule as saveIncentiveRuleFn,
@@ -407,7 +407,7 @@
             saveCapSetting as saveCapSettingFn,
         } from './js/parent-incentives.js?v=11';
         import { functions, httpsCallable } from './js/firebase.js?v=4433197';
-        import { requireAuth, checkAuth } from './js/auth.js?v=4433222';
+        import { requireAuth, checkAuth } from './js/auth.js?v=4433223';
         import { assertCompletePlayerStatEvidence, loadCompletePlayerStatsForGames } from './js/diamond-legacy-game-context.js?v=3';
         import { hasReplayVideoEvidence, resolveScheduleWatchCta } from './js/schedule-watch-cta.js?v=4';
         import {
@@ -1147,10 +1147,34 @@
         window.submitGameRsvpFromButton = submitGameRsvpFromButton;
 
         function hasRecordedAttendance(attendance) {
-            if (!attendance || !Array.isArray(attendance.players) || attendance.players.length === 0) return false;
+            if (!attendance || typeof attendance !== 'object') return false;
+            if (attendance.hasRecordedAttendance === true) return true;
+            if (!Array.isArray(attendance.players) || attendance.players.length === 0) return false;
             if (attendance.editedAt) return true;
             if ((attendance.checkedInCount ?? attendance.players.length) !== attendance.players.length) return true;
             return attendance.players.some(p => (p.status && p.status !== 'present') || (typeof p.note === 'string' && p.note.trim()));
+        }
+
+        function getAttendanceAggregateCounts(attendance) {
+            if (!hasRecordedAttendance(attendance)) {
+                return { presentCount: 0, lateCount: 0, absentCount: 0, rosterSize: 0 };
+            }
+            if (Array.isArray(attendance.players)) {
+                return {
+                    presentCount: attendance.players.filter(p => p.status === 'present' || p.status === 'late').length,
+                    lateCount: attendance.players.filter(p => p.status === 'late').length,
+                    absentCount: attendance.players.filter(p => p.status === 'absent').length,
+                    rosterSize: Math.max(attendance.players.length, Number.parseInt(attendance.rosterSize, 10) || 0)
+                };
+            }
+            const presentCount = Number.parseInt(attendance.presentCount ?? attendance.checkedInCount ?? 0, 10) || 0;
+            const lateCount = Number.parseInt(attendance.lateCount ?? 0, 10) || 0;
+            const absentCount = Number.parseInt(attendance.absentCount ?? 0, 10) || 0;
+            const rosterSize = Math.max(
+                Number.parseInt(attendance.rosterSize ?? 0, 10) || 0,
+                presentCount + absentCount
+            );
+            return { presentCount, lateCount, absentCount, rosterSize };
         }
 
         function hasHomePacket(session) {
@@ -1832,7 +1856,7 @@
                         getTeam(teamId),
                         getGames(teamId),
                         getTrackedCalendarEventUids(teamId),
-                        getPracticeSessions(teamId)
+                        getParentPracticeSessions(teamId)
                     ]);
                     if (!team) return teamEvents;
                 } catch (err) {
@@ -2417,7 +2441,7 @@
             });
             const teamRows = await Promise.all(Array.from(byTeam.entries()).map(async ([teamId, teamChildren]) => {
                 const [sessions, dbGames] = await Promise.all([
-                    getPracticeSessions(teamId),
+                    getParentPracticeSessions(teamId),
                     getGames(teamId)
                 ]);
                 const visibleSessions = filterVisiblePracticeSessions(sessions || [], dbGames);
@@ -2488,9 +2512,10 @@
                 const preview = blocks.slice(0, 3).map(b => b?.drillTitle || b?.title).filter(Boolean);
                 const names = [...scopedRow.visibleChildNames];
                 const att = row.attendance;
-                const attendanceReady = !!(att && Array.isArray(att.players) && att.players.length > 0);
-                const attSummary = attendanceReady
-                    ? `${att.players.filter(p => p.status === 'present' || p.status === 'late').length}/${att.players.length} present`
+                const attendanceReady = hasRecordedAttendance(att);
+                const attCounts = attendanceReady ? getAttendanceAggregateCounts(att) : null;
+                const attSummary = attCounts
+                    ? `${attCounts.presentCount}/${attCounts.rosterSize} present`
                     : null;
                 const completionChildIds = scopedRow.completionChildIds;
                 const completedCount = scopedRow.completedCount;
@@ -2905,16 +2930,13 @@
                 const homePacketMinutes = homePacket?.totalMinutes || homePacketBlocks.reduce((sum, b) => sum + (parseInt(b?.duration, 10) || 0), 0);
                 const homePacketPreview = homePacketBlocks.slice(0, 2).map(b => b?.drillTitle || b?.title).filter(Boolean);
                 const packetSessionId = homePacketReady ? (packetContext.sessionId || resolvePracticePacketSessionIdForEvent(game)) : null;
-                const presentCount = attendanceRecorded
-                    ? attendance.players.filter(p => p.status === 'present' || p.status === 'late').length
-                    : 0;
-                const lateCount = attendanceRecorded
-                    ? attendance.players.filter(p => p.status === 'late').length
-                    : 0;
-                const absentCount = attendanceRecorded
-                    ? attendance.players.filter(p => p.status === 'absent').length
-                    : 0;
-                const rosterSize = attendanceRecorded ? attendance.players.length : 0;
+                const attendanceCounts = attendanceRecorded
+                    ? getAttendanceAggregateCounts(attendance)
+                    : { presentCount: 0, lateCount: 0, absentCount: 0, rosterSize: 0 };
+                const presentCount = attendanceCounts.presentCount;
+                const lateCount = attendanceCounts.lateCount;
+                const absentCount = attendanceCounts.absentCount;
+                const rosterSize = attendanceCounts.rosterSize;
                 const watchCta = resolveScheduleWatchCta(game);
 
                 return `

@@ -16,6 +16,8 @@ import {
     getLiveEvents as legacyGetLiveEvents,
     getPlayers as legacyGetPlayers,
     getPracticePacketCompletions as legacyGetPracticePacketCompletions,
+    getParentPracticeSessionByEvent as legacyGetParentPracticeSessionByEvent,
+    getParentPracticeSessions as legacyGetParentPracticeSessions,
     getPracticeSession as legacyGetPracticeSession,
     getPracticeSessionByEvent as legacyGetPracticeSessionByEvent,
     getPracticeSessions as legacyGetPracticeSessions,
@@ -118,10 +120,18 @@ export async function getPracticeSessionByEvent(teamId: string, eventId: string)
     return await Promise.resolve(legacyGetPracticeSessionByEvent(teamId, eventId));
 }
 
-export type PracticeSessionsQueryOptions = { startDate?: Date | null; endDate?: Date | null };
+export type PracticeSessionsQueryOptions = { startDate?: Date | null; endDate?: Date | null; limit?: number; eventId?: string };
 
 export async function getPracticeSessions(teamId: string, options: PracticeSessionsQueryOptions = {}) {
     return await Promise.resolve(legacyGetPracticeSessions(teamId, options));
+}
+
+export async function getParentPracticeSessions(teamId: string, options: PracticeSessionsQueryOptions = {}) {
+    return await Promise.resolve(legacyGetParentPracticeSessions(teamId, options));
+}
+
+export async function getParentPracticeSessionByEvent(teamId: string, eventId: string) {
+    return await Promise.resolve(legacyGetParentPracticeSessionByEvent(teamId, eventId));
 }
 
 export async function getPublicTeamCalendarEvents(

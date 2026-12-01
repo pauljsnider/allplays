@@ -8,6 +8,8 @@ import {
   getGame,
   getGames,
   getPracticePacketCompletions,
+  getParentPracticeSessionByEvent,
+  getParentPracticeSessions,
   getPracticeSession,
   getPracticeSessionByEvent,
   getPracticeSessions,
@@ -3650,7 +3652,9 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
 }
 
 function hasRecordedAttendance(attendance: any) {
-  return !!attendance && Array.isArray(attendance.players) && attendance.players.length > 0;
+  if (!attendance || typeof attendance !== 'object') return false;
+  if (attendance.hasRecordedAttendance === true) return true;
+  return Array.isArray(attendance.players) && attendance.players.length > 0;
 }
 
 function hasHomePacket(session: any) {
@@ -3659,11 +3663,25 @@ function hasHomePacket(session: any) {
 
 function getPracticeAttendanceSummary(attendance: any) {
   if (!hasRecordedAttendance(attendance)) return null;
-  const players: Array<{ status?: string }> = Array.isArray(attendance.players) ? attendance.players : [];
-  const rosterSize = Math.max(players.length, Number.parseInt(attendance?.rosterSize, 10) || 0);
-  const present = players.filter((player) => player.status === 'present' || player.status === 'late').length;
-  const late = players.filter((player) => player.status === 'late').length;
-  const absent = players.filter((player) => player.status === 'absent').length;
+  if (Array.isArray(attendance.players)) {
+    const players: Array<{ status?: string }> = attendance.players;
+    const rosterSize = Math.max(players.length, Number.parseInt(attendance?.rosterSize, 10) || 0);
+    const present = players.filter((player) => player.status === 'present' || player.status === 'late').length;
+    const late = players.filter((player) => player.status === 'late').length;
+    const absent = players.filter((player) => player.status === 'absent').length;
+    return [
+      `${present}/${rosterSize} present`,
+      late > 0 ? `${late} late` : '',
+      absent > 0 ? `${absent} absent` : ''
+    ].filter(Boolean).join(', ');
+  }
+  const present = Number.parseInt(String(attendance?.presentCount ?? attendance?.checkedInCount ?? 0), 10) || 0;
+  const late = Number.parseInt(String(attendance?.lateCount ?? 0), 10) || 0;
+  const absent = Number.parseInt(String(attendance?.absentCount ?? 0), 10) || 0;
+  const rosterSize = Math.max(
+    Number.parseInt(String(attendance?.rosterSize ?? 0), 10) || 0,
+    present + absent
+  );
   return [
     `${present}/${rosterSize} present`,
     late > 0 ? `${late} late` : '',
@@ -3882,6 +3900,74 @@ async function loadPracticeSessionByEventId(teamId: string, eventId: string) {
       return sessions[0] || null;
     }
   );
+}
+
+function buildParentPracticeSessionsCallablePayload(
+  teamId: string,
+  range: ScheduleDateRange = {},
+  eventId?: string | null
+) {
+  const payload: Record<string, unknown> = { teamId };
+  if (range.startDate instanceof Date && !Number.isNaN(range.startDate.getTime())) {
+    payload.startDate = range.startDate.toISOString();
+  }
+  if (range.endDate instanceof Date && !Number.isNaN(range.endDate.getTime())) {
+    payload.endDate = range.endDate.toISOString();
+  }
+  const normalizedEventId = compactString(eventId);
+  if (normalizedEventId) {
+    payload.eventId = normalizedEventId;
+    payload.limit = 1;
+  }
+  return payload;
+}
+
+function normalizeParentPracticeSessionsResult(result: unknown): any[] {
+  const items = Array.isArray(result)
+    ? result
+    : (result && typeof result === 'object' && Array.isArray((result as { items?: unknown }).items)
+        ? (result as { items: unknown[] }).items
+        : null);
+  if (!items) {
+    throw new Error('Parent practice sessions response is invalid.');
+  }
+  return items.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+}
+
+async function loadParentPracticeSessions(teamId: string, range: ScheduleDateRange = {}) {
+  if (isNativeRuntime()) {
+    const result = await callNativeFirebaseFunction(
+      'listParentPracticeSessions',
+      buildParentPracticeSessionsCallablePayload(teamId, range),
+      { errorLabel: `Parent practice sessions ${teamId}` }
+    );
+    return normalizeParentPracticeSessionsResult(result);
+  }
+  return normalizeParentPracticeSessionsResult(
+    await withTimeout(
+      Promise.resolve(getParentPracticeSessions(teamId, range)),
+      `Parent practice sessions ${teamId}`
+    )
+  );
+}
+
+async function loadParentPracticeSessionByEventId(teamId: string, eventId: string) {
+  const normalizedEventId = compactString(eventId);
+  if (!normalizedEventId) return null;
+  if (isNativeRuntime()) {
+    const result = await callNativeFirebaseFunction(
+      'listParentPracticeSessions',
+      buildParentPracticeSessionsCallablePayload(teamId, {}, normalizedEventId),
+      { errorLabel: `Parent practice session ${teamId}/${normalizedEventId}` }
+    );
+    const items = normalizeParentPracticeSessionsResult(result);
+    return items[0] || null;
+  }
+  const item = await withTimeout(
+    Promise.resolve(getParentPracticeSessionByEvent(teamId, normalizedEventId)),
+    `Parent practice session ${teamId}/${normalizedEventId}`
+  );
+  return item && typeof item === 'object' && !Array.isArray(item) ? item : null;
 }
 
 async function loadRsvps(teamId: string, gameId: string) {
@@ -4441,10 +4527,22 @@ async function buildTeamSchedule(
   // so a fast calendar rejection cannot become unhandled while stored schedule
   // reads finish; awaiting the original promise below still preserves the error.
   void calendarLoadPromise.catch(() => {});
+  const practiceSessionsPromise = teamPromise.then((resolvedTeam) => {
+    if (!resolvedTeam) return [];
+    const resolvedTeamWithId = { ...resolvedTeam, id: resolvedTeam.id || teamId };
+    if (isPublicRsvpReminderManager(resolvedTeamWithId, user)) {
+      return loadPracticeSessions(teamId, gamesRange);
+    }
+    if (teamChildren.length > 0) {
+      return loadParentPracticeSessions(teamId, gamesRange);
+    }
+    return [];
+  });
+  void practiceSessionsPromise.catch(() => {});
   const [team, dbGames, practiceSessions] = await Promise.all([
     teamPromise,
     loadGames(teamId, gamesRange),
-    loadPracticeSessions(teamId, gamesRange)
+    practiceSessionsPromise
   ]);
   if (!team) return events;
   const loadedScheduleGames = dbGames || [];
@@ -4795,7 +4893,13 @@ async function buildTargetedTeamScheduleEvent(
   const availabilityPreferences = normalizeAvailabilityPreferences(team.availabilityPreferences);
   const isStaff = isTeamStaff(teamWithId, user);
   const isRsvpReminderManager = isPublicRsvpReminderManager(teamWithId, user);
-  const session = isPractice ? await loadPracticeSessionByEventId(teamId, eventId).catch(() => null) : null;
+  const session = isPractice
+    ? (isRsvpReminderManager
+        ? await loadPracticeSessionByEventId(teamId, eventId).catch(() => null)
+        : (teamChildren.length > 0
+            ? await loadParentPracticeSessionByEventId(teamId, eventId).catch(() => null)
+            : null))
+    : null;
   const date = toEventDate(game.date);
   const normalizedId = compactString(game.id || game.gameId || eventId);
   const isCancelled = isTerminalScheduleRecord(game);

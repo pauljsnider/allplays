@@ -20,6 +20,8 @@ const dbMocks = vi.hoisted(() => ({
     getGames: vi.fn(),
     getPlayers: vi.fn(),
     getPracticePacketCompletions: vi.fn(),
+    getParentPracticeSessionByEvent: vi.fn(),
+    getParentPracticeSessions: vi.fn(),
     getPracticeSessionByEvent: vi.fn(),
     getPracticeSessions: vi.fn(),
     getRsvps: vi.fn(),
@@ -368,7 +370,7 @@ beforeEach(() => {
             awayScore: 2
         }
     ]);
-    dbMocks.getPracticeSessions.mockResolvedValue([
+    dbMocks.getParentPracticeSessions.mockResolvedValue([
         {
             id: 'session-1',
             eventId: 'practice-1',
@@ -382,13 +384,20 @@ beforeEach(() => {
                 ]
             },
             attendance: {
-                players: [
-                    { playerId: 'player-1', status: 'present' },
-                    { playerId: 'player-2', status: 'late' }
-                ]
+                hasRecordedAttendance: true,
+                rosterSize: 2,
+                presentCount: 2,
+                onTimeCount: 1,
+                lateCount: 1,
+                absentCount: 0,
+                excusedCount: 0,
+                unrecordedCount: 0,
+                recordedCount: 2
             }
         }
     ]);
+    dbMocks.getParentPracticeSessionByEvent.mockResolvedValue(null);
+    dbMocks.getPracticeSessions.mockResolvedValue([]);
     dbMocks.getPracticeSessionByEvent.mockResolvedValue(null);
     dbMocks.getTrackedCalendarEventUids.mockResolvedValue([]);
     utilsMocks.fetchAndParseCalendar.mockResolvedValue([
@@ -635,9 +644,10 @@ describe('React app schedule service contract integration', () => {
             tournamentGroups: [{ poolName: 'Pool A', divisionName: '10U Gold' }]
         });
         expect(dbMocks.getTrackedCalendarEventUids).not.toHaveBeenCalled();
-        expect(dbMocks.getPracticeSessions).toHaveBeenCalledWith('team-1', {
+        expect(dbMocks.getParentPracticeSessions).toHaveBeenCalledWith('team-1', {
             startDate: expect.any(Date)
         });
+        expect(dbMocks.getPracticeSessions).not.toHaveBeenCalled();
         expect(utilsMocks.fetchAndParseCalendar).toHaveBeenCalledWith('mock://team-calendar');
         expect(dbMocks.getRsvpSummaries).not.toHaveBeenCalled();
         expect(dbMocks.getRsvps).toHaveBeenCalledWith('team-1', 'game-1');
@@ -756,10 +766,11 @@ describe('React app schedule service contract integration', () => {
         expect(dbMocks.getGames).toHaveBeenCalledWith('team-1', {
             tournamentGroups: [{ poolName: 'Pool A', divisionName: '10U Gold' }]
         });
-        expect(dbMocks.getPracticeSessions).toHaveBeenCalledTimes(1);
-        expect(dbMocks.getPracticeSessions).toHaveBeenCalledWith('team-1', {
+        expect(dbMocks.getParentPracticeSessions).toHaveBeenCalledTimes(1);
+        expect(dbMocks.getParentPracticeSessions).toHaveBeenCalledWith('team-1', {
             startDate: expect.any(Date)
         });
+        expect(dbMocks.getPracticeSessions).not.toHaveBeenCalled();
         expect(result.children).toEqual([
             { teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat', isLinkedParentChild: true },
             { teamId: 'team-1', teamName: 'Bears', playerId: 'player-2', playerName: 'Sam', isLinkedParentChild: true }

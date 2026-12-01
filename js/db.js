@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443393'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443394'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -9771,6 +9771,54 @@ export async function getPracticeSessionByEvent(teamId, eventId) {
     if (snapshot.empty) return null;
     const d = snapshot.docs[0];
     return { id: d.id, ...d.data() };
+}
+
+/**
+ * Get parent-safe projected practice sessions for a team via server callable.
+ * Never falls back to direct canonical practiceSessions collection reads.
+ */
+export async function getParentPracticeSessions(teamId, options = {}) {
+    const normalizedTeamId = typeof teamId === 'string' ? teamId.trim() : '';
+    if (!normalizedTeamId) return [];
+    const payload = { teamId: normalizedTeamId };
+    if (options?.startDate instanceof Date && !Number.isNaN(options.startDate.getTime())) {
+        payload.startDate = options.startDate.toISOString();
+    } else if (typeof options?.startDate === 'string' && options.startDate.trim()) {
+        payload.startDate = options.startDate.trim();
+    }
+    if (options?.endDate instanceof Date && !Number.isNaN(options.endDate.getTime())) {
+        payload.endDate = options.endDate.toISOString();
+    } else if (typeof options?.endDate === 'string' && options.endDate.trim()) {
+        payload.endDate = options.endDate.trim();
+    }
+    if (Number.isInteger(options?.limit)) {
+        payload.limit = options.limit;
+    }
+    if (typeof options?.eventId === 'string' && options.eventId.trim()) {
+        payload.eventId = options.eventId.trim();
+    }
+    const listParentPracticeSessions = httpsCallable(functions, 'listParentPracticeSessions');
+    const response = await listParentPracticeSessions(payload);
+    const items = response?.data?.items;
+    if (!Array.isArray(items)) {
+        throw new Error('Parent practice sessions response is invalid.');
+    }
+    return items.filter((item) => item && typeof item === 'object' && !Array.isArray(item));
+}
+
+/**
+ * Get a single parent-safe projected practice session linked to a schedule event.
+ * Never falls back to direct canonical practiceSessions collection reads.
+ */
+export async function getParentPracticeSessionByEvent(teamId, eventId) {
+    const normalizedTeamId = typeof teamId === 'string' ? teamId.trim() : '';
+    const normalizedEventId = typeof eventId === 'string' ? eventId.trim() : '';
+    if (!normalizedTeamId || !normalizedEventId) return null;
+    const items = await getParentPracticeSessions(normalizedTeamId, {
+        eventId: normalizedEventId,
+        limit: 1
+    });
+    return items[0] || null;
 }
 
 /**
