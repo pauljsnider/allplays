@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443393'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443394'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -2922,34 +2922,48 @@ export async function deleteTeam(teamId) {
 // Players
 function assertNoSensitivePlayerFields(playerData) {
     if (!playerData || typeof playerData !== 'object') return;
-    const forbidden = [
-        'birthDate', 'gender', 'grade', 'school', 'jerseySize', 'memberId', 'dominantHandFoot', 'address',
-        'medicalInfo', 'medical_info', 'medicalNotes', 'medical_notes',
-        'emergencyContact', 'emergency_contact', 'emergencyContactName', 'emergencyContactPhone',
-        'contacts', 'contact', 'contactInfo', 'contact_info', 'contactEmail', 'contactPhone', 'contactRelation',
-        'parents', 'parent', 'parentEmail', 'parentPhone', 'parentRelation',
-        'guardian', 'guardians', 'guardianEmail', 'guardianPhone', 'guardianRelation',
-        'householdContact', 'householdContacts', 'householdEmail', 'householdPhone', 'householdRelation',
-        'photoPath'
-    ];
-    const present = forbidden.filter(k => Object.prototype.hasOwnProperty.call(playerData, k));
-    const rosterFieldSources = ['rosterFieldValues', 'customFields', 'profileFields', 'extraFields'];
-    const inspectSource = (source, sourcePath) => {
-        if (!source || typeof source !== 'object') return;
-        forbidden.forEach((key) => {
-            if (Object.prototype.hasOwnProperty.call(source, key)) {
-                present.push(`${sourcePath}.${key}`);
+    const allowedTopLevel = new Set([
+        'name', 'number', 'pos', 'position', 'positions', 'photoUrl', 'active', 'status',
+        'preferredName', 'alternateNumber', 'userId', 'authUid', 'accountUserId',
+        'sourceTeamId', 'sourcePlayerId', 'rolledOverAt', 'registrationId',
+        'createdAt', 'updatedAt', 'archivedAt', 'deactivatedAt', 'reactivatedAt', 'profile'
+    ]);
+    const allowedProfile = new Set(['preferredName', 'position', 'alternateNumber', 'customFields']);
+    const allowedCustomFields = new Set(['preferredName', 'position', 'alternateNumber']);
+    const isPlainMap = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    const disallowed = [];
+
+    for (const key of Object.keys(playerData)) {
+        if (!allowedTopLevel.has(key)) {
+            disallowed.push(key);
+        }
+    }
+
+    if (Object.prototype.hasOwnProperty.call(playerData, 'profile') && playerData.profile !== undefined) {
+        if (!isPlainMap(playerData.profile)) {
+            disallowed.push('profile');
+        } else {
+            for (const key of Object.keys(playerData.profile)) {
+                if (!allowedProfile.has(key)) {
+                    disallowed.push(`profile.${key}`);
+                }
             }
-        });
-    };
-    rosterFieldSources.forEach((sourceKey) => inspectSource(playerData[sourceKey], sourceKey));
-    const profile = playerData.profile;
-    inspectSource(profile, 'profile');
-    rosterFieldSources.forEach((sourceKey) => {
-        inspectSource(profile?.[sourceKey], `profile.${sourceKey}`);
-    });
-    if (present.length) {
-        throw new Error(`Do not write sensitive fields to public player doc: ${present.join(', ')}`);
+            if (Object.prototype.hasOwnProperty.call(playerData.profile, 'customFields') && playerData.profile.customFields !== undefined) {
+                if (!isPlainMap(playerData.profile.customFields)) {
+                    disallowed.push('profile.customFields');
+                } else {
+                    for (const key of Object.keys(playerData.profile.customFields)) {
+                        if (!allowedCustomFields.has(key)) {
+                            disallowed.push(`profile.customFields.${key}`);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (disallowed.length) {
+        throw new Error(`Do not write sensitive fields to public player doc: ${disallowed.join(', ')}`);
     }
 }
 

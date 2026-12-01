@@ -1190,54 +1190,34 @@ service cloud.firestore {
              isParentForPlayer(data.teamId, data.playerId);
     }
 
-    function hasRestrictedRosterMap(data, fieldName, restrictedKeys) {
-      let rosterMap = data.get(fieldName, {});
-      return rosterMap is map && rosterMap.keys().hasAny(restrictedKeys);
+    function isAllowedPublicPlayerProfile(data) {
+      return !('profile' in data) ||
+             (data.profile is map &&
+              data.profile.keys().hasOnly(['preferredName', 'position', 'alternateNumber', 'customFields']) &&
+              (!('customFields' in data.profile) ||
+               (data.profile.customFields is map &&
+                data.profile.customFields.keys().hasOnly(['preferredName', 'position', 'alternateNumber']))));
     }
 
-    function hasRestrictedRosterNestedMap(data, parentFieldName, fieldName, restrictedKeys) {
-      let parentMap = data.get(parentFieldName, {});
-      let rosterMap = parentMap is map ? parentMap.get(fieldName, {}) : {};
-      return rosterMap is map && rosterMap.keys().hasAny(restrictedKeys);
+    function isAllowedPublicPlayerDoc(data) {
+      return data.keys().hasOnly([
+               'name', 'number', 'pos', 'position', 'positions', 'photoUrl', 'active', 'status',
+               'preferredName', 'alternateNumber', 'userId', 'authUid', 'accountUserId',
+               'sourceTeamId', 'sourcePlayerId', 'rolledOverAt', 'registrationId',
+               'createdAt', 'updatedAt', 'archivedAt', 'deactivatedAt', 'reactivatedAt', 'profile'
+             ]) &&
+             isAllowedPublicPlayerProfile(data);
     }
 
-    function hasRestrictedRosterFieldValues(data) {
-      let restrictedKeys = [
-        'birthDate', 'gender', 'grade', 'school', 'jerseySize', 'memberId', 'dominantHandFoot', 'address',
-        'medicalInfo', 'medical_info', 'medicalNotes', 'medical_notes',
-        'emergencyContact', 'emergency_contact', 'emergencyContactName', 'emergencyContactPhone',
-        'contacts', 'contact', 'contactInfo', 'contact_info', 'contactEmail', 'contactPhone', 'contactRelation',
-        'parents', 'parent', 'parentEmail', 'parentPhone', 'parentRelation',
-        'guardian', 'guardians', 'guardianEmail', 'guardianPhone', 'guardianRelation',
-        'householdContact', 'householdContacts', 'householdEmail', 'householdPhone', 'householdRelation',
-        'photoPath'
+    function keepsLegacyNonPublicPlayerFieldsImmutable() {
+      let allowedUpdates = [
+        'name', 'number', 'pos', 'position', 'positions', 'photoUrl', 'active', 'status',
+        'preferredName', 'alternateNumber', 'userId', 'authUid', 'accountUserId',
+        'sourceTeamId', 'sourcePlayerId', 'rolledOverAt', 'registrationId',
+        'createdAt', 'updatedAt', 'archivedAt', 'deactivatedAt', 'reactivatedAt'
       ];
-      let profile = data.get('profile', {});
-      return data.keys().hasAny(restrictedKeys) ||
-             (profile is map && profile.keys().hasAny(restrictedKeys)) ||
-             hasRestrictedRosterMap(data, 'rosterFieldValues', restrictedKeys) ||
-             hasRestrictedRosterMap(data, 'customFields', restrictedKeys) ||
-             hasRestrictedRosterMap(data, 'profileFields', restrictedKeys) ||
-             hasRestrictedRosterMap(data, 'extraFields', restrictedKeys) ||
-             hasRestrictedRosterNestedMap(data, 'profile', 'rosterFields', restrictedKeys) ||
-             hasRestrictedRosterNestedMap(data, 'profile', 'customFields', restrictedKeys) ||
-             hasRestrictedRosterNestedMap(data, 'profile', 'profileFields', restrictedKeys) ||
-             hasRestrictedRosterNestedMap(data, 'profile', 'extraFields', restrictedKeys);
-    }
-
-    function keepsRestrictedRosterFieldsImmutable() {
-      let restrictedContainers = [
-        'birthDate', 'gender', 'grade', 'school', 'jerseySize', 'memberId', 'dominantHandFoot', 'address',
-        'medicalInfo', 'medical_info', 'medicalNotes', 'medical_notes',
-        'emergencyContact', 'emergency_contact', 'emergencyContactName', 'emergencyContactPhone',
-        'contacts', 'contact', 'contactInfo', 'contact_info', 'contactEmail', 'contactPhone', 'contactRelation',
-        'parents', 'parent', 'parentEmail', 'parentPhone', 'parentRelation',
-        'guardian', 'guardians', 'guardianEmail', 'guardianPhone', 'guardianRelation',
-        'householdContact', 'householdContacts', 'householdEmail', 'householdPhone', 'householdRelation',
-        'rosterFieldValues', 'customFields', 'profileFields', 'extraFields', 'profile', 'photoPath'
-      ];
-      return hasRestrictedRosterFieldValues(resource.data) &&
-             !request.resource.data.diff(resource.data).affectedKeys().hasAny(restrictedContainers);
+      return !isAllowedPublicPlayerDoc(resource.data) &&
+             request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedUpdates);
     }
 
     function isIncentiveCapPayloadValid(data) {
@@ -3736,20 +3716,21 @@ service cloud.firestore {
 
 	      // Players subcollection
 	      match /players/{playerId} {
-	        // Public player doc is only safe if it contains no sensitive fields.
-	        // Team owner/admin/parent-of-player may still read legacy docs that contain sensitive fields.
+	        // Public player doc is only anonymously readable when every field is allowlisted.
+	        // Team owner/admin/parent-of-player may still read legacy docs with non-allowlisted fields.
 	        allow read: if isTeamOwnerOrAdmin(teamId) ||
 	                      isParentForPlayer(teamId, playerId) ||
 	                      (get(/databases/$(database)/documents/teams/$(teamId)).data.isPublic == true &&
-	                       !hasRestrictedRosterFieldValues(resource.data));
+	                       isAllowedPublicPlayerDoc(resource.data));
 
-	        // Writes: never allow sensitive fields on the public player doc.
-	        // Coaches/admins can create/update/delete, but must keep the doc "public-safe".
+	        // Writes: fail closed on unknown fields, sensitive aliases, or dynamic containers.
+	        // Coaches/admins can create/update/delete, but must keep the doc within the public allowlist
+	        // (or perform bounded operational updates without mutating legacy non-allowlisted fields).
 	        allow create: if isTeamOwnerOrAdmin(teamId) &&
-	                        !hasRestrictedRosterFieldValues(request.resource.data);
+	                        isAllowedPublicPlayerDoc(request.resource.data);
 	        allow update: if isTeamOwnerOrAdmin(teamId) &&
-	                        (!hasRestrictedRosterFieldValues(request.resource.data) ||
-	                         keepsRestrictedRosterFieldsImmutable());
+	                        (isAllowedPublicPlayerDoc(request.resource.data) ||
+	                         keepsLegacyNonPublicPlayerFieldsImmutable());
 	        allow delete: if isTeamOwnerOrAdmin(teamId);
 
 	        // Limited write access for parents (only their linked player):
