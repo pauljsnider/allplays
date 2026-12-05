@@ -115,6 +115,7 @@ function validP23Contract() {
         workflowId: 'P23', title: catalog.workflows[22].title, actors: ['primary', 'peer'],
         mutatesProduction: true, cleanupRequired: true,
         steps: [
+            { action: 'goto', actor: 'primary', route: '/messages/{TEAM_ID}' },
             {
                 action: 'fill', actor: 'primary',
                 target: { kind: 'placeholder', name: 'Message', exact: false },
@@ -124,6 +125,7 @@ function validP23Contract() {
                 action: 'click', actor: 'primary', target: button('Send message'),
                 mutationId: 'team-message', commitMutation: true
             },
+            { action: 'goto', actor: 'peer', route: '/messages/{TEAM_ID}' },
             {
                 action: 'expectText', actor: 'peer',
                 target: { kind: 'text', name: '{RUN_MARKER}', exact: true }, value: '{RUN_MARKER}'
