@@ -52,7 +52,7 @@ describe('public registration Firestore boundary', () => {
 
     beforeAll(async () => {
       testEnv = await initializeTestEnvironment({ projectId, firestore: { rules } });
-    }, 30000);
+    }, 60000);
 
     beforeEach(async () => {
       await testEnv.clearFirestore();
@@ -99,7 +99,7 @@ describe('public registration Firestore boundary', () => {
       ));
     });
 
-    it('keeps team owner and administrator review access without letting clients forge checkout reservations', async () => {
+    it('keeps team owner and administrator review access without letting clients forge checkout reservations or payment reminders', async () => {
       const ownerDb = testEnv.authenticatedContext('owner-1', {
         email: 'owner@example.com',
         email_verified: true
@@ -112,12 +112,14 @@ describe('public registration Firestore boundary', () => {
         ownerDb,
         'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'email-owned'
       );
-
-      await assertSucceeds(getDoc(doc(
+      const managerExistingRef = doc(
         managerDb,
         'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'email-owned'
-      )));
+      );
+
+      await assertSucceeds(getDoc(managerExistingRef));
       await assertSucceeds(updateDoc(existingRef, { decisionNote: 'Reviewed by coach' }));
+      await assertSucceeds(updateDoc(managerExistingRef, { decisionNote: 'Reviewed by manager' }));
       await assertFails(updateDoc(existingRef, {
         checkoutCreationReservationId: 'forged-reservation',
         checkoutCreationRequest: { idempotencyKey: 'forged' }
@@ -125,12 +127,37 @@ describe('public registration Firestore boundary', () => {
       await assertFails(updateDoc(existingRef, {
         checkoutAttemptToken: 'forgedcheckouttoken123'
       }));
+      await assertFails(updateDoc(existingRef, {
+        paymentReminder: {
+          status: 'active',
+          recipientEmail: 'victim@example.com',
+          retryUrl: 'https://evil.example/phish',
+          nextReminderAt: '2026-06-01T00:00:00.000Z'
+        }
+      }));
+      await assertFails(updateDoc(managerExistingRef, {
+        'paymentReminder.nextReminderAt': '2026-06-01T00:00:00.000Z',
+        'paymentReminder.recipientEmail': 'victim@example.com',
+        'paymentReminder.retryUrl': 'https://evil.example/phish'
+      }));
       await assertFails(setDoc(
         doc(ownerDb, 'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'forged-checkout'),
         {
           status: 'pending',
           checkoutCreationReservationId: 'forged-reservation',
           checkoutCreationRequest: { idempotencyKey: 'forged' }
+        }
+      ));
+      await assertFails(setDoc(
+        doc(managerDb, 'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'forged-reminder'),
+        {
+          status: 'pending',
+          paymentReminder: {
+            status: 'active',
+            recipientEmail: 'victim@example.com',
+            retryUrl: 'https://evil.example/phish',
+            nextReminderAt: '2026-06-01T00:00:00.000Z'
+          }
         }
       ));
 
