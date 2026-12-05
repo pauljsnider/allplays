@@ -4,6 +4,10 @@ function getNormalizedUserEmail(user) {
   return String(user?.email || '').trim().toLowerCase();
 }
 
+function getVerifiedUserEmail(user) {
+  return user?.emailVerified === true ? getNormalizedUserEmail(user) : '';
+}
+
 export function normalizeAdminEmailList(adminEmails) {
   return Array.from(
     new Set(
@@ -73,7 +77,7 @@ export function hasStreamTeamAccess(user, team, game = null, rsvp = null) {
     // Check for legacy streamAccessMode config when no game is present
     const mode = String(team.streamAccessMode || '').trim().toLowerCase(); // Initialize mode here for config checks
     if (mode === 'selected_volunteers' || mode === 'selected') {
-        const normalizedEmail = getNormalizedUserEmail(user);
+        const normalizedEmail = getVerifiedUserEmail(user);
         const streamVolunteerEmails = normalizeStreamVolunteerEmailList(team.streamVolunteerEmails);
         return Boolean(normalizedEmail && streamVolunteerEmails.includes(normalizedEmail));
     }
@@ -103,7 +107,7 @@ export function hasStreamTeamAccess(user, team, game = null, rsvp = null) {
   }
 
   if (mode === 'selected_volunteers' || mode === 'selected') {
-    const normalizedEmail = getNormalizedUserEmail(user);
+    const normalizedEmail = getVerifiedUserEmail(user);
     const streamVolunteerEmails = normalizeStreamVolunteerEmailList(team.streamVolunteerEmails);
     return Boolean(normalizedEmail && streamVolunteerEmails.includes(normalizedEmail));
   }
