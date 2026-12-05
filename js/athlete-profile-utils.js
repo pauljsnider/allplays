@@ -77,6 +77,22 @@ function buildScoreContext(clip = {}, game = {}) {
     return '';
 }
 
+export const MAX_ATHLETE_PROFILE_CLIPS = 10;
+
+export function normalizeAthleteProfileClipUrl(value) {
+    const raw = toCleanString(value);
+    if (!raw || raw.length > 2048 || /[\s\x00-\x1f\x7f]/.test(raw)) return '';
+    try {
+        const parsed = new URL(raw);
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || !parsed.hostname) {
+            return '';
+        }
+        return parsed.toString();
+    } catch {
+        return '';
+    }
+}
+
 export function collectAthleteGameClipsForPlayer(games = [], { teamId = '', teamName = '', playerId = '', isStaff = false } = {}) {
     return (Array.isArray(games) ? games : []).flatMap((game) => {
         const rawClips = [
@@ -97,7 +113,7 @@ export function collectAthleteGameClipsForPlayer(games = [], { teamId = '', team
                     source: 'game',
                     mediaType: (toCleanString(clip.mediaType).toLowerCase() === 'video' || toCleanString(clip.mediaType).toLowerCase() === 'image') ? toCleanString(clip.mediaType).toLowerCase() : 'link',
                     title: toCleanString(clip.title || clip.playDescription || clip.description) || 'Game clip',
-                    url: toCleanString(clip.url || clip.publicUrl || clip.videoUrl),
+                    url: normalizeAthleteProfileClipUrl(clip.url || clip.publicUrl || clip.videoUrl),
                     teamId: toCleanString(teamId || game?.teamId),
                     teamName: toCleanString(teamName || game?.teamName),
                     gameId: toCleanString(game?.id || game?.gameId),
@@ -113,7 +129,7 @@ export function collectAthleteGameClipsForPlayer(games = [], { teamId = '', team
 }
 
 function normalizeClip(clip = {}) {
-    const url = toCleanString(clip.url);
+    const url = normalizeAthleteProfileClipUrl(clip.url);
     if (!url) return null;
 
     const trimmedSource = toCleanString(clip.source).toLowerCase();
@@ -129,9 +145,9 @@ function normalizeClip(clip = {}) {
         id: toCleanString(clip.id),
         source,
         mediaType,
-        title: toCleanString(clip.title),
+        title: toCleanString(clip.title).slice(0, 160),
         url,
-        label: toCleanString(clip.label),
+        label: toCleanString(clip.label).slice(0, 160),
         storagePath: toCleanString(clip.storagePath),
         mimeType,
         sizeBytes: toFiniteNumber(clip.sizeBytes),
@@ -190,7 +206,8 @@ export function normalizeAthleteProfileDraft(input = {}) {
         profilePhoto: normalizeProfilePhoto(input?.profilePhoto, input),
         clips: rawClips
             .map((clip) => normalizeClip(clip))
-            .filter(Boolean),
+            .filter(Boolean)
+            .slice(0, MAX_ATHLETE_PROFILE_CLIPS),
         selectedSeasonKeys: [...new Set(
             rawSeasonKeys
                 .map((key) => toCleanString(key))
