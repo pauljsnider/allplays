@@ -97,7 +97,9 @@ export function useChatMessages({
       return undefined;
     }
 
-    setLoadingMessages(true);
+    if (contextChanged || !initialSnapshotLoadedRef.current) {
+      setLoadingMessages(true);
+    }
     setError(null);
     if (contextChanged) {
       setOlderMessages([]);
