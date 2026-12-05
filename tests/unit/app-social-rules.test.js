@@ -585,15 +585,14 @@ describe('React app social Firestore rules', () => {
         });
     });
 
-    it('denies direct friend invite friendship creation and update paths', () => {
+    it('denies direct friendship creation and direct friend invite update paths', () => {
         const source = rulesSource();
 
         expect(source).not.toContain('function isFriendInviteAcceptedFriendshipCreateValid');
         expect(source).not.toContain('function isFriendInviteAcceptedFriendshipUpdateValid');
-        expect(source).toContain(
-            'allow create: if isVerifiedForSensitiveWrite() &&\n' +
-            '                       isFriendshipCreatePayloadValid(friendshipId, request.resource.data);'
-        );
+        expect(source).not.toContain('function isFriendshipCreatePayloadValid');
+        expect(source).toContain('allow create: if false;');
+        expect(source).toContain('match /friendRequestRateLimits/{limitId}');
         expect(source).toContain(
             'allow update: if (isVerifiedForSensitiveWrite() &&\n' +
             '                     (isFriendshipMemberUpdatePayloadValid() ||'
@@ -601,15 +600,14 @@ describe('React app social Firestore rules', () => {
         expect(source).not.toContain('isFriendInviteAcceptedFriendshipUpdateValid(friendshipId)');
     });
 
-    it('prevents member updates from reactivating blocked friendships', () => {
+    it('prevents member updates from reactivating blocked or declined friendships or mutating shared teams', () => {
         const source = rulesSource();
 
         expect(source).toContain("resource.data.get('status', '') != 'blocked'");
-        expect(source).toContain("request.resource.data.diff(resource.data).affectedKeys().hasOnly([\n               'requesterId',");
-        expect(source).toContain("request.resource.data.get('requesterId', '') == resource.data.get('requesterId', '')");
-        expect(source).toContain("request.resource.data.get('recipientId', '') == resource.data.get('recipientId', '')");
+        expect(source).toContain("request.resource.data.diff(resource.data).affectedKeys().hasOnly([\n               'status', 'blockedBy', 'respondedAt', 'updatedAt'");
         expect(source).toContain('isFriendshipStatusTransitionValid()');
         expect(source).toContain("request.auth.uid == resource.data.get('recipientId', '')");
+        expect(source).not.toContain("previousStatus in ['declined', 'removed']");
         expect(source).toContain("request.resource.data.get('blockedBy', resource.data.get('blockedBy', [])) == resource.data.get('blockedBy', [])");
         expect(source).toContain("request.resource.data.get('status', '') == 'blocked'");
         expect(source).toContain("request.auth.uid in request.resource.data.get('blockedBy', [])");
@@ -1433,6 +1431,78 @@ describe('React app social Firestore rules', () => {
                 collection(userDb, 'friendships'),
                 where('requesterId', '==', 'friend-c')
             )));
+        });
+
+        it('denies direct friendship creation, requester reactivation, shared-team edits, and rate-limit access while preserving recipient and member transitions', async () => {
+            const requesterId = 'direct-req-user';
+            const recipientId = 'direct-rec-user';
+            const friendshipId = [requesterId, recipientId].sort().join('__');
+            const requesterDb = authenticatedDb(requesterId);
+            const recipientDb = authenticatedDb(recipientId);
+
+            // Direct client create is denied even for verified users with canonical payload.
+            await assertFails(setDoc(doc(requesterDb, 'friendships', friendshipId), {
+                requesterId,
+                recipientId,
+                memberIds: [requesterId, recipientId].sort(),
+                status: 'pending',
+                sharedTeamIds: ['team-1'],
+                sharedTeamNames: ['Tigers'],
+                blockedBy: [],
+                respondedAt: null,
+                createdAt: Timestamp.now(),
+                updatedAt: Timestamp.now()
+            }));
+
+            // Rate-limit collection is server-only.
+            await assertFails(getDoc(doc(requesterDb, 'friendRequestRateLimits', 'limit-1')));
+            await assertFails(setDoc(doc(requesterDb, 'friendRequestRateLimits', 'limit-1'), {
+                count: 1,
+                resetAt: Date.now() + 60_000
+            }));
+
+            // Seed a pending friendship via Admin SDK.
+            await testEnv.withSecurityRulesDisabled(async (context) => {
+                await setDoc(doc(context.firestore(), 'friendships', friendshipId), {
+                    requesterId,
+                    recipientId,
+                    memberIds: [requesterId, recipientId].sort(),
+                    status: 'pending',
+                    sharedTeamIds: ['team-1'],
+                    sharedTeamNames: ['Tigers'],
+                    blockedBy: [],
+                    respondedAt: null,
+                    createdAt: Timestamp.now(),
+                    updatedAt: Timestamp.now()
+                });
+            });
+
+            // Cannot mutate sharedTeamIds or sharedTeamNames during an update.
+            await assertFails(updateDoc(doc(recipientDb, 'friendships', friendshipId), {
+                status: 'accepted',
+                sharedTeamIds: ['team-1', 'team-forged']
+            }));
+
+            // Recipient can decline pending request.
+            await assertSucceeds(updateDoc(doc(recipientDb, 'friendships', friendshipId), {
+                status: 'declined',
+                respondedAt: Timestamp.now(),
+                updatedAt: Timestamp.now()
+            }));
+
+            // Requester cannot directly reactivate a declined friendship back to pending.
+            await assertFails(updateDoc(doc(requesterDb, 'friendships', friendshipId), {
+                status: 'pending',
+                respondedAt: null,
+                updatedAt: Timestamp.now()
+            }));
+
+            // Member can block a non-blocked friendship.
+            await assertSucceeds(updateDoc(doc(recipientDb, 'friendships', friendshipId), {
+                status: 'blocked',
+                blockedBy: [recipientId],
+                updatedAt: Timestamp.now()
+            }));
         });
     });
 
