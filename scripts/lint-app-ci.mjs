@@ -33,13 +33,14 @@ function resolveBaseSha() {
         encoding: 'utf8',
         stdio: 'pipe'
     });
-    return result.status === 0 ? result.stdout.trim() : '';
+    if (result.error || result.status !== 0 || !result.stdout.trim()) {
+        throw new Error('Cannot determine the app lint comparison base. Set BASE_SHA or check out parent history.');
+    }
+    return result.stdout.trim();
 }
 
 function getChangedAppSourceFiles() {
     const baseSha = resolveBaseSha();
-    if (!baseSha) return [];
-
     const output = run(
         'git',
         ['diff', '--name-only', '--diff-filter=ACMR', '-z', `${baseSha}...HEAD`, '--', 'apps/app/src'],
