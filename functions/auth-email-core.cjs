@@ -267,6 +267,8 @@ function buildAuthEmailRateLimitId(type, email, scope = '') {
     .digest('hex');
 }
 
+const { DEFAULT_SUPPORT_REPLY_TO } = require('./email-reply-target.cjs');
+
 function buildAuthEmailMailJob({ type, email, actionUrl, displayName = '', contextLabel = '', uid = null, inviteCodeId = null, now = new Date() } = {}) {
   const normalizedEmail = normalizeAuthEmail(email);
   if (!isValidAuthEmail(normalizedEmail)) {
@@ -275,6 +277,7 @@ function buildAuthEmailMailJob({ type, email, actionUrl, displayName = '', conte
   const message = buildAuthEmailMessage({ type, actionUrl, displayName, contextLabel });
   return {
     to: [normalizedEmail],
+    replyTo: DEFAULT_SUPPORT_REPLY_TO,
     message,
     createdAt: now,
     metadata: {
