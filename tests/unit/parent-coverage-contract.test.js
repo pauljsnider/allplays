@@ -1233,6 +1233,70 @@ describe('parent coverage contract boundary', () => {
         }, 'execution', 'primary')).toThrow(/exact P33 disabled manager upload control/);
     });
 
+    it('keeps P33 team media upload and cleanup aligned with TeamMedia controls', () => {
+        const context = parentCoverageAuthoringContext('P33');
+        expect(context.actionConstraints.uploadSyntheticImage.target).toMatchObject({
+            kinds: ['label'],
+            name: 'Upload photos',
+            exact: true
+        });
+        const media = validContract({
+            workflowId: 'P33',
+            title: catalog.workflows[32].title,
+            actors: ['primary'],
+            mutatesProduction: true,
+            cleanupRequired: true,
+            steps: [
+                { action: 'goto', actor: 'primary', route: '/teams/{TEAM_ID}/media' },
+                { action: 'expectVisible', actor: 'primary', target: { kind: 'text', name: 'Team media', exact: true } },
+                { action: 'expectHidden', actor: 'primary', target: { kind: 'role', role: 'button', name: 'Create album', exact: true } },
+                {
+                    action: 'uploadSyntheticImage',
+                    actor: 'primary',
+                    target: { kind: 'label', name: 'Upload photos', exact: true },
+                    mutationId: 'team-media-photo',
+                    commitMutation: true
+                },
+                { action: 'expectVisible', actor: 'primary', target: { kind: 'text', name: '{RUN_MARKER}.png', exact: true } }
+            ],
+            cleanupSteps: [
+                { action: 'reload', actor: 'primary' },
+                {
+                    action: 'click',
+                    actor: 'primary',
+                    target: { kind: 'role', role: 'button', name: 'Delete {RUN_MARKER}.png', exact: true },
+                    mutationId: 'team-media-photo',
+                    scope: '{RUN_MARKER}.png'
+                }
+            ]
+        });
+        expect(validateContract(media, catalog, 'P33').workflowId).toBe('P33');
+        expect(() => validateContract({
+            ...media,
+            cleanupSteps: [
+                {
+                    action: 'click',
+                    actor: 'primary',
+                    target: { kind: 'role', role: 'button', name: 'Remove media', exact: true },
+                    mutationId: 'team-media-photo',
+                    scope: '{RUN_MARKER}'
+                }
+            ]
+        }, catalog, 'P33')).toThrow(/outside the trusted P33\/primary mutation capability/);
+        expect(() => validateContract({
+            ...media,
+            cleanupSteps: [
+                {
+                    action: 'click',
+                    actor: 'primary',
+                    target: { kind: 'role', role: 'button', name: 'Delete {RUN_MARKER}.png', exact: true },
+                    mutationId: 'team-media-photo',
+                    scope: 'Existing photo'
+                }
+            ]
+        }, catalog, 'P33')).toThrow(/created-entity cleanup must be scoped to the run marker/);
+    });
+
     it('keeps the run-scoped P25 notification lifecycle constructible', () => {
         const button = (name) => ({ kind: 'role', role: 'button', name, exact: true });
         const emailPreference = { kind: 'label', name: 'Email', exact: true };
