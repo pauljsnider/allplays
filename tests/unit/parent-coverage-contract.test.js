@@ -1033,18 +1033,24 @@ describe('parent coverage contract boundary', () => {
 
     it('models P26 friendship request and acceptance as one bounded restoration', () => {
         const button = (name) => ({ kind: 'role', role: 'button', name, exact: true });
+        const context = parentCoverageAuthoringContext('P26');
+        expect(context.actionConstraints.fill.target).toMatchObject({
+            kinds: ['placeholder'],
+            name: 'Message',
+            exact: false
+        });
         const friendship = validContract({
             workflowId: 'P26', title: catalog.workflows[25].title, actors: ['primary', 'peer'],
             mutatesProduction: true, cleanupRequired: true,
             steps: [
                 { action: 'click', actor: 'primary', target: button('Add friend'), mutationId: 'friendship', scope: '{RUN_MARKER}', commitMutation: true },
                 { action: 'click', actor: 'peer', target: button('Accept'), mutationId: 'friendship', scope: '{RUN_MARKER}', commitMutation: true },
-                { action: 'fill', actor: 'primary', target: { kind: 'label', name: 'Message', exact: true }, value: '{RUN_MARKER}', mutationId: 'friend-message' },
-                { action: 'click', actor: 'primary', target: button('Send'), mutationId: 'friend-message', scope: '{RUN_MARKER}', commitMutation: true },
+                { action: 'fill', actor: 'primary', target: { kind: 'placeholder', name: 'Message', exact: false }, value: '{RUN_MARKER}', mutationId: 'friend-message' },
+                { action: 'click', actor: 'primary', target: button('Send message'), mutationId: 'friend-message', scope: '{RUN_MARKER}', commitMutation: true },
                 { action: 'expectText', actor: 'peer', target: { kind: 'text', name: '{RUN_MARKER}', exact: true }, value: '{RUN_MARKER}' }
             ],
             cleanupSteps: [
-                { action: 'click', actor: 'primary', target: button('Delete message'), mutationId: 'friend-message', scope: '{RUN_MARKER}' },
+                { action: 'click', actor: 'primary', target: button('Delete'), mutationId: 'friend-message', scope: '{RUN_MARKER}' },
                 { action: 'restoreFriendship', actor: 'primary', mutationId: 'friendship' }
             ]
         });
@@ -1053,6 +1059,12 @@ describe('parent coverage contract boundary', () => {
             ...friendship,
             cleanupSteps: [...friendship.cleanupSteps, friendship.cleanupSteps[1]]
         }, catalog, 'P26')).toThrow(/one actor|target-specific inverse/);
+        expect(() => validateContract({
+            ...friendship,
+            steps: friendship.steps.map((step) => step.action === 'click' && step.target?.name === 'Send message'
+                ? { ...step, target: button('Send') }
+                : step)
+        }, catalog, 'P26')).toThrow(/outside the trusted P26\/primary mutation capability/);
     });
 
     it('models a P22 ride request and owner confirmation as one cancellable lifecycle', () => {
