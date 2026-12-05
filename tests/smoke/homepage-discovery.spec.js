@@ -123,3 +123,171 @@ test('homepage resolves live/upcoming and replay discovery cards', async ({ page
     await expect(page.locator('#past-games-list')).toContainText('Some recent replays may be missing.');
     await expect(page.locator('#past-games-list a[href="live-game-overlay.html?teamId=smoke-team-replay&gameId=smoke-replay-1&replay=true"]')).toHaveCount(1);
 });
+
+async function installAuthenticatedHomepageMocks(page, { user, redirectUrl, authDelayMs = 80, gamesDelayMs = 150 }) {
+    await page.route('**/*', async (route) => {
+        const url = new URL(route.request().url());
+
+        if (url.pathname.endsWith('/js/auth.js')) {
+            await route.fulfill({
+                contentType: 'application/javascript',
+                body: `
+                    const mockUser = ${JSON.stringify(user)};
+                    export function checkAuth(callback) {
+                        setTimeout(() => callback(mockUser), ${authDelayMs});
+                    }
+                    export function getRedirectUrl() { return ${JSON.stringify(redirectUrl)}; }
+                    export async function logout() {}
+                `
+            });
+            return;
+        }
+
+        if (url.pathname.endsWith('/js/telemetry.js')) {
+            await route.fulfill({
+                contentType: 'application/javascript',
+                body: 'export {};'
+            });
+            return;
+        }
+
+        if (url.pathname.endsWith('/js/global-search.js')) {
+            await route.fulfill({
+                contentType: 'application/javascript',
+                body: 'export function setupHeaderSearch() {}'
+            });
+            return;
+        }
+
+        if (url.pathname.endsWith('/js/firebase-app-check-rest.js')) {
+            await route.fulfill({
+                contentType: 'application/javascript',
+                body: 'export async function getPrimaryAppCheckHeaders() { return {}; }'
+            });
+            return;
+        }
+
+        if (url.pathname.endsWith('/js/public-homepage-games.js')) {
+            await route.fulfill({
+                contentType: 'application/javascript',
+                body: `
+                    export async function getPublicHomepageGames() {
+                        await new Promise((resolve) => setTimeout(resolve, ${gamesDelayMs}));
+                        return {
+                            partial: false,
+                            partialCategories: [],
+                            live: [{
+                                id: 'auth-live-1',
+                                teamId: 'auth-team-1',
+                                opponent: 'Hawks',
+                                date: '2026-04-10T23:00:00.000Z',
+                                homeScore: 12,
+                                awayScore: 10,
+                                liveViewerCount: 2,
+                                liveStatus: 'live',
+                                team: { id: 'auth-team-1', name: 'Hydration Tigers', photoUrl: '' }
+                            }],
+                            upcoming: [],
+                            replays: [{
+                                id: 'auth-replay-1',
+                                teamId: 'auth-team-2',
+                                opponent: 'Bears',
+                                date: '2026-04-09T01:15:00.000Z',
+                                homeScore: 30,
+                                awayScore: 28,
+                                liveStatus: 'completed',
+                                team: { id: 'auth-team-2', name: 'Hydration Wolves', photoUrl: '' }
+                            }]
+                        };
+                    }
+                `
+            });
+            return;
+        }
+
+        await route.continue();
+    });
+}
+
+test('hydrates parent header navigation and hero CTA from guest state using real renderHeader (#5163)', async ({ page, baseURL }) => {
+    await installAuthenticatedHomepageMocks(page, {
+        user: {
+            uid: 'parent-user-1',
+            email: 'parent@example.com',
+            roles: ['parent'],
+            isAdmin: false,
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
+        },
+        redirectUrl: 'parent-dashboard.html'
+    });
+
+    await assertPageBootsWithoutFatalErrors(page, {
+        baseURL,
+        path: '/',
+        titlePatterns: [/ALL PLAYS/i],
+        readySelectors: ['#header-container', '#hero-cta', '#live-games-list']
+    });
+
+    const heroCta = page.locator('#hero-cta');
+    await expect(heroCta).toHaveAttribute('href', 'parent-dashboard.html', { timeout: 10000 });
+    await expect(heroCta).toContainText('Go to Dashboard');
+
+    await expect(page.locator('#nav-my-players-desktop')).toBeVisible();
+    await expect(page.locator('#nav-my-players-desktop')).toHaveAttribute('href', 'parent-dashboard.html');
+    await expect(page.locator('#nav-signin-desktop')).toBeHidden();
+    await expect(page.locator('#nav-cta-desktop')).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('#mobile-menu-btn').click();
+    await expect(page.locator('#nav-my-players-mobile')).toBeVisible();
+    await expect(page.locator('#nav-my-players-mobile')).toHaveAttribute('href', 'parent-dashboard.html');
+    await expect(page.locator('#nav-signin-mobile')).toBeHidden();
+    await expect(page.locator('#nav-cta-mobile')).toBeHidden();
+});
+
+test('hydrates coach/admin header navigation and dashboard CTA without reverting during game discovery (#5163)', async ({ page, baseURL }) => {
+    await installAuthenticatedHomepageMocks(page, {
+        user: {
+            uid: 'admin-coach-1',
+            email: 'coach@example.com',
+            roles: ['coach', 'admin'],
+            isAdmin: true,
+            coachOf: ['team-1']
+        },
+        redirectUrl: 'dashboard.html',
+        authDelayMs: 60,
+        gamesDelayMs: 250
+    });
+
+    await assertPageBootsWithoutFatalErrors(page, {
+        baseURL,
+        path: '/',
+        titlePatterns: [/ALL PLAYS/i],
+        readySelectors: ['#header-container', '#hero-cta', '#live-games-list', '#past-games-list']
+    });
+
+    const heroCta = page.locator('#hero-cta');
+    await expect(heroCta).toHaveAttribute('href', 'dashboard.html', { timeout: 10000 });
+    await expect(heroCta).toContainText('Go to Dashboard');
+
+    await expect(page.locator('#nav-my-teams-desktop')).toBeVisible();
+    await expect(page.locator('#nav-my-teams-desktop')).toHaveAttribute('href', 'dashboard.html');
+    await expect(page.locator('#nav-cta-desktop')).toBeVisible();
+    await expect(page.locator('#nav-cta-desktop')).toHaveText('Admin Dashboard');
+    await expect(page.locator('#nav-cta-desktop')).toHaveAttribute('href', 'admin.html');
+    await expect(page.locator('#nav-signin-desktop')).toBeHidden();
+
+    // Confirm game discovery completion does not revert hydrated auth navigation or CTA.
+    await expect(page.locator('#live-games-list')).toContainText('Hydration Tigers', { timeout: 15000 });
+    await expect(page.locator('#past-games-list')).toContainText('Hydration Wolves', { timeout: 15000 });
+    await expect(heroCta).toHaveAttribute('href', 'dashboard.html');
+    await expect(page.locator('#nav-my-teams-desktop')).toBeVisible();
+    await expect(page.locator('#nav-cta-desktop')).toHaveText('Admin Dashboard');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('#mobile-menu-btn').click();
+    await expect(page.locator('#nav-my-teams-mobile')).toBeVisible();
+    await expect(page.locator('#nav-cta-mobile')).toBeVisible();
+    await expect(page.locator('#nav-cta-mobile')).toHaveText('Admin Dashboard');
+    await expect(page.locator('#nav-cta-mobile')).toHaveAttribute('href', 'admin.html');
+});
