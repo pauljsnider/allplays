@@ -696,6 +696,7 @@
         import { collectTournamentAdvancementPatches } from './js/tournament-brackets.js?v=1';
         import { DIAMOND_ENGINE, buildDiamondTrackerUrl } from './js/diamond-scorebook-routing.js?v=2';
         import { isLegacyTrackingEngine } from './js/tracking-engine.js?v=1';
+        import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
         // Note: firebase-ai will be lazy-loaded when AI summary is requested
 
         renderFooter(document.getElementById('footer-container'));
@@ -3235,12 +3236,15 @@
                 context += `Date: ${currentGame.date ? new Date(currentGame.date.seconds * 1000).toLocaleDateString() : new Date().toLocaleDateString()}\n`;
                 context += `Sport: ${currentTeam.sport || 'Unknown'}\n\n`;
 
+                const excludePlayingTime = isPlayingTimeExcluded({ team: currentTeam, game: currentGame });
+                const summaryColumns = filterPlayingTimeStatColumns(currentConfig?.columns || [], excludePlayingTime);
+
                 // Player Stats
                 context += `${currentTeam.name.toUpperCase()} PLAYERS:\n`;
                 players.forEach(player => {
                     context += `#${player.number || '-'} ${player.name}: `;
                     const stats = [];
-                    currentConfig.columns.forEach(col => {
+                    summaryColumns.forEach(col => {
                         const statKey = col.toLowerCase();
                         const value = (gameState.playerStats[player.id] && gameState.playerStats[player.id][statKey]) || 0;
                         stats.push(`${col}:${value}`);
@@ -3255,7 +3259,7 @@
                     if (opp.name && gameState.opponentStats[opp.id]) {
                         context += `${opp.name}: `;
                         const stats = [];
-                        currentConfig.columns.forEach(col => {
+                        summaryColumns.forEach(col => {
                             const statKey = col.toLowerCase();
                             const value = gameState.opponentStats[opp.id][statKey] || 0;
                             if (value > 0) stats.push(`${col}:${value}`);
@@ -3281,7 +3285,7 @@
                 }
 
                 // Create AI prompt
-                const prompt = `You are a professional sports journalist writing a match report. Based on the following game data, create an engaging narrative match report in 2-3 paragraphs.
+                const prompt = appendExcludePlayingTimeAiInstruction(`You are a professional sports journalist writing a match report. Based on the following game data, create an engaging narrative match report in 2-3 paragraphs.
 ${existingSummary ? '\nIMPORTANT: There are existing game notes/summary provided. Use this information to enhance your report, incorporating any insights or context mentioned.' : ''}
 
 Write in a narrative style that tells the story of the game, highlighting:
@@ -3295,7 +3299,7 @@ Make it engaging and professional, as if it would appear in a sports publication
 GAME DATA:
 ${context}
 
-Write the match report now:`;
+Write the match report now:`, excludePlayingTime);
 
                 // Use Firebase AI Logic SDK (free on Spark plan!)
                 const firebaseApp = getApp();
