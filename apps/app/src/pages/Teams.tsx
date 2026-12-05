@@ -361,8 +361,8 @@ function TeamLauncher({ teams, selectedTeamId, requestedWorkflow = '', variant =
           <div className="text-sm font-black text-gray-950">{isRail ? 'Teams' : 'Choose a team'}</div>
           <div className="mt-0.5 text-xs font-semibold text-gray-500">Choose a team to open its page and tools.</div>
         </div>
-        <span className="inline-flex h-7 flex-none items-center rounded-full bg-gray-100 px-2.5 text-[11px] font-black text-gray-700">
-          {teams.length} team{teams.length === 1 ? '' : 's'}
+        <span className="inline-flex h-7 flex-none items-center rounded-full bg-gray-100 px-2.5 text-[11px] font-black text-gray-700" aria-live="polite">
+          {formatLauncherTeamCount(visibleTeams.length, teams.length, query)}
         </span>
       </div>
       <label className="mt-3 block px-1">
@@ -491,6 +491,14 @@ function getTeamNextEventSummary(team: ParentHomeTeam) {
   if (!event?.date) return '';
   const label = event.title || (event.type === 'practice' ? 'Practice' : event.opponent ? `vs. ${event.opponent}` : 'Next event');
   return `${formatShortEventDate(event.date)} · ${label}`;
+}
+
+export function formatLauncherTeamCount(visibleCount: number, totalCount: number, query: string) {
+  const noun = (count: number) => `team${count === 1 ? '' : 's'}`;
+  if (String(query || '').trim() && visibleCount !== totalCount) {
+    return `${visibleCount} of ${totalCount} ${noun(totalCount)}`;
+  }
+  return `${totalCount} ${noun(totalCount)}`;
 }
 
 function filterTeams(teams: ParentHomeTeam[], query: string) {
