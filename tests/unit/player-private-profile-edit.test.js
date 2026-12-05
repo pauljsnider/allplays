@@ -280,6 +280,14 @@ describe('player profile private doc writes', () => {
             position: 'Forward',
             profile: { preferredName: 'Rocket', position: 'Forward', alternateNumber: '14' }
         })).not.toThrow();
+
+        expect(() => assertNoSensitivePlayerFields({
+            name: 'Avery Lee',
+            dateOfBirth: '2014-02-03',
+            dob: '2014-02-03',
+            allergyProtocol: 'EpiPen',
+            profile: { customFields: { privateCustomId: 'secret' } }
+        })).toThrow('dateOfBirth, dob, allergyProtocol, profile.customFields.privateCustomId');
     });
 
     it('rejects sensitive fields passed to the public player document helper', async () => {

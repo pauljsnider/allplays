@@ -11,13 +11,12 @@ const collectionGroupPlayersMatch = rules.match(/match \/\{path=\*\*\}\/players\
 const collectionGroupPlayerRules = collectionGroupPlayersMatch?.[0] || '';
 
 describe('player Firestore privacy rules', () => {
-    it('classifies parent and household contact fields as restricted player data', () => {
-        expect(rules).toContain("'contacts'");
-        expect(rules).toContain("'contactEmail'");
-        expect(rules).toContain("'contactPhone'");
-        expect(rules).toContain("'parents'");
-        expect(rules).toContain("'guardianEmail'");
-        expect(rules).toContain("'householdContacts'");
+    it('enforces an explicit public-player allowlist instead of a denylist', () => {
+        expect(rules).toContain('function isAllowedPublicPlayerDoc(data)');
+        expect(rules).toContain('function isAllowedPublicPlayerProfile(data)');
+        expect(rules).toContain("data.profile.keys().hasOnly(['preferredName', 'position', 'alternateNumber', 'customFields'])");
+        expect(rules).toContain("data.profile.customFields.keys().hasOnly(['preferredName', 'position', 'alternateNumber'])");
+        expect(rules).not.toContain('function hasRestrictedRosterFieldValues');
     });
 
     it('blocks collection-group reads of player docs to prevent cross-team leakage', () => {
@@ -29,21 +28,12 @@ describe('player Firestore privacy rules', () => {
         expect(teamPlayerRules).toContain('allow read: if isTeamOwnerOrAdmin(teamId) ||');
         expect(teamPlayerRules).toContain('isParentForPlayer(teamId, playerId) ||');
         expect(teamPlayerRules).toContain('get(/databases/$(database)/documents/teams/$(teamId)).data.isPublic == true');
-        expect(teamPlayerRules).toContain('!hasRestrictedRosterFieldValues(resource.data)');
+        expect(teamPlayerRules).toContain('isAllowedPublicPlayerDoc(resource.data)');
     });
 
-    it('checks nested profile custom roster maps before allowing public player doc reads', () => {
-        expect(rules).toContain("'birthDate', 'gender', 'grade', 'school', 'jerseySize', 'memberId', 'dominantHandFoot', 'address'");
-        expect(rules).toContain("profile.keys().hasAny(restrictedKeys)");
-        expect(rules).toContain("hasRestrictedRosterNestedMap(data, 'profile', 'rosterFields', restrictedKeys)");
-        expect(rules).toContain("hasRestrictedRosterNestedMap(data, 'profile', 'customFields', restrictedKeys)");
-        expect(rules).toContain("hasRestrictedRosterNestedMap(data, 'profile', 'profileFields', restrictedKeys)");
-        expect(rules).toContain("hasRestrictedRosterNestedMap(data, 'profile', 'extraFields', restrictedKeys)");
-    });
-
-    it('permits public-only updates to legacy players without permitting protected field mutations', () => {
-        expect(teamPlayerRules).toContain('keepsRestrictedRosterFieldsImmutable()');
-        expect(rules).toContain('request.resource.data.diff(resource.data).affectedKeys().hasAny(restrictedContainers)');
+    it('permits bounded operational updates on legacy players without permitting non-allowlisted field mutations', () => {
+        expect(teamPlayerRules).toContain('keepsLegacyNonPublicPlayerFieldsImmutable()');
+        expect(rules).toContain('request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowedUpdates)');
     });
 
     it('keeps linked-parent private-profile writes limited to medical data and cleanup paths', () => {
@@ -237,5 +227,65 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('player privacy rules engi
             doc(managerDb, 'teams/team-1/players/player-1/private/profile'),
             { parents: [{ userId: 'manager-approved', email: 'approved@example.com' }] }
         ));
+    });
+
+    it('fails closed on unknown fields, sensitive aliases, and non-public custom field IDs (#5080)', async () => {
+        const anonymousDb = testEnv.unauthenticatedContext().firestore();
+        const ownerDb = testEnv.authenticatedContext('owner-1', { email: 'owner@example.com' }).firestore();
+
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            const db = context.firestore();
+            await setDoc(doc(db, 'teams/private-team'), { ownerId: 'owner-1', isPublic: false });
+            await setDoc(doc(db, 'teams/private-team/players/p-private'), { name: 'Private Team Player', number: '9' });
+            await setDoc(doc(db, 'teams/team-1/players/public-clean'), {
+                name: 'Clean Public Player',
+                number: '11',
+                photoUrl: 'https://example.com/p11.jpg',
+                profile: { preferredName: 'Ace', position: 'Guard', alternateNumber: '21' }
+            });
+            await setDoc(doc(db, 'teams/team-1/players/legacy-unknown'), {
+                name: 'Legacy Unknown',
+                number: '7',
+                dob: '2014-05-06'
+            });
+        });
+
+        // Public team allowlisted player is anonymously readable; private team and legacy unknown-field docs are denied.
+        await assertSucceeds(getDoc(doc(anonymousDb, 'teams/team-1/players/public-clean')));
+        await assertFails(getDoc(doc(anonymousDb, 'teams/private-team/players/p-private')));
+        await assertFails(getDoc(doc(anonymousDb, 'teams/team-1/players/legacy-unknown')));
+
+        // Staff writes with sensitive aliases, unknown medical aliases, dynamic containers, or private custom-field IDs fail on public doc.
+        await assertFails(setDoc(doc(ownerDb, 'teams/team-1/players/bad-dob-1'), { name: 'Bad', dateOfBirth: '2014-01-01' }));
+        await assertFails(setDoc(doc(ownerDb, 'teams/team-1/players/bad-dob-2'), { name: 'Bad', dob: '2014-01-01' }));
+        await assertFails(setDoc(doc(ownerDb, 'teams/team-1/players/bad-med'), { name: 'Bad', allergyProtocol: 'EpiPen' }));
+        await assertFails(setDoc(doc(ownerDb, 'teams/team-1/players/bad-container'), { name: 'Bad', rosterFieldValues: { position: 'Guard' } }));
+        await assertFails(setDoc(doc(ownerDb, 'teams/team-1/players/bad-custom-id'), {
+            name: 'Bad',
+            profile: { customFields: { privateCustomId: 'secret' } }
+        }));
+
+        // The same sensitive values succeed on the authorized private-profile path.
+        await assertSucceeds(setDoc(doc(ownerDb, 'teams/team-1/players/public-clean/private/profile'), {
+            rosterFields: {
+                dateOfBirth: '2014-01-01',
+                dob: '2014-01-01',
+                allergyProtocol: 'EpiPen',
+                privateCustomId: 'secret'
+            }
+        }));
+
+        // Legacy doc with unknown field allows bounded operational updates without mutating the unknown field.
+        await assertSucceeds(updateDoc(doc(ownerDb, 'teams/team-1/players/legacy-unknown'), {
+            number: '17',
+            active: false
+        }));
+        await assertFails(updateDoc(doc(ownerDb, 'teams/team-1/players/legacy-unknown'), {
+            dob: '2015-05-06'
+        }));
+        await assertFails(updateDoc(doc(ownerDb, 'teams/team-1/players/legacy-unknown'), {
+            allergyProtocol: 'EpiPen'
+        }));
+        await assertFails(getDoc(doc(anonymousDb, 'teams/team-1/players/legacy-unknown')));
     });
 });
