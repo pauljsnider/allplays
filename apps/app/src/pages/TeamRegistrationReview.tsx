@@ -16,6 +16,7 @@ import {
   loadTeamRegistrationRosterPlayers,
   rejectTeamRegistrationForApp,
   submitOfflineRegistration,
+  updateRegistrationScreeningForApp,
   type ParentRegistrationCard,
   type ParentRegistrationDetailModel,
   type TeamRegistrationQueueModel,
@@ -92,6 +93,10 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
   const [rosterLoading, setRosterLoading] = useState(staffReview && Boolean(teamId));
   const [selectedReviewId, setSelectedReviewId] = useState('');
   const [selectedMergePlayerId, setSelectedMergePlayerId] = useState('');
+  const [screeningStatus, setScreeningStatus] = useState('pending');
+  const [screeningProviderReference, setScreeningProviderReference] = useState('');
+  const [savingScreening, setSavingScreening] = useState(false);
+  const [screeningError, setScreeningError] = useState('');
   const [lastDoc, setLastDoc] = useState<any>(null);
   const [hasMore, setHasMore] = useState(false);
   const [waitlistedLastDoc, setWaitlistedLastDoc] = useState<any>(null);
@@ -100,6 +105,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
   const formRef = useRef<HTMLFormElement | null>(null);
   const rosterTeamIdRef = useRef('');
   const rosterMutationVersionRef = useRef(0);
+  const screeningSyncKeyRef = useRef('');
   const cancelledCheckoutReleaseKeyRef = useRef('');
   const submissionAttemptRef = useRef<RegistrationSubmissionAttempt | null>(null);
 
@@ -249,6 +255,19 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
   useEffect(() => {
     if (!selectedReview) return;
     setSelectedMergePlayerId(selectedReview.linkedPlayerId || '');
+    const syncKey = [
+      selectedReview.id,
+      selectedReview.screeningRequired === true ? '1' : '0',
+      selectedReview.screeningStatus || 'pending',
+      selectedReview.screeningProviderReference || '',
+      formatScreeningTimestampKey(selectedReview.screeningUpdatedAt)
+    ].join('|');
+    if (screeningSyncKeyRef.current !== syncKey) {
+      screeningSyncKeyRef.current = syncKey;
+      setScreeningStatus(normalizeScreeningChoice(selectedReview.screeningStatus));
+      setScreeningProviderReference(String(selectedReview.screeningProviderReference || ''));
+      setScreeningError('');
+    }
   }, [selectedReview]);
 
   useEffect(() => {
@@ -492,6 +511,26 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
     }
   };
 
+  const handleSaveScreening = async () => {
+    if (!selectedReview || selectedReview.screeningRequired !== true || savingScreening || saving) return;
+    setSavingScreening(true);
+    setScreeningError('');
+    setError('');
+    setMessage('');
+    try {
+      await updateRegistrationScreeningForApp(auth.user, teamId, formId, selectedReview.id, {
+        status: screeningStatus,
+        providerReference: screeningProviderReference
+      });
+      setMessage('Volunteer screening updated.');
+      setReloadKey((current) => current + 1);
+    } catch (screeningSaveError: any) {
+      setScreeningError(screeningSaveError?.message || 'Volunteer screening could not be updated.');
+    } finally {
+      setSavingScreening(false);
+    }
+  };
+
   const handleLoadMore = async () => {
     if (!lastDoc || !hasMore || saving) return;
     setSaving(true);
@@ -641,6 +680,70 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
                   {selectedReviewOptionAvailability ? <div className="flex items-center justify-between gap-3"><span>Current capacity</span><span className="text-right font-black text-gray-950">{selectedReviewOptionAvailability}</span></div> : null}
                   {selectedReview.decisionNote ? <div className="flex items-start justify-between gap-3"><span>Decision note</span><span className="text-right font-black text-gray-950">{selectedReview.decisionNote}</span></div> : null}
                 </div>
+
+                {selectedReview.screeningRequired === true ? (
+                  <div className="grid gap-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3" data-testid="registration-screening-panel">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-sm font-black text-amber-950">Volunteer screening</div>
+                        {selectedReview.screeningProvider ? (
+                          <div className="mt-0.5 text-xs font-semibold text-amber-900">Provider: {selectedReview.screeningProvider}</div>
+                        ) : null}
+                      </div>
+                      <StatusPill value={selectedReview.screeningStatus || 'pending'} />
+                    </div>
+
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <label className="min-w-0">
+                        <span className="app-label text-amber-900">Screening status</span>
+                        <select
+                          className="auth-input mt-1 bg-white"
+                          aria-label="Screening status"
+                          value={screeningStatus}
+                          onChange={(event) => setScreeningStatus(event.target.value)}
+                          disabled={savingScreening || saving}
+                        >
+                          {SCREENING_STATUS_OPTIONS.map((option) => (
+                            <option key={option} value={option}>{option}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="min-w-0">
+                        <span className="app-label text-amber-900">Provider reference</span>
+                        <input
+                          type="text"
+                          className="auth-input mt-1 bg-white"
+                          aria-label="Screening provider reference"
+                          placeholder="Provider reference"
+                          value={screeningProviderReference}
+                          onChange={(event) => setScreeningProviderReference(event.target.value)}
+                          disabled={savingScreening || saving}
+                        />
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-semibold text-amber-800">
+                        {selectedReview.screeningUpdatedByName
+                          ? `Updated by ${selectedReview.screeningUpdatedByName}${selectedReview.screeningUpdatedAt ? ` on ${formatScreeningAuditDate(selectedReview.screeningUpdatedAt)}` : ''}`
+                          : selectedReview.screeningUpdatedAt
+                            ? `Updated on ${formatScreeningAuditDate(selectedReview.screeningUpdatedAt)}`
+                            : 'Admin-only status. Not shown on public registration pages.'}
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary-button !min-h-9 !border-amber-300 !bg-white !text-amber-950 hover:!bg-amber-100 text-xs"
+                        onClick={handleSaveScreening}
+                        disabled={savingScreening || saving}
+                      >
+                        {savingScreening ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+                        {savingScreening ? 'Saving screening…' : 'Save screening'}
+                      </button>
+                    </div>
+
+                    {screeningError ? <Status tone="error" message={screeningError} /> : null}
+                  </div>
+                ) : null}
 
                 {canApproveSelectedReview ? (
                   <label className="min-w-0">
@@ -1091,14 +1194,46 @@ function formatMoney(cents: number, currency = 'USD') {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: currency || 'USD' }).format((Number(cents) || 0) / 100);
 }
 
+const SCREENING_STATUS_OPTIONS = ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'] as const;
+
+function normalizeScreeningChoice(value: unknown) {
+  const normalized = String(value || 'pending').trim().toLowerCase().replace(/[ _]+/g, '-');
+  return (SCREENING_STATUS_OPTIONS as readonly string[]).includes(normalized) ? normalized : 'pending';
+}
+
+function parseScreeningDate(value: unknown): Date | null {
+  if (!value) return null;
+  if (typeof (value as { toDate?: () => Date }).toDate === 'function') {
+    const parsed = (value as { toDate: () => Date }).toDate();
+    return parsed instanceof Date && !Number.isNaN(parsed.getTime()) ? parsed : null;
+  }
+  if (typeof value === 'object' && value !== null && typeof (value as { seconds?: unknown }).seconds === 'number') {
+    const parsed = new Date((value as { seconds: number }).seconds * 1000);
+    return !Number.isNaN(parsed.getTime()) ? parsed : null;
+  }
+  const parsed = value instanceof Date ? value : new Date(String(value));
+  return !Number.isNaN(parsed.getTime()) ? parsed : null;
+}
+
+function formatScreeningTimestampKey(value: unknown) {
+  const parsed = parseScreeningDate(value);
+  return parsed ? String(parsed.getTime()) : String(value || '');
+}
+
+function formatScreeningAuditDate(value: unknown) {
+  const parsed = parseScreeningDate(value);
+  if (!parsed) return 'Unknown date';
+  return new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(parsed);
+}
+
 function StatusPill({ value }: { value: string }) {
   const status = String(value || 'pending').trim().toLowerCase();
   const label = status.replace(/-/g, ' ');
-  const className = status === 'approved'
+  const className = status === 'approved' || status === 'cleared'
     ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-    : status === 'declined' || status === 'rejected'
+    : status === 'declined' || status === 'rejected' || status === 'flagged'
       ? 'border-rose-200 bg-rose-50 text-rose-700'
-      : status === 'waitlisted' || status === 'offer-extended' || status === 'offer-accepted'
+      : status === 'waitlisted' || status === 'offer-extended' || status === 'offer-accepted' || status === 'expired'
         ? 'border-amber-200 bg-amber-50 text-amber-700'
         : 'border-sky-200 bg-sky-50 text-sky-700';
   return <span className={`inline-flex rounded-full border px-2 py-1 text-[11px] font-black uppercase tracking-wide ${className}`}>{label}</span>;
