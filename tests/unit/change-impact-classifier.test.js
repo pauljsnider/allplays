@@ -33,6 +33,8 @@ describe('change impact classifier', () => {
         ['mixed runtime path', ['spec/feature.md', 'js/auth.js']],
         ['workflow path', ['.github/workflows/pr-fast.yml']],
         ['agent instruction', ['spec/AGENTS.md']],
+        ['agent skill', ['.agents/skills/allplays-rules-rollout/SKILL.md']],
+        ['claude skill bridge', ['.claude/skills/allplays-rules-rollout']],
         ['root documentation', ['README.md']],
         ['empty change set', []]
     ])('fails closed for %s', (_label, paths) => {
