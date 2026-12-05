@@ -8,6 +8,8 @@ const dbMocks = vi.hoisted(() => ({
     getAssignmentClaims: vi.fn(),
     getGames: vi.fn(),
     getPracticePacketCompletions: vi.fn(),
+    getParentPracticeSessionByEvent: vi.fn(),
+    getParentPracticeSessions: vi.fn(),
     getPracticeSession: vi.fn(),
     getPracticeSessionByEvent: vi.fn(),
     getPracticeSessions: vi.fn(),
@@ -384,7 +386,7 @@ describe('React app practice packet service', () => {
         dbMocks.getGames.mockResolvedValue([
             { id: 'practice-1', type: 'practice', title: 'Practice', date: new Date('2026-05-22T19:00:00Z'), location: 'Main Gym', status: 'scheduled' }
         ]);
-        dbMocks.getPracticeSessions.mockResolvedValue([
+        dbMocks.getParentPracticeSessions.mockResolvedValue([
             {
                 id: 'session-1',
                 eventId: 'practice-1',

@@ -4629,7 +4629,7 @@ service cloud.firestore {
 
       // Practice Sessions subcollection
       match /practiceSessions/{sessionId} {
-        allow read: if isTeamOwnerOrAdmin(teamId) || isParentForTeam(teamId);
+        allow read: if isTeamOwnerOrAdmin(teamId);
         allow create, update, delete: if isTeamOwnerOrAdmin(teamId);
 
         // Parent packet completion check-ins

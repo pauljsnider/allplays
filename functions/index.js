@@ -388,6 +388,7 @@ const {
   serializeStaffTeamProfile
 } = require('./managed-team-projection-core.cjs');
 const { createOfficialTeamDiscoveryHandler } = require('./official-team-discovery-core.cjs');
+const { createListParentPracticeSessionsHandler } = require('./parent-practice-session-projection-core.cjs');
 const { createStatConfigManagementHandlers } = require('./stat-config-management-core.cjs');
 const {
   createDelegatedTeamContextHandler,
@@ -569,6 +570,10 @@ const createNativeWebAuthToken = createNativeWebAuthTokenHandler({
 const listOfficialLinkedTeamIdsHandler = createOfficialTeamDiscoveryHandler({
   firestore,
   auth: admin.auth(),
+  HttpsError: functions.https.HttpsError
+});
+const listParentPracticeSessionsHandler = createListParentPracticeSessionsHandler({
+  firestore,
   HttpsError: functions.https.HttpsError
 });
 const statConfigManagementHandlers = createStatConfigManagementHandlers({
@@ -21647,6 +21652,7 @@ exports.listParentTeamFeeRecipients = functions.https.onCall(async (_data, conte
 });
 
 exports.listOfficialLinkedTeamIds = functions.https.onCall(listOfficialLinkedTeamIdsHandler);
+exports.listParentPracticeSessions = functions.https.onCall(listParentPracticeSessionsHandler);
 exports.deleteStatConfig = functions.https.onCall(statConfigManagementHandlers.deleteStatConfig);
 exports.resetTeamStatConfigs = functions.https.onCall(statConfigManagementHandlers.resetTeamStatConfigs);
 
