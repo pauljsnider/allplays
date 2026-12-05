@@ -207,10 +207,14 @@ export async function clickAndExpectGoogleAuth(page, target, timeout = 20_000) {
             else resolve(popup);
         };
         const isGoogleAuthDestination = (url) => {
-            const destination = new URL(url);
-            return destination.protocol === 'https:'
-                && destination.hostname === 'accounts.google.com'
-                && !destination.port;
+            try {
+                const destination = new URL(url);
+                return destination.protocol === 'https:'
+                    && destination.hostname === 'accounts.google.com'
+                    && !destination.port;
+            } catch {
+                return false;
+            }
         };
         const onPopup = (popup) => {
             popup.waitForURL(isGoogleAuthDestination, { timeout })

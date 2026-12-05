@@ -140,11 +140,13 @@ describe('parent coverage cleanup execution', () => {
         expect(page.listenerCount('popup')).toBe(0);
         expect(page.listenerCount('framenavigated')).toBe(0);
 
-        let mainFrameUrl = 'https://game-flow-c6311.firebaseapp.com/__/auth/handler';
+        let mainFrameUrl = '';
         const mainFrame = { url: () => mainFrameUrl };
         page.mainFrame = () => mainFrame;
         await expect(clickAndExpectGoogleAuth(page, {
             click: () => {
+                page.emit('framenavigated', mainFrame);
+                mainFrameUrl = 'https://game-flow-c6311.firebaseapp.com/__/auth/handler';
                 page.emit('framenavigated', mainFrame);
                 mainFrameUrl = 'https://accounts.google.com/o/oauth2/auth';
                 page.emit('framenavigated', mainFrame);
