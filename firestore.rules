@@ -2125,11 +2125,17 @@ service cloud.firestore {
              userId in get(friendshipPath).data.get('memberIds', []);
     }
 
+    function isTrustedProfilePhotoUrl(v) {
+      return v == null ||
+             (v is string && v.size() <= 2048 && !v.matches('.*[\\s<>"\'`\\\\].*') && !v.matches('^https://[^/]*@.*') &&
+              v.matches('^https://(((www\\.)?allplays\\.ai|([A-Za-z0-9-]+\\.)+googleusercontent\\.com|game-flow-(c6311|img)\\.firebasestorage\\.app)(/.*)?|(firebasestorage\\.googleapis\\.com/v0/b|storage\\.googleapis\\.com(/download/storage/v1/b)?)/game-flow-(c6311|img)\\.firebasestorage\\.app/(o/)?.+)$'));
+    }
+
     function isPublicUserProfilePayloadValid(userId, data) {
       return data.keys().hasOnly(['displayName', 'fullName', 'photoUrl', 'discoveryTeamIds', 'emailHash', 'updatedAt']) &&
              (!data.keys().hasAny(['displayName']) || data.displayName == null || data.displayName is string) &&
              (!data.keys().hasAny(['fullName']) || data.fullName == null || data.fullName is string) &&
-             (!data.keys().hasAny(['photoUrl']) || data.photoUrl == null || data.photoUrl is string) &&
+             (!data.keys().hasAny(['photoUrl']) || isTrustedProfilePhotoUrl(data.photoUrl)) &&
              (!data.keys().hasAny(['emailHash']) || data.emailHash == null || data.emailHash is string) &&
              (!data.keys().hasAny(['discoveryTeamIds']) || data.discoveryTeamIds is list) &&
              !data.keys().hasAny(['email', 'phone', 'parentOf', 'parentTeamIds', 'parentPlayerKeys']);
@@ -2167,6 +2173,7 @@ service cloud.firestore {
              !data.keys().hasAny(userMembershipFields()) &&
              !data.keys().hasAny(teamMediaUploadGrantFields()) &&
              !data.keys().hasAny(serverManagedUserRoleGrantFields()) &&
+             (!data.keys().hasAny(['photoUrl']) || isTrustedProfilePhotoUrl(data.photoUrl)) &&
              isOwnerUserEmailAuthBound(data);
     }
 
@@ -2175,6 +2182,8 @@ service cloud.firestore {
              !request.resource.data.diff(resource.data).affectedKeys().hasAny(userMembershipFields()) &&
              !request.resource.data.diff(resource.data).affectedKeys().hasAny(teamMediaUploadGrantFields()) &&
              !request.resource.data.diff(resource.data).affectedKeys().hasAny(serverManagedUserRoleGrantFields()) &&
+             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoUrl']) ||
+              isTrustedProfilePhotoUrl(request.resource.data.photoUrl)) &&
              (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['email']) ||
               isOwnerUserEmailAuthBound(request.resource.data));
     }
@@ -4840,38 +4849,34 @@ service cloud.firestore {
         allow delete: if isTeamOwnerOrAdmin(teamId);
 
         match /chatMessages/{messageId} {
-          allow read: if canAccessChatConversation(teamId, conversationId, get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data);
+          function conv() {
+            return get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data;
+          }
+          function canConv() {
+            return canAccessChatConversation(teamId, conversationId, conv());
+          }
+          function ak() {
+            return request.resource.data.diff(resource.data).affectedKeys();
+          }
+          allow read: if canConv();
           allow create: if isVerifiedForSensitiveWrite() &&
                            canAccessChatConversation(teamId, conversationId, get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data) &&
-                           isNestedChatMessageCreateValid(
-                             teamId,
-                             conversationId,
-                             get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data,
-                             request.resource.data
-                           );
+                           isNestedChatMessageCreateValid(teamId, conversationId, conv(), request.resource.data);
           allow update: if isVerifiedForSensitiveWrite() &&
-                           canAccessChatConversation(teamId, conversationId, get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data) &&
+                           canConv() &&
                            resource.data.senderId == request.auth.uid &&
-                           request.resource.data.diff(resource.data).affectedKeys()
-                               .hasAll(['text', 'editedAt']) &&
-                           request.resource.data.diff(resource.data).affectedKeys()
-                               .hasOnly(['text', 'editedAt']) &&
-                           isNestedChatMessageEditTargetValid(
-                             teamId,
-                             conversationId,
-                             get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data,
-                             request.resource.data
-                           ) &&
+                           ak().hasAll(['text', 'editedAt']) &&
+                           ak().hasOnly(['text', 'editedAt']) &&
+                           isNestedChatMessageEditTargetValid(teamId, conversationId, conv(), request.resource.data) &&
                            isNestedChatMessageEditValid(request.resource.data);
           allow update: if isVerifiedForSensitiveWrite() &&
-                           canAccessChatConversation(teamId, conversationId, get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data) &&
-                           request.resource.data.diff(resource.data).affectedKeys()
-                               .hasOnly(['deleted']) &&
+                           canConv() &&
+                           ak().hasOnly(['deleted']) &&
                            request.resource.data.deleted == true &&
                            (resource.data.senderId == request.auth.uid ||
                             isTeamOwnerOrAdmin(teamId));
           allow update: if isVerifiedForSensitiveWrite() &&
-                           canAccessChatConversation(teamId, conversationId, get(/databases/$(database)/documents/teams/$(teamId)/chatConversations/$(conversationId)).data) &&
+                           canConv() &&
                            isSelfChatReactionUpdate();
         }
       }
