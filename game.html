@@ -449,7 +449,8 @@
         import { getTeamScorePair } from './js/season-record.js';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
         import { getTeam, getDelegatedTeamContext, getGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGame, setCompletedGameTeamStats } from './js/db.js?v=4433217';
-        import { generateGameInsights } from './js/post-game-insights.js?v=2';
+        import { generateGameInsights } from './js/post-game-insights.js?v=3';
+        import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
         import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443393';
         import { checkAuth } from './js/auth.js?v=4433222';
         import { collection, deleteField, doc, functions, getDocs, httpsCallable, query, orderBy, runTransaction } from "./js/firebase.js?v=4433197";
@@ -1624,7 +1625,8 @@
                         });
                     }
 
-                    const prompt = `You are a sports reporter writing a match report for a youth sports game.
+                    const excludePlayingTime = isPlayingTimeExcluded({ team, game });
+                    const prompt = appendExcludePlayingTimeAiInstruction(`You are a sports reporter writing a match report for a youth sports game.
 Write a comprehensive but concise game summary in paragraph form (2-5 paragraphs).
 Make it engaging and professional, as if it would appear in a sports publication. Focus on the narrative, not just listing stats.
 
@@ -1633,7 +1635,7 @@ NOTE: This summary is based on final stats from a score sheet, without play-by-p
 GAME DATA:
 ${context}
 
-Write the match report now:`;
+Write the match report now:`, excludePlayingTime);
 
                     const firebaseApp = getApp();
                     const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
@@ -2813,10 +2815,12 @@ Write the match report now:`;
 
                 // Setup summary controls
                 setupSummaryControls(teamId, gameId, game, resolvedTeam, reportPlayers, diamondGame ? publicCompleteStatsMap : statsMap, statKeys, statLabels);
+                const excludePlayingTime = isPlayingTimeExcluded({ team: resolvedTeam, game });
                 const headerRow = document.getElementById('stats-header-row');
-                const computeHasPlayingTime = () => Object.values(timeMap).some((t) => t > 0);
+                const computeHasPlayingTime = () => !excludePlayingTime && Object.values(timeMap).some((t) => t > 0);
                 function renderStatsTable() {
-                    const { statKeys: tableStatKeys, statLabels: tableStatLabels, statDefinitions: tableStatDefinitions = {} } = reportColumns;
+                    const { statKeys: rawTableStatKeys, statLabels: tableStatLabels, statDefinitions: tableStatDefinitions = {} } = reportColumns;
+                    const tableStatKeys = filterPlayingTimeStatColumns(rawTableStatKeys, excludePlayingTime);
                     const hasPlayingTime = computeHasPlayingTime();
 
                     if (headerRow) {
@@ -2893,8 +2897,8 @@ Write the match report now:`;
                 }
 
                 // Render Playing Time Insights
+                const playingTimeSection = document.getElementById('playing-time-insights');
                 if (computeHasPlayingTime()) {
-                    const playingTimeSection = document.getElementById('playing-time-insights');
                     playingTimeSection.classList.remove('hidden');
 
                     // Set initial collapsed state
@@ -2990,6 +2994,13 @@ Write the match report now:`;
                             </div>
                         </div>
                     `;
+                } else if (playingTimeSection) {
+                    playingTimeSection.classList.add('hidden');
+                    const meta = document.getElementById('playing-time-meta');
+                    const body = document.getElementById('playing-time-body');
+                    if (meta) meta.innerHTML = '';
+                    if (body) body.innerHTML = '';
+                    if (playingTimeContent) playingTimeContent.style.maxHeight = '0px';
                 }
 
                 // Render Opponent Stats
@@ -3134,12 +3145,13 @@ Write the match report now:`;
 
                 renderInsightsSection(
                     generateGameInsights({
-                        team,
+                        team: resolvedTeam,
                         game,
                         players: reportPlayers,
                         statsMap: diamondGame ? publicCompleteStatsMap : statsMap,
-                        timeMap,
-                        events
+                        timeMap: excludePlayingTime ? {} : timeMap,
+                        events,
+                        excludePlayingTime
                     }),
                     reportPlayers,
                     teamId,

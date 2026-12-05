@@ -203,6 +203,9 @@ function serializeDelegatedTeamContext(teamId, team, uid, access) {
   if (typeof recordedReplayPaywallEnabled === 'boolean') {
     item.recordedReplayPaywallEnabled = recordedReplayPaywallEnabled;
   }
+  if (team?.excludePlayingTime === true) {
+    item.excludePlayingTime = true;
+  }
 
   if (access.full || access.parent || access.streaming) {
     item.twitchChannel = cleanText(team?.twitchChannel, 160) || null;

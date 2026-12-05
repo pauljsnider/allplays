@@ -258,6 +258,11 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
     './live-tracker-save-complete.js',
     'const { commitFinishPlan, runSaveAndCompleteWorkflow } = deps.liveTrackerSaveComplete;'
   );
+  rewritten = replaceNamedImportByModulePath(
+    rewritten,
+    './playing-time-visibility.js',
+    'const { appendExcludePlayingTimeAiInstruction = (p) => p, filterPlayingTimeStatColumns = (c) => c, isPlayingTimeExcluded = () => false } = deps.playingTimeVisibility || {};'
+  );
 
   return rewritten
     .replace(authHook, '')

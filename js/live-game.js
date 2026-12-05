@@ -56,6 +56,12 @@ import {
   subscribeLiveChat as subscribeDiamondLiveChat,
   subscribeReactions as subscribeDiamondReactions
 } from './diamond-live-engagement-subscriptions.js?v=4';
+import {
+  appendExcludePlayingTimeAiInstruction,
+  filterPlayingTimeStatColumns,
+  filterPlayingTimeStatsByPlayer,
+  isPlayingTimeExcluded
+} from './playing-time-visibility.js?v=1';
 
 const DIAMOND_INSTANCE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -2043,9 +2049,10 @@ function rerenderPlayFeed() {
 
 function renderStats() {
   if (!els.opponentStats) return;
+  const excludePlayingTime = isPlayingTimeExcluded({ team: state.team, game: state.game });
   els.opponentStats.innerHTML = renderOpponentStatsCards({
     opponentStats: state.opponentStats,
-    statColumns: state.statColumns,
+    statColumns: filterPlayingTimeStatColumns(state.statColumns, excludePlayingTime),
     lastStatChange: state.lastStatChange
   });
 }
@@ -2063,10 +2070,11 @@ function renderLineup() {
     els.playerTotalsStatus.classList.toggle('hidden', !incomplete);
   }
   if (!els.lineupOnCourt || !els.lineupBench) return;
+  const excludePlayingTime = isPlayingTimeExcluded({ team: state.team, game: state.game });
   const rendered = renderViewerLineupSections({
     players: state.players,
-    stats: state.stats,
-    statColumns: state.statColumns,
+    stats: filterPlayingTimeStatsByPlayer(state.stats, excludePlayingTime),
+    statColumns: filterPlayingTimeStatColumns(state.statColumns, excludePlayingTime),
     onCourt: state.onCourt,
     bench: state.bench,
     lastStatChange: state.lastStatChange
@@ -3013,6 +3021,7 @@ async function generateAiResponse(question) {
 }
 
 function buildAiPrompt(question) {
+  const excludePlayingTime = isPlayingTimeExcluded({ team: state.team, game: state.game });
   const recentEvents = state.events.slice(-20).map(ev => `${ev.period || ''} ${formatClock(ev.gameClockMs || 0)} - ${ev.description}`).join('\n');
   const statLines = state.players.map(p => {
     const stats = state.stats[p.id] || {};
@@ -3020,7 +3029,10 @@ function buildAiPrompt(question) {
   }).join('\n');
   const chatContext = state.chatMessages.slice(-10).map(m => `${m.senderName || 'Fan'}: ${m.text}`).join('\n');
 
-  return `You are ALL PLAYS, a helpful game assistant for a live basketball broadcast.\n\nCurrent score: ${state.homeScore} - ${state.awayScore}\nPeriod: ${state.period}\nClock: ${formatClock(state.gameClockMs)}\n\nRecent plays:\n${recentEvents || 'No events yet.'}\n\nPlayer stats:\n${statLines || 'No stats yet.'}\n\nRecent chat:\n${chatContext || 'No chat yet.'}\n\nQuestion: ${question}\n\nRespond in a concise, friendly broadcast tone.`;
+  return appendExcludePlayingTimeAiInstruction(
+    `You are ALL PLAYS, a helpful game assistant for a live basketball broadcast.\n\nCurrent score: ${state.homeScore} - ${state.awayScore}\nPeriod: ${state.period}\nClock: ${formatClock(state.gameClockMs)}\n\nRecent plays:\n${recentEvents || 'No events yet.'}\n\nPlayer stats:\n${statLines || 'No stats yet.'}\n\nRecent chat:\n${chatContext || 'No chat yet.'}\n\nQuestion: ${question}\n\nRespond in a concise, friendly broadcast tone.`,
+    excludePlayingTime
+  );
 }
 
 function showAiThinking() {

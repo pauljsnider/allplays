@@ -1252,6 +1252,35 @@ test('shared game projections retain their encoded document path identity', () =
   assert.equal(game.id, sharedId);
 });
 
+test('public team profile and game projections expose excludePlayingTime only when enabled', () => {
+  const hiddenTeam = serializePublicTeamProfile('team-hidden-time', {
+    name: 'Sun Devils',
+    sport: 'Basketball',
+    isPublic: true,
+    active: true,
+    excludePlayingTime: true
+  });
+  const defaultTeam = serializePublicTeamProfile('team-default-time', {
+    name: 'Sun Devils',
+    sport: 'Basketball',
+    isPublic: true,
+    active: true
+  });
+  assert.equal(hiddenTeam.excludePlayingTime, true);
+  assert.equal(Object.hasOwn(defaultTeam, 'excludePlayingTime'), false);
+
+  const hiddenGame = serializePublicGame(
+    { id: 'g1', type: 'game', date: '2026-12-05T18:00:00Z', status: 'completed', homeScore: 35, awayScore: 8 },
+    { team: { excludePlayingTime: true } }
+  );
+  const defaultGame = serializePublicGame(
+    { id: 'g2', type: 'game', date: '2026-12-05T18:00:00Z', status: 'completed', homeScore: 35, awayScore: 8 },
+    { team: { excludePlayingTime: false } }
+  );
+  assert.equal(hiddenGame.excludePlayingTime, true);
+  assert.equal(Object.hasOwn(defaultGame, 'excludePlayingTime'), false);
+});
+
 test('games response reports truncation after public filtering and chronological sorting', () => {
   const response = buildPublicGamesResponse({
     teamId: 'team-1',
