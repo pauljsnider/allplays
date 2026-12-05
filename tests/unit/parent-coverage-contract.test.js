@@ -92,19 +92,20 @@ function validP21Contract() {
         workflowId: 'P21', title: catalog.workflows[20].title, actors: ['primary'],
         mutatesProduction: true, cleanupRequired: true,
         steps: [
+            { action: 'click', target: button('Offer Ride') },
             {
                 action: 'fill', target: { kind: 'label', name: 'Note', exact: true },
                 value: '{RUN_MARKER}', mutationId: 'ride-create'
             },
-            { action: 'click', target: button('Create offer'), mutationId: 'ride-create', commitMutation: true },
-            { action: 'click', target: button('Close offer'), mutationId: 'ride-close', scope: '{RUN_MARKER}', commitMutation: true },
-            { action: 'click', target: button('Reopen offer'), mutationId: 'ride-reopen', scope: '{RUN_MARKER}', commitMutation: true },
+            { action: 'click', target: button('Save'), mutationId: 'ride-create', commitMutation: true },
+            { action: 'click', target: button('Close'), mutationId: 'ride-close', scope: '{RUN_MARKER}', commitMutation: true },
+            { action: 'click', target: button('Reopen'), mutationId: 'ride-reopen', scope: '{RUN_MARKER}', commitMutation: true },
             { action: 'expectText', target: { kind: 'text', name: '{RUN_MARKER}', exact: true }, value: '{RUN_MARKER}' }
         ],
         cleanupSteps: [
-            { action: 'click', target: button('Close offer'), mutationId: 'ride-reopen', scope: '{RUN_MARKER}' },
-            { action: 'click', target: button('Reopen offer'), mutationId: 'ride-close', scope: '{RUN_MARKER}' },
-            { action: 'click', target: button('Cancel'), mutationId: 'ride-create', scope: '{RUN_MARKER}' }
+            { action: 'click', target: button('Close'), mutationId: 'ride-reopen', scope: '{RUN_MARKER}' },
+            { action: 'click', target: button('Reopen'), mutationId: 'ride-close', scope: '{RUN_MARKER}' },
+            { action: 'click', target: button('Close'), mutationId: 'ride-create', scope: '{RUN_MARKER}' }
         ]
     });
 }
@@ -224,14 +225,22 @@ describe('parent coverage contract boundary', () => {
             phases: ['execution', 'cleanup'],
             target: { kinds: ['role'], roles: ['button', 'link'], exact: true }
         });
-        expect(new RegExp(
+        const p21Targets = new RegExp(
             context.mutationTargetPatterns.primary.pattern,
             context.mutationTargetPatterns.primary.flags
-        ).test('Create offer')).toBe(true);
+        );
+        expect(p21Targets.test('Offer Ride')).toBe(true);
+        expect(p21Targets.test('Save')).toBe(true);
+        expect(p21Targets.test('Close')).toBe(true);
+        expect(p21Targets.test('Reopen')).toBe(true);
+        expect(p21Targets.test('Close offer')).toBe(false);
+        expect(p21Targets.test('Create offer')).toBe(false);
         expect(context.orderedEvidence.map(({ action }) => action).filter(Boolean)).toEqual([
-            'fill', 'click', 'click', 'click', 'click'
+            'click', 'fill', 'click', 'click', 'click', 'click'
         ]);
-        expect(context.reversibleClickInverses).toContainEqual(['create offer', 'cancel']);
+        expect(context.reversibleClickInverses).toContainEqual(['save', 'close']);
+        expect(context.reversibleClickInverses).toContainEqual(['close', 'reopen']);
+        expect(context.reversibleClickInverses).toContainEqual(['reopen', 'close']);
         expect(() => parentCoverageAuthoringContext('P99')).toThrow(/unknown parent coverage workflow/);
         expect(JSON.parse(JSON.stringify(context))).toEqual(context);
 
@@ -1153,10 +1162,16 @@ describe('parent coverage contract boundary', () => {
         }, catalog, 'P21')).toThrow(/unwind completed operations in reverse order/);
         expect(() => validateContract({
             ...rideshare,
-            steps: rideshare.steps.map((step) => step.action === 'click'
+            steps: rideshare.steps.map((step) => step.action === 'click' && step.mutationId
                 ? { ...step, mutationId: 'one-unsafe-group' }
                 : step)
         }, catalog, 'P21')).toThrow(/same mutationId|own completed operation|exactly one trusted completed/);
+        expect(() => validateContract({
+            ...rideshare,
+            steps: rideshare.steps.map((step) => step.mutationId === 'ride-close'
+                ? { ...step, target: { kind: 'role', role: 'button', name: 'Close offer', exact: true } }
+                : step)
+        }, catalog, 'P21')).toThrow(/outside the trusted P21\/primary mutation capability/);
     });
 
     it('requires actor-specific workflow evidence in the trusted order', () => {
