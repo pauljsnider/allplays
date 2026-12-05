@@ -991,7 +991,8 @@ test.describe('mobile My Teams', () => {
 
         await waitForTeamDetailRoute(page, 'Bears', { pageErrors });
         expect(pageErrors).toEqual([]);
-        expect(await page.evaluate(() => window.__teamBootstrapOptions)).toEqual({ includeOverviewSchedule: false });
+        // #5318 restores overview rows as a fallback when schedule sources lag.
+        expect(await page.evaluate(() => window.__teamBootstrapOptions)).toBeUndefined();
         const tabNav = page.getByTestId('team-detail-tab-nav');
         await expect(tabNav).toBeVisible();
         await expect(page.getByText('Add player').first()).toBeVisible();
