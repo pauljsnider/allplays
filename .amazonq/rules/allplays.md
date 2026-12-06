@@ -1,8 +1,8 @@
 # ALL PLAYS Amazon Q Review Rules
 
 The canonical project, test, CI, security, and landing instructions are in
-`AGENTS.md`; architecture evidence is in `docs/codebase/`. Apply these
-review-specific rules in addition to them.
+`AGENTS.md`; domain checklists live in `.agents/skills/`; architecture evidence
+is in `docs/codebase/`. Apply these review-specific rules in addition to them.
 
 ## Review Contract
 
