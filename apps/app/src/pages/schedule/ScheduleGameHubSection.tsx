@@ -599,7 +599,11 @@ function PracticeScheduleEditPanel({ auth, event }: { auth: AuthState; event: Pa
         <div>
           <div className="text-xs font-black uppercase tracking-[0.04em] text-primary-700">Schedule management</div>
           <h2 className="mt-1 text-base font-black text-gray-950">Edit practice</h2>
-          <p className="mt-1 text-sm font-semibold text-gray-500">Update this occurrence or the full recurring series using the same backend semantics as the website.</p>
+          <p className="mt-1 text-sm font-semibold text-gray-500">
+            {event.id.includes('__')
+              ? 'Change just this practice or the whole weekly series. Saved changes show up on the team schedule for coaches and families.'
+              : 'Change the time, location, or notes. Saved changes show up on the team schedule for coaches and families.'}
+          </p>
         </div>
         <button type="button" className="secondary-button" onClick={() => setOpen((current) => !current)}>{open ? 'Hide editor' : 'Edit practice'}</button>
       </div>
