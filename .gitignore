@@ -1,5 +1,7 @@
-# Claude Code internal directories
-.claude/
+# Claude Code internal directories (commit shared skill symlinks only)
+.claude/*
+!.claude/skills/
+!.claude/skills/**
 
 # Dependencies
 node_modules

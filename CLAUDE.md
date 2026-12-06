@@ -5,11 +5,16 @@
 `AGENTS.md` is the canonical repository contract. Follow it in full, including
 the exact-head `external-claim`/PaulBot handoff and the CI trust boundaries.
 
-- When working under `apps/app/`, also read and follow `apps/app/AGENTS.md`.
+- Subdirectory contracts live in `apps/app/AGENTS.md`, `functions/AGENTS.md`,
+  and `services/chatgpt-mcp/AGENTS.md` (each paired with a `@AGENTS.md`
+  `CLAUDE.md` shim).
+- Load task-specific skills from `.claude/skills/` (symlinked to canonical
+  `.agents/skills/`); see `docs/agent-skills-architecture.md`.
 - Use the evidence-backed references under `docs/codebase/` for architecture,
   integrations, tests, CI, and known risks instead of inferring from filenames.
 - Treat Claude auto-memory as personal convenience only. Do not store shared
-  repository policy there; update `AGENTS.md` or `docs/codebase/` instead.
+  repository policy there; update `AGENTS.md`, `.agents/skills/`, or
+  `docs/codebase/` instead.
 - Do not mark a PR ready, remove `external-claim`, push after handoff, or merge
   unless the user explicitly assigns that ownership and the canonical handoff
   steps have been satisfied.

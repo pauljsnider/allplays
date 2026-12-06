@@ -64,10 +64,11 @@ generated report.
 
 ## CI Impact
 
-Changes under `apps/app/` trigger app quality, staged preview smoke, and both
-native debug builds. Root or app lockfile changes can also trigger native work.
-The stable `preview-smoke` and `mobile-build` jobs are the required aggregate
-signals; diagnose their dependencies before rerunning them.
+Changes under `apps/app/src/` trigger app quality and staged preview smoke.
+Native debug builds in `mobile-build.yml` run for `android/`, `ios/`,
+`capacitor.config.*`, root or app `package*.json`, and `mobile-build.yml`
+changes. The stable `preview-smoke` and `mobile-build` jobs are the required
+aggregate signals; diagnose their dependencies before rerunning them.
 
 App Check and runtime config values are injected while staging artifacts.
 Never embed a debug token in a production build, expose secrets in Vite
