@@ -46,10 +46,13 @@ owning skill **before editing** whenever a task touches its domain:
 
 | Skill | Load before touching | Non-negotiable invariant |
 | --- | --- | --- |
+| `allplays-verify` | Before committing or completing any change | Run the minimum focused validation matrix for touched paths and report exact results. |
 | `ux-design-and-mobile-usability` | UI screens, forms, modals, filters, search, responsive CSS, mobile UX | No premature empty/LIVE flashes while loading; ban `window.confirm` (use `Modal.tsx`); keep Tailwind v4 resets in `@layer base`, 16px `<768px` inputs, and 44px targets. |
 | `cross-surface-parity` | Shared fields, routes, DOM IDs, `@legacy` adapters, native/web handoffs, Help workflows | Search all legacy, React, native, Functions, rules, and MCP consumers; preserve native `.ics`/deep-link handoffs, XSS escaping, and cache-bust query strings. |
 | `architecture-performance-and-realtime-state` | `onSnapshot` listeners, page loaders, caching, batching, or high-churn monoliths | Defer optional AI/telemetry off startup; tear down listeners on logout/disable; key retained state to `auth.user?.uid`; bound queries and concurrency. |
 | `auth-invites-and-identity-flows` | Sign-in, signup, email verification, invitations, code boxes, household access | Align all 5 auth/invite entry paths; verify email mismatch before verification; refresh native auth state; keep auto-linked parent contacts private. |
+| `live-game-scoring-and-overlays` | Live trackers, Diamond engine, badge controller, match reports, wrap-up, overlays | Verify away-game `scoreOrientation` across all 7 surfaces; stop clock on Final; never overwrite coach AI drafts; keep `check:diamond-engine` clean. |
+| `firebase-functions-backend` | `functions/index.js`, `*-core.cjs`, emails, notifications, triggers, scheduled jobs | Keep Node 22 CommonJS; decompose pure logic into `*-core.cjs`; enforce server auth, SSRF, throttling, and bounded fan-out. |
 | `firebase-rules-and-rollouts` | `firestore.rules`, `storage.rules`, rule scripts, Rules-to-Callable migrations | Add allow/deny emulator tests; never remove client writes without a Capacitor-gated compatibility rollout and fail-closed live classification. |
 | `image-uploads-and-retirement` | Any image/media/certificate/signature upload, path builder, order reservation, or cleanup worker | Preserve `{ url, path }` everywhere; validate before owner create and write before upload; use crypto random tokens; never delete referenced or unproven objects. |
 | `provider-backed-mutations` | Stripe checkout/refunds, Team Pass, registration/team fees, balance adjustments, Resend sends | Reserve ownership durably in server-private docs; never share payer-bound URLs; reconcile timeouts and `false` writes via authoritative re-read. |
