@@ -7,6 +7,7 @@ import { createOverlayState, reconcileOverlayLiveEvents, replaceOverlayChat,
     formatOverlayChatMessageHtml } from '../../js/live-game-overlay-model.js';
 import { createOverlayEventHistory, createOverlayFeedController } from '../../js/live-game-overlay-feed.js';
 import * as stateTools from '../../js/live-game-state.js';
+import { filterPlayingTimeStatEntries, isPlayingTimeExcluded } from '../../js/playing-time-visibility.js';
 
 const oldSource = readFileSync(new URL('../../js/live-game.js', import.meta.url), 'utf8');
 const overlaySource = readFileSync(new URL('../../js/live-game-overlay.js', import.meta.url), 'utf8');
@@ -232,6 +233,8 @@ function leaderDom(state) {
     const container = document.querySelector('#leaders');
     const dependencies = {
         document, uiState: { game: state }, elements: { leaderList: container },
+        filterPlayingTimeStatEntries,
+        isPlayingTimeExcluded,
         createTextElement: (tag, className, text) => {
             const element = document.createElement(tag);
             element.className = className;
@@ -240,7 +243,7 @@ function leaderDom(state) {
         }
     };
     new Function(...Object.keys(dependencies), `
-        ${['getStatSummary', 'renderPlayerRow', 'renderLineupList', 'renderLeaders']
+        ${['shouldExcludePlayingTime', 'getStatSummary', 'renderPlayerRow', 'renderLineupList', 'renderLeaders']
             .map(name => pageFunction(overlaySource, name)).join('\n')}
         renderLeaders();
     `)(...Object.values(dependencies));

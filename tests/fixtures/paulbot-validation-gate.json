@@ -1,0 +1,15 @@
+{
+  "provenance": "Actual LandingCallbacks.land emitter bytes; injected test transport, not hosted approval",
+  "body": {
+    "name": "paulbot-review-gate",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "external_id": "paulbot-v2:ace00de7425f14ffdebc1b3b70d9539e7ffbbf6ff0d57a0080de05852b3f4ecc",
+    "status": "completed",
+    "conclusion": "success",
+    "output": {
+      "title": "PaulBot reviews and CI passed",
+      "summary": "Exact head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; tested base bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; review evidence ace00de7425f14ffdebc1b3b70d9539e7ffbbf6ff0d57a0080de05852b3f4ecc.\n\n<!-- paulbot-validation:v1 {\"approved_at\":\"2026-11-29T16:30:00Z\",\"binding\":{\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"coverage_id\":\"full-diff-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"generation\":1,\"head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"repository\":\"pauljsnider/allplays\",\"review_round_id\":\"review-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1\"},\"checks\":[{\"attempt\":1,\"check\":\"app-quality\",\"check_id\":11002,\"run_id\":1100,\"workflow_path\":\".github/workflows/pr-fast.yml\"},{\"attempt\":1,\"check\":\"cache-bust-guard\",\"check_id\":11001,\"run_id\":1100,\"workflow_path\":\".github/workflows/pr-fast.yml\"},{\"attempt\":1,\"check\":\"mobile-build\",\"check_id\":11013,\"run_id\":1101,\"workflow_path\":\".github/workflows/pr-integration.yml\"},{\"attempt\":1,\"check\":\"preview-smoke\",\"check_id\":11014,\"run_id\":1101,\"workflow_path\":\".github/workflows/pr-integration.yml\"},{\"attempt\":1,\"check\":\"unit-tests\",\"check_id\":11000,\"run_id\":1100,\"workflow_path\":\".github/workflows/pr-fast.yml\"}],\"policy\":{\"contract\":\"review-and-ci-settled-v1\",\"digest\":\"eb6f2eec980e9de9712afa78a15e7dc93fd2d15fd9cd358c80cbe2af2cefa02f\",\"profile\":\"expanded-v1\",\"source_sha256\":\"df4512898279941a095b41c4b36620f36aaa8ab4d342a960aa3093d3b63b9c00\"},\"pr_number\":5252,\"schema\":\"paulbot-validation-v1\"} -->"
+    }
+  },
+  "source_sha256": "cbd09d9549f61c1fdda84dfab5f999feaab9394294fcf6e8e40044c686690fbf"
+}

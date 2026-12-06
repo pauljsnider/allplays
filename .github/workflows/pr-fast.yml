@@ -145,7 +145,8 @@ jobs:
 
       - name: Run Diamond scorebook acceptance gate
         if: ${{ needs.change-impact.outputs.lane != 'spec-only' }}
-        run: npm run test:diamond:ci
+        # Root Diamond assertions run in the broad root/rules step below.
+        run: npm run test:diamond:pr
 
       - name: Run unit tests
         if: ${{ needs.change-impact.outputs.lane != 'spec-only' }}
