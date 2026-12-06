@@ -91,7 +91,7 @@ describe('preview-smoke CI workflow', () => {
     it('does not turn an intentional concurrency cancellation into a required-check failure', () => {
         const gate = workflow.slice(workflow.indexOf('  preview-smoke:'));
 
-        expect(gate).toContain('if: ${{ always() && !cancelled() }}');
+        expect(gate).toContain("if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' }}");
     });
 
     it('serves the isolated staged Firebase config to the React dev server', () => {

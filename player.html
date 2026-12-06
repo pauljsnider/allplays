@@ -255,7 +255,8 @@
     <script type="module">
         import { getTeam, getGame, getPlayers, getGames, getConfigs, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433217';
         import { collectRosterProfileValues, getRosterProfileValues, normalizeRosterFieldDefinitions, renderRosterProfileFields, validateRosterProfileValues } from './js/roster-profile-fields.js?v=2';
-        import { generatePlayerGameInsights } from './js/post-game-insights.js?v=1';
+        import { generatePlayerGameInsights } from './js/post-game-insights.js?v=3';
+        import { filterPlayingTimeStatEntries, isPlayingTimeExcluded, isPlayingTimeStatKey } from './js/playing-time-visibility.js?v=1';
         import { hasPlayerProfileParticipation, collectPlayerVideoClips } from './js/player-profile-stats.js?v=4';
         import { buildPlayerLeaderboardSnapshot, selectAnalyticsConfig, summarizePlayerTopStats } from './js/stat-leaderboards.js?v=4';
         import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443393';
@@ -1269,13 +1270,17 @@
                     diamondExportButton.classList.add('hidden');
                     diamondExportButton.onclick = null;
                 }
-                const statKeys = hasDiamondStats
+                const excludePlayingTime = isPlayingTimeExcluded({ team, game: selectedGame });
+                const rawStatKeys = hasDiamondStats
                     ? diamondStatCatalog
                         .filter((definition) => !definition.formula
                             && seasonStatPresentation?.statCoverage?.[definition.id] === 'complete'
                             && Object.prototype.hasOwnProperty.call(seasonTotals, definition.id))
                         .map((definition) => definition.id)
                     : Object.keys(seasonTotals);
+                const statKeys = excludePlayingTime
+                    ? rawStatKeys.filter((key) => !isPlayingTimeStatKey(key))
+                    : rawStatKeys;
                 const averages = {};
                 statKeys.forEach((stat) => {
                     const total = seasonTotals[stat];
@@ -1284,7 +1289,7 @@
 
                 // Render Season Overview Cards (include playing time when available)
                 const overviewCards = [];
-                if (gamesWithTime > 0) {
+                if (!excludePlayingTime && gamesWithTime > 0) {
                     const avgMin = (totalTimeMs / 60000 / gamesWithTime).toFixed(1);
                     overviewCards.push({
                         label: 'MIN/G',
@@ -1349,9 +1354,10 @@
                         player,
                         game: selectedGame,
                         playerStats: selectedStats?.completeStats || selectedStats?.stats || {},
-                        playerTimeMs: selectedStats?.timeMs || 0,
+                        playerTimeMs: excludePlayingTime ? 0 : (selectedStats?.timeMs || 0),
                         gameTeamStats,
-                        events: selectedEvents
+                        events: selectedEvents,
+                        excludePlayingTime
                     }));
                 } else {
                     renderPlayerGameInsights(null, []);
@@ -1538,7 +1544,7 @@
                     `;
 
                     // Append playing time trend (beta tracker)
-                    if (gamesWithTime >= 2) {
+                    if (!excludePlayingTime && gamesWithTime >= 2) {
                         const timeSeries = [...perGameStats]
                             .filter(g => (g.timeMs || 0) > 0)
                             .sort((a, b) => a.date - b.date)
@@ -1641,7 +1647,7 @@
                                     ` : ''}
                                 </div>
                                 <div class="flex items-center gap-2">
-                                    ${(g.timeMs || 0) > 0 ? `<span class="text-xs px-3 py-1 rounded-full bg-gray-100 text-gray-700 font-semibold border border-gray-200">⏱ ${formatMMSS(g.timeMs)}</span>` : ''}
+                                    ${!excludePlayingTime && (g.timeMs || 0) > 0 ? `<span class="text-xs px-3 py-1 rounded-full bg-gray-100 text-gray-700 font-semibold border border-gray-200">⏱ ${formatMMSS(g.timeMs)}</span>` : ''}
                                     ${g.gameId === selectedGameId ? '<span class="text-xs px-3 py-1 rounded-full bg-primary-100 text-primary-700 font-semibold">Current</span>' : ''}
                                     <a class="inline-flex items-center gap-1 text-sm text-primary-600 hover:text-primary-700 transition font-medium"
                                        href="game.html#teamId=${teamId}&gameId=${g.gameId}"
@@ -1655,13 +1661,13 @@
                                 </div>
                             </div>
                             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-                                ${(g.timeMs || 0) > 0 ? `
+                                ${!excludePlayingTime && (g.timeMs || 0) > 0 ? `
                                     <div class="text-center p-4 bg-white rounded-lg border border-gray-200 hover:border-primary-300 transition">
                                         <div class="text-2xl md:text-3xl font-bold text-primary-600">${(g.timeMs / 60000).toFixed(1)}</div>
                                         <div class="text-xs text-gray-600 uppercase mt-1 font-medium">MIN</div>
                                     </div>
                                 ` : ''}
-                                ${renderPlayerStatCards(g.stats, g.statPresentation)}
+                                ${renderPlayerStatCards(filterPlayingTimeStatEntries(g.stats, excludePlayingTime), g.statPresentation)}
                             </div>
                         </div>
                     `).join('');
@@ -1679,7 +1685,7 @@
                 // Season totals/averages
                 const seasonStatsDiv = document.getElementById('season-stats');
                 if (gamesPlayed > 0) {
-                    const avgMin = gamesWithTime > 0 ? (totalTimeMs / 60000 / gamesWithTime).toFixed(1) : null;
+                    const avgMin = !excludePlayingTime && gamesWithTime > 0 ? (totalTimeMs / 60000 / gamesWithTime).toFixed(1) : null;
                     seasonStatsDiv.innerHTML = `
                         <div class="mb-6">
                             <div class="flex flex-wrap gap-3">
