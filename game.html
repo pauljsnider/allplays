@@ -1502,6 +1502,22 @@
             }, actionContext);
         }
 
+        function renderReportSummary(summaryDiv, game, team) {
+            if (!game.summary) {
+                summaryDiv.innerHTML = '<p class="text-gray-500 italic">No summary available.</p>';
+                return;
+            }
+
+            // Saved prose can describe minutes in any format. Keep it intact
+            // for editing and display only when the visibility setting allows.
+            if (isPlayingTimeExcluded({ team, game })) {
+                summaryDiv.innerHTML = '<p class="text-gray-500 italic">Summary hidden while playing time is excluded.</p>';
+                return;
+            }
+
+            summaryDiv.innerHTML = `<div class="prose prose-gray max-w-none">${escapeHtml(game.summary).replace(/\n/g, '<br>')}</div>`;
+        }
+
         async function setupSummaryControls(teamId, gameId, game, team, players, statsMap, statKeys, statLabels) {
             const actionContext = captureAuthBoundActionContext();
             const admin = document.getElementById('summary-admin');
@@ -1683,7 +1699,7 @@ Write the match report now:`, excludePlayingTime);
                     await updateGame(teamId, gameId, { summary: finalSummary });
                     if (!isAuthBoundActionCurrent(actionContext) || blockLegacySummaryEditorForDiamond()) return;
                     game.summary = finalSummary;
-                    summaryDiv.innerHTML = `<div class="prose prose-gray max-w-none">${escapeHtml(finalSummary).replace(/\n/g, '<br>')}</div>`;
+                    renderReportSummary(summaryDiv, game, team);
                     setTimeout(() => {
                         if (!isAuthBoundActionCurrent(actionContext)) return;
                         summaryDiv.style.maxHeight = summaryDiv.scrollHeight + 'px';
@@ -2558,11 +2574,7 @@ Write the match report now:`, excludePlayingTime);
 
                 // Render Summary
                 const summaryDiv = document.getElementById('game-summary');
-                if (game.summary) {
-                    summaryDiv.innerHTML = `<div class="prose prose-gray max-w-none">${escapeHtml(game.summary).replace(/\n/g, '<br>')}</div>`;
-                } else {
-                    summaryDiv.innerHTML = '<p class="text-gray-500 italic">No summary available.</p>';
-                }
+                renderReportSummary(summaryDiv, game, resolvedTeam);
                 // Set initial max-height for collapse animation
                 setTimeout(() => {
                     summaryDiv.style.maxHeight = summaryDiv.scrollHeight + 'px';
