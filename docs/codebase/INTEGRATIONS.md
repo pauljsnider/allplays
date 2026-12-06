@@ -6,16 +6,16 @@
 | --- | --- | --- | --- | --- | --- |
 | Firebase Auth | Identity | Web/native user sessions and verified-email state | Firebase user credentials | High | `js/auth.js`, `apps/app/src/lib/authService.ts` |
 | Main Firestore | Database | Teams, rosters, games, schedules, chat, practices, profiles | User SDK + `firestore.rules`; Admin SDK only in trusted Functions/migrations | High | `js/db.js`, `firestore.rules`, `functions/index.js` |
-| Image Firebase project | Object storage | Team/player/media uploads isolated from main project | Firebase Auth/App Check + `storage.rules` | High | `js/firebase-images.js`, `storage.rules` |
+| Image Firebase project | Object storage | Optional legacy secondary image upload bucket (falls back to primary project) | Firebase Auth/App Check + `storage.rules` | Medium | `js/firebase-images.js`, `storage.rules` |
 | Firebase Functions | Serverless API/events | Email, payments, calendars, registration sync, notification jobs | Callable/HTTP auth, App Check, triggers, server secrets | High | `functions/index.js` |
 | Firebase Hosting | Static hosting | Legacy root and React app under `/app/`; PR channels | GitHub OIDC only in trusted deploy jobs | High | `firebase.json`, deploy workflows |
-| Stripe | Payment API/webhooks | Season Team Pass checkout and entitlements | Secret/restricted key and signed webhook | High | `functions/index.js`, `README.md` |
+| Stripe | Payment API/webhooks | Season Team Pass, registration, and team fee checkout/webhooks | Secret/restricted key and signed webhook | High | `functions/index.js`, `README.md` |
 | Resend | Email API/webhooks | Auth, invite, team, and reminder email | Firebase secret and webhook signature | High | `functions/index.js`, `functions/package.json` |
 | Sports Connect | External registration API | Registration snapshot/import workflows | Server-side API token/config | Medium | `functions/index.js` |
 | Calendar/ICS sources | HTTP feeds | Import/export team and public schedules | Public or service-account mediated endpoints | Medium | `js/calendar-ics-sync.js`, `functions/index.js` |
 | Sentry | Telemetry | Optional React app errors and releases | Public DSN/runtime config | Medium | `apps/app/src/lib/telemetry.ts` |
 | Firebase Performance/Web Vitals | Telemetry | Startup and runtime performance signals | Firebase client config/App Check | Medium | `apps/app/src/lib/performanceInstrumentation.ts` |
-| ChatGPT MCP | MCP/OAuth service | Read-only profile, schedule, and game-summary tools | OAuth bearer resolved to Firebase user; isolated encrypted grant store | High | `services/chatgpt-mcp/README.md`, `src/server.js` |
+| ChatGPT MCP | MCP/OAuth service | User-credentialed read tools (`get_profile`, `list_schedule`, `get_game_summary`, `get_team_roster`) plus 46 durable write-review workflows confirmed in `McpActionReview.tsx` | OAuth bearer resolved to Firebase user; isolated encrypted grant store | High | `services/chatgpt-mcp/README.md`, `WRITE_WORKFLOWS.md`, `src/server.js` |
 | GitHub Actions + Google Cloud | CI/CD | Tests, previews, production deploys, recovery checks | Least-privilege token permissions and workload identity OIDC | High | `.github/workflows/` |
 | Apple/Google native services | Mobile platform | Sign-in, push, App Check, store releases | Platform config and protected signing/store credentials | High | `ios/`, `android/`, mobile workflows |
 

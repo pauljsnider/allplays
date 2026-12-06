@@ -1,6 +1,6 @@
 # Technology Stack
 
-This document describes the active stack as observed on 2026-07-25.
+This document describes the active stack as observed on 2026-12-06.
 
 ## 1) Runtime Summary
 
@@ -8,12 +8,12 @@ This document describes the active stack as observed on 2026-07-25.
 | --- | --- | --- |
 | Legacy web | HTML5, CSS, JavaScript ES modules in the browser | Root `*.html`, `js/firebase.js`, `js/db.js` |
 | App web/native | React 19, TypeScript 6, Vite 8, Tailwind 4, Capacitor 8 | `apps/app/package.json`, `apps/app/vite.config.ts`, `capacitor.config.json` |
-| Backend | Firebase Functions CommonJS on Node 20 | `functions/package.json`, `firebase.json` |
+| Backend | Firebase Functions CommonJS on Node 22 | `functions/package.json`, `firebase.json` |
 | ChatGPT integration | Express 5 and MCP SDK on Node 22 | `services/chatgpt-mcp/package.json`, `services/chatgpt-mcp/src/server.js` |
 | Data/auth/hosting | Firebase Auth, Firestore, Storage, Functions, Hosting | `firebase.json`, `firestore.rules`, `storage.rules` |
 | Root/app tool runtime | Node 22+, npm 10+ | `package.json`, `apps/app/package.json` |
 | Package manager | npm with separate root, app, Functions, and MCP lockfiles | `package-lock.json`, nested `package-lock.json` files, `.github/workflows/ci.yml` |
-| Module/build system | Browser ESM for legacy, Vite ESM for app, CommonJS Functions | `package.json`, `apps/app/vite.config.ts`, `functions/package.json` |
+| Module/build system | Browser ESM for legacy, Vite ESM for app, CommonJS Functions (plus compiled TS `functions/diamond-engine`) | `package.json`, `apps/app/vite.config.ts`, `functions/package.json`, `functions/tsconfig.diamond.json` |
 
 GitHub Actions and all documented commands use npm. `package-lock.json` is the
 only package-manager lockfile contract; do not introduce a pnpm/Yarn lockfile
@@ -27,17 +27,17 @@ service's Cloud Run environment rather than a checked-in container definition.
 
 | Dependency | Version family | Role in system | Evidence |
 | --- | --- | --- | --- |
-| Firebase Web SDK | 12.16 | Auth, Firestore, Storage, Messaging, App Check | `package.json`, `apps/app/package.json` |
+| Firebase Web SDK | 12.19 | Auth, Firestore, Storage, Messaging, App Check | `package.json`, `apps/app/package.json` |
 | React / React DOM | 19.2 | React app rendering | `apps/app/package.json` |
 | React Router | 7.18 | Hash-routed web/native app navigation | `apps/app/package.json`, `apps/app/src/main.tsx` |
-| Vite | 8.1 | App development and production bundling | `apps/app/package.json`, `apps/app/vite.config.ts` |
+| Vite | 8.3 | App development and production bundling | `apps/app/package.json`, `apps/app/vite.config.ts` |
 | Capacitor | 8.x | Shared web bundle in iOS and Android shells | `package.json`, `capacitor.config.json` |
 | Firebase Functions/Admin | 5.1 / 12.7 | Serverless business logic and privileged data operations | `functions/package.json`, `functions/index.js` |
-| Stripe | 16.12 | Team Pass checkout and webhook processing | `functions/package.json`, `functions/index.js` |
-| Resend | 6.17 | Transactional email delivery | `functions/package.json`, `functions/index.js` |
-| Express | 5.1 | Remote MCP HTTP service | `services/chatgpt-mcp/package.json` |
-| MCP SDK | 1.12 | ChatGPT-compatible tools transport | `services/chatgpt-mcp/package.json`, `services/chatgpt-mcp/src/server.js` |
-| DOMPurify | 3.4 | App-side untrusted HTML sanitization | `apps/app/package.json` |
+| Stripe | 16.12 | Team Pass, registration, and team fee checkout/webhooks | `functions/package.json`, `functions/index.js` |
+| Resend | 6.32 | Transactional email delivery | `functions/package.json`, `functions/index.js` |
+| Express | 5.3 | Remote MCP HTTP service | `services/chatgpt-mcp/package.json` |
+| MCP SDK | 1.32 | ChatGPT-compatible tools transport (reads + durable write-review) | `services/chatgpt-mcp/package.json`, `services/chatgpt-mcp/src/server.js` |
+| DOMPurify | 3.5 | App-side untrusted HTML sanitization | `apps/app/package.json` |
 | Sentry Browser | 10.x | Optional app error telemetry | `apps/app/package.json`, `apps/app/src/lib/telemetry.ts` |
 
 ## 3) Development Toolchain
