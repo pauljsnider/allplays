@@ -12,6 +12,8 @@ These instructions add to the repository-root `AGENTS.md` for work under
 
 ## Owning Skills (Load Before Editing)
 
+- `firebase-functions-backend`: Node 22 CommonJS `*-core.cjs` decomposition, notifications, Resend emails, SSRF/rate limits, and deploy checks.
+- `live-game-scoring-and-overlays`: Badge scoreboard controller, public team API score orientation, and compiled `functions/diamond-engine/`.
 - `provider-backed-mutations`: Stripe checkout/refunds, Team Pass, registration/team fees, balance adjustments, Resend sends.
 - `firebase-rules-and-rollouts`: Rules-to-Callable compatibility rollouts and security boundary changes.
 - `auth-invites-and-identity-flows`: Auth email delivery, invite redemption, verified-email policy.

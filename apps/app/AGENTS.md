@@ -25,6 +25,7 @@ These instructions add to the repository-root `AGENTS.md` for work under
 - `cross-surface-parity`: `@legacy` adapters, native `.ics`/deep-link handoffs, `AppServiceError`, and `logger.ts`.
 - `architecture-performance-and-realtime-state`: Lazy hydration, `onSnapshot` teardown on logout/disable, UID-keyed state resets, and chunk recovery.
 - `auth-invites-and-identity-flows`: Native verification refresh, invite flows, and verified-email UX.
+- `live-game-scoring-and-overlays`: Away-game `scoreOrientation`, Diamond engine (`check:diamond-engine`), clock/wrap-up state, and visibility flags.
 - `image-uploads-and-retirement`: `{ url, path }` pair preservation and native camera uploads.
 
 ## Commands
