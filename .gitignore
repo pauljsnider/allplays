@@ -1,5 +1,8 @@
-# Claude Code internal directories
-.claude/
+# Agent local state (track shared .claude/skills symlinks; ignore local settings and memory)
+.claude/*
+!.claude/skills/
+!.claude/skills/*
+.agents/memory/
 
 # Dependencies
 node_modules

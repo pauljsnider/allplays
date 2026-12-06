@@ -18,7 +18,11 @@ import { compactFirestoreRules } from '../../scripts/compact-firestore-rules.mjs
 const rules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
 const compatibilityRules = compactFirestoreRules(buildCertificateDefaultsCompatibilityRules(rules));
 const deployWorkflow = readFileSync(new URL('../../.github/workflows/deploy-prod.yml', import.meta.url), 'utf8');
-const repositoryInstructions = readFileSync(new URL('../../AGENTS.md', import.meta.url), 'utf8');
+const repositoryInstructions = [
+    '../../AGENTS.md',
+    '../../.agents/skills/image-uploads-and-retirement/references/tombstone-retirement.md',
+    '../../.agents/skills/firebase-rules-and-rollouts/references/rollout-checklist.md'
+].map((relPath) => readFileSync(new URL(relPath, import.meta.url), 'utf8')).join('\n');
 const functionsSource = readFileSync(new URL('../../functions/index.js', import.meta.url), 'utf8');
 
 describe('certificate defaults Firestore rules', () => {
