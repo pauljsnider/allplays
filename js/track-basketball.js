@@ -13,6 +13,7 @@ import { commitStandardTrackerFinishData, resetStandardTrackerData } from './tra
 import { getLiveStatsEpoch, readLiveStatsForWrite, liveStatsMatchEpoch } from './live-aggregate-stats.js?v=2';
 import { getPrivatePlayerStatIds } from './stat-leaderboards.js?v=4';
 import { hasScorekeepingTeamAccess } from './team-access.js?v=44338';
+import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
 
 let currentTeamId = null;
 let currentGameId = null;
@@ -555,11 +556,14 @@ async function generateAISummary() {
     context += `Date: ${currentGame.date ? new Date(currentGame.date.seconds * 1000).toLocaleDateString() : new Date().toLocaleDateString()}\n`;
     context += `Sport: ${currentTeam.sport || (currentConfig?.baseType || 'Basketball')}\n\n`;
 
+    const excludePlayingTime = isPlayingTimeExcluded({ team: currentTeam, game: currentGame });
+    const summaryColumns = filterPlayingTimeStatColumns(currentConfig?.columns || [], excludePlayingTime);
+
     context += `${currentTeam.name.toUpperCase()} PLAYERS:\n`;
     roster.forEach(player => {
       context += `#${player.num || '-'} ${player.name}: `;
       const stats = [];
-      (currentConfig?.columns || []).forEach(col => {
+      summaryColumns.forEach(col => {
         const key = col.toLowerCase();
         const val = state.stats[player.id]?.[key] || 0;
         stats.push(`${col}:${val}`);
@@ -572,12 +576,12 @@ async function generateAISummary() {
 
     context += `\nOPPONENT PLAYERS:\n`;
     state.opp.forEach(opp => {
-      const hasAny = (currentConfig?.columns || []).some(col => (opp.stats?.[col.toLowerCase()] || 0) > 0);
+      const hasAny = summaryColumns.some(col => (opp.stats?.[col.toLowerCase()] || 0) > 0);
       const hasFouls = (opp.stats?.fouls || 0) > 0;
       if (!opp.name && !hasAny && !hasFouls) return;
       context += `${opp.name || 'Opponent'}: `;
       const stats = [];
-      (currentConfig?.columns || []).forEach(col => {
+      summaryColumns.forEach(col => {
         const key = col.toLowerCase();
         const val = opp.stats?.[key] || 0;
         if (val > 0) stats.push(`${col}:${val}`);
@@ -595,14 +599,14 @@ async function generateAISummary() {
       });
     }
 
-    const prompt = `You are a sports reporter writing a match report for a youth sports game. 
+    const prompt = appendExcludePlayingTimeAiInstruction(`You are a sports reporter writing a match report for a youth sports game. 
 Write a comprehensive but concise game summary in paragraph form (2-5 paragraphs).
 Make it engaging and professional, as if it would appear in a sports publication. Focus on the narrative, not just listing stats.
 
 GAME DATA:
 ${context}
 
-Write the match report now:`;
+Write the match report now:`, excludePlayingTime);
 
     const firebaseApp = getApp();
     const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });

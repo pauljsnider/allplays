@@ -169,9 +169,9 @@ describe('Capacitor native config', () => {
                 specifier: '^8.0.4',
                 version: '8.0.4'
             },
-            dompurify: { group: 'dependencies', specifier: '^3.4.17', version: '3.4.17' },
+            dompurify: { group: 'dependencies', specifier: '^3.5.1', version: '3.5.1' },
             'lucide-react': { group: 'dependencies', specifier: '^1.55.0', version: '1.55.0' },
-            'react-router-dom': { group: 'dependencies', specifier: '7.18.2', version: '7.18.2' },
+            'react-router-dom': { group: 'dependencies', specifier: '7.18.7', version: '7.18.7' },
             'web-vitals': { group: 'dependencies', specifier: '^6.2.3', version: '6.2.3' },
             '@vitejs/plugin-react': {
                 group: 'devDependencies',
@@ -225,7 +225,8 @@ describe('Capacitor native config', () => {
         const patchedVersions = {
             '@grpc/grpc-js': '1.14.5',
             'brace-expansion': '5.0.8',
-            minimatch: '10.2.5'
+            minimatch: '10.2.5',
+            'websocket-driver': '0.8.3'
         };
 
         expect(appPackage.overrides).toEqual(patchedVersions);

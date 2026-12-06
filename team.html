@@ -351,6 +351,7 @@
         import { aggregateCoverageAwareSeasonStats, aggregateCoverageAwareTeamStats, getActivationPinnedDiamondStatCatalog, getCoverageAwareStatValue, getDiamondPublicPlayerStatsCollectionPath, hasMixedActivationPinnedDiamondStatIds, isDiamondV2Game, prepareDiamondStatDocumentForSeason, resolveDiamondManagerStatDocuments, resolveDiamondManagerTeamStatDocument, resolveDiamondPublicStatDocuments, resolveDiamondPublicTeamStatDocument, resolveDiamondStatConfigsForGames } from './js/diamond-stat-presentation.js?v=7';
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
+        import { isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
 
         renderFooter(document.getElementById('footer-container'));
 
@@ -1844,6 +1845,15 @@
             const meta = document.getElementById('playing-time-insights-meta');
             const body = document.getElementById('playing-time-insights-body');
             if (!section || !meta || !body) return;
+
+            if (isPlayingTimeExcluded({ team })) {
+                section.classList.add('hidden');
+                meta.innerHTML = '';
+                body.innerHTML = '';
+                const playingTimeContentEl = document.getElementById('playing-time-content');
+                if (playingTimeContentEl) playingTimeContentEl.style.maxHeight = '0px';
+                return;
+            }
 
             const result = await findLatestGameWithPlayingTime(teamId, games);
             if (!isCurrentLoad()) return;
