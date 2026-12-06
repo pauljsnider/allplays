@@ -5,7 +5,10 @@ const functionsSource = readFileSync(new URL('../../functions/index.js', import.
 const teamFeeCoreSource = readFileSync(new URL('../../functions/team-fees-core.cjs', import.meta.url), 'utf8');
 const teamFeesPageSource = readFileSync(new URL('../../apps/app/src/pages/TeamFees.tsx', import.meta.url), 'utf8');
 const teamFeesServiceSource = readFileSync(new URL('../../apps/app/src/lib/teamFeesService.ts', import.meta.url), 'utf8');
-const agentGuidance = readFileSync(new URL('../../AGENTS.md', import.meta.url), 'utf8');
+const agentGuidance = [
+    '../../AGENTS.md',
+    '../../.agents/skills/provider-backed-mutations/SKILL.md'
+].map((relPath) => readFileSync(new URL(relPath, import.meta.url), 'utf8')).join('\n');
 
 function exportBlock(name, nextName) {
     const start = functionsSource.indexOf(`exports.${name} =`);
