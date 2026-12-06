@@ -10,6 +10,10 @@ These instructions add to the repository-root `AGENTS.md` for work under
 - **Isolated OAuth 2.1 + PKCE control plane:** The service identity may access only the isolated OAuth grant Firestore store and its encryption secret (`oauthStore.js`). Persist only SHA-256 token digests and AES-256-GCM encrypted Firebase bindings with atomic one-time code/refresh consumption. Production must reject `OAUTH_GRANT_STORE=memory` and `DEV_FALLBACK_BEARER`.
 - **46 durable write-review workflows:** Write actions (`src/writeCatalog.json`, `src/writeReview.js`, `WRITE_WORKFLOWS.md`) create durable review requests only — final validation and explicit user confirmation happen in the signed-in app (`apps/app/src/pages/McpActionReview.tsx`), never directly inside chat.
 
+## Owning Skill (Load Before Editing)
+
+- `chatgpt-mcp-service`: User-credentialed Firestore REST rules, isolated OAuth 2.1/PKCE grant store, and the 46 durable write-review workflows.
+
 ## Commands
 
 ```bash

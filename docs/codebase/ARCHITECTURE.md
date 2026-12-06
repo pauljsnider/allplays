@@ -8,7 +8,8 @@
 - Why: root pages directly use shared browser modules and Firebase, while the
   newer React app composes routes over service modules that frequently adapt
   the same legacy data layer. Server-side integrations live in Firebase
-  Functions; a separate MCP service exposes a read-only user-scoped view.
+  Functions; a separate MCP service exposes user-scoped read tools plus 46
+  durable write-review workflows confirmed in the signed-in app (`McpActionReview.tsx`).
 - Primary constraints:
   - One feature may have legacy, React web, iOS, and Android consumers.
   - Firestore/Storage rules are the common authorization boundary.
@@ -52,7 +53,8 @@ ChatGPT OAuth bearer
   -> services/chatgpt-mcp identity resolver
   -> Firebase user token
   -> Firestore REST as that user
-  -> rules-authorized, field-whitelisted response
+  -> rules-authorized, field-whitelisted read OR durable write-review request
+  -> (for write actions) explicit confirmation in signed-in McpActionReview.tsx
 ```
 
 The Cloud Run identity may access only the isolated durable OAuth grant store;
@@ -69,7 +71,7 @@ it must not become an application-data bypass.
 | React legacy adapters | Compatibility translation | A second independent source of business truth | `apps/app/src/lib/adapters/` |
 | Firebase rules | Authorization and write validation | Presentation policy | `firestore.rules`, `storage.rules` |
 | Firebase Functions | Privileged triggers, email, payments, external services | Browser-only UI state | `functions/index.js` |
-| MCP service | Read-only user-scoped tools and OAuth grants | Service-credentialed app reads | `services/chatgpt-mcp/src/` |
+| MCP service | User-scoped read tools, durable write-review requests, and OAuth grants | Service-credentialed app reads or direct unconfirmed in-chat mutations | `services/chatgpt-mcp/src/`, `WRITE_WORKFLOWS.md` |
 | Staging scripts | Reproducible static/deploy artifacts | Production credential acquisition | `scripts/stage-pages-bundle.mjs` |
 | Trusted deploy jobs | Artifact verification, OIDC, exact-target deploy | Execution of untrusted PR code | Trusted workflow files |
 

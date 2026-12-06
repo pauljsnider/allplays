@@ -26,6 +26,8 @@ These instructions add to the repository-root `AGENTS.md` for work under
 - `architecture-performance-and-realtime-state`: Lazy hydration, `onSnapshot` teardown on logout/disable, UID-keyed state resets, and chunk recovery.
 - `auth-invites-and-identity-flows`: Native verification refresh, invite flows, and verified-email UX.
 - `live-game-scoring-and-overlays`: Away-game `scoreOrientation`, Diamond engine (`check:diamond-engine`), clock/wrap-up state, and visibility flags.
+- `capacitor-mobile-and-stores`: Thin native shells, `mobile:sync`, voice notes, push routing, and App Check/store checks.
+- `playwright-smoke-and-visuals`: Redacted `withAppFailureDiagnostic`, emulator browser suites, and Linux `@visual` baselines.
 - `image-uploads-and-retirement`: `{ url, path }` pair preservation and native camera uploads.
 
 ## Commands

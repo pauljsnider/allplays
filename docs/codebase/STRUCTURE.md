@@ -9,14 +9,15 @@
 | `css/`, `img/` | Legacy global styles, logos, and images | `css/styles.css`, `img/` |
 | `apps/app/` | React/TypeScript application and app-specific tooling | `apps/app/src/main.tsx`, `apps/app/package.json` |
 | `ios/`, `android/` | Thin Capacitor native shells and platform configuration | `capacitor.config.json`, native project files |
-| `functions/` | Active deployed Firebase Functions and backend tests | `firebase.json`, `functions/package.json`, `functions/index.js` |
-| `services/chatgpt-mcp/` | Read-only remote MCP/OAuth service | `services/chatgpt-mcp/README.md`, `services/chatgpt-mcp/src/server.js` |
+| `functions/` | Active deployed Node 22 CommonJS Firebase Functions, `*-core.cjs` modules, compiled `diamond-engine/`, and backend tests | `firebase.json`, `functions/package.json`, `functions/index.js`, `functions/tsconfig.diamond.json` |
+| `services/chatgpt-mcp/` | User-credentialed MCP/OAuth service (read tools + 46 durable write-review workflows) | `services/chatgpt-mcp/README.md`, `services/chatgpt-mcp/WRITE_WORKFLOWS.md`, `services/chatgpt-mcp/src/server.js` |
 | `tests/unit/` | Legacy, static contract, cross-surface, and emulator-backed tests | `vitest.config.ts`, `tests/unit/` |
 | `tests/smoke/` | Playwright local, staged, visual, candidate, and production tests | `playwright.smoke.config.js`, `tests/smoke/` |
 | `scripts/` | CI, artifact staging, deployment validation, and operational helpers | Root `package.json`, GitHub workflows |
 | `_migration/` | One-off privileged Firestore repair/backfill scripts | `_migration/MIGRATION-README.md` |
 | `spec/`, `_project-docs/` | Feature requirements, designs, tasks, and rollout notes | `spec/`, `_project-docs/` |
 | `docs/` | Runbooks, architecture evidence, landing policy, and generated PR history | `docs/landing-process.md`, `docs/codebase/` |
+| `.agents/skills/`, `.claude/skills/` | Canonical cross-agent `agentskills.io` playbooks and Claude Code symlinks | `AGENTS.md`, `CLAUDE.md`, `tests/unit/agent-skills-contract.test.js` |
 | `.github/workflows/` | PR validation, preview, production, release, and health automation | Workflow files |
 
 `docs/pr-notes/runs/` is generated historical evidence and is unusually large.
@@ -52,7 +53,7 @@ production implementations.
 | `apps/app/src/lib` | Services, domain logic, hooks support, adapters, platform helpers | Whole native-platform feature forks |
 | `apps/app/src/lib/adapters` | Typed compatibility with legacy modules | New parallel business rules when a shared helper exists |
 | `functions/` | Server-side integrations, triggers, callable/HTTP functions | Client-only navigation or UI logic |
-| `services/chatgpt-mcp/` | Read-only user-scoped tool/OAuth behavior | Privileged application-data reads |
+| `services/chatgpt-mcp/` | User-scoped read tools, durable write-review requests, and OAuth grants | Privileged application-data reads or unconfirmed direct mutations |
 | `firestore.rules`, `storage.rules` | Enforced authorization and validation | UI-only assumptions |
 | `scripts/` | Reusable CI/deploy/operations mechanics | Product runtime behavior |
 | `_migration/` | Explicit one-time data changes | Automatically executed application startup code |
