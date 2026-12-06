@@ -348,6 +348,10 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                     return 'shared';
                 }
                 export async function exportCalendarIcsFile(filename, text) {
+                    if (window.__failNextCalendarExport) {
+                        window.__failNextCalendarExport = false;
+                        throw new Error('Calendar download interrupted.');
+                    }
                     window.__downloads.push({ filename, text });
                     return 'downloaded';
                 }
@@ -718,6 +722,27 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await page.getByRole('button', { name: 'Share' }).last().click();
     await expect.poll(() => page.evaluate(() => window.__sharedUrls.at(-1)?.url)).toBe('https://allplays.ai/certificates.html#teamId=team-1&certificateId=cert-1');
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});
+
+test('parent calendar Retry restarts an interrupted ICS export', async ({ page, baseURL }) => {
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await mockParentToolsModules(page);
+    await page.goto(appUrl(baseURL, '/parent-tools/calendar'), { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'Keep calendars updated' })).toBeVisible();
+    expect(pageErrors).toEqual([]);
+
+    await page.evaluate(() => { window.__failNextCalendarExport = true; });
+    await page.getByRole('button', { name: 'Download .ics', exact: true }).click();
+    await expect(page.getByText('Calendar download interrupted.')).toBeVisible();
+    const loadsBeforeRetry = await page.evaluate(() => window.__parentToolLoadCounts.calendar);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+
+    await expect.poll(() => page.evaluate(() => window.__downloads.map(({ filename }) => filename)))
+        .toEqual(['all-plays-family-schedule.ics']);
+    await expect(page.getByText('Calendar download started.')).toBeVisible();
+    expect(await page.evaluate(() => window.__parentToolLoadCounts.calendar)).toBe(loadsBeforeRetry);
+    expect(pageErrors).toEqual([]);
 });
 
 test('mobile household panel confirms revocation and removes the caregiver membership', async ({ page, baseURL }) => {

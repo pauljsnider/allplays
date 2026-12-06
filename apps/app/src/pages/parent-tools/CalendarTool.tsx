@@ -93,8 +93,8 @@ export function CalendarTool({ auth, refreshVersion }: { auth: AuthState; refres
             () => exportCalendarIcsFile('all-plays-family-schedule.ics', buildParentScheduleIcs(events)),
             'Unable to export the calendar file. Try again or use the Apple or Google calendar links instead.',
             {
-                onSuccess: () => {
-                    setMessage('Calendar file ready to share.');
+                onSuccess: (result) => {
+                    setMessage(result === 'shared' ? 'Calendar file ready to share.' : 'Calendar download started.');
                 }
             }
         );
@@ -133,11 +133,13 @@ export function CalendarTool({ auth, refreshVersion }: { auth: AuthState; refres
         );
     };
 
+    const retry = loadError || !exportOperation.error ? () => refresh({ force: true }) : download;
+
     return (
         <div className="space-y-3">
             <section className="app-card p-4">
                 <ToolHeader icon={CalendarDays} title="Calendar tools" detail="Subscribe to live team schedules or export a one-time snapshot." action={<button type="button" className="ghost-button !min-h-9 text-xs" onClick={() => { void refresh({ force: true }); }} disabled={loading}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />Refresh</button>} />
-                {error ? <RetryableStatus error={error} fallbackMessage="Unable to load calendar tools." onRetry={loading ? undefined : () => refresh({ force: true })} retrying={loading} /> : null}
+                {error ? <RetryableStatus error={error} fallbackMessage="Unable to load calendar tools." onRetry={loading || exporting ? undefined : retry} /> : null}
                 {message ? <Status tone="success" message={message} /> : null}
                 <div className="mt-3">
                     <MetricCard label="Events" value={String(events.length)} />
