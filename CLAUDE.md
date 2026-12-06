@@ -10,7 +10,8 @@ the on-demand skills listed in `AGENTS.md`.
   to Claude Code via per-skill relative symlinks in `.claude/skills/`. Keep all
   shared skills strictly compliant with the open `agentskills.io` format (no
   Claude-only frontmatter keys or inline shell preprocessing).
-- When working under `apps/app/`, also read and follow `apps/app/AGENTS.md`.
+- When working under `apps/app/`, `functions/`, or `services/chatgpt-mcp/`,
+  also read and follow the nested `AGENTS.md` in that directory.
 - Use the evidence-backed references under `docs/codebase/` for architecture,
   integrations, tests, CI, and known risks instead of inferring from filenames.
 - Treat Claude auto-memory as personal convenience only. Do not store shared

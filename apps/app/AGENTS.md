@@ -19,6 +19,14 @@ These instructions add to the repository-root `AGENTS.md` for work under
 - Vite uses `base: './'`; do not change it without verifying web `/app/`,
   Firebase preview, GitHub Pages staging, and both native shells.
 
+## Owning Skills (Load Before Editing)
+
+- `ux-design-and-mobile-usability`: UI state integrity, `Modal.tsx` (no `window.confirm`), Tailwind v4 `@layer base`, 16px mobile inputs, 44px targets, safe areas, and thumb-reach save trays.
+- `cross-surface-parity`: `@legacy` adapters, native `.ics`/deep-link handoffs, `AppServiceError`, and `logger.ts`.
+- `architecture-performance-and-realtime-state`: Lazy hydration, `onSnapshot` teardown on logout/disable, UID-keyed state resets, and chunk recovery.
+- `auth-invites-and-identity-flows`: Native verification refresh, invite flows, and verified-email UX.
+- `image-uploads-and-retirement`: `{ url, path }` pair preservation and native camera uploads.
+
 ## Commands
 
 Run through npm; `package-lock.json` is canonical. Do not introduce a

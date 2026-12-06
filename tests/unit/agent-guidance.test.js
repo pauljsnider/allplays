@@ -63,10 +63,9 @@ describe('agent guidance', () => {
         expect(agents).toContain('explicit operator-requested ownership transfer');
         expect(Buffer.byteLength(agents)).toBeLessThan(18 * 1024);
         expect(agents.trimEnd().endsWith('<!-- END OF AGENTS.md -->')).toBe(true);
-        for (const nested of ['apps/app/AGENTS.md']) {
-            if (existsSync(nested)) {
-                expect(Buffer.byteLength(agents) + Buffer.byteLength(read(nested))).toBeLessThan(30 * 1024);
-            }
+        for (const nested of ['apps/app/AGENTS.md', 'functions/AGENTS.md', 'services/chatgpt-mcp/AGENTS.md']) {
+            expect(existsSync(nested), `Expected nested contract ${nested}`).toBe(true);
+            expect(Buffer.byteLength(agents) + Buffer.byteLength(read(nested))).toBeLessThan(30 * 1024);
         }
         expect(existsSync('CODEX.md')).toBe(false);
     });
