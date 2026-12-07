@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createMemoryRouter, Link, MemoryRouter, Route, RouterProvider, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Discover } from './Discover';
 import { OpportunityDetail } from './OpportunityDetail';
@@ -89,6 +89,32 @@ describe('public Discover experience', () => {
     expect(screen.getByRole('tab', { name: /Teams/ })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('tab', { name: /Teams/ })).toHaveFocus();
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', 'discover-teams-tab');
+  });
+
+  it('keeps Back navigation intact when the active tab is selected again', async () => {
+    const router = createMemoryRouter([
+      { path: '/teams/browse', element: <div>Public directory</div> },
+      { path: '/discover', element: <Discover auth={signedOutAuth} /> },
+    ], { initialEntries: ['/teams/browse', '/discover'] });
+    render(<RouterProvider router={router} />);
+    await screen.findByText('Assistant coach wanted');
+    const opportunitiesTab = screen.getByRole('tab', { name: 'Opportunities' });
+    const teamsTab = screen.getByRole('tab', { name: 'Teams' });
+
+    fireEvent.click(opportunitiesTab);
+    fireEvent.keyDown(opportunitiesTab, { key: 'Home' });
+    expect(router.state.location.search).toBe('');
+
+    fireEvent.keyDown(opportunitiesTab, { key: 'End' });
+    expect(teamsTab).toHaveAttribute('aria-selected', 'true');
+    expect(teamsTab).toHaveFocus();
+    fireEvent.click(teamsTab);
+    fireEvent.keyDown(teamsTab, { key: 'End' });
+
+    await act(() => router.navigate(-1));
+    expect(opportunitiesTab).toHaveAttribute('aria-selected', 'true');
+    await act(() => router.navigate(-1));
+    expect(screen.getByText('Public directory')).toBeInTheDocument();
   });
 
   it('gives an empty opportunity search direct recovery and posting actions', async () => {

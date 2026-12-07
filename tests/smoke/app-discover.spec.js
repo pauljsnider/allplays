@@ -69,6 +69,26 @@ test.describe('public sports Discover', () => {
     await expect(page).toHaveURL(/#\/auth\?next=/);
   });
 
+  test('returns to the previous Discover view after reselecting the active tab', async ({ page, baseURL }) => {
+    const url = appUrl(baseURL, '/discover');
+    await installVisualNetworkGuard(page, url);
+    await mockDiscoverModules(page);
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('tablist', { name: 'Discover views' })).toBeVisible();
+    const opportunities = page.getByRole('tab', { name: 'Opportunities' });
+    const teams = page.getByRole('tab', { name: 'Teams' });
+
+    await opportunities.click();
+    await expect(page).toHaveURL(/#\/discover$/);
+    await teams.click();
+    await expect(teams).toHaveAttribute('aria-selected', 'true');
+    await teams.click();
+    await page.goBack();
+
+    await expect(page).toHaveURL(/#\/discover$/);
+    await expect(opportunities).toHaveAttribute('aria-selected', 'true');
+  });
+
   test('lets verified team staff publish from the native form', async ({ page, baseURL }) => {
     await mockDiscoverModules(page, { signedIn: true });
     await page.goto(appUrl(baseURL, '/discover/new'), { waitUntil: 'domcontentloaded' });
