@@ -1240,6 +1240,7 @@ describe('parent coverage contract boundary', () => {
             workflowId: 'P25', title: catalog.workflows[24].title, actors: ['primary', 'peer'],
             mutatesProduction: true, cleanupRequired: true,
             steps: [
+                { action: 'goto', actor: 'primary', route: '/messages/{TEAM_ID}' },
                 { action: 'fill', actor: 'primary', target: { kind: 'placeholder', name: 'Message', exact: false }, value: '{RUN_MARKER}', mutationId: 'notification-message' },
                 { action: 'click', actor: 'primary', target: button('Send message'), mutationId: 'notification-message', commitMutation: true },
                 { action: 'expectText', actor: 'peer', target: { kind: 'text', name: 'Notification', exact: true }, value: '{RUN_MARKER}', scope: '{RUN_MARKER}' },
@@ -1247,14 +1248,15 @@ describe('parent coverage contract boundary', () => {
                 { action: 'clickAndExpectRoute', actor: 'peer', target: button('Open notification'), route: '/messages/{TEAM_ID}', scope: '{RUN_MARKER}' },
                 { action: 'expectHidden', actor: 'peer', target: { kind: 'text', name: 'Unread', exact: true }, scope: '{RUN_MARKER}' },
                 { action: 'expectText', actor: 'peer', target: { kind: 'text', name: 'Read', exact: true }, value: 'Read', scope: '{RUN_MARKER}' },
+                { action: 'goto', actor: 'primary', route: '/profile/settings?section=alerts' },
                 { action: 'rememberControl', actor: 'primary', target: emailPreference, option: 'notification-email' },
                 { action: 'uncheck', actor: 'primary', target: emailPreference, mutationId: 'notification-preference' },
-                { action: 'click', actor: 'primary', target: button('Save'), mutationId: 'notification-preference', commitMutation: true }
+                { action: 'click', actor: 'primary', target: button('Save preferences'), mutationId: 'notification-preference', commitMutation: true }
             ],
             cleanupSteps: [
                 { action: 'restoreControl', actor: 'primary', target: emailPreference, option: 'notification-email', mutationId: 'notification-preference' },
-                { action: 'click', actor: 'primary', target: button('Save'), mutationId: 'notification-preference' },
-                { action: 'click', actor: 'primary', target: button('Delete message'), mutationId: 'notification-message', scope: '{RUN_MARKER}' }
+                { action: 'click', actor: 'primary', target: button('Save preferences'), mutationId: 'notification-preference' },
+                { action: 'click', actor: 'primary', target: button('Delete'), mutationId: 'notification-message', scope: '{RUN_MARKER}' }
             ]
         });
 

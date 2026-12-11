@@ -310,6 +310,7 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'click', phase: 'cleanup', actor: 'primary', target: /delete message|remove attachment/i }
     ],
     P25: [
+        { action: 'goto', actor: 'primary', route: /^\/messages\/\{TEAM_ID\}/ },
         { action: 'fill', actor: 'primary', target: /message|chat/i, value: /\{RUN_MARKER\}/ },
         { action: 'click', actor: 'primary', target: /^send message$/i },
         { actions: ['expectVisible', 'expectText'], actor: 'peer', target: /notification|new|unread/i, value: /\{RUN_MARKER\}/, scope: '{RUN_MARKER}' },
@@ -317,11 +318,12 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'clickAndExpectRoute', actor: 'peer', target: /notification|open notification/i, route: /messages|schedule|players|teams/, scope: '{RUN_MARKER}' },
         { action: 'expectHidden', actor: 'peer', target: /^unread$/i, scope: '{RUN_MARKER}' },
         { actions: ['expectVisible', 'expectText'], actor: 'peer', target: /read|seen/i, scope: '{RUN_MARKER}' },
+        { action: 'goto', actor: 'primary', route: /profile\/settings\?section=alerts/ },
         { action: 'rememberControl', actor: 'primary', target: /email|push|sms|mute/i },
         { actions: ['check', 'uncheck'], actor: 'primary', target: /email|push|sms|mute/i },
-        { action: 'click', actor: 'primary', target: /save/i },
+        { action: 'click', actor: 'primary', target: /^save preferences$|^save$/i },
         { action: 'restoreControl', phase: 'cleanup', actor: 'primary', target: /email|push|sms|mute/i },
-        { action: 'click', phase: 'cleanup', actor: 'primary', target: /save/i }
+        { action: 'click', phase: 'cleanup', actor: 'primary', target: /^save preferences$|^save$/i }
     ],
     P26: [
         { action: 'click', actor: 'primary', target: /add friend/i },
@@ -424,8 +426,9 @@ const reversibleClickInversePairs = new Map(Object.entries({
     P22: [['request spot', 'cancel'], ['confirm', 'cancel']],
     P23: [['send message', 'delete'], ['mute notifications', 'unmute notifications']],
     P24: [['send', 'delete message'], ['upload', 'remove attachment']],
-    P25: [['send message', 'delete message']],
+    P25: [['send message', 'delete'], ['send message', 'delete message']],
     P26: [['add friend', 'remove friend'], ['accept', 'remove friend'], ['send', 'delete message']],
+    P27: [],
     P28: [['create share', 'revoke share']],
     P33: [['upload', 'remove media']], P34: [
         ['upload', 'remove image'], ['publish', 'delete post'], ['send', 'delete comment'], ['like', 'unlike'],
@@ -465,8 +468,8 @@ const mutationTargetCapabilities = new Map(Object.entries({
         peer: /^(?:message|chat|attachment|image|photo|upload|send|delete message|remove attachment)$/i
     },
     P25: {
-        primary: /^(?:notification|notifications|preference|preferences|mute|email|push|sms|save|mark read|message|chat|send message|delete message)$/i,
-        peer: /^(?:notification|notifications|preference|preferences|mute|email|push|sms|save|mark read)$/i
+        primary: /^(?:notification|notifications|preference|preferences|mute|email|push|sms|save|save preferences|mark read|message|chat|send message|open message actions|delete|delete message)$/i,
+        peer: /^(?:notification|notifications|preference|preferences|mute|email|push|sms|save|save preferences|mark read)$/i
     },
     P26: {
         primary: /^(?:friend|search|add friend|accept|remove friend|message|chat|send|delete message)$/i,
@@ -1247,7 +1250,7 @@ export function validateContract(contract, catalog, expectedWorkflowId = '') {
             const commitStep = commitSteps[0];
             const stateCommitStep = executionGroup.find((step) =>
                 step.action === 'click' &&
-                /^(?:save|save changes|update profile|update rsvp|submit)$/i.test(String(step.target?.name || ''))
+                /^(?:save|save preferences|save changes|update profile|update rsvp|submit)$/i.test(String(step.target?.name || ''))
             );
             if (executionGroup.some((step) =>
                 step.action === 'click' &&
@@ -1286,7 +1289,7 @@ export function validateContract(contract, catalog, expectedWorkflowId = '') {
                 const hasDirectInverse = directInverseIndex >= 0;
                 if (hasDirectInverse && !boundedRelationshipLifecycle) reservedInverseIndexes.add(directInverseIndex);
                 const isStateCommit = executionStep.action === 'click' &&
-                    /^(?:save|save changes|update profile|update rsvp|submit)$/i.test(String(executionStep.target?.name || '')) &&
+                    /^(?:save|save preferences|save changes|update profile|update rsvp|submit)$/i.test(String(executionStep.target?.name || '')) &&
                     executionGroup.some((step) =>
                         persistedControlSteps.includes(step) ||
                         ['uploadSyntheticImage', 'uploadSyntheticDocument'].includes(step.action)
