@@ -174,10 +174,19 @@ vi.mock('./adapters/legacyScheduleHelpers', () => ({
         }
       });
     });
-    const going = (Array.isArray(players) ? players : [])
-      .filter((player: any) => byPlayer.get(player.id)?.response === 'going')
-      .map((player: any) => ({ playerId: player.id }));
-    return { grouped: { going, maybe: [], not_going: [], not_responded: [] }, counts: {} };
+    const roster = Array.isArray(players) ? players : [];
+    const grouped: Record<string, Array<{ playerId: string }>> = {
+      going: [],
+      maybe: [],
+      not_going: [],
+      not_responded: []
+    };
+    roster.forEach((player: any) => {
+      const response = byPlayer.get(player.id)?.response;
+      const bucket = response === 'going' || response === 'maybe' || response === 'not_going' ? response : 'not_responded';
+      grouped[bucket].push({ playerId: player.id });
+    });
+    return { grouped, counts: {} };
   }),
   getPeriodsForFormation: vi.fn(() => []),
   getEventRideshareSummary: vi.fn(),
@@ -255,7 +264,7 @@ import { getCachedAppData, invalidateCachedAppData, loadCachedAppData } from './
 import { mapScheduleEventDocument, mapScheduleEventRecord } from './firestore/mappers';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument } from './profileService';
 import { getScheduleTournamentInfo } from './scheduleLogic';
-import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateLiveGameClockState, updateScheduledPracticeForApp } from './scheduleService';
+import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadAutoFilledLineupDraftPreviewForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateLiveGameClockState, updateScheduledPracticeForApp } from './scheduleService';
 
 function playerSnapshot(id: string, data: Record<string, unknown> | null) {
   return {
@@ -4500,6 +4509,32 @@ describe('mobile lineup draft creation', () => {
 
     vi.mocked(getRsvps).mockResolvedValue([{ playerId: 'p1', response: 'maybe' }] as any);
     await expect(saveScheduledGameLineupDraftForApp(event, user, 'basketball-5v5')).rejects.toThrow('No Going players');
+  });
+
+  it('returns exact normalized RSVP statuses for every active roster player in lineup previews', async () => {
+    vi.mocked(getPlayers).mockResolvedValue([
+      { id: 'p1', name: 'Avery Going', number: '1', parentUserId: 'parent-1' },
+      { id: 'p2', name: 'Blake Maybe', number: '2', parentUserId: 'parent-1' },
+      { id: 'p3', name: 'Casey Out', number: '3', parentUserId: 'parent-2' },
+      { id: 'p4', name: 'Devon Silent', number: '4', parentUserId: 'parent-3' }
+    ] as any);
+    vi.mocked(getRsvps).mockResolvedValue([
+      { id: 'parent-1', userId: 'parent-1', playerIds: ['p1', 'p2'], response: 'going', respondedAt: '2026-03-01T10:05:00Z' },
+      { id: 'parent-1__p2', userId: 'parent-1', playerIds: ['p2'], response: 'maybe', respondedAt: '2026-03-01T10:00:00Z' },
+      { id: 'parent-2', userId: 'parent-2', response: 'not_going', respondedAt: '2026-03-01T10:00:00Z' }
+    ] as any);
+
+    const preview = await loadAutoFilledLineupDraftPreviewForApp(event, user, 'basketball-5v5');
+
+    expect(preview.availablePlayers).toEqual([
+      { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' },
+      { id: 'p2', name: 'Blake Maybe', number: '2', rsvpStatus: 'maybe' },
+      { id: 'p3', name: 'Casey Out', number: '3', rsvpStatus: 'not_going' },
+      { id: 'p4', name: 'Devon Silent', number: '4', rsvpStatus: 'not_responded' }
+    ]);
+    expect(preview.goingPlayers).toEqual([
+      { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' }
+    ]);
   });
 });
 

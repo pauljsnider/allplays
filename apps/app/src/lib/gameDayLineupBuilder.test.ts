@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import {
   assignLineupPlayer,
+  buildLineupEditorPlayers,
   buildProjectedPlayingTimeSummary,
   buildRoundRobinLineup,
+  findStaleLineupAssignments,
+  getLineupPlayerRsvpLabel,
   getLineupSlotKey,
   getOrderedLineupPeriods,
   moveLineupPlayer,
@@ -201,6 +204,83 @@ describe('gameDayLineupBuilder', () => {
     expect(plan[getLineupSlotKey('Q1', 'pg')]).toBe('p1');
     expect(plan[getLineupSlotKey('Q1', 'sg')]).toBe('p2');
     expect(plan[getLineupSlotKey('Q2', 'pg')]).toBe('p2');
+  });
+
+  it('preserves exact RSVP statuses and sorts Going players ahead of non-Going players', () => {
+    const players = buildLineupEditorPlayers(
+      [
+        { id: 'p4', name: 'Devon Out', number: '4', rsvpStatus: 'not_going' },
+        { id: 'p3', name: 'Casey Silent', number: '3', rsvpStatus: 'not_responded' },
+        { id: 'p2', name: 'Blake Maybe', number: '2', rsvpStatus: 'maybe' },
+        { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' }
+      ],
+      [{ id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' }]
+    );
+
+    expect(players.map((player) => ({
+      id: player.id,
+      availability: player.availability,
+      rsvpStatus: player.rsvpStatus,
+      label: getLineupPlayerRsvpLabel(player.rsvpStatus)
+    }))).toEqual([
+      { id: 'p1', availability: 'going', rsvpStatus: 'going', label: 'Going' },
+      { id: 'p2', availability: 'available', rsvpStatus: 'maybe', label: 'Maybe' },
+      { id: 'p3', availability: 'available', rsvpStatus: 'not_responded', label: 'No response' },
+      { id: 'p4', availability: 'available', rsvpStatus: 'not_going', label: "Can't go" }
+    ]);
+  });
+
+  it('detects assigned slots whose players are Maybe, Can\'t go, or No response', () => {
+    const editorPlayers = buildLineupEditorPlayers(
+      [
+        { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' },
+        { id: 'p2', name: 'Blake Maybe', number: '2', rsvpStatus: 'maybe' },
+        { id: 'p3', name: 'Casey Out', number: '3', rsvpStatus: 'not_going' },
+        { id: 'p4', name: 'Devon Silent', number: '4', rsvpStatus: 'not_responded' }
+      ],
+      [{ id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' }]
+    );
+
+    expect(findStaleLineupAssignments('basketball-5v5', {
+      'Q1-pg': 'p1',
+      'Q1-sg': 'p2',
+      'Q1-sf': 'p3',
+      'Q2-pg': 'p4'
+    }, editorPlayers)).toEqual([
+      {
+        slotKey: 'Q1-sg',
+        period: 'Q1',
+        positionId: 'sg',
+        positionName: 'Shooting Guard',
+        playerId: 'p2',
+        playerName: 'Blake Maybe',
+        playerNumber: '2',
+        rsvpStatus: 'maybe',
+        rsvpLabel: 'Maybe'
+      },
+      {
+        slotKey: 'Q1-sf',
+        period: 'Q1',
+        positionId: 'sf',
+        positionName: 'Small Forward',
+        playerId: 'p3',
+        playerName: 'Casey Out',
+        playerNumber: '3',
+        rsvpStatus: 'not_going',
+        rsvpLabel: "Can't go"
+      },
+      {
+        slotKey: 'Q2-pg',
+        period: 'Q2',
+        positionId: 'pg',
+        positionName: 'Point Guard',
+        playerId: 'p4',
+        playerName: 'Devon Silent',
+        playerNumber: '4',
+        rsvpStatus: 'not_responded',
+        rsvpLabel: 'No response'
+      }
+    ]);
   });
 });
 
