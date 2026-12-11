@@ -31,6 +31,7 @@ vi.mock('./helpKnowledgeService', () => ({
 vi.mock('./publicTeamsService', () => publicTeamsServiceMocks);
 
 import {
+  computeAppSearchResults,
   createAppSearchHelpLoader,
   resetAppSearchCache,
   searchAppPlayers,
@@ -292,5 +293,30 @@ describe('searchService app search caches', () => {
       pageSize: 20,
       includeRosterCounts: false
     });
+  });
+});
+
+describe('#5413 app search result order', () => {
+  it('puts an exact player match ahead of generic help articles', () => {
+    const player = { id: 'player:team-qa:p1', kind: 'player' as const, title: 'Daily QA 2026-11-28 Player', subtitle: 'QA Test', teamId: 'team-qa', playerId: 'p1', route: '/players/team-qa/p1' };
+    const help = Array.from({ length: 5 }, (_, index) => ({
+      id: `help-${index}`,
+      kind: 'help' as const,
+      title: `Need help ${index}`,
+      subtitle: 'Help',
+      href: `/help/${index}`,
+      roles: ['parent'],
+      snippet: ''
+    }));
+    const results = computeAppSearchResults({
+      queryText: 'Daily QA 2026-11-28 Player',
+      auth: { user: { uid: 'coach-1' } as any, isAdmin: false, isPlatformAdmin: false },
+      teams: [],
+      players: [player],
+      helpResults: help
+    });
+    const nonActions = results.flat.filter((item) => item.kind !== 'action');
+    expect(nonActions[0]).toMatchObject({ kind: 'player', title: 'Daily QA 2026-11-28 Player' });
+    expect(nonActions.slice(1).every((item) => item.kind === 'help')).toBe(true);
   });
 });
