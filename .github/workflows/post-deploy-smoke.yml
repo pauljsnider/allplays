@@ -301,6 +301,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Verify migrated share routing
+        if: steps.core_config.outputs.enabled == 'true'
+        id: migrated_share_routing
+        continue-on-error: true
+        run: node scripts/verify-migrated-share-routing.mjs https://game-flow-c6311.web.app
+        env:
+          SMOKE_TEAM_ID: ${{ vars.SMOKE_TEAM_ID }}
+          SMOKE_GAME_ID: ${{ vars.SMOKE_GAME_ID }}
+
       - name: Aggregate production smoke signals
         if: always()
         env:
@@ -310,10 +319,13 @@ jobs:
           CANONICAL_PROD_OUTCOME: ${{ steps.canonical_prod.outcome }}
           FIREBASE_AUTH_OUTCOME: ${{ steps.firebase_auth.outcome }}
           FIREBASE_PUBLIC_OUTCOME: ${{ steps.firebase_public.outcome }}
+          MIGRATED_SHARE_ROUTING_OUTCOME: ${{ steps.migrated_share_routing.outcome }}
         run: |
           set -euo pipefail
           fixture_outcome="$CORE_OUTCOME"
           [[ "$CORE_CONFIGURED" == "true" ]] || fixture_outcome="configuration-failed ($CORE_MISSING)"
+          share_routing_outcome="$MIGRATED_SHARE_ROUTING_OUTCOME"
+          [[ "$CORE_CONFIGURED" == "true" ]] || share_routing_outcome="configuration-failed ($CORE_MISSING)"
           {
             echo "### Post-deploy production signals"
             echo
@@ -323,6 +335,7 @@ jobs:
             echo "| Firebase authenticated login | $FIREBASE_AUTH_OUTCOME |"
             echo "| Canonical production baseline | $CANONICAL_PROD_OUTCOME |"
             echo "| Fixture-backed role workflows | $fixture_outcome |"
+            echo "| Migrated share routing | $share_routing_outcome |"
           } >> "$GITHUB_STEP_SUMMARY"
 
           if [[ "$FIREBASE_PUBLIC_OUTCOME" != "success" ||
@@ -333,5 +346,9 @@ jobs:
           fi
           if [[ "$CORE_CONFIGURED" != "true" || "$CORE_OUTCOME" != "success" ]]; then
             echo "The configured fixture-backed production smoke failed." >&2
+            exit 1
+          fi
+          if [[ "$MIGRATED_SHARE_ROUTING_OUTCOME" != "success" ]]; then
+            echo "Migrated watch/replay/highlight share routing verification failed." >&2
             exit 1
           fi
