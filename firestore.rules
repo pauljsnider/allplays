@@ -286,27 +286,6 @@ service cloud.firestore {
              data.usedAt == null;
     }
 
-    function isParentInviteRedemptionUpdate() {
-      return resource.data.get('type', null) == 'parent_invite' &&
-             request.resource.data.get('type', resource.data.get('type', null)) == 'parent_invite' &&
-             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'usedBy', 'usedAt']) &&
-             resource.data.used == false &&
-             resource.data.get('revoked', false) != true &&
-             resource.data.get('active', true) != false &&
-             resource.data.get('status', 'active') != 'removed' &&
-             resource.data.get('status', 'active') != 'cancelled' &&
-             resource.data.get('status', 'active') != 'revoked' &&
-             (resource.data.get('expiresAt', null) == null ||
-              (resource.data.expiresAt is timestamp && resource.data.expiresAt > request.time)) &&
-             (!('email' in resource.data) ||
-              resource.data.email == null ||
-              resource.data.email == '' ||
-              verifiedAuthEmailMatches(resource.data.get('email', null))) &&
-             request.resource.data.used == true &&
-             request.resource.data.usedBy == request.auth.uid &&
-             request.resource.data.usedAt is timestamp;
-    }
-
     function isStandardAccessCodeRedemptionUpdate() {
       let codeType = resource.data.get('type', null);
       let isLegacyStandardCode = codeType == null &&
@@ -390,19 +369,6 @@ service cloud.firestore {
              data.revoked == false &&
              householdInviteMembershipMatches(data) &&
              isParentForPlayer(data.teamId, data.playerId);
-    }
-
-    function isHouseholdInviteRedemptionUpdate() {
-      return resource.data.get('type', null) == 'household_invite' &&
-             request.resource.data.get('type', resource.data.get('type', null)) == 'household_invite' &&
-             request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'usedBy', 'usedAt']) &&
-             resource.data.used == false &&
-             resource.data.revoked != true &&
-             resource.data.email is string &&
-             verifiedAuthEmailMatches(resource.data.email) &&
-             request.resource.data.used == true &&
-             request.resource.data.usedBy == request.auth.uid &&
-             request.resource.data.usedAt is timestamp;
     }
 
     function isHouseholdInviteRevocationUpdate() {
@@ -3443,9 +3409,7 @@ service cloud.firestore {
                          isTeamOwnerOrAdmin(request.resource.data.teamId) &&
                          isAdminInvitePayloadValid(request.resource.data) &&
                          request.resource.data.code == codeId) ||
-                        isParentInviteRedemptionUpdate() ||
                         isParentInviteRevocationUpdate() ||
-                        isHouseholdInviteRedemptionUpdate() ||
                         isHouseholdInviteRevocationUpdate() ||
                         // Allow standard activation-code redemption without raw document reads.
                         isStandardAccessCodeRedemptionUpdate() ||

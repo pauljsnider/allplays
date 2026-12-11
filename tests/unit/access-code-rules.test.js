@@ -11,8 +11,6 @@ import { collection, doc, getDoc, getDocs, setDoc, Timestamp, updateDoc } from '
 const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
 const accessCodeMatch = rules.match(/match \/accessCodes\/\{codeId\} \{[\s\S]*?\n\s*\}/);
 const accessCodeRules = accessCodeMatch?.[0] || '';
-const parentInviteRedemptionMatch = rules.match(/function isParentInviteRedemptionUpdate\(\) \{[\s\S]*?\n    \}/);
-const parentInviteRedemptionRule = parentInviteRedemptionMatch?.[0] || '';
 const standardCodeRedemptionMatch = rules.match(/function isStandardAccessCodeRedemptionUpdate\(\) \{[\s\S]*?\n    \}/);
 const standardCodeRedemptionRule = standardCodeRedemptionMatch?.[0] || '';
 
@@ -85,12 +83,13 @@ describe('access code Firestore rules', () => {
         expect(accessCodeRules).not.toContain('isCoParentInvitePayloadValid(request.resource.data)');
     });
 
-    it('locks parent_invite targeting to redemption and revoke-only updates', () => {
-        expect(rules).toContain('function isParentInviteRedemptionUpdate()');
+    it('locks parent_invite updates to revoke-only and requires server-callable redemption', () => {
+        expect(rules).not.toContain('function isParentInviteRedemptionUpdate()');
+        expect(accessCodeRules).not.toContain('isParentInviteRedemptionUpdate()');
         expect(rules).toContain("resource.data.get('type', null) == 'parent_invite'");
-        expect(rules).toContain("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'usedBy', 'usedAt'])");
         expect(rules).toContain('function isParentInviteRevocationUpdate()');
         expect(rules).toContain("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revoked', 'revokedAt', 'updatedAt'])");
+        expect(accessCodeRules).toContain('isParentInviteRevocationUpdate()');
         expect(accessCodeRules).toContain("resource.data.get('type', null) != 'parent_invite'");
         expect(accessCodeRules).toContain("resource.data.get('type', null) != 'household_invite'");
         expect(accessCodeRules).toContain("resource.data.get('type', null) != 'admin_invite'");
@@ -125,31 +124,6 @@ describe('access code Firestore rules', () => {
         expect(revocationBranch).toContain("resource.data.get('type', null) != 'coparent_invite'");
     });
 
-    it('requires parent_invite redemption to use an active invite owned by the signed-in email', () => {
-        expect(parentInviteRedemptionRule).toContain('resource.data.used == false');
-        expect(parentInviteRedemptionRule).toContain("resource.data.get('revoked', false) != true");
-        expect(parentInviteRedemptionRule).toContain("resource.data.get('active', true) != false");
-        expect(parentInviteRedemptionRule).toContain("resource.data.get('status', 'active') != 'removed'");
-        expect(parentInviteRedemptionRule).toContain("resource.data.get('status', 'active') != 'cancelled'");
-        expect(parentInviteRedemptionRule).toContain("resource.data.get('status', 'active') != 'revoked'");
-        expect(parentInviteRedemptionRule).toContain("resource.data.get('expiresAt', null) == null");
-        expect(parentInviteRedemptionRule).toContain('resource.data.expiresAt > request.time');
-        expect(parentInviteRedemptionRule).toContain("!('email' in resource.data)");
-        expect(parentInviteRedemptionRule).toContain("verifiedAuthEmailMatches(resource.data.get('email', null))");
-    });
-
-    it('does not let parent_invite redemption rely only on writable key narrowing', () => {
-        const affectedKeysIndex = parentInviteRedemptionRule.indexOf("affectedKeys().hasOnly(['used', 'usedBy', 'usedAt'])");
-        expect(affectedKeysIndex).toBeGreaterThanOrEqual(0);
-
-        const authorizationGuards = parentInviteRedemptionRule.slice(affectedKeysIndex);
-        expect(authorizationGuards).toContain('resource.data.used == false');
-        expect(authorizationGuards).toContain("resource.data.get('revoked', false) != true");
-        expect(authorizationGuards).toContain("resource.data.get('active', true) != false");
-        expect(authorizationGuards).toContain("resource.data.get('status', 'active') != 'revoked'");
-        expect(authorizationGuards).toContain("verifiedAuthEmailMatches(resource.data.get('email', null))");
-    });
-
     it('requires household_invite creation to match an organizer-owned family membership and linked parent scope', () => {
         expect(rules).toContain('function householdInviteMembershipMatches(data)');
         expect(rules).toContain("let membershipPath = /databases/$(database)/documents/users/$(request.auth.uid)/familyMemberships/$(data.familyMembershipId);");
@@ -166,14 +140,12 @@ describe('access code Firestore rules', () => {
         expect(accessCodeRules).not.toContain("request.resource.data.get('type', null) != 'admin_invite' &&\n                          request.resource.data.get('type', null) != 'parent_invite'");
     });
 
-    it('locks household_invite updates to invited-email redemption or organizer revocation', () => {
-        expect(rules).toContain('function isHouseholdInviteRedemptionUpdate()');
+    it('locks household_invite updates to organizer revocation and requires server-callable redemption', () => {
+        expect(rules).not.toContain('function isHouseholdInviteRedemptionUpdate()');
+        expect(accessCodeRules).not.toContain('isHouseholdInviteRedemptionUpdate()');
         expect(rules).toContain("resource.data.get('type', null) == 'household_invite'");
-        expect(rules).toContain('verifiedAuthEmailMatches(resource.data.email)');
-        expect(rules).toContain("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['used', 'usedBy', 'usedAt'])");
         expect(rules).toContain('function isHouseholdInviteRevocationUpdate()');
         expect(rules).toContain("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revoked', 'revokedAt', 'used', 'updatedAt'])");
-        expect(accessCodeRules).toContain('isHouseholdInviteRedemptionUpdate()');
         expect(accessCodeRules).toContain('isHouseholdInviteRevocationUpdate()');
         expect(accessCodeRules).toContain("resource.data.get('type', null) != 'household_invite'");
     });
@@ -197,7 +169,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('access code rules engine 
             projectId: `allplays-access-code-rules-${Date.now()}`,
             firestore: { rules }
         });
-    }, 30000);
+    }, 60000);
 
     beforeEach(async () => {
         await testEnv.clearFirestore();
@@ -388,7 +360,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('access code rules engine 
         }
     });
 
-    it('allows verified matching redemption and preserves non-email legacy parent redemption', async () => {
+    it('allows verified reads but denies direct Firestore redemption of parent_invite and household_invite codes while preserving revocation and standard redemption', async () => {
         const verifiedDb = testEnv.authenticatedContext('recipient', {
             email: 'recipient@example.com',
             email_verified: true,
@@ -399,11 +371,15 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('access code rules engine 
             email_verified: false,
             phone_number: '+15555550999'
         }).firestore();
+        const ownerDb = testEnv.authenticatedContext('owner-a', {
+            email: 'owner@example.com',
+            email_verified: true
+        }).firestore();
 
         for (const codeId of ['PARENTEMAIL', 'HOUSEEMAIL']) {
             const codeRef = doc(verifiedDb, `accessCodes/${codeId}`);
             await assertSucceeds(getDoc(codeRef));
-            await assertSucceeds(updateDoc(codeRef, {
+            await assertFails(updateDoc(codeRef, {
                 used: true,
                 usedBy: 'recipient',
                 usedAt: Timestamp.now()
@@ -413,9 +389,38 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('access code rules engine 
         await assertSucceeds(getDoc(doc(verifiedDb, 'accessCodes/COPEEMAIL')));
 
         await assertSucceeds(getDoc(doc(legacyDb, 'accessCodes/PARENTLEGACY')));
-        await assertSucceeds(updateDoc(doc(legacyDb, 'accessCodes/PARENTLEGACY'), {
+        await assertFails(updateDoc(doc(legacyDb, 'accessCodes/PARENTLEGACY'), {
             used: true,
             usedBy: 'legacy-parent',
+            usedAt: Timestamp.now()
+        }));
+
+        // Preserve issuer revocation of parent_invite and household_invite codes.
+        await assertSucceeds(updateDoc(doc(ownerDb, 'accessCodes/PARENTEMAIL'), {
+            revoked: true,
+            revokedAt: Timestamp.now(),
+            updatedAt: Timestamp.now()
+        }));
+        await assertSucceeds(updateDoc(doc(ownerDb, 'accessCodes/HOUSEEMAIL'), {
+            revoked: true,
+            revokedAt: Timestamp.now(),
+            used: true,
+            updatedAt: Timestamp.now()
+        }));
+
+        // Preserve standard activation-code redemption.
+        await assertSucceeds(setDoc(doc(ownerDb, 'accessCodes/STDREDEEM1'), {
+            code: 'STDREDEEM1',
+            type: 'standard',
+            generatedBy: 'owner-a',
+            createdAt: Timestamp.now(),
+            used: false,
+            usedBy: null,
+            usedAt: null
+        }));
+        await assertSucceeds(updateDoc(doc(verifiedDb, 'accessCodes/STDREDEEM1'), {
+            used: true,
+            usedBy: 'recipient',
             usedAt: Timestamp.now()
         }));
     });
