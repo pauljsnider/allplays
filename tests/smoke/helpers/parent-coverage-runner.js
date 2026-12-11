@@ -228,6 +228,64 @@ export async function clickAndExpectGoogleAuth(page, target, timeout = 20_000) {
     });
 }
 
+export async function clickAndExpectDownload(page, target, {
+    appBaseUrl,
+    workflowId = '',
+    timeout = 20_000
+} = {}) {
+    if (workflowId !== 'P32') {
+        const downloadPromise = page.waitForEvent('download', { timeout });
+        await target.click();
+        const download = await downloadPromise;
+        expect(download.suggestedFilename()).toMatch(/\.(?:ics|pdf|png)$/i);
+        await download.cancel().catch(() => {});
+        return;
+    }
+
+    const allowedOrigin = new URL(appBaseUrl).origin;
+    const outcome = await new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (error, result = null) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            page.off('download', onDownload);
+            page.off('popup', onPopup);
+            if (error) reject(error);
+            else resolve(result);
+        };
+        const onDownload = (download) => finish(null, { kind: 'download', download });
+        const onPopup = (popup) => finish(null, { kind: 'popup', popup });
+        const timer = setTimeout(() => finish(new Error('Certificate download handoff timed out')), timeout);
+        page.on('download', onDownload);
+        page.on('popup', onPopup);
+        Promise.resolve(target.click()).catch((error) => finish(error));
+    });
+
+    if (outcome.kind === 'download') {
+        expect(outcome.download.suggestedFilename()).toMatch(/\.(?:ics|pdf|png)$/i);
+        await outcome.download.cancel().catch(() => {});
+        return;
+    }
+
+    const { popup } = outcome;
+    try {
+        await popup.waitForLoadState('domcontentloaded', { timeout: 45_000 });
+        const destination = new URL(popup.url());
+        if (destination.origin !== allowedOrigin || destination.pathname !== '/certificates.html') {
+            throw new Error('certificate popup did not reach the allowlisted certificates viewer');
+        }
+        const exportButton = popup.getByRole('button', { name: 'PNG', exact: true });
+        const downloadPromise = popup.waitForEvent('download', { timeout });
+        await exportButton.click();
+        const download = await downloadPromise;
+        expect(download.suggestedFilename()).toMatch(/\.(?:png|pdf)$/i);
+        await download.cancel().catch(() => {});
+    } finally {
+        await popup.close().catch(() => {});
+    }
+}
+
 export async function createParentCoverageRuntime(browser, contract, appBaseUrl) {
     const actors = new Map();
     const rememberedControls = new Map();
@@ -619,11 +677,10 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
             break;
         }
         case 'clickAndExpectDownload': {
-            const downloadPromise = page.waitForEvent('download', { timeout: 20_000 });
-            await target.click();
-            const download = await downloadPromise;
-            expect(download.suggestedFilename()).toMatch(/\.(?:ics|pdf)$/i);
-            await download.cancel().catch(() => {});
+            await clickAndExpectDownload(page, target, {
+                appBaseUrl,
+                workflowId: contract.workflowId
+            });
             await assertAllowedPage(page, appBaseUrl, contract.workflowId);
             break;
         }

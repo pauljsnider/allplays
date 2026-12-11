@@ -106,7 +106,7 @@ const workflowCapabilities = new Map(Object.entries({
     P29: { mode: 'readOnly', routes: ['/parent-tools/calendar'], actions: ['clickAndExpectDownload'] },
     P30: { mode: 'readOnly', routes: ['/parent-tools/fees'], actions: [] },
     P31: { mode: 'readOnly', routes: ['/parent-tools/registrations', '/parent-tools/registrations/{TEAM_ID}/{REGISTRATION_FORM_ID}'], actions: ['clickAndExpectStripeCheckout'] },
-    P32: { mode: 'readOnly', routes: ['/parent-tools/certificates', '/teams/{TEAM_ID}/certificates'], actions: ['clickAndExpectDownload'] },
+    P32: { mode: 'readOnly', routes: ['/parent-tools/certificates'], actions: ['clickAndExpectDownload'] },
     P33: { mode: 'reversible', routes: ['/teams/{TEAM_ID}/media'], actions: ['fill', 'click', 'uploadSyntheticImage', 'expectUploadDenied'] },
     P34: { mode: 'reversible', routes: ['/home', '/people/*'], actions: ['fill', 'click', 'uploadSyntheticImage'] },
     P35: { mode: 'reversible', routes: ['/ai'], actions: ['fill', 'click'] },
@@ -364,7 +364,7 @@ const workflowCoverageRequirements = new Map(Object.entries({
     ],
     P32: [
         { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /award|certificate/i },
-        { action: 'clickAndExpectDownload', actor: 'primary', target: /download|certificate|award/i }
+        { action: 'clickAndExpectDownload', actor: 'primary', target: /^(?:open|view award|download|download certificate|download award)$/i }
     ],
     P33: [
         { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /media|member|album/i },
@@ -492,7 +492,7 @@ const readOnlyInteractionTargetCapabilities = new Map(Object.entries({
     P25: { clickAndExpectRoute: /^(?:notification|open notification)$/i },
     P29: { clickAndExpectDownload: /^Download \.ics$/ },
     P31: { clickAndExpectStripeCheckout: /^(?:register|start registration|checkout|continue to checkout|pay registration fee)$/i },
-    P32: { clickAndExpectDownload: /^(?:download|download certificate|download award)$/i }
+    P32: { clickAndExpectDownload: /^(?:open|view award|download|download certificate|download award)$/i }
 }));
 const forbiddenText = /(?:https?:\/\/|javascript:|data:text|[\r\n]|\$\{|<script|authorization|cookie)/i;
 const stepKeysByAction = new Map([
