@@ -80,6 +80,7 @@ import type { AuthState, AuthUser } from '../lib/types';
 import type { ProfilePhotoSource } from '../lib/profilePhotoService';
 import { PREMIUM_FEATURES, PREMIUM_SCOPES, type PremiumAccessResult } from '../lib/premiumAccessService';
 import { usePremiumFeatureAccess } from '../lib/usePremiumFeatureAccess';
+import { formatPlayerEventsDetail, formatPlayerReportsDetail } from '../lib/playerOverviewCounts';
 import {
   DIAMOND_PLAYER_STAT_CATALOG,
   getCoverageAwareStatValue,
@@ -946,11 +947,11 @@ function OverviewSection({ data, showParentActions = true }: { data: ParentPlaye
       )}
 
       <section className="grid gap-3 sm:grid-cols-3">
-        <InfoCard icon={CalendarDays} title="Events" detail={`${data.events.length} total`} to={getPlayerSectionRoute('schedule')} />
+        <InfoCard icon={CalendarDays} title="Events" detail={formatPlayerEventsDetail(data.events, (data.player as Record<string, unknown>).createdAt)} to={getPlayerSectionRoute('schedule')} />
         <InfoCard
           icon={BarChart3}
           title="Reports"
-          detail={`${data.statRows.length} recent games`}
+          detail={formatPlayerReportsDetail(data.statRows)}
           to={getPlayerSectionRoute('performance')}
         />
         <InfoCard icon={ImagePlus} title="Clips" detail={`${data.clips.length} clips`} to={getPlayerSectionRoute('performance', 'clips')} />
@@ -1224,7 +1225,7 @@ function StatsOverviewPanel({
 
       <PremiumGate access={premiumAccess} label="advanced player analytics">
         <div className="space-y-3">
-          {summary?.topStats.length ? (
+          {summary?.topStats.length && summary.gamesPlayed > 0 ? (
             <div className="grid gap-2 sm:grid-cols-2">
               {summary.topStats.map((stat) => (
                 <div key={stat.id} className="border-primary-100 bg-primary-50 rounded-xl border p-3">
