@@ -18,7 +18,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('streaming broadcast rules
             projectId: `allplays-streaming-broadcast-${Date.now()}`,
             firestore: { rules }
         });
-    }, 30_000);
+    }, 60_000);
 
     beforeEach(async () => {
         await testEnv.clearFirestore();
@@ -132,8 +132,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('streaming broadcast rules
         await testEnv?.cleanup();
     });
 
-    function authedDb(uid, email) {
-        return testEnv.authenticatedContext(uid, { email }).firestore();
+    function authedDb(uid, email, emailVerified) {
+        const claims = { email };
+        if (emailVerified !== undefined) claims.email_verified = emailVerified;
+        return testEnv.authenticatedContext(uid, claims).firestore();
     }
 
     function gameRef(firestore, teamId, gameId) {
@@ -220,8 +222,39 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('streaming broadcast rules
         const confirmedDb = authedDb('confirmed-1', 'confirmed@example.com');
         await assertSucceeds(writeLive(confirmedDb, 'confirmed-team', 'confirmed-game', 'confirmed-1', 'confirmed@example.com'));
 
-        const legacyDb = authedDb('legacy-1', 'legacy@example.com');
+        const legacyDb = authedDb('legacy-1', 'legacy@example.com', true);
         await assertSucceeds(writeLive(legacyDb, 'legacy-team', 'legacy-game', 'legacy-1', 'legacy@example.com'));
+    });
+
+    it('denies unverified or missing-verification legacy streamVolunteerEmails on private game reads, subcollections, and broadcast writes (#5028)', async () => {
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            const firestore = context.firestore();
+            await seedTeamAndGame(firestore, 'legacy-private-team', 'legacy-private-game', {
+                isPublic: false,
+                streamAccessMode: 'selected_volunteers',
+                streamVolunteerEmails: ['legacy@example.com']
+            }, {
+                visibility: 'private'
+            });
+            await setDoc(doc(firestore, 'teams/legacy-private-team/games/legacy-private-game/liveEvents/ev-1'), {
+                text: 'Tipoff',
+                createdAt: nowTimestamp()
+            });
+        });
+
+        const unverifiedLegacyDb = authedDb('legacy-1', 'legacy@example.com', false);
+        const missingClaimLegacyDb = authedDb('legacy-1', 'legacy@example.com');
+        const verifiedLegacyDb = authedDb('legacy-1', 'legacy@example.com', true);
+
+        for (const db of [unverifiedLegacyDb, missingClaimLegacyDb]) {
+            await assertFails(writeLive(db, 'legacy-team', 'legacy-game', 'legacy-1', 'legacy@example.com'));
+            await assertFails(getDoc(gameRef(db, 'legacy-private-team', 'legacy-private-game')));
+            await assertFails(getDoc(doc(db, 'teams/legacy-private-team/games/legacy-private-game/liveEvents/ev-1')));
+        }
+
+        await assertSucceeds(getDoc(gameRef(verifiedLegacyDb, 'legacy-private-team', 'legacy-private-game')));
+        await assertSucceeds(getDoc(doc(verifiedLegacyDb, 'teams/legacy-private-team/games/legacy-private-game/liveEvents/ev-1')));
+        await assertSucceeds(writeLive(verifiedLegacyDb, 'legacy-team', 'legacy-game', 'legacy-1', 'legacy@example.com'));
     });
 
     it('denies missing or wrong RSVP, unrelated users, and revoked selected grants', async () => {

@@ -57,6 +57,7 @@ const auth = {
     user: {
         uid: 'user-1',
         email: 'parent@example.com',
+        emailVerified: true,
         displayName: 'Pat Parent',
         roles: ['parent'],
         parentOf: [{ teamId: 'team-home', teamName: 'Home Rockets', sport: 'Soccer', playerId: 'player-home' }]
