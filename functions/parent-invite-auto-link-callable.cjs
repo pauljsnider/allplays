@@ -17,6 +17,7 @@ function createAutoAcceptParentInviteHandler({
   HttpsError,
   normalizeFirestoreId,
   validateCode,
+  getAuthUserByEmail = null,
   buildPublicProfilePayload = buildPublicUserProfileProjection
 }) {
   function getCompletedAutoLink(data = {}) {
@@ -31,6 +32,42 @@ function createAutoAcceptParentInviteHandler({
       return { autoLinked: true, existingUser: true, userId };
     }
     return null;
+  }
+
+  async function resolveTargetUserRef(inviteEmail) {
+    if (typeof getAuthUserByEmail === 'function') {
+      let authUser = null;
+      try {
+        authUser = await getAuthUserByEmail(inviteEmail);
+      } catch (error) {
+        const code = String(error?.code || '').trim();
+        if (code === 'auth/user-not-found' || code === 'user-not-found') {
+          return { found: false, reason: 'no-existing-user' };
+        }
+        throw error;
+      }
+      if (!authUser?.uid) {
+        return { found: false, reason: 'no-existing-user' };
+      }
+      if (authUser.disabled === true) {
+        return { found: false, reason: 'user-disabled' };
+      }
+      return {
+        found: true,
+        userRef: firestore.doc(`users/${authUser.uid}`),
+        authUser
+      };
+    }
+
+    const userQuerySnap = await firestore.collection('users').where('email', '==', inviteEmail).limit(1).get();
+    if (userQuerySnap.empty) {
+      return { found: false, reason: 'no-existing-user' };
+    }
+    return {
+      found: true,
+      userRef: userQuerySnap.docs[0].ref,
+      authUser: null
+    };
   }
 
   return async function autoAcceptParentInviteForExistingUser(data, context = {}) {
@@ -53,11 +90,11 @@ function createAutoAcceptParentInviteHandler({
 
     const teamId = normalizeFirestoreId(codeData.teamId, 'teamId');
     const playerId = normalizeFirestoreId(codeData.playerId, 'playerId');
-    const [teamSnap, playerSnap, actorSnap, userQuerySnap] = await Promise.all([
+    const [teamSnap, playerSnap, actorSnap, resolvedTarget] = await Promise.all([
       firestore.doc(`teams/${teamId}`).get(),
       firestore.doc(`teams/${teamId}/players/${playerId}`).get(),
       firestore.doc(`users/${context.auth.uid}`).get(),
-      firestore.collection('users').where('email', '==', inviteEmail).limit(1).get()
+      resolveTargetUserRef(inviteEmail)
     ]);
 
     if (!teamSnap.exists) {
@@ -76,12 +113,11 @@ function createAutoAcceptParentInviteHandler({
     const completedAutoLink = getCompletedAutoLink(codeData);
     if (completedAutoLink) return completedAutoLink;
     validateCode(codeData);
-    if (userQuerySnap.empty) {
-      return { autoLinked: false, existingUser: false, reason: 'no-existing-user' };
+    if (!resolvedTarget.found) {
+      return { autoLinked: false, existingUser: false, reason: resolvedTarget.reason || 'no-existing-user' };
     }
 
-    const targetUserDoc = userQuerySnap.docs[0];
-    const userRef = targetUserDoc.ref;
+    const { userRef, authUser } = resolvedTarget;
     const now = Timestamp.now();
 
     const transactionResult = await firestore.runTransaction(async (transaction) => {
@@ -101,7 +137,7 @@ function createAutoAcceptParentInviteHandler({
       if (!latestPlayerSnap.exists) {
         throw new HttpsError('not-found', 'Player not found.');
       }
-      if (!latestUserSnap.exists) {
+      if (!latestUserSnap.exists && !authUser) {
         throw new HttpsError('not-found', 'Existing parent user not found.');
       }
 
@@ -113,8 +149,9 @@ function createAutoAcceptParentInviteHandler({
         throw new HttpsError('failed-precondition', 'Parent invite email changed before auto-linking.');
       }
 
-      const latestUserData = latestUserSnap.data() || {};
-      if (normalizeParentInviteEmail(latestUserData.email) !== inviteEmail) {
+      const latestUserData = latestUserSnap.exists ? latestUserSnap.data() || {} : {};
+      const effectiveUserEmail = normalizeParentInviteEmail(latestUserData.email || authUser?.email);
+      if (effectiveUserEmail !== inviteEmail) {
         throw new HttpsError('failed-precondition', 'Existing parent email does not match the invite.');
       }
 
@@ -123,19 +160,35 @@ function createAutoAcceptParentInviteHandler({
       const playerKey = `${teamId}::${playerId}`;
       const nextUserData = {
         ...latestUserData,
+        email: latestUserData.email || inviteEmail,
         parentOf: appendUniqueParentLink(latestUserData.parentOf, parentLink),
         parentTeamIds: appendUniqueValue(latestUserData.parentTeamIds, teamId),
         parentPlayerKeys: appendUniqueValue(latestUserData.parentPlayerKeys, playerKey),
         roles: appendUniqueValue(latestUserData.roles, 'parent')
       };
-      transaction.update(userRef, {
-        parentOf: nextUserData.parentOf,
-        parentTeamIds: nextUserData.parentTeamIds,
-        parentPlayerKeys: nextUserData.parentPlayerKeys,
-        roles: nextUserData.roles
-      });
+      if (latestUserSnap.exists) {
+        transaction.update(userRef, {
+          parentOf: nextUserData.parentOf,
+          parentTeamIds: nextUserData.parentTeamIds,
+          parentPlayerKeys: nextUserData.parentPlayerKeys,
+          roles: nextUserData.roles
+        });
+      } else {
+        transaction.set(userRef, {
+          email: inviteEmail,
+          ...(authUser?.displayName ? { displayName: authUser.displayName } : {}),
+          parentOf: nextUserData.parentOf,
+          parentTeamIds: nextUserData.parentTeamIds,
+          parentPlayerKeys: nextUserData.parentPlayerKeys,
+          roles: nextUserData.roles
+        }, { merge: true });
+      }
       transaction.set(publicProfileRef, {
-        ...buildPublicProfilePayload(nextUserData, { trustedEmail: inviteEmail }),
+        ...buildPublicProfilePayload(nextUserData, {
+          trustedEmail: inviteEmail,
+          ...(authUser?.displayName ? { trustedDisplayName: authUser.displayName } : {}),
+          ...(authUser?.photoURL ? { trustedPhotoUrl: authUser.photoURL } : {})
+        }),
         updatedAt: now
       }, { merge: true });
 
