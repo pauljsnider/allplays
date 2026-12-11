@@ -72,7 +72,7 @@ describe('loadFriendProfile self-profile resilience', () => {
     authMocks.getNativeAuthIdToken.mockResolvedValue('native-id-token');
     profileMocks.loadProfileDocument.mockResolvedValue({
       displayName: 'Pat Parent',
-      photoUrl: 'https://cdn.example.test/pat.jpg',
+      photoUrl: 'https://lh3.googleusercontent.com/a/pat-avatar',
       discoveryTeamIds: []
     });
     firestoreMocks.getDoc.mockResolvedValue({ id: '', exists: () => false, data: () => null });
@@ -105,7 +105,7 @@ describe('loadFriendProfile self-profile resilience', () => {
     expect(profile).toMatchObject({
       userId: 'user-1',
       name: 'Pat Parent',
-      photoUrl: 'https://cdn.example.test/pat.jpg',
+      photoUrl: 'https://lh3.googleusercontent.com/a/pat-avatar',
       isSelf: true,
       posts: [],
       postsError: 'Recent posts could not load. Try again.'
@@ -114,6 +114,23 @@ describe('loadFriendProfile self-profile resilience', () => {
     expect(firestoreMocks.getDoc).toHaveBeenCalledWith(expect.objectContaining({
       path: 'publicUserProfiles/user-1'
     }));
+  });
+
+  it('normalizes untrusted legacy profile photoUrl values to null on read', async () => {
+    profileMocks.loadProfileDocument.mockResolvedValueOnce({
+      displayName: 'Pat Parent',
+      photoUrl: 'https://tracker.evil.example/pixel.png',
+      discoveryTeamIds: []
+    });
+    const user = {
+      uid: 'user-1',
+      email: 'parent@example.test',
+      displayName: 'Pat Parent',
+      roles: []
+    } as any;
+
+    const profile = await loadFriendProfile(user, 'user-1');
+    expect(profile.photoUrl).toBeNull();
   });
 
   it('keeps the friend profile available when optional public athlete profiles fail', async () => {
