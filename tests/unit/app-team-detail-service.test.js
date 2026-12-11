@@ -105,6 +105,7 @@ import { loadProfileDocument } from '../../apps/app/src/lib/profileService.ts';
 beforeEach(() => {
     __resetTeamDetailBaseSnapshotCacheForTests();
     vi.clearAllMocks();
+    loadProfileDocument.mockResolvedValue({});
     getPlayersWithPrivateRosterContacts.mockImplementation((teamId, options = {}) => (
         Array.isArray(options.players) ? options.players : getPlayers(teamId, options)
     ));
