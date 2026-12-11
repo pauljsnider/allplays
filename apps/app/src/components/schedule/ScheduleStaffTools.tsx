@@ -17,6 +17,7 @@ import {
 import { validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
 import type { AuthState } from '../../lib/types';
 import { WORKFLOW_TIMING, startWorkflowTimer } from '../../lib/workflowTiming';
+import { getScheduleBackdateWarning, type ScheduleBackdateWarning } from '../../lib/scheduleBackdate';
 
 type ScheduleTournamentGameFieldErrors = Partial<Record<'opponent' | 'startDate' | 'endDate' | 'arrivalTime', string>>;
 type ScheduleTournamentCreateFieldErrors = Partial<Record<'divisionName' | 'bracketName' | 'roundName' | 'games', string>> & {
@@ -59,6 +60,8 @@ export function ScheduleStaffTools({
   const [practiceForm, setPracticeForm] = useState<SchedulePracticeFormInput>(() => getDefaultSchedulePracticeForm());
   const [savingPractice, setSavingPractice] = useState(false);
   const [practiceFormError, setPracticeFormError] = useState<string | null>(null);
+  const [practiceBackdateWarning, setPracticeBackdateWarning] = useState<ScheduleBackdateWarning | null>(null);
+  const [gameBackdateWarning, setGameBackdateWarning] = useState<ScheduleBackdateWarning | null>(null);
   const [scheduleStaffToolMode, setScheduleStaffToolMode] = useState<'menu' | 'tournament'>('menu');
   const trackerConfigCacheRef = useRef<Record<string, ScheduleStatTrackerConfigOption[]>>({});
   const trackerConfigRequestPromiseRef = useRef<Partial<Record<string, Promise<ScheduleStatTrackerConfigOption[]>>>>({});
@@ -213,11 +216,13 @@ export function ScheduleStaffTools({
             configsLoading={gameTrackerConfigsLoading}
             saving={savingGame}
             error={gameFormError}
+            backdateWarning={gameBackdateWarning}
             configError={gameTrackerConfigError}
             onStartUsing={requestTrackerConfigLoad}
             onChange={(nextForm) => {
               setGameForm(nextForm);
               if (gameFormError) setGameFormError(null);
+              if (gameBackdateWarning && getScheduleBackdateWarning('game', nextForm.startDate)?.key !== gameBackdateWarning.key) setGameBackdateWarning(null);
             }}
             onSubmit={handleCreateGame}
           />
@@ -273,9 +278,11 @@ export function ScheduleStaffTools({
             form={practiceForm}
             saving={savingPractice}
             error={practiceFormError}
+            backdateWarning={practiceBackdateWarning}
             onChange={(nextForm) => {
               setPracticeForm(nextForm);
               if (practiceFormError) setPracticeFormError(null);
+              if (practiceBackdateWarning && getScheduleBackdateWarning('practice', nextForm.startDate)?.key !== practiceBackdateWarning.key) setPracticeBackdateWarning(null);
             }}
             onSubmit={handleCreatePractice}
           />
@@ -326,6 +333,11 @@ export function ScheduleStaffTools({
   const handleCreateGame = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedCalendarTeam || !auth.user || savingGame) return;
+    const backdateWarning = getScheduleBackdateWarning('game', gameForm.startDate);
+    if (backdateWarning && gameBackdateWarning?.key !== backdateWarning.key) {
+      setGameBackdateWarning(backdateWarning);
+      return;
+    }
     setSavingGame(true);
     setGameFormError(null);
     onStatusMessage(null);
@@ -337,6 +349,7 @@ export function ScheduleStaffTools({
     try {
       await createScheduledGameForApp(selectedCalendarTeam.teamId, gameForm, auth.user);
       setGameForm(getDefaultScheduleGameForm());
+      setGameBackdateWarning(null);
       await onRefresh();
       onStatusMessage('Game created and schedule refreshed.');
       timer.end({ refreshed: true });
@@ -386,6 +399,11 @@ export function ScheduleStaffTools({
   const handleCreatePractice = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedCalendarTeam || !auth.user || savingPractice) return;
+    const backdateWarning = getScheduleBackdateWarning('practice', practiceForm.startDate);
+    if (backdateWarning && practiceBackdateWarning?.key !== backdateWarning.key) {
+      setPracticeBackdateWarning(backdateWarning);
+      return;
+    }
     setSavingPractice(true);
     setPracticeFormError(null);
     onStatusMessage(null);
@@ -397,6 +415,7 @@ export function ScheduleStaffTools({
     try {
       await createScheduledPracticeForApp(selectedCalendarTeam.teamId, practiceForm, auth.user);
       setPracticeForm(getDefaultSchedulePracticeForm());
+      setPracticeBackdateWarning(null);
       await onRefresh();
       onStatusMessage(practiceForm.recurrence?.isRecurring ? 'Recurring practice series created and schedule refreshed.' : 'Practice created and schedule refreshed.');
       timer.end({ refreshed: true });
@@ -506,6 +525,11 @@ function getDefaultScheduleTournamentForm(): ScheduleTournamentCreateFormInput {
   };
 }
 
+function ScheduleBackdateWarningNotice({ warning }: { warning: ScheduleBackdateWarning | null }) {
+  if (!warning) return null;
+  return <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800">{warning.message}</div>;
+}
+
 function isValidScheduleDate(value: Date | string | number | null | undefined) {
   const date = value instanceof Date ? value : new Date(value || '');
   return !Number.isNaN(date.getTime());
@@ -583,7 +607,7 @@ function getDefaultSchedulePracticeForm(): SchedulePracticeFormInput {
   };
 }
 
-function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, saving, error, configError, onStartUsing, onChange, onSubmit }: { teamName: string; form: ScheduleGameFormInput; configs: ScheduleStatTrackerConfigOption[]; configsLoading: boolean; saving: boolean; error: string | null; configError: string | null; onStartUsing?: () => void; onChange: (form: ScheduleGameFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, saving, error, backdateWarning = null, configError, onStartUsing, onChange, onSubmit }: { teamName: string; form: ScheduleGameFormInput; configs: ScheduleStatTrackerConfigOption[]; configsLoading: boolean; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; configError: string | null; onStartUsing?: () => void; onChange: (form: ScheduleGameFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const updateField = (field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => onChange({ ...form, [field]: value });
   return (
     <section className="app-card p-3 sm:p-4" aria-label="Create game" onFocusCapture={onStartUsing}>
@@ -602,7 +626,8 @@ function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, savi
         </div>
         <label className="flex items-center gap-2 text-sm font-black text-gray-800"><input type="checkbox" checked={form.countsTowardSeasonRecord !== false} onChange={(event) => updateField('countsTowardSeasonRecord', event.target.checked)} /> Counts toward season record</label>
         <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(event) => updateField('notes', event.target.value)} /></label>
-        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating game' : 'Create game'}</button>
+        <ScheduleBackdateWarningNotice warning={backdateWarning} />
+        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating game' : backdateWarning ? 'Create game anyway' : 'Create game'}</button>
         {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
         {error ? <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold text-rose-700">{error}</div> : null}
       </form>
@@ -713,7 +738,7 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
   );
 }
 
-function SchedulePracticeCreatePanel({ teamName, form, saving, error, onChange, onSubmit }: { teamName: string; form: SchedulePracticeFormInput; saving: boolean; error: string | null; onChange: (form: SchedulePracticeFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+function SchedulePracticeCreatePanel({ teamName, form, saving, error, backdateWarning = null, onChange, onSubmit }: { teamName: string; form: SchedulePracticeFormInput; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; onChange: (form: SchedulePracticeFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const updateField = (field: keyof SchedulePracticeFormInput, value: string | Date | PracticeRecurrenceFormInput) => onChange({ ...form, [field]: value });
   return (
     <section className="app-card p-3 sm:p-4" aria-label="Create practice">
@@ -728,7 +753,8 @@ function SchedulePracticeCreatePanel({ teamName, form, saving, error, onChange, 
         </div>
         <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(event) => updateField('notes', event.target.value)} /></label>
         <PracticeRecurrenceFields form={form} onChange={onChange} />
-        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating practice' : 'Create practice'}</button>
+        <ScheduleBackdateWarningNotice warning={backdateWarning} />
+        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating practice' : backdateWarning ? 'Create practice anyway' : 'Create practice'}</button>
         {error ? <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold text-rose-700">{error}</div> : null}
       </form>
     </section>
