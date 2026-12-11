@@ -191,8 +191,11 @@ const {
   serializePublicHomepageCandidates
 } = require('./public-homepage-games-core.cjs');
 const {
+  CALENDAR_FEED_MAX_RECURRING_MASTERS,
   buildCalendarFeedGamesQuery,
-  buildCalendarFeedRecurringMastersQuery
+  buildCalendarFeedRecurringMastersQuery,
+  buildRecurringMastersOverflowLogContext,
+  isCalendarFeedRecurringMastersOverflow
 } = require('./calendar-feed-window-core.cjs');
 const {
   buildPublicRsvpSummaryProjection,
@@ -10146,6 +10149,18 @@ exports.teamCalendarFeed = functions.https.onRequest(async (req, res) => {
       getCalendarFeedGamesQuery(teamId).get(),
       getCalendarFeedRecurringMastersQuery(teamId).get()
     ]);
+    if (isCalendarFeedRecurringMastersOverflow(recurringMastersSnap)) {
+      console.error(
+        'Team calendar feed recurring-master scan budget exceeded',
+        buildRecurringMastersOverflowLogContext(teamId, {
+          maxRecurringMasters: CALENDAR_FEED_MAX_RECURRING_MASTERS,
+          returnedCount: recurringMastersSnap.docs.length
+        })
+      );
+      res.set('Cache-Control', 'no-store');
+      res.status(503).send('Calendar feed temporarily unavailable');
+      return;
+    }
     const recurringPracticeDocs = recurringMastersSnap.docs.filter((docSnap) => {
       const event = docSnap.data() || {};
       return event.type === 'practice' && event.isSeriesMaster === true && Boolean(event.recurrence);
