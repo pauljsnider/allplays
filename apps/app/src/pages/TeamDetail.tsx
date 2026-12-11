@@ -35,7 +35,7 @@ import { useAppAsyncOperation } from '../lib/useAsyncOperation';
 import { getEventDetailPath } from '../lib/homeLogic';
 import { createStaffRsvpReminderPreviewLoader, loadParentSchedule, sendStaffRsvpReminder, type StaffRsvpReminderSendResult } from '../lib/scheduleService';
 import type { ParentScheduleEvent, StaffRsvpReminderPreview } from '../lib/scheduleLogic';
-import { loadParentTeamDetail, loadParentTeamDetailBootstrap, loadTeamDetailInsights, loadTeamDetailSponsors, loadTeamRosterParentInvites, loadTeamStaffPermissions, loadTeamTrackingAdmin, type TeamDetailEvent, type TeamDetailModel, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../lib/teamDetailService';
+import { loadParentTeamDetail, loadParentTeamDetailBootstrap, loadTeamDetailInsights, loadTeamDetailSponsors, loadTeamRosterParentInvites, loadTeamStaffPermissions, loadTeamTrackingAdmin, type TeamDetailEvent, type TeamDetailModel, type TeamDetailStatTrackerConfig, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../lib/teamDetailService';
 import { useViewLoadTimer } from '../lib/viewLoadTiming';
 import { buildTeamDetailNavigation, type TeamNavigationItem, type TeamNavigationSection } from '../lib/teamNavigation';
 import type { AuthState } from '../lib/types';
@@ -1147,8 +1147,9 @@ export function buildTeamSchedulePreviewEvents(
   modelEvents: TeamDetailEvent[],
   teamId: string,
   now = Date.now(),
-  options: { includeModelOnlyEvents?: boolean } = {}
+  options: { includeModelOnlyEvents?: boolean; statTrackerConfigs?: Array<Pick<TeamDetailStatTrackerConfig, 'id' | 'name' | 'baseType' | 'isBasketball'>> } = {}
 ) {
+  const configsById = new Map((options.statTrackerConfigs || []).map((config) => [config.id, config]));
   const modelEventsByIdentity = new Map(
     modelEvents.map((event) => [`${event.id}:${event.date.getTime()}`, event])
   );
@@ -1159,6 +1160,8 @@ export function buildTeamSchedulePreviewEvents(
     const identity = teamScheduleEventIdentity(scheduleEvent);
     if (uniqueEvents.has(identity)) continue;
     const existingEvent = modelEventsByIdentity.get(`${scheduleEvent.id}:${scheduleEvent.date.getTime()}`);
+    const statTrackerConfigId = scheduleEvent.statTrackerConfigId?.trim() || existingEvent?.statTrackerConfigId || '';
+    const statTrackerConfig = resolveSchedulePreviewTrackerConfig(statTrackerConfigId, existingEvent, configsById);
     uniqueEvents.set(identity, {
       id: scheduleEvent.id,
       isDbGame: scheduleEvent.isDbGame,
@@ -1179,11 +1182,8 @@ export function buildTeamSchedulePreviewEvents(
       awayScore: scheduleEvent.awayScore ?? null,
       isCancelled: scheduleEvent.isCancelled,
       sourceLabel: scheduleEvent.sourceLabel?.trim() || existingEvent?.sourceLabel || null,
-      statTrackerConfigId: scheduleEvent.statTrackerConfigId?.trim() || existingEvent?.statTrackerConfigId || '',
-      statTrackerConfigLabel: existingEvent?.statTrackerConfigLabel || 'No config assigned',
-      statTrackerConfigBaseType: existingEvent?.statTrackerConfigBaseType || '',
-      statTrackerConfigExists: existingEvent?.statTrackerConfigExists || false,
-      statTrackerConfigIsBasketball: existingEvent?.statTrackerConfigIsBasketball || false
+      statTrackerConfigId,
+      ...statTrackerConfig
     });
   }
 
@@ -1205,6 +1205,32 @@ export function buildTeamSchedulePreviewEvents(
     .slice(0, 3);
 
   return [...upcoming, ...recent];
+}
+
+// The schedule row must agree with the game itself about its tracker config (#5367). A game that
+// is newer than the team model has no model event to copy the label from, so resolve it from the
+// config ID instead of falling back to "No config assigned".
+function resolveSchedulePreviewTrackerConfig(
+  statTrackerConfigId: string,
+  existingEvent: TeamDetailEvent | undefined,
+  configsById: Map<string, Pick<TeamDetailStatTrackerConfig, 'id' | 'name' | 'baseType' | 'isBasketball'>>
+): Pick<TeamDetailEvent, 'statTrackerConfigLabel' | 'statTrackerConfigBaseType' | 'statTrackerConfigExists' | 'statTrackerConfigIsBasketball'> {
+  if (!statTrackerConfigId) {
+    return { statTrackerConfigLabel: 'No config assigned', statTrackerConfigBaseType: '', statTrackerConfigExists: false, statTrackerConfigIsBasketball: false };
+  }
+  const config = configsById.get(statTrackerConfigId);
+  if (config) {
+    return { statTrackerConfigLabel: config.name || 'Tracker config assigned', statTrackerConfigBaseType: config.baseType || '', statTrackerConfigExists: true, statTrackerConfigIsBasketball: config.isBasketball === true };
+  }
+  if (existingEvent?.statTrackerConfigId === statTrackerConfigId && existingEvent.statTrackerConfigLabel) {
+    return {
+      statTrackerConfigLabel: existingEvent.statTrackerConfigLabel,
+      statTrackerConfigBaseType: existingEvent.statTrackerConfigBaseType || '',
+      statTrackerConfigExists: existingEvent.statTrackerConfigExists || false,
+      statTrackerConfigIsBasketball: existingEvent.statTrackerConfigIsBasketball || false
+    };
+  }
+  return { statTrackerConfigLabel: 'Tracker config assigned', statTrackerConfigBaseType: '', statTrackerConfigExists: false, statTrackerConfigIsBasketball: false };
 }
 
 function isUpcomingTeamDetailEvent(event: TeamDetailEvent, now = Date.now()) {
@@ -1257,9 +1283,10 @@ function ScheduleTab({
   const events = useMemo(
     () =>
       buildTeamSchedulePreviewEvents(authoritativeEvents || [], modelEvents, model.team.id, Date.now(), {
-        includeModelOnlyEvents: authoritativeEvents === null || schedulePartial
+        includeModelOnlyEvents: authoritativeEvents === null || schedulePartial,
+        statTrackerConfigs: model.statTrackerConfigs
       }),
-    [authoritativeEvents, model.team.id, modelEvents, schedulePartial]
+    [authoritativeEvents, model.statTrackerConfigs, model.team.id, modelEvents, schedulePartial]
   );
   const reminderPreviewLoader = useMemo(() => createStaffRsvpReminderPreviewLoader(), []);
 
