@@ -1538,7 +1538,8 @@ service cloud.firestore {
                'checkoutCurrency',
                'checkoutCreatedAt',
                'checkoutAttemptToken',
-               'publicCheckoutCapabilityHash'
+               'publicCheckoutCapabilityHash',
+               'paymentReminder'
              ]);
     }
 
@@ -1558,7 +1559,8 @@ service cloud.firestore {
                'checkoutCurrency',
                'checkoutCreatedAt',
                'checkoutAttemptToken',
-               'publicCheckoutCapabilityHash'
+               'publicCheckoutCapabilityHash',
+               'paymentReminder'
              ]);
     }
 
