@@ -163,6 +163,8 @@ describe('parent coverage cleanup execution', () => {
 
     it('reloads and verifies every generic or control cleanup postcondition', () => {
         expect(runnerSource).toContain('assertCleanupClickPersisted(page, target');
+        expect(runnerSource).toContain("name: 'Revoke link', exact: true");
+        expect(runnerSource).toContain('app-card');
         expect(runnerSource).toContain('assertCleanupGroupPersisted(');
         expect(runnerSource).toContain('cleanupGroupHasStateCommit(step)');
         expect(runnerSource).toContain('pendingCleanupTargets.set(pendingKey, pending)');
