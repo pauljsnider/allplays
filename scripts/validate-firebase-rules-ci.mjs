@@ -1058,6 +1058,26 @@ export function validateFirebaseRulesCi() {
     assertIncludes(firestoreRules, 'data.senderEmail.lower() == request.auth.token.email.lower()', 'Nested chat sender email binding');
     assertIncludes(firestoreRules, "data.recipientIds == conversationData.get('participantIds', [])", 'Nested chat conversation participant binding');
     assertIncludes(firestoreRules, 'isNestedChatMessageCreateValid(', 'Nested chat create rules');
+    const familyShareTokensRules = extractMatchBlock(firestoreRules, 'match /familyShareTokens/{tokenId}');
+    assertIncludes(
+        familyShareTokensRules,
+        'allow get: if (isSignedIn() && resource.data.ownerUserId == request.auth.uid) ||\n                    isGlobalAdmin();',
+        'Family Share token owner/admin-only get rules'
+    );
+    assertIncludes(
+        familyShareTokensRules,
+        'allow list: if (isSignedIn() && resource.data.ownerUserId == request.auth.uid) ||\n                     isGlobalAdmin();',
+        'Family Share token owner/admin-only list rules'
+    );
+    if (familyShareTokensRules.includes("resource.data.get('active'")) {
+        throw new Error('Family Share token rules must not permit anonymous reads of active token documents.');
+    }
+    const packageJson = JSON.parse(readText('package.json'));
+    assertIncludes(
+        String(packageJson.scripts?.['test:storage-rules:ci'] || ''),
+        'tests/unit/family-share-token-rules.test.js',
+        'Family Share rules emulator test inclusion'
+    );
 
     validateProductionDeployCommand(deployProd);
     assertIncludes(
