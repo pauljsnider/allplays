@@ -8,6 +8,20 @@ import { resolveZip } from '../lib/utils';
 
 type PendingSearchMode = 'browse' | 'search';
 
+export function formatPublicTeamGroupHeading(location?: string | null) {
+  const trimmed = String(location || '').trim();
+  if (!trimmed) return 'Location not listed';
+  const resolved = resolveZip(trimmed);
+  // A bare ZIP label reads like the search was a ZIP search (#5418). Say what it is: where the team is based.
+  return resolved.startsWith('ZIP: ') ? `Teams based in ZIP ${resolved.slice(5)}` : `Teams based in ${resolved}`;
+}
+
+export function formatPublicTeamResultsSummary(count: number, searchText?: string | null) {
+  const query = String(searchText || '').trim();
+  const noun = `team${count === 1 ? '' : 's'}`;
+  return query ? `${count} ${noun} matching "${query}"` : `${count} public ${noun}`;
+}
+
 function publicTeamRequestKey(searchText?: string | null) {
   const trimmedSearchText = searchText?.trim();
   return trimmedSearchText ? `search:${trimmedSearchText}` : 'browse';
@@ -194,8 +208,7 @@ export function PublicTeamSearch({
   const groupedTeams = useMemo(() => {
     const groups: Record<string, ParentHomeTeam[]> = {};
     publicTeams.forEach(team => {
-      // Use resolveZip for grouping, fall back to 'Unknown Location'
-      const resolvedLocation = team.location ? resolveZip(team.location) : 'Unknown Location';
+      const resolvedLocation = formatPublicTeamGroupHeading(team.location);
       if (!groups[resolvedLocation]) {
         groups[resolvedLocation] = [];
       }
@@ -290,6 +303,7 @@ export function PublicTeamSearch({
         <Status tone="error" message={error} />
       ) : Object.keys(groupedTeams).length ? (
         <div className="space-y-4">
+          <p className="text-sm font-bold text-gray-700" aria-live="polite">{formatPublicTeamResultsSummary(publicTeams.length, activeSearchQuery)}</p>
           {Object.entries(groupedTeams).map(([location, teams]) => (
             <div key={location} className="space-y-2">
               <h3 className="text-lg font-black text-gray-950">{location}</h3>
