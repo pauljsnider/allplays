@@ -58,7 +58,8 @@ describe('authoritative household access revocation', () => {
             rules.indexOf('match /householdInvites/{inviteId}')
         );
 
-        expect(familyMembershipBlock).toContain('isFamilyMembershipInviteMetadataUpdate');
+        expect(familyMembershipBlock).toContain('allow create: if false;');
+        expect(familyMembershipBlock).not.toContain('isFamilyMembershipInviteMetadataUpdate');
         expect(familyMembershipBlock).toContain('isFamilyMembershipAcceptance');
         expect(familyMembershipBlock).not.toContain('isFamilyMembershipRemoval');
         expect(rules).not.toContain('function isFamilyMembershipRemoval');
