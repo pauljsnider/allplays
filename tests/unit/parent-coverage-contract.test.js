@@ -1061,8 +1061,10 @@ describe('parent coverage contract boundary', () => {
             workflowId: 'P22', title: catalog.workflows[21].title, actors: ['primary', 'peer'],
             mutatesProduction: true, cleanupRequired: true,
             steps: [
+                { action: 'goto', actor: 'peer', route: '/schedule/{TEAM_ID}/{EVENT_ID}?section=rideshare' },
                 { action: 'click', actor: 'peer', target: button('Request spot'), mutationId: 'ride-request', scope: '{RUN_MARKER}', commitMutation: true },
-                { action: 'expectText', actor: 'primary', target: { kind: 'text', name: 'Ride request pending', exact: true }, value: 'pending' },
+                { action: 'goto', actor: 'primary', route: '/schedule/{TEAM_ID}/{EVENT_ID}?section=rideshare' },
+                { action: 'expectText', actor: 'primary', target: { kind: 'text', name: 'Requests', exact: true }, value: 'pending' },
                 { action: 'click', actor: 'primary', target: button('Confirm'), mutationId: 'ride-request', scope: '{RUN_MARKER}', commitMutation: true },
                 { action: 'expectText', actor: 'peer', target: { kind: 'text', name: 'confirmed', exact: false }, value: 'confirmed' }
             ],
@@ -1072,9 +1074,27 @@ describe('parent coverage contract boundary', () => {
         });
         expect(validateContract(ride, catalog, 'P22').workflowId).toBe('P22');
 
+        expect(validateContract({
+            ...ride,
+            steps: [
+                ride.steps[0],
+                { action: 'click', actor: 'peer', target: button('Rideshare') },
+                ...ride.steps.slice(1)
+            ]
+        }, catalog, 'P22').workflowId).toBe('P22');
+
+        const missingSection = {
+            ...ride,
+            steps: ride.steps.map((step) => step.action === 'goto'
+                ? { ...step, route: '/schedule/{TEAM_ID}/{EVENT_ID}' }
+                : step)
+        };
+        expect(() => validateContract(missingSection, catalog, 'P22'))
+            .toThrow(/ordered trusted P22 peer goto workflow behavior/);
+
         const staleRequest = {
             ...ride,
-            steps: ride.steps.map((step, index) => index === 0
+            steps: ride.steps.map((step) => step.target?.name === 'Request spot'
                 ? { ...step, target: button('Request ride') }
                 : step)
         };
@@ -1083,7 +1103,7 @@ describe('parent coverage contract boundary', () => {
 
         const staleDecision = {
             ...ride,
-            steps: ride.steps.map((step, index) => index === 2
+            steps: ride.steps.map((step) => step.target?.name === 'Confirm'
                 ? { ...step, target: button('Approve') }
                 : step)
         };
@@ -1092,7 +1112,7 @@ describe('parent coverage contract boundary', () => {
 
         const staleOutcome = {
             ...ride,
-            steps: ride.steps.map((step, index) => index === 3
+            steps: ride.steps.map((step) => step.actor === 'peer' && step.action === 'expectText'
                 ? { ...step, target: { kind: 'text', name: 'Approved', exact: true }, value: 'Approved' }
                 : step)
         };
