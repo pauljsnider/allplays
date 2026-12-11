@@ -18,6 +18,7 @@ const serviceMocks = vi.hoisted(() => ({
     loadTeamRegistrationRosterPlayers: vi.fn(),
     rejectTeamRegistrationForApp: vi.fn(),
     submitOfflineRegistration: vi.fn(),
+    updateRegistrationScreeningForApp: vi.fn(),
 }));
 
 const publicActionMocks = vi.hoisted(() => ({

@@ -19,6 +19,7 @@ const parentRegistrationsServiceMocks = vi.hoisted(() => ({
   extendTeamRegistrationOfferForApp: vi.fn(),
   rejectTeamRegistrationForApp: vi.fn(),
   cancelRegistrationCheckout: vi.fn(),
+  updateRegistrationScreeningForApp: vi.fn(),
 }));
 
 const publicActionsMocks = vi.hoisted(() => ({
