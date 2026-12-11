@@ -56,7 +56,8 @@ const accessServiceMocks = vi.hoisted(() => ({
     loadParentAccessTeam: vi.fn(),
     discoverParentAccessTeams: vi.fn(),
     loadParentAccessPlayers: vi.fn(),
-    submitParentAccessRequest: vi.fn()
+    submitParentAccessRequest: vi.fn(),
+    cancelParentAccessRequest: vi.fn()
 }));
 
 const inviteRedemptionMocks = vi.hoisted(() => ({
