@@ -292,7 +292,8 @@ function createEnvironment(initialState, overrides = {}) {
         'photo-upload',
         'save-btn',
         'add-default-assignment-btn',
-        'default-assignment-rows'
+        'default-assignment-rows',
+        'excludePlayingTime'
     ];
 
     const elements = new Map(ids.map((id) => [id, new MockElement(id)]));
@@ -314,6 +315,7 @@ function createEnvironment(initialState, overrides = {}) {
     elements.get('standingsPointTie').value = '1';
     elements.get('standingsPointLoss').value = '0';
     elements.get('isPublic').checked = true;
+    elements.get('excludePlayingTime').checked = false;
     elements.get('streamAccessMode').value = 'admins';
     elements.get('diamond-team-setup').classList.add('hidden');
     elements.get('diamond-team-setup-options').classList.add('hidden');
@@ -2425,6 +2427,45 @@ describe('edit team admin access persistence', () => {
                 twoTeamTiebreakers: ['head_to_head', 'wins'],
                 multiTeamTiebreakers: ['group_head_to_head', 'goals_for', 'fewest_goals_allowed']
             });
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it('loads and persists the excludePlayingTime toggle on edit-team.html', async () => {
+        const initialState = {
+            currentUser: { uid: 'owner-1', email: 'owner@example.com' },
+            team: {
+                id: 'team-1',
+                ownerId: 'owner-1',
+                name: 'Sun Devils',
+                description: 'Youth basketball',
+                sport: 'Basketball',
+                notificationEmail: 'notify@example.com',
+                leagueUrl: '',
+                zip: '66209',
+                isPublic: true,
+                excludePlayingTime: true,
+                adminEmails: []
+            },
+            updateCalls: []
+        };
+
+        const env = await bootEditTeam(initialState);
+        try {
+            expect(env.elements.get('excludePlayingTime').checked).toBe(true);
+
+            env.elements.get('excludePlayingTime').checked = false;
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(env.state.updateCalls).toHaveLength(1);
+            expect(env.state.updateCalls[0].teamData.excludePlayingTime).toBe(false);
+
+            env.elements.get('excludePlayingTime').checked = true;
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(env.state.updateCalls).toHaveLength(2);
+            expect(env.state.updateCalls[1].teamData.excludePlayingTime).toBe(true);
         } finally {
             env.cleanup();
         }

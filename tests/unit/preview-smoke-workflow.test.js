@@ -58,6 +58,15 @@ describe('preview-smoke CI workflow', () => {
         expect(shouldRun(['docs/testing.md', 'functions/index.js'])).toBe(false);
         expect(shouldRun(['spec/league-platform/README.md'])).toBe(false);
         expect(shouldRun([
+            '.agents/skills/allplays-rules-rollout/SKILL.md',
+            '.agents/rules/react-app.md',
+            '.claude/skills/allplays-rules-rollout',
+            '.amazonq/rules/allplays.md',
+            'apps/app/AGENTS.md',
+            'apps/app/CLAUDE.md',
+            'services/chatgpt-mcp/AGENTS.md'
+        ])).toBe(false);
+        expect(shouldRun([
             'scripts/parent-coverage-contract.mjs',
             'tests/unit/parent-coverage-contract.test.js'
         ])).toBe(false);
