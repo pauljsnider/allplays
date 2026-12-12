@@ -758,3 +758,53 @@ test('persists an opponent foul across refresh and removes it cleanly after resu
     await expect(refreshedOpponentCard).toContainText('FLS 0');
     await expect(page.locator('#log-mobile')).not.toContainText(`Opp ${opponentName} FOULS +1`);
 });
+
+test('queues named substitutions in either direction and removes a single swap', async ({ page, baseURL }) => {
+    const defaults = createScenario();
+    await seedScenario(page, baseURL, createScenario({
+        game: { ...defaults.game, liveLineup: { onCourt: ['p1', 'p3'], bench: ['p2', 'p4'] } },
+        players: [
+            ...defaults.players,
+            { id: 'p3', name: 'Pat Reed', number: '3' },
+            { id: 'p4', name: 'Sam Brooks', number: '' }
+        ]
+    }));
+
+    await loadTracker(page, baseURL);
+    await page.locator('#sub-open').click();
+    await page.getByRole('button', { name: 'Queue Multiple' }).click();
+
+    const confirm = page.locator('#confirm-sub-mobile');
+    const court = (id) => page.locator(`#sub-out-mobile [data-sub-out="${id}"]`);
+    const bench = (id) => page.locator(`#sub-in-mobile [data-sub-in="${id}"]`);
+    const queue = page.locator('#queue-list-mobile');
+
+    await expect(confirm).toBeDisabled();
+    await bench('p2').click();
+    await expect(page.locator('#sub-hint-mobile')).toContainText('who comes out');
+    await court('p1').click();
+    await expect(queue).toContainText('OUT #3 Ava Cole → IN #5 Mia Diaz');
+    await expect(court('p1')).toHaveCount(0);
+    await expect(bench('p2')).toHaveCount(0);
+    await expect(confirm).toHaveText('Make Swap (1)');
+    await expect(confirm).toBeEnabled();
+
+    await court('p3').click();
+    await bench('p4').click();
+    await expect(queue).toContainText(/OUT #3 Pat Reed → IN .*Sam Brooks/);
+    await expect(confirm).toHaveText('Make Swap (2)');
+
+    await queue.getByRole('button', { name: /remove swap.*Ava Cole/i }).click();
+    await expect(queue).not.toContainText('Ava Cole');
+    await expect(queue).toContainText('Sam Brooks');
+    await expect(court('p1')).toBeVisible();
+    await expect(bench('p2')).toBeVisible();
+    await expect(court('p3')).toHaveCount(0);
+    await expect(bench('p4')).toHaveCount(0);
+    await expect(confirm).toHaveText('Make Swap (1)');
+
+    await page.getByRole('button', { name: 'Clear All' }).click();
+    await expect(confirm).toBeDisabled();
+    await expect(court('p3')).toBeVisible();
+    await expect(bench('p4')).toBeVisible();
+});
