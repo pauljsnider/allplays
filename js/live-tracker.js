@@ -1,5 +1,5 @@
 import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } from './stat-leaderboards.js?v=4';
-import { getLiveStatsEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
+import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { persistLiveAggregateSnapshot, persistLiveEpochWrites, resetLiveTrackerData } from './live-aggregate-persistence.js?v=4';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
@@ -62,6 +62,7 @@ let state = {
   period: getDefaultLivePeriod(),
   clock: 0,
   running: false,
+  clockStarted: false,
   lastTick: null,
   home: 0,
   away: 0,
@@ -170,6 +171,8 @@ function buildLocalTrackerStateSnapshot() {
       period: state.period,
       clock: state.clock,
       running: state.running,
+      clockStarted: state.clockStarted,
+      liveStatsEpoch: getLiveStatsEpoch(currentGame),
       home: state.home,
       away: state.away,
       starters: [...state.starters],
@@ -191,6 +194,7 @@ function buildLocalTrackerStateSnapshot() {
 
 function hasLocalTrackerStateToPersist() {
   return (
+    state.clockStarted ||
     state.clock > 0 ||
     state.home > 0 ||
     state.away > 0 ||
@@ -404,6 +408,7 @@ const els = {
   videoTimestampStatus: q('#video-timestamp-status'),
   onCourtCount: q('#on-court-count-mobile'),
   startStop: q('#start-stop'),
+  scoringLockedHint: q('#scoring-locked-hint'),
   undoMini: q('#undo-mini'),
   periodButtons: q('#period-buttons'),
   preTab: q('#pre-game-tab'),
@@ -786,8 +791,17 @@ function statPill(label, val) {
   return `<div class="bg-sand rounded-lg py-1">${label} <span class="font-display text-sm">${val}</span></div>`;
 }
 
+function updateScoringAvailability() {
+  els.scoringLockedHint?.classList.toggle('hidden', state.clockStarted);
+  for (const panel of [els.livePlayers, els.oppCards]) {
+    panel?.querySelectorAll('button.stat-btn').forEach(button => {
+      button.disabled = !state.clockStarted;
+    });
+  }
+}
+
 function statBtn(id, key, delta, label) {
-  return `<button class="stat-btn bg-slate text-white rounded-lg py-1" data-stat="${key}" data-delta="${delta}" data-player="${id}">${label}</button>`;
+  return `<button class="stat-btn bg-slate text-white rounded-lg py-1" data-stat="${key}" data-delta="${delta}" data-player="${id}"${state.clockStarted ? '' : ' disabled'}>${label}</button>`;
 }
 
 function renderBench(forceShow = false) {
@@ -1089,7 +1103,7 @@ function addSelectedOpponentRoster() {
 }
 
 function oppBtn(id, key, delta, label) {
-  return `<button class="stat-btn bg-red-600 text-white rounded-lg py-1" data-opp="${id}" data-opp-stat data-stat="${key}" data-delta="${delta}">${label}</button>`;
+  return `<button class="stat-btn bg-red-600 text-white rounded-lg py-1" data-opp="${id}" data-opp-stat data-stat="${key}" data-delta="${delta}"${state.clockStarted ? '' : ' disabled'}>${label}</button>`;
 }
 
 function renderFairness() {
@@ -2165,7 +2179,7 @@ async function startStop() {
     syncClockToGameDoc();
   } else {
     // If no local activity yet, check for existing tracked data and offer to clear
-    const hasLocalActivity = state.clock > 0 || state.home > 0 || state.away > 0 || (state.log && state.log.length > 0);
+    const hasLocalActivity = state.clockStarted || state.clock > 0 || state.home > 0 || state.away > 0 || state.log.length > 0;
     if (!hasLocalActivity && currentTeamId && currentGameId) {
       const eventsSnap = await getDocs(collection(db, `teams/${currentTeamId}/games/${currentGameId}/events`));
       if (eventsSnap.size > 0) {
@@ -2227,6 +2241,8 @@ async function startStop() {
     }));
     state.lastTick = performance.now();
     state.tick = setInterval(tick, 500);
+    state.clockStarted = true;
+    updateScoringAvailability();
   }
   persistLocalTrackerState();
 }
@@ -2347,11 +2363,7 @@ function applyPeriodButtons() {
 }
 
 function addStat(id, key, delta) {
-  // Prevent stat tracking before game starts
-  if (!state.running && state.clock === 0) {
-    alert('Please start the game timer before recording stats.');
-    return;
-  }
+  if (!state.clockStarted) return;
   const logText = `#${getNum(id)} ${key.toUpperCase()} +${delta}`;
   saveHistory(logText);
   state.stats[id][key] += delta;
@@ -2384,10 +2396,7 @@ function addStat(id, key, delta) {
 function addOppStat(id, key, delta) {
   const opp = state.opp.find(o => o.id === id);
   if (!opp) return;
-  if (!state.running && state.clock === 0) {
-    alert('Please start the game timer before recording stats.');
-    return;
-  }
+  if (!state.clockStarted) return;
   const logText = `Opp ${opp.name} ${key.toUpperCase()} +${delta}`;
   saveHistory(logText);
   opp.stats[key] += delta;
@@ -3093,6 +3102,7 @@ async function init() {
     state.period = getDefaultLivePeriod({ game, team, config: currentConfig });
     state.clock = 0;
     state.running = false;
+    state.clockStarted = false;
     state.lastTick = null;
     const scorePair = getTeamScorePair(game);
     state.home = scorePair.teamScore || 0;
@@ -3312,6 +3322,22 @@ async function init() {
       }));
     }
 
+    if (shouldResume) {
+      const saved = persistedLocalTrackerState?.state;
+      const currentEpoch = getLiveStatsEpoch(currentGame);
+      const savedClockStarted = (saved?.liveStatsEpoch ?? '') === currentEpoch &&
+        (saved?.clockStarted === true || saved?.running === true || Number(saved?.clock) > 0);
+      const persistedClockStarted = currentGame.liveClockRunning === true ||
+        Number(currentGame.liveClockMs ?? currentGame.gameClockMs ?? currentGame.clock) > 0;
+      // A zero-time pause is still a started game. A schedule status, lineup
+      // change, or period selected before tip-off is not evidence of a start.
+      const startedEvent = resumedLiveEvents.some(event =>
+        liveStatsMatchEpoch(event, currentGame) &&
+        (event.type === 'clock_start' || event.type === 'clock_pause' || Number(event.gameClockMs) > 0)
+      );
+      state.clockStarted = savedClockStarted || persistedClockStarted || startedEvent;
+    }
+
     if (shouldResume && state.log.length === 0 && resumedLiveEventLog.length > 0) {
       state.log = resumedLiveEventLog;
       state.scoreLogIsComplete = true;
@@ -3344,6 +3370,7 @@ async function init() {
     setTab('live');
     setPeriod(state.period);
     renderAll();
+    updateScoringAvailability();
     renderVideoTimestampStatus();
     renderQueue();
     attachEvents();

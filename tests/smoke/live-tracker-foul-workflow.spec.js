@@ -486,6 +486,74 @@ test.beforeEach(async ({ page }) => {
     await installModuleMocks(page);
 });
 
+test('unlocks basketball scoring at first clock start and keeps it unlocked through a quarter break', async ({ page, baseURL }) => {
+    await seedScenario(page, baseURL, createScenario());
+    await loadTracker(page, baseURL);
+
+    const homePoints = page.locator('#live-players button[data-stat="pts"][data-delta="2"]');
+    const homeFoul = page.locator('#live-players button[data-stat="fouls"]');
+    const awayPoints = page.locator('#opp-cards-mobile button[data-stat="pts"][data-delta="2"]').first();
+    const awayFoul = page.locator('#opp-cards-mobile button[data-stat="fouls"]').first();
+
+    for (const button of [homePoints, homeFoul, awayPoints, awayFoul]) {
+        await expect(button).toBeDisabled();
+        await button.dispatchEvent('click');
+    }
+    await expect(page.locator('#scoring-locked-hint')).toBeVisible();
+    await expect(page.locator('#score-line')).toHaveText('0 — 0');
+    await expect(page.locator('#log-mobile')).not.toContainText(/PTS|FOULS/);
+
+    await page.locator('#start-stop').click();
+    await expect(page.locator('#scoring-locked-hint')).toBeHidden();
+    await expect(homePoints).toBeEnabled();
+    await expect(homeFoul).toBeEnabled();
+    await page.locator('#start-stop').click();
+    await page.locator('[data-period="Q2"]').click();
+    await expect(page.locator('#start-stop')).toHaveText('Start');
+
+    await homePoints.click();
+    await page.locator('#opponents-tab').click();
+    await expect(awayFoul).toBeEnabled();
+    await awayPoints.click();
+    await expect(page.locator('#score-line')).toHaveText('2 — 2');
+});
+
+test('restores an older started basketball game paused at zero even without local state', async ({ page, baseURL }) => {
+    const scenario = createScenario();
+    scenario.game.liveStatus = 'live';
+    scenario.game.liveClockPeriod = 'Q1';
+    scenario.game.liveClockMs = 0;
+    scenario.game.liveClockRunning = false;
+    scenario.liveEvents = {
+        start: { type: 'clock_start', period: 'Q1', gameClockMs: 0, createdAt: 1000 },
+        pause: { type: 'clock_pause', period: 'Q1', gameClockMs: 0, createdAt: 1001 }
+    };
+    await seedScenario(page, baseURL, scenario);
+    await loadTracker(page, baseURL);
+
+    await expect(page.locator('#start-stop')).toHaveText('Start');
+    await expect(page.locator('#scoring-locked-hint')).toBeHidden();
+    const homeFoul = page.locator('#live-players button[data-stat="fouls"]');
+    await homeFoul.click();
+    await expect(page.locator('#log-mobile')).toContainText('FOULS +1');
+});
+
+test('does not treat the live status or pre-tip period selection as a started clock', async ({ page, baseURL }) => {
+    const scenario = createScenario();
+    scenario.game.liveStatus = 'live';
+    scenario.game.liveClockPeriod = 'Q2';
+    scenario.game.liveClockMs = 0;
+    scenario.game.liveClockRunning = false;
+    scenario.liveEvents = {
+        period: { type: 'period_change', period: 'Q2', gameClockMs: 0, createdAt: 1000 }
+    };
+    await seedScenario(page, baseURL, scenario);
+    await loadTracker(page, baseURL);
+
+    await expect(page.locator('#scoring-locked-hint')).toBeVisible();
+    await expect(page.locator('#live-players button[data-stat="fouls"]')).toBeDisabled();
+});
+
 test('adds a home foul through the live tracker and removes it from the log without changing score', async ({ page, baseURL }) => {
     await seedScenario(page, baseURL, createScenario({
         aggregatedStats: {

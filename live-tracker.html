@@ -44,6 +44,7 @@
     .card { background: rgba(255,255,255,0.94); backdrop-filter: blur(8px); }
     .pill { border-radius: 999px; }
     .stat-btn { touch-action: manipulation; }
+    .stat-btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .grid-cols-auto { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
     .grid-cols-periods { grid-template-columns: repeat(auto-fit, minmax(56px, 1fr)); }
     @keyframes pulse-live { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
@@ -88,6 +89,7 @@
           <button class="pill px-3 py-2 text-xs font-semibold bg-accent text-white" id="undo-mini">↶ Undo</button>
         </div>
       </div>
+      <p id="scoring-locked-hint" class="text-xs text-slate-500">Start the game clock to unlock scoring and stats.</p>
       <!-- Periods row (compact) -->
       <div id="period-buttons" class="grid grid-cols-periods gap-1 text-center text-[11px]"></div>
       <!-- Actions row -->
@@ -355,6 +357,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/live-tracker.js?v=443343"></script>
+  <script type="module" src="js/live-tracker.js?v=443345"></script>
 </body>
 </html>
