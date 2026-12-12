@@ -1,29 +1,52 @@
 import { expect, test } from '@playwright/test';
 import { assertPageBootsWithoutFatalErrors } from './helpers/boot-path.js';
 
-async function installHomepageModuleMocks(page) {
+async function installHomepageModuleMocks(page, { authenticatedUser = null, holdAuthenticatedUser = false, holdDiscovery = false } = {}) {
     await page.route('**/*', async (route) => {
         const url = new URL(route.request().url());
-        if (url.pathname.endsWith('/js/auth.js')) {
+        if (url.hostname === 'cdn.tailwindcss.com') {
             await route.fulfill({
                 contentType: 'application/javascript',
                 body: `
-                    export function checkAuth(callback) { callback(null); }
-                    export function getRedirectUrl() { return 'dashboard.html'; }
+                    window.tailwind = { config: {} };
+                    document.head.insertAdjacentHTML('beforeend', '<style>.hidden{display:none!important}@media(min-width:768px){.md\\\\:flex{display:flex!important}.md\\\\:hidden{display:none!important}}@media(max-width:767px){.md\\\\:flex{display:none!important}}</style>');
                 `
             });
             return;
         }
 
-        if (url.pathname.endsWith('/js/utils.js')) {
+        if (url.pathname.endsWith('/js/auth.js')) {
             await route.fulfill({
                 contentType: 'application/javascript',
                 body: `
-                    function toDate(value) { return value?.toDate ? value.toDate() : new Date(value); }
-                    export function renderHeader(container) { if (container) container.textContent = 'guest'; }
-                    export function formatDate(value) { return toDate(value).toLocaleDateString('en-US', { timeZone: 'UTC' }); }
-                    export function formatTime(value) { return toDate(value).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }); }
+                    export function checkAuth(callback) {
+                        const user = ${JSON.stringify(authenticatedUser)};
+                        if (${holdAuthenticatedUser}) {
+                            window.__releaseHomepageAuth = () => setTimeout(() => callback(user), 0);
+                            return;
+                        }
+                        callback(user);
+                    }
+                    export function getRedirectUrl(user) {
+                        return user?.parentOf?.length ? 'parent-dashboard.html' : 'dashboard.html';
+                    }
                 `
+            });
+            return;
+        }
+
+        if (url.pathname.endsWith('/js/telemetry.js')) {
+            await route.fulfill({
+                contentType: 'application/javascript',
+                body: 'export function trackEvent() {}'
+            });
+            return;
+        }
+
+        if (url.pathname.endsWith('/js/global-search.js')) {
+            await route.fulfill({
+                contentType: 'application/javascript',
+                body: 'export function setupHeaderSearch() {}'
             });
             return;
         }
@@ -33,6 +56,11 @@ async function installHomepageModuleMocks(page) {
                 contentType: 'application/javascript',
                 body: `
                     export async function getPublicHomepageGames() {
+                        if (${holdDiscovery}) {
+                            await new Promise((resolve) => {
+                                window.__releaseHomepageDiscovery = resolve;
+                            });
+                        }
                         return {
                           partial: true,
                           partialCategories: ['live', 'replays'],
@@ -123,3 +151,73 @@ test('homepage resolves live/upcoming and replay discovery cards', async ({ page
     await expect(page.locator('#past-games-list')).toContainText('Some recent replays may be missing.');
     await expect(page.locator('#past-games-list a[href="live-game-overlay.html?teamId=smoke-team-replay&gameId=smoke-replay-1&replay=true"]')).toHaveCount(1);
 });
+
+
+test('homepage hydrates parent header and hero CTA after asynchronous auth', async ({ page, baseURL }) => {
+    await installHomepageModuleMocks(page, {
+        authenticatedUser: {
+            uid: 'parent-smoke',
+            parentOf: [{ teamId: 'smoke-team-live', playerId: 'smoke-player-1' }]
+        },
+        holdAuthenticatedUser: true
+    });
+
+    await page.goto(new URL('/', baseURL).toString(), { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.__releaseHomepageAuth === 'function');
+
+    await expect(page.locator('#nav-signin-desktop')).toBeVisible();
+    await expect(page.locator('#nav-cta-desktop')).toHaveText('Get Started');
+    await expect(page.locator('#hero-cta')).toHaveText('Request Access');
+
+    await page.evaluate(() => window.__releaseHomepageAuth());
+
+    await expect(page.locator('#hero-cta')).toHaveText('Go to Dashboard');
+    await expect(page.locator('#hero-cta')).toHaveAttribute('href', 'parent-dashboard.html');
+    await expect(page.locator('#nav-my-players-desktop')).toBeVisible();
+    await expect(page.locator('#nav-my-players-mobile')).not.toHaveClass(/\bhidden\b/);
+    await expect(page.locator('#nav-signin-desktop')).toBeHidden();
+    await expect(page.locator('#nav-signin-mobile')).toBeHidden();
+    await expect(page.locator('#nav-cta-desktop')).toBeHidden();
+    await expect(page.locator('#nav-cta-mobile')).toBeHidden();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator('#mobile-menu-btn').click();
+    await expect(page.locator('#nav-my-players-mobile')).toBeVisible();
+});
+
+for (const role of [
+    { name: 'coach', user: { uid: 'coach-smoke', coachOf: ['smoke-team-live'] }, adminHref: null },
+    { name: 'admin', user: { uid: 'admin-smoke', isAdmin: true }, adminHref: 'admin.html' }
+]) {
+    test(`homepage keeps ${role.name} destinations after discovery loading`, async ({ page, baseURL }) => {
+        await installHomepageModuleMocks(page, {
+            authenticatedUser: role.user,
+            holdAuthenticatedUser: true,
+            holdDiscovery: true
+        });
+
+        await page.goto(new URL('/', baseURL).toString(), { waitUntil: 'domcontentloaded' });
+        await page.waitForFunction(() => typeof window.__releaseHomepageAuth === 'function');
+        await page.waitForFunction(() => typeof window.__releaseHomepageDiscovery === 'function');
+        await page.evaluate(() => window.__releaseHomepageAuth());
+
+        await expect(page.locator('#hero-cta')).toHaveAttribute('href', 'dashboard.html');
+        await expect(page.locator('#nav-my-teams-desktop')).toBeVisible();
+        await expect(page.locator('#live-games-list')).toContainText('Loading games...');
+        if (role.adminHref) {
+            await expect(page.locator('#nav-cta-desktop')).toHaveText('Admin Dashboard');
+            await expect(page.locator('#nav-cta-desktop')).toHaveAttribute('href', role.adminHref);
+        }
+
+        await page.evaluate(() => window.__releaseHomepageDiscovery());
+        await expect(page.locator('#live-games-list')).not.toContainText('Loading games...', { timeout: 15000 });
+        await expect(page.locator('#hero-cta')).toHaveAttribute('href', 'dashboard.html');
+        await expect(page.locator('#nav-my-teams-desktop')).toBeVisible();
+        await expect(page.locator('#nav-signin-desktop')).toBeHidden();
+        if (role.adminHref) {
+            await expect(page.locator('#nav-cta-desktop')).not.toHaveText('Get Started');
+        } else {
+            await expect(page.locator('#nav-cta-desktop')).toBeHidden();
+        }
+    });
+}

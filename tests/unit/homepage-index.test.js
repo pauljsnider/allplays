@@ -72,6 +72,7 @@ function createGame(overrides = {}) {
 
 async function runHomepage({
     user = null,
+    asyncAuth = false,
     liveGames = [],
     upcomingGames = [],
     replayGames = [],
@@ -89,10 +90,23 @@ async function runHomepage({
         container.textContent = currentUser ? 'signed-in' : 'signed-out';
     });
 
+    let resolveAuthHydration;
+    const authHydration = new Promise((resolveAuth) => {
+        resolveAuthHydration = resolveAuth;
+    });
+
     await initHomepage({
         document,
         checkAuth(callback) {
-            callback(user);
+            const hydrate = () => {
+                callback(user);
+                resolveAuthHydration();
+            };
+            if (asyncAuth) {
+                queueMicrotask(hydrate);
+            } else {
+                hydrate();
+            }
         },
         getRedirectUrl,
         renderHeader,
@@ -124,6 +138,7 @@ async function runHomepage({
             error: vi.fn()
         }
     });
+    await authHydration;
 
     return { elements, renderHeader };
 }
@@ -290,6 +305,26 @@ describe('homepage index workflow', () => {
             uid: 'parent-1',
             parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
         });
+        expect(elements.get('hero-cta').textContent).toBe('Go to Dashboard');
+        expect(elements.get('hero-cta').href).toBe('parent-dashboard.html');
+    });
+
+    it('updates the parent hero CTA from an asynchronous auth callback', async () => {
+        const getRedirectUrl = vi.fn(() => 'parent-dashboard.html');
+        const { elements, renderHeader } = await runHomepage({
+            asyncAuth: true,
+            user: {
+                uid: 'async-parent-1',
+                parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
+            },
+            getRedirectUrl
+        });
+
+        expect(renderHeader).toHaveBeenCalledWith(elements.get('header-container'), {
+            uid: 'async-parent-1',
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
+        });
+        expect(getRedirectUrl).toHaveBeenCalledWith(expect.objectContaining({ uid: 'async-parent-1' }));
         expect(elements.get('hero-cta').textContent).toBe('Go to Dashboard');
         expect(elements.get('hero-cta').href).toBe('parent-dashboard.html');
     });
