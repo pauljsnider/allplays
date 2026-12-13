@@ -187,6 +187,21 @@ test('homepage hydrates parent header and hero CTA after asynchronous auth', asy
     await expect(page.locator('#nav-cta-mobile')).toBeHidden();
 });
 
+async function assertMobileRoleDestinations(page, { adminHref }) {
+    await expect(page.locator('#mobile-menu')).toBeVisible();
+    await expect(page.locator('#nav-my-teams-mobile')).toBeVisible();
+    await expect(page.locator('#nav-my-teams-mobile')).toHaveAttribute('href', 'dashboard.html');
+    await expect(page.locator('#nav-signin-mobile')).toBeHidden();
+
+    if (adminHref) {
+        await expect(page.locator('#nav-cta-mobile')).toBeVisible();
+        await expect(page.locator('#nav-cta-mobile')).toHaveText('Admin Dashboard');
+        await expect(page.locator('#nav-cta-mobile')).toHaveAttribute('href', adminHref);
+    } else {
+        await expect(page.locator('#nav-cta-mobile')).toBeHidden();
+    }
+}
+
 for (const role of [
     { name: 'coach', user: { uid: 'coach-smoke', coachOf: ['smoke-team-live'] }, adminHref: null },
     { name: 'admin', user: { uid: 'admin-smoke', isAdmin: true }, adminHref: 'admin.html' }
@@ -201,11 +216,23 @@ for (const role of [
         await page.goto(new URL('/', baseURL).toString(), { waitUntil: 'domcontentloaded' });
         await page.waitForFunction(() => typeof window.__releaseHomepageAuth === 'function');
         await page.waitForFunction(() => typeof window.__releaseHomepageDiscovery === 'function');
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.locator('#mobile-menu-btn').click();
+        await expect(page.locator('#nav-signin-mobile')).toBeVisible();
+        await expect(page.locator('#nav-my-teams-mobile')).toBeHidden();
+        await expect(page.locator('#nav-cta-mobile')).toBeVisible();
+        await expect(page.locator('#nav-cta-mobile')).toHaveText('Get Started');
+
         await page.evaluate(() => window.__releaseHomepageAuth());
 
         await expect(page.locator('#hero-cta')).toHaveAttribute('href', 'dashboard.html');
-        await expect(page.locator('#nav-my-teams-desktop')).toBeVisible();
         await expect(page.locator('#live-games-list')).toContainText('Loading games...');
+        await page.locator('#mobile-menu-btn').click();
+        await assertMobileRoleDestinations(page, role);
+
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await expect(page.locator('#nav-my-teams-desktop')).toBeVisible();
         if (role.adminHref) {
             await expect(page.locator('#nav-cta-desktop')).toHaveText('Admin Dashboard');
             await expect(page.locator('#nav-cta-desktop')).toHaveAttribute('href', role.adminHref);
@@ -223,5 +250,8 @@ for (const role of [
         } else {
             await expect(page.locator('#nav-cta-desktop')).toBeHidden();
         }
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await assertMobileRoleDestinations(page, role);
     });
 }
