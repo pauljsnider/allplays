@@ -183,6 +183,8 @@ test('homepage hydrates parent header and hero CTA after asynchronous auth', asy
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('#mobile-menu-btn').click();
     await expect(page.locator('#nav-my-players-mobile')).toBeVisible();
+    await expect(page.locator('#nav-signin-mobile')).toBeHidden();
+    await expect(page.locator('#nav-cta-mobile')).toBeHidden();
 });
 
 for (const role of [
@@ -215,7 +217,9 @@ for (const role of [
         await expect(page.locator('#nav-my-teams-desktop')).toBeVisible();
         await expect(page.locator('#nav-signin-desktop')).toBeHidden();
         if (role.adminHref) {
-            await expect(page.locator('#nav-cta-desktop')).not.toHaveText('Get Started');
+            await expect(page.locator('#nav-cta-desktop')).toBeVisible();
+            await expect(page.locator('#nav-cta-desktop')).toHaveText('Admin Dashboard');
+            await expect(page.locator('#nav-cta-desktop')).toHaveAttribute('href', role.adminHref);
         } else {
             await expect(page.locator('#nav-cta-desktop')).toBeHidden();
         }
