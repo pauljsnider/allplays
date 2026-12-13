@@ -95,3 +95,12 @@ describe('mobile store legal and support pages', () => {
         });
     });
 });
+
+describe('support contact reflow', () => {
+    it('allows long support links to wrap without changing the public contact contract', () => {
+        const html = readPage('support.html');
+
+        expect(html).toContain('.card a{overflow-wrap:anywhere}');
+        expect(html).toContain('<a href="mailto:support@allplays.ai">support@allplays.ai</a>');
+    });
+});

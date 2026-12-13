@@ -62,3 +62,34 @@ test('canonical auth entry keeps legal destinations wired', async ({ page }) => 
     await expect(page.getByRole('link', { name: 'Terms' })).toHaveAttribute('href', 'https://allplays.ai/terms.html');
     await expect(page.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', 'https://allplays.ai/privacy.html');
 });
+
+test('support email stays inside its card at narrow viewport and enlarged text', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto(buildUrl(baseURL, '/support.html'), { waitUntil: 'domcontentloaded' });
+
+    const supportEmail = page.getByRole('link', { name: 'support@allplays.ai', exact: true });
+    await expect(supportEmail).toHaveAttribute('href', 'mailto:support@allplays.ai');
+
+    for (const rootTextSize of ['100%', '200%']) {
+        await page.evaluate((fontSize) => {
+            document.documentElement.style.fontSize = fontSize;
+        }, rootTextSize);
+
+        const layout = await page.locator('.card').evaluate((card, email) => {
+            const cardBounds = card.getBoundingClientRect();
+            const emailBounds = email.getBoundingClientRect();
+            return {
+                cardLeft: cardBounds.left,
+                cardRight: cardBounds.right,
+                emailLeft: emailBounds.left,
+                emailRight: emailBounds.right,
+                pageClientWidth: document.documentElement.clientWidth,
+                pageScrollWidth: document.documentElement.scrollWidth
+            };
+        }, await supportEmail.elementHandle());
+
+        expect(layout.emailLeft, `${rootTextSize} email left edge`).toBeGreaterThanOrEqual(layout.cardLeft);
+        expect(layout.emailRight, `${rootTextSize} email right edge`).toBeLessThanOrEqual(layout.cardRight);
+        expect(layout.pageScrollWidth, `${rootTextSize} page width`).toBeLessThanOrEqual(layout.pageClientWidth);
+    }
+});
