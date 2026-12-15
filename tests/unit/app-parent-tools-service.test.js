@@ -28,6 +28,7 @@ const dbMocks = vi.hoisted(() => ({
     getPlayers: vi.fn(),
     getNotificationPreferencesForTeam: vi.fn(),
     getParentTeams: vi.fn(),
+    isTeamActive: vi.fn((team) => team.active !== false),
     getTeamRegistrationForm: vi.fn(),
     getTeam: vi.fn(),
     getUserAccessCodes: vi.fn(),
@@ -281,7 +282,14 @@ beforeEach(() => {
     delete window.ALLPLAYS_TEAM_CALENDAR_FEED_URL;
     authMocks.firebaseAuth.currentUser.getIdToken.mockResolvedValue('firebase-token');
     authMocks.getNativeAuthIdToken.mockResolvedValue('native-token');
-    dbMocks.getUserProfile.mockResolvedValue({});
+    dbMocks.getUserProfile.mockResolvedValue({ parentOf: user.parentOf });
+    dbMocks.getParentTeams.mockImplementation(async (_, { parentOf }) =>
+        parentOf.map(({ teamId }) => ({ id: teamId, active: true }))
+    );
+    firebaseMocks.getDoc.mockImplementation(async ({ id, path }) => {
+        if (path !== 'teams/team-1/players/player-1') throw new Error('Unexpected player path ' + path);
+        return { id, exists: () => true, data: () => ({ name: 'Pat Star' }) };
+    });
     dbMocks.getPlayers.mockResolvedValue([]);
 });
 
@@ -688,11 +696,14 @@ describe('React app parent tools service', () => {
             parentPlayerKeys: ['team-current::player-2'],
             coachOf: []
         });
-        dbMocks.getPlayers.mockImplementation(async (teamId) => (
-            teamId === 'team-revoked'
-                ? [{ id: 'player-1', parents: [{ userId: 'other-parent' }] }]
-                : [{ id: 'player-2', parents: [{ userId: 'parent-1' }] }]
-        ));
+        firebaseMocks.getDoc.mockImplementation(async ({ id, path }) => {
+            const players = {
+                'teams/team-revoked/players/player-1': { parents: [{ userId: 'other-parent' }] },
+                'teams/team-current/players/player-2': { parents: [{ userId: 'parent-1' }] }
+            };
+            if (!players[path]) throw new Error('Unexpected player path ' + path);
+            return { id, exists: () => true, data: () => players[path] };
+        });
         dbMocks.listParentTeamFeeRecipients.mockResolvedValue([]);
         dbMocks.createFamilyShareToken.mockResolvedValue('token-current');
         dbMocks.getTeam.mockResolvedValue({ id: 'team-revoked', name: 'Former Team' });
