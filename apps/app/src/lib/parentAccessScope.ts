@@ -1,19 +1,28 @@
+import { AppServiceError } from './appErrors';
 import type { AuthUser } from './types';
 
-/**
- * Shared parent-scope merging for #5246 (regression of #2525).
- *
- * The Firestore user profile and the in-memory auth user are snapshots of
- * the same parent scope taken at different times. The fresh profile supplies
- * links created after sign-in. When it carries parent-scope fields it is also
- * current revocation evidence: a sign-in-only link must be backed by live
- * parent membership on the player document before it can be retained
- * (#5252). A profile with no parent-scope fields proves nothing, so the
- * sign-in snapshot remains the fallback for legacy/unhydrated records.
- */
+// Access callers cache complete results. Retry the full read, including the
+// profile, so one failed document never becomes a cached negative result.
+export async function withParentAccessRetry<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch {
+    try {
+      return await read();
+    } catch (cause) {
+      throw new AppServiceError('unknown', 'Unable to verify linked players. Please retry.', { cause });
+    }
+  }
+}
+
+export function isActiveParentPlayer(player: unknown): boolean {
+  if (!player || typeof player !== 'object' || Array.isArray(player)) return false;
+  const record = player as Record<string, unknown>;
+  return record.active !== false && record.archived !== true && (!record.status || record.status === 'active');
+}
 
 function compactScopeString(value: unknown) {
-  return String(value || '').trim();
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 export function mergeParentScopeStrings(userValues: unknown, profileValues: unknown): string[] {
@@ -81,15 +90,12 @@ export function profileHasParentScope(profile: Record<string, unknown> | null | 
 }
 
 export function playerListsParent(player: unknown, parentUid: string): boolean {
-  const uid = compactScopeString(parentUid);
-  if (!uid) return false;
-  if (compactScopeString((player as any)?.parentUserId) === uid) return true;
-  if (compactScopeString((player as any)?.guardianUserId) === uid) return true;
-  const parents = Array.isArray((player as any)?.parents) ? (player as any).parents : [];
-  return parents.some((parent: any) => {
-    const candidate = compactScopeString(parent?.userId || parent?.uid || parent?.parentUserId || parent?.accountUserId);
-    return candidate !== '' && candidate === uid;
-  });
+  if (!parentUid || !isActiveParentPlayer(player)) return false;
+  const record = player as Record<string, unknown>;
+  if (record.parentUserId === parentUid || record.guardianUserId === parentUid) return true;
+  return Array.isArray(record.parents) && record.parents.some((parent) =>
+    (parent?.userId || parent?.uid || parent?.parentUserId || parent?.accountUserId) === parentUid
+  );
 }
 
 type MergeParentAccessOptions = {
@@ -103,28 +109,22 @@ export function mergeParentAccessUser(
 ): AuthUser | null {
   if (!user?.uid) return user;
   if (!profile) return user;
-  const authoritativeProfile = profileHasParentScope(profile);
-  const profileLinkKeys = getParentScopeLinkKeys(profile);
-  const validatedSnapshotLinkKeys = options.validatedSnapshotLinkKeys || new Set<string>();
-  const snapshotLinkAllowed = (key: string) => (
-    !authoritativeProfile || profileLinkKeys.has(key) || validatedSnapshotLinkKeys.has(key)
-  );
-  const userParentOf = (Array.isArray(user.parentOf) ? user.parentOf : [])
-    .filter((link) => snapshotLinkAllowed(getParentLinkKey(link)));
-  const userParentPlayerKeys = (Array.isArray(user.parentPlayerKeys) ? user.parentPlayerKeys : [])
-    .filter((value) => {
-      const parsed = parseParentPlayerKey(value);
-      return parsed ? snapshotLinkAllowed(`${parsed.teamId}::${parsed.playerId}`) : false;
-    });
-  const parentOf = mergeParentOfLinks(userParentOf, profile.parentOf);
-  const parentPlayerKeys = mergeParentScopeStrings(userParentPlayerKeys, profile.parentPlayerKeys);
-  const linkedTeamIds = new Set<string>([
-    ...parentOf.map((link) => compactScopeString(link.teamId)),
-    ...parentPlayerKeys.map((value) => parseParentPlayerKey(value)?.teamId || '')
-  ].filter(Boolean));
-  const parentTeamIds = authoritativeProfile
-    ? mergeParentScopeStrings([...linkedTeamIds], profile.parentTeamIds)
-    : mergeParentScopeStrings(user.parentTeamIds, profile.parentTeamIds);
+  const profileKeys = getParentScopeLinkKeys(profile);
+  const profileLinks = getParentScopeLinkKeys({ parentOf: profile.parentOf });
+  const confirmed = options.validatedSnapshotLinkKeys || new Set<string>();
+  const allowed = (key: string) => profileKeys.has(key) || confirmed.has(key);
+  // A player-specific key can outlive active team membership. Never promote
+  // that key, or stale sign-in metadata for it, to household or team access.
+  const userLinks = (Array.isArray(user.parentOf) ? user.parentOf : []).filter((link) => {
+    const key = getParentLinkKey(link);
+    return profileLinks.has(key) || confirmed.has(key);
+  });
+  const parentOf = mergeParentOfLinks(userLinks, profile.parentOf);
+  const parentPlayerKeys = mergeParentScopeStrings(user.parentPlayerKeys, profile.parentPlayerKeys).filter(allowed);
+  const restoredTeams = [...getParentScopeLinkKeys(user)]
+    .filter((key) => confirmed.has(key) && !profileKeys.has(key))
+    .map((key) => parseParentPlayerKey(key)?.teamId);
+  const parentTeamIds = mergeParentScopeStrings(restoredTeams, profile.parentTeamIds);
   return {
     ...user,
     parentOf,
