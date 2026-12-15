@@ -30,8 +30,7 @@ vi.mock('./profileService', async () => {
         loadProfileDocument: profileServiceMocks.loadProfileDocument,
         hydrateParentAccessUser: async (user: any) => {
             if (!user?.uid) return user;
-            const profile = await profileServiceMocks.loadProfileDocument(user.uid).catch(() => null);
-            if (!profile) return user;
+            const profile = await profileServiceMocks.loadProfileDocument(user.uid);
             return mergeParentAccessUser(user, profile);
         }
     };
@@ -51,7 +50,9 @@ describe('loadParentHouseholdInviteModel', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         legacyParentToolsMocks.readFamilyMembers.mockResolvedValue([]);
-        profileServiceMocks.loadProfileDocument.mockResolvedValue({});
+        profileServiceMocks.loadProfileDocument.mockResolvedValue({
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1' }, { teamId: 'team-2', playerId: 'player-2' }]
+        });
     });
 
     it('reads each unique linked player document once and normalizes contacts', async () => {
@@ -190,6 +191,15 @@ describe('createParentHouseholdMemberInvite', () => {
             expect.objectContaining({ teamId: 'team-2', playerId: 'player-2', playerName: 'Will Player' }),
             { existingMembers: [] }
         );
+    });
+
+    it('refuses an uncorroborated household invitation without writing', async () => {
+        profileServiceMocks.loadProfileDocument.mockResolvedValue({});
+        await expect(createParentHouseholdMemberInvite(
+            { uid: 'parent-1', parentOf: [{ teamId: 'team-1', playerId: 'player-1' }] } as any,
+            { playerKey: 'team-1::player-1', email: 'family@example.test', relation: 'Guardian' }
+        )).rejects.toThrow('No linked players are available');
+        expect(legacyParentToolsMocks.addPendingFamilyMember).not.toHaveBeenCalled();
     });
 
     it('rejects a revoked snapshot-only child after profile hydration (#5252)', async () => {
