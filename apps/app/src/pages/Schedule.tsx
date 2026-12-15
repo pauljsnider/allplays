@@ -832,8 +832,15 @@ export function Schedule({ auth }: { auth: AuthState }) {
       applyScheduleResult({ children: [], events: [] });
       return;
     }
-    hasStartedInitialScheduleLoadRef.current = true;
-    void refreshSchedule();
+    // A replayed mount must not register a pending request with unknown
+    // membership before the surviving effect verifies the same account.
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      hasStartedInitialScheduleLoadRef.current = true;
+      void refreshSchedule();
+    });
+    return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 
