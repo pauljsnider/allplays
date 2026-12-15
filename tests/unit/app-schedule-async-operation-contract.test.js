@@ -24,7 +24,10 @@ describe('Schedule async operation contract', () => {
         expect(scheduleSource).toContain('loading: loadingPastHistory');
         expect(scheduleSource).toContain('run: runPastHistoryRead');
         expect(refreshScheduleSource).toContain('return runScheduleRead(');
-        expect(refreshScheduleSource).toContain('() => loadCachedAppData(');
+        expect(refreshScheduleSource).toMatch(/const readSummary = .*=> loadCachedAppData\(/);
+        expect(refreshScheduleSource).toContain('...parentScheduleCacheOptions(requestedUserId, scope)');
+        expect(refreshScheduleSource).toContain('if (!cached && !hasPendingParentSchedule(requestedUserId)) return readSummary();');
+        expect(refreshScheduleSource).toMatch(/const scope = await parentScopePromise;[\s\S]*invalidateChangedParentScheduleScope\(requestedUserId, scope\)[\s\S]*return readSummary\(scope\);/);
         expect(refreshScheduleSource).toContain('const parentScope = await parentScopePromise;');
         expect(refreshScheduleSource).toContain('return loadParentSchedule(auth.user, {');
         expect(refreshScheduleSource).toContain('...(parentScope && parentScope.isPartial !== true ? { parentScope } : {})');

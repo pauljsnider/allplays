@@ -17,7 +17,7 @@ import {
   type ParentScheduleChild,
   type ParentScheduleStaffTeam
 } from '../lib/scheduleService';
-import { getCachedAppData, getParentScheduleSummaryCacheKey, loadCachedAppData } from '../lib/appDataCache';
+import { getCachedAppData, getParentScheduleSummaryCacheKey, hasPendingParentSchedule, invalidateChangedParentScheduleScope, parentScheduleCacheOptions, loadCachedAppData } from '../lib/appDataCache';
 import { toAppServiceError, type AppServiceError } from '../lib/appErrors';
 import { createLogger } from '../lib/logger';
 import { startAppInitialLoadTimer } from '../lib/telemetry';
@@ -604,7 +604,6 @@ export function Schedule({ auth }: { auth: AuthState }) {
     });
     const cacheKey = getParentScheduleSummaryCacheKey(auth.user.uid);
     const scheduleCacheTtlMs = 60 * 1000 * 5;
-    const scheduleCacheOptions = { ttlMs: scheduleCacheTtlMs, force };
     const cached = getCachedAppData(cacheKey);
     const requestedUserId = auth.user.uid;
     const refreshVersion = ++scheduleRefreshVersionRef.current;
@@ -670,8 +669,11 @@ export function Schedule({ auth }: { auth: AuthState }) {
         }
       });
 
+    let scopeChanged = false;
+    const scheduleCacheOptions = { ttlMs: scheduleCacheTtlMs, force };
     return runScheduleRead(
-      () => loadCachedAppData(
+      async () => {
+        const readSummary = (scope?: Awaited<typeof parentScopePromise>) => loadCachedAppData(
           cacheKey,
           async () => {
             const parentScope = await parentScopePromise;
@@ -689,9 +691,21 @@ export function Schedule({ auth }: { auth: AuthState }) {
           },
           {
             ...scheduleCacheOptions,
+            ...parentScheduleCacheOptions(requestedUserId, scope),
             shouldCache: (loadedResult) => loadedResult?.isPartial !== true
           }
-        ),
+        );
+        if (!cached && !hasPendingParentSchedule(requestedUserId)) return readSummary();
+
+        // The cache loader is skipped on a hit. Check the already-started
+        // scope read first so a newly linked child gets events, not just a filter.
+        const scope = await parentScopePromise;
+        if (activeUserIdRef.current !== requestedUserId || scheduleRefreshVersionRef.current !== refreshVersion) {
+          return { children: [], events: [], staffTeams: [] };
+        }
+        if (scope) scopeChanged = invalidateChangedParentScheduleScope(requestedUserId, scope);
+        return readSummary(scope);
+      },
       {
         getErrorMessage: (loadError) => {
           return getScheduleLoadErrorMessage(toAppServiceError(loadError, 'Unable to load schedule.'), hasExistingSchedule);
@@ -759,14 +773,14 @@ export function Schedule({ auth }: { auth: AuthState }) {
           }
 
           timer.end({
-            cacheHit: Boolean(cached) && !force,
+            cacheHit: Boolean(cached) && !force && !scopeChanged,
             force,
             childCount: result.children.length,
             eventRowCount: result.events.length,
             groupedEventCount: getCalendarScheduleEntries(result.events).length
           });
           initialLoadTimer?.end({
-            cacheHit: Boolean(cached) && !force,
+            cacheHit: Boolean(cached) && !force && !scopeChanged,
             force,
             children: result.children.length,
             eventRows: result.events.length,
@@ -818,8 +832,15 @@ export function Schedule({ auth }: { auth: AuthState }) {
       applyScheduleResult({ children: [], events: [] });
       return;
     }
-    hasStartedInitialScheduleLoadRef.current = true;
-    void refreshSchedule();
+    // A replayed mount must not register a pending request with unknown
+    // membership before the surviving effect verifies the same account.
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      hasStartedInitialScheduleLoadRef.current = true;
+      void refreshSchedule();
+    });
+    return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 

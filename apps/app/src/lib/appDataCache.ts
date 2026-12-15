@@ -1,8 +1,10 @@
 import { createLogger } from './logger';
+import type { ParentScheduleLoadResult, ParentScheduleScope } from './scheduleService';
 
 type CacheEntry<T> = {
   value?: T;
   promise?: Promise<T>;
+  requestIdentity?: string;
   expiresAt: number;
   hydratedFromStorage?: boolean;
 };
@@ -22,6 +24,8 @@ type LoadCachedAppDataOptions<T> = {
   force?: boolean;
   /** Deduplicate only with callers in the same request scope while sharing the cached value. */
   inFlightScope?: string;
+  requestIdentity?: string;
+  onCommit?: (value: T, previous?: T) => void;
   persist?: boolean;
   maxStaleMs?: number;
   staleWhileRevalidate?: boolean;
@@ -56,6 +60,59 @@ export function getTeamsSummaryBootstrapCacheKey(userId: string) {
   return `teams-summary-bootstrap:${userId}`;
 }
 
+type Membership = Pick<ParentScheduleScope, 'children' | 'staffTeams'>;
+
+function membershipKey(value: Membership) {
+  return JSON.stringify([...new Set([
+    ...value.children.map(child => JSON.stringify([child.teamId, child.playerId])),
+    ...(value.staffTeams || []).map(team => JSON.stringify([team.teamId]))
+  ])].sort());
+}
+
+function invalidateParentDependents(userId: string) {
+  invalidateCachedAppData(getParentHomeSecondaryCacheKey(userId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(userId));
+}
+
+// Home can discover a change without an explicit scope. Only a winning,
+// complete summary can supersede the Teams bootstrap or secondary Home data.
+export function parentScheduleCacheOptions(userId: string, scope?: ParentScheduleScope | null) {
+  return {
+    requestIdentity: scope && !scope.isPartial && !scope.staffTeamsPartial ? membershipKey(scope) : undefined,
+    onCommit(value: ParentScheduleLoadResult, previous?: ParentScheduleLoadResult) {
+      const bootstrap = getCachedAppData<{ scheduleScope: Membership }>(getTeamsSummaryBootstrapCacheKey(userId));
+      const current = membershipKey(value);
+      if ((previous && membershipKey(previous) !== current)
+        || (bootstrap?.scheduleScope && membershipKey(bootstrap.scheduleScope) !== current)) {
+        invalidateParentDependents(userId);
+      }
+    }
+  };
+}
+
+export function hasPendingParentSchedule(userId: string, differentFrom?: string) {
+  const prefix = `${getParentScheduleSummaryCacheKey(userId)}:in-flight:`;
+  for (const [name, entry] of cache) {
+    if (name.startsWith(prefix) && (differentFrom === undefined || entry.requestIdentity !== differentFrom)) return true;
+  }
+  return false;
+}
+
+export function invalidateChangedParentScheduleScope(userId: string, scope: ParentScheduleScope) {
+  if (scope.isPartial || scope.staffTeamsPartial) return false;
+  const key = getParentScheduleSummaryCacheKey(userId);
+  const previous = hydrateMemoryCache<Membership>(key, Date.now(), defaultMaxStaleMs)?.value;
+  const identity = membershipKey(scope);
+  // On a cold cache, the first request may still be loading a different
+  // family. Join a pending request only when its verified identities agree.
+  const changed = previous && membershipKey(previous) !== identity;
+  if (!changed && !hasPendingParentSchedule(userId, identity)) return false;
+
+  invalidateCachedAppData(key);
+  invalidateParentDependents(userId);
+  return true;
+}
+
 export function getCachedAppData<T>(key: string, { maxStaleMs = defaultMaxStaleMs }: { maxStaleMs?: number } = {}): T | null {
   const now = Date.now();
   const entry = cache.get(key) as CacheEntry<T> | undefined;
@@ -79,6 +136,8 @@ export function loadCachedAppData<T>(
     ttlMs = defaultTtlMs,
     force = false,
     inFlightScope,
+    requestIdentity,
+    onCommit,
     persist = true,
     maxStaleMs = defaultMaxStaleMs,
     staleWhileRevalidate = false,
@@ -112,6 +171,8 @@ export function loadCachedAppData<T>(
       ttlMs,
       persist,
       inFlightKey,
+      requestIdentity,
+      onCommit,
       onRefresh: onRefresh || onBackgroundRefresh
         ? (value) => {
           onRefresh?.(value);
@@ -128,7 +189,7 @@ export function loadCachedAppData<T>(
     return Promise.resolve(existing.value as T);
   }
 
-  return loadAndStoreCachedAppData(key, loader, existing, { ttlMs, persist, inFlightKey, onRefresh, shouldCache });
+  return loadAndStoreCachedAppData(key, loader, existing, { ttlMs, persist, inFlightKey, requestIdentity, onCommit, onRefresh, shouldCache });
 }
 
 export function clearAppDataCache(prefix = '') {
@@ -160,12 +221,16 @@ function loadAndStoreCachedAppData<T>(
     ttlMs,
     persist,
     inFlightKey,
+    requestIdentity,
+    onCommit,
     onRefresh,
     shouldCache
   }: {
     ttlMs: number;
     persist: boolean;
     inFlightKey: string;
+    requestIdentity?: string;
+    onCommit?: (value: T, previous?: T) => void;
     onRefresh?: (value: T) => void;
     shouldCache?: (value: T) => boolean;
   }
@@ -211,6 +276,7 @@ function loadAndStoreCachedAppData<T>(
       onRefresh?.(value);
       return value;
     }
+    onCommit?.(value, cache.get(key)?.value as T | undefined);
     cache.set(key, entry);
     cacheKeyCommittedGenerations.set(key, loadGeneration);
     if (persist) writeStoredCacheEntry(key, entry);
@@ -226,6 +292,7 @@ function loadAndStoreCachedAppData<T>(
 
   cache.set(inFlightKey, {
     promise,
+    requestIdentity,
     expiresAt: existing?.expiresAt ?? Date.now() + ttlMs,
     hydratedFromStorage: existing?.hydratedFromStorage
   });
