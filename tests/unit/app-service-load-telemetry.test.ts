@@ -7,6 +7,7 @@ const dbMocks = vi.hoisted(() => ({
     getUserProfile: vi.fn(),
     getUserTeamsWithAccess: vi.fn(),
     getParentTeams: vi.fn(),
+    getPlayers: vi.fn(),
     getUserAccessCodes: vi.fn(),
     getUserAccessCodesPage: vi.fn(),
     createAccessCode: vi.fn(),
