@@ -947,6 +947,63 @@ describe('homeService Teams bootstrap reuse', () => {
         expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
     });
 
+    it.each([
+        { name: 'revocation', before: [linkedChild], after: [], preview: true },
+        { name: 'addition', before: [], after: [linkedChild], preview: true },
+        { name: 'revocation', before: [linkedChild], after: [], preview: false }
+    ])('isolates a verified $name from a pending cold summary (preview=$preview)', async ({ before, after, preview }) => {
+        const previous = { children: before, events: [] };
+        const current = { children: after, events: [] };
+        const pending = deferred<typeof previous>();
+        scheduleServiceMocks.loadParentSchedule.mockReturnValueOnce(pending.promise).mockResolvedValue(current);
+        const read = (children: typeof before) => loadParentScheduleSummary(user, {
+            previewParentChildren: preview,
+            scheduleScope: { profile: {}, children, staffTeams: [], isPartial: false }
+        });
+        const old = read(before);
+        const fresh = read(after);
+        const duplicate = read(after);
+        pending.resolve(previous);
+        await old;
+        expect(await fresh).toEqual(current);
+        expect(await duplicate).toEqual(current);
+        expect(getCachedAppData(getParentScheduleSummaryCacheKey(user.uid))).toEqual(current);
+        expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not restore a revoked link from Teams after a forced Home refresh without a supplied scope', async () => {
+        const staffTeams = [{ teamId: 'staff', teamName: 'Staff' }];
+        const prior = { children: [linkedChild], staffTeams, events: [] };
+        const current = { children: [], staffTeams, events: [] };
+        scheduleServiceMocks.loadParentScheduleScope
+            .mockResolvedValueOnce({ ...prior, profile: {} })
+            .mockResolvedValueOnce({ ...current, profile: {} });
+        scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce(prior).mockResolvedValue(current);
+        await loadParentTeamsSummaryBootstrap(user);
+        await loadParentHomeSummaryBootstrap(user);
+        const secondary = getParentHomeSecondaryCacheKey(user.uid);
+        await loadCachedAppData(secondary, async () => prior);
+        await loadParentHomeSummaryBootstrap(user, { force: true });
+        const teams = await loadParentTeamsSummaryBootstrap(user);
+        expect(teams.scheduleScope).toMatchObject({ children: [], staffTeams });
+        expect(getCachedAppData(secondary)).toBeNull();
+        expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not let a pre-revocation Teams load return a stale scope for enrichment', async () => {
+        const late = deferred<{ profile: {}; children: typeof linkedChild[] }>();
+        scheduleServiceMocks.loadParentScheduleScope.mockReturnValueOnce(late.promise);
+        scheduleServiceMocks.loadParentSchedule
+            .mockResolvedValueOnce({ children: [linkedChild], events: [] })
+            .mockResolvedValueOnce({ children: [], events: [] });
+        await loadParentScheduleSummary(user);
+        const old = loadParentTeamsSummaryBootstrap(user);
+        await loadParentScheduleSummary(user, { force: true });
+        late.resolve({ profile: {}, children: [linkedChild] });
+        await expect(old).rejects.toThrow(/retry/i);
+        expect(getCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid))).toBeNull();
+    });
+
     it('drops stale Home details and Teams bootstrap only for this parent when access changes', async () => {
         const home = getParentHomeSecondaryCacheKey(user.uid);
         const teams = getTeamsSummaryBootstrapCacheKey(user.uid);

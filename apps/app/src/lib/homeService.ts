@@ -13,6 +13,7 @@ import {
   getParentScheduleSummaryCacheKey,
   getTeamsSummaryBootstrapCacheKey,
   invalidateChangedParentScheduleScope,
+  parentScheduleCacheOptions,
   loadCachedAppData
 } from './appDataCache';
 import { toAppServiceError } from './appErrors';
@@ -225,8 +226,11 @@ export async function loadParentTeamsSummaryBootstrap(
     };
   }
 
+  const key = getTeamsSummaryBootstrapCacheKey(user.uid);
+  const token = getAppDataCacheInvalidationToken(key);
+  const superseded = () => token !== getAppDataCacheInvalidationToken(key);
   return loadCachedAppData(
-    getTeamsSummaryBootstrapCacheKey(user.uid),
+    key,
     async () => {
       const timer = startUxTimer('teams summary load');
       try {
@@ -245,7 +249,7 @@ export async function loadParentTeamsSummaryBootstrap(
           // A verified nonempty result can unblock the chooser while slower,
           // unrelated family-scope reads finish. Empty or failed slices stay
           // fail-closed until the complete bootstrap result is known.
-          if (model.teams.length > 0) options.onPartial?.(model);
+          if (!superseded() && model.teams.length > 0) options.onPartial?.(model);
         };
         const [chatInboxResult, scheduleScope] = await Promise.all([
           loadChatInbox(user, { includeLastMessages: false })
@@ -269,6 +273,7 @@ export async function loadParentTeamsSummaryBootstrap(
               throw toAppServiceError(error, 'Unable to load teams.');
             })
         ]);
+        if (superseded()) throw new Error('Team access changed. Please retry.');
         const hasDiscoveredTeams = scheduleScope.children.length > 0 || Boolean(scheduleScope.staffTeams?.length);
         if (scheduleScope.isPartial === true && !hasDiscoveredTeams) {
           if (chatInboxResult.error) {
@@ -481,6 +486,7 @@ export async function loadParentScheduleSummary(
         : options.onPartial ? { onPartial: options.onPartial } : {})
     }),
     {
+      ...parentScheduleCacheOptions(user.uid, options.scheduleScope),
       ttlMs: homeSummaryTtlMs,
       force,
       inFlightScope: previewScope,

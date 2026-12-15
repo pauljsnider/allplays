@@ -17,7 +17,7 @@ import {
   type ParentScheduleChild,
   type ParentScheduleStaffTeam
 } from '../lib/scheduleService';
-import { getCachedAppData, getParentScheduleSummaryCacheKey, invalidateChangedParentScheduleScope, loadCachedAppData } from '../lib/appDataCache';
+import { getCachedAppData, getParentScheduleSummaryCacheKey, hasPendingParentSchedule, invalidateChangedParentScheduleScope, parentScheduleCacheOptions, loadCachedAppData } from '../lib/appDataCache';
 import { toAppServiceError, type AppServiceError } from '../lib/appErrors';
 import { createLogger } from '../lib/logger';
 import { startAppInitialLoadTimer } from '../lib/telemetry';
@@ -673,7 +673,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     const scheduleCacheOptions = { ttlMs: scheduleCacheTtlMs, force };
     return runScheduleRead(
       async () => {
-        const readSummary = () => loadCachedAppData(
+        const readSummary = (scope?: Awaited<typeof parentScopePromise>) => loadCachedAppData(
           cacheKey,
           async () => {
             const parentScope = await parentScopePromise;
@@ -691,10 +691,11 @@ export function Schedule({ auth }: { auth: AuthState }) {
           },
           {
             ...scheduleCacheOptions,
+            ...parentScheduleCacheOptions(requestedUserId, scope),
             shouldCache: (loadedResult) => loadedResult?.isPartial !== true
           }
         );
-        if (!cached) return readSummary();
+        if (!cached && !hasPendingParentSchedule(requestedUserId)) return readSummary();
 
         // The cache loader is skipped on a hit. Check the already-started
         // scope read first so a newly linked child gets events, not just a filter.
@@ -703,7 +704,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
           return { children: [], events: [], staffTeams: [] };
         }
         if (scope) scopeChanged = invalidateChangedParentScheduleScope(requestedUserId, scope);
-        return readSummary();
+        return readSummary(scope);
       },
       {
         getErrorMessage: (loadError) => {
