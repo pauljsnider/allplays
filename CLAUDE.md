@@ -3,14 +3,15 @@
 # Claude Code Adapter
 
 `AGENTS.md` is the canonical repository contract. Follow it in full, including
-the exact-head `external-claim`/PaulBot handoff, the CI trust boundaries, and
-the on-demand skills listed in `AGENTS.md`.
+the exact-head `external-claim`/PaulBot handoff and the CI trust boundaries.
 
-- Shared repository skills live canonically in `.agents/skills/` and are exposed
-  to Claude Code via per-skill relative symlinks in `.claude/skills/`. Keep all
-  shared skills strictly compliant with the open `agentskills.io` format (no
-  Claude-only frontmatter keys or inline shell preprocessing).
-- When working under `apps/app/`, also read and follow `apps/app/AGENTS.md`.
+- Subdirectory contracts live in `apps/app/AGENTS.md`, `functions/AGENTS.md`,
+  and `services/chatgpt-mcp/AGENTS.md` (each paired with a `@AGENTS.md`
+  `CLAUDE.md` shim).
+- Load task-specific skills from `.claude/skills/` (symlinked to canonical
+  `.agents/skills/`); see `docs/agent-skills-architecture.md`.
+  Keep shared skills portable across agents. Avoid Claude-only frontmatter
+  and inline shell preprocessing.
 - Use the evidence-backed references under `docs/codebase/` for architecture,
   integrations, tests, CI, and known risks instead of inferring from filenames.
 - Treat Claude auto-memory as personal convenience only. Do not store shared

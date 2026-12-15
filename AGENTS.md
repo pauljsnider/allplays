@@ -1,10 +1,10 @@
 # ALL PLAYS Repository Instructions
 
-This file is the canonical shared instruction set for coding agents across
-**OpenAI Codex**, **OpenClaw**, **Claude Code**, **Meta Muse Code**, and
-**Google Antigravity**. `CLAUDE.md` imports it, Amazon Q adds reviewer-only
-rules in `.amazonq/rules/allplays.md`, and narrower `AGENTS.md` files add
-directory specifics. Architecture and CI evidence live in `docs/codebase/`.
+This file is the canonical shared instruction set for coding agents (Codex,
+Claude Code, Muse Code, and Antigravity) in this repository. `CLAUDE.md`
+imports it, narrower `AGENTS.md` files (and `.agents/rules/*.md` globs) add
+directory specifics, on-demand playbooks live in `.agents/skills/` (bridged to
+`.claude/skills/`), and architecture/CI evidence lives in `docs/codebase/`.
 
 ## Product and Architecture
 
@@ -14,13 +14,12 @@ active runtime surfaces:
 - Root `*.html`, `js/`, `css/`, and `img/`: the legacy static web product.
 - `apps/app/`: the React/TypeScript app, hosted at `/app/` and packaged for iOS
   and Android through Capacitor.
-- `functions/`: deployed Firebase Functions on Node 22 (CommonJS).
-- `services/chatgpt-mcp/`: a user-credentialed Node 22 MCP service providing
-  rules-enforced read tools plus 46 durable write-review workflows confirmed in
-  the signed-in app (`McpActionReview.tsx`).
+- `functions/`: deployed Firebase Functions (CommonJS on Node 22).
+- `services/chatgpt-mcp/`: user-credentialed Node 22 MCP service (read tools
+  plus app-confirmed write-review requests; never direct in-chat mutations).
 
 The main Firebase project, `game-flow-c6311`, owns Auth, Firestore, Functions,
-and Hosting. `game-flow-img` is an optional legacy secondary image bucket.
+and Hosting. `game-flow-img` is an optional legacy image bucket.
 Firestore and Storage rules are authorization boundaries, not optional
 client-side validation.
 
@@ -34,24 +33,7 @@ Read the relevant reference before a broad change:
 - `docs/codebase/TESTING.md`: local test matrix and the complete CI/deploy graph.
 - `docs/codebase/CONCERNS.md`: fragile areas and known architecture risks.
 - `docs/landing-process.md`: external ownership and PaulBot landing handoff.
-
-Nested surface guidance: also read `apps/app/AGENTS.md` when editing `apps/app/`.
-
-## On-Demand Skills & High-Risk Triggers
-
-Detailed domain playbooks live once in `.agents/skills/<name>/SKILL.md` (with
-per-skill relative symlinks in `.claude/skills/` for Claude Code). Load the
-owning skill **before editing** whenever a task touches its domain:
-
-| Skill | Load before touching | Non-negotiable invariant |
-| --- | --- | --- |
-| `firebase-rules-and-rollouts` | `firestore.rules`, `storage.rules`, rule scripts, Rules-to-Callable migrations | Add allow/deny emulator tests; never remove client writes without a Capacitor-gated compatibility rollout and fail-closed live classification. |
-| `image-uploads-and-retirement` | Any image/media/certificate/signature upload, path builder, order reservation, or cleanup worker | Preserve `{ url, path }` everywhere; validate before owner create and write before upload; use crypto random tokens; never delete referenced or unproven objects. |
-| `provider-backed-mutations` | Stripe checkout/refunds, Team Pass, registration/team fees, balance adjustments, Resend sends | Reserve ownership durably in server-private docs; never share payer-bound URLs; reconcile timeouts and `false` writes via authoritative re-read. |
-| `sensitive-state-migrations` | Relocating secrets/bearer URLs/PII from schemas or editing `_migration/` scripts | Inventory every flat, nested-object, and array-entry alias from reader sanitizers; deploy producers/webhooks before running idempotent backfills. |
-
-Shared skills must stay portable across all five agents (strict `agentskills.io`
-frontmatter, single-line `description` ≤ 160 chars, no agent-only syntax).
+- `docs/agent-skills-architecture.md`: cross-agent skills system and authoring SOP.
 
 ## Source Ownership
 
@@ -65,11 +47,10 @@ frontmatter, single-line `description` ≤ 160 chars, no agent-only syntax).
   to legacy code. Search both the adapter and its legacy consumer before
   changing a shared payload or return type.
 - Put deployed backend changes in `functions/`, whose active entry point is
-  `functions/index.js` (with pure logic in `*-core.cjs`). Do not create an
-  alternate Functions source tree.
-- Put ChatGPT MCP work in `services/chatgpt-mcp/`. Application data access must
-  remain user-credentialed and rules-enforced; the service identity is only for
-  the isolated OAuth grant store.
+  `functions/index.js`. Do not create an alternate Functions source tree.
+- Put ChatGPT MCP work in `services/chatgpt-mcp/`. Application reads must remain
+  user-credentialed and rules-enforced; the service identity is only for the
+  isolated OAuth grant store.
 - `_migration/` scripts are one-off privileged operations. Never run one against
   a real project without explicit authorization and a verified project target.
 - `docs/pr-notes/runs/` is generated historical evidence. Do not scan or edit it
@@ -77,7 +58,8 @@ frontmatter, single-line `description` ≤ 160 chars, no agent-only syntax).
 
 ## Runtime and Package Manager
 
-- Use Node 22 and npm 10+ for the root, React app, Functions, and MCP service.
+- Use Node 22 and npm 10+ across the root, React app, Firebase Functions, and
+  MCP service.
 - npm and `package-lock.json` are canonical in CI. Use `npm ci` for clean
   installs and `npm --prefix <directory> ...` for nested packages.
 - Do not introduce a pnpm/Yarn lockfile or package-manager workspace.
@@ -99,14 +81,10 @@ python3 -m http.server 8000
 npm run app:dev
 npm run app:build
 
-# Root unit/rules, Functions, Diamond, and React app tests
+# Root unit/rules tests and React app tests
 npm test
 npm run test:unit:ci
 npm --prefix apps/app run test:ci
-npm run test:functions:security-boundaries
-npm run test:diamond:pr
-npm run test:invitations:browser
-npm run test:resource-packets:emulators
 
 # Focused examples
 npx vitest run tests/unit/my-feature.test.js --reporter=verbose
@@ -138,7 +116,6 @@ only one active consumer understands the new contract.
 | Shared legacy/React contract | Tests for both producer and all active consumers |
 | Firestore/Storage rules | Relevant emulator-backed rule test plus `npm run ci:firebase-rules` |
 | Firebase Functions | Relevant `functions/test` suite; run auth, team-email, or notification command when touched |
-| Diamond Scorebook engine | `npm run build:diamond-engine` and `npm run test:diamond:pr` |
 | Runtime config/App Check | Config resolver tests, app build, and staged artifact/boot validation |
 | Native plugin/config | App build, `npx cap sync`, and applicable native debug build |
 | GitHub workflow/deploy script | YAML/shell syntax, referenced script tests, permissions/trust review, and exact path-filter behavior |
@@ -184,12 +161,13 @@ heads skip heavy jobs. Ownership labels do not restart CI.
    smoke. It preserves the stable `mobile-build` and `preview-smoke` contexts.
 3. Those called workflows are reusable/manual only. `ci.yml` is manual only.
    Do not restore competing pull-request or master-push triggers in them.
-4. An explicit `pr-preview.yml` dispatch binds a ready same-repository PR to its
-   exact head and calls the untrusted `deploy-preview.yml` builder.
-   `deploy-preview-trusted.yml` verifies the dispatch, PR, and artifact from
-   default-branch code before OIDC after that head has
+4. Keep the untrusted reusable `deploy-preview.yml` builder separate from the
+   default-branch `deploy-preview-trusted.yml` OIDC workflow. The trusted verifier
+   accepts only an explicit `pr-preview.yml` dispatch containing a ready
+   same-repository PR number and its exact current head SHA after that head has
    passed `pr-integration`. Normal PR pushes and labels must not deploy Firebase
-   preview channels.
+   preview channels. Verify the PR, dispatch and artifact with default-branch
+   code before granting OIDC credentials.
 5. `app-github-pages.yml` is manual validation only. Pages publication is
    serialized inside `deploy-prod.yml` behind the exact-SHA Firebase release.
 
@@ -202,11 +180,10 @@ the complete exact-SHA release marker is recorded.
 `critical-workflow-health.yml`, and `firestore-recovery-health.yml` monitor the
 result.
 
-Do not merge the untrusted `deploy-preview.yml` builder with the default-branch
-`deploy-preview-trusted.yml` OIDC workflow, add OIDC or secrets to PR-code jobs,
-execute downloaded artifact code in a privileged job, loosen exact-SHA checks,
-or replace SHA-pinned third-party actions with mutable tags. These are security
-boundaries, not workflow ceremony.
+Do not merge the untrusted and trusted preview workflows, add OIDC or secrets to
+PR-code jobs, execute downloaded artifact code in a privileged job, loosen
+exact-SHA checks, or replace SHA-pinned third-party actions with mutable tags.
+These are security boundaries, not workflow ceremony.
 
 Canceled runs on an obsolete SHA are expected. Always bind review, checks, and
 remediation to the current PR head. A green result for an older commit is not
@@ -220,7 +197,7 @@ Landing latency starts at the latest ready exact head, not when an early draft
 was opened.
 
 1. Add `external-claim` to both the issue and PR before an outside human, Codex,
-   OpenClaw, Claude, Muse, Antigravity, or Q session starts writing.
+   Claude, or Q session starts writing.
 2. Keep the PR draft and keep `external-claim` while commits or review fixes are
    still being produced.
 3. Before handoff, make the worktree clean, run focused validation, finish the
@@ -258,9 +235,6 @@ head when Q is part of the landing policy.
 - Never commit service-account keys, private API keys, Stripe/Resend secrets,
   OAuth encryption keys, signing certificates, provisioning profiles, or
   keystores. Public Firebase client config is expected.
-- Never commit `.agents/memory/` or personal agent memory files, and avoid
-  training-enabled agent tiers (such as Meta Muse Code's Contributor tier) when
-  handling private or sensitive operational data.
 - Never bypass `isAdmin`, team ownership/admin, parent, verified-email,
   entitlement, or App Check policy in client code.
 - Use the root `firebase.json`, `firestore.rules`, `firestore.indexes.json`, and
@@ -268,5 +242,27 @@ head when Q is part of the landing policy.
 - Direct production deploys, migrations, issue/PR mutations, ready-state
   changes, and merges require the explicit workflow or ownership authorization
   described above.
+
+## On-Demand Agent Skills
+
+Before editing, load the relevant `.agents/skills/<name>/SKILL.md` and its
+linked checklists. See `docs/agent-skills-architecture.md` for the full catalog.
+
+- `allplays-rules-rollout` — Firestore/Storage rules, indexes and
+  callable-first rollouts with Capacitor gates and exact run provenance
+- `allplays-image-uploads` — web/native uploads, certificate signers,
+  `{ url, path }` pairs, secure nonces and retirement tombstones
+- `allplays-provider-mutations` — Stripe, Resend, private reservations,
+  principal isolation and exact retries across secret rotation
+- `allplays-sensitive-state-migration` — private data, reader aliases and
+  producer-first backfills
+- `allplays-cross-surface-change` — shared legacy and React contracts
+- `allplays-functions-backend` — Firebase Functions
+- `allplays-mobile-capacitor` — iOS and Android
+- `allplays-mcp-tools` — ChatGPT tools and OAuth
+- `allplays-verify-change` — test selection and builds
+- `allplays-ci-and-deploy` — Actions, preview and release
+- `allplays-pr-handoff` — `external-claim` and PaulBot handoff
+- `allplays-code-review` — exact-head review
 
 <!-- END OF AGENTS.md -->

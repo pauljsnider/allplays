@@ -1508,13 +1508,6 @@
                 return;
             }
 
-            // Saved prose can describe minutes in any format. Keep it intact
-            // for editing and display only when the visibility setting allows.
-            if (isPlayingTimeExcluded({ team, game })) {
-                summaryDiv.innerHTML = '<p class="text-gray-500 italic">Summary hidden while playing time is excluded.</p>';
-                return;
-            }
-
             summaryDiv.innerHTML = `<div class="prose prose-gray max-w-none">${escapeHtml(game.summary).replace(/\n/g, '<br>')}</div>`;
         }
 

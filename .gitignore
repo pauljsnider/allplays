@@ -1,7 +1,7 @@
-# Agent local state (track shared .claude/skills symlinks; ignore local settings and memory)
+# Claude Code internal directories (commit shared skill symlinks only)
 .claude/*
 !.claude/skills/
-!.claude/skills/*
+!.claude/skills/**
 .agents/memory/
 
 # Dependencies
