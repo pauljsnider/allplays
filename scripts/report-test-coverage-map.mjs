@@ -76,6 +76,7 @@ export function loadCoverageMap(repoRoot = DEFAULT_REPO_ROOT, mapPath = DEFAULT_
 export function discoverRepositorySurfaces(repoRoot = DEFAULT_REPO_ROOT) {
     const ignoredDirectoryNames = [
         '.git',
+        '.agents',
         '.claude',
         'node_modules'
     ];
