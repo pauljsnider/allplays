@@ -3562,8 +3562,8 @@ async function resolveParentScheduleChildren(
         // snapshot kept it. When the profile carries a parent-scope record
         // it is live evidence, so only the live player document can still
         // prove that membership — require it here (#5252). When the profile
-        // carries no parent-scope fields at all it has not hydrated yet (or
-        // the load failed), so the snapshot is the only evidence available
+        // carries no parent-scope fields at all it has not hydrated yet,
+        // so the snapshot is the only evidence available
         // and is trusted as before. Profile-backed links are already proven
         // by the fresh profile read above.
         if (!link.profileBacked && profileAuthoritative && !playerListsParent(player, user.uid)) return null;
@@ -3581,11 +3581,21 @@ async function resolveParentScheduleChildren(
   return { children: batches.flat(), isPartial };
 }
 
+function incompleteParentScheduleAccess() {
+  return new Error('Unable to confirm linked players. Please try again.');
+}
+
 export async function loadParentScheduleChildren(user: AuthUser | null, options: { profile?: Record<string, unknown> } = {}): Promise<ParentScheduleChild[]> {
   if (!user?.uid) return [];
-  const profile = options.profile || await loadProfileDocument(user.uid).catch(() => ({}));
-  const result = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
-  return result.children;
+  // A plain array cannot carry partial-read evidence. Recheck the complete
+  // scope once and never present an incomplete result as the whole family.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const profile = options.profile ?? await loadProfileDocument(user.uid).catch(() => null);
+    if (!profile) continue;
+    const result = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
+    if (!result.isPartial) return result.children;
+  }
+  throw incompleteParentScheduleAccess();
 }
 
 export async function loadParentScheduleScope(user: AuthUser | null): Promise<ParentScheduleScope> {
@@ -3596,16 +3606,22 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
       staffTeams: []
     };
   }
-  let profileLoadPartial = false;
+  return loadParentScheduleScopeAttempt(user, true);
+}
+
+async function loadParentScheduleScopeAttempt(user: AuthUser, retry: boolean): Promise<ParentScheduleScope> {
   const [profile, initialStaffTeamResult] = await Promise.all([
-    loadProfileDocument(user.uid).catch(() => {
-      profileLoadPartial = true;
-      return {};
-    }),
+    loadProfileDocument(user.uid).catch(() => null),
     loadStaffTeams(user).catch(() => {
       return { teams: [], isPartial: true, verifiedByHttp: false, httpAttempted: true };
     })
   ]);
+  // A rejected read cannot establish that this is a legacy profile with
+  // no scope fields. That fallback could restore a revoked sign-in link.
+  if (!profile) {
+    if (retry) return loadParentScheduleScopeAttempt(user, false);
+    throw incompleteParentScheduleAccess();
+  }
   let staffTeamResult = initialStaffTeamResult;
   const declaredCoachTeamIds = [
     ...(Array.isArray(user.coachOf) ? user.coachOf : []),
@@ -3671,8 +3687,11 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
       staffTeamResult = { ...staffTeamResult, isPartial: true };
     }
   }
-  let isPartial = profileLoadPartial || staffTeamResult.isPartial;
+  let isPartial = staffTeamResult.isPartial;
   const childResult = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
+  if (retry && childResult.isPartial && !childResult.children.length) {
+    return loadParentScheduleScopeAttempt(user, false);
+  }
   if (childResult.isPartial) isPartial = true;
   return {
     profile: profile as Record<string, unknown>,
