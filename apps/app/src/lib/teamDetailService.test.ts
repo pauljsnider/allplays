@@ -196,6 +196,11 @@ vi.mock('./nativeStorageUpload', () => nativeStorageMocks);
 vi.mock('./nativeFirestoreMutation', () => nativeFirestoreMutationMocks);
 vi.mock('./nativeCallable', () => nativeCallableMocks);
 vi.mock('./nativeRestLogging', () => ({ sanitizeErrorForLogging: vi.fn((error) => error) }));
+const parentRoster = vi.hoisted(() => vi.fn());
+vi.mock('./adapters/parentAccessDb', () => ({
+  readParentTeam: (id: string) => dbMocks.getTeam(id, { includeInactive: true }),
+  readParentRoster: (id: string) => parentRoster(id) ?? dbMocks.getPlayers(id, { includeInactive: true })
+}));
 vi.mock('./profileService', () => ({ loadProfileDocument: vi.fn(async () => ({})) }));
 vi.mock('./scheduleService', () => scheduleServiceMocks);
 vi.mock('./diamondManagerStatsService', () => ({
@@ -1987,6 +1992,24 @@ describe('team detail bootstrap loading', () => {
       expect(dbMocks.getPlayerTrackingStatuses).not.toHaveBeenCalled();
     });
 
+    it('excludes a removed player when a cached roster still lists the parent and a sibling remains', async () => {
+      const actual = await vi.importActual<typeof import('./adapters/parentAccessDb')>('./adapters/parentAccessDb');
+      parentRoster.mockImplementationOnce(actual.readParentRoster).mockImplementationOnce(actual.readParentRoster);
+      const stale = { id: 'player-1', parents: [{ userId: parent.uid }] };
+      const sibling = { id: 'player-2' };
+      const current = { displayName: 'Parent', parentOf: [{ teamId: 'team-1', playerId: sibling.id }] };
+      readProfile.mockResolvedValue(current);
+      dbMocks.getPlayers.mockResolvedValue([stale, sibling]);
+      firebaseMocks.getDocs.mockResolvedValueOnce({
+        metadata: { fromCache: true }, docs: [stale, sibling].map((row) => ({ id: row.id, data: () => row }))
+      }).mockResolvedValueOnce({
+        metadata: { fromCache: false }, docs: [{ id: stale.id }, sibling].map((row) => ({ id: row.id, data: () => row }))
+      });
+      const result = await loadParentTeamDetailBootstrap('team-1', snapshot);
+      expect(result.linkedPlayers.map(({ id }) => id)).toEqual([sibling.id]);
+      expect(readProfile).toHaveBeenCalledTimes(2);
+    });
+
     it('rechecks reciprocal membership before restoring a snapshot link from a warm roster', async () => {
       dbMocks.getPlayers.mockResolvedValueOnce([{ id: 'player-1', parents: [{ userId: parent.uid }] }]);
       const linked = await loadParentTeamDetailBootstrap('team-1', snapshot);
@@ -2064,7 +2087,7 @@ describe('team detail bootstrap loading', () => {
     // player must come from the hydrated profile, not the sign-in snapshot.
     const insights = await loadTeamDetailInsights('team-1', { uid: 'parent-1', parentOf: [] } as any);
 
-    expect(vi.mocked(loadProfileDocument)).toHaveBeenCalledWith('parent-1');
+    expect(vi.mocked(loadProfileDocument)).toHaveBeenCalledWith('parent-1', { verifyParentAccess: true });
     // Tracking reads only run for linked players; without hydration this
     // stays uncalled and the Overview reports "0 linked to your account".
     expect(dbMocks.getPublicTrackingItems).toHaveBeenCalledWith('team-1');

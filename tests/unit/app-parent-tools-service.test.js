@@ -196,6 +196,11 @@ const stripeMocks = vi.hoisted(() => ({
 
 vi.mock('../../js/db.js', () => dbMocks);
 vi.mock('../../js/firebase.js', () => firebaseMocks);
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', async (importOriginal) => ({
+    ...await importOriginal(),
+    readParentProfile: (uid) => dbMocks.getUserProfile(uid),
+    readParentTeam: async (teamId) => (await dbMocks.getParentTeams(user.uid, { parentOf: [{ teamId }] }))[0]
+}));
 vi.mock('../../js/parent-dashboard-fees.js', () => feeMocks);
 vi.mock('../../js/registration-flow.js', () => registrationMocks);
 vi.mock('../../js/registration-review.js', () => registrationReviewMocks);

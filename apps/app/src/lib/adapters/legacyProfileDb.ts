@@ -33,22 +33,3 @@ export const updateUserProfile = legacyUpdateUserProfile as (...args: any[]) => 
 export const upsertNotificationDeviceToken = legacyUpsertNotificationDeviceToken as (...args: any[]) => Promise<any>;
 export const normalizeTeamNotificationPreferences = legacyNormalizeTeamNotificationPreferences as (...args: any[]) => any;
 export const isTeamActive = legacyIsTeamActive as (team: unknown) => boolean;
-
-// Parent access can authorize a single player without granting a roster list.
-let firebaseModule: Promise<typeof import('@legacy/firebase.js')> | undefined;
-
-export async function readParentPlayer(teamId: string, playerId: string): Promise<Record<string, unknown> | null> {
-  firebaseModule ??= import('@legacy/firebase.js').catch((error) => {
-    firebaseModule = undefined;
-    throw error;
-  });
-  const { db, doc, getDoc } = await firebaseModule;
-  const snapshot = await getDoc(doc(db, 'teams', teamId, 'players', playerId));
-  if (snapshot.metadata?.fromCache || snapshot.metadata?.hasPendingWrites || (snapshot.id && snapshot.id !== playerId)) {
-    throw new Error('Player verification unavailable.');
-  }
-  if (snapshot.exists() === false) return null;
-  const player = snapshot.data();
-  if (!player || typeof player !== 'object' || Array.isArray(player)) throw new Error('Incomplete player record.');
-  return player;
-}

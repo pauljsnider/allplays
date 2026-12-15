@@ -20,9 +20,11 @@ vi.mock('../../apps/app/src/lib/profilePhotoService', () => ({
 vi.mock('../../apps/app/src/lib/authService', () => ({ firebaseAuth: { currentUser: null }, getNativeAuthIdToken: vi.fn() }));
 vi.mock('../../apps/app/src/lib/adapters/legacyFirebaseAppCheck', () => ({ getPrimaryAppCheckHeaders: vi.fn() }));
 vi.mock('../../apps/app/src/lib/adapters/legacyProfileDb', () => ({
-    getUserProfile: vi.fn(async () => ({ parentOf: user.parentOf })),
-    getParentTeams: vi.fn(async () => [{ id: 'team-1', name: 'Bears' }]),
-    isTeamActive: vi.fn((team) => team.active !== false),
+    isTeamActive: vi.fn((team) => team.active !== false)
+}));
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', () => ({
+    readParentProfile: vi.fn(async () => ({ parentOf: user.parentOf })),
+    readParentTeam: vi.fn(async () => ({ id: 'team-1', name: 'Bears' })),
     readParentPlayer: vi.fn(async (teamId, id) => {
         if (teamId !== 'team-1' || id !== 'player-1') throw new Error('Unexpected player');
         return { name: 'Pat Star', number: '9' };

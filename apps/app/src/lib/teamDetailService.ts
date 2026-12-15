@@ -1,3 +1,4 @@
+import { readParentTeam, readParentRoster } from './adapters/parentAccessDb';
 import {
   addTeamAdminEmail,
   applyRosterCsvImportOperations,
@@ -902,10 +903,10 @@ async function writeWithNativeFallback<T>(label: string, primary: () => Promise<
   }
 }
 
-async function loadTeamDocument(teamId: string) {
+async function loadTeamDocument(teamId: string, verifyParentAccess = false) {
   return readWithNativeFallback(
     `team ${teamId}`,
-    () => Promise.resolve(getTeam(teamId, { includeInactive: true })),
+    () => verifyParentAccess ? readParentTeam(teamId) : Promise.resolve(getTeam(teamId, { includeInactive: true })),
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}`)
   );
 }
@@ -936,10 +937,10 @@ async function recoverAuthoritativeManagedTeam(teamId: string, user: AuthUser | 
   return authoritativeTeam;
 }
 
-async function loadTeamPlayers(teamId: string) {
+async function loadTeamPlayers(teamId: string, verifyParentAccess = false) {
   return readWithNativeFallback(
     `team players ${teamId}`,
-    () => Promise.resolve(getPlayers(teamId, { includeInactive: true })),
+    () => verifyParentAccess ? readParentRoster(teamId) : Promise.resolve(getPlayers(teamId, { includeInactive: true })),
     async () => {
       const documents = await listNativeFirestoreCollectionPages(`teams/${encodeURIComponent(teamId)}/players`, nativeFirestoreRequest);
       return documents.map((document: any) => decodeFirestoreDocument(document)).filter(Boolean) as FirestoreDocument[];
@@ -4530,20 +4531,26 @@ function getLinkedPlayerIds(
 }
 
 async function loadTeamDetailRoster(teamId: string, user: AuthUser | null | undefined, cached?: TeamDetailBaseSnapshot) {
-  const readRoster = async (reuse?: TeamDetailBaseSnapshot) => {
-    const [team, players] = await Promise.all([reuse?.team || loadTeamDocument(teamId), reuse?.players || loadTeamPlayers(teamId)]);
+  const readRoster = async (reuse?: TeamDetailBaseSnapshot, verifyParentAccess = false) => {
+    const [team, players] = await Promise.all([
+      reuse?.team || loadTeamDocument(teamId, verifyParentAccess),
+      reuse?.players || loadTeamPlayers(teamId, verifyParentAccess)
+    ]);
     return { team, players };
   };
   if (!user?.uid) return { ...(await readRoster(cached)), accessUser: null };
 
   return withParentAccessRetry(async () => {
-    const profileRead: Promise<Record<string, unknown>> = loadProfileDocument(user.uid);
+    const profileRead: Promise<Record<string, unknown>> = loadProfileDocument(user.uid, { verifyParentAccess: true });
     const snapshotKeys = getParentScopeLinkKeys(user);
     const forTeam = (key: string) => key.startsWith(`${teamId}::`);
-    // On a cold load, read the profile and roster in parallel. Cached roster rows
-    // cannot validate sign-in links or prove a newly linked player is absent.
-    const refresh = cached && ([...snapshotKeys].some(forTeam) || [...getParentScopeLinkKeys(await profileRead)].some(forTeam));
-    const [{ team, players }, profile] = await Promise.all([readRoster(refresh ? undefined : cached), profileRead]);
+    // A previously linked parent needs fresh records even on a cold load.
+    // For other users check the profile for a link created since sign-in.
+    const needsParentRoster = (value: AuthUser | Record<string, unknown>) =>
+      (Array.isArray(value.parentTeamIds) && value.parentTeamIds.includes(teamId)) || [...getParentScopeLinkKeys(value)].some(forTeam);
+    const verify = needsParentRoster(user) || needsParentRoster(await profileRead);
+    const refresh = cached && verify;
+    const [{ team, players }, profile] = await Promise.all([readRoster(refresh ? undefined : cached, verify), profileRead]);
     if (refresh) privilegedTeamPlayersCache.delete(`${teamId}::${user.uid}`);
 
     const profileKeys = getParentScopeLinkKeys(profile);

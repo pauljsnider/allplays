@@ -20,6 +20,11 @@ const diamondScorebookMock = vi.hoisted(() => ({
   cancelDiamondGame: vi.fn()
 }));
 
+vi.mock('./adapters/parentAccessDb', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./adapters/parentAccessDb')>(),
+  readParentTeam: (id: string) => getTeam(id)
+}));
+
 vi.mock('@capacitor/core', () => ({
   Capacitor: capacitorCoreMock,
   CapacitorHttp: { post: capacitorCoreMock.httpPost }
@@ -633,7 +638,9 @@ describe('parent schedule child scope', () => {
     } as any);
     vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false } as any);
     vi.mocked(getTeam).mockImplementation(async (id) => ({ id, name: 'Team', active: true } as any));
-    vi.mocked(getDoc).mockResolvedValue(playerSnapshot('player-1', { name: 'Avery', active: true }) as any);
+    vi.mocked(getDoc).mockImplementation(async (ref: { path: string }) => ref.path.endsWith('/old-child')
+      ? playerSnapshot('old-child', null)
+      : playerSnapshot('player-1', { name: 'Avery', active: true }));
     const children = surface === 'children'
       ? await loadParentScheduleChildren(stale as any)
       : (await loadParentScheduleScope(stale as any)).children;
@@ -649,6 +656,19 @@ describe('parent schedule child scope', () => {
     await expect(result).rejects.toThrow(/try again/i);
     expect(loadProfileDocument).toHaveBeenCalledTimes(2);
     expect(getTeam).not.toHaveBeenCalled();
+  });
+
+  it.each([{ fromCache: true }, { hasPendingWrites: true }])('does not restore a removed child from unconfirmed player data %o', async (metadata) => {
+    const user = { ...parentUser, parentOf: [{ teamId: 'team-1', playerId: 'removed' }] };
+    const profile = { displayName: 'Parent', parentOf: [] };
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
+    vi.mocked(getTeam).mockResolvedValue({ id: 'team-1', active: true });
+    vi.mocked(getDoc).mockResolvedValueOnce({
+      ...playerSnapshot('removed', { parents: [{ userId: user.uid }] }), metadata
+    }).mockResolvedValue(playerSnapshot('removed', { parents: [] }));
+
+    await expect(loadParentScheduleChildren(user)).resolves.toEqual([]);
+    expect(loadProfileDocument).toHaveBeenCalledTimes(2);
   });
 
   it('never returns an authoritative empty list after repeated child validation failure', async () => {
@@ -1029,7 +1049,7 @@ describe('parent schedule child scope', () => {
       }
     });
 
-    expect(loadProfileDocument).toHaveBeenCalledWith('parent-1');
+    expect(loadProfileDocument).toHaveBeenCalledWith('parent-1', { verifyParentAccess: true });
     expect(schedule.children).toEqual([
       { teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Avery Lee', isLinkedParentChild: true }
     ]);

@@ -1,3 +1,4 @@
+import { readParentTeam, verifiedParentDocument } from './adapters/parentAccessDb';
 import { liveStatsMetadata, readLiveStats, liveStatsMatchEpoch, privatePlayerStatIds } from './adapters/legacyLiveAggregateStats';
 import { CapacitorHttp } from '@capacitor/core';
 
@@ -3279,13 +3280,13 @@ async function loadPlayers(teamId: string) {
   );
 }
 
-async function loadPlayer(teamId: string, playerId: string) {
+async function loadPlayer(teamId: string, playerId: string): Promise<Record<string, unknown> | null> {
   return readWithNativeFallback(
     `player ${teamId}/${playerId}`,
     async () => {
       const snapshot = await getDoc(doc(db, 'teams', teamId, 'players', playerId));
-      if (!snapshot.exists()) return null;
-      return { id: snapshot.id || playerId, ...(snapshot.data() || {}) };
+      const player = verifiedParentDocument(snapshot, playerId);
+      return player && { ...player, id: playerId };
     },
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}/players/${encodeURIComponent(playerId)}`)
   );
@@ -3523,7 +3524,7 @@ async function resolveParentScheduleChildren(
   });
 
   const batches = await mapWithConcurrency([...linksByTeam.entries()], parentScheduleTeamConcurrency, async ([teamId, teamLinks]) => {
-    const rawTeam = await loadRawTeam(teamId).catch((error) => {
+    const rawTeam = await loadRawTeam(teamId, true).catch((error) => {
       isPartial = true;
       logScheduleWarning('Unable to validate parent-linked team.', 'parent-team-scope-load', error, { teamId });
       return undefined;
@@ -3590,7 +3591,7 @@ export async function loadParentScheduleChildren(user: AuthUser | null, options:
   // A plain array cannot carry partial-read evidence. Recheck the complete
   // scope once and never present an incomplete result as the whole family.
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const profile = options.profile ?? await loadProfileDocument(user.uid).catch(() => null);
+    const profile = options.profile ?? await loadProfileDocument(user.uid, { verifyParentAccess: true }).catch(() => null);
     if (!profile) continue;
     const result = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
     if (!result.isPartial) return result.children;
@@ -3611,7 +3612,7 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
 
 async function loadParentScheduleScopeAttempt(user: AuthUser, retry: boolean): Promise<ParentScheduleScope> {
   const [profile, initialStaffTeamResult] = await Promise.all([
-    loadProfileDocument(user.uid).catch(() => null),
+    loadProfileDocument(user.uid, { verifyParentAccess: true }).catch(() => null),
     loadStaffTeams(user).catch(() => {
       return { teams: [], isPartial: true, verifiedByHttp: false, httpAttempted: true };
     })
@@ -3806,10 +3807,10 @@ async function loadTournamentScheduleStandingsGames(
   return mergeScheduleStandingsGames(scheduleGames, [standingsGames]);
 }
 
-async function loadRawTeam(teamId: string) {
+async function loadRawTeam(teamId: string, verifyParentAccess = false) {
   return readWithNativeFallback(
     `team ${teamId}`,
-    () => Promise.resolve(getTeam(teamId)),
+    () => verifyParentAccess ? readParentTeam(teamId) : Promise.resolve(getTeam(teamId)),
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}`)
   );
 }
@@ -5472,7 +5473,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
   const expandStaffPlayers = options.expandStaffPlayers === true;
 
   try {
-    const profile = await loadProfileDocument(user.uid);
+    const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children, byTeam, staffTeams, delegatedTeamContexts } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       expandStaffPlayers,
       targetTeamId: requestedTeamId,
@@ -5560,7 +5561,7 @@ export async function loadParentPlayerSchedule(user: AuthUser | null, options: P
   const hydrateDetails = options.hydrateDetails !== false;
 
   try {
-    const profile = await loadProfileDocument(user.uid);
+    const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children } = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
     let child = (requestedTeamId && requestedPlayerId)
       ? children.find((entry) => entry.teamId === requestedTeamId && entry.playerId === requestedPlayerId)
@@ -5653,7 +5654,7 @@ export async function resolveParentGameRoute(user: AuthUser | null, gameId: stri
   }
 
   try {
-    const profile = await loadProfileDocument(user.uid);
+    const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children, byTeam, staffTeams } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       expandStaffPlayers,
       targetTeamId: requestedTeamId || undefined,
@@ -5709,7 +5710,7 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
       ? options.parentScope!.profile
       : options.nativeProfileLoader
         ? await options.nativeProfileLoader()
-        : await loadProfileDocument(user.uid);
+        : await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children, byTeam, staffTeams, isParentScopePartial, targetAccessVerified } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       ...options,
       expandStaffPlayers,

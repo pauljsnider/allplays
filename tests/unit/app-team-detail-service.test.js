@@ -48,6 +48,11 @@ vi.mock('../../js/db.js', () => ({
     uploadTeamPhoto: vi.fn()
 }));
 
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', () => ({
+    readParentTeam: (id) => getTeam(id, { includeInactive: true }),
+    readParentRoster: (id) => getPlayers(id, { includeInactive: true })
+}));
+
 vi.mock('../../js/firebase.js', () => ({
     collection: vi.fn((db, name) => ({ db, name })),
     db: {},
@@ -1354,7 +1359,7 @@ describe('React app team detail model', () => {
             parentPlayerKeys: []
         });
 
-        expect(loadProfileDocument).toHaveBeenCalledWith('parent-1');
+        expect(loadProfileDocument).toHaveBeenCalledWith('parent-1', { verifyParentAccess: true });
         expect(model.linkedPlayers.map((player) => player.id)).toEqual(['player-2']);
     });
 
