@@ -58,6 +58,15 @@ describe('preview-smoke CI workflow', () => {
         expect(shouldRun(['docs/testing.md', 'functions/index.js'])).toBe(false);
         expect(shouldRun(['spec/league-platform/README.md'])).toBe(false);
         expect(shouldRun([
+            '.agents/skills/allplays-rules-rollout/SKILL.md',
+            '.agents/rules/react-app.md',
+            '.claude/skills/allplays-rules-rollout',
+            '.amazonq/rules/allplays.md',
+            'apps/app/AGENTS.md',
+            'apps/app/CLAUDE.md',
+            'services/chatgpt-mcp/AGENTS.md'
+        ])).toBe(false);
+        expect(shouldRun([
             'scripts/parent-coverage-contract.mjs',
             'tests/unit/parent-coverage-contract.test.js'
         ])).toBe(false);
@@ -91,7 +100,7 @@ describe('preview-smoke CI workflow', () => {
     it('does not turn an intentional concurrency cancellation into a required-check failure', () => {
         const gate = workflow.slice(workflow.indexOf('  preview-smoke:'));
 
-        expect(gate).toContain('if: ${{ always() && !cancelled() }}');
+        expect(gate).toContain("if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' }}");
     });
 
     it('serves the isolated staged Firebase config to the React dev server', () => {

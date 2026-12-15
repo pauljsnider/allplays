@@ -48,6 +48,7 @@ export function Discover({ auth, initialTab }: { auth: AuthState; initialTab?: '
   }, [tab, submittedFilters]);
 
   const selectTab = (nextTab: 'opportunities' | 'teams') => {
+    if (nextTab === tab) return;
     const next = new URLSearchParams(searchParams);
     next.set('tab', nextTab);
     setSearchParams(next);

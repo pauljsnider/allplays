@@ -40,6 +40,11 @@ import { buildGameWatchShareUrl } from './game-share-links.js?v=2';
 import { shareOrCopy } from './utils.js?v=443393';
 import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import { DIAMOND_ENGINE, buildDiamondViewerUrl } from './diamond-scorebook-routing.js?v=2';
+import {
+    appendExcludePlayingTimeAiInstruction,
+    filterPlayingTimeStatEntries,
+    isPlayingTimeExcluded
+} from './playing-time-visibility.js?v=1';
 
 const elements = {
     body: document.body,
@@ -676,9 +681,13 @@ function renderEvents() {
     uiState.latestRenderedEventId = latestId;
 }
 
-function getStatSummary(stats = {}) {
+function shouldExcludePlayingTime(state = uiState.game) {
+    return isPlayingTimeExcluded({ team: state?.team, game: state?.game });
+}
+
+function getStatSummary(stats = {}, { excludePlayingTime = false } = {}) {
     const preferredKeys = ['goals', 'pts', 'points', 'assists', 'saves', 'shots', 'reb', 'ast', 'stl'];
-    const entries = Object.entries(stats)
+    const entries = Object.entries(filterPlayingTimeStatEntries(stats, excludePlayingTime))
         .filter(([, value]) => Number.isFinite(Number(value)) && Number(value) > 0)
         .sort(([leftKey, leftValue], [rightKey, rightValue]) => {
             const leftRank = preferredKeys.indexOf(leftKey.toLowerCase());
@@ -691,7 +700,7 @@ function getStatSummary(stats = {}) {
     return { label: key.replaceAll('_', ' ').toUpperCase(), value: String(value) };
 }
 
-function renderPlayerRow(player) {
+function renderPlayerRow(player, { excludePlayingTime = false } = {}) {
     const item = document.createElement('li');
     item.className = 'player-row';
     item.appendChild(createTextElement('span', 'player-number', player.number || player.name.charAt(0)));
@@ -699,7 +708,7 @@ function renderPlayerRow(player) {
     identity.appendChild(createTextElement('strong', '', player.name));
     identity.appendChild(createTextElement('small', '', player.position || 'Available'));
     item.appendChild(identity);
-    const stat = getStatSummary(player.stats);
+    const stat = getStatSummary(player.stats, { excludePlayingTime });
     const statBlock = document.createElement('span');
     statBlock.className = 'player-stat';
     statBlock.textContent = stat.value ? `${stat.value} ${stat.label}` : stat.label;
@@ -707,51 +716,54 @@ function renderPlayerRow(player) {
     return item;
 }
 
-function renderLineupList(container, players, emptyText) {
+function renderLineupList(container, players, emptyText, options = {}) {
     container.replaceChildren();
     if (!players.length) {
         container.appendChild(createTextElement('li', 'empty-state', emptyText));
         return;
     }
-    players.forEach((player) => container.appendChild(renderPlayerRow(player)));
+    players.forEach((player) => container.appendChild(renderPlayerRow(player, options)));
 }
 
 function renderLineup() {
     const state = uiState.game;
     if (!state) return;
-    renderLineupList(elements.onFieldList, getOverlayLineup(state, 'onCourt'), 'No on-field lineup has been posted yet.');
-    renderLineupList(elements.benchList, getOverlayLineup(state, 'bench'), 'No bench lineup has been posted yet.');
+    const options = { excludePlayingTime: shouldExcludePlayingTime(state) };
+    renderLineupList(elements.onFieldList, getOverlayLineup(state, 'onCourt'), 'No on-field lineup has been posted yet.', options);
+    renderLineupList(elements.benchList, getOverlayLineup(state, 'bench'), 'No bench lineup has been posted yet.', options);
 }
 
 function renderLeaders() {
     const state = uiState.game;
     if (!state) return;
+    const excludePlayingTime = shouldExcludePlayingTime(state);
     const leaders = state.players
-        .map((player) => ({ ...player, stats: state.stats[player.id] || {} }))
+        .map((player) => ({ ...player, stats: filterPlayingTimeStatEntries(state.stats[player.id] || {}, excludePlayingTime) }))
         .map((player) => ({ player, total: Object.values(player.stats).reduce((sum, value) => sum + (Number(value) || 0), 0) }))
         .sort((left, right) => right.total - left.total || left.player.name.localeCompare(right.player.name))
         .slice(0, 6)
         .map(({ player }) => player);
-    renderLineupList(elements.leaderList, leaders, 'Player leaders will appear as live stats arrive.');
+    renderLineupList(elements.leaderList, leaders, 'Player leaders will appear as live stats arrive.', { excludePlayingTime });
 }
 
 function renderOpponentStats() {
     const state = uiState.game;
     if (!state || !elements.opponentList) return;
+    const excludePlayingTime = shouldExcludePlayingTime(state);
     const opponents = Object.entries(state.opponentStats || {})
         .map(([id, stats]) => ({
             id,
             name: String(stats?.name || stats?.playerName || 'Opponent player'),
             number: String(stats?.number || stats?.playerNumber || ''),
             position: 'Opponent',
-            stats: stats || {}
+            stats: filterPlayingTimeStatEntries(stats || {}, excludePlayingTime)
         }))
         .sort((left, right) => {
             const leftTotal = Object.values(left.stats).reduce((sum, value) => sum + (Number(value) || 0), 0);
             const rightTotal = Object.values(right.stats).reduce((sum, value) => sum + (Number(value) || 0), 0);
             return rightTotal - leftTotal || left.name.localeCompare(right.name);
         });
-    renderLineupList(elements.opponentList, opponents, 'Opponent stats will appear as they are tracked.');
+    renderLineupList(elements.opponentList, opponents, 'Opponent stats will appear as they are tracked.', { excludePlayingTime });
 }
 
 function renderAnnouncerControls() {
@@ -958,11 +970,12 @@ function handleMentionKeydown(event) {
 }
 
 function buildAiPrompt(question) {
+    const excludePlayingTime = shouldExcludePlayingTime();
     const recentEvents = uiState.game.events.slice(0, 20).reverse().map((event) => (
         `${event.period || ''} ${formatOverlayClock(event.gameClockMs || 0)} - ${event.description}`
     )).join('\n');
     const statLines = uiState.game.players.map((player) => {
-        const stats = uiState.game.stats[player.id] || {};
+        const stats = filterPlayingTimeStatEntries(uiState.game.stats[player.id] || {}, excludePlayingTime);
         const values = Object.entries(stats)
             .filter(([, value]) => Number(value) !== 0)
             .map(([key, value]) => `${key.toUpperCase()} ${value}`)
@@ -973,7 +986,10 @@ function buildAiPrompt(question) {
         .map((message) => `${message.senderName || 'Fan'}: ${message.text}`)
         .join('\n');
 
-    return `You are ALL PLAYS, a helpful game assistant for a live sports broadcast.\n\nCurrent score: ${uiState.game.homeScore} - ${uiState.game.awayScore}\nPeriod: ${uiState.game.period}\nClock: ${formatOverlayClock(uiState.game.gameClockMs)}\n\nRecent plays:\n${recentEvents || 'No events yet.'}\n\nPlayer stats:\n${statLines || 'No stats yet.'}\n\nRecent chat:\n${chatContext || 'No chat yet.'}\n\nQuestion: ${question}\n\nRespond in a concise, friendly broadcast tone.`;
+    return appendExcludePlayingTimeAiInstruction(
+        `You are ALL PLAYS, a helpful game assistant for a live sports broadcast.\n\nCurrent score: ${uiState.game.homeScore} - ${uiState.game.awayScore}\nPeriod: ${uiState.game.period}\nClock: ${formatOverlayClock(uiState.game.gameClockMs)}\n\nRecent plays:\n${recentEvents || 'No events yet.'}\n\nPlayer stats:\n${statLines || 'No stats yet.'}\n\nRecent chat:\n${chatContext || 'No chat yet.'}\n\nQuestion: ${question}\n\nRespond in a concise, friendly broadcast tone.`,
+        excludePlayingTime
+    );
 }
 
 async function generateAiResponse(question) {

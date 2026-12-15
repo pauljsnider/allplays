@@ -158,6 +158,17 @@
                     </div>
                 </div>
 
+                <div class="flex items-start">
+                    <div class="flex items-center h-5">
+                        <input id="excludePlayingTime" type="checkbox"
+                            class="focus:ring-indigo-500 h-4 w-4 text-indigo-600 border-gray-300 rounded">
+                    </div>
+                    <div class="ml-3 text-sm">
+                        <label for="excludePlayingTime" class="font-medium text-gray-700">Exclude playing time from match report and live game</label>
+                        <p class="text-gray-500">Hides player minutes from match reports, live game views, team insights, and player profiles. Playing time is still tracked and saved if you turn this back off later.</p>
+                    </div>
+                </div>
+
                 <div id="post-create-next-steps" class="hidden rounded-xl border border-emerald-200 bg-emerald-50 p-4 space-y-3">
                     <div>
                         <p class="text-xs font-semibold uppercase tracking-wide text-emerald-700">Team created</p>
@@ -1714,6 +1725,7 @@
                 document.getElementById('standingsMultiTeamTiebreakers').value = multiTeamTiebreakers.join(', ');
                 document.getElementById('zip').value = team.zip || '';
                 document.getElementById('isPublic').checked = team.isPublic !== false; // Default to true
+                document.getElementById('excludePlayingTime').checked = team.excludePlayingTime === true;
                 currentTeamPassConfig = team.teamPassConfig && typeof team.teamPassConfig === 'object'
                     ? { ...team.teamPassConfig }
                     : {};
@@ -2248,6 +2260,7 @@
                     photoUrl: currentPhotoUrl,
                     photoPath: currentPhotoPath || null,
                     isPublic: document.getElementById('isPublic').checked,
+                    excludePlayingTime: document.getElementById('excludePlayingTime').checked,
                     teamPassConfig: {
                         ...currentTeamPassConfig,
                         recordedReplayPaywallEnabled: document.getElementById('teamPassRecordedReplayPaywallEnabled').checked

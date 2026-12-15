@@ -44,7 +44,8 @@ function serializeStaffTeamProfile(teamId, team = {}) {
     active: team.active !== false,
     archived: team.archived === true,
     status: cleanText(team.status, 32) || null,
-    isPublic: team.isPublic === true
+    isPublic: team.isPublic === true,
+    ...(team.excludePlayingTime === true ? { excludePlayingTime: true } : {})
   };
 }
 
@@ -91,6 +92,7 @@ const MANAGED_TEAM_DOCUMENT_FIELDS = Object.freeze([
   'colorSecondary',
   'location',
   'isPublic',
+  'excludePlayingTime',
   'public',
   'visibility',
   'searchVisibility',
