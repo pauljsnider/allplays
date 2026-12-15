@@ -26,8 +26,7 @@ vi.mock('./profileService', async () => {
         loadProfileDocument: profileServiceMocks.loadProfileDocument,
         hydrateParentAccessUser: async (user: any) => {
             if (!user?.uid) return user;
-            const profile = await profileServiceMocks.loadProfileDocument(user.uid).catch(() => null);
-            if (!profile) return user;
+            const profile = await profileServiceMocks.loadProfileDocument(user.uid);
             return mergeParentAccessUser(user, profile);
         }
     };
@@ -47,7 +46,7 @@ describe('parent certificate loading', () => {
         legacyParentToolsMocks.getCertificate.mockResolvedValue(null);
         legacyParentToolsMocks.getTeam.mockImplementation(async (teamId) => ({ name: teamId === 'team-1' ? 'Bears' : 'Falcons' }));
         legacyParentToolsMocks.listCertificatesForPlayer.mockResolvedValue([]);
-        profileServiceMocks.loadProfileDocument.mockResolvedValue({});
+        profileServiceMocks.loadProfileDocument.mockResolvedValue({ parentOf: parent.parentOf });
     });
 
     it('loads a published linked certificate directly without starting list or team reads', async () => {
@@ -74,6 +73,13 @@ describe('parent certificate loading', () => {
             status: 'published',
             url: 'https://allplays.ai/certificates.html#teamId=team-1&certificateId=cert-1'
         });
+    });
+
+    it('does not start certificate reads on a sign-in snapshot without current evidence', async () => {
+        profileServiceMocks.loadProfileDocument.mockResolvedValue({});
+        await expect(loadParentCertificates(parent)).resolves.toEqual([]);
+        expect(legacyParentToolsMocks.listCertificatesForPlayer).not.toHaveBeenCalled();
+        expect(legacyParentToolsMocks.getTeam).not.toHaveBeenCalled();
     });
 
     it('rejects missing and unpublished direct certificates', async () => {
@@ -201,6 +207,9 @@ describe('parent certificate loading', () => {
             .mockResolvedValueOnce([{ id: 'cert-1', title: 'Hustle Award' }])
             .mockResolvedValueOnce([{ id: 'cert-2', title: 'Leadership Award' }]);
 
+        profileServiceMocks.loadProfileDocument.mockResolvedValue({
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1' }, { teamId: 'team-1', playerId: 'player-2' }]
+        });
         await loadParentCertificates({
             uid: 'parent-1',
             parentOf: [
@@ -217,6 +226,9 @@ describe('parent certificate loading', () => {
         legacyParentToolsMocks.getTeam.mockResolvedValue({});
         legacyParentToolsMocks.listCertificatesForPlayer.mockResolvedValueOnce([{ id: 'cert-1', title: 'Hustle Award' }]);
 
+        profileServiceMocks.loadProfileDocument.mockResolvedValue({
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1', teamName: 'Family Bears' }]
+        });
         const cards = await loadParentCertificates({
             uid: 'parent-1',
             parentOf: [
@@ -231,6 +243,9 @@ describe('parent certificate loading', () => {
         legacyParentToolsMocks.getTeam.mockRejectedValue(new Error('team read failed'));
         legacyParentToolsMocks.listCertificatesForPlayer.mockResolvedValueOnce([{ id: 'cert-1', title: 'Hustle Award' }]);
 
+        profileServiceMocks.loadProfileDocument.mockResolvedValue({
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1', teamName: 'Family Bears' }]
+        });
         const cards = await loadParentCertificates({
             uid: 'parent-1',
             parentOf: [

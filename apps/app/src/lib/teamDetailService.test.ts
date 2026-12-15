@@ -1491,6 +1491,7 @@ describe('Team Insights manager-stat production fan-out', () => {
 describe('team detail bootstrap loading', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(loadProfileDocument).mockReset().mockResolvedValue({});
     vi.mocked(hasFullTeamAccess).mockImplementation((user: any, team: any) => user?.uid === team?.ownerId);
     dbMocks.getTeam.mockResolvedValue({ id: 'team-1', ownerId: 'owner-1', name: 'Bears', sport: 'Basketball' });
     dbMocks.getPlayersWithPrivateRosterContacts.mockImplementation((_teamId: string, options: any = {}) =>
@@ -1933,6 +1934,111 @@ describe('team detail bootstrap loading', () => {
     expect(insights.teamAnalytics.seasonLabel).toBe('2026');
     expect(insights.teamAnalytics.completedGameCount).toBe(0);
     expect(insights.teamAnalytics.availableSeasons).toEqual(['2026', '2025']);
+  });
+
+  describe('current parent access on team detail', () => {
+    const parent = { uid: 'parent-1', email: '', displayName: '', roles: [] };
+    const keyOnly = { displayName: 'Parent', parentPlayerKeys: ['team-1::player-1'] };
+    const teamOnly = { displayName: 'Parent', parentTeamIds: ['team-1'] };
+    const profile = { ...keyOnly, ...teamOnly };
+    const snapshot = { ...parent, ...profile, parentOf: [{ teamId: 'team-1', playerId: 'player-1' }] };
+    const readProfile = vi.mocked(loadProfileDocument);
+
+    beforeEach(() => {
+      dbMocks.getPublicTrackingItems.mockResolvedValue([]);
+      dbMocks.getPlayerTrackingStatuses.mockResolvedValue([]);
+    });
+
+    it('keeps a player-only key local to the active player and a team-only grant local to the team', async () => {
+      readProfile.mockResolvedValueOnce(keyOnly).mockResolvedValueOnce(teamOnly);
+      const player = await loadParentTeamDetailBootstrap('team-1', snapshot);
+      expect(player.linkedPlayers.map(({ id }) => id)).toEqual(['player-1']);
+      expect(player.canUsePrivateCalendarSync).toBe(false);
+
+      const team = await loadParentTeamDetailBootstrap('team-1', snapshot);
+      expect(team.linkedPlayers).toEqual([]);
+      expect(team.canUsePrivateCalendarSync).toBe(true);
+    });
+
+    it('requests tracking only for exact active roster matches and preserves direct player membership', async () => {
+      dbMocks.getPlayers.mockResolvedValue([
+        { id: 'player-1' },
+        { id: 'inactive', active: false },
+        { id: 'archived', archived: true },
+        { id: 'other' },
+        { id: 'self', userId: parent.uid }
+      ]);
+      const mixed = {
+        ...profile,
+        parentPlayerKeys: ['team-1::player-1', 'team-1::inactive', 'team-1::missing', 'team-1::archived', 'team-1::other::suffix']
+      };
+      readProfile.mockResolvedValue(mixed);
+
+      await loadTeamDetailInsights('team-1', parent);
+      expect(dbMocks.getPlayerTrackingStatuses).toHaveBeenCalledWith('team-1', ['player-1', 'self']);
+    });
+
+    it.each([{ active: false }, { archived: true }, { status: 'disabled' }])('suppresses child links and tracking for %o', async (state) => {
+      dbMocks.getTeam.mockResolvedValue({ id: 'team-1', ...state });
+      readProfile.mockResolvedValue(profile);
+
+      const detail = await loadParentTeamDetail('team-1', parent, { includeDeferredData: true });
+      expect(detail.linkedPlayers).toEqual([]);
+      expect(dbMocks.getPlayerTrackingStatuses).not.toHaveBeenCalled();
+    });
+
+    it('rechecks reciprocal membership before restoring a snapshot link from a warm roster', async () => {
+      dbMocks.getPlayers.mockResolvedValueOnce([{ id: 'player-1', parents: [{ userId: parent.uid }] }]);
+      const linked = await loadParentTeamDetailBootstrap('team-1', snapshot);
+      expect(linked.linkedPlayers.map(({ id }) => id)).toEqual(['player-1']);
+      expect(linked.canUsePrivateCalendarSync).toBe(false);
+
+      const revoked = await loadParentTeamDetailBootstrap('team-1', snapshot);
+      expect(revoked.linkedPlayers).toEqual([]);
+    });
+
+    it('refreshes signed-in insights across both auto-link and removal without a forced reload', async () => {
+      await loadTeamDetailInsights('team-1', parent);
+      expect(dbMocks.getPlayerTrackingStatuses).not.toHaveBeenCalled();
+      readProfile.mockResolvedValueOnce(profile);
+      await loadTeamDetailInsights('team-1', parent);
+      expect(dbMocks.getPlayerTrackingStatuses).toHaveBeenCalledWith('team-1', ['player-1']);
+      await loadTeamDetailInsights('team-1', parent);
+      expect(readProfile).toHaveBeenCalledTimes(3);
+      expect(dbMocks.getPlayerTrackingStatuses).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not reuse in-flight insights across different sign-in snapshots for the same account', async () => {
+      readProfile.mockResolvedValueOnce({}).mockResolvedValueOnce(profile);
+      const first = loadTeamDetailInsights('team-1', parent);
+      const next = loadTeamDetailInsights('team-1', snapshot);
+      await Promise.all([first, next]);
+      expect(readProfile).toHaveBeenCalledTimes(2);
+      expect(dbMocks.getPlayerTrackingStatuses).toHaveBeenCalledExactlyOnceWith('team-1', ['player-1']);
+    });
+
+    it('retries the complete access read after an unreadable roster and uses the newer profile', async () => {
+      dbMocks.getPlayers.mockRejectedValueOnce(new Error('roster unavailable'));
+      readProfile.mockResolvedValueOnce({}).mockResolvedValueOnce(profile);
+      const recovered = await loadParentTeamDetailBootstrap('team-1', parent);
+      expect(recovered.linkedPlayers.map(({ id }) => id)).toEqual(['player-1']);
+      expect(readProfile).toHaveBeenCalledTimes(2);
+      expect(dbMocks.getPlayers).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects repeated profile failure without serving a stale sign-in link or caching an empty result', async () => {
+      readProfile.mockRejectedValueOnce(new Error('unreadable')).mockRejectedValueOnce(new Error('unreadable'));
+      await expect(loadTeamDetailInsights('team-1', snapshot)).rejects.toMatchObject({
+        name: 'AppServiceError',
+        message: expect.stringMatching(/retry/i)
+      });
+      expect(readProfile).toHaveBeenCalledTimes(2);
+      expect(dbMocks.getPlayerTrackingStatuses).not.toHaveBeenCalled();
+
+      readProfile.mockResolvedValueOnce(profile);
+      await loadTeamDetailInsights('team-1', snapshot);
+      expect(dbMocks.getPlayerTrackingStatuses).toHaveBeenCalledWith('team-1', ['player-1']);
+    });
   });
 
   it('hydrates a parent link from the Firestore profile for the Overview linked count (#5246)', async () => {

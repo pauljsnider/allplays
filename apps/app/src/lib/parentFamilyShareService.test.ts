@@ -22,8 +22,7 @@ vi.mock('./profileService', async () => {
     loadProfileDocument: profileServiceMocks.loadProfileDocument,
     hydrateParentAccessUser: async (user: any) => {
       if (!user?.uid) return user;
-      const profile = await profileServiceMocks.loadProfileDocument(user.uid).catch(() => null);
-      if (!profile) return user;
+      const profile = await profileServiceMocks.loadProfileDocument(user.uid);
       return mergeParentAccessUser(user, profile);
     }
   };
@@ -42,6 +41,9 @@ describe('parentFamilyShareService', () => {
   });
 
   it('creates app-native family share links for new tokens', async () => {
+    profileServiceMocks.loadProfileDocument.mockResolvedValue({
+      parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
+    });
     legacyParentToolsMocks.createFamilyShareToken.mockResolvedValue('token/one');
     const user = {
       uid: 'parent-1',
@@ -60,6 +62,13 @@ describe('parentFamilyShareService', () => {
       'Grandma',
       ['https://calendar.example.test/feed.ics']
     );
+  });
+
+  it('does not mint a family token if current access could not be verified', async () => {
+    profileServiceMocks.loadProfileDocument.mockRejectedValue(new Error('Unable to verify linked players. Please retry.'));
+    const user = { uid: 'parent-1', parentOf: [{ teamId: 'team-1', playerId: 'player-1' }] } as any;
+    await expect(createParentFamilyShare(user, 'Family')).rejects.toThrow(/retry/i);
+    expect(legacyParentToolsMocks.createFamilyShareToken).not.toHaveBeenCalled();
   });
 
   it('lists existing family share tokens with app viewer URLs', async () => {

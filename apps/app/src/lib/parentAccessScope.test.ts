@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeParentAccessUser, mergeParentOfLinks, mergeParentScopeStrings } from './parentAccessScope';
+import { isActiveParentPlayer, mergeParentAccessUser, mergeParentOfLinks, mergeParentScopeStrings, playerListsParent } from './parentAccessScope';
 
 const madisonLink = { teamId: 'team-1', playerId: 'player-1', teamName: 'Bears', playerName: 'Madison Player' };
 const willLink = { teamId: 'team-2', playerId: 'player-2', teamName: 'Hawks', playerName: 'Will Player' };
@@ -97,7 +97,7 @@ describe('mergeParentAccessUser', () => {
     expect(merged?.parentPlayerKeys).toEqual(['team-2::player-2', 'team-1::player-1']);
   });
 
-  it('keeps the sign-in snapshot when the profile has no parent-scope fields', () => {
+  it('requires live corroboration even when a successfully read profile has no scope fields', () => {
     const user = {
       uid: 'parent-1',
       parentOf: [willLink],
@@ -106,10 +106,33 @@ describe('mergeParentAccessUser', () => {
     } as any;
 
     expect(mergeParentAccessUser(user, {})).toMatchObject({
+      parentOf: [],
+      parentTeamIds: [],
+      parentPlayerKeys: []
+    });
+    expect(mergeParentAccessUser(user, {}, { validatedSnapshotLinkKeys: new Set(['team-2::player-2']) })).toMatchObject({
       parentOf: [willLink],
       parentTeamIds: ['team-2'],
       parentPlayerKeys: ['team-2::player-2']
     });
+  });
+
+  it('keeps a player-only key without promoting a stale link to household or team access', () => {
+    const user = { uid: 'parent-1', parentOf: [willLink], parentTeamIds: ['team-2'] } as any;
+    expect(mergeParentAccessUser(user, { parentTeamIds: [], parentPlayerKeys: ['team-2::player-2'] })).toMatchObject({
+      parentOf: [],
+      parentTeamIds: [],
+      parentPlayerKeys: ['team-2::player-2']
+    });
+  });
+
+  it('does not use an inactive player or a malformed UID to validate a snapshot', () => {
+    for (const player of [{ active: false }, { archived: true }, { status: 'inactive' }]) {
+      expect(isActiveParentPlayer(player)).toBe(false);
+      expect(playerListsParent({ ...player, parents: [{ userId: 'parent-1' }] }, 'parent-1')).toBe(false);
+    }
+    expect(playerListsParent({ parents: [{ userId: ['parent-1'] }] }, 'parent-1')).toBe(false);
+    expect(playerListsParent({ guardianUserId: 'parent-1' }, 'parent-1')).toBe(true);
   });
 
   it('preserves a fresh profile team scope even when no player link is available', () => {

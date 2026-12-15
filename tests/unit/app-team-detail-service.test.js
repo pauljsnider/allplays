@@ -1738,6 +1738,7 @@ describe('React app team detail model', () => {
         });
 
         const user = { uid: 'coach-1', email: 'coach@example.com', displayName: 'Coach', roles: ['coach'], parentOf: [{ teamId: 'team-1', playerId: 'player-1' }] };
+        loadProfileDocument.mockResolvedValue({ parentOf: user.parentOf });
         await loadParentTeamDetail('team-1', user, { includeDeferredData: false });
         const insights = await loadTeamDetailInsights('team-1', user);
         const staffPermissions = await loadTeamStaffPermissions('team-1', user);
@@ -1916,6 +1917,7 @@ describe('React app team detail model', () => {
         getAdSpaceSponsors.mockResolvedValue([{ id: 'ad-1', name: 'Pizza Place', description: 'After game', imageUrl: null, websiteUrl: 'https://pizza.example.test' }]);
 
         const insightUser = { uid: 'parent-1', email: 'parent@example.com', displayName: 'Parent', roles: ['parent'], parentOf: [{ teamId: 'team-1', playerId: 'player-1' }] };
+        loadProfileDocument.mockResolvedValue({ parentOf: insightUser.parentOf });
         const [insights, cachedInsights] = await Promise.all([
             loadTeamDetailInsights('team-1', insightUser),
             loadTeamDetailInsights('team-1', insightUser)

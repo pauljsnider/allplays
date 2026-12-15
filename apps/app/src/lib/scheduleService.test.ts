@@ -626,6 +626,80 @@ describe('parent schedule child scope', () => {
     ));
   });
 
+  it.each(['children', 'scope'])('retries a failed profile before trusting a stale %s snapshot', async (surface) => {
+    const stale = { ...parentUser, parentOf: [{ teamId: 'old-team', playerId: 'old-child' }] };
+    vi.mocked(loadProfileDocument).mockRejectedValueOnce(new Error('read lost')).mockResolvedValue({
+      parentOf: [], parentPlayerKeys: ['team-1::player-1'], parentTeamIds: ['team-1']
+    } as any);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false } as any);
+    vi.mocked(getTeam).mockImplementation(async (id) => ({ id, name: 'Team', active: true } as any));
+    vi.mocked(getDoc).mockResolvedValue(playerSnapshot('player-1', { name: 'Avery', active: true }) as any);
+    const children = surface === 'children'
+      ? await loadParentScheduleChildren(stale as any)
+      : (await loadParentScheduleScope(stale as any)).children;
+    expect(loadProfileDocument).toHaveBeenCalledTimes(2);
+    expect(children.map((child) => [child.teamId, child.playerId])).toEqual([['team-1', 'player-1']]);
+  });
+
+  it.each(['children', 'scope'])('surfaces unavailable %s access after two rejected profile reads', async (surface) => {
+    const stale = { ...parentUser, parentOf: [{ teamId: 'old-team', playerId: 'old-child' }] };
+    vi.mocked(loadProfileDocument).mockRejectedValue(new Error('profile unavailable'));
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false } as any);
+    const result = surface === 'children' ? loadParentScheduleChildren(stale as any) : loadParentScheduleScope(stale as any);
+    await expect(result).rejects.toThrow(/try again/i);
+    expect(loadProfileDocument).toHaveBeenCalledTimes(2);
+    expect(getTeam).not.toHaveBeenCalled();
+  });
+
+  it('never returns an authoritative empty list after repeated child validation failure', async () => {
+    vi.mocked(loadProfileDocument).mockResolvedValue({ parentPlayerKeys: ['team-1::player-1'] } as any);
+    vi.mocked(getTeam).mockRejectedValue(new Error('team unavailable'));
+    await expect(loadParentScheduleChildren(parentUser)).rejects.toThrow(/try again/i);
+    expect(loadProfileDocument).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a complete empty parent profile', async () => {
+    vi.mocked(loadProfileDocument).mockResolvedValue({ parentOf: [], parentPlayerKeys: [], parentTeamIds: [] } as any);
+    await expect(loadParentScheduleChildren(parentUser)).resolves.toEqual([]);
+    expect(loadProfileDocument).toHaveBeenCalledTimes(1);
+  });
+
+  it('expands a partial scope on a later unforced read without losing the known child', async () => {
+    vi.mocked(loadProfileDocument).mockResolvedValue({ parentPlayerKeys: ['a::one', 'b::two'] } as any);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false } as any);
+    let missing = true;
+    vi.mocked(getTeam).mockImplementation(async (id) => {
+      if (missing && id === 'b') throw new Error('team unavailable');
+      return { id, name: id, active: true } as any;
+    });
+    vi.mocked(getDoc).mockImplementation(async (ref: any) => (
+      playerSnapshot(ref.path.split('/').pop(), { name: 'Linked child', active: true }) as any
+    ));
+    const partial = await loadParentScheduleScope(parentUser);
+    expect(partial.isPartial).toBe(true);
+    expect(partial.children.map((child) => child.playerId)).toEqual(['one']);
+
+    missing = false;
+    const recovered = await loadParentScheduleScope(parentUser);
+    expect(recovered.isPartial).toBe(false);
+    expect(recovered.children.map((child) => child.playerId)).toEqual(['one', 'two']);
+  });
+
+  it('restarts the complete scope read when an empty first team lookup failed', async () => {
+    vi.mocked(loadProfileDocument).mockResolvedValueOnce({ parentPlayerKeys: ['old::one'] } as any)
+      .mockResolvedValue({ parentPlayerKeys: ['new::two'] } as any);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false } as any);
+    vi.mocked(getTeam).mockImplementation(async (id) => {
+      if (id === 'old') throw new Error('team unavailable');
+      return { id, name: id, active: true } as any;
+    });
+    vi.mocked(getDoc).mockResolvedValue(playerSnapshot('two', { name: 'Current child', active: true }) as any);
+    const scope = await loadParentScheduleScope(parentUser);
+    expect(loadProfileDocument).toHaveBeenCalledTimes(2);
+    expect(scope.isPartial).toBe(false);
+    expect(scope.children.map((child) => child.teamId)).toEqual(['new']);
+  });
+
   it('hydrates linked children from profile parentPlayerKeys when auth parentOf is empty', async () => {
     vi.mocked(loadProfileDocument).mockResolvedValue({
       parentOf: [],
