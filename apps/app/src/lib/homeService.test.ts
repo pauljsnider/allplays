@@ -991,7 +991,7 @@ describe('homeService Teams bootstrap reuse', () => {
     });
 
     it('does not let a pre-revocation Teams load return a stale scope for enrichment', async () => {
-        const late = deferred<{ profile: {}; children: typeof linkedChild[] }>();
+        const late = deferred<{ profile: Record<string, unknown>; children: typeof linkedChild[] }>();
         scheduleServiceMocks.loadParentScheduleScope.mockReturnValueOnce(late.promise);
         scheduleServiceMocks.loadParentSchedule
             .mockResolvedValueOnce({ children: [linkedChild], events: [] })
