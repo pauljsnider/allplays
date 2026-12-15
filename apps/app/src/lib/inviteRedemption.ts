@@ -1,4 +1,4 @@
-import { getParentHomeSecondaryCacheKey, getParentScheduleSummaryCacheKey, invalidateCachedAppData } from './appDataCache';
+import { getParentHomeSecondaryCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData } from './appDataCache';
 import { clearPendingInvite, mapLegacyRedirectToAppRoute, redeemInviteForUser } from './authService';
 
 export type SignedInInviteRedemptionOptions = {
@@ -31,6 +31,7 @@ export async function redeemSignedInInvite({ userId, code, email, refresh }: Sig
     // cache-invalidation half of the #2525 parent-link repair requirement).
     invalidateCachedAppData(getParentScheduleSummaryCacheKey(userId));
     invalidateCachedAppData(getParentHomeSecondaryCacheKey(userId));
+    invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(userId));
     if (refresh) {
         await refresh();
     }

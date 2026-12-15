@@ -74,8 +74,15 @@ async function mockScheduleModules(page, options = {}) {
         return `baseEvent({ eventKey: 'bulk-past-${index}', id: 'bulk-past-${index}', childId: 'player-1', childName: 'Pat', date: new Date('2026-01-${day}T18:00:00Z'), opponent: 'Past ${index + 1}', location: 'Old Field ${index + 1}' })`;
     }).join(',\n                            ');
 
-    await page.addInitScript(() => {
+    await page.addInitScript((warmEmptySchedule) => {
         window.localStorage.clear();
+        if (warmEmptySchedule) {
+            const key = 'allplays:appDataCache:' + encodeURIComponent('app-schedule-summary:user-1');
+            window.localStorage.setItem(key, JSON.stringify({
+                version: 2, expiresAt: Date.parse('2026-05-20T12:04:00Z'),
+                value: { children: [], events: [], staffTeams: [] }
+            }));
+        }
         window.sessionStorage.clear();
         window.__ALLPLAYS_CONFIG__ = {
             firebase: {
@@ -145,7 +152,7 @@ async function mockScheduleModules(page, options = {}) {
             window.__openedPublicUrls.push(String(url));
             return { closed: false };
         };
-    });
+    }, options.warmEmptySchedule === true);
 
     await page.route(/\/src\/lib\/useAuth\.ts(\?.*)?$/, async (route) => {
         await route.fulfill({
@@ -157,7 +164,7 @@ async function mockScheduleModules(page, options = {}) {
                     email: 'parent@example.com',
                     displayName: 'Pat Parent',
                     roles: ${JSON.stringify(authRoles)},
-                    parentOf: [
+                    parentOf: ${options.warmEmptySchedule === true} ? [] : [
                         { teamId: 'team-1', playerId: 'player-1', playerName: 'Pat', teamName: 'Bears' },
                         { teamId: 'team-1', playerId: 'player-2', playerName: 'Sam', teamName: 'Bears' }
                     ]
@@ -1315,6 +1322,20 @@ async function mockScheduleModules(page, options = {}) {
         });
     });
 }
+
+test('parent sees newly linked games despite a warm empty schedule and unchanged sign-in', async ({ page, baseURL }) => {
+    const url = appUrl(baseURL, '/schedule');
+    const errors = captureUnexpectedPageErrors(page);
+    await installVisualNetworkGuard(page, url);
+    await mockScheduleModules(page, { warmEmptySchedule: true });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+
+    expect(errors).toEqual([]);
+    await waitForScheduleRoute(page, page.getByText('For Pat · Bears').first());
+    await expect(page.getByText('vs. Falcons').first()).toBeVisible();
+    expect(await page.evaluate(() => window.__scheduleCalls.loads)).toBe(1);
+    expect(errors).toEqual([]);
+});
 
 test('@visual app schedule loads agenda filters, player select, calendar, export, and game detail link', async ({ page, baseURL }) => {
     const url = appUrl(baseURL, '/schedule');

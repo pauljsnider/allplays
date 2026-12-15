@@ -60,7 +60,10 @@ const publicActionMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../lib/scheduleService', () => scheduleServiceMocks);
-vi.mock('../lib/appDataCache', () => appDataCacheMocks);
+vi.mock('../lib/appDataCache', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/appDataCache')>(),
+  ...appDataCacheMocks
+}));
 vi.mock('../lib/telemetry', () => ({
   recordAppWorkflowTiming: vi.fn(),
   startAppInitialLoadTimer: vi.fn(() => initialLoadTelemetryMocks)
@@ -1675,6 +1678,31 @@ describe('Schedule', () => {
     expect(clipboardWrite.mock.calls[0][0]).toContain('Linked Lions');
     expect(clipboardWrite.mock.calls[0][0]).toContain('Legacy Leopards');
     expect(clipboardWrite.mock.calls[0][0]).not.toContain('Unrelated Unicorns');
+  });
+
+  it('loads events for a newly verified parent link even when the schedule cache is warm', async () => {
+    const cache = await vi.importActual<typeof import('../lib/appDataCache')>('../lib/appDataCache');
+    const key = cache.getParentScheduleSummaryCacheKey(auth.user!.uid);
+    cache.clearAppDataCache();
+    await cache.loadCachedAppData(key, async () => ({ children: [], events: [] }), { persist: false });
+    const child = { teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat' };
+    const scope = { profile: { parentOf: [child] }, children: [child], staffTeams: [], isPartial: false };
+    scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce(scope);
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({ children: [child], events: [buildScheduleEvent(1)] });
+    appDataCacheMocks.getParentScheduleSummaryCacheKey.mockReturnValueOnce(key);
+    appDataCacheMocks.getCachedAppData.mockReturnValueOnce(cache.getCachedAppData(key));
+    appDataCacheMocks.loadCachedAppData.mockImplementation((cacheKey, loader) => (
+      cache.loadCachedAppData(cacheKey, loader, { persist: false })
+    ));
+
+    try {
+      renderSchedule('/schedule?scope=family');
+      expect(await screen.findByText('Next up')).toBeTruthy();
+      expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledWith(auth.user, expect.objectContaining({ parentScope: scope }));
+      expect(cache.getCachedAppData(key)).toMatchObject({ children: [child], events: [{ childId: 'player-1' }] });
+    } finally {
+      cache.clearAppDataCache();
+    }
   });
 
   it('uses fresh staff scope when the cached event summary predates a newly created team', async () => {

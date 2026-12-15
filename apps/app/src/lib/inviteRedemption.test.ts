@@ -9,6 +9,7 @@ const authServiceMocks = vi.hoisted(() => ({
 const appDataCacheMocks = vi.hoisted(() => ({
     getParentScheduleSummaryCacheKey: vi.fn((userId: string) => `parent-schedule-summary:${userId}`),
     getParentHomeSecondaryCacheKey: vi.fn((userId: string) => `parent-home-secondary:${userId}`),
+    getTeamsSummaryBootstrapCacheKey: vi.fn((userId: string) => `teams-summary-bootstrap:${userId}`),
     invalidateCachedAppData: vi.fn()
 }));
 
@@ -61,6 +62,7 @@ describe('inviteRedemption', () => {
         expect(appDataCacheMocks.getParentHomeSecondaryCacheKey).toHaveBeenCalledWith('parent-1');
         expect(appDataCacheMocks.invalidateCachedAppData).toHaveBeenCalledWith('parent-schedule-summary:parent-1');
         expect(appDataCacheMocks.invalidateCachedAppData).toHaveBeenCalledWith('parent-home-secondary:parent-1');
+        expect(appDataCacheMocks.invalidateCachedAppData).toHaveBeenCalledWith('teams-summary-bootstrap:parent-1');
         // The stale pre-link summary must be cleared before the page refreshes,
         // so the refresh recomputes the parent scope with the new link instead
         // of re-serving the cached empty schedule.

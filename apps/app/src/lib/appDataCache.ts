@@ -1,4 +1,5 @@
 import { createLogger } from './logger';
+import type { ParentScheduleScope } from './scheduleService';
 
 type CacheEntry<T> = {
   value?: T;
@@ -54,6 +55,28 @@ export function getParentHomeSecondaryCacheKey(userId: string) {
 
 export function getTeamsSummaryBootstrapCacheKey(userId: string) {
   return `teams-summary-bootstrap:${userId}`;
+}
+
+// A link can change on another account without a local invite redemption.
+// Compare verified identities before reusing even a still-fresh summary.
+export function invalidateChangedParentScheduleScope(userId: string, scope: ParentScheduleScope) {
+  if (scope.isPartial || scope.staffTeamsPartial) return false;
+  const key = getParentScheduleSummaryCacheKey(userId);
+  type Membership = Pick<ParentScheduleScope, 'children' | 'staffTeams'>;
+  const previous = hydrateMemoryCache<Membership>(key, Date.now(), defaultMaxStaleMs)?.value;
+  if (!previous) return false;
+  const identities = (value: Membership) => new Set([
+    ...value.children.map(child => JSON.stringify([child.teamId, child.playerId])),
+    ...(value.staffTeams || []).map(team => JSON.stringify([team.teamId]))
+  ]);
+  const before = identities(previous);
+  const after = identities(scope);
+  if (before.size === after.size && [...before].every(id => after.has(id))) return false;
+
+  invalidateCachedAppData(key);
+  invalidateCachedAppData(getParentHomeSecondaryCacheKey(userId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(userId));
+  return true;
 }
 
 export function getCachedAppData<T>(key: string, { maxStaleMs = defaultMaxStaleMs }: { maxStaleMs?: number } = {}): T | null {

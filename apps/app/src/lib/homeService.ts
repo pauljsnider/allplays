@@ -12,6 +12,7 @@ import {
   getParentHomeSecondaryCacheKey,
   getParentScheduleSummaryCacheKey,
   getTeamsSummaryBootstrapCacheKey,
+  invalidateChangedParentScheduleScope,
   loadCachedAppData
 } from './appDataCache';
 import { toAppServiceError } from './appErrors';
@@ -420,7 +421,8 @@ export async function loadParentScheduleSummary(
   if (!user?.uid) return { children: [], events: [] };
   const hasScopedStaffTeams = Boolean(options.scheduleScope?.staffTeams?.length);
   const cacheKey = getParentScheduleSummaryCacheKey(user.uid);
-  const force = Boolean(options.force || hasScopedStaffTeams);
+  const scopeChanged = options.scheduleScope && invalidateChangedParentScheduleScope(user.uid, options.scheduleScope);
+  const force = Boolean(options.force || hasScopedStaffTeams || scopeChanged);
   const invalidationToken = getAppDataCacheInvalidationToken(cacheKey);
   if (options.previewParentChildren && !force) {
     const activePreview = parentSchedulePreviewStates.get(cacheKey);
