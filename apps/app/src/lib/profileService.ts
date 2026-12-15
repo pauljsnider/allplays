@@ -1,10 +1,10 @@
+import { readParentPlayer, readParentProfile, readParentTeam } from './adapters/parentAccessDb';
 import {
   createAccessCode,
   createAccountMergeRequest,
   generateAccessCode,
   getNotificationPreferencesForTeam,
   getParentTeams,
-  readParentPlayer,
   getUserAccessCodes,
   getUserAccessCodesPage,
   getUserProfile,
@@ -571,7 +571,7 @@ function getMillis(value: any) {
   return 0;
 }
 
-export async function loadProfileDocument(userId: string): Promise<ProfileDocument> {
+export async function loadProfileDocument(userId: string, options: { verifyParentAccess?: boolean } = {}): Promise<ProfileDocument> {
   const timer = createAppTimer('profile document service load', {
     category: 'service_load',
     service: 'profile',
@@ -579,7 +579,7 @@ export async function loadProfileDocument(userId: string): Promise<ProfileDocume
   });
   try {
     const result = await raceFirstSuccessfulRead({
-      primary: () => Promise.resolve(getUserProfile(userId)),
+      primary: () => options.verifyParentAccess ? readParentProfile(userId) : Promise.resolve(getUserProfile(userId)),
       fallback: () => nativeLoadProfileDocument(userId),
       label: 'Profile load',
       fallbackDelayMs: restReadHedgeDelayMs,
@@ -617,7 +617,7 @@ export async function hydrateParentAccessUser(user: AuthUser | null): Promise<Au
 }
 
 async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
-  const profile = await loadProfileDocument(user.uid) as Record<string, unknown>;
+  const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true }) as Record<string, unknown>;
   const profileKeys = getParentScopeLinkKeys(profile);
   const teamIds = new Set(mergeParentScopeStrings([], profile.parentTeamIds));
   const links = new Map(mergeParentOfLinks(profile.parentOf, user.parentOf).map((link) => [getParentLinkKey(link), link]));
@@ -636,11 +636,10 @@ async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
   }
   const teams = new Map<string, Record<string, unknown>>();
   for (let i = 0; i < requested.length; i += nativeBatchTeamLookupSize) {
-    const parentOf = requested.slice(i, i + nativeBatchTeamLookupSize).map((teamId) => ({ teamId }));
-    const batch = await withTimeout(getParentTeams(user.uid, { parentOf }), 'Parent team verification');
+    const ids = requested.slice(i, i + nativeBatchTeamLookupSize);
+    const batch = await withTimeout(Promise.all(ids.map(readParentTeam)), 'Parent team verification');
     for (const team of batch) {
-      if (!parentOf.some(({ teamId }) => teamId === team?.id)) throw new Error('Unverified team record.');
-      if (isTeamActive(team)) teams.set(team.id, team);
+      if (team && isTeamActive(team)) teams.set(team.id, team);
     }
   }
 

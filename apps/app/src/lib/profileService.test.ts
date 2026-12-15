@@ -30,10 +30,16 @@ const capacitorHttpMocks = vi.hoisted(() => ({
 }));
 
 const playerReads = vi.hoisted(() => vi.fn());
+const profileReads = vi.hoisted(() => vi.fn());
+const teamReads = vi.hoisted(() => vi.fn());
 vi.mock('../../../../js/firebase.js', () => ({
     db: {},
     doc: (_db: unknown, ...segments: string[]) => segments.join('/'),
-    getDoc: playerReads
+    getDoc: (path: string) => {
+        if (path.startsWith('users/')) return profileReads(path.split('/')[1]);
+        if (path.includes('/players/')) return playerReads(path);
+        return teamReads(path.split('/')[1]);
+    }
 }));
 vi.mock('../../../../js/db.js', () => dbMocks);
 vi.mock('../../../../js/notification-preferences.js', () => ({
@@ -599,12 +605,34 @@ describe('hydrateParentAccessUser', () => {
         vi.unstubAllGlobals();
         dbMocks.getParentTeams.mockImplementation(async (_uid, { parentOf }) =>
             parentOf.map(({ teamId }: { teamId: string }) => ({ id: teamId })));
+        profileReads.mockReset().mockImplementation(async (uid) => snapshot(await dbMocks.getUserProfile(uid)));
+        teamReads.mockReset().mockImplementation(async (teamId) => {
+            const [team] = await dbMocks.getParentTeams(user.uid, { parentOf: [{ teamId }] });
+            return snapshot(team ?? null);
+        });
         playerReads.mockReset().mockResolvedValue(snapshot({ parents: [{ userId: user.uid }] }));
     });
 
     afterEach(() => {
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    it.each([{ fromCache: true }, { hasPendingWrites: true }])('rejects unconfirmed profile access %o', async (metadata) => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        profileReads.mockResolvedValue({ ...snapshot(canonical), metadata });
+        vi.mocked(getNativeAuthIdToken).mockRejectedValue(new Error('offline'));
+        await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+        expect(profileReads).toHaveBeenCalledTimes(2);
+        expect(playerReads).not.toHaveBeenCalled();
+    });
+
+    it('rejects a cached team even if a linked player is active', async () => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        teamReads.mockResolvedValue({ ...snapshot({ active: true }), metadata: { fromCache: true } });
+        await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+        expect(teamReads).toHaveBeenCalledTimes(2);
+        expect(playerReads).not.toHaveBeenCalled();
     });
 
     it('merges a profile parent link created after sign-in into the auth user (#5246)', async () => {

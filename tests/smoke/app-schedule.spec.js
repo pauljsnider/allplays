@@ -597,6 +597,7 @@ async function mockScheduleModules(page, options = {}) {
                 }
 
                 export async function loadParentSchedule() {
+                    if (window.__scheduleCalls.revokedPlayer) throw new TypeError('Failed to fetch');
                     if (${JSON.stringify(scheduleLoadError)}) {
                         throw new Error(${JSON.stringify(scheduleLoadError)});
                     }
@@ -645,7 +646,9 @@ async function mockScheduleModules(page, options = {}) {
                 export async function loadParentScheduleScope(user) {
                     return {
                         profile: { uid: user?.uid || 'user-1' },
-                        children: await loadParentScheduleChildren(),
+                        children: (await loadParentScheduleChildren()).filter(
+                            (child) => child.playerId !== window.__scheduleCalls.revokedPlayer
+                        ),
                         staffTeams: ${staffManageable
                           ? "[{ teamId: 'team-1', teamName: 'Bears' }]"
                           : '[]'},
@@ -2523,4 +2526,24 @@ test('foul tracker retains earlier fouls and bonus after twenty newer plays', as
     await page.getByRole('button', { name: 'Foul tracker', exact: true }).click({ timeout: 3000 });
     await expect(panel.getByText('7 team fouls this period', { exact: true })).toBeVisible();
     expect(errors).toEqual([]);
+});
+
+test('failed schedule refresh removes a former player but keeps the linked sibling', async ({ page, baseURL }) => {
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockScheduleModules(page);
+    await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => window.__scheduleCalls?.loads)).toBe(1);
+    expect(errors).toEqual([]);
+    const cards = page.getByRole('link');
+    await expect(cards.filter({ hasText: 'Pat' }).first()).toBeVisible();
+    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+    await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
+    await page.getByRole('button', { name: 'Refresh schedule' }).click();
+    await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
+    expect(errors).toEqual([]);
+    await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
+    await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
+    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
 });
