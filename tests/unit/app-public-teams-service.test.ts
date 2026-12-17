@@ -802,4 +802,155 @@ describe('publicTeamsService', () => {
         });
         expect(buildPublicTeamStandings('Austin Bats', { enabled: false, rankingMode: 'points', points: null, maxGoalDiff: null, tiebreakers: [], twoTeamTiebreakers: [], multiTeamTiebreakers: [] }, [])).toBeNull();
     });
+
+    it('reuses a preloaded public profile and shares one in-flight games projection across standings and recent results', async () => {
+        dbMocks.getPublicTeamProfile.mockResolvedValue({
+            id: 'team-public-1',
+            name: 'Austin Bats',
+            isPublic: true,
+            active: true,
+            standingsConfig: { enabled: true, rankingMode: 'points', points: { win: 3, tie: 1, loss: 0 } }
+        });
+        let resolveProjection!: (value: unknown) => void;
+        dbMocks.getPublicTeamGamesProjection.mockImplementation(() => new Promise((resolve) => {
+            resolveProjection = resolve;
+        }));
+
+        const profile = await getPublicTeamDetail('team-public-1');
+        const standingsPromise = getPublicTeamStandings('team-public-1', { team: profile });
+        const recentResultsPromise = getPublicTeamRecentResults('team-public-1');
+
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1);
+
+        resolveProjection({
+            team: { id: 'team-public-1', name: 'Austin Bats' },
+            games: [
+                {
+                    id: 'game-1',
+                    startsAt: '2026-08-06T18:00:00.000Z',
+                    opponent: 'Northside Owls',
+                    isHome: true,
+                    status: 'completed',
+                    teamScore: 4,
+                    opponentScore: 1
+                }
+            ]
+        });
+
+        const [standings, recentResults] = await Promise.all([standingsPromise, recentResultsPromise]);
+        expect(standings?.currentRow).toEqual(expect.objectContaining({ team: 'Austin Bats', points: 3 }));
+        expect(recentResults).toEqual([
+            {
+                id: 'game-1',
+                date: new Date('2026-08-06T18:00:00.000Z'),
+                opponent: 'Northside Owls',
+                teamScore: 4,
+                opponentScore: 1,
+                result: 'win'
+            }
+        ]);
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips profile refetch and games projection when preloaded profile has standings disabled or null', async () => {
+        const disabledProfile = {
+            id: 'team-public-1',
+            name: 'Austin Bats',
+            sport: 'Baseball',
+            description: null,
+            photoUrl: null,
+            city: 'Austin',
+            state: 'TX',
+            zip: '78701',
+            location: 'Austin, TX',
+            leagueUrl: null,
+            standingsConfig: {
+                enabled: false,
+                rankingMode: 'points' as const,
+                points: null,
+                maxGoalDiff: null,
+                tiebreakers: [],
+                twoTeamTiebreakers: [],
+                multiTeamTiebreakers: []
+            },
+            standings: null
+        };
+
+        await expect(getPublicTeamStandings('team-public-1', { team: disabledProfile })).resolves.toBeNull();
+        await expect(getPublicTeamStandings('team-public-1', { team: { ...disabledProfile, standingsConfig: null } })).resolves.toBeNull();
+        expect(dbMocks.getPublicTeamProfile).not.toHaveBeenCalled();
+        expect(dbMocks.getPublicTeamGamesProjection).not.toHaveBeenCalled();
+    });
+
+    it('falls back to getPublicTeamDetail when preloaded profile does not match the requested team', async () => {
+        dbMocks.getPublicTeamProfile.mockResolvedValue({
+            id: 'team-public-2',
+            name: 'Boston Sox',
+            isPublic: true,
+            active: true,
+            standingsConfig: { enabled: false, rankingMode: 'points' }
+        });
+
+        await expect(getPublicTeamStandings('team-public-2', {
+            team: {
+                id: 'team-public-1',
+                name: 'Austin Bats',
+                sport: null,
+                description: null,
+                photoUrl: null,
+                city: null,
+                state: null,
+                zip: null,
+                location: null,
+                leagueUrl: null,
+                standingsConfig: {
+                    enabled: true,
+                    rankingMode: 'points',
+                    points: null,
+                    maxGoalDiff: null,
+                    tiebreakers: [],
+                    twoTeamTiebreakers: [],
+                    multiTeamTiebreakers: []
+                },
+                standings: null
+            }
+        })).resolves.toBeNull();
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledWith('team-public-2');
+        expect(dbMocks.getPublicTeamGamesProjection).not.toHaveBeenCalled();
+    });
+
+    it('clears in-flight games projection tracking after settlement so retries and new visits fetch fresh data', async () => {
+        dbMocks.getPublicTeamGamesProjection
+            .mockRejectedValueOnce(new Error('temporary projection outage'))
+            .mockResolvedValueOnce({
+                team: { id: 'team-public-1', name: 'Austin Bats' },
+                games: [
+                    {
+                        id: 'game-retry',
+                        startsAt: '2026-08-06T18:00:00.000Z',
+                        opponent: 'Metro Foxes',
+                        isHome: true,
+                        status: 'completed',
+                        teamScore: 3,
+                        opponentScore: 2
+                    }
+                ]
+            });
+
+        const failedParallel = Promise.allSettled([
+            getPublicTeamStandingsInputs('team-public-1'),
+            getPublicTeamRecentResults('team-public-1')
+        ]);
+        const [standingsFailure, recentFailure] = await failedParallel;
+        expect(standingsFailure.status).toBe('rejected');
+        expect(recentFailure.status).toBe('rejected');
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1);
+
+        const retried = await getPublicTeamRecentResults('team-public-1');
+        expect(retried.map((game) => game.id)).toEqual(['game-retry']);
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(2);
+    });
 });

@@ -595,7 +595,9 @@ export function getRedirectUrl(user) {
 export function checkAuth(callback, options = {}) {
     const {
         skipEmailVerificationCheck = true,
-        useSessionCache = true
+        // Cached delivery can invoke the callback again when roles change.
+        // Only views that reconcile a second delivery should opt in.
+        useSessionCache = false
     } = options;
     let active = true;
     let authGeneration = 0;
@@ -640,7 +642,7 @@ export function checkAuth(callback, options = {}) {
             return;
         }
 
-        const cachedSnapshot = useSessionCache ? readAuthSessionSnapshot(user.uid) : null;
+        const cachedSnapshot = useSessionCache === true ? readAuthSessionSnapshot(user.uid) : null;
         if (cachedSnapshot) {
             // Hydrate immediately from the validated, complete, uid-scoped session
             // presentation snapshot so the page shell renders with zero blocking reads.

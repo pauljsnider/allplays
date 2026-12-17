@@ -229,7 +229,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             void handler({ uid: 'coach-1', email: 'coach@example.com' });
             return vi.fn();
         });
-        checkAuth(nav1Callback);
+        checkAuth(nav1Callback, { useSessionCache: true });
         await vi.waitFor(() => expect(nav1Callback).toHaveBeenCalledTimes(1));
 
         expect(dbMocks.getUserProfile).toHaveBeenCalledTimes(1);
@@ -247,7 +247,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             void handler({ uid: 'coach-1', email: 'coach@example.com' });
             return vi.fn();
         });
-        checkAuth(nav2Callback);
+        checkAuth(nav2Callback, { useSessionCache: true });
 
         // Callback fires immediately from session cache BEFORE slow profile resolves!
         expect(nav2Callback).toHaveBeenCalledTimes(1);
@@ -272,7 +272,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             void handler({ uid: 'coach-1', email: 'coach@example.com' });
             return vi.fn();
         });
-        checkAuth(nav3Callback);
+        checkAuth(nav3Callback, { useSessionCache: true });
         expect(nav3Callback).toHaveBeenCalledTimes(1);
         await vi.waitFor(() => expect(nav3Callback.mock.calls[0][0]._authFromSessionCache).toBe(false));
         expect(nav3Callback).toHaveBeenCalledTimes(1);
@@ -311,7 +311,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             void handler(null);
             return vi.fn();
         });
-        checkAuth(callback);
+        checkAuth(callback, { useSessionCache: true });
         expect(callback).toHaveBeenCalledWith(null);
         expect(storage._store.has(AUTH_SESSION_CACHE_KEY)).toBe(false);
     });
@@ -342,7 +342,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             return vi.fn();
         });
 
-        checkAuth(callback);
+        checkAuth(callback, { useSessionCache: true });
         // Must NOT synchronously deliver user-a's cached admin state to user-b!
         expect(callback).not.toHaveBeenCalled();
 
@@ -400,7 +400,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             return vi.fn();
         });
 
-        checkAuth(callback);
+        checkAuth(callback, { useSessionCache: true });
         // Immediate shell render from cache
         expect(observedSnapshots).toHaveLength(1);
         expect(observedSnapshots[0]).toMatchObject({
@@ -424,6 +424,53 @@ describe('checkAuth session cache, background refresh, and security invariants',
             const cached = readAuthSessionSnapshot('admin-1', { storage });
             expect(cached?.isAdmin).toBe(false);
         });
+    });
+
+    it.each([
+        ['js/live-tracker.js', 'async function init()'],
+        ['edit-team.html', 'function getSelectedRolloverStaffEmails()']
+    ])('initializes %s once when a warm profile gains access to another team', async (file, endMarker) => {
+        const user = { uid: 'coach-1', email: 'coach@example.com' };
+        writeAuthSessionSnapshot(buildAuthSessionSnapshot({
+            uid: user.uid,
+            profile: { roles: ['coach'], coachOf: ['team-1'] },
+            coachOf: ['team-1']
+        }), { storage });
+        let resolveProfile;
+        const delayed = new Promise((resolve) => { resolveProfile = resolve; });
+        dbMocks.getUserProfile.mockReturnValueOnce(delayed);
+        dbMocks.listMyParentMembershipRequests.mockResolvedValue([]);
+        dbMocks.getUserTeams.mockResolvedValue([{ id: 'team-1' }]);
+        let signIn;
+        firebaseMocks.onAuthStateChanged.mockImplementationOnce((_auth, handler) => {
+            signIn = handler;
+            return vi.fn();
+        });
+
+        // Run the actual callback used by the page. init binds tracker listeners
+        // or replaces form values, so a stale first delivery is destructive.
+        const source = readRepoFile(file);
+        const start = source.indexOf('checkAuth(async (user) => {');
+        const end = source.indexOf(endMarker, start);
+        expect(start).toBeGreaterThan(-1);
+        expect(end).toBeGreaterThan(start);
+        const init = vi.fn(async () => {});
+        new Function('checkAuth', 'init', 'getUserProfile', 'renderHeader', 'document', `
+            let currentUser, currentUserProfile, isInitPending;
+            const saveBtn = {};
+            ${source.slice(start, end)}
+        `)(checkAuth, init, async () => ({}), vi.fn(), { getElementById: vi.fn() });
+
+        const loading = signIn(user);
+        await vi.waitFor(() => expect(dbMocks.getUserProfile).toHaveBeenCalledTimes(1));
+        const startedWithStaleProfile = init.mock.calls.length;
+        resolveProfile({ roles: ['coach', 'parent'], coachOf: ['team-1'],
+            parentOf: [{ teamId: 'team-2', playerId: 'player-2' }] });
+        await loading;
+        await vi.waitFor(() => expect(user.roles).toContain('parent'));
+        expect(init).toHaveBeenCalledTimes(1);
+        expect(startedWithStaleProfile).toBe(0);
+        expect(user._authFromSessionCache).toBe(false);
     });
 
     it('bypasses session cache when useSessionCache is false (protected admin pages)', async () => {
@@ -466,7 +513,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             void handler({ uid: 'coach-partial', email: 'coach@example.com' });
             return vi.fn();
         });
-        checkAuth(cb1);
+        checkAuth(cb1, { useSessionCache: true });
         await vi.waitFor(() => expect(cb1).toHaveBeenCalledTimes(1));
         expect(storage._store.has(AUTH_SESSION_CACHE_KEY)).toBe(false);
 
@@ -480,7 +527,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             void handler({ uid: 'coach-partial', email: 'coach@example.com' });
             return vi.fn();
         });
-        checkAuth(cb2);
+        checkAuth(cb2, { useSessionCache: true });
         await vi.waitFor(() => expect(cb2).toHaveBeenCalledTimes(1));
         expect(storage._store.has(AUTH_SESSION_CACHE_KEY)).toBe(false);
 
@@ -498,7 +545,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             void handler({ uid: 'coach-late', email: 'coach@example.com' });
             return vi.fn();
         });
-        checkAuth(cb3);
+        checkAuth(cb3, { useSessionCache: true });
         await vi.advanceTimersByTimeAsync(1500);
         expect(cb3).toHaveBeenCalledTimes(1);
         expect(storage._store.has(AUTH_SESSION_CACHE_KEY)).toBe(false);
@@ -529,7 +576,7 @@ describe('checkAuth session cache, background refresh, and security invariants',
             return vi.fn();
         });
 
-        checkAuth(callback);
+        checkAuth(callback, { useSessionCache: true });
         expect(callback).toHaveBeenCalledTimes(1);
         await vi.waitFor(() => expect(profileRestMocks.loadAuthProfileViaRest).toHaveBeenCalledTimes(1));
         await Promise.resolve();
@@ -557,8 +604,8 @@ describe('checkAuth session cache, background refresh, and security invariants',
 
         const cb1 = vi.fn();
         const cb2 = vi.fn();
-        checkAuth(cb1);
-        checkAuth(cb2);
+        checkAuth(cb1, { useSessionCache: true });
+        checkAuth(cb2, { useSessionCache: true });
         const p1 = handlers[0](sharedUser);
         const p2 = handlers[1](sharedUser);
 
@@ -603,6 +650,7 @@ describe('dashboard.html and team.html repeat-auth and profile-read guards', () 
         });
 
         const user = await new Function('checkAuth', 'window', `${fnSource}; return requireSyncedAuth();`)(mockCheckAuth, windowObject);
+        expect(mockCheckAuth).toHaveBeenCalledWith(expect.any(Function), { useSessionCache: true });
         expect(user.isAdmin).toBe(true);
 
         // Unchanged late auth emission does NOT reload dashboard.
@@ -645,6 +693,7 @@ describe('dashboard.html and team.html repeat-auth and profile-read guards', () 
             `let teamLoadGeneration = 0; let currentUser = null; ${snippet}`
         )(mockCheckAuth, resetTeamAuthBoundState, renderHeader, loadTeam, { getElementById: () => ({}) });
 
+        expect(mockCheckAuth).toHaveBeenCalledWith(expect.any(Function), { useSessionCache: true });
         // First auth delivery loads team once.
         publish({ uid: 'coach-1', email: 'coach@example.com', coachOf: ['team-1'], parentOf: [] });
         expect(loadTeam).toHaveBeenCalledTimes(1);

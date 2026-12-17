@@ -158,7 +158,7 @@
                         window.location.href = '/app/#/auth';
                         reject('Not authenticated');
                     }
-                });
+                }, { useSessionCache: true });
 
                 if (cleanupRequestedBeforeSubscribeReturned) {
                     cleanup();

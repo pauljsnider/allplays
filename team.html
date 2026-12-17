@@ -2039,7 +2039,7 @@
             currentUser = user;
             renderHeader(document.getElementById('header-container'), user);
             loadTeam({ generation, expectedUid: user?.uid || '' });
-        });
+        }, { useSessionCache: true });
 
         async function loadTeam({ generation = teamLoadGeneration, expectedUid = currentUser?.uid || '' } = {}) {
             const isCurrentLoad = () => generation === teamLoadGeneration && (currentUser?.uid || '') === expectedUid;
