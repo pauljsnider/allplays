@@ -2433,6 +2433,19 @@ describe('delegated schedule event authorization', () => {
     ]);
   });
 
+  it.each([
+    [false, 'You do not have permission to load this team schedule.'],
+    [true, 'The requested team schedule could not be verified. Retry before showing events.']
+  ] as const)('identifies unavailable targeted access as a permission error (partial scope %s)', async (isPartial, message) => {
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial });
+    await expect(loadParentSchedule(delegatedUser, {
+      targetTeamId: 'team-1',
+      hydrateDetails: false,
+      expandStaffPlayers: false
+    })).rejects.toMatchObject({ type: 'permission', message });
+    expect(getGames).not.toHaveBeenCalled();
+  });
+
   it('does not use delegated access for an unscoped team schedule request', async () => {
     vi.mocked(getDelegatedTeamContext).mockResolvedValue({
       id: 'team-1',

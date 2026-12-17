@@ -35,7 +35,7 @@ import { useAppAsyncOperation } from '../lib/useAsyncOperation';
 import { getEventDetailPath } from '../lib/homeLogic';
 import { createStaffRsvpReminderPreviewLoader, loadParentSchedule, sendStaffRsvpReminder, type StaffRsvpReminderSendResult } from '../lib/scheduleService';
 import type { ParentScheduleEvent, StaffRsvpReminderPreview } from '../lib/scheduleLogic';
-import { loadParentTeamDetail, loadParentTeamDetailBootstrap, loadTeamDetailInsights, loadTeamDetailSponsors, loadTeamRosterParentInvites, loadTeamStaffPermissions, loadTeamTrackingAdmin, type TeamDetailEvent, type TeamDetailModel, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../lib/teamDetailService';
+import { loadParentTeamDetail, loadParentTeamDetailBootstrap, loadTeamDetailInsights, loadTeamDetailOverviewSchedule, loadTeamDetailSponsors, loadTeamRosterParentInvites, loadTeamStaffPermissions, loadTeamTrackingAdmin, type TeamDetailEvent, type TeamDetailModel, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../lib/teamDetailService';
 import { useViewLoadTimer } from '../lib/viewLoadTiming';
 import { buildTeamDetailNavigation, type TeamNavigationItem, type TeamNavigationSection } from '../lib/teamNavigation';
 import type { AuthState } from '../lib/types';
@@ -59,6 +59,15 @@ type AuthoritativeTeamSchedule = {
   // True when the load that produced these events only reached some sources.
   // The header count and Overview next-event only trust complete schedules.
   isPartial?: boolean;
+};
+
+type OverviewScheduleFallback = {
+  teamId: string;
+  userId: string;
+  reloadVersion: number;
+  upcomingEvents: TeamDetailEvent[];
+  recentResults: TeamDetailEvent[];
+  nextEvent: TeamDetailEvent | null;
 };
 
 const initialStandingsRowLimit = 5;
@@ -112,12 +121,18 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   const navigate = useNavigate();
   const authUserId = auth.user?.uid || '';
   const [model, setModel] = useState<TeamDetailModel | null>(null);
+  const [modelScope, setModelScope] = useState<{ teamId: string; userId: string } | null>(null);
   const [premiumRefreshVersion, setPremiumRefreshVersion] = useState(0);
   const parentTeamIds = [auth.user?.parentTeamIds, auth.profile?.parentTeamIds]
     .flatMap((values) => Array.isArray(values) ? values : []);
-  const hasLoadedTeamAccess = model?.team.id === teamId && Boolean(
-    model.canManageTeam ||
-    model.linkedPlayers.length ||
+  const isCurrentModel = Boolean(
+    model?.team.id === teamId
+    && modelScope?.teamId === teamId
+    && modelScope.userId === authUserId
+  );
+  const hasLoadedTeamAccess = isCurrentModel && Boolean(
+    model?.canManageTeam ||
+    model?.linkedPlayers.length ||
     parentTeamIds.includes(teamId)
   );
   const teamPremiumAccess = usePremiumFeatureAccess({
@@ -180,9 +195,13 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   // refusing to show anything.
   const [authoritativeSchedulePartial, setAuthoritativeSchedulePartial] = useState(false);
   const [authoritativeScheduleReloadVersion, setAuthoritativeScheduleReloadVersion] = useState(0);
+  const [scheduleFallbackBlocked, setScheduleFallbackBlocked] = useState(false);
+  const [overviewScheduleFallback, setOverviewScheduleFallback] = useState<OverviewScheduleFallback | null>(null);
   const authUserRef = useRef(auth.user);
   const activeTabRef = useRef(activeTab);
+  const detailCollectionsLoadedRef = useRef(detailCollectionsLoaded);
   const detailCollectionsLoadingRef = useRef(detailCollectionsLoading);
+  const completeAuthoritativeScheduleKeyRef = useRef('');
   const staffPermissionsLoadingRef = useRef(staffPermissionsLoading);
   const insightsLoadingRef = useRef(insightsLoading);
   const insightsRequestRef = useRef<{ key: string; request: ReturnType<typeof loadTeamDetailInsights> } | null>(null);
@@ -231,16 +250,43 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   const authoritativeNextEvent = authoritativeScheduleSummary ? authoritativeScheduleSummary.nextEvent : undefined;
   const authoritativeSchedulePending = authoritativeScheduleLoading || Boolean(
     authUserId
-    && model?.team.id === teamId
+    && isCurrentModel
     && !authoritativeTeamSchedule
     && !authoritativeScheduleError
   );
+  const activeOverviewScheduleFallback =
+    hasLoadedTeamAccess
+    && overviewScheduleFallback?.teamId === teamId
+    && overviewScheduleFallback.userId === authUserId
+    && overviewScheduleFallback.reloadVersion === reloadVersion
+    && !(authoritativeTeamSchedule && !authoritativeTeamSchedule.isPartial)
+      ? overviewScheduleFallback
+      : null;
+  const fallbackScheduleEvents = useMemo(() => {
+    if (scheduleFallbackBlocked || !model || !isCurrentModel) return [];
+    const baseEvents = [...model.upcomingEvents, ...model.recentResults];
+    if (!activeOverviewScheduleFallback) return baseEvents;
+    const seen = new Set(baseEvents.map((event) => teamScheduleEventIdentity(event)));
+    const extraFallbackEvents = [
+      ...activeOverviewScheduleFallback.upcomingEvents,
+      ...activeOverviewScheduleFallback.recentResults
+    ].filter((event) => {
+      const identity = teamScheduleEventIdentity(event);
+      if (seen.has(identity)) return false;
+      seen.add(identity);
+      return true;
+    });
+    return [...baseEvents, ...extraFallbackEvents];
+  }, [activeOverviewScheduleFallback, isCurrentModel, model, scheduleFallbackBlocked]);
 
   useEffect(() => {
+    completeAuthoritativeScheduleKeyRef.current = '';
+    setOverviewScheduleFallback(null);
     setAuthoritativeSchedule(null);
     setAuthoritativeScheduleLoading(false);
     setAuthoritativeScheduleError('');
     setAuthoritativeSchedulePartial(false);
+    setScheduleFallbackBlocked(false);
     setAuthoritativeScheduleReloadVersion(0);
   }, [authUserId, teamId]);
 
@@ -254,6 +300,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
 
   useEffect(() => {
     authUserRef.current = auth.user;
+    detailCollectionsLoadedRef.current = detailCollectionsLoaded;
     detailCollectionsLoadingRef.current = detailCollectionsLoading;
     staffPermissionsLoadingRef.current = staffPermissionsLoading;
     insightsLoadingRef.current = insightsLoading;
@@ -289,16 +336,20 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
     let cancelled = false;
     async function load() {
       if (!teamId) return;
+      completeAuthoritativeScheduleKeyRef.current = '';
+      setOverviewScheduleFallback(null);
       setLoading(true);
       setError(null);
       try {
-        // The bootstrap restores the overview schedule below so the Schedule tab
-        // has fallback rows while the targeted load runs. The overview load is
-        // bounded by the optional-calendar timeout and falls back to null, so it
-        // can delay but never block roster/navigation (#5318).
-        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current);
+        // Load required team, roster, and access state first so the header,
+        // overview shell, and tab navigation render without awaiting the
+        // optional calendar timeout. The optional overview calendar loads in
+        // the background to supply Schedule tab fallback rows (#5318, #5533).
+        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current, { includeOverviewSchedule: false });
         if (!cancelled) {
+          detailCollectionsLoadedRef.current = false;
           setModel(nextModel);
+          setModelScope({ teamId, userId: authUserId });
           setDetailCollectionsLoaded(false);
           setDetailCollectionsLoading(false);
           setDetailCollectionsError('');
@@ -323,8 +374,10 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
         }
       } catch (loadError: any) {
         if (!cancelled) {
+          detailCollectionsLoadedRef.current = false;
           setError(toAppServiceError(loadError, 'Unable to load this team.'));
           setModel(null);
+          setModelScope(null);
           setDetailCollectionsLoaded(false);
           setDetailCollectionsLoading(false);
           setDetailCollectionsError('');
@@ -360,7 +413,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
     let cancelled = false;
 
     async function loadAuthoritativeTeamSchedule() {
-      if (!teamId || !authUserId || model?.team.id !== teamId) return;
+      if (!teamId || !authUserId || !isCurrentModel) return;
       setAuthoritativeScheduleLoading(true);
       setAuthoritativeScheduleError('');
       setAuthoritativeSchedulePartial(false);
@@ -409,6 +462,8 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
                   }
             );
           } else {
+            completeAuthoritativeScheduleKeyRef.current = `${authUserId}:${teamId}:${reloadVersion}`;
+            setOverviewScheduleFallback(null);
             setAuthoritativeSchedule({
               teamId,
               userId: authUserId,
@@ -421,6 +476,13 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
         }
       } catch (loadError) {
         if (!cancelled) {
+          // A failed access check invalidates earlier rows and in-flight fallback data.
+          // Keep them hidden during a retry until a fresh targeted result arrives.
+          if (toAppServiceError(loadError, 'Unable to load the team schedule.').type === 'permission') {
+            setScheduleFallbackBlocked(true);
+            setOverviewScheduleFallback(null);
+            setAuthoritativeSchedule(null);
+          }
           setAuthoritativeSchedulePartial(false);
           setAuthoritativeScheduleError(loadError instanceof Error && loadError.message
             ? loadError.message
@@ -435,7 +497,59 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
     return () => {
       cancelled = true;
     };
-  }, [authUserId, authoritativeScheduleReloadVersion, model?.team.id, reloadVersion, teamId]);
+  }, [authUserId, authoritativeScheduleReloadVersion, isCurrentModel, reloadVersion, teamId]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const scopeKey = `${authUserId}:${teamId}:${reloadVersion}`;
+
+    if (scheduleFallbackBlocked || !teamId || !authUserId || !hasLoadedTeamAccess || !isCurrentModel) {
+      setOverviewScheduleFallback(null);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    if (
+      completeAuthoritativeScheduleKeyRef.current === scopeKey
+      || detailCollectionsLoadedRef.current
+    ) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    async function loadOptionalOverviewSchedule() {
+      try {
+        const fallback = await loadTeamDetailOverviewSchedule(teamId, authUserRef.current, {
+          teamName: model?.team.name
+        });
+        if (
+          cancelled
+          || !fallback
+          || completeAuthoritativeScheduleKeyRef.current === scopeKey
+          || detailCollectionsLoadedRef.current
+        ) {
+          return;
+        }
+        setOverviewScheduleFallback({
+          teamId,
+          userId: authUserId,
+          reloadVersion,
+          upcomingEvents: fallback.upcomingEvents,
+          recentResults: fallback.recentResults,
+          nextEvent: fallback.nextEvent
+        });
+      } catch {
+        // Optional overview calendar failures must never block or break team detail.
+      }
+    }
+
+    void loadOptionalOverviewSchedule();
+    return () => {
+      cancelled = true;
+    };
+  }, [authUserId, hasLoadedTeamAccess, isCurrentModel, model?.team.name, reloadVersion, scheduleFallbackBlocked, teamId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -454,6 +568,8 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
             sponsors: currentModel.sponsors,
             staffPermissions: currentModel.staffPermissions || nextModel.staffPermissions
           } : nextModel);
+          detailCollectionsLoadedRef.current = true;
+          setOverviewScheduleFallback(null);
           setDetailCollectionsLoaded(true);
         }
       } catch (loadError: any) {
@@ -791,6 +907,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
         <ScheduleTab
           model={model}
           auth={auth}
+          fallbackEvents={fallbackScheduleEvents}
           authoritativeEvents={authoritativeScheduleDisplayEvents}
           scheduleLoading={authoritativeSchedulePending}
           scheduleError={authoritativeScheduleError}
@@ -1237,6 +1354,7 @@ function countUpcomingTeamScheduleEvents(scheduleEvents: ParentScheduleEvent[], 
 function ScheduleTab({
   model,
   auth,
+  fallbackEvents,
   authoritativeEvents,
   scheduleLoading,
   scheduleError,
@@ -1246,6 +1364,7 @@ function ScheduleTab({
 }: {
   model: TeamDetailModel;
   auth: AuthState;
+  fallbackEvents: TeamDetailEvent[];
   authoritativeEvents: ParentScheduleEvent[] | null;
   scheduleLoading: boolean;
   scheduleError: string;
@@ -1253,13 +1372,12 @@ function ScheduleTab({
   onScheduleRetry: () => void;
   onOpenStatTrackerConfigs: () => void;
 }) {
-  const modelEvents = useMemo(() => [...model.upcomingEvents, ...model.recentResults], [model.recentResults, model.upcomingEvents]);
   const events = useMemo(
     () =>
-      buildTeamSchedulePreviewEvents(authoritativeEvents || [], modelEvents, model.team.id, Date.now(), {
+      buildTeamSchedulePreviewEvents(authoritativeEvents || [], fallbackEvents, model.team.id, Date.now(), {
         includeModelOnlyEvents: authoritativeEvents === null || schedulePartial
       }),
-    [authoritativeEvents, model.team.id, modelEvents, schedulePartial]
+    [authoritativeEvents, fallbackEvents, model.team.id, schedulePartial]
   );
   const reminderPreviewLoader = useMemo(() => createStaffRsvpReminderPreviewLoader(), []);
 

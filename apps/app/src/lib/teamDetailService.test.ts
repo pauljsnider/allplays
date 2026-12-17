@@ -215,6 +215,7 @@ import {
   loadParentTeamDetail,
   loadParentTeamDetailBootstrap,
   loadTeamDetailInsights,
+  loadTeamDetailOverviewSchedule,
   loadTeamTrackingAdmin,
   revokeTeamAdminAccessForApp,
   saveTeamTrackingItemForApp,
@@ -1578,6 +1579,97 @@ describe('team detail bootstrap loading', () => {
     );
     expect(dbMocks.getGames).not.toHaveBeenCalled();
     expect(dbMocks.getConfigs).not.toHaveBeenCalled();
+  });
+
+  it('loads and normalizes the optional overview schedule independently after bootstrap (#5533)', async () => {
+    const upcomingDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const completedDate = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    await loadParentTeamDetailBootstrap('team-1', { uid: 'parent-1' } as any, { includeOverviewSchedule: false });
+
+    scheduleServiceMocks.loadTeamOverviewSchedule.mockResolvedValueOnce([
+      {
+        eventKey: 'team-1::calendar-practice::staff-team-team-1',
+        id: 'calendar-practice',
+        teamId: 'team-1',
+        teamName: 'Bears',
+        type: 'practice',
+        title: 'Bears Practice',
+        date: upcomingDate,
+        location: 'Main Field',
+        isDbGame: false,
+        isCancelled: false,
+        assignments: [],
+        openAssignmentCount: 0
+      },
+      {
+        eventKey: 'team-1::calendar-cancelled::staff-team-team-1',
+        id: 'calendar-cancelled',
+        teamId: 'team-1',
+        teamName: 'Bears',
+        type: 'practice',
+        title: 'Cancelled Practice',
+        date: upcomingDate,
+        location: 'Main Field',
+        isDbGame: false,
+        isCancelled: true,
+        status: 'cancelled',
+        assignments: [],
+        openAssignmentCount: 0
+      },
+      {
+        eventKey: 'team-1::recent-game::staff-team-team-1',
+        id: 'recent-game',
+        teamId: 'team-1',
+        teamName: 'Bears',
+        type: 'game',
+        title: 'vs. Owls',
+        date: completedDate,
+        location: 'Main Gym',
+        opponent: 'Owls',
+        status: 'completed',
+        homeScore: 4,
+        awayScore: 2,
+        isDbGame: true,
+        isCancelled: false,
+        assignments: [],
+        openAssignmentCount: 0
+      }
+    ]);
+
+    const overview = await loadTeamDetailOverviewSchedule('team-1', { uid: 'parent-1' } as any);
+
+    expect(scheduleServiceMocks.loadTeamOverviewSchedule).toHaveBeenCalledWith(
+      'team-1',
+      'Bears',
+      expect.objectContaining({ uid: 'parent-1' })
+    );
+    expect(overview).toMatchObject({
+      upcomingEvents: [expect.objectContaining({ id: 'calendar-practice', isDbGame: false })],
+      recentResults: [expect.objectContaining({ id: 'recent-game', isDbGame: true })],
+      nextEvent: expect.objectContaining({ id: 'calendar-practice' })
+    });
+    expect(dbMocks.getGames).not.toHaveBeenCalled();
+    expect(dbMocks.getConfigs).not.toHaveBeenCalled();
+  });
+
+  it('returns null without calling schedule discovery for anonymous users or failed optional calendar loads (#5533)', async () => {
+    await expect(loadTeamDetailOverviewSchedule('team-1', null, { teamName: 'Bears' })).resolves.toBeNull();
+    expect(scheduleServiceMocks.loadTeamOverviewSchedule).not.toHaveBeenCalled();
+
+    scheduleServiceMocks.loadTeamOverviewSchedule.mockRejectedValueOnce(new Error('Calendar unavailable'));
+    await expect(
+      loadTeamDetailOverviewSchedule('team-1', { uid: 'parent-1' } as any, { teamName: 'Bears' })
+    ).resolves.toBeNull();
+
+    vi.useFakeTimers();
+    try {
+      scheduleServiceMocks.loadTeamOverviewSchedule.mockReturnValueOnce(new Promise(() => {}));
+      const pending = loadTeamDetailOverviewSchedule('team-1', { uid: 'parent-1' } as any, { teamName: 'Bears' });
+      await vi.advanceTimersByTimeAsync(1500);
+      await expect(pending).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('recovers management access from REST and refreshes the auth token only after a 401', async () => {

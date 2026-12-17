@@ -11,6 +11,7 @@ const teamDetailMocks = vi.hoisted(() => ({
     loadParentTeamDetailBootstrap: vi.fn(),
     loadRosterFieldDefinitionsForApp: vi.fn(),
     loadTeamDetailInsights: vi.fn(),
+    loadTeamDetailOverviewSchedule: vi.fn(),
     loadTeamDetailSponsors: vi.fn(),
     loadTeamRosterParentInvites: vi.fn(),
     loadTeamStaffPermissions: vi.fn(),
@@ -51,6 +52,7 @@ vi.mock('../../apps/app/src/lib/teamDetailService.ts', () => ({
     loadParentTeamDetailBootstrap: teamDetailMocks.loadParentTeamDetailBootstrap,
     loadRosterFieldDefinitionsForApp: teamDetailMocks.loadRosterFieldDefinitionsForApp,
     loadTeamDetailInsights: teamDetailMocks.loadTeamDetailInsights,
+    loadTeamDetailOverviewSchedule: teamDetailMocks.loadTeamDetailOverviewSchedule,
     loadTeamDetailSponsors: teamDetailMocks.loadTeamDetailSponsors,
     loadTeamRosterParentInvites: teamDetailMocks.loadTeamRosterParentInvites,
     loadTeamStaffPermissions: teamDetailMocks.loadTeamStaffPermissions,
@@ -367,6 +369,7 @@ beforeEach(() => {
     teamDetailMocks.loadParentTeamDetailBootstrap.mockResolvedValue(coreModel());
     teamDetailMocks.loadParentTeamDetail.mockResolvedValue(model());
     teamDetailMocks.loadTeamDetailInsights.mockResolvedValue(deferredInsightsModel());
+    teamDetailMocks.loadTeamDetailOverviewSchedule.mockReset().mockResolvedValue(null);
     teamDetailMocks.loadTeamDetailSponsors.mockResolvedValue(deferredSponsorsModel());
 });
 
@@ -384,7 +387,7 @@ describe('React app TeamDetail page', () => {
         const { container } = await renderTeamDetail();
 
         expect(teamDetailMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledTimes(1);
-        expect(teamDetailMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user);
+        expect(teamDetailMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user, { includeOverviewSchedule: false });
         expect(teamDetailMocks.loadParentTeamDetail).not.toHaveBeenCalled();
         expect(teamDetailMocks.loadTeamDetailInsights).not.toHaveBeenCalled();
         expect(container.textContent).toContain('Bears');

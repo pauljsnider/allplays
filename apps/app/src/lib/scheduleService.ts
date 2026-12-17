@@ -143,7 +143,7 @@ import {
 import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
 import { getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleSummaryCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
-import { toAppServiceError } from './appErrors';
+import { AppServiceError, toAppServiceError } from './appErrors';
 import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
 import { mapFirestoreDocument, mapScheduleEventDocument, mapScheduleEventDocuments, mapScheduleEventRecord, mapScheduleEventRecords } from './firestore/mappers';
@@ -5357,7 +5357,7 @@ async function buildParentScheduleTeamChildren(
     || staffTeams.some((team: any) => compactString(team?.id || team?.teamId) === targetTeamId)
     || delegatedTeamContexts.has(targetTeamId);
   if (targetTeamId && !targetAccessVerified && childResult.isPartial !== true && staffTeamResult.isPartial !== true) {
-    throw new Error('You do not have permission to load this team schedule.');
+    throw new AppServiceError('permission', 'You do not have permission to load this team schedule.');
   }
   return {
     children,
@@ -5664,7 +5664,7 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
       }
     } : undefined);
     if (options.targetTeamId && !targetAccessVerified) {
-      throw new Error('The requested team schedule could not be verified. Retry before showing events.');
+      throw new AppServiceError('permission', 'The requested team schedule could not be verified. Retry before showing events.');
     }
     const staffTeamSummaries = staffTeams
       .map((team: any) => {

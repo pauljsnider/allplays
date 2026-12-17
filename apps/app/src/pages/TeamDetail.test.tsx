@@ -6,6 +6,7 @@ import { buildTeamSchedulePreviewEvents, TeamDetail } from './TeamDetail';
 import { calculateRosterRenderWindow, rosterRenderLimits } from './team-detail/RosterTab';
 import { clearScrollRestorationForTests, ScrollRestoration } from '../components/ScrollRestoration';
 import { buildPrivateAiLaunchPrompt, parsePrivateAiLaunchContext } from '../lib/privateAiLaunch';
+import { AppServiceError } from '../lib/appErrors';
 import type { ParentScheduleLoadResult } from '../lib/scheduleService';
 import type { TeamDetailEvent } from '../lib/teamDetailService';
 import type { AuthState } from '../lib/types';
@@ -28,6 +29,7 @@ const teamDetailServiceMocks = vi.hoisted(() => ({
   loadRosterFieldDefinitionsForApp: vi.fn(),
   loadRosterImportContextForApp: vi.fn(),
   loadTeamDetailInsights: vi.fn(),
+  loadTeamDetailOverviewSchedule: vi.fn(),
   loadTeamDetailSponsors: vi.fn(),
   loadTeamRosterParentInvites: vi.fn(),
   loadTeamStaffPermissions: vi.fn(),
@@ -426,6 +428,7 @@ describe('TeamDetail', () => {
       trackingSummaries: [],
       teamAnalytics: model.teamAnalytics
     });
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockReset().mockResolvedValue(null);
     teamDetailServiceMocks.loadTeamDetailSponsors.mockResolvedValue({ sponsors: [] });
     teamDetailServiceMocks.loadTeamRosterParentInvites.mockResolvedValue([]);
     teamDetailServiceMocks.loadTeamStaffPermissions.mockResolvedValue(null);
@@ -948,7 +951,7 @@ describe('TeamDetail', () => {
 
     expect(await screen.findByText('Checking schedule…')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Bears' })).toBeTruthy();
-    expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user);
+    expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user, { includeOverviewSchedule: false });
     expect(screen.queryByText('Schedule is clear for now')).toBeNull();
     expect(screen.getByRole('link', { name: /Upcoming/ })).toHaveTextContent('—');
 
@@ -1599,6 +1602,424 @@ describe('TeamDetail', () => {
     expect(await screen.findByText('Bears vs Tigers')).toBeTruthy();
     expect(screen.getByText('Loading the complete team schedule…')).toBeTruthy();
     expect(screen.queryByText('No team events found.')).toBeNull();
+  });
+
+  it('shows the team header and roster navigation before the optional overview calendar finishes (#5533)', async () => {
+    const overviewCalendarLoad = createDeferred<{
+      upcomingEvents: TeamDetailEvent[];
+      recentResults: TeamDetailEvent[];
+      nextEvent: TeamDetailEvent | null;
+    } | null>();
+    const scheduleLoad = createDeferred<ParentScheduleLoadResult>();
+    const fallbackEvent = createTeamDetailEvent({
+      id: 'calendar-practice',
+      title: 'Background Calendar Practice',
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      isDbGame: false
+    });
+
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
+      ...model,
+      upcomingEvents: [],
+      recentResults: [],
+      nextEvent: null,
+      statTrackerConfigs: []
+    });
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockReturnValue(overviewCalendarLoad.promise);
+    scheduleServiceMocks.loadParentSchedule.mockReturnValue(scheduleLoad.promise);
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user, {
+      includeOverviewSchedule: false
+    });
+    expect(screen.getByText('Checking schedule…')).toBeTruthy();
+    expect(screen.getByText('Loading the latest team events.')).toBeTruthy();
+
+    const tabNav = within(screen.getByRole('navigation', { name: 'Team detail sections' }));
+    fireEvent.click(tabNav.getByRole('button', { name: /roster/i }));
+    expect(await screen.findByText(/Pat Star/)).toBeTruthy();
+
+    await act(async () => {
+      overviewCalendarLoad.resolve({
+        upcomingEvents: [fallbackEvent],
+        recentResults: [],
+        nextEvent: fallbackEvent
+      });
+      await Promise.resolve();
+    });
+
+    fireEvent.click(tabNav.getByRole('button', { name: /schedule/i }));
+    expect(await screen.findByText('Background Calendar Practice')).toBeTruthy();
+    expect(screen.getByText('Loading the complete team schedule…')).toBeTruthy();
+    expect(screen.queryByText('No team events found.')).toBeNull();
+  });
+
+  it('keeps team overview and roster usable when the optional overview calendar fails (#5533)', async () => {
+    const authoritativeEvent = createParentScheduleEvent({
+      id: 'game-auth',
+      title: 'Authoritative Bears Game',
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000)
+    });
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
+      ...model,
+      upcomingEvents: [],
+      recentResults: [],
+      nextEvent: null,
+      statTrackerConfigs: []
+    });
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockRejectedValue(new Error('Optional calendar offline'));
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValue(createScheduleLoadResult([authoritativeEvent], false));
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    const nextEventCard = await screen.findByRole('link', { name: /Next event/i });
+    await waitFor(() => expect(nextEventCard).toHaveTextContent('Authoritative Bears Game'));
+    expect(screen.queryByText('Optional calendar offline')).toBeNull();
+
+    const tabNav = within(screen.getByRole('navigation', { name: 'Team detail sections' }));
+    fireEvent.click(tabNav.getByRole('button', { name: /roster/i }));
+    expect(await screen.findByText(/Pat Star/)).toBeTruthy();
+  });
+
+  it('discards a late optional overview calendar response after the authoritative schedule has completed (#5533)', async () => {
+    const overviewCalendarLoad = createDeferred<{
+      upcomingEvents: TeamDetailEvent[];
+      recentResults: TeamDetailEvent[];
+      nextEvent: TeamDetailEvent | null;
+    } | null>();
+    const authoritativeEvent = createParentScheduleEvent({
+      id: 'game-authoritative',
+      title: 'Authoritative Tigers Matchup',
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      isDbGame: true
+    });
+    const staleCalendarEvent = createTeamDetailEvent({
+      id: 'stale-calendar-event',
+      title: 'Stale Optional Calendar Event',
+      date: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000),
+      isDbGame: false
+    });
+
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
+      ...model,
+      upcomingEvents: [],
+      recentResults: [],
+      nextEvent: null,
+      statTrackerConfigs: []
+    });
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockReturnValue(overviewCalendarLoad.promise);
+    scheduleServiceMocks.loadParentSchedule
+      .mockResolvedValueOnce(createScheduleLoadResult([authoritativeEvent], false))
+      .mockResolvedValue(createScheduleLoadResult([authoritativeEvent], true));
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Authoritative Tigers Matchup')).toBeTruthy();
+    expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
+
+    await act(async () => {
+      overviewCalendarLoad.resolve({
+        upcomingEvents: [staleCalendarEvent],
+        recentResults: [],
+        nextEvent: staleCalendarEvent
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('Stale Optional Calendar Event')).toBeNull();
+
+    // Even if a subsequent schedule refresh stays partial, the discarded late
+    // overview calendar response must never be resurrected.
+    const tabNav = within(screen.getByRole('navigation', { name: 'Team detail sections' }));
+    fireEvent.click(tabNav.getByRole('button', { name: /overview/i }));
+    fireEvent.click(tabNav.getByRole('button', { name: /schedule/i }));
+    await screen.findByText('Some schedule sources could not be loaded, so this list may be incomplete.');
+
+    expect(screen.getByText('Authoritative Tigers Matchup')).toBeTruthy();
+    expect(screen.queryByText('Stale Optional Calendar Event')).toBeNull();
+  });
+
+  it('ignores a late optional overview calendar response after switching teams (#5533)', async () => {
+    const teamOneCalendarLoad = createDeferred<{
+      upcomingEvents: TeamDetailEvent[];
+      recentResults: TeamDetailEvent[];
+      nextEvent: TeamDetailEvent | null;
+    } | null>();
+    const teamTwoScheduleLoad = createDeferred<ParentScheduleLoadResult>();
+    const staleBearsEvent = createTeamDetailEvent({
+      id: 'stale-bears-calendar',
+      title: 'Stale Bears Calendar Event',
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      isDbGame: false
+    });
+
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockImplementation(async (requestedTeamId: string) => ({
+      ...model,
+      team: {
+        ...model.team,
+        id: requestedTeamId,
+        name: requestedTeamId === 'team-2' ? 'Tigers' : 'Bears'
+      },
+      upcomingEvents: [],
+      recentResults: [],
+      nextEvent: null
+    }));
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockImplementation((requestedTeamId: string) => {
+      if (requestedTeamId === 'team-1') return teamOneCalendarLoad.promise;
+      return Promise.resolve(null);
+    });
+    scheduleServiceMocks.loadParentSchedule.mockImplementation((_user: unknown, options: { targetTeamId?: string }) => {
+      if (options.targetTeamId === 'team-2') return teamTwoScheduleLoad.promise;
+      return new Promise(() => {});
+    });
+
+    const router = createMemoryRouter([{ path: '/teams/:teamId', element: <TeamDetail auth={auth} /> }], {
+      initialEntries: ['/teams/team-1?tab=schedule']
+    });
+    render(<RouterProvider router={router} />);
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    await waitFor(() =>
+      expect(teamDetailServiceMocks.loadTeamDetailOverviewSchedule).toHaveBeenCalledWith('team-1', auth.user, {
+        teamName: 'Bears'
+      })
+    );
+
+    await act(async () => {
+      await router.navigate('/teams/team-2?tab=schedule');
+    });
+
+    expect(await screen.findByRole('heading', { name: 'Tigers' })).toBeTruthy();
+
+    await act(async () => {
+      teamOneCalendarLoad.resolve({
+        upcomingEvents: [staleBearsEvent],
+        recentResults: [],
+        nextEvent: staleBearsEvent
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('heading', { name: 'Tigers' })).toBeTruthy();
+    expect(screen.queryByText('Stale Bears Calendar Event')).toBeNull();
+  });
+
+  it.each([
+    ['permission denied', 'You do not have permission to load this team schedule.'],
+    ['access unverified', 'The requested team schedule could not be verified. Retry before showing events.']
+  ])('discards a late optional calendar when the targeted schedule reports %s', async (_, message) => {
+    const calendar = createDeferred<{
+      upcomingEvents: TeamDetailEvent[];
+      recentResults: TeamDetailEvent[];
+      nextEvent: TeamDetailEvent;
+    }>();
+    const event = {
+      ...createTeamDetailEvent({ id: 'private', title: 'Private practice', date: new Date(Date.now() + 86400000) }),
+      visibility: 'private',
+      isPrivate: true,
+      isPublic: false
+    };
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
+      ...model, upcomingEvents: [], recentResults: [], nextEvent: null
+    });
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockReturnValueOnce(calendar.promise);
+    scheduleServiceMocks.loadParentSchedule.mockRejectedValueOnce(new AppServiceError('permission', message));
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(teamDetailServiceMocks.loadTeamDetailOverviewSchedule).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      calendar.resolve({ upcomingEvents: [event], recentResults: [], nextEvent: event });
+    });
+    expect(screen.queryByText('Private practice')).toBeNull();
+    expect(screen.queryByText('No team events found.')).toBeNull();
+  });
+
+  it('hides previously displayed schedule rows when access is revoked and allows a verified retry', async () => {
+    const event = createTeamDetailEvent({ id: 'old', title: 'Earlier practice', date: new Date(Date.now() + 86400000) });
+    const targeted = createDeferred<ParentScheduleLoadResult>();
+    const retry = createDeferred<ParentScheduleLoadResult>();
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
+      ...model, upcomingEvents: [event], recentResults: [], nextEvent: event
+    });
+    scheduleServiceMocks.loadParentSchedule.mockReturnValueOnce(targeted.promise).mockReturnValueOnce(retry.promise);
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Earlier practice')).toBeTruthy();
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1));
+    await act(async () => { targeted.reject(new Error('Permission denied')); });
+    expect(await screen.findByText('Permission denied')).toBeTruthy();
+    expect(screen.queryByText('Earlier practice')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry schedule' }));
+    expect(screen.queryByText('Earlier practice')).toBeNull();
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      retry.resolve(createScheduleLoadResult([
+        createParentScheduleEvent({ id: 'new', title: 'Verified practice', date: new Date(Date.now() + 86400000) })
+      ], false));
+    });
+    expect(await screen.findByText('Verified practice')).toBeTruthy();
+    expect(screen.queryByText('Earlier practice')).toBeNull();
+  });
+
+  it('retains calendar fallback when a targeted load fails for a network reason', async () => {
+    const event = createTeamDetailEvent({ id: 'session', title: 'Saturday practice', date: new Date(Date.now() + 86400000) });
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue({
+      ...model, upcomingEvents: [], recentResults: [], nextEvent: null
+    });
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockResolvedValueOnce({
+      upcomingEvents: [event], recentResults: [], nextEvent: event
+    });
+    scheduleServiceMocks.loadParentSchedule.mockRejectedValueOnce(new AppServiceError('network', 'Calendar offline'));
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Calendar offline')).toBeTruthy();
+    expect(await screen.findByText('Saturday practice')).toBeTruthy();
+  });
+
+  it('discards in-flight optional overview calendar responses and clears fallback state on sign-out or access revocation (#5533)', async () => {
+    const firstUserCalendarLoad = createDeferred<{
+      upcomingEvents: TeamDetailEvent[];
+      recentResults: TeamDetailEvent[];
+      nextEvent: TeamDetailEvent | null;
+    } | null>();
+    const privateCalendarEvent = createTeamDetailEvent({
+      id: 'private-bears-calendar',
+      title: 'Private Bears Calendar Event',
+      date: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      isDbGame: false
+    });
+    const signedOutAuth: AuthState = {
+      ...auth,
+      user: null,
+      profile: null,
+      roles: [],
+      isParent: false
+    };
+    const revokedAuth: AuthState = {
+      ...auth,
+      user: {
+        uid: 'unauthorized-2',
+        email: 'viewer@example.com',
+        displayName: 'Public Viewer'
+      } as any,
+      profile: null
+    };
+
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockImplementation(async (_requestedTeamId: string, user: any) => ({
+      ...model,
+      canManageTeam: false,
+      linkedPlayers: user?.uid === 'parent-1' ? model.linkedPlayers : [],
+      upcomingEvents: [],
+      recentResults: [],
+      nextEvent: null
+    }));
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockReturnValueOnce(firstUserCalendarLoad.promise);
+    scheduleServiceMocks.loadParentSchedule.mockReturnValue(new Promise(() => {}));
+
+    const { rerender } = render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    await waitFor(() => expect(teamDetailServiceMocks.loadTeamDetailOverviewSchedule).toHaveBeenCalledTimes(1));
+
+    // Switch to another user without team access while the first user's calendar is in flight.
+    rerender(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={revokedAuth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() =>
+      expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', revokedAuth.user, {
+        includeOverviewSchedule: false
+      })
+    );
+
+    await act(async () => {
+      firstUserCalendarLoad.resolve({
+        upcomingEvents: [privateCalendarEvent],
+        recentResults: [],
+        nextEvent: privateCalendarEvent
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText('Private Bears Calendar Event')).toBeNull();
+    expect(teamDetailServiceMocks.loadTeamDetailOverviewSchedule).toHaveBeenCalledTimes(1);
+
+    // Re-authenticate as parent-1, let fallback populate, then sign out and ensure fallback clears immediately.
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockResolvedValueOnce({
+      upcomingEvents: [privateCalendarEvent],
+      recentResults: [],
+      nextEvent: privateCalendarEvent
+    });
+    rerender(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByText('Private Bears Calendar Event')).toBeTruthy();
+
+    rerender(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={signedOutAuth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => expect(screen.queryByText('Private Bears Calendar Event')).toBeNull());
+    expect(teamDetailServiceMocks.loadTeamDetailOverviewSchedule).toHaveBeenCalledTimes(2);
   });
 
   it('retries a retryable RSVP reminder preview failure from the shared error state', async () => {

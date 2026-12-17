@@ -10,6 +10,7 @@ const teamDetailMocks = vi.hoisted(() => ({
     loadParentTeamDetailBootstrap: vi.fn(),
     loadRosterFieldDefinitionsForApp: vi.fn(),
     loadTeamDetailInsights: vi.fn(),
+    loadTeamDetailOverviewSchedule: vi.fn(),
     loadTeamDetailSponsors: vi.fn(),
     loadTeamStaffPermissions: vi.fn(),
     grantScorekeeperAccessForApp: vi.fn(),
@@ -101,6 +102,7 @@ function makeModel(staffPermissions) {
 
 async function renderTeamDetail(staffPermissions) {
     teamDetailMocks.loadParentTeamDetailBootstrap.mockResolvedValue(makeModel(staffPermissions));
+    teamDetailMocks.loadTeamDetailOverviewSchedule.mockResolvedValue(null);
     teamDetailMocks.loadParentTeamDetail.mockResolvedValue(makeModel(staffPermissions));
     teamDetailMocks.loadTeamStaffPermissions.mockResolvedValue(staffPermissions);
     const container = document.createElement('div');
