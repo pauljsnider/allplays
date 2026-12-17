@@ -288,8 +288,35 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
       const task = await tx.get(ref(teamId, 'tasks', taskId(id(input.assignmentId), playerId)));
       return { tasks: task.exists && !task.data().withdrawn ? [task.data()] : [], cursors: { tasks: null } };
     }
+    const requestedCursor = input.cursors?.tasks;
+    if (typeof requestedCursor === 'string' && requestedCursor) {
+      const cursorSnap = await tx.get(ref(teamId, 'tasks', id(requestedCursor)));
+      if (cursorSnap.exists) {
+        const cursorData = cursorSnap.data() || {};
+        if (cursorData.teamId !== teamId || cursorData.playerId !== playerId) {
+          fail('permission-denied', 'This packet cursor does not match the authorized player.');
+        }
+      }
+    }
     const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('playerId', '==', playerId));
-    return { tasks: tasks.docs.filter((d) => !d.data().withdrawn).map((d) => d.data()), cursors: { tasks: tasks.cursor } };
+    const candidateTasks = tasks.docs
+      .map((d) => d.data())
+      .filter((taskData) => taskData && taskData.withdrawn !== true && taskData.teamId === teamId && taskData.playerId === playerId);
+    const uniqueAssignmentIds = [...new Set(candidateTasks.map((t) => t.assignmentId).filter((a) => typeof a === 'string' && a))];
+    const assignmentSnaps = await Promise.all(
+      uniqueAssignmentIds.map((assignmentId) => tx.get(ref(teamId, 'assignments', id(assignmentId))))
+    );
+    const assignmentById = new Map(uniqueAssignmentIds.map((assignmentId, idx) => [assignmentId, assignmentSnaps[idx]]));
+    const authorizedTasks = candidateTasks.filter((taskData) => {
+      if (!taskData.assignmentId) return true;
+      const assignmentSnap = assignmentById.get(taskData.assignmentId);
+      if (!assignmentSnap || !assignmentSnap.exists) return true;
+      const assignment = assignmentSnap.data() || {};
+      if (assignment.archived === true) return false;
+      if (Array.isArray(assignment.playerIds) && !assignment.playerIds.includes(playerId)) return false;
+      return true;
+    });
+    return { tasks: authorizedTasks, cursors: { tasks: tasks.cursor } };
     }, { readOnly: true });
   }
   return { command, query };
