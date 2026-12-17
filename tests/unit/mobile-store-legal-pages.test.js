@@ -115,3 +115,14 @@ describe('terms contact reflow', () => {
         expect(html).not.toContain('overflow:hidden');
     });
 });
+
+describe('privacy contact reflow', () => {
+    it('allows the support email and headings to wrap without changing the public contact contract', () => {
+        const html = readPage('privacy.html');
+
+        expect(html).toContain('article{background:#fff;border:1px solid #dfe5ee;border-radius:20px;padding:clamp(22px,5vw,48px);box-shadow:0 12px 36px #17203312;overflow-wrap:anywhere}');
+        expect(html).toContain('<a href="mailto:support@allplays.ai">support@allplays.ai</a>');
+        expect(html).not.toContain('text-overflow:');
+        expect(html).not.toContain('overflow:hidden');
+    });
+});

@@ -149,3 +149,59 @@ test('terms email and headings stay inside the card at narrow viewport and enlar
         expect(layout.pageScrollWidth, `${rootTextSize} page width`).toBeLessThanOrEqual(layout.pageClientWidth);
     }
 });
+
+test('privacy email and headings stay inside the card at narrow viewport and enlarged text', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.goto(buildUrl(baseURL, '/privacy.html'), { waitUntil: 'domcontentloaded' });
+
+    const card = page.locator('main article');
+    const supportEmail = page.getByRole('link', { name: 'support@allplays.ai', exact: true });
+    await expect(supportEmail).toHaveAttribute('href', 'mailto:support@allplays.ai');
+
+    for (const rootTextSize of ['100%', '200%']) {
+        await page.evaluate((fontSize) => {
+            document.documentElement.style.fontSize = fontSize;
+        }, rootTextSize);
+
+        const layout = await card.evaluate((article, email) => {
+            const cardBounds = article.getBoundingClientRect();
+            const emailStyle = getComputedStyle(email);
+            const headingLayouts = Array.from(article.querySelectorAll('h1, h2')).map((heading) => ({
+                text: heading.textContent,
+                clientWidth: heading.clientWidth,
+                scrollWidth: heading.scrollWidth
+            }));
+            const emailLineBounds = Array.from(email.getClientRects()).map((bounds) => ({
+                left: bounds.left,
+                right: bounds.right
+            }));
+
+            return {
+                cardLeft: cardBounds.left,
+                cardRight: cardBounds.right,
+                cardClientWidth: article.clientWidth,
+                cardScrollWidth: article.scrollWidth,
+                emailFontSize: emailStyle.fontSize,
+                emailOverflow: emailStyle.overflow,
+                emailLineBounds,
+                headingLayouts,
+                rootFontSize: getComputedStyle(document.documentElement).fontSize,
+                pageClientWidth: document.documentElement.clientWidth,
+                pageScrollWidth: document.documentElement.scrollWidth
+            };
+        }, await supportEmail.elementHandle());
+
+        expect(layout.emailLineBounds.length, `${rootTextSize} wrapped email lines`).toBeGreaterThan(0);
+        for (const line of layout.emailLineBounds) {
+            expect(line.left, `${rootTextSize} email line left edge`).toBeGreaterThanOrEqual(layout.cardLeft);
+            expect(line.right, `${rootTextSize} email line right edge`).toBeLessThanOrEqual(layout.cardRight);
+        }
+        expect(layout.emailFontSize, `${rootTextSize} email text size`).toBe(layout.rootFontSize);
+        expect(layout.emailOverflow, `${rootTextSize} email clipping`).toBe('visible');
+        expect(layout.cardScrollWidth, `${rootTextSize} card width`).toBeLessThanOrEqual(layout.cardClientWidth);
+        for (const heading of layout.headingLayouts) {
+            expect(heading.scrollWidth, `${rootTextSize} heading "${heading.text}" width`).toBeLessThanOrEqual(heading.clientWidth);
+        }
+        expect(layout.pageScrollWidth, `${rootTextSize} page width`).toBeLessThanOrEqual(layout.pageClientWidth);
+    }
+});
