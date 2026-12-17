@@ -4883,19 +4883,14 @@ service cloud.firestore {
     }
 
     // Family share tokens — parent-created read-only share links for grandparents/friends.
-    // The tokenId is a 40-char hex string that serves as a bearer credential.
+    // Anonymous viewers must load links through the sanitized getFamilyShareView callable (Admin SDK).
     match /familyShareTokens/{tokenId} {
-      // Anyone who has the token ID can read it (to validate and load the family page).
-      // Legacy revoked tokens may use revoked/revokedAt without active=false, so honor all revocation markers.
-      // Owner can always read their own tokens (including revoked ones).
-      allow get: if (resource.data.get('active', true) == true &&
-                     resource.data.get('revoked', false) != true &&
-                     resource.data.get('revokedAt', null) == null &&
-                     (resource.data.get('expiresAt', null) == null || resource.data.expiresAt > request.time)) ||
-                    (isSignedIn() && resource.data.ownerUserId == request.auth.uid) ||
+      // Only the token owner and platform admins may read raw token documents.
+      allow get: if (isSignedIn() && resource.data.ownerUserId == request.auth.uid) ||
                     isGlobalAdmin();
-      // Only the owner can list their own tokens (rule applied per-document).
-      allow list: if isSignedIn() && resource.data.ownerUserId == request.auth.uid;
+      // Only the owner (or platform admins) can list tokens (rule applied per-document).
+      allow list: if (isSignedIn() && resource.data.ownerUserId == request.auth.uid) ||
+                     isGlobalAdmin();
       // Owner can create tokens on their own behalf.
       allow create: if isVerifiedForSensitiveWrite() &&
                        request.resource.data.ownerUserId == request.auth.uid &&

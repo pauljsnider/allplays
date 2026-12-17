@@ -1,15 +1,5 @@
-import { functions, getFamilyShareToken, httpsCallable, resolveFamilyShareTokenChildren } from './adapters/legacyParentTools';
-import { getGames, getTeam } from './adapters/legacyScheduleDb';
-import {
-  expandRecurrence,
-  extractOpponent,
-  fetchAndParseCalendar,
-  getCalendarEventTrackingId,
-  isPracticeEvent,
-  isTrackedCalendarEvent
-} from './adapters/legacyScheduleHelpers';
-import { isCalendarOccurrenceTracked } from './calendarOccurrence';
-import { getCalendarLocationDetail } from './scheduleLogic';
+import { functions, httpsCallable } from './adapters/legacyParentTools';
+import { expandRecurrence } from './adapters/legacyScheduleHelpers';
 import { isActiveGameForLive, isCompletedGameForReplay } from './youtubeReplay';
 
 export type FamilyShareTokenErrorReason = 'missing' | 'invalid' | 'revoked' | 'expired' | 'throttled' | 'load-failed';
@@ -84,12 +74,9 @@ export type FamilyShareViewModel = {
   calendarWarnings: string[];
 };
 
-type FamilyShareScheduleProjection = {
+type FamilyShareViewProjection = {
   children: FamilyShareChild[];
   teams: FamilyShareScheduleTeamProjection[];
-};
-
-type FamilyShareViewProjection = FamilyShareScheduleProjection & {
   presentation: { label: string; expiresAt: string | null };
   externalEvents: FamilyShareEvent[];
   calendarWarnings: string[];
@@ -98,7 +85,6 @@ type FamilyShareViewProjection = FamilyShareScheduleProjection & {
 type FamilyShareScheduleTeamProjection = {
   teamId: string;
   teamName: string;
-  calendarUrls: string[];
   games: Record<string, any>[];
 };
 
@@ -113,82 +99,39 @@ export async function loadFamilyShareView(tokenId: string): Promise<FamilyShareV
   }
 
   const serverProjection = await loadFamilyShareViewProjection(normalizedTokenId);
-  if (serverProjection) {
-    const calendarWarnings = [...serverProjection.calendarWarnings];
-    const projectedEvents = await buildCombinedFamilySchedule(
-      serverProjection.children,
-      [],
-      calendarWarnings,
-      serverProjection.teams
-    );
-    const events = mergeFamilyEvents([...projectedEvents, ...serverProjection.externalEvents])
-      .sort((a, b) => a.date.getTime() - b.date.getTime());
-    return {
-      tokenId: normalizedTokenId,
-      label: serverProjection.presentation.label || 'Family Page',
-      expiresAt: toDate(serverProjection.presentation.expiresAt),
-      children: serverProjection.children,
-      teams: buildFamilyTeams(serverProjection.children),
-      events,
-      upcomingEvents: getUpcomingEvents(events),
-      recentResults: getRecentResults(events),
-      calendarWarnings
-    };
-  }
-
-  let token: Record<string, any>;
-  try {
-    token = asRecord(await getFamilyShareToken(normalizedTokenId));
-  } catch (error: any) {
-    throw new FamilyShareTokenError('load-failed', error?.message || 'Unable to load this family share link.');
-  }
-
-  if (!Object.keys(token).length) {
-    throw new FamilyShareTokenError('invalid', 'This family share link is no longer valid.');
-  }
-
-  if (token.active === false || token.revoked || token.revokedAt) {
-    throw new FamilyShareTokenError('revoked', 'This family share link has been revoked.');
-  }
-
-  const expiresAt = toDate(token.expiresAt);
+  const expiresAt = toDate(serverProjection.presentation.expiresAt);
   if (expiresAt && expiresAt.getTime() <= Date.now()) {
     throw new FamilyShareTokenError('expired', 'This family share link has expired.');
   }
 
-  const scheduleProjection = await loadFamilyShareScheduleProjection(normalizedTokenId);
-  const children = scheduleProjection === null
-    ? await resolveTokenChildren(normalizedTokenId, token)
-    : scheduleProjection.children;
-  const calendarWarnings: string[] = [];
-  const events = await buildCombinedFamilySchedule(
-    children,
-    normalizeCalendarUrls(token.extraCalendarUrls),
-    calendarWarnings,
-    scheduleProjection?.teams
+  const calendarWarnings = [...serverProjection.calendarWarnings];
+  const projectedEvents = buildCombinedFamilySchedule(
+    serverProjection.children,
+    serverProjection.teams
   );
-  const upcomingEvents = getUpcomingEvents(events);
-  const recentResults = getRecentResults(events);
-
+  const events = mergeFamilyEvents([...projectedEvents, ...serverProjection.externalEvents])
+    .sort((a, b) => a.date.getTime() - b.date.getTime());
   return {
     tokenId: normalizedTokenId,
-    label: compactString(token.label) || 'Family Page',
+    label: serverProjection.presentation.label || 'Family Page',
     expiresAt,
-    children,
-    teams: buildFamilyTeams(children),
+    children: serverProjection.children,
+    teams: buildFamilyTeams(serverProjection.children),
     events,
-    upcomingEvents,
-    recentResults,
+    upcomingEvents: getUpcomingEvents(events),
+    recentResults: getRecentResults(events),
     calendarWarnings
   };
 }
 
-async function loadFamilyShareViewProjection(tokenId: string): Promise<FamilyShareViewProjection | null> {
+async function loadFamilyShareViewProjection(tokenId: string): Promise<FamilyShareViewProjection> {
   try {
     const callable = httpsCallable(functions, 'getFamilyShareView');
     const response = await callable({ tokenId });
     const data = asRecord(response?.data);
-    if (Number(data.projectionVersion) !== 2) return null;
+    if (Number(data.projectionVersion) !== 2) {
+      throw new FamilyShareTokenError('load-failed', 'Unable to load this family share link.');
+    }
     const presentation = asRecord(data.presentation);
     return {
       presentation: {
@@ -201,6 +144,9 @@ async function loadFamilyShareViewProjection(tokenId: string): Promise<FamilySha
       calendarWarnings: uniqueStrings(Array.isArray(data.calendarWarnings) ? data.calendarWarnings : [])
     };
   } catch (error: any) {
+    if (error instanceof FamilyShareTokenError) {
+      throw error;
+    }
     throwIfFamilyShareRateLimited(error);
     const reason = compactString(error?.details?.reason);
     if (['invalid', 'revoked', 'expired'].includes(reason)) {
@@ -211,10 +157,7 @@ async function loadFamilyShareViewProjection(tokenId: string): Promise<FamilySha
       } as const;
       throw new FamilyShareTokenError(reason as 'invalid' | 'revoked' | 'expired', messages[reason as keyof typeof messages]);
     }
-    // During the staged rollout, older backends do not yet expose the view
-    // projection. The legacy path remains passive until server/client parity is
-    // verified; the Firestore rule closure then makes that fallback unreadable.
-    return null;
+    throw new FamilyShareTokenError('load-failed', 'Unable to load this family share link.');
   }
 }
 
@@ -275,33 +218,6 @@ export function normalizeFamilyShareChildren(children: unknown): FamilyShareChil
     });
 }
 
-async function resolveTokenChildren(tokenId: string, token: Record<string, any>) {
-  const storedChildren = normalizeFamilyShareChildren(token.children);
-  if (storedChildren.length > 0) return storedChildren;
-
-  try {
-    return normalizeFamilyShareChildren(await resolveFamilyShareTokenChildren(tokenId));
-  } catch (error) {
-    throwIfFamilyShareRateLimited(error);
-    return [];
-  }
-}
-
-async function loadFamilyShareScheduleProjection(tokenId: string): Promise<FamilyShareScheduleProjection | null> {
-  try {
-    const callable = httpsCallable(functions, 'getFamilyShareSchedule');
-    const response = await callable({ tokenId });
-    const data = asRecord(response?.data);
-    return {
-      children: normalizeFamilyShareChildren(data.children),
-      teams: normalizeScheduleProjectionTeams(data.teams)
-    };
-  } catch (error) {
-    throwIfFamilyShareRateLimited(error);
-    return null;
-  }
-}
-
 function throwIfFamilyShareRateLimited(error: any): void {
   const code = compactString(error?.code).toLowerCase();
   if (code !== 'resource-exhausted' && !code.endsWith('/resource-exhausted')) return;
@@ -331,10 +247,8 @@ function buildFamilyTeams(children: FamilyShareChild[]): FamilyShareTeam[] {
   return [...teams.values()];
 }
 
-async function buildCombinedFamilySchedule(
+function buildCombinedFamilySchedule(
   children: FamilyShareChild[],
-  extraCalendarUrls: string[],
-  calendarWarnings: string[],
   scheduleTeams: FamilyShareScheduleTeamProjection[] = []
 ) {
   const byTeam = new Map<string, FamilyShareChild[]>();
@@ -344,64 +258,24 @@ async function buildCombinedFamilySchedule(
     byTeam.get(child.teamId)?.push(child);
   });
 
-  const eventRows = await Promise.all([...byTeam.entries()].map(([teamId, teamChildren]) => (
-    buildTeamFamilyEvents(teamId, teamChildren, calendarWarnings, projectedTeamsById.get(teamId) || null)
-  )));
-  const events = eventRows.flat();
-  events.push(...await buildExtraCalendarEvents(children, extraCalendarUrls, events, calendarWarnings));
+  const events = [...byTeam.entries()].flatMap(([teamId, teamChildren]) => (
+    buildTeamFamilyEvents(teamId, teamChildren, projectedTeamsById.get(teamId) || null)
+  ));
   return mergeFamilyEvents(events).sort((a, b) => a.date.getTime() - b.date.getTime());
 }
 
-async function buildTeamFamilyEvents(
+function buildTeamFamilyEvents(
   teamId: string,
   children: FamilyShareChild[],
-  calendarWarnings: string[],
   scheduleTeam: FamilyShareScheduleTeamProjection | null = null
 ) {
-  let team: Record<string, any> | null = null;
-  let games: Record<string, any>[] = [];
-  if (scheduleTeam) {
-    team = {
-      id: scheduleTeam.teamId,
-      name: scheduleTeam.teamName,
-      calendarUrls: scheduleTeam.calendarUrls
-    };
-    games = scheduleTeam.games;
-  } else {
-    try {
-      [team, games] = await Promise.all([
-        Promise.resolve(getTeam(teamId)).catch(() => null),
-        Promise.resolve(getGames(teamId)).catch(() => [])
-      ]);
-    } catch {
-      return [];
-    }
-  }
+  if (!scheduleTeam) return [];
 
-  if (!team) return [];
-
-  const teamName = compactString(team.name) || children[0]?.teamName || 'Team';
+  const teamName = compactString(scheduleTeam.teamName) || children[0]?.teamName || 'Team';
   const events: FamilyShareEvent[] = [];
-  games.forEach((game) => {
+  scheduleTeam.games.forEach((game) => {
     events.push(...buildDbGameEvents(teamId, teamName, children, asRecord(game)));
   });
-
-  const trackedUids = games.map((game) => compactString(game?.calendarEventUid)).filter(Boolean);
-  const dbTimestamps = events.filter((event) => event.isDbGame).map((event) => event.date.getTime());
-  const calendarUrls = normalizeCalendarUrls(team.calendarUrls);
-  if (calendarUrls.length) {
-    const calendarResults = await Promise.all(calendarUrls.map((calendarUrl) => loadCalendar(calendarUrl, teamName, calendarWarnings)));
-    calendarResults.flat().forEach((calendarEvent) => {
-      if (
-        isCalendarOccurrenceTracked(getCalendarEventTrackingId(calendarEvent), calendarEvent.dtstart, trackedUids)
-        || isTrackedCalendarEvent(calendarEvent, trackedUids)
-      ) return;
-      const eventDate = toDate(calendarEvent.dtstart);
-      if (!eventDate) return;
-      if (dbTimestamps.some((timestamp) => Math.abs(timestamp - eventDate.getTime()) < 60000)) return;
-      events.push(buildCalendarEvent(teamId, teamName, children, calendarEvent, calendarEvent.sourceLabel || teamName));
-    });
-  }
 
   return events;
 }
@@ -461,72 +335,6 @@ function buildDbGameEvents(teamId: string, teamName: string, children: FamilySha
     awayScore: toScore(game.awayScore),
     notes: compactString(game.notes) || null
   })];
-}
-
-async function buildExtraCalendarEvents(
-  children: FamilyShareChild[],
-  calendarUrls: string[],
-  existingEvents: FamilyShareEvent[],
-  calendarWarnings: string[]
-) {
-  if (!children.length || !calendarUrls.length) return [];
-  const dbTimestamps = existingEvents.filter((event) => event.isDbGame).map((event) => event.date.getTime());
-  const uniqueChildren = [...new Map(children.map((child) => [child.playerId, child])).values()];
-  const calendarResults = await Promise.all(calendarUrls.map((calendarUrl) => loadCalendar(calendarUrl, getCalendarFailureLabel(calendarUrl), calendarWarnings)));
-  return calendarResults.flat().flatMap((calendarEvent) => {
-    const eventDate = toDate(calendarEvent.dtstart);
-    if (!eventDate) return [];
-    if (dbTimestamps.some((timestamp) => Math.abs(timestamp - eventDate.getTime()) < 60000)) return [];
-    return [buildCalendarEvent(
-      uniqueChildren[0]?.teamId || '',
-      uniqueChildren[0]?.teamName || 'Shared calendar',
-      uniqueChildren,
-      calendarEvent,
-      calendarEvent.sourceLabel || 'Shared calendar'
-    )];
-  });
-}
-
-async function loadCalendar(calendarUrl: string, label: string, calendarWarnings: string[]) {
-  try {
-    const events = await fetchAndParseCalendar(calendarUrl);
-    return events.map((event) => ({ ...event, sourceLabel: label }));
-  } catch {
-    const warning = getCalendarFailureLabel(calendarUrl, label);
-    if (!calendarWarnings.includes(warning)) calendarWarnings.push(warning);
-    return [];
-  }
-}
-
-function buildCalendarEvent(
-  teamId: string,
-  teamName: string,
-  children: FamilyShareChild[],
-  calendarEvent: Record<string, any>,
-  sourceLabel: string
-) {
-  const summary = compactString(calendarEvent.summary).replace(/\[CANCELED\]\s*/gi, '');
-  const type: 'game' | 'practice' = isPracticeEvent(summary) ? 'practice' : 'game';
-  const date = toDate(calendarEvent.dtstart) || new Date();
-  return buildFamilyEvent({
-    id: getCalendarEventTrackingId(calendarEvent) || compactString(calendarEvent.uid) || `${sourceLabel}-${date.toISOString()}`,
-    teamId,
-    teamName,
-    type,
-    date,
-    title: type === 'practice' ? summary || 'Practice' : '',
-    opponent: type === 'game' ? extractOpponent(summary, teamName) || 'TBD' : '',
-    location: compactString(calendarEvent.location) || 'TBD',
-    locationDetail: getCalendarLocationDetail(calendarEvent.description),
-    status: compactString(calendarEvent.status) || 'scheduled',
-    liveStatus: null,
-    isCancelled: compactString(calendarEvent.status).toUpperCase() === 'CANCELLED' || /\[CANCELED\]/i.test(compactString(calendarEvent.summary)),
-    isDbGame: false,
-    hasReplayVideo: false,
-    canOpenPublicViewer: false,
-    children,
-    sourceLabel
-  });
 }
 
 function buildFamilyEvent(input: {
@@ -673,10 +481,6 @@ function getFamilyEventKey(event: Pick<FamilyShareEvent, 'teamId' | 'id' | 'date
   return `${event.teamId}:${event.id}:${datePart}:${event.type}`;
 }
 
-function normalizeCalendarUrls(value: unknown) {
-  return uniqueStrings(Array.isArray(value) ? value.map(compactString) : []);
-}
-
 function normalizeScheduleProjectionTeams(value: unknown): FamilyShareScheduleTeamProjection[] {
   const seen = new Set<string>();
   return (Array.isArray(value) ? value : [])
@@ -686,7 +490,6 @@ function normalizeScheduleProjectionTeams(value: unknown): FamilyShareScheduleTe
       return {
         teamId,
         teamName: compactString(team.teamName || team.name),
-        calendarUrls: normalizeCalendarUrls(team.calendarUrls),
         games: (Array.isArray(team.games) ? team.games : []).map(asRecord)
       };
     })
@@ -743,12 +546,4 @@ function buildPublicLiveGameHref(teamIdValue: unknown, gameIdValue: unknown) {
   url.searchParams.set('teamId', teamId);
   url.searchParams.set('gameId', gameId);
   return url.toString();
-}
-
-function getCalendarFailureLabel(url: string, fallback = 'External calendar') {
-  try {
-    return new URL(url).hostname || fallback;
-  } catch {
-    return fallback;
-  }
 }

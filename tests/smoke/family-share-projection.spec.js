@@ -295,3 +295,67 @@ test('legacy family page shows replay CTAs only for publicly accessible complete
   );
   await expect(page.getByRole('link', { name: 'Watch Replay' })).toHaveCount(3);
 });
+
+test('legacy family page fails closed on generic projection failure and unsupported projection version without raw token reads', async ({ page, baseURL }) => {
+  const pageErrors = captureUnexpectedPageErrors(page);
+  for (const mode of ['generic-error', 'unsupported-version']) {
+    await page.addInitScript(() => {
+      window.__familyShareProjectionSmoke = { projectionCalls: 0, rawTokenCalls: 0, scheduleReads: 0 };
+    });
+    await page.route(/https:\/\/www\.googletagmanager\.com\/.*/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }));
+    await page.route(/https:\/\/cdn\.tailwindcss\.com\/.*/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: 'window.tailwind = {};' }));
+    await page.route(/\/js\/telemetry\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }));
+    await page.route(/\/js\/schedule-watch-cta\.js(\?.*)?$/, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: 'export function hasReplayVideoEvidence() { return false; } export function resolveScheduleWatchCta() { return null; }'
+    }));
+    await page.route(/\/js\/utils\.js(\?.*)?$/, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: `
+        export function renderHeader() {}
+        export function renderFooter() {}
+        export function escapeHtml(value) { return String(value || ''); }
+        export function expandRecurrence() { return []; }
+      `
+    }));
+    await page.route(/\/js\/db\.js(\?.*)?$/, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/javascript',
+      body: `
+        export async function getFamilyShareView() {
+          window.__familyShareProjectionSmoke.projectionCalls += 1;
+          if (${JSON.stringify(mode)} === 'unsupported-version') {
+            return {
+              projectionVersion: 1,
+              presentation: { label: 'Unsupported Legacy' },
+              children: [{ teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Hidden Child' }],
+              teams: []
+            };
+          }
+          throw new Error('projection service unavailable');
+        }
+        export async function getFamilyShareToken() {
+          window.__familyShareProjectionSmoke.rawTokenCalls += 1;
+          throw new Error('raw token access forbidden');
+        }
+        export async function getTeam() { window.__familyShareProjectionSmoke.scheduleReads += 1; return null; }
+        export async function getGames() { window.__familyShareProjectionSmoke.scheduleReads += 1; return []; }
+      `
+    }));
+
+    await page.goto(`${baseURL}/family.html?token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, { waitUntil: 'domcontentloaded' });
+
+    expect(pageErrors).toEqual([]);
+    await expect(page.getByRole('heading', { name: 'Unable to load family page' })).toBeVisible();
+    await expect(page.getByText('Hidden Child')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__familyShareProjectionSmoke)).toEqual({
+      projectionCalls: 1,
+      rawTokenCalls: 0,
+      scheduleReads: 0
+    });
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+  }
+});
+
