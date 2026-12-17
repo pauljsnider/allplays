@@ -195,6 +195,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   // refusing to show anything.
   const [authoritativeSchedulePartial, setAuthoritativeSchedulePartial] = useState(false);
   const [authoritativeScheduleReloadVersion, setAuthoritativeScheduleReloadVersion] = useState(0);
+  const [scheduleFallbackBlocked, setScheduleFallbackBlocked] = useState(false);
   const [overviewScheduleFallback, setOverviewScheduleFallback] = useState<OverviewScheduleFallback | null>(null);
   const authUserRef = useRef(auth.user);
   const activeTabRef = useRef(activeTab);
@@ -262,7 +263,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
       ? overviewScheduleFallback
       : null;
   const fallbackScheduleEvents = useMemo(() => {
-    if (!model || !isCurrentModel) return [];
+    if (scheduleFallbackBlocked || !model || !isCurrentModel) return [];
     const baseEvents = [...model.upcomingEvents, ...model.recentResults];
     if (!activeOverviewScheduleFallback) return baseEvents;
     const seen = new Set(baseEvents.map((event) => teamScheduleEventIdentity(event)));
@@ -276,7 +277,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
       return true;
     });
     return [...baseEvents, ...extraFallbackEvents];
-  }, [activeOverviewScheduleFallback, isCurrentModel, model]);
+  }, [activeOverviewScheduleFallback, isCurrentModel, model, scheduleFallbackBlocked]);
 
   useEffect(() => {
     completeAuthoritativeScheduleKeyRef.current = '';
@@ -285,6 +286,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
     setAuthoritativeScheduleLoading(false);
     setAuthoritativeScheduleError('');
     setAuthoritativeSchedulePartial(false);
+    setScheduleFallbackBlocked(false);
     setAuthoritativeScheduleReloadVersion(0);
   }, [authUserId, teamId]);
 
@@ -474,6 +476,13 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
         }
       } catch (loadError) {
         if (!cancelled) {
+          // A failed access check invalidates earlier rows and in-flight fallback data.
+          // Keep them hidden during a retry until a fresh targeted result arrives.
+          if (toAppServiceError(loadError, 'Unable to load the team schedule.').type === 'permission') {
+            setScheduleFallbackBlocked(true);
+            setOverviewScheduleFallback(null);
+            setAuthoritativeSchedule(null);
+          }
           setAuthoritativeSchedulePartial(false);
           setAuthoritativeScheduleError(loadError instanceof Error && loadError.message
             ? loadError.message
@@ -494,7 +503,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
     let cancelled = false;
     const scopeKey = `${authUserId}:${teamId}:${reloadVersion}`;
 
-    if (!teamId || !authUserId || !hasLoadedTeamAccess || !isCurrentModel) {
+    if (scheduleFallbackBlocked || !teamId || !authUserId || !hasLoadedTeamAccess || !isCurrentModel) {
       setOverviewScheduleFallback(null);
       return () => {
         cancelled = true;
@@ -540,7 +549,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
     return () => {
       cancelled = true;
     };
-  }, [authUserId, hasLoadedTeamAccess, isCurrentModel, model?.team.name, reloadVersion, teamId]);
+  }, [authUserId, hasLoadedTeamAccess, isCurrentModel, model?.team.name, reloadVersion, scheduleFallbackBlocked, teamId]);
 
   useEffect(() => {
     let cancelled = false;
