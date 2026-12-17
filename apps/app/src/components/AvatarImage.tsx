@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { createLogger } from '../lib/logger';
+import { resolveTrustedAvatarUrl } from '../lib/trustedAvatarUrl';
 
 const logger = createLogger('AvatarImage');
 const reportedFailedSrcs = new Set<string>();
@@ -15,18 +16,29 @@ type AvatarImageProps = {
 
 export function AvatarImage({ src, fallback, alt = '', className, loading, decoding }: AvatarImageProps) {
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const safeSrc = resolveTrustedAvatarUrl(src);
 
-  const handleError = () => {
-    if (!reportedFailedSrcs.has(src)) {
-      reportedFailedSrcs.add(src);
-      logger.warn('Avatar image failed to load; showing fallback', { src });
-    }
-    setFailedSrc(src);
-  };
-
-  if (failedSrc === src) {
+  if (!safeSrc || failedSrc === safeSrc) {
     return <>{fallback}</>;
   }
 
-  return <img src={src} alt={alt} className={className} loading={loading} decoding={decoding} onError={handleError} />;
+  const handleError = () => {
+    if (!reportedFailedSrcs.has(safeSrc)) {
+      reportedFailedSrcs.add(safeSrc);
+      logger.warn('Avatar image failed to load; showing fallback', { src: safeSrc });
+    }
+    setFailedSrc(safeSrc);
+  };
+
+  return (
+    <img
+      src={safeSrc}
+      alt={alt}
+      className={className}
+      loading={loading}
+      decoding={decoding}
+      referrerPolicy="no-referrer"
+      onError={handleError}
+    />
+  );
 }
