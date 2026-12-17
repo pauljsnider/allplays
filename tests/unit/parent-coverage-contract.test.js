@@ -76,6 +76,8 @@ function validP20Contract() {
         workflowId: 'P20', title: catalog.workflows[19].title, actors: ['primary', 'peer'],
         mutatesProduction: true, cleanupRequired: true,
         steps: [
+            { action: 'goto', actor: 'primary', route: '/schedule/{TEAM_ID}/{EVENT_ID}?section=assignments' },
+            { action: 'goto', actor: 'peer', route: '/schedule/{TEAM_ID}/{EVENT_ID}?section=assignments' },
             { action: 'click', actor: 'primary', target: signUp, mutationId: 'task-claim', scope: 'Snacks', commitMutation: true },
             { action: 'expectText', actor: 'primary', target: { kind: 'text', name: 'You', exact: true }, value: 'You' },
             { action: 'expectHidden', actor: 'peer', target: signUp }
@@ -274,7 +276,7 @@ describe('parent coverage contract boundary', () => {
         expect(primaryTaskTargets.test('Sign up')).toBe(true);
         expect(primaryTaskTargets.test('Claim')).toBe(false);
         expect(taskClaim.orderedEvidence.map(({ action, actions }) => action || actions.join('|'))).toEqual([
-            'click', 'expectText', 'expectHidden', 'click'
+            'goto', 'goto', 'click', 'expectText', 'expectHidden', 'click'
         ]);
         expect(taskClaim.reversibleClickInverses).toContainEqual(['sign up', 'release']);
 
@@ -373,7 +375,7 @@ describe('parent coverage contract boundary', () => {
 
         expect(() => validateContract({
             ...contract,
-            steps: contract.steps.map((step, index) => index === 0 ? {
+            steps: contract.steps.map((step) => step.action === 'click' ? {
                 ...step,
                 target: { kind: 'role', role: 'button', name: 'Claim', exact: true }
             } : step)
@@ -383,6 +385,8 @@ describe('parent coverage contract boundary', () => {
             ...contract,
             steps: [
                 contract.steps[0],
+                contract.steps[1],
+                contract.steps[2],
                 {
                     action: 'expectText', actor: 'primary',
                     target: { kind: 'text', name: 'Claimed by you', exact: true },
@@ -395,6 +399,22 @@ describe('parent coverage contract boundary', () => {
                 }
             ]
         }, catalog, 'P20')).toThrow(/ordered trusted P20 primary expectText workflow behavior/);
+
+        expect(validateContract({
+            ...contract,
+            steps: [
+                contract.steps[0],
+                { action: 'click', actor: 'primary', target: { kind: 'role', role: 'button', name: 'Assignments', exact: true } },
+                ...contract.steps.slice(1)
+            ]
+        }, catalog, 'P20').workflowId).toBe('P20');
+
+        expect(() => validateContract({
+            ...contract,
+            steps: contract.steps.map((step) => step.action === 'goto'
+                ? { ...step, route: '/schedule/{TEAM_ID}/{EVENT_ID}' }
+                : step)
+        }, catalog, 'P20')).toThrow(/ordered trusted P20 primary goto workflow behavior/);
     });
 
     it('rejects stale P23 chat locators at the trusted contract boundary', () => {
@@ -1163,7 +1183,7 @@ describe('parent coverage contract boundary', () => {
         const task = validP20Contract();
         expect(() => validateContract({
             ...task,
-            steps: task.steps.map((step) => step.actor === 'peer' ? { ...step, actor: 'primary' } : step)
+            steps: task.steps.map((step) => step.actor === 'peer' && step.action === 'expectHidden' ? { ...step, actor: 'primary' } : step)
         }, catalog, 'P20')).toThrow(/ordered trusted P20 peer expectHidden workflow behavior/);
     });
 
