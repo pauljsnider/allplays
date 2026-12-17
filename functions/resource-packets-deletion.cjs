@@ -5,7 +5,7 @@ function scrub(value, uid) {
   if (Array.isArray(value)) return value.map((entry) => scrub(entry, uid));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => {
-    if (['actorUid', 'updatedBy', 'publishedBy'].includes(key) && entry === uid) return [];
+    if (['actorUid', 'updatedBy', 'publishedBy', 'archivedBy'].includes(key) && entry === uid) return [];
     // Remove this actor's current signal entirely, preserving co-guardian reports.
     if (['opened', 'watched', 'practiced'].includes(key) && entry?.actorUid === uid) return [];
     return [[key, scrub(entry, uid)]];
