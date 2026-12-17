@@ -1,6 +1,6 @@
 ---
 name: allplays-provider-mutations
-description: Durable reservation, idempotency, server-private state, and cross-principal safety contract for Stripe, Resend, and external provider-backed mutations. Use when editing Stripe checkout/webhooks, Team Pass, team fees, registration fees, Resend transactional sends, Sports Connect writes, or provider retry/compensation flows.
+description: Use when editing Stripe checkout, refunds, webhooks, team fees, Team Pass, Resend or Sports Connect writes, reservations, retries or compensation.
 ---
 
 # ALL PLAYS Provider-Backed Mutations
@@ -50,5 +50,6 @@ npm run test:functions:security-boundaries
 
 ## References
 
+- [Provider-Backed Mutation & Idempotency Checklist](references/checkout-idempotency-checklist.md)
 - [External Integrations](../../../docs/codebase/INTEGRATIONS.md)
 - [Testing & CI Flow](../../../docs/codebase/TESTING.md)

@@ -1,6 +1,6 @@
 ---
 name: allplays-code-review
-description: Exact-head, PaulBot-compatible code review rubric for ALL PLAYS pull requests and local diffs across Codex, Claude Code, Muse Code, and Antigravity. Use when asked to review a PR, audit a diff, check regression risks before handoff, or produce actionable review findings.
+description: Use when reviewing an ALL PLAYS PR or local diff for regressions and reporting actionable findings tied to the exact commit for PaulBot.
 ---
 
 # ALL PLAYS Exact-Head Code Review
