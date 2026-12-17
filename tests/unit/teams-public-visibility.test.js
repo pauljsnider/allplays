@@ -24,19 +24,22 @@ describe('public teams visibility', () => {
     it('keeps discovery on a bounded allowlisted server projection', () => {
         const source = readRepoFile('js/db.js');
         const functionsSource = readRepoFile('functions/index.js');
+        const handlers = readRepoFile('functions/team-discovery-core.cjs');
         const coreSource = readRepoFile('functions/public-team-discovery-core.cjs');
 
         expect(source).not.toContain('appendResolvedZipPublicTeamMatches');
         expect(source).not.toContain("const publicTeamsSnapshot = await getDocs(query(teamsRef, where('isPublic', '==', true)));");
         expect(source).not.toContain('await appendResolvedZipPublicTeamMatches(teamsRef, searchDescriptor, teamsById);');
         expect(source).toContain("httpsCallable(functions, 'listPublicTeams')");
-        expect(functionsSource).toContain('.orderBy(admin.firestore.FieldPath.documentId())');
-        expect(functionsSource).toContain('const loadBrowsePage = async ({ afterId, limit: queryLimit }) => {');
-        expect(functionsSource).toContain('scanDatastorePublicTeamPage(loadBrowsePage, {');
-        expect(functionsSource).toContain('if (afterId) query = query.startAfter(afterId);');
-        expect(functionsSource).toContain('hasMore: teamsSnap.size === queryLimit');
-        expect(functionsSource).toContain('serializePublicTeamDiscovery(teamSnap.id, teamSnap.data() || {})');
-        expect(functionsSource).not.toContain("throwOpportunityError('resource-exhausted', 'Public team discovery is temporarily unavailable.')");
+        expect(functionsSource).toContain('exports.listPublicTeams = functions.https.onCall(listPublicTeams)');
+        expect(functionsSource).toContain('const documentId = () => admin.firestore.FieldPath.documentId()');
+        expect(handlers).toContain('.orderBy(documentId())');
+        expect(handlers).toContain('const loadBrowsePage = async ({ afterId, limit: queryLimit }) => {');
+        expect(handlers).toContain('scanDatastorePublicTeamPage(loadBrowsePage, {');
+        expect(handlers).toContain('if (afterId) query = query.startAfter(afterId);');
+        expect(handlers).toContain('hasMore: teamsSnap.size === queryLimit');
+        expect(handlers).toContain('serializePublicTeamDiscovery(teamSnap.id, teamSnap.data() || {})');
+        expect(functionsSource + handlers).not.toContain("throwOpportunityError('resource-exhausted', 'Public team discovery is temporarily unavailable.')");
         expect(coreSource).toContain('const PUBLIC_TEAM_DISCOVERY_MAX_SCAN_DOCUMENTS = 200;');
         expect(coreSource).toContain('const PUBLIC_TEAM_DISCOVERY_MAX_PAGE_SIZE = 100;');
     });

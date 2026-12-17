@@ -68,6 +68,7 @@ import {
   where
 } from './adapters/legacyTeamDetail';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
+import { clearAppDataCache, publicTeamsListingCachePrefix } from './appDataCache';
 import {
   aggregateCoverageAwareSeasonStats,
   aggregateCoverageAwareTeamStats,
@@ -2032,6 +2033,7 @@ export async function updateTeamSettingsForApp(teamId: string, user: AuthUser | 
   }
 
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  clearAppDataCache(publicTeamsListingCachePrefix);
 }
 
 function normalizeDiamondCompatibleTeamSport(value: unknown) {

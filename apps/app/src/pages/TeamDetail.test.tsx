@@ -1879,10 +1879,13 @@ describe('TeamDetail', () => {
     );
 
     expect(await screen.findByText('Earlier practice')).toBeTruthy();
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1));
     await act(async () => { targeted.reject(new Error('Permission denied')); });
+    expect(await screen.findByText('Permission denied')).toBeTruthy();
     expect(screen.queryByText('Earlier practice')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Retry schedule' }));
     expect(screen.queryByText('Earlier practice')).toBeNull();
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
     await act(async () => {
       retry.resolve(createScheduleLoadResult([
         createParentScheduleEvent({ id: 'new', title: 'Verified practice', date: new Date(Date.now() + 86400000) })
