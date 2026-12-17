@@ -32,10 +32,14 @@ export function PublicTeamDetail({ authUser }: { authUser: AuthState['user'] }) 
         if (!active) return;
         setTeam(item);
         setLoading(false);
-        void getPublicTeamStandings(teamId).then(
-          (loadedStandings) => { if (active) setStandings(loadedStandings); },
-          () => { if (active) setStandingsError(true); }
-        );
+        if (item.standingsConfig === null || item.standingsConfig?.enabled === false) {
+          setStandings(null);
+        } else {
+          void getPublicTeamStandings(teamId, { team: item }).then(
+            (loadedStandings) => { if (active) setStandings(loadedStandings); },
+            () => { if (active) setStandingsError(true); }
+          );
+        }
         void getPublicTeamRecentResults(teamId).then(
           (results) => { if (active) setRecentResults(results); },
           () => { if (active) setRecentResultsError(true); }
