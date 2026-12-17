@@ -11,10 +11,10 @@ describe('primary-route resume refresh contracts', () => {
         const schedule = readAppPage('Schedule');
         const messages = readAppPage('Messages');
 
-        expect(home).toContain('useRefreshOnResume(() => refreshHome({ force: true })');
+        expect(home).toContain('useRefreshOnResume(() => refreshHome()');
         expect(home).toContain('secondaryLoadPromise = runSecondaryLoad(');
         expect(home).toContain('await secondaryLoadPromise;');
-        expect(schedule).toContain('useRefreshOnResume(() => refreshSchedule(true)');
+        expect(schedule).toContain('useRefreshOnResume(() => refreshSchedule()');
         expect(messages).toContain('() => shouldLoadInbox ? refreshInbox() : undefined');
 
         expect(home).not.toContain('useRefreshOnResume(() => { void refreshHome');

@@ -613,7 +613,8 @@ describe('React app parent tools service', () => {
         });
         expect(scheduleMocks.loadParentSchedule).toHaveBeenNthCalledWith(2, user, {
             hydrateDetails: false,
-            expandStaffPlayers: false
+            expandStaffPlayers: false,
+            force: true
         });
 
         const ics = buildParentScheduleIcs([event], 'Family, Schedule');

@@ -54,7 +54,12 @@ const profileRestMocks = vi.hoisted(() => ({
 }));
 
 const appDataCacheMocks = vi.hoisted(() => ({
-  clearAppDataCache: vi.fn()
+  clearAppDataCache: vi.fn(),
+  invalidateCachedAppData: vi.fn(),
+  getParentHomeSecondaryCacheKey: (userId: string) => `home-secondary:${userId}`,
+  getParentScheduleScopeCacheKey: (userId: string) => `parent-schedule-scope:${userId}`,
+  getParentScheduleSummaryCacheKey: (userId: string) => `app-schedule-summary:${userId}`,
+  getTeamsSummaryBootstrapCacheKey: (userId: string) => `teams-summary-bootstrap:${userId}`
 }));
 
 const authObserverMocks = vi.hoisted(() => ({
@@ -127,7 +132,12 @@ vi.mock('./adapters/legacyAuth', () => ({
 }));
 
 vi.mock('./appDataCache', () => ({
-  clearAppDataCache: appDataCacheMocks.clearAppDataCache
+  clearAppDataCache: appDataCacheMocks.clearAppDataCache,
+  invalidateCachedAppData: appDataCacheMocks.invalidateCachedAppData,
+  getParentHomeSecondaryCacheKey: appDataCacheMocks.getParentHomeSecondaryCacheKey,
+  getParentScheduleScopeCacheKey: appDataCacheMocks.getParentScheduleScopeCacheKey,
+  getParentScheduleSummaryCacheKey: appDataCacheMocks.getParentScheduleSummaryCacheKey,
+  getTeamsSummaryBootstrapCacheKey: appDataCacheMocks.getTeamsSummaryBootstrapCacheKey
 }));
 
 vi.mock('./adapters/legacyAuthProfileRest', () => profileRestMocks);
@@ -1450,6 +1460,7 @@ describe('signInWithGoogleAccount invite redemption', () => {
   });
 
   it.each([false, true])('uses the current friend recipient verification state (%s) before calling the backend', async (emailVerified) => {
+    appDataCacheMocks.invalidateCachedAppData.mockClear();
     authState.currentUser = {
       uid: 'existing-user',
       email: 'recipient@example.com',
@@ -1467,9 +1478,14 @@ describe('signInWithGoogleAccount invite redemption', () => {
     if (emailVerified) {
       await expect(redemption).resolves.toEqual({ success: true });
       expect(legacyAuthMocks.redeemFriendInvite).toHaveBeenCalledWith('existing-user', 'FRIEND12', 'recipient@example.com');
+      expect(appDataCacheMocks.invalidateCachedAppData).toHaveBeenCalledWith('parent-schedule-scope:existing-user');
+      expect(appDataCacheMocks.invalidateCachedAppData).toHaveBeenCalledWith('teams-summary-bootstrap:existing-user');
+      expect(appDataCacheMocks.invalidateCachedAppData).toHaveBeenCalledWith('app-schedule-summary:existing-user');
+      expect(appDataCacheMocks.invalidateCachedAppData).toHaveBeenCalledWith('home-secondary:existing-user');
     } else {
       await expect(redemption).rejects.toMatchObject({ details: { reason: 'email-verification-required' } });
       expect(legacyAuthMocks.redeemFriendInvite).not.toHaveBeenCalled();
+      expect(appDataCacheMocks.invalidateCachedAppData).not.toHaveBeenCalled();
     }
   });
 

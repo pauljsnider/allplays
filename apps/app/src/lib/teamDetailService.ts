@@ -92,6 +92,13 @@ import { buildActivationPinnedDiamondPresentationConfig, currentDiamondStatConfi
 import { buildPublicTeamGamesIcsUrl as buildPublicTeamGamesIcsUrlFromRuntime } from './calendarFeedUrls';
 import { getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
 import { isRetryableReadTransportError, raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
+import {
+  clearAppDataCache,
+  getParentScheduleScopeCacheKey,
+  getParentScheduleSummaryCacheKey,
+  getTeamsSummaryBootstrapCacheKey,
+  invalidateCachedAppData
+} from './appDataCache';
 import { buildAppAcceptInviteUrl } from './inviteUrls';
 import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
@@ -1386,6 +1393,11 @@ export async function revokeTeamAdminAccessForApp(teamId: string, email: string,
   const revokeTeamAdminAccess = httpsCallable(functions, 'revokeTeamAdminAccess');
   await revokeTeamAdminAccess({ teamId: normalizedTeamId, email: normalizedEmail });
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  if (user?.uid) {
+    invalidateCachedAppData(getParentScheduleScopeCacheKey(user.uid));
+    invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
+    invalidateCachedAppData(getParentScheduleSummaryCacheKey(user.uid));
+  }
 }
 
 export async function createRosterParentInviteForApp(
@@ -1835,6 +1847,8 @@ export async function grantScorekeeperAccessForApp(teamId: string, memberUserId:
   if (!normalizedUserId) throw new Error('Team member user ID is required.');
   await grantScorekeeperAccess(normalizedTeamId, normalizedUserId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getParentScheduleScopeCacheKey(normalizedUserId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(normalizedUserId));
 }
 
 export async function deactivateRosterPlayerForApp(teamId: string, playerId: string) {
@@ -1844,6 +1858,8 @@ export async function deactivateRosterPlayerForApp(teamId: string, playerId: str
   if (!normalizedPlayerId) throw new Error('Player ID is required.');
   await deactivatePlayer(normalizedTeamId, normalizedPlayerId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  clearAppDataCache('parent-schedule-scope:');
+  clearAppDataCache('teams-summary-bootstrap:');
 }
 
 export async function reactivateRosterPlayerForApp(teamId: string, playerId: string) {
@@ -1853,6 +1869,8 @@ export async function reactivateRosterPlayerForApp(teamId: string, playerId: str
   if (!normalizedPlayerId) throw new Error('Player ID is required.');
   await reactivatePlayer(normalizedTeamId, normalizedPlayerId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  clearAppDataCache('parent-schedule-scope:');
+  clearAppDataCache('teams-summary-bootstrap:');
 }
 
 export async function revokeScorekeeperAccessForApp(teamId: string, memberUserId: string) {
@@ -1862,6 +1880,8 @@ export async function revokeScorekeeperAccessForApp(teamId: string, memberUserId
   if (!normalizedUserId) throw new Error('Team member user ID is required.');
   await revokeScorekeeperAccess(normalizedTeamId, normalizedUserId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getParentScheduleScopeCacheKey(normalizedUserId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(normalizedUserId));
 }
 
 export async function grantTeamMediaManagerAccessForApp(teamId: string, memberUserId: string) {
@@ -1871,6 +1891,8 @@ export async function grantTeamMediaManagerAccessForApp(teamId: string, memberUs
   if (!normalizedUserId) throw new Error('Team member user ID is required.');
   await grantTeamMediaManagerAccess(normalizedTeamId, normalizedUserId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getParentScheduleScopeCacheKey(normalizedUserId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(normalizedUserId));
 }
 
 export async function revokeTeamMediaManagerAccessForApp(teamId: string, memberUserId: string) {
@@ -1880,6 +1902,8 @@ export async function revokeTeamMediaManagerAccessForApp(teamId: string, memberU
   if (!normalizedUserId) throw new Error('Team member user ID is required.');
   await revokeTeamMediaManagerAccess(normalizedTeamId, normalizedUserId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getParentScheduleScopeCacheKey(normalizedUserId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(normalizedUserId));
 }
 
 export async function grantVideographerAccessForApp(teamId: string, memberUserId: string) {
@@ -1889,6 +1913,8 @@ export async function grantVideographerAccessForApp(teamId: string, memberUserId
   if (!normalizedUserId) throw new Error('Team member user ID is required.');
   await grantVideographerAccess(normalizedTeamId, normalizedUserId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getParentScheduleScopeCacheKey(normalizedUserId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(normalizedUserId));
 }
 
 export async function revokeVideographerAccessForApp(teamId: string, memberUserId: string) {
@@ -1898,6 +1924,8 @@ export async function revokeVideographerAccessForApp(teamId: string, memberUserI
   if (!normalizedUserId) throw new Error('Team member user ID is required.');
   await revokeVideographerAccess(normalizedTeamId, normalizedUserId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getParentScheduleScopeCacheKey(normalizedUserId));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(normalizedUserId));
 }
 
 export async function saveTeamScheduleNotificationsForApp(teamId: string, settings: Partial<TeamScheduleNotificationSettings>) {
@@ -2032,6 +2060,10 @@ export async function updateTeamSettingsForApp(teamId: string, user: AuthUser | 
   }
 
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  if (user?.uid) {
+    invalidateCachedAppData(getParentScheduleScopeCacheKey(user.uid));
+    invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
+  }
 }
 
 function normalizeDiamondCompatibleTeamSport(value: unknown) {

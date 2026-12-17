@@ -431,7 +431,9 @@ export function Home({ auth }: { auth: AuthState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 
-  useRefreshOnResume(() => refreshHome({ force: true }), { enabled: Boolean(auth.user?.uid) });
+  // Foreground returns revalidate from cache instead of forcing a full reload:
+  // useRefreshOnResume already waits for the 5-minute staleness window.
+  useRefreshOnResume(() => refreshHome(), { enabled: Boolean(auth.user?.uid) });
 
   useEffect(() => {
     if (!hasStartedInitialHomeLoadRef.current) {

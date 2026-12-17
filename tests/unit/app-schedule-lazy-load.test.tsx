@@ -36,7 +36,7 @@ describe('Schedule lazy-load guards', () => {
         expect(refreshSource).toContain('() => loadCachedAppData(');
         expect(refreshSource).toContain('const parentScope = await parentScopePromise;');
         expect(refreshSource).toContain('return loadParentSchedule(auth.user, {');
-        expect(refreshSource).toContain('...(parentScope && parentScope.isPartial !== true ? { parentScope } : {})');
+        expect(refreshSource).toContain('...(parentScope && parentScope.isPartial !== true && parentScope.staffTeamsPartial !== true ? { parentScope } : {})');
         expect(refreshSource).toContain("getScheduleLoadErrorMessage(toAppServiceError(loadError, 'Unable to load schedule.'), hasExistingSchedule)");
         expect(refreshSource).toContain('onSuccess: (result) => {');
         expect(refreshSource).toContain('children: refreshedChildren!');
