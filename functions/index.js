@@ -1,18 +1,139 @@
-const functions = require('firebase-functions');
+const activeFunctionTarget = (
+  process.env.FUNCTIONS_CONTROL_API !== 'true' &&
+  process.env.FUNCTIONS_EMULATOR !== 'true'
+) ? String(process.env.FUNCTION_TARGET || process.env.FUNCTION_NAME || '').trim() : '';
+const isPublicTeamsDiscoveryTarget = activeFunctionTarget === 'listPublicTeams';
+const isManagedTeamsDiscoveryTarget = activeFunctionTarget === 'listManagedTeams';
+const isDiscoveryTargetFastPath = isPublicTeamsDiscoveryTarget || isManagedTeamsDiscoveryTarget;
+
+const functions = isDiscoveryTargetFastPath
+  ? { https: require('firebase-functions/v1/https') }
+  : require('firebase-functions');
 const admin = require('firebase-admin');
+if (admin.apps.length === 0) {
+  admin.initializeApp();
+}
+const firestore = admin.firestore();
+
+const PUBLIC_TEAM_DISCOVERY_FIELD_PATHS = Object.freeze([
+  'isPublic',
+  'active',
+  'archived',
+  'status',
+  'name',
+  'teamName',
+  'sport',
+  'photoUrl',
+  'logoUrl',
+  'imageUrl',
+  'city',
+  'state',
+  'zip',
+  'description',
+  'appAccess',
+  'webAccess'
+]);
+const PUBLIC_TEAM_DISCOVERY_SEARCH_FIELD_PATHS = Object.freeze([
+  ...PUBLIC_TEAM_DISCOVERY_FIELD_PATHS,
+  'publicSearchName',
+  'publicSearchCity',
+  'publicSearchState',
+  'publicSearchZip'
+]);
+const MAX_MANAGED_CHAT_METADATA_QUERIES = 30;
+const MAX_MANAGED_CHAT_METADATA_DOCUMENTS = 1000;
+const MAX_CALLABLE_DISCOVERY_CONCURRENCY = 6;
+const MAX_DASHBOARD_PARENT_TEAMS = 180;
+// Platform-admin dashboards page by document ID and intentionally read one
+// lookahead document so hasMore is exact without scanning the collection.
+const DEFAULT_PLATFORM_ADMIN_DASHBOARD_TEAM_PAGE_SIZE = 24;
+const MAX_PLATFORM_ADMIN_DASHBOARD_TEAM_PAGE_SIZE = 50;
+const MAX_PLATFORM_ADMIN_DASHBOARD_SCAN_BATCHES = 3;
+const DASHBOARD_TEAM_LOAD_VERSION = 1;
+const DASHBOARD_TEAM_FIELD_PATHS = Object.freeze([
+  'name',
+  'teamName',
+  'sport',
+  'photoUrl',
+  'teamPhotoUrl',
+  'logoUrl',
+  'teamLogoUrl',
+  'imageUrl',
+  'active',
+  'archived',
+  'status',
+  'ownerId'
+]);
+const DASHBOARD_STAFF_TEAM_FIELD_PATHS = Object.freeze([
+  ...DASHBOARD_TEAM_FIELD_PATHS,
+  'description',
+  'isPublic',
+  'excludePlayingTime',
+  'ownerEmail',
+  'ownerEmailLower',
+  'adminEmails'
+]);
+
+let createInMemoryRateLimiter;
+let getRequestIp;
+let checkPublicOpportunityBrowseRateLimit;
+let serializePublicTeamDiscovery;
+let normalizePublicTeamSearch;
+let normalizePageSize;
+let searchDatastorePublicTeamPage;
+let scanDatastorePublicTeamPage;
+let canProjectChatConversation;
+let cleanOpportunityText;
+let hasTeamAdminAccess;
+let serializeManagedTeamDocument;
+let serializeStaffTeamProfile;
+
+if (isPublicTeamsDiscoveryTarget) {
+  ({ createInMemoryRateLimiter, getRequestIp } = require('./rate-limit.cjs'));
+  checkPublicOpportunityBrowseRateLimit = createInMemoryRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 120,
+    maxKeys: 5_000
+  });
+  ({ serializePublicTeamDiscovery } = require('./public-team-api-core.cjs'));
+  ({
+    normalizePublicTeamSearch,
+    normalizePageSize,
+    searchDatastorePublicTeamPage,
+    scanDatastorePublicTeamPage
+  } = require('./public-team-discovery-core.cjs'));
+  module.exports = {
+    listPublicTeams: functions.https.onCall(listPublicTeamsHandler)
+  };
+  return;
+}
+
+if (isManagedTeamsDiscoveryTarget) {
+  ({ canProjectChatConversation } = require('./chat-conversation-access-core.cjs'));
+  ({ cleanText: cleanOpportunityText } = require('./public-opportunities-core.cjs'));
+  ({ hasTeamAdminAccess } = require('./team-admin-access-core.cjs'));
+  ({
+    serializeManagedTeamDocument,
+    serializeStaffTeamProfile
+  } = require('./managed-team-projection-core.cjs'));
+  module.exports = {
+    listManagedTeams: functions.https.onCall(listManagedTeamsHandler)
+  };
+  return;
+}
+
 const adminFirestore = require('firebase-admin/firestore');
 const FirestoreFieldPath = admin.firestore.FieldPath || adminFirestore.FieldPath;
 const FirestoreFieldValue = admin.firestore.FieldValue || adminFirestore.FieldValue;
 const FirestoreTimestamp = admin.firestore.Timestamp || adminFirestore.Timestamp;
-const Stripe = require('stripe');
-const { Resend } = require('resend');
 const crypto = require('node:crypto');
+const chatConversationAccessCore = require('./chat-conversation-access-core.cjs');
 const {
   buildCanonicalConversationId,
-  canProjectChatConversation,
   resolveCanonicalConversationParticipants,
   serializeChatConversationProjection
-} = require('./chat-conversation-access-core.cjs');
+} = chatConversationAccessCore;
+canProjectChatConversation = chatConversationAccessCore.canProjectChatConversation;
 const {
   canReadSocialPostForCaller,
   getNextSocialPostLikeState,
@@ -100,12 +221,13 @@ const {
   getRegistrationPaidCheckoutGuardFailure,
   normalizeRegistrationCheckoutCurrency
 } = require('./registration-payment-webhook-core.cjs');
+const rateLimitCore = require('./rate-limit.cjs');
 const {
   createFirestoreFixedWindowRateLimitReservation,
-  createFirestoreFixedWindowRateLimiter,
-  createInMemoryRateLimiter,
-  getRequestIp
-} = require('./rate-limit.cjs');
+  createFirestoreFixedWindowRateLimiter
+} = rateLimitCore;
+createInMemoryRateLimiter = rateLimitCore.createInMemoryRateLimiter;
+getRequestIp = rateLimitCore.getRequestIp;
 const {
   PUBLIC_RSVP_RATE_LIMITS,
   buildPublicRsvpRateLimitBoundaries
@@ -138,6 +260,7 @@ const {
   resolvePublicRegistrationGuardianEmail
 } = require('./public-registration-abuse-core.cjs');
 const { createPublicCalendarFeedHandler } = require('./public-calendar-feed-handler.cjs');
+const publicTeamApiCore = require('./public-team-api-core.cjs');
 const {
   buildPublicGamesResponse,
   buildPublicRosterResponse,
@@ -157,9 +280,9 @@ const {
   serializePublicDiamondGameIdentity,
   serializePublicDiamondOpponentStats,
   serializePublicGame,
-  serializePublicTeamDiscovery,
   serializePublicTeamProfile
-} = require('./public-team-api-core.cjs');
+} = publicTeamApiCore;
+serializePublicTeamDiscovery = publicTeamApiCore.serializePublicTeamDiscovery;
 const { createDiamondStatConfigSnapshot } = require('./diamond-stat-config.cjs');
 const {
   buildGameReportShareHtml,
@@ -175,12 +298,12 @@ const {
   buildPublicPlayerShareProjection,
   normalizePlayerId
 } = require('./player-share-preview-core.cjs');
-const {
+({
   normalizePublicTeamSearch,
   normalizePageSize,
   searchDatastorePublicTeamPage,
   scanDatastorePublicTeamPage
-} = require('./public-team-discovery-core.cjs');
+} = require('./public-team-discovery-core.cjs'));
 const {
   PUBLIC_HOMEPAGE_MAX_CANDIDATES_PER_QUERY,
   PUBLIC_HOMEPAGE_MAX_UNIQUE_TEAM_LOOKUPS,
@@ -360,8 +483,8 @@ const {
   getRegistrationSource,
   getTeamSportsConnectConfig
 } = require('./sports-connect-registration-sync.cjs');
+const publicOpportunitiesCore = require('./public-opportunities-core.cjs');
 const {
-  cleanText: cleanOpportunityText,
   normalizeOpportunityFilters,
   normalizeOpportunityInput,
   getEffectiveOpportunityStatus,
@@ -369,7 +492,8 @@ const {
   matchesOpportunityFilters,
   serializePublicOpportunity,
   buildOpportunityExpiry
-} = require('./public-opportunities-core.cjs');
+} = publicOpportunitiesCore;
+cleanOpportunityText = publicOpportunitiesCore.cleanText;
 const {
   canMessageAcceptedFriendForTeam,
   createCheckAcceptedFriendMessageAccessHandler,
@@ -379,14 +503,13 @@ const {
   createFriendInviteRedemptionCallableHandler,
   createFriendInviteRedemptionTransaction
 } = require('./friend-invite-redemption-core.cjs');
-const { hasTeamAdminAccess } = require('./team-admin-access-core.cjs');
+({ hasTeamAdminAccess } = require('./team-admin-access-core.cjs'));
 const { createRedeemAdminInviteHandler } = require('./admin-invite-redemption-core.cjs');
 const { createRedeemParentInviteHandler } = require('./parent-invite-redemption-core.cjs');
-const {
-  serializeManagedTeamDocument,
-  serializeManagedTeamProfile,
-  serializeStaffTeamProfile
-} = require('./managed-team-projection-core.cjs');
+const managedTeamProjectionCore = require('./managed-team-projection-core.cjs');
+const { serializeManagedTeamProfile } = managedTeamProjectionCore;
+serializeManagedTeamDocument = managedTeamProjectionCore.serializeManagedTeamDocument;
+serializeStaffTeamProfile = managedTeamProjectionCore.serializeStaffTeamProfile;
 const { createOfficialTeamDiscoveryHandler } = require('./official-team-discovery-core.cjs');
 const { createStatConfigManagementHandlers } = require('./stat-config-management-core.cjs');
 const {
@@ -527,11 +650,6 @@ const {
   upgradeCertificateSignatureCleanupTarget
 } = require('./certificate-signature-cleanup-core.cjs');
 
-if (admin.apps.length === 0) {
-  admin.initializeApp();
-}
-
-const firestore = admin.firestore();
 const { createResourcePacketHandlers } = require('./resource-packets-handlers.cjs');
 const { createResourcePacketTriggers } = require('./resource-packets-triggers.cjs');
 const { cleanupResourcePacketAccount } = require('./resource-packets-deletion.cjs');
@@ -813,7 +931,7 @@ function getPublicRegistrationStagedRateLimiter(operation, scope) {
   }
   return publicRegistrationStagedRateLimiters.get(key);
 }
-const checkPublicOpportunityBrowseRateLimit = createInMemoryRateLimiter({
+checkPublicOpportunityBrowseRateLimit = createInMemoryRateLimiter({
   windowMs: 60_000,
   maxRequests: 120,
   maxKeys: 5_000
@@ -951,6 +1069,7 @@ function createStripeClient() {
   if (!secretKey) {
     throw new functions.https.HttpsError('failed-precondition', 'Stripe secret key is not configured.');
   }
+  const Stripe = require('stripe');
   return new Stripe(secretKey, { apiVersion: '2024-06-20' });
 }
 
@@ -4007,6 +4126,7 @@ function getResendAuthEmailDelivery() {
   if (resendAuthEmailDelivery) return resendAuthEmailDelivery;
   const apiKey = String(process.env.RESEND_API_KEY || '').trim();
   if (!apiKey) throw new Error('RESEND_API_KEY is not configured.');
+  const { Resend } = require('resend');
   resendAuthEmailDelivery = createResendAuthEmailDelivery({
     firestore,
     FieldValue: FirestoreFieldValue,
@@ -20508,19 +20628,33 @@ async function resolveOpportunityTeam(input, caller) {
   return { id: teamSnap.id, ...team };
 }
 
-async function listOpportunityManagedTeamDocuments(caller, { allowPartial = false } = {}) {
-  const queries = [firestore.collection('teams').where('ownerId', '==', caller.uid).get()];
+function startOpportunityManagedTeamQueries(caller, { selectFields = null } = {}) {
+  const applySelect = (query) => (
+    Array.isArray(selectFields) && selectFields.length > 0 && typeof query.select === 'function'
+      ? query.select(...selectFields)
+      : query
+  );
+  const queries = [applySelect(firestore.collection('teams').where('ownerId', '==', caller.uid)).get()];
   if (caller.emailVerified === true && caller.email) {
     queries.push(
-      firestore.collection('teams').where('adminEmails', 'array-contains', caller.email).get(),
-      firestore.collection('teams').where('ownerEmailLower', '==', caller.email).get()
+      applySelect(firestore.collection('teams').where('adminEmails', 'array-contains', caller.email)).get(),
+      applySelect(firestore.collection('teams').where('ownerEmailLower', '==', caller.email)).get()
     );
     const ownerEmailCandidates = Array.from(new Set([caller.rawEmail, caller.email].filter(Boolean)));
     ownerEmailCandidates.forEach((ownerEmail) => {
-      queries.push(firestore.collection('teams').where('ownerEmail', '==', ownerEmail).get());
+      queries.push(applySelect(firestore.collection('teams').where('ownerEmail', '==', ownerEmail)).get());
     });
   }
-  const settledSnapshots = await Promise.allSettled(queries);
+  return Promise.allSettled(queries);
+}
+
+async function listOpportunityManagedTeamDocuments(
+  caller,
+  { allowPartial = false, selectFields = null, prefetchedSnapshots = null } = {}
+) {
+  const settledSnapshots = prefetchedSnapshots
+    ? await prefetchedSnapshots
+    : await startOpportunityManagedTeamQueries(caller, { selectFields });
   const teams = new Map();
   settledSnapshots.forEach((result) => {
     if (result.status !== 'fulfilled') return;
@@ -20549,10 +20683,10 @@ function normalizeStablePrincipalUid(value) {
 }
 
 async function listStaffTeamDocuments(caller) {
+  const options = arguments[1] || {};
   const legacyCoachInviteEvidenceLimit = 200;
   const legacyCoachInviteTeamChunkSize = 30;
   const legacyCoachTeamLimit = 180;
-  const teams = await listOpportunityManagedTeamDocuments(caller, { allowPartial: true });
   const allCoachTeamIds = Array.from(new Set(
     (Array.isArray(caller.user?.coachOf) ? caller.user.coachOf : [])
       .map((teamId) => String(teamId || '').trim())
@@ -20560,9 +20694,16 @@ async function listStaffTeamDocuments(caller) {
   ));
   const coachTeamIdsAreIncomplete = allCoachTeamIds.length > legacyCoachTeamLimit;
   const coachTeamIds = allCoachTeamIds.slice(0, legacyCoachTeamLimit);
-  const settledCoachTeamSnaps = await Promise.allSettled(
-    coachTeamIds.map((teamId) => firestore.doc(`teams/${teamId}`).get())
-  );
+  const [teams, settledCoachTeamSnaps] = await Promise.all([
+    listOpportunityManagedTeamDocuments(caller, {
+      allowPartial: true,
+      selectFields: options.selectFields || null,
+      prefetchedSnapshots: options.prefetchedSnapshots || null
+    }),
+    Promise.allSettled(
+      coachTeamIds.map((teamId) => firestore.doc(`teams/${teamId}`).get())
+    )
+  ]);
   // coachOf is a server-managed legacy staff grant. Before accepting its
   // limited projection, reject one-sided admin-invite writes whose canonical
   // team grant is absent (revoked invites and interrupted redemption alike).
@@ -21031,31 +21172,6 @@ async function requireCallableSocialPostAccess(transaction, postRef, caller) {
   return post;
 }
 
-const MAX_MANAGED_CHAT_METADATA_QUERIES = 30;
-const MAX_MANAGED_CHAT_METADATA_DOCUMENTS = 1000;
-const MAX_CALLABLE_DISCOVERY_CONCURRENCY = 6;
-const MAX_DASHBOARD_PARENT_TEAMS = 180;
-// Platform-admin dashboards page by document ID and intentionally read one
-// lookahead document so hasMore is exact without scanning the collection.
-const DEFAULT_PLATFORM_ADMIN_DASHBOARD_TEAM_PAGE_SIZE = 24;
-const MAX_PLATFORM_ADMIN_DASHBOARD_TEAM_PAGE_SIZE = 50;
-const MAX_PLATFORM_ADMIN_DASHBOARD_SCAN_BATCHES = 3;
-const DASHBOARD_TEAM_LOAD_VERSION = 1;
-const DASHBOARD_TEAM_FIELD_PATHS = Object.freeze([
-  'name',
-  'teamName',
-  'sport',
-  'photoUrl',
-  'teamPhotoUrl',
-  'logoUrl',
-  'teamLogoUrl',
-  'imageUrl',
-  'active',
-  'archived',
-  'status',
-  'ownerId'
-]);
-
 function chunkCallableValues(values, size = 30) {
   const chunks = [];
   for (let index = 0; index < values.length; index += size) {
@@ -21177,10 +21293,25 @@ function serializeDashboardManagedTeamProfile(teamId, team = {}) {
   };
 }
 
-exports.listManagedTeams = functions.https.onCall(async (data, context = {}) => {
-  const caller = getVerifiedEmailAuthorizationCaller(await getOpportunityCaller(context), context);
+exports.listManagedTeams = functions.https.onCall(listManagedTeamsHandler);
+
+async function listManagedTeamsHandler(data, context = {}) {
   const includeAllTeams = data?.includeAllTeams === true;
   const includeParentTeams = data?.includeParentTeams === true;
+  const uid = requireOpportunityAuth(context);
+  const staffSelectFields = includeParentTeams ? DASHBOARD_STAFF_TEAM_FIELD_PATHS : null;
+  let prefetchedManagedTeamSnapshots = null;
+  if (!includeAllTeams) {
+    const emailVerified = context.auth.token?.email_verified === true;
+    const rawTokenEmail = emailVerified ? String(context.auth.token?.email || '').trim() : '';
+    prefetchedManagedTeamSnapshots = startOpportunityManagedTeamQueries({
+      uid,
+      emailVerified,
+      rawEmail: rawTokenEmail,
+      email: rawTokenEmail.toLowerCase()
+    }, { selectFields: staffSelectFields });
+  }
+  const caller = getVerifiedEmailAuthorizationCaller(await getOpportunityCaller(context), context);
   if (includeAllTeams && !isOpportunityPlatformAdmin(caller)) {
     throw new functions.https.HttpsError('permission-denied', 'Platform admin access is required to load platform-wide teams.');
   }
@@ -21191,7 +21322,10 @@ exports.listManagedTeams = functions.https.onCall(async (data, context = {}) => 
   const [staffTeams, parentTeamResult] = await Promise.all([
     includeAllTeams
       ? listPlatformAdminTeamDocuments(caller, { pageSize: data?.pageSize, cursor: data?.cursor, dashboardTeamPageVersion: data?.dashboardTeamPageVersion })
-      : listStaffTeamDocuments(caller),
+      : listStaffTeamDocuments(caller, {
+          selectFields: staffSelectFields,
+          prefetchedSnapshots: prefetchedManagedTeamSnapshots
+        }),
     !includeAllTeams && (includeParentTeams || includeChatMetadata)
       ? listCallableParentTeamDocuments(caller)
       : Promise.resolve({ teamSnaps: [], isPartial: false })
@@ -21303,7 +21437,7 @@ exports.listManagedTeams = functions.https.onCall(async (data, context = {}) => 
       || chatTeamDiscoveryPartial
       || chatMetadataPartial
   };
-});
+}
 
 exports.listAuthorizedChatConversations = functions.https.onCall(async (data, context = {}) => {
   const caller = getVerifiedEmailAuthorizationCaller(await getOpportunityCaller(context), context);
@@ -21681,7 +21815,9 @@ exports.getPublicTeamProfile = functions.https.onCall(async (data, context = {})
   return { item };
 });
 
-exports.listPublicTeams = functions.https.onCall(async (data, context = {}) => {
+exports.listPublicTeams = functions.https.onCall(listPublicTeamsHandler);
+
+async function listPublicTeamsHandler(data, context = {}) {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-discovery');
   const searchText = normalizePublicTeamSearch(data?.searchText);
   const pageSize = normalizePageSize(data?.pageSize);
@@ -21689,6 +21825,9 @@ exports.listPublicTeams = functions.https.onCall(async (data, context = {}) => {
     let query = firestore.collection('teams')
       .where('isPublic', '==', true)
       .orderBy(admin.firestore.FieldPath.documentId());
+    if (typeof query.select === 'function') {
+      query = query.select(...PUBLIC_TEAM_DISCOVERY_FIELD_PATHS);
+    }
     if (afterId) query = query.startAfter(afterId);
     const teamsSnap = await query.limit(queryLimit).get();
     return {
@@ -21710,6 +21849,9 @@ exports.listPublicTeams = functions.https.onCall(async (data, context = {}) => {
       .where(strategy.field, '<=', strategy.end)
       .orderBy(strategy.field)
       .orderBy(admin.firestore.FieldPath.documentId());
+    if (typeof query.select === 'function') {
+      query = query.select(...PUBLIC_TEAM_DISCOVERY_SEARCH_FIELD_PATHS);
+    }
     if (cursor?.value && cursor?.id) query = query.startAfter(cursor.value, cursor.id);
     const teamsSnap = await query.limit(queryLimit).get();
     return {
@@ -21739,7 +21881,7 @@ exports.listPublicTeams = functions.https.onCall(async (data, context = {}) => {
     items: page.items,
     nextCursor: page.nextCursor
   };
-});
+}
 
 exports.getPublicTeamGamesProjection = functions.https.onCall(async (data, context = {}) => {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-games');
