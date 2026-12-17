@@ -830,18 +830,38 @@ export async function getPublicTeamDetail(teamId: string): Promise<PublicTeamPro
     };
 }
 
-async function getNormalizedPublicCompletedGames(teamId: string): Promise<NormalizedPublicCompletedGame[]> {
+export type GetPublicTeamStandingsOptions = {
+    team?: PublicTeamProfile | null;
+};
+
+const inFlightPublicCompletedGames = new Map<string, Promise<NormalizedPublicCompletedGame[]>>();
+
+function getNormalizedPublicCompletedGames(teamId: string): Promise<NormalizedPublicCompletedGame[]> {
     const normalizedTeamId = String(teamId || '').trim();
-    if (!normalizedTeamId) throw new Error('Team ID is required.');
-    const projection = await getPublicTeamGamesProjection(normalizedTeamId);
-    const projectionTeamId = String(projection?.team?.id || '').trim();
-    const teamName = String(projection?.team?.name || '').trim();
-    if (projectionTeamId !== normalizedTeamId || !teamName) {
-        throw new Error('Public team not found.');
-    }
-    return (Array.isArray(projection.games) ? projection.games : [])
-        .map((game) => normalizePublicCompletedGame(game, normalizedTeamId, teamName))
-        .filter((game): game is NormalizedPublicCompletedGame => game !== null);
+    if (!normalizedTeamId) return Promise.reject(new Error('Team ID is required.'));
+
+    const existingRequest = inFlightPublicCompletedGames.get(normalizedTeamId);
+    if (existingRequest) return existingRequest;
+
+    const request = (async () => {
+        const projection = await getPublicTeamGamesProjection(normalizedTeamId);
+        const projectionTeamId = String(projection?.team?.id || '').trim();
+        const teamName = String(projection?.team?.name || '').trim();
+        if (projectionTeamId !== normalizedTeamId || !teamName) {
+            throw new Error('Public team not found.');
+        }
+        return (Array.isArray(projection.games) ? projection.games : [])
+            .map((game) => normalizePublicCompletedGame(game, normalizedTeamId, teamName))
+            .filter((game): game is NormalizedPublicCompletedGame => game !== null);
+    })();
+
+    const trackedRequest = request.finally(() => {
+        if (inFlightPublicCompletedGames.get(normalizedTeamId) === trackedRequest) {
+            inFlightPublicCompletedGames.delete(normalizedTeamId);
+        }
+    });
+    inFlightPublicCompletedGames.set(normalizedTeamId, trackedRequest);
+    return trackedRequest;
 }
 
 export async function getPublicTeamStandingsInputs(teamId: string): Promise<PublicTeamStandingsInput[]> {
@@ -878,11 +898,25 @@ export function buildPublicTeamStandings(
     };
 }
 
-export async function getPublicTeamStandings(teamId: string): Promise<PublicTeamStandings | null> {
-    const team = await getPublicTeamDetail(teamId);
+export async function getPublicTeamStandings(
+    teamId: string,
+    options?: GetPublicTeamStandingsOptions
+): Promise<PublicTeamStandings | null> {
+    const normalizedTeamId = String(teamId || '').trim();
+    if (!normalizedTeamId) throw new Error('Team ID is required.');
+    const preloadedTeam = options?.team;
+    const hasPreloadedProfile = Boolean(
+        preloadedTeam
+        && String(preloadedTeam.id || '').trim() === normalizedTeamId
+        && String(preloadedTeam.name || '').trim()
+        && preloadedTeam.standingsConfig !== undefined
+    );
+    const team = hasPreloadedProfile
+        ? (preloadedTeam as PublicTeamProfile)
+        : await getPublicTeamDetail(normalizedTeamId);
     const standingsConfig = team.standingsConfig;
     if (!standingsConfig?.enabled) return null;
-    const games = await getPublicTeamStandingsInputs(teamId);
+    const games = await getPublicTeamStandingsInputs(normalizedTeamId);
     return buildPublicTeamStandings(team.name, standingsConfig, games);
 }
 
