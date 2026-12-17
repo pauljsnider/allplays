@@ -220,6 +220,51 @@ describe('PlayerDetail athlete profile season selection', () => {
     vi.restoreAllMocks();
   });
 
+  it('does not credit a brand-new player with team events or untracked games (#5421, #5387)', async () => {
+    const joinedAt = new Date();
+    const pastEvent = { id: 'past', eventKey: 'past', teamId: 'team-current', type: 'game', date: new Date(joinedAt.getTime() - 10 * 86400000), title: '', opponent: 'Owls', location: '', isDbGame: true, isCancelled: false, assignments: [], openAssignmentCount: 0 };
+    playerServiceMocks.loadParentPlayerDetail.mockResolvedValue(buildDetailData({
+      player: { id: 'player-current', teamId: 'team-current', teamName: 'Current Team', name: 'Sam Player', number: '12', photoUrl: '', createdAt: joinedAt },
+      events: Array.from({ length: 12 }, (_, index) => ({ ...pastEvent, id: `past-${index}`, eventKey: `past-${index}` })),
+      statRows: [{ event: pastEvent, stats: { pts: 0, shots: 0 } }, { event: pastEvent, stats: {} }]
+    }));
+
+    renderPlayerDetail();
+
+    await screen.findByText('Sam Player');
+    expect(await screen.findByText('0 since joining')).toBeTruthy();
+    expect(screen.queryByText('12 total')).toBeNull();
+    expect(screen.getByText('No tracked games yet')).toBeTruthy();
+    expect(screen.queryByText('2 recent games')).toBeNull();
+  });
+
+  it('hides stat rankings until the player has a tracked game (#5387)', async () => {
+    playerServiceMocks.loadParentPlayerStatsDetail.mockResolvedValue({
+      summary: {
+        gamesPlayed: 0,
+        gamesWithTime: 0,
+        totalTimeMs: 0,
+        totals: {},
+        averages: {},
+        topStats: [{ id: 'shots', label: 'Shots', rank: 3, totalPlayers: 5, value: 0, formattedValue: '0.0' }],
+        trends: [],
+        gameLimit: 20,
+        hasMoreGames: false
+      },
+      statRows: [],
+      gameEventRows: []
+    });
+
+    renderPlayerDetail();
+
+    await screen.findByText('Sam Player');
+    fireEvent.click(screen.getByRole('button', { name: 'Reports' }));
+    await waitFor(() => expect(playerServiceMocks.loadParentPlayerStatsDetail).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByText('Loading')).toBeNull());
+    expect(screen.queryByText('#3')).toBeNull();
+    expect(screen.queryByText('of 5')).toBeNull();
+  });
+
   it('passes parent links from the hydrated profile into player detail loading', async () => {
     const profileOnlyAuth: AuthState = {
       ...auth,
