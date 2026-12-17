@@ -165,6 +165,8 @@ describe('parent coverage cleanup execution', () => {
         expect(runnerSource).toContain('assertCleanupClickPersisted(page, target');
         expect(runnerSource).toContain('assertCleanupGroupPersisted(');
         expect(runnerSource).toContain('cleanupGroupHasStateCommit(step)');
+        expect(runnerSource).toContain('save|save profile|save changes|update profile|update rsvp|submit');
+        expect(runnerSource).toContain('await expect(target).toBeEnabled({ timeout: 20_000 });');
         expect(runnerSource).toContain('pendingCleanupTargets.set(pendingKey, pending)');
         expect(runnerSource).toContain("page.once('dialog', acceptDialog)");
         expect(runnerSource).toMatch(/withControlledNavigation\(page, \(\) => page\.reload[\s\S]+toEqual\(restoration\.state\)/);

@@ -366,7 +366,7 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
         return contract.cleanupSteps.some((candidate) =>
             candidate.mutationId === step.mutationId &&
             candidate.action === 'click' &&
-            /^(?:save|save changes|update profile|update rsvp|submit)$/i.test(String(candidate.target?.name || ''))
+            /^(?:save|save profile|save changes|update profile|update rsvp|submit)$/i.test(String(candidate.target?.name || ''))
         );
     }
 
@@ -573,7 +573,7 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
             markMutationCompleted();
             await assertAllowedPage(page, appBaseUrl, contract.workflowId);
             if (phase === 'cleanup') {
-                const isStateCommit = /^(?:save|save changes|update profile|update rsvp|submit)$/i
+                const isStateCommit = /^(?:save|save profile|save changes|update profile|update rsvp|submit)$/i
                     .test(String(step.target?.name || ''));
                 if (!isStateCommit && cleanupGroupHasStateCommit(step)) {
                     const pendingKey = `${actor}:${step.mutationId}`;
@@ -678,6 +678,7 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
             markMutationCompleted();
             break;
         case 'rememberControl': {
+            await expect(target).toBeEnabled({ timeout: 20_000 });
             const state = await readControlState(target);
             rememberedControls.set(`${actor}:${step.option}`, state);
             break;
