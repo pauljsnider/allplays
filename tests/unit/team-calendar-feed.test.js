@@ -771,6 +771,11 @@ describe('team calendar subscription feed', () => {
         expect(teamCalendarFeedSource).not.toContain("firestore.collection(`teams/${teamId}/games`).orderBy('date').get()");
         expect(teamCalendarFeedSource).toContain('const game = { id: docSnap.id, ...(docSnap.data() || {}) }');
         expect(teamCalendarFeedSource).toContain('buildTeamCalendarIcs({ teamId, team, events })');
+        expect(teamCalendarFeedSource).toContain('isCalendarFeedRecurringMastersOverflow(recurringMastersSnap)');
+        expect(teamCalendarFeedSource).toContain("res.set('Cache-Control', 'no-store')");
+        expect(teamCalendarFeedSource).toContain("res.status(503).send('Calendar feed temporarily unavailable')");
+        expect(teamCalendarFeedSource.indexOf('isCalendarFeedRecurringMastersOverflow(recurringMastersSnap)'))
+            .toBeLessThan(teamCalendarFeedSource.indexOf('buildTeamCalendarIcs({ teamId, team, events })'));
         expect(teamCalendarFeedSource).not.toContain('loadMissingTeamCalendarRsvpSummaries');
         expect(teamCalendarFeedSource).not.toContain('loadTeamCalendarRsvpSummaries');
         expect(teamCalendarFeedSource).not.toContain("firestore.collection(`teams/${teamId}/players`).get()");
@@ -780,3 +785,4 @@ describe('team calendar subscription feed', () => {
         expect(functionsSource).not.toContain('async function loadMissingTeamCalendarRsvpSummaries');
     });
 });
+
