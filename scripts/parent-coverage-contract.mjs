@@ -324,12 +324,12 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'click', phase: 'cleanup', actor: 'primary', target: /save/i }
     ],
     P26: [
-        { action: 'click', actor: 'primary', target: /add friend/i },
-        { action: 'click', actor: 'peer', target: /accept/i },
-        { action: 'fill', actor: 'primary', target: /message|chat/i, value: /\{RUN_MARKER\}/ },
-        { action: 'click', actor: 'primary', target: /send/i },
+        { action: 'click', actor: 'primary', target: /^add friend$/i },
+        { action: 'click', actor: 'peer', target: /^accept$/i },
+        { action: 'fill', actor: 'primary', target: /^message$/i, value: /\{RUN_MARKER\}/ },
+        { action: 'click', actor: 'primary', target: /^send message$/i },
         { actions: ['expectVisible', 'expectText'], actor: 'peer', target: /\{RUN_MARKER\}|message/i, value: /\{RUN_MARKER\}/ },
-        { action: 'click', phase: 'cleanup', actor: 'primary', target: /delete message/i },
+        { action: 'click', phase: 'cleanup', actor: 'primary', target: /^delete$/i },
         { action: 'restoreFriendship', phase: 'cleanup', actor: 'primary' }
     ],
     P27: [
@@ -425,7 +425,7 @@ const reversibleClickInversePairs = new Map(Object.entries({
     P23: [['send message', 'delete'], ['mute notifications', 'unmute notifications']],
     P24: [['send', 'delete message'], ['upload', 'remove attachment']],
     P25: [['send message', 'delete message']],
-    P26: [['add friend', 'remove friend'], ['accept', 'remove friend'], ['send', 'delete message']],
+    P26: [['add friend', 'remove'], ['accept', 'remove'], ['send message', 'delete']],
     P28: [['create share', 'revoke share']],
     P33: [['upload', 'remove media']], P34: [
         ['upload', 'remove image'], ['publish', 'delete post'], ['send', 'delete comment'], ['like', 'unlike'],
@@ -469,8 +469,8 @@ const mutationTargetCapabilities = new Map(Object.entries({
         peer: /^(?:notification|notifications|preference|preferences|mute|email|push|sms|save|mark read)$/i
     },
     P26: {
-        primary: /^(?:friend|search|add friend|accept|remove friend|message|chat|send|delete message)$/i,
-        peer: /^(?:friend|search|add friend|accept|remove friend|message|chat|send|delete message)$/i
+        primary: /^(?:add friend|remove|message|send message|delete)$/i,
+        peer: /^(?:accept|remove|message|send message|delete)$/i
     },
     P27: {
         primary: /^(?:household|invite|email|relation|create invite|send invite|revoke (?:invite|access) for \{LIFECYCLE_EMAIL\})$/i,
@@ -532,6 +532,9 @@ const exactWorkflowActionTargets = new Map([
         ['fill', { kind: 'placeholder', name: 'Message', exact: false }]
     ])],
     ['P25', new Map([
+        ['fill', { kind: 'placeholder', name: 'Message', exact: false }]
+    ])],
+    ['P26', new Map([
         ['fill', { kind: 'placeholder', name: 'Message', exact: false }]
     ])],
     ['P28', new Map([
