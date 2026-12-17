@@ -1315,3 +1315,49 @@ describe('AuthPage password reset', () => {
     expect(screen.queryByText(/no all plays account/i)).toBeNull();
   });
 });
+
+describe('AuthPage first-login hydration fallback (#4424)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    auth.user = null;
+    auth.loading = false;
+    auth.refresh = vi.fn().mockResolvedValue(null);
+    auth.signOut = vi.fn();
+    authServiceMocks.hydrateFirebaseUser.mockRejectedValue(new Error('transient profile hydration timeout'));
+    authServiceMocks.signInWithEmail.mockReset();
+    authServiceMocks.signInWithGoogleAccount.mockReset();
+    authServiceMocks.signInWithAppleAccount.mockReset();
+    nativeRuntimeMocks.native = false;
+    window.location.hash = '#/auth';
+  });
+
+  it('navigates to /home after email login even when initial hydration rejects', async () => {
+    authServiceMocks.signInWithEmail.mockResolvedValue({
+      user: { uid: 'lifecycle-parent-1', email: 'lifecycle@example.com' },
+      nativeRest: false
+    });
+    const router = renderNavigableAuthPage();
+
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'lifecycle@example.com' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password123' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/home'));
+    expect(auth.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('navigates to /home after Google login even when initial hydration rejects', async () => {
+    authServiceMocks.signInWithGoogleAccount.mockResolvedValue({
+      user: { uid: 'lifecycle-parent-2', email: 'lifecycle@example.com' },
+      nativeRest: false,
+      wasNewUser: false
+    });
+    const router = renderNavigableAuthPage();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Continue with Google' }));
+
+    await waitFor(() => expect(router.state.location.pathname).toBe('/home'));
+    expect(auth.refresh).toHaveBeenCalledTimes(1);
+  });
+});
+

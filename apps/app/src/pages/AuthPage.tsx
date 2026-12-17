@@ -255,8 +255,11 @@ export function AuthPage({ auth }: { auth: AuthState }) {
         rememberPendingInvite(inviteCode, inviteType);
       }
       const hydrated = inviteCode ? null : await hydrateFirebaseUser(credential.user).catch(() => null);
-      const postLoginRoute = inviteCode || requestedNextRoute ? postAuthRoute : getRouteForUser(hydrated?.user || auth.user);
-      await auth.refresh();
+      const refreshedUser = await auth.refresh();
+      const postLoginRoute =
+        inviteCode || requestedNextRoute
+          ? postAuthRoute
+          : getRouteForUser(hydrated?.user || refreshedUser || auth.user || (credential.user as AuthState['user']));
       if (!authPageActiveRef.current || !isBrowserAuthRouteActive()) {
         return;
       }
@@ -301,6 +304,7 @@ export function AuthPage({ auth }: { auth: AuthState }) {
       const result = await signInWithGoogleAccount(code || null);
       if (result) {
         const hydrated = mode === 'signup' || inviteCode ? null : await hydrateFirebaseUser(result.user).catch(() => null);
+        const refreshedUser = await auth.refresh();
         const postGoogleRoute =
           (mode === 'signup' && result.wasNewUser) || result.pendingFamilyInvite
             ? requestedNextRoute
@@ -308,8 +312,7 @@ export function AuthPage({ auth }: { auth: AuthState }) {
               : '/verify-pending'
             : inviteCode
               ? postAuthRoute
-              : requestedNextRoute || getRouteForUser(hydrated?.user || auth.user);
-        await auth.refresh();
+              : requestedNextRoute || getRouteForUser(hydrated?.user || refreshedUser || auth.user || (result.user as AuthState['user']));
         if (!authPageActiveRef.current || !isBrowserAuthRouteActive()) {
           return;
         }
@@ -341,6 +344,7 @@ export function AuthPage({ auth }: { auth: AuthState }) {
       const result = await signInWithAppleAccount(code || null);
       if (result) {
         const hydrated = mode === 'signup' || inviteCode ? null : await hydrateFirebaseUser(result.user).catch(() => null);
+        const refreshedUser = await auth.refresh();
         const destination =
           (mode === 'signup' && result.wasNewUser) || result.pendingFamilyInvite
             ? requestedNextRoute
@@ -348,8 +352,7 @@ export function AuthPage({ auth }: { auth: AuthState }) {
               : '/verify-pending'
             : inviteCode
               ? postAuthRoute
-              : requestedNextRoute || getRouteForUser(hydrated?.user || auth.user);
-        await auth.refresh();
+              : requestedNextRoute || getRouteForUser(hydrated?.user || refreshedUser || auth.user || (result.user as AuthState['user']));
         if (!authPageActiveRef.current || !isBrowserAuthRouteActive()) {
           return;
         }
