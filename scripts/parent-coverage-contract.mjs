@@ -294,8 +294,10 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'click', phase: 'cleanup', actor: 'peer', target: /cancel/i }
     ],
     P23: [
+        { action: 'goto', actor: 'primary', route: /^\/messages\/\{TEAM_ID\}/ },
         { action: 'fill', actor: 'primary', target: /^message$/i, value: /\{RUN_MARKER\}/ },
         { action: 'click', actor: 'primary', target: /^send message$/i },
+        { action: 'goto', actor: 'peer', route: /^\/messages\/\{TEAM_ID\}/ },
         { actions: ['expectVisible', 'expectText'], actor: 'peer', target: /\{RUN_MARKER\}|message/i, value: /\{RUN_MARKER\}/ },
         { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /read|seen/i },
         { action: 'click', actor: 'peer', target: /^mute notifications$/i },
@@ -457,7 +459,7 @@ const mutationTargetCapabilities = new Map(Object.entries({
         peer: /^(?:request spot|cancel)$/i
     },
     P23: {
-        primary: /^(?:message|send message|delete)$/i,
+        primary: /^(?:message|send message|open message actions|delete)$/i,
         peer: /^(?:mute notifications|unmute notifications)$/i
     },
     P24: {
@@ -849,8 +851,13 @@ function isBoundedRelationshipLifecycle(workflowId, executionGroup, cleanupGroup
 }
 
 function isNonProductionReversibleInteraction(workflowId, step) {
-    return workflowId === 'P16' && step.action === 'select' &&
-        /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''));
+    if (workflowId === 'P16' && step.action === 'select') {
+        return /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''));
+    }
+    if (workflowId === 'P23' && step.action === 'click') {
+        return /^open message actions$/i.test(String(step.target?.name || ''));
+    }
+    return false;
 }
 
 export function workflowRouteAllowed(workflowId, route, resolved = false) {

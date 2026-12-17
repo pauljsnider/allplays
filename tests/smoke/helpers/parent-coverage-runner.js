@@ -100,7 +100,7 @@ async function locatorFor(page, descriptor, variables, scope = '') {
     const anchor = anchors;
     await expect(anchor).toBeVisible({ timeout: 20_000 });
     const container = anchor.locator(
-        'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid][1]'
+        'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid or contains(concat(" ", normalize-space(@class), " "), " message-bubble ")][1]'
     );
     if (await container.count() !== 1) {
         throw new Error('run-scoped mutation container is unavailable');
