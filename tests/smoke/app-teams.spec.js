@@ -718,6 +718,10 @@ async function mockPublicTeamsBrowseModule(page, { slowSearch = false } = {}) {
                     }
                 ];
 
+                export function getCachedPublicTeamsPage() {
+                    return null;
+                }
+
                 export async function getPublicTeamsPage({ searchText, cursor = null } = {}) {
                     window.__publicTeamSearchCalls.push({ searchText, cursor });
                     if (searchText === 'atlanta' && cursor === null && window.__slowPublicTeamSearch) {

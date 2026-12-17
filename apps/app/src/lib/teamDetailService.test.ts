@@ -638,6 +638,30 @@ describe('updateTeamSettingsForApp', () => {
     );
   });
 
+  it('invalidates cached public team listings after team settings and visibility updates succeed', async () => {
+    const { publicTeamsListingCachePrefix, subscribeAppDataCacheClear } = await import('./appDataCache');
+    const clearedPrefixes: string[] = [];
+    const unsubscribe = subscribeAppDataCacheClear((prefix) => clearedPrefixes.push(prefix));
+    try {
+      dbMocks.getTeam.mockResolvedValue({
+        id: 'team-1',
+        ownerId: 'owner-1',
+        sport: 'Basketball',
+        isPublic: true
+      });
+
+      await updateTeamSettingsForApp('team-1', { uid: 'owner-1' } as any, {
+        name: 'Bears Private',
+        sport: 'Basketball',
+        isPublic: false
+      });
+
+      expect(clearedPrefixes).toContain(publicTeamsListingCachePrefix);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('uses native Storage and an authenticated REST commit for a team photo', async () => {
     nativeRuntimeState.isNative = true;
     nativeStorageMocks.uploadNativeTeamPhotoFile.mockResolvedValue({
