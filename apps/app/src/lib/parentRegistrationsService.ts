@@ -25,11 +25,23 @@ import {
     listTeamRegistrationReviewsPage,
     normalizeRegistrationForm,
     normalizeRegistrationStatus,
-    rejectTeamRegistration
+    rejectTeamRegistration,
+    serverTimestamp,
+    updateDoc
 } from './adapters/legacyParentTools';
 import { formatCurrencyFromCents as formatCurrency } from './money';
 import { requireTrustedStripeCheckoutUrl } from './stripeCheckoutUrl';
 import type { AuthUser } from './types';
+
+export const VOLUNTEER_SCREENING_STATUSES = ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'] as const;
+export type VolunteerScreeningStatus = typeof VOLUNTEER_SCREENING_STATUSES[number];
+
+export function normalizeVolunteerScreeningStatus(value: unknown): VolunteerScreeningStatus {
+    const normalized = compactString(value || 'pending').toLowerCase().replace(/[ _]+/g, '-');
+    return (VOLUNTEER_SCREENING_STATUSES as readonly string[]).includes(normalized)
+        ? normalized as VolunteerScreeningStatus
+        : 'pending';
+}
 
 const legacyOrigin = 'https://allplays.ai';
 
@@ -134,6 +146,13 @@ export type TeamRegistrationReviewCard = Record<string, any> & {
     waiverAccepted: boolean;
     linkedPlayerId: string;
     decisionNote: string;
+    screeningRequired?: boolean;
+    screeningProvider?: string;
+    screeningStatus?: VolunteerScreeningStatus | '';
+    screeningProviderReference?: string;
+    screeningUpdatedAt?: unknown;
+    screeningUpdatedBy?: string;
+    screeningUpdatedByName?: string;
 };
 
 export type TeamRegistrationQueueModel = {
@@ -280,6 +299,36 @@ export async function acceptTeamRegistrationOfferForApp(
         throw new Error('Admin access is required to manage waitlist registrations.');
     }
     return acceptTeamRegistrationOffer(teamId, formId, registrationId, decisionNote);
+}
+
+export async function updateRegistrationScreeningForApp(
+    user: AuthUser | null,
+    teamId: string,
+    formId: string,
+    registrationId: string,
+    options: { status: string; providerReference?: string }
+): Promise<{ screeningStatus: VolunteerScreeningStatus; screeningProviderReference: string }> {
+    if (!canManageTeamRegistrations(user, teamId)) {
+        throw new Error('Admin access is required to update volunteer screening.');
+    }
+    const safeTeamId = compactString(teamId);
+    const safeFormId = compactString(formId);
+    const safeRegistrationId = compactString(registrationId);
+    if (!safeTeamId || !safeFormId || !safeRegistrationId) {
+        throw new Error('Team, form, and registration are required.');
+    }
+
+    const screeningStatus = normalizeVolunteerScreeningStatus(options?.status);
+    const screeningProviderReference = compactString(options?.providerReference);
+    await updateDoc(doc(db, 'teams', safeTeamId, 'registrationForms', safeFormId, 'registrations', safeRegistrationId), {
+        screeningStatus,
+        screeningProviderReference,
+        screeningUpdatedAt: serverTimestamp(),
+        screeningUpdatedBy: compactString(user?.uid),
+        screeningUpdatedByName: compactString(user?.displayName || user?.email) || 'Admin',
+        updatedAt: serverTimestamp()
+    });
+    return { screeningStatus, screeningProviderReference };
 }
 
 export async function loadParentRegistrationDetail(
@@ -527,7 +576,14 @@ function toTeamRegistrationReviewCard(review: any): TeamRegistrationReviewCard {
             ?? review?.waiver?.accepted
         ),
         linkedPlayerId: compactString(review?.linkedPlayerId),
-        decisionNote: compactString(review?.decisionNote)
+        decisionNote: compactString(review?.decisionNote),
+        screeningRequired: review?.screeningRequired === true,
+        screeningProvider: review?.screeningRequired === true ? compactString(review?.screeningProvider) : '',
+        screeningStatus: review?.screeningRequired === true ? normalizeVolunteerScreeningStatus(review?.screeningStatus) : '',
+        screeningProviderReference: review?.screeningRequired === true ? compactString(review?.screeningProviderReference) : '',
+        screeningUpdatedAt: review?.screeningRequired === true ? (review?.screeningUpdatedAt ?? null) : null,
+        screeningUpdatedBy: review?.screeningRequired === true ? compactString(review?.screeningUpdatedBy) : '',
+        screeningUpdatedByName: review?.screeningRequired === true ? compactString(review?.screeningUpdatedByName) : ''
     };
 }
 

@@ -233,6 +233,12 @@ const parentRegistrationsServiceMock = `
     export async function acceptTeamRegistrationOfferForApp() {
         return { success: true };
     }
+    export async function updateRegistrationScreeningForApp(_user, _teamId, _formId, _registrationId, options) {
+        return {
+            screeningStatus: options?.status || 'pending',
+            screeningProviderReference: options?.providerReference || ''
+        };
+    }
 `;
 
 const parentCertificatesServiceMock = `
