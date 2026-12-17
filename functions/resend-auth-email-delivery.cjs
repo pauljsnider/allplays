@@ -1,8 +1,13 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const {
+  DEFAULT_SUPPORT_REPLY_TO,
+  resolveSafeReplyTarget
+} = require('./email-reply-target.cjs');
 
 const DEFAULT_FROM = 'ALL PLAYS <noreply@mail.allplays.ai>';
+const DEFAULT_REPLY_TO = DEFAULT_SUPPORT_REPLY_TO;
 const DELIVERY_RETENTION_MS = 24 * 60 * 60 * 1000;
 const FALLBACK_LEASE_MS = 5 * 60 * 1000;
 const RESEND_EVENT_STATES = Object.freeze({
@@ -116,6 +121,7 @@ function createResendAuthEmailDelivery({
   firebaseWebApiKey,
   fetchImpl = globalThis.fetch,
   from = DEFAULT_FROM,
+  replyTo = DEFAULT_REPLY_TO,
   maxSendAttempts = 3,
   sleep = (millis) => new Promise((resolve) => setTimeout(resolve, millis)),
   now = () => new Date()
@@ -123,6 +129,10 @@ function createResendAuthEmailDelivery({
   if (!firestore || !FieldValue || !logger || !resend) {
     throw new Error('Firestore, FieldValue, logger, and Resend are required.');
   }
+  const safeReplyTo = resolveSafeReplyTarget({
+    replyTo,
+    fallback: DEFAULT_REPLY_TO
+  }).address || DEFAULT_REPLY_TO;
 
   async function ensureDelivery(deliveryId, job) {
     const deliveryRef = firestore.collection('authEmailDeliveries').doc(deliveryId);
@@ -178,6 +188,7 @@ function createResendAuthEmailDelivery({
 
     const payload = {
       from,
+      reply_to: safeReplyTo,
       to: [delivery.recipient],
       subject: delivery.message.subject,
       text: delivery.message.text,
@@ -553,6 +564,7 @@ function createResendAuthEmailDelivery({
 module.exports = {
   ALERT_EVENTS,
   DEFAULT_FROM,
+  DEFAULT_REPLY_TO,
   FALLBACK_EVENTS,
   RESEND_EVENT_STATES,
   buildIdempotencyKey,
