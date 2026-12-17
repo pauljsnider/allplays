@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const source = readFileSync(new URL('../../functions/index.js', import.meta.url), 'utf8');
+const discovery = readFileSync(new URL('../../functions/team-discovery-core.cjs', import.meta.url), 'utf8');
 const firestoreIndexes = JSON.parse(readFileSync(new URL('../../firestore.indexes.json', import.meta.url), 'utf8'));
 const opportunitySource = source.slice(source.indexOf('// Public sports opportunity board'));
 const manageSource = readFileSync(new URL('../../apps/app/src/pages/OpportunityManage.tsx', import.meta.url), 'utf8');
@@ -193,15 +194,11 @@ describe('public opportunity callable wiring', () => {
   });
 
   it('uses protected legacy coachOf grants only after stale invite evidence is excluded', () => {
-    const resolverStart = source.indexOf('async function listStaffTeamDocuments(caller)');
-    const resolverSource = source.slice(
-      resolverStart,
-      source.indexOf('\nexports.revokeTeamAdminAccess', resolverStart)
-    );
-    const listManagedTeamsSource = source.slice(
-      source.indexOf('exports.listManagedTeams'),
-      source.indexOf('\nexports.getPublicTeamProfile')
-    );
+    expect(source).toContain('exports.listManagedTeams = functions.https.onCall(listManagedTeamsHandler)');
+    expect(source).toContain('createManagedTeamDiscovery({');
+    const resolverStart = discovery.indexOf('async function listStaffTeamDocuments(caller, options = {})');
+    const resolverSource = discovery.slice(resolverStart, discovery.indexOf('function getCallableParentTeamScope', resolverStart));
+    const listManagedTeamsSource = discovery.slice(discovery.indexOf('async function listManagedTeamsHandler('));
 
     expect(resolverSource).toContain('caller.user?.coachOf');
     expect(resolverSource).toContain('const legacyCoachTeamLimit = 180;');
@@ -229,27 +226,24 @@ describe('public opportunity callable wiring', () => {
   });
 
   it('serves the bounded dashboard team projection from protected server state', () => {
-    const listManagedTeamsSource = source.slice(
-      source.indexOf('exports.listManagedTeams'),
-      source.indexOf('\nexports.getPublicTeamProfile')
+    const listManagedTeamsSource = discovery.slice(discovery.indexOf('async function listManagedTeamsHandler('));
+    expect(source).toContain('const documentId = () => admin.firestore.FieldPath.documentId()');
+    expect(discovery).toContain('async function listPlatformAdminTeamDocuments(caller, options = {})');
+    expect(discovery).toContain("const baseQuery = firestore.collection('teams')");
+    expect(discovery).toContain('.select(...DASHBOARD_TEAM_FIELD_PATHS)');
+    expect(discovery).toContain('const MAX_PLATFORM_ADMIN_DASHBOARD_TEAM_PAGE_SIZE = 50;');
+    expect(discovery).toContain('function serializeDashboardManagedTeamProfile(teamId, team = {})');
+    const platformAdminTeamSource = discovery.slice(
+      discovery.indexOf('async function listPlatformAdminTeamDocuments(caller, options = {})'),
+      discovery.indexOf('async function listCallableParentTeamDocuments(caller)')
     );
-
-    expect(source).toContain('async function listPlatformAdminTeamDocuments(caller, options = {})');
-    expect(source).toContain("let query = firestore.collection('teams')");
-    expect(source).toContain('.select(...DASHBOARD_TEAM_FIELD_PATHS)');
-    expect(source).toContain('const MAX_PLATFORM_ADMIN_DASHBOARD_TEAM_PAGE_SIZE = 50;');
-    expect(source).toContain('function serializeDashboardManagedTeamProfile(teamId, team = {})');
-    const platformAdminTeamSource = source.slice(
-      source.indexOf('async function listPlatformAdminTeamDocuments(caller, options = {})'),
-      source.indexOf('async function listCallableParentTeamDocuments(caller)')
-    );
-    expect(platformAdminTeamSource).toContain('.orderBy(admin.firestore.FieldPath.documentId())');
+    expect(platformAdminTeamSource).toContain('.orderBy(documentId())');
     expect(platformAdminTeamSource).toContain('.limit(pageSize + 1)');
     expect(platformAdminTeamSource).toContain('query = query.startAfter(cursor);');
-    expect(source).toContain('async function listCallableParentTeamDocuments(caller)');
-    expect(source).toContain("const hasCanonicalTeamIds = Object.prototype.hasOwnProperty.call(user, 'parentTeamIds');");
-    expect(source).toContain('hasCanonicalTeamIds && !canonicalTeamIdsAreValid');
-    expect(source).toContain('const MAX_DASHBOARD_PARENT_TEAMS = 180;');
+    expect(discovery).toContain('async function listCallableParentTeamDocuments(caller)');
+    expect(discovery).toContain("const hasCanonicalTeamIds = Object.prototype.hasOwnProperty.call(user, 'parentTeamIds');");
+    expect(discovery).toContain('hasCanonicalTeamIds && !canonicalTeamIdsAreValid');
+    expect(discovery).toContain('const MAX_DASHBOARD_PARENT_TEAMS = 180;');
     expect(listManagedTeamsSource).toContain('includeAllTeams && !isOpportunityPlatformAdmin(caller)');
     expect(listManagedTeamsSource).toContain('!includeAllTeams && (includeParentTeams || includeChatMetadata)');
     expect(listManagedTeamsSource).toContain('.map((teamSnap) => serializeStaffTeamProfile(teamSnap.id, teamSnap.data() || {}))');

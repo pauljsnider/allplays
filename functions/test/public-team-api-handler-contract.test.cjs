@@ -322,9 +322,12 @@ test('public team handlers define public cache, CORS, method, and rate-limit beh
 });
 
 test('listPublicTeams uses limited indexed ranges for search and preserves bounded browse', () => {
-  const start = source.indexOf('exports.listPublicTeams = functions');
-  const end = source.indexOf('exports.getPublicTeamGamesProjection', start);
-  const handlerSource = source.slice(start, end);
+  assert.match(source, /exports\.listPublicTeams = functions\.https\.onCall\(listPublicTeams\)/);
+  const discovery = readFileSync(join(__dirname, '..', 'team-discovery-core.cjs'), 'utf8');
+  const handlerSource = discovery.slice(
+    discovery.indexOf('async function listPublicTeamsHandler('),
+    discovery.indexOf('return listPublicTeamsHandler;')
+  );
 
   assert.match(handlerSource, /searchDatastorePublicTeamPage\(loadSearchPage/);
   assert.match(handlerSource, /query = query\.where\(strategy\.stateField, '==', strategy\.state\)/);
