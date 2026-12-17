@@ -33,6 +33,8 @@
     "ops:verify-firestore-recovery-identity": "node scripts/verify-firestore-recovery-identity.mjs",
     "ops:sanitize-rsvp-pii": "node scripts/sanitize-rsvp-pii.mjs",
     "stage:pages": "node scripts/stage-pages-bundle.mjs",
+    "build:legacy-css": "node scripts/build-legacy-tailwind.mjs",
+    "check:legacy-css": "node scripts/build-legacy-tailwind.mjs --check",
     "app:build-help-index": "node scripts/build-app-help-knowledge-index.mjs",
     "build:diamond-engine": "apps/app/node_modules/.bin/tsc -p functions/tsconfig.diamond.json",
     "check:diamond-engine": "npm run build:diamond-engine && git diff --exit-code -- functions/diamond-engine && test -z \"$(git ls-files --others --exclude-standard -- functions/diamond-engine)\"",
