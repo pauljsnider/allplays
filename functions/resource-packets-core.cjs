@@ -268,6 +268,91 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     }
     if (input.view === 'staff') {
       if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
+      const requestedAssignmentId = input.assignmentId !== undefined ? id(input.assignmentId) : null;
+      const requestedPlayerId = input.playerId !== undefined ? id(input.playerId) : null;
+      if (requestedAssignmentId) {
+        const assignmentDoc = await tx.get(ref(teamId, 'assignments', requestedAssignmentId));
+        const assignment = assignmentDoc.data();
+        if (!assignmentDoc.exists || !assignment || (assignment.teamId && assignment.teamId !== teamId)) {
+          fail('permission-denied', 'This packet is not authorized for the selected team.');
+        }
+        const targetedIds = new Set(Array.isArray(assignment.playerIds) ? assignment.playerIds : []);
+        if (requestedPlayerId) {
+          const playerDoc = await tx.get(db.doc(`teams/${teamId}/players/${requestedPlayerId}`));
+          if (!active(playerDoc.data()) || !targetedIds.has(requestedPlayerId)) {
+            fail('permission-denied', 'This player is not an authorized recipient for this packet.');
+          }
+          const taskDoc = await tx.get(ref(teamId, 'tasks', taskId(requestedAssignmentId, requestedPlayerId)));
+          const taskData = taskDoc.exists ? taskDoc.data() : null;
+          if (taskData && (taskData.teamId !== teamId || taskData.assignmentId !== requestedAssignmentId || taskData.playerId !== requestedPlayerId)) {
+            fail('permission-denied', 'This packet task is not authorized for the selected recipient.');
+          }
+          return {
+            teamName: String(scope.team?.name || 'Team'),
+            cursors: { resources: null, assignments: null, tasks: null, players: null, deliveries: null, practices: null },
+            practices: [],
+            resources: [],
+            assignments: [assignment],
+            tasks: taskData && !taskData.withdrawn ? [taskData] : [],
+            players: [{ id: playerDoc.id, name: String(playerDoc.data().name || 'Player') }],
+            deliveries: []
+          };
+        }
+        const [tasks, players, outbox] = await Promise.all([
+          page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('assignmentId', '==', requestedAssignmentId)),
+          page('players', db.collection(`teams/${teamId}/players`)),
+          page('deliveries', db.collection(`${ROOT}/${teamId}/outbox`).where('assignmentId', '==', requestedAssignmentId))
+        ]);
+        const authorizedPlayers = players.docs
+          .filter((d) => active(d.data()) && targetedIds.has(d.id))
+          .map((d) => ({ id: d.id, name: String(d.data().name || 'Player') }));
+        const activeTargetedIds = new Set(authorizedPlayers.map((p) => p.id));
+        const authorizedTasks = tasks.docs
+          .map((d) => d.data())
+          .filter((t) => !t.withdrawn && t.teamId === teamId && t.assignmentId === requestedAssignmentId && activeTargetedIds.has(t.playerId));
+        return {
+          teamName: String(scope.team?.name || 'Team'),
+          cursors: { resources: null, assignments: null, tasks: tasks.cursor, players: players.cursor, deliveries: outbox.cursor, practices: null },
+          practices: [],
+          resources: [],
+          assignments: [assignment],
+          tasks: authorizedTasks,
+          players: authorizedPlayers,
+          deliveries: outbox.docs
+            .filter((d) => (!d.data().teamId || d.data().teamId === teamId) && d.data().assignmentId === requestedAssignmentId)
+            .map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }))
+        };
+      }
+      if (requestedPlayerId) {
+        const playerDoc = await tx.get(db.doc(`teams/${teamId}/players/${requestedPlayerId}`));
+        if (!active(playerDoc.data())) {
+          fail('permission-denied', 'This player is not on the selected team.');
+        }
+        const [assignments, tasks, outbox] = await Promise.all([
+          page('assignments', db.collection(`${ROOT}/${teamId}/assignments`)),
+          page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('playerId', '==', requestedPlayerId)),
+          page('deliveries', db.collection(`${ROOT}/${teamId}/outbox`))
+        ]);
+        const authorizedAssignments = assignments.docs
+          .map((d) => d.data())
+          .filter((a) => (!a.teamId || a.teamId === teamId) && Array.isArray(a.playerIds) && a.playerIds.includes(requestedPlayerId));
+        const authorizedAssignmentIds = new Set(authorizedAssignments.map((a) => a.assignmentId));
+        const authorizedTasks = tasks.docs
+          .map((d) => d.data())
+          .filter((t) => !t.withdrawn && t.teamId === teamId && t.playerId === requestedPlayerId && authorizedAssignmentIds.has(t.assignmentId));
+        return {
+          teamName: String(scope.team?.name || 'Team'),
+          cursors: { resources: null, assignments: assignments.cursor, tasks: tasks.cursor, players: null, deliveries: outbox.cursor, practices: null },
+          practices: [],
+          resources: [],
+          assignments: authorizedAssignments,
+          tasks: authorizedTasks,
+          players: [{ id: playerDoc.id, name: String(playerDoc.data().name || 'Player') }],
+          deliveries: outbox.docs
+            .filter((d) => (!d.data().teamId || d.data().teamId === teamId) && authorizedAssignmentIds.has(d.data().assignmentId))
+            .map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }))
+        };
+      }
       const [resources, assignments, tasks, players, outbox, practices] = await Promise.all([
         page('resources', db.collection(`${ROOT}/${teamId}/resources`)), page('assignments', db.collection(`${ROOT}/${teamId}/assignments`)), page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)), page('players', db.collection(`teams/${teamId}/players`)), page('deliveries', db.collection(`${ROOT}/${teamId}/outbox`)), page('practices', db.collection(`teams/${teamId}/games`).where('type', 'in', ['practice', 'Practice']))
       ]);
