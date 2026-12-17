@@ -82,6 +82,7 @@ import {
 import { validateChatAttachmentCount } from '../../../lib/adapters/legacyChatService';
 import { APP_BACK_DISMISS_EVENT } from '../../../lib/nativeBackButton';
 import { sharePublicUrl } from '../../../lib/publicActions';
+import { useAppForegroundState } from '../../../lib/useAppForegroundState';
 import { useShellLayout } from '../../../lib/useShellLayout';
 import { useViewLoadTimer } from '../../../lib/viewLoadTiming';
 import type { AuthState } from '../../../lib/types';
@@ -618,6 +619,10 @@ export function ChatWindow({
     maybeMarkRead(auth.user, teamId, true, effectiveConversationId);
   }, [auth.user, effectiveConversationId, teamId]);
 
+  const isAppForeground = useAppForegroundState();
+  const subscriptionTeamId = teamId;
+  const subscriptionConversationId = effectiveConversationId;
+
   const {
     messages,
     olderMessages,
@@ -629,11 +634,11 @@ export function ChatWindow({
     loadOlderMessages: loadOlderChatMessages,
     initialSnapshotLoadedRef
   } = useChatMessages({
-    teamId,
+    teamId: subscriptionTeamId,
     team,
     user: auth.user,
-    selectedConversationId: effectiveConversationId,
-    enabled: !loadingContext && staffConversationReady,
+    selectedConversationId: subscriptionConversationId,
+    enabled: isAppForeground && !loadingContext && staffConversationReady,
     onBeforeLiveUpdate: handleBeforeLiveUpdate,
     onLiveUpdateState: handleLiveUpdateState,
     onMessagesReset: handleMessagesReset,
