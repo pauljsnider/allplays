@@ -325,26 +325,26 @@
 
     <script type="module">
         import { boundedMap } from './js/bounded-map.js?v=1';
-        import { getTeam, getPlayers, getGames, getPublicTeamCalendarEvents, getConfigs, getTrackedCalendarEventUids, getUnreadChatCounts, getUserProfile, getAllUsers, saveTeamAvailabilityPreferences, grantScorekeeperAccess, revokeScorekeeperAccess, grantStreamScoreAccess, revokeStreamScoreAccess, getRsvps, getMyRsvps, getRsvpSummaries, submitRsvp, getMyRsvp, getLocalAttractionSponsors, getAdSpaceSponsors, postChatMessage, getPublicTrackingItems, getPlayerTrackingStatuses } from './js/db.js?v=4433217';
+        import { getTeam, getPlayers, getGames, getPublicTeamCalendarEvents, getConfigs, getTrackedCalendarEventUids, getUnreadChatCounts, getUserProfile, getAllUsers, saveTeamAvailabilityPreferences, grantScorekeeperAccess, revokeScorekeeperAccess, grantStreamScoreAccess, revokeStreamScoreAccess, getRsvps, getMyRsvps, getRsvpSummaries, submitRsvp, getMyRsvp, getLocalAttractionSponsors, getAdSpaceSponsors, postChatMessage, getPublicTrackingItems, getPlayerTrackingStatuses } from './js/db.js?v=4433218';
         import { normalizeExternalWebsiteUrl, selectRotatingSponsor } from './js/local-attractions.js?v=2';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, formatTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, isTrackedCalendarEvent, expandRecurrence, escapeHtml, shareOrCopy } from './js/utils.js?v=443393';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, formatTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, isTrackedCalendarEvent, expandRecurrence, escapeHtml, shareOrCopy } from './js/utils.js?v=443394';
         import { buildGameReportShareUrl, buildGameWatchShareUrl } from './js/game-share-links.js?v=2';
         import { fetchLeagueStandings } from './js/league-standings.js?v=1';
         import { computeNativeStandings } from './js/native-standings.js?v=1';
         import { computeTournamentPoolStandings } from './js/tournament-standings.js?v=4';
         import { aggregateSeasonStatsByPlayerId, buildPlayerLeaderboardSnapshot, selectAnalyticsConfig } from './js/stat-leaderboards.js?v=4';
         import { calculateSeasonRecord, listSeasonLabels } from './js/season-record.js';
-        import { checkAuth } from './js/auth.js?v=4433222';
+        import { checkAuth } from './js/auth.js?v=4433223';
         import { collection, getDocs, orderBy, query, where } from "./js/firebase.js?v=4433197";
         import { db, functions, httpsCallable } from './js/firebase.js?v=4433197';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443368';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443369';
         import { getVisibleRosterFieldValues } from './js/roster-field-privacy.js';
         import { buildAvailabilityNoteRows, formatAvailabilityCutoff, isAvailabilityLocked, normalizeAvailabilityPreferences } from './js/availability-preferences.js?v=1';
         import { buildAvailabilityReminderRecipients, buildRsvpReminderMessage } from './js/schedule-notifications.js?v=7';
         import { readTeamPremiumEntitlement, renderPremiumGateState } from './js/premium-entitlements.js?v=10';
         import { renderTeamPassCard } from './js/team-pass.js?v=44350';
         import { getVisiblePlayerTrackingSummary } from './js/player-tracking-summary.js?v=1';
-        import { renderTeamStaffPermissionsSection } from './js/team-staff-permissions.js?v=443366';
+        import { renderTeamStaffPermissionsSection } from './js/team-staff-permissions.js?v=443367';
         import { getDefaultSchedulePrintOptions, printSchedule, promptSchedulePrintOptions } from './js/schedule-print.js?v=2';
         import { getGameReplayLifecycle } from './js/game-replay-video.js?v=3';
         import { hasReplayVideoEvidence } from './js/schedule-watch-cta.js?v=4';
@@ -2000,8 +2000,40 @@
             }
         }
 
+        let hasLoadedTeamAuth = false;
+        let lastTeamAuthFingerprint = '';
+
+        function getTeamAuthFingerprint(user) {
+            if (!user) return 'null';
+            const sortStrings = (values) => (Array.isArray(values)
+                ? [...new Set(values.filter((v) => typeof v === 'string'))].sort()
+                : []);
+            const sortLinks = (links) => (Array.isArray(links)
+                ? links.map((entry) => `${entry?.teamId || ''}::${entry?.playerId || ''}`).sort()
+                : []);
+            return JSON.stringify({
+                uid: user.uid || '',
+                email: user.email || null,
+                isAdmin: user.isAdmin === true,
+                parentOf: sortLinks(user.parentOf),
+                parentTeamIds: sortStrings(user.parentTeamIds),
+                parentPlayerKeys: sortStrings(user.parentPlayerKeys),
+                coachOf: sortStrings(user.coachOf),
+                teamMediaUploadTeamIds: sortStrings(user.teamMediaUploadTeamIds),
+                mediaUploadTeamIds: sortStrings(user.mediaUploadTeamIds),
+                playerKeys: sortStrings(user.playerKeys),
+                playerOf: sortLinks(user.playerOf)
+            });
+        }
+
         checkAuth((user) => {
             // Allow viewing without login - user can be null
+            const nextTeamAuthFingerprint = getTeamAuthFingerprint(user);
+            if (hasLoadedTeamAuth && nextTeamAuthFingerprint === lastTeamAuthFingerprint) {
+                return;
+            }
+            hasLoadedTeamAuth = true;
+            lastTeamAuthFingerprint = nextTeamAuthFingerprint;
             const generation = ++teamLoadGeneration;
             resetTeamAuthBoundState();
             currentUser = user;
@@ -2378,22 +2410,25 @@
 
                 // Render team navigation banner if user has access
                 if (currentUser) {
-                    // Enrich user profile if needed
-                    try {
-                        const profile = await getUserProfile(currentUser.uid);
-                        if (!isCurrentLoad()) return;
-                        if (profile) {
-                            if (profile.isAdmin) currentUser.isAdmin = true;
-                            if (profile.parentOf) currentUser.parentOf = profile.parentOf;
-                            if (profile.playerKeys) currentUser.playerKeys = profile.playerKeys;
-                            if (profile.playerOf) currentUser.playerOf = profile.playerOf;
-                            if (profile.coachOf) currentUser.coachOf = profile.coachOf;
-                            if (profile.teamMediaUploadTeamIds) currentUser.teamMediaUploadTeamIds = profile.teamMediaUploadTeamIds;
-                            if (profile.mediaUploadTeamIds) currentUser.mediaUploadTeamIds = profile.mediaUploadTeamIds;
+                    // Reuse the profile already hydrated by checkAuth() instead of
+                    // issuing a redundant users/{uid} read on every team page load.
+                    if (currentUser._authProfileHydrated !== true) {
+                        try {
+                            const profile = await getUserProfile(currentUser.uid);
+                            if (!isCurrentLoad()) return;
+                            if (profile) {
+                                if (profile.isAdmin) currentUser.isAdmin = true;
+                                if (profile.parentOf) currentUser.parentOf = profile.parentOf;
+                                if (profile.playerKeys) currentUser.playerKeys = profile.playerKeys;
+                                if (profile.playerOf) currentUser.playerOf = profile.playerOf;
+                                if (profile.coachOf) currentUser.coachOf = profile.coachOf;
+                                if (profile.teamMediaUploadTeamIds) currentUser.teamMediaUploadTeamIds = profile.teamMediaUploadTeamIds;
+                                if (profile.mediaUploadTeamIds) currentUser.mediaUploadTeamIds = profile.mediaUploadTeamIds;
+                            }
+                        } catch (e) {
+                            if (!isCurrentLoad()) return;
+                            console.error('Error loading user profile for banner:', e);
                         }
-                    } catch (e) {
-                        if (!isCurrentLoad()) return;
-                        console.error('Error loading user profile for banner:', e);
                     }
 
                     const accessInfo = getTeamAccessInfo(currentUser, { ...team, id: teamId });
