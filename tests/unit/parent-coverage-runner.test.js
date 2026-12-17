@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
+    confirmHouseholdRevocationModal,
     createParentCoverageMutationTracker,
     clickAndExpectGoogleAuth,
     executeParentCoverageCleanup,
+    findScopedRestorationButtons,
     resolveParentCoverageInvite
 } from '../smoke/helpers/parent-coverage-runner.js';
 
@@ -154,11 +156,57 @@ describe('parent coverage cleanup execution', () => {
         expect(page.listenerCount('framenavigated')).toBe(0);
     });
 
-    it('uses a bounded P27 inverse for either pending or accepted household access', () => {
-        expect(runnerSource).toContain("name: 'Cancel invite', exact: true");
+    it('uses a bounded P27 inverse for either pending or accepted household access', async () => {
+        expect(runnerSource).toContain("const restorationNames = ['Cancel invite', 'Revoke access'];");
         expect(runnerSource).toContain("name: 'Revoke access', exact: true");
         expect(runnerSource).toContain('bounded household restoration target is unavailable or ambiguous');
         expect(runnerSource).toContain('assertRelationshipRestored(page, lifecycleEmail');
+
+        const revokeButton = { isVisible: vi.fn().mockResolvedValue(true) };
+        const makeButtonQuery = (buttons) => ({
+            count: vi.fn().mockResolvedValue(buttons.length),
+            nth: (index) => buttons[index]
+        });
+        const makeContainer = (html, matchButton) => ({
+            count: vi.fn().mockResolvedValue(1),
+            evaluate: vi.fn().mockResolvedValue(html),
+            getByRole: vi.fn((_role, options) => makeButtonQuery(
+                matchButton && options?.name instanceof RegExp && options.name.test(matchButton) ? [revokeButton] : []
+            ))
+        });
+        const nonRevocableCard = makeContainer('<div class="rounded-lg">linked contact</div>', '');
+        const revocableCard = makeContainer(
+            '<div class="rounded-xl">membership card</div>',
+            'Revoke lifecycle@example.com access to Jordan'
+        );
+        const page = {
+            getByText: vi.fn(() => ({
+                count: vi.fn().mockResolvedValue(2),
+                nth: (index) => ({ locator: () => (index === 0 ? nonRevocableCard : revocableCard) })
+            }))
+        };
+        const found = await findScopedRestorationButtons(
+            page,
+            'lifecycle@example.com',
+            ['Cancel invite', 'Revoke access'],
+            { allowAriaRevokePattern: true }
+        );
+        expect(found).toEqual([revokeButton]);
+
+        const modalConfirm = {
+            count: vi.fn().mockResolvedValue(1),
+            isVisible: vi.fn().mockResolvedValue(true),
+            click: vi.fn().mockResolvedValue(undefined)
+        };
+        const modalPage = {
+            getByRole: vi.fn(() => ({
+                count: vi.fn().mockResolvedValue(1),
+                isVisible: vi.fn().mockResolvedValue(true),
+                getByRole: vi.fn(() => modalConfirm)
+            }))
+        };
+        await expect(confirmHouseholdRevocationModal(modalPage)).resolves.toBe(true);
+        expect(modalConfirm.click).toHaveBeenCalledOnce();
     });
 
     it('reloads and verifies every generic or control cleanup postcondition', () => {
