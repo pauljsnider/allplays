@@ -150,19 +150,11 @@ describe('access code Firestore rules', () => {
         expect(authorizationGuards).toContain("verifiedAuthEmailMatches(resource.data.get('email', null))");
     });
 
-    it('requires household_invite creation to match an organizer-owned family membership and linked parent scope', () => {
-        expect(rules).toContain('function householdInviteMembershipMatches(data)');
-        expect(rules).toContain("let membershipPath = /databases/$(database)/documents/users/$(request.auth.uid)/familyMemberships/$(data.familyMembershipId);");
-        expect(rules).toContain("get(membershipPath).data.email == data.email");
-        expect(rules).toContain("get(membershipPath).data.teamId == data.teamId");
-        expect(rules).toContain("get(membershipPath).data.playerId == data.playerId");
-        expect(rules).toContain("get(membershipPath).data.status in ['pending', 'active']");
-        expect(rules).toContain('function isHouseholdInviteAccessCodePayloadValid(data)');
-        expect(rules).toContain("data.type == 'household_invite'");
-        expect(rules).toContain('householdInviteMembershipMatches(data)');
-        expect(rules).toContain('isParentForPlayer(data.teamId, data.playerId)');
-        expect(accessCodeRules).toContain("request.resource.data.get('type', null) == 'household_invite'");
-        expect(accessCodeRules).toContain('isHouseholdInviteAccessCodePayloadValid(request.resource.data)');
+    it('denies direct client creation of household_invite access codes so Family Plan entitlement is enforced server-side', () => {
+        expect(rules).not.toContain('function householdInviteMembershipMatches');
+        expect(rules).not.toContain('function isHouseholdInviteAccessCodePayloadValid');
+        expect(accessCodeRules).not.toContain("request.resource.data.get('type', null) == 'household_invite'");
+        expect(accessCodeRules).not.toContain('isHouseholdInviteAccessCodePayloadValid');
         expect(accessCodeRules).not.toContain("request.resource.data.get('type', null) != 'admin_invite' &&\n                          request.resource.data.get('type', null) != 'parent_invite'");
     });
 
@@ -475,5 +467,56 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('access code rules engine 
                 usedAt: null
             }));
         }
+    });
+
+    it('denies direct client creation of familyMemberships and household_invite access codes while preserving server-created records', async () => {
+        const linkedParentDb = testEnv.authenticatedContext('linked-parent', {
+            email: 'parent@example.com',
+            email_verified: true
+        }).firestore();
+
+        await assertFails(setDoc(doc(linkedParentDb, 'users/linked-parent/familyMemberships/member-direct'), {
+            email: 'caregiver@example.com',
+            status: 'pending',
+            organizerUserId: 'linked-parent',
+            teamId: 'team-a',
+            playerId: 'player-a',
+            invitedAt: Timestamp.now(),
+            updatedAt: Timestamp.now()
+        }));
+
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            await setDoc(doc(context.firestore(), 'users/linked-parent/familyMemberships/member-server'), {
+                email: 'caregiver@example.com',
+                status: 'pending',
+                organizerUserId: 'linked-parent',
+                teamId: 'team-a',
+                playerId: 'player-a',
+                accessCodeId: 'HOME5678',
+                accessCode: 'HOME5678',
+                inviteUrl: 'https://allplays.ai/app/#/accept-invite?code=HOME5678&type=household',
+                invitedAt: Timestamp.now(),
+                updatedAt: Timestamp.now()
+            });
+        });
+
+        await assertSucceeds(getDoc(doc(linkedParentDb, 'users/linked-parent/familyMemberships/member-server')));
+
+        await assertFails(setDoc(doc(linkedParentDb, 'accessCodes/HOME9999'), {
+            code: 'HOME9999',
+            type: 'household_invite',
+            email: 'caregiver@example.com',
+            generatedBy: 'linked-parent',
+            organizerUserId: 'linked-parent',
+            familyMembershipId: 'member-server',
+            teamId: 'team-a',
+            playerId: 'player-a',
+            createdAt: Timestamp.now(),
+            expiresAt: Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000),
+            used: false,
+            usedBy: null,
+            usedAt: null,
+            revoked: false
+        }));
     });
 });
