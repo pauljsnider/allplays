@@ -3220,4 +3220,61 @@ describe('Schedule', () => {
     expect((await screen.findAllByRole('option', { name: 'Basketball Standard' })).length).toBeGreaterThan(0);
     expect(screen.getByLabelText('Tracker config')).not.toBeDisabled();
   });
+
+  it('uses cache-backed scope and summary revalidation on initial mount and foreground resume, and forces on explicit refresh', async () => {
+    const cachedSummary = {
+      children: [],
+      events: [],
+      staffTeams: [{ teamId: 'team-1', teamName: 'Bears' }]
+    };
+    appDataCacheMocks.getCachedAppData.mockReturnValue(cachedSummary as any);
+    appDataCacheMocks.loadCachedAppData.mockImplementation(async (_key: string, loader: () => Promise<unknown>, options: any = {}) => (
+      options?.force ? loader() : cachedSummary
+    ));
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValue(cachedSummary);
+
+    renderSchedule('/schedule?scope=staff');
+
+    await waitFor(() => {
+      expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(1);
+    });
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: false });
+    expect(scheduleServiceMocks.loadParentSchedule).not.toHaveBeenCalled();
+
+    // Foreground resume after the 5-minute staleness window revalidates without forcing.
+    const resumeAt = Date.now() + (6 * 60 * 1000);
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(resumeAt);
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+
+    await waitFor(() => {
+      expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(2);
+    });
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: false });
+    expect(appDataCacheMocks.loadCachedAppData).toHaveBeenLastCalledWith(
+      'parent-schedule:test-user',
+      expect.any(Function),
+      expect.objectContaining({ force: false })
+    );
+    expect(scheduleServiceMocks.loadParentSchedule).not.toHaveBeenCalled();
+
+    // Explicit Refresh schedule forces both scope and summary reloads.
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh schedule' }));
+
+    await waitFor(() => {
+      expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(3);
+      expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1);
+    });
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: true });
+    expect(appDataCacheMocks.loadCachedAppData).toHaveBeenLastCalledWith(
+      'parent-schedule:test-user',
+      expect.any(Function),
+      expect.objectContaining({ force: true })
+    );
+  });
 });

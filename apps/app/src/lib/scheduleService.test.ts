@@ -245,6 +245,7 @@ vi.mock('./appDataCache', () => ({
   clearAppDataCache: vi.fn(),
   invalidateCachedAppData: vi.fn(),
   getParentHomeSecondaryCacheKey: (userId: string) => `home-secondary:${userId}`,
+  getParentScheduleScopeCacheKey: (userId: string) => `parent-schedule-scope:${userId}`,
   getParentScheduleSummaryCacheKey: (userId: string) => `app-schedule-summary:${userId}`
 }));
 
@@ -932,6 +933,159 @@ describe('parent schedule child scope', () => {
     expect(scope.staffTeamsPartial).toBe(false);
     expect(scope.isPartial).toBe(false);
     expect(getStaffTeams).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares one verified scope discovery across repeated and concurrent loads, honors force, and never persists to storage', async () => {
+    const actualCache = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
+    actualCache.clearAppDataCache();
+    window.localStorage.clear();
+    const cachedLoad = vi.mocked(loadCachedAppData);
+    const cachedGet = vi.mocked(getCachedAppData);
+    const originalLoadImpl = cachedLoad.getMockImplementation();
+    const originalGetImpl = cachedGet.getMockImplementation();
+    cachedLoad.mockImplementation((...args: Parameters<typeof actualCache.loadCachedAppData>) => actualCache.loadCachedAppData(...args));
+    cachedGet.mockImplementation((...args: Parameters<typeof actualCache.getCachedAppData>) => actualCache.getCachedAppData(...args));
+
+    const coachUser = { uid: 'coach-scope-shared', email: 'coach@example.com', roles: ['coach'], coachOf: ['team-owned'] } as any;
+    let releaseProfile!: (value: any) => void;
+    vi.mocked(loadProfileDocument)
+      .mockImplementationOnce(() => new Promise((resolve) => { releaseProfile = resolve; }))
+      .mockResolvedValue({ parentOf: [], coachOf: ['team-owned'] } as any);
+    vi.mocked(getStaffTeams).mockResolvedValue({
+      teams: [{ id: 'team-owned', name: 'Vipers', active: true }],
+      isPartial: false
+    } as any);
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({
+      teams: [{ id: 'team-owned', name: 'Vipers', active: true }],
+      isPartial: false
+    });
+    vi.mocked(getGames).mockResolvedValue([] as any);
+    vi.mocked(getPracticeSessions).mockResolvedValue([] as any);
+
+    try {
+      const concurrentA = loadParentScheduleScope(coachUser);
+      const concurrentB = loadParentScheduleScope(coachUser);
+      await vi.waitFor(() => expect(loadProfileDocument).toHaveBeenCalledTimes(1));
+      releaseProfile({ parentOf: [], coachOf: ['team-owned'] });
+
+      const [first, second] = await Promise.all([concurrentA, concurrentB]);
+      const third = await loadParentScheduleScope(coachUser);
+
+      expect(second).toBe(first);
+      expect(third).toBe(first);
+      expect(loadProfileDocument).toHaveBeenCalledTimes(1);
+      expect(getStaffTeams).toHaveBeenCalledTimes(1);
+      expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(1);
+      expect(window.localStorage.getItem('allplays:appDataCache:parent-schedule-scope%3Acoach-scope-shared')).toBeNull();
+
+      // Home's loadParentSchedule reuses the complete cached scope without rediscovery.
+      await loadParentSchedule(coachUser, { hydrateDetails: false, expandStaffPlayers: false });
+      expect(loadProfileDocument).toHaveBeenCalledTimes(1);
+      expect(getStaffTeams).toHaveBeenCalledTimes(1);
+
+      // A forced scope reload bypasses the cache and re-runs discovery.
+      await loadParentScheduleScope(coachUser, { force: true });
+      expect(loadProfileDocument).toHaveBeenCalledTimes(2);
+      expect(getStaffTeams).toHaveBeenCalledTimes(2);
+      expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
+    } finally {
+      actualCache.clearAppDataCache();
+      cachedLoad.mockImplementation(originalLoadImpl as any);
+      cachedGet.mockImplementation(originalGetImpl as any);
+    }
+  });
+
+  it('never caches partial scope results, recovers on a later unforced load, and preserves last complete state on partial forced refresh', async () => {
+    const actualCache = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
+    actualCache.clearAppDataCache();
+    const cachedLoad = vi.mocked(loadCachedAppData);
+    const originalLoadImpl = cachedLoad.getMockImplementation();
+    cachedLoad.mockImplementation((...args: Parameters<typeof actualCache.loadCachedAppData>) => actualCache.loadCachedAppData(...args));
+
+    const coachUser = { uid: 'coach-scope-partial', email: 'coach@example.com', roles: ['coach'], coachOf: [] } as any;
+    vi.mocked(loadProfileDocument).mockResolvedValue({ parentOf: [], coachOf: [] } as any);
+    vi.mocked(getStaffTeams).mockResolvedValue({
+      teams: [{ id: 'team-1', name: 'Vipers', active: true }],
+      isPartial: false
+    } as any);
+    // 1st scope load: HTTP verification returns partial (2 attempts both partial) -> partial-nonempty must NOT cache.
+    // 2nd unforced load: HTTP verification returns complete with expanded team-2 -> caches complete result.
+    // 3rd forced load: HTTP verification returns partial -> must NOT overwrite the cached complete result.
+    vi.mocked(loadManagedTeamsFromNativeCallable)
+      .mockResolvedValueOnce({ teams: [{ id: 'team-1', name: 'Vipers', active: true }], isPartial: true })
+      .mockResolvedValueOnce({ teams: [{ id: 'team-1', name: 'Vipers', active: true }], isPartial: true })
+      .mockResolvedValueOnce({
+        teams: [
+          { id: 'team-1', name: 'Vipers', active: true },
+          { id: 'team-2', name: 'Current', active: true }
+        ],
+        isPartial: false
+      })
+      .mockResolvedValueOnce({ teams: [{ id: 'team-1', name: 'Vipers', active: true }], isPartial: true })
+      .mockResolvedValueOnce({ teams: [{ id: 'team-1', name: 'Vipers', active: true }], isPartial: true });
+
+    try {
+      const partial = await loadParentScheduleScope(coachUser);
+      expect(partial.isPartial).toBe(true);
+      expect(partial.staffTeamsPartial).toBe(true);
+      expect(partial.staffTeams).toEqual([{ teamId: 'team-1', teamName: 'Vipers' }]);
+
+      const recovered = await loadParentScheduleScope(coachUser);
+      expect(recovered.isPartial).toBe(false);
+      expect(recovered.staffTeamsPartial).toBe(false);
+      expect(recovered.staffTeams).toEqual([
+        { teamId: 'team-1', teamName: 'Vipers' },
+        { teamId: 'team-2', teamName: 'Current' }
+      ]);
+
+      const partialForced = await loadParentScheduleScope(coachUser, { force: true });
+      expect(partialForced.isPartial).toBe(true);
+
+      // The next unforced load still sees the last complete cached scope (not the partial forced result).
+      const preserved = await loadParentScheduleScope(coachUser);
+      expect(preserved).toBe(recovered);
+      expect(preserved.staffTeams).toHaveLength(2);
+    } finally {
+      actualCache.clearAppDataCache();
+      cachedLoad.mockImplementation(originalLoadImpl as any);
+    }
+  });
+
+  it('caches a complete-empty scope as authoritative absence while leaving partial-empty uncached', async () => {
+    const actualCache = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
+    actualCache.clearAppDataCache();
+    const cachedLoad = vi.mocked(loadCachedAppData);
+    const originalLoadImpl = cachedLoad.getMockImplementation();
+    cachedLoad.mockImplementation((...args: Parameters<typeof actualCache.loadCachedAppData>) => actualCache.loadCachedAppData(...args));
+
+    const emptyUser = { uid: 'empty-scope-user', email: 'empty@example.com', roles: ['parent'], coachOf: [] } as any;
+    vi.mocked(loadProfileDocument).mockResolvedValue({ parentOf: [], coachOf: [] } as any);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false } as any);
+    vi.mocked(loadManagedTeamsFromNativeCallable)
+      .mockResolvedValueOnce({ teams: [], isPartial: true })
+      .mockResolvedValueOnce({ teams: [], isPartial: true })
+      .mockResolvedValueOnce({ teams: [], isPartial: false });
+
+    try {
+      const partialEmpty = await loadParentScheduleScope(emptyUser);
+      expect(partialEmpty.isPartial).toBe(true);
+      expect(partialEmpty.staffTeams).toEqual([]);
+      expect(partialEmpty.children).toEqual([]);
+
+      const completeEmpty = await loadParentScheduleScope(emptyUser);
+      expect(completeEmpty.isPartial).toBe(false);
+      expect(completeEmpty.staffTeamsPartial).toBe(false);
+      expect(completeEmpty.staffTeams).toEqual([]);
+      expect(completeEmpty.children).toEqual([]);
+
+      const cachedEmpty = await loadParentScheduleScope(emptyUser);
+      expect(cachedEmpty).toBe(completeEmpty);
+      expect(loadProfileDocument).toHaveBeenCalledTimes(2);
+      expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(3);
+    } finally {
+      actualCache.clearAppDataCache();
+      cachedLoad.mockImplementation(originalLoadImpl as any);
+    }
   });
 
   it('lets a cold managed-team callable finish beyond the shared schedule timeout', async () => {

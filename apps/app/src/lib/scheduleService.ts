@@ -142,7 +142,7 @@ import {
 } from './scheduleLogic';
 import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
-import { getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleSummaryCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
+import { getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleScopeCacheKey, getParentScheduleSummaryCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
 import { toAppServiceError } from './appErrors';
 import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
@@ -466,9 +466,17 @@ export type ParentScheduleScope = {
   isPartial?: boolean;
 };
 
+export type ParentScheduleScopeLoadOptions = {
+  force?: boolean;
+  /** Request-scoped native loaders shared with chat to avoid duplicate profile/access reads. */
+  nativeProfileLoader?: () => Promise<Record<string, unknown>>;
+  nativeStaffTeamsLoader?: () => Promise<{ teams: any[]; isPartial: boolean }>;
+};
+
 export type ParentScheduleLoadOptions = {
   hydrateDetails?: boolean;
   expandStaffPlayers?: boolean;
+  force?: boolean;
   /** Restrict access resolution and event loading to one explicitly requested team. */
   targetTeamId?: string;
   /** Internal game scope used to verify a delegated all-confirmed grant. */
@@ -3549,7 +3557,19 @@ export async function loadParentScheduleChildren(user: AuthUser | null, options:
   return result.children;
 }
 
-export async function loadParentScheduleScope(user: AuthUser | null): Promise<ParentScheduleScope> {
+const parentScheduleScopeTtlMs = 5 * 60 * 1000;
+
+/**
+ * Shared verified team/player access scope across Home, My Teams, Schedule,
+ * and Search within a session. Cached in memory for 5 minutes (never persisted
+ * to storage) so concurrent callers coalesce and repeated route transitions
+ * avoid re-running profile, callable/HTTP verification, and player validation.
+ * Partial results are never cached as complete.
+ */
+export async function loadParentScheduleScope(
+  user: AuthUser | null,
+  options: ParentScheduleScopeLoadOptions = {}
+): Promise<ParentScheduleScope> {
   if (!user?.uid) {
     return {
       profile: {},
@@ -3557,15 +3577,53 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
       staffTeams: []
     };
   }
+  return loadCachedAppData(
+    getParentScheduleScopeCacheKey(user.uid),
+    () => loadParentScheduleScopeUncached(user, options),
+    {
+      ttlMs: parentScheduleScopeTtlMs,
+      force: options.force === true,
+      persist: false,
+      shouldCache: (result) => result?.isPartial !== true && result?.staffTeamsPartial !== true
+    }
+  );
+}
+
+async function loadParentScheduleScopeUncached(
+  user: AuthUser,
+  options: ParentScheduleScopeLoadOptions = {}
+): Promise<ParentScheduleScope> {
   let profileLoadPartial = false;
+  const loadInitialStaffTeams = async (): Promise<StaffTeamsLoadResult> => {
+    if (options.nativeStaffTeamsLoader) {
+      try {
+        const sharedResult = await options.nativeStaffTeamsLoader();
+        return {
+          teams: sharedResult.teams.filter((team: any) => team?.id && isTeamActive(team)),
+          isPartial: sharedResult.isPartial,
+          verifiedByHttp: true,
+          httpAttempted: true
+        };
+      } catch {
+        // Fall through to standard staff discovery + HTTP verification fallback.
+      }
+    }
+    return loadStaffTeams(user).catch(() => ({
+      teams: [],
+      isPartial: true,
+      verifiedByHttp: false,
+      httpAttempted: true
+    }));
+  };
   const [profile, initialStaffTeamResult] = await Promise.all([
-    loadProfileDocument(user.uid).catch(() => {
+    (options.nativeProfileLoader
+      ? options.nativeProfileLoader()
+      : loadProfileDocument(user.uid)
+    ).catch(() => {
       profileLoadPartial = true;
       return {};
     }),
-    loadStaffTeams(user).catch(() => {
-      return { teams: [], isPartial: true, verifiedByHttp: false, httpAttempted: true };
-    })
+    loadInitialStaffTeams()
   ]);
   let staffTeamResult = initialStaffTeamResult;
   const declaredCoachTeamIds = [
@@ -5646,16 +5704,31 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
   const scheduleRangeByTeam = options.scheduleRangeByTeam || null;
 
   try {
-    const canReuseParentScope = Boolean(options.parentScope && options.parentScope.isPartial !== true);
+    const explicitParentScope = options.parentScope
+      && options.parentScope.isPartial !== true
+      && options.parentScope.staffTeamsPartial !== true
+      ? options.parentScope
+      : undefined;
+    const cachedParentScope = !options.parentScope && options.force !== true
+      ? getCachedAppData<ParentScheduleScope>(getParentScheduleScopeCacheKey(user.uid), { maxStaleMs: 0 })
+      : null;
+    const reusableParentScope = explicitParentScope || (
+      cachedParentScope
+      && cachedParentScope.isPartial !== true
+      && cachedParentScope.staffTeamsPartial !== true
+        ? cachedParentScope
+        : undefined
+    );
+    const canReuseParentScope = Boolean(reusableParentScope);
     const profile = canReuseParentScope
-      ? options.parentScope!.profile
+      ? reusableParentScope!.profile
       : options.nativeProfileLoader
         ? await options.nativeProfileLoader()
         : await loadProfileDocument(user.uid);
     const { children, byTeam, staffTeams, isParentScopePartial, targetAccessVerified } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       ...options,
       expandStaffPlayers,
-      parentScope: canReuseParentScope ? options.parentScope : undefined
+      parentScope: reusableParentScope
     }, options.previewParentChildren && options.onPartial ? (verifiedChildren) => {
       try {
         options.onPartial?.({ children: verifiedChildren, events: [], staffTeams: [], isPartial: true });

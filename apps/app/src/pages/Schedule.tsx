@@ -602,13 +602,13 @@ export function Schedule({ auth }: { auth: AuthState }) {
     let refreshedStaffTeams: ParentScheduleStaffTeam[] | null = null;
     let partialScopeChildren: ParentScheduleChild[] = [];
     let partialScopeStaffTeams: ParentScheduleStaffTeam[] = [];
-    const parentScopePromise = loadParentScheduleScope(auth.user).catch(() => null);
+    const parentScopePromise = loadParentScheduleScope(auth.user, { force }).catch(() => null);
     void parentScopePromise
       .then((parentScope) => {
         if (!parentScope) return;
         if (activeUserIdRef.current !== requestedUserId) return;
         if (scheduleRefreshVersionRef.current !== refreshVersion) return;
-        if (parentScope.isPartial === true) {
+        if (parentScope.isPartial === true || parentScope.staffTeamsPartial === true) {
           partialScopeChildren = parentScope.children ?? [];
           partialScopeStaffTeams = parentScope.staffTeams ?? [];
           const mergedScope = mergePartialScheduleScope(
@@ -668,7 +668,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
             return loadParentSchedule(auth.user, {
               hydrateDetails: false,
               expandStaffPlayers: false,
-              ...(parentScope && parentScope.isPartial !== true ? { parentScope } : {}),
+              ...(parentScope && parentScope.isPartial !== true && parentScope.staffTeamsPartial !== true ? { parentScope } : {}),
               onPartial: (partialResult) => {
                 if (activeUserIdRef.current !== requestedUserId) return;
                 if (scheduleRefreshVersionRef.current !== refreshVersion) return;
@@ -836,7 +836,9 @@ export function Schedule({ auth }: { auth: AuthState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, hasLoadedSchedule]);
 
-  useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid) });
+  // Foreground returns revalidate from cache instead of forcing a full reload:
+  // useRefreshOnResume already waits for the 5-minute staleness window.
+  useRefreshOnResume(() => refreshSchedule(), { enabled: Boolean(auth.user?.uid) });
 
   useEffect(() => {
     if (!hasStartedInitialScheduleLoadRef.current || scheduleReadLoading || isInitialScheduleLoad) {

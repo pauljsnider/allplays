@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearAppDataCache,
+  getParentScheduleScopeCacheKey,
   getTeamsSummaryBootstrapCacheKey,
   loadCachedAppData
 } from './appDataCache';
@@ -84,22 +85,34 @@ describe('createTeamForApp', () => {
     expect(legacyMocks.createConfig).toHaveBeenCalledWith('team-new', { name: 'Soccer Standard', baseType: 'Soccer' });
   });
 
-  it('invalidates only the creator team-summary cache after the team write succeeds', async () => {
+  it('invalidates only the creator team-summary and schedule-scope caches after the team write succeeds', async () => {
     const creatorCacheKey = getTeamsSummaryBootstrapCacheKey(user.uid);
     const otherCacheKey = getTeamsSummaryBootstrapCacheKey('coach-2');
+    const creatorScopeKey = getParentScheduleScopeCacheKey(user.uid);
+    const otherScopeKey = getParentScheduleScopeCacheKey('coach-2');
     await loadCachedAppData(creatorCacheKey, async () => 'stale creator teams', { persist: false });
     await loadCachedAppData(otherCacheKey, async () => 'other coach teams', { persist: false });
+    await loadCachedAppData(creatorScopeKey, async () => 'stale creator scope', { persist: false });
+    await loadCachedAppData(otherScopeKey, async () => 'other coach scope', { persist: false });
 
     await createTeamForApp(user, { name: 'Team', sport: 'Soccer' });
 
     const reloadCreatorTeams = vi.fn(async () => 'creator teams with new team');
     const reloadOtherTeams = vi.fn(async () => 'unexpected reload');
+    const reloadCreatorScope = vi.fn(async () => 'creator scope with new team');
+    const reloadOtherScope = vi.fn(async () => 'unexpected scope reload');
     await expect(loadCachedAppData(creatorCacheKey, reloadCreatorTeams, { persist: false }))
       .resolves.toBe('creator teams with new team');
     await expect(loadCachedAppData(otherCacheKey, reloadOtherTeams, { persist: false }))
       .resolves.toBe('other coach teams');
+    await expect(loadCachedAppData(creatorScopeKey, reloadCreatorScope, { persist: false }))
+      .resolves.toBe('creator scope with new team');
+    await expect(loadCachedAppData(otherScopeKey, reloadOtherScope, { persist: false }))
+      .resolves.toBe('other coach scope');
     expect(reloadCreatorTeams).toHaveBeenCalledTimes(1);
     expect(reloadOtherTeams).not.toHaveBeenCalled();
+    expect(reloadCreatorScope).toHaveBeenCalledTimes(1);
+    expect(reloadOtherScope).not.toHaveBeenCalled();
   });
 
   it('returns a non-blocking warning when the stat config write fails after team creation', async () => {

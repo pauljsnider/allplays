@@ -29,7 +29,7 @@ import type { AuthUser } from './types';
 const homeSummaryTtlMs = 45 * 1000;
 const homeSecondaryTtlMs = 30 * 1000;
 const homeMaxStaleMs = 5 * 60 * 1000;
-const teamsSummaryTtlMs = 30 * 1000;
+const teamsSummaryTtlMs = 5 * 60 * 1000;
 const logger = createLogger('home');
 
 type ParentSchedulePreviewState = {
@@ -148,7 +148,7 @@ export async function loadParentSearchTeamsSummary(user: AuthUser | null): Promi
   }
 
   const scheduleScope = await loadParentScheduleScope(user);
-  if (scheduleScope.isPartial === true) {
+  if (scheduleScope.isPartial === true || scheduleScope.staffTeamsPartial === true) {
     throw toAppServiceError(
       new Error('Search team access discovery is incomplete. Try searching again.'),
       'Unable to load search teams.'
@@ -246,8 +246,15 @@ export async function loadParentTeamsSummaryBootstrap(
           // fail-closed until the complete bootstrap result is known.
           if (model.teams.length > 0) options.onPartial?.(model);
         };
+        const nativeContext = createParentHomeNativeLoadContext(user.uid);
         const [chatInboxResult, scheduleScope] = await Promise.all([
-          loadChatInbox(user, { includeLastMessages: false })
+          loadChatInbox(user, {
+            includeLastMessages: false,
+            ...(nativeContext ? {
+              nativeProfileLoader: nativeContext.loadProfile,
+              nativeManagedTeamsLoader: nativeContext.loadManagedTeams
+            } : {})
+          })
             .then(requireCompleteChatInbox)
             .then((chatInbox) => {
               availableChatTeams = chatInbox.teams || [];
@@ -258,7 +265,13 @@ export async function loadParentTeamsSummaryBootstrap(
               chatInbox: { teams: [] },
               error: toAppServiceError(error, 'Unable to load team chat.')
             })),
-          loadParentScheduleScope(user)
+          loadParentScheduleScope(user, {
+            force: options.force === true,
+            ...(nativeContext ? {
+              nativeProfileLoader: nativeContext.loadProfile,
+              nativeStaffTeamsLoader: nativeContext.loadManagedTeams
+            } : {})
+          })
             .then((scheduleScope) => {
               availableScheduleScope = scheduleScope;
               emitAvailableTeams();
@@ -269,7 +282,8 @@ export async function loadParentTeamsSummaryBootstrap(
             })
         ]);
         const hasDiscoveredTeams = scheduleScope.children.length > 0 || Boolean(scheduleScope.staffTeams?.length);
-        if (scheduleScope.isPartial === true && !hasDiscoveredTeams) {
+        const isScopePartial = scheduleScope.isPartial === true || scheduleScope.staffTeamsPartial === true;
+        if (isScopePartial && !hasDiscoveredTeams) {
           if (chatInboxResult.error) {
             throw chatInboxResult.error;
           }
@@ -311,7 +325,7 @@ export async function loadParentTeamsSummaryBootstrap(
       ttlMs: teamsSummaryTtlMs,
       force: options.force,
       persist: false,
-      shouldCache: (result) => result.scheduleScope.isPartial !== true
+      shouldCache: (result) => result.scheduleScope.isPartial !== true && result.scheduleScope.staffTeamsPartial !== true
     }
   );
 }
@@ -465,6 +479,7 @@ export async function loadParentScheduleSummary(
     () => loadParentSchedule(user, {
       hydrateDetails: false,
       expandStaffPlayers: false,
+      ...(options.force ? { force: true } : {}),
       previewParentChildren: options.previewParentChildren,
       ...(options.scheduleScope ? { parentScope: options.scheduleScope } : {}),
       ...(options.nativeContext ? {
