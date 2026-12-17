@@ -459,6 +459,17 @@ function buildLiveChatMessages(count: number) {
   }));
 }
 
+// Fixtures below are dated June 2026. Ended events close availability (#5419), so pin "now"
+// before the fixtures. Only Date is faked; timers stay real so waitFor and debounces behave normally.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('ScheduleEventDetail deferred game hub loaders', () => {
   afterEach(() => {
     cleanup();
@@ -2972,6 +2983,8 @@ describe('ScheduleEventDetail assignments', () => {
   });
 
   it('uses a single live clock ticker while sibling game-day panels stay stable', async () => {
+    // This test watches the live clock advance in real time, so it needs the real Date.
+    vi.useRealTimers();
     const setIntervalSpy = vi.spyOn(window, 'setInterval');
     const updatedAt = new Date(Date.now() - 60_000);
     const readClockSeconds = (value: string | null | undefined) => {

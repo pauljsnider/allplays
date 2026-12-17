@@ -615,8 +615,8 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const rsvpCapability = getScheduleEventRsvpCapability(selectedEvent);
   const rsvpPresentation = rsvpCapability === 'calendar_only'
     ? { label: 'Calendar only', className: 'border-gray-200 bg-gray-100 text-gray-700' }
-    : rsvpCapability === 'locked'
-      ? { label: 'Availability closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
+    : rsvpCapability === 'locked' || rsvpCapability === 'ended'
+      ? { label: rsvpCapability === 'ended' ? 'Event ended' : 'Availability closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
       : rsvpCapability === 'cancelled'
         ? { label: 'Cancelled', className: 'border-rose-200 bg-rose-50 text-rose-700' }
         : rsvpCapability === 'untracked'
@@ -898,8 +898,8 @@ function AvailabilitySection({ event, rsvp, availabilityNote, onAvailabilityNote
   const isCalendarOnly = rsvpCapability === 'calendar_only';
   const availabilityPresentation = rsvpCapability === 'calendar_only'
     ? { label: 'Calendar only', className: 'border-gray-200 bg-gray-100 text-gray-700' }
-    : rsvpCapability === 'locked'
-      ? { label: 'Closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
+    : rsvpCapability === 'locked' || rsvpCapability === 'ended'
+      ? { label: rsvpCapability === 'ended' ? 'Event ended' : 'Closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
       : rsvpCapability === 'cancelled'
         ? { label: 'Cancelled', className: 'border-rose-200 bg-rose-50 text-rose-700' }
         : rsvpCapability === 'untracked'

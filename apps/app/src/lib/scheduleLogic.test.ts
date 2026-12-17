@@ -26,6 +26,39 @@ describe('schedule RSVP capability', () => {
     expect(isScheduleEventAvailabilityNeeded(event)).toBe(canSubmit);
   });
 
+  it('closes availability once a tracked event has ended (#5419)', () => {
+    const now = new Date('2026-11-28T15:00:00.000Z');
+    const pastPractice = buildParentScheduleEvent({
+      type: 'practice',
+      date: new Date('2026-11-27T23:00:00.000Z'),
+      endDate: new Date('2026-11-28T00:30:00.000Z')
+    });
+    expect(getScheduleEventRsvpCapability(pastPractice, now)).toBe('ended');
+    expect(canSubmitScheduleEventRsvp(pastPractice, now)).toBe(false);
+    expect(isScheduleEventAvailabilityNeeded(pastPractice, now)).toBe(false);
+  });
+
+  it('keeps availability open while an event is still running', () => {
+    const start = new Date('2026-11-28T18:00:00.000Z');
+    const event = buildParentScheduleEvent({ date: start, endDate: new Date('2026-11-28T19:30:00.000Z') });
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T19:00:00.000Z'))).toBe('editable');
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T19:31:00.000Z'))).toBe('ended');
+  });
+
+  it('uses a grace window after start when an event has no end time', () => {
+    const start = new Date('2026-11-28T18:00:00.000Z');
+    const event = buildParentScheduleEvent({ date: start, endDate: null });
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T20:59:00.000Z'))).toBe('editable');
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T21:01:00.000Z'))).toBe('ended');
+  });
+
+  it('keeps more specific closed states ahead of ended', () => {
+    const now = new Date('2026-11-28T15:00:00.000Z');
+    const past = { date: new Date('2026-11-01T18:00:00.000Z') };
+    expect(getScheduleEventRsvpCapability(buildParentScheduleEvent({ ...past, isCancelled: true }), now)).toBe('cancelled');
+    expect(getScheduleEventRsvpCapability(buildParentScheduleEvent({ ...past, availabilityLocked: true }), now)).toBe('locked');
+  });
+
   it('does not mark a saved tracked response as needed', () => {
     expect(isScheduleEventAvailabilityNeeded(buildParentScheduleEvent({ myRsvp: 'going' }))).toBe(false);
   });
