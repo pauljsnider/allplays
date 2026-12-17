@@ -924,6 +924,10 @@ describe('TeamDetail', () => {
     const nextEventCard = await screen.findByRole('link', { name: /Next event/i });
     expect(nextEventCard).toHaveTextContent('Bears vs Tigers');
     expect(nextEventCard).toHaveTextContent('Main Gym');
+    // #5394: the card shows the start time, not just the date.
+    expect(nextEventCard).toHaveTextContent(
+      scheduleEvent.date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    );
     expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
     expect(screen.queryByText('Schedule is clear for now')).toBeNull();
   });
