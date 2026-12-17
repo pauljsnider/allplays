@@ -4270,7 +4270,8 @@ const autoAcceptParentInviteHandler = createAutoAcceptParentInviteHandler({
   Timestamp: FirestoreTimestamp,
   HttpsError: functions.https.HttpsError,
   normalizeFirestoreId,
-  validateCode: validateAutoAcceptParentInviteCode
+  validateCode: validateAutoAcceptParentInviteCode,
+  getAuthUserByEmail: (email) => admin.auth().getUserByEmail(email)
 });
 
 const inviteEmailOnCreateHandler = createInviteEmailOnCreateHandler({
