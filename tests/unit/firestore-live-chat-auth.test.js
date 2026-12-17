@@ -146,10 +146,10 @@ describe('firestore rules — liveChat authentication requirements', () => {
             "data.keys().hasOnly([\n                   'text', 'senderId', 'senderName', 'senderPhotoUrl', 'isAnonymous', 'createdAt'\n                 ])"
         );
         expect(liveChatValidatorBlock).toContain('data.createdAt == request.time');
-        expect(liveChatValidatorBlock).toContain('data.senderName == null');
-        expect(liveChatValidatorBlock).toContain('data.senderName.size() <= 80');
+        expect(liveChatValidatorBlock).toContain('hasCanonicalLiveChatSenderName(data)');
+        expect(rulesSource).toContain('function hasCanonicalLiveChatSenderName(data)');
         expect(liveChatValidatorBlock).toContain('hasCanonicalLiveChatSenderPhoto(data)');
-        expect(liveChatValidatorBlock).toContain("!('isAnonymous' in data) || data.isAnonymous is bool");
+        expect(liveChatValidatorBlock).toContain("!('isAnonymous' in data) || data.isAnonymous == false");
         expect(liveChatValidatorBlock).not.toContain("'ai'");
         expect(liveChatValidatorBlock).not.toContain("'aiQuestion'");
     });
@@ -211,7 +211,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('live interaction lifecycl
             projectId: 'demo-allplays',
             firestore: { rules: rulesSource }
         });
-    }, 30_000);
+    }, 60_000);
 
     beforeEach(async () => {
         await testEnv.clearFirestore();
@@ -356,6 +356,62 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('live interaction lifecycl
         await assertSucceeds(reactionWrite(firestore, 'shareable-team', 'active-game', 'shareable-reaction'));
         await assertSucceeds(chatWrite(firestore, 'private-team', 'active-game', 'private-chat'));
         await assertSucceeds(reactionWrite(firestore, 'private-team', 'active-game', 'private-reaction'));
+    });
+
+    it('binds classic liveChat senderName to the authenticated user and rejects isAnonymous=true (#5125)', async () => {
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            await setDoc(doc(context.firestore(), 'users/fan-1'), {
+                fullName: 'Casey Fan',
+                displayName: 'Casey F.',
+                email: 'fan@example.com'
+            });
+        });
+        const firestore = testEnv.authenticatedContext('fan-1', {
+            email: 'fan@example.com',
+            email_verified: true,
+            name: 'Casey Token'
+        }).firestore();
+
+        await assertFails(setDoc(doc(firestore, 'teams/shareable-team/games/active-game/liveChat/forged-name'), {
+            text: 'Official update',
+            senderId: 'fan-1',
+            senderName: 'Head Coach',
+            isAnonymous: false,
+            createdAt: serverTimestamp()
+        }));
+        await assertFails(setDoc(doc(firestore, 'teams/shareable-team/games/active-game/liveChat/forged-anon'), {
+            text: 'Go team',
+            senderId: 'fan-1',
+            senderName: 'Casey Fan',
+            isAnonymous: true,
+            createdAt: serverTimestamp()
+        }));
+
+        await assertSucceeds(setDoc(doc(firestore, 'teams/shareable-team/games/active-game/liveChat/valid-profile-name'), {
+            text: 'Go team',
+            senderId: 'fan-1',
+            senderName: 'Casey Fan',
+            isAnonymous: false,
+            createdAt: serverTimestamp()
+        }));
+        await assertSucceeds(setDoc(doc(firestore, 'teams/shareable-team/games/active-game/liveChat/valid-token-name'), {
+            text: 'Great play',
+            senderId: 'fan-1',
+            senderName: 'Casey Token',
+            createdAt: serverTimestamp()
+        }));
+        await assertSucceeds(setDoc(doc(firestore, 'teams/shareable-team/games/active-game/liveChat/valid-email-name'), {
+            text: 'Nice defense',
+            senderId: 'fan-1',
+            senderName: 'fan@example.com',
+            createdAt: serverTimestamp()
+        }));
+        await assertSucceeds(setDoc(doc(firestore, 'teams/shareable-team/games/active-game/liveChat/valid-null-name'), {
+            text: 'Cheering',
+            senderId: 'fan-1',
+            senderName: null,
+            createdAt: serverTimestamp()
+        }));
     });
 
     it('requires bounded active-game live event lists for authorized readers', async () => {
