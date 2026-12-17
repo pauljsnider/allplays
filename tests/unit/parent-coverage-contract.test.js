@@ -188,22 +188,22 @@ function validP28Contract() {
 }
 
 function validP13Contract() {
-    const save = { kind: 'role', role: 'button', name: 'Save', exact: true };
-    const remove = { kind: 'role', role: 'button', name: 'Remove image', exact: true };
+    const save = { kind: 'role', role: 'button', name: 'Save profile', exact: true };
+    const remove = { kind: 'role', role: 'button', name: 'Remove', exact: true };
     return validContract({
         workflowId: 'P13', title: catalog.workflows[12].title, actors: ['primary'],
         mutatesProduction: true, cleanupRequired: true,
         steps: [
             { action: 'expectHidden', target: remove },
             {
-                action: 'uploadSyntheticImage', target: { kind: 'label', name: 'Profile image', exact: true },
+                action: 'uploadSyntheticImage', target: { kind: 'label', name: 'Choose photo', exact: true },
                 mutationId: 'profile-image', commitMutation: true
             },
             { action: 'click', target: save, mutationId: 'profile-image' },
             { action: 'expectVisible', target: remove }
         ],
         cleanupSteps: [
-            { action: 'click', target: remove, mutationId: 'profile-image', scope: '{RUN_MARKER}' },
+            { action: 'click', target: remove, mutationId: 'profile-image' },
             { action: 'click', target: save, mutationId: 'profile-image' }
         ]
     });
@@ -281,8 +281,18 @@ describe('parent coverage contract boundary', () => {
         const image = parentCoverageAuthoringContext('P13');
         expect(image.actionConstraints.uploadSyntheticImage).toMatchObject({
             phases: ['execution'],
-            target: { kinds: ['label', 'testId'], exact: true }
+            target: { kinds: ['label'], name: 'Choose photo', exact: true }
         });
+        const p13Targets = new RegExp(
+            image.mutationTargetPatterns.primary.pattern,
+            image.mutationTargetPatterns.primary.flags
+        );
+        expect(p13Targets.test('Choose photo')).toBe(true);
+        expect(p13Targets.test('Save profile')).toBe(true);
+        expect(p13Targets.test('Remove')).toBe(true);
+        expect(p13Targets.test('Profile image')).toBe(false);
+        expect(p13Targets.test('Remove image')).toBe(false);
+        expect(image.reversibleClickInverses).toEqual([['upload', 'remove']]);
 
         const privateAi = parentCoverageAuthoringContext('P36');
         expect(privateAi.actionConstraints.uploadSyntheticImage.target).toMatchObject({
@@ -570,8 +580,8 @@ describe('parent coverage contract boundary', () => {
             actors: ['primary'],
             mutatesProduction: true,
             cleanupRequired: true,
-            steps: [{ action: 'click', target: { kind: 'role', role: 'button', name: 'Photo', exact: true }, mutationId: 'profile-photo' }],
-            cleanupSteps: [{ action: 'uploadSyntheticImage', target: { kind: 'label', name: 'Profile image', exact: true }, mutationId: 'profile-photo' }]
+            steps: [{ action: 'click', target: { kind: 'role', role: 'button', name: 'Save profile', exact: true }, mutationId: 'profile-photo' }],
+            cleanupSteps: [{ action: 'uploadSyntheticImage', target: { kind: 'label', name: 'Choose photo', exact: true }, mutationId: 'profile-photo' }]
         });
         expect(() => validateContract(reversible, catalog, 'P13')).toThrow(/cleanup action uploadSyntheticImage is not allowed/);
     });
