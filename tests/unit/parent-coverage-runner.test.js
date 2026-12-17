@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import {
     createParentCoverageMutationTracker,
+    clickAndExpectDownload,
     clickAndExpectGoogleAuth,
     executeParentCoverageCleanup,
     resolveParentCoverageInvite
@@ -198,5 +199,42 @@ describe('parent coverage cleanup execution', () => {
         expect(runnerSource).toContain('PARENT_CENSUS_REDEMPTION_TEAM_ID');
         expect(runnerSource).toContain('PARENT_CENSUS_REDEMPTION_PLAYER_ID');
         expect(runnerSource).toContain('redemptionTeamId === variables.TEAM_ID');
+    });
+
+    it('handles P32 same-origin certificates.html popup PNG downloads and rejects untrusted popups', async () => {
+        const page = new EventEmitter();
+        const cancel = vi.fn().mockResolvedValue(undefined);
+        const close = vi.fn().mockResolvedValue(undefined);
+        const popup = {
+            waitForLoadState: vi.fn().mockResolvedValue(undefined),
+            url: () => 'https://allplays.ai/certificates.html#teamId=t1&certificateId=c1',
+            getByRole: vi.fn(() => ({ click: vi.fn().mockResolvedValue(undefined) })),
+            waitForEvent: vi.fn().mockResolvedValue({ suggestedFilename: () => 'award.png', cancel }),
+            close
+        };
+        await expect(clickAndExpectDownload(page, {
+            click: () => page.emit('popup', popup)
+        }, {
+            appBaseUrl: 'https://allplays.ai/app/',
+            workflowId: 'P32',
+            timeout: 50
+        })).resolves.toBeUndefined();
+        expect(popup.getByRole).toHaveBeenCalledWith('button', { name: 'PNG', exact: true });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(close).toHaveBeenCalledOnce();
+
+        const badPopup = {
+            waitForLoadState: vi.fn().mockResolvedValue(undefined),
+            url: () => 'https://evil.example/certificates.html',
+            close: vi.fn().mockResolvedValue(undefined)
+        };
+        await expect(clickAndExpectDownload(page, {
+            click: () => page.emit('popup', badPopup)
+        }, {
+            appBaseUrl: 'https://allplays.ai/app/',
+            workflowId: 'P32',
+            timeout: 50
+        })).rejects.toThrow(/allowlisted certificates viewer/);
+        expect(badPopup.close).toHaveBeenCalledOnce();
     });
 });
