@@ -4634,24 +4634,25 @@ service cloud.firestore {
 
         // Parent packet completion check-ins
         match /packetCompletions/{completionId} {
-          allow read: if isTeamOwnerOrAdmin(teamId) || isParentForTeam(teamId);
-          allow create: if isTeamOwnerOrAdmin(teamId) ||
-                           (isParentForTeam(teamId) &&
-                            request.resource.data.parentUserId == request.auth.uid &&
-                            completionId == request.auth.uid + "__" + request.resource.data.childId &&
-                            isParentForPlayer(teamId, request.resource.data.childId));
-          allow update: if isTeamOwnerOrAdmin(teamId) ||
-                           (isParentForTeam(teamId) &&
-                            resource.data.parentUserId == request.auth.uid &&
-                            request.resource.data.parentUserId == request.auth.uid &&
-                            resource.data.childId == request.resource.data.childId &&
-                            completionId == request.auth.uid + "__" + request.resource.data.childId &&
-                            isParentForPlayer(teamId, request.resource.data.childId));
-          allow delete: if isTeamOwnerOrAdmin(teamId) ||
-                           (isParentForTeam(teamId) &&
-                            resource.data.parentUserId == request.auth.uid &&
-                            completionId == request.auth.uid + "__" + resource.data.childId &&
-                            isParentForPlayer(teamId, resource.data.childId));
+          function isOwnCompletion(d) {
+            return isParentForTeam(teamId) &&
+                   d.parentUserId == request.auth.uid &&
+                   completionId == request.auth.uid + "__" + d.childId &&
+                   isParentForPlayer(teamId, d.childId);
+          }
+          function noPlaybackClaims(d) {
+            return !d.keys().hasAny(['verifiedPlayback', 'playbackVerified', 'videoWatchCompleted']);
+          }
+          allow get: if isTeamOwnerOrAdmin(teamId) || isOwnCompletion(resource.data);
+          allow list: if isTeamOwnerOrAdmin(teamId) || isParentForTeam(teamId);
+          allow create: if noPlaybackClaims(request.resource.data) &&
+                           (isTeamOwnerOrAdmin(teamId) || isOwnCompletion(request.resource.data));
+          allow update: if noPlaybackClaims(request.resource.data) &&
+                           (isTeamOwnerOrAdmin(teamId) ||
+                            (isOwnCompletion(resource.data) &&
+                             isOwnCompletion(request.resource.data) &&
+                             resource.data.childId == request.resource.data.childId));
+          allow delete: if isTeamOwnerOrAdmin(teamId) || isOwnCompletion(resource.data);
         }
       }
 
@@ -4911,6 +4912,21 @@ service cloud.firestore {
                        request.resource.data.expiresAt > request.time;
       allow delete: if isVerifiedForSensitiveWrite() &&
                        (resource.data.ownerUserId == request.auth.uid || isGlobalAdmin());
+    }
+
+    // Resource packet assignments, tasks, evidence, outbox, actor indexes, and
+    // deletion barriers are strictly server-only; every read and write must
+    // pass through the exact team/player authorization boundary in Functions.
+    match /resourcePacketTeams/{teamId}/{subpath=**} {
+      allow read, write: if false;
+    }
+
+    match /resourcePacketActors/{actorUid}/{subpath=**} {
+      allow read, write: if false;
+    }
+
+    match /resourcePacketAccountBarriers/{barrierId} {
+      allow read, write: if false;
     }
 
     // Deny all other paths
