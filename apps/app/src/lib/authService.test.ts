@@ -1657,6 +1657,33 @@ describe('signInWithGoogleAccount invite redemption', () => {
     expect(legacyAuthMocks.rollbackParentInviteRedemption).not.toHaveBeenCalled();
     expect(deleteUser).not.toHaveBeenCalled();
   });
+
+  it.each(['auth/popup-closed-by-user', 'auth/cancelled-popup-request'])(
+    'does not redirect the page when Google popup sign-in ends with %s',
+    async (code) => {
+      const popupError = Object.assign(new Error(`Popup ended (${code})`), { code });
+      signInWithPopupMock.mockRejectedValue(popupError);
+
+      await expect(signInWithGoogleAccount('ACT12345')).rejects.toBe(popupError);
+
+      expect(signInWithRedirectMock).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem('pendingActivationCode')).toBeNull();
+    }
+  );
+
+  it.each(['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment'])(
+    'falls back to signInWithRedirect when Google popup fails with %s',
+    async (code) => {
+      const popupError = Object.assign(new Error(`Popup unavailable (${code})`), { code });
+      signInWithPopupMock.mockRejectedValue(popupError);
+      signInWithRedirectMock.mockResolvedValue(undefined);
+
+      await expect(signInWithGoogleAccount('ACT12345')).resolves.toBeNull();
+
+      expect(signInWithRedirectMock).toHaveBeenCalledOnce();
+      expect(window.sessionStorage.getItem('pendingActivationCode')).toBe('ACT12345');
+    }
+  );
 });
 
 function installTestLocalStorage() {
