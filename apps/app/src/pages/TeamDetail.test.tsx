@@ -532,6 +532,43 @@ describe('TeamDetail', () => {
     });
   });
 
+  it('labels a schedule row with its tracker config even when the team model has not seen the game yet (#5367)', () => {
+    const newGame = {
+      eventKey: 'team-1:game-new',
+      id: 'game-new',
+      teamId: 'team-1',
+      teamName: 'Bears',
+      type: 'game',
+      title: '',
+      date: new Date('2099-11-27T00:30:00.000Z'),
+      location: 'Main Gym',
+      opponent: 'Tigers',
+      childId: 'player-1',
+      childName: 'Avery',
+      isDbGame: true,
+      isCancelled: false,
+      status: 'scheduled',
+      statTrackerConfigId: 'config-basketball',
+      assignments: [],
+      openAssignmentCount: 0
+    } as any;
+    const configs = [{ id: 'config-basketball', name: 'Basketball Standard', baseType: 'basketball', isBasketball: true }];
+
+    const [row] = buildTeamSchedulePreviewEvents([newGame], [], 'team-1', Date.now(), { statTrackerConfigs: configs });
+    expect(row).toMatchObject({
+      statTrackerConfigId: 'config-basketball',
+      statTrackerConfigLabel: 'Basketball Standard',
+      statTrackerConfigExists: true,
+      statTrackerConfigIsBasketball: true
+    });
+
+    const [rowWithoutConfigs] = buildTeamSchedulePreviewEvents([newGame], [], 'team-1');
+    expect(rowWithoutConfigs.statTrackerConfigLabel).toBe('Tracker config assigned');
+
+    const [unassigned] = buildTeamSchedulePreviewEvents([{ ...newGame, statTrackerConfigId: '' }], [], 'team-1', Date.now(), { statTrackerConfigs: configs });
+    expect(unassigned.statTrackerConfigLabel).toBe('No config assigned');
+  });
+
   it.each([false, true])('does not revive a stale bootstrap game after a dated observation (cancelled=%s)', (cancelled) => {
     const date = new Date(Date.now() + 86400000);
     const oldGame = { ...createTeamDetailEvent({ id: 'stable-game', title: 'Old bootstrap game', date, isDbGame: true }), isDbGame: undefined };
