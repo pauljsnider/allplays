@@ -291,6 +291,7 @@ const {
   buildRegistrationPaymentReminderMailDocId,
   buildRegistrationPaymentReminderMessage,
   buildRegistrationPaymentRetryUrl,
+  sanitizeRegistrationPaymentRetryUrl,
   shouldStopRegistrationPaymentReminders
 } = require('./registration-payment-reminders-core.cjs');
 const {
@@ -2965,17 +2966,26 @@ function buildRegistrationReminderMailJob({
   registration = {},
   form = {},
   retryUrl = '',
+  appUrl = '',
   reminderLabel,
   metadata = {}
 } = {}) {
   const programName = registration.programName || form.programName || form.title || form.name || 'Program registration';
   const amountDueCents = getRegistrationCheckoutAmountCents(registration);
   const currency = registration.currency || 'USD';
+  const configuredAppUrl = appUrl || getStripeConfig().appUrl;
+  const safeRetryUrl = sanitizeRegistrationPaymentRetryUrl(retryUrl, configuredAppUrl, {
+    teamId: metadata.teamId,
+    formId: metadata.formId
+  });
   const message = buildRegistrationPaymentReminderMessage({
     programName,
     amountDueCents,
     currency,
-    retryUrl,
+    retryUrl: safeRetryUrl,
+    appUrl: configuredAppUrl,
+    teamId: metadata.teamId,
+    formId: metadata.formId,
     reminderLabel
   });
   return {
@@ -2990,7 +3000,7 @@ function buildRegistrationReminderMailJob({
       reminderKind: metadata.reminderKind,
       reminderNumber: metadata.reminderNumber,
       stripeEventId: metadata.stripeEventId || null,
-      retryUrl,
+      retryUrl: safeRetryUrl,
       amountDueCents,
       currency
     }
@@ -3055,7 +3065,7 @@ async function processDueRegistrationFailedPaymentReminder(docSnap, { now, nowIs
       teamId: registration.teamId,
       formId: registration.formId,
       registrationId: registration.id || registrationRef.id,
-      checkoutAttemptToken: registration.checkoutAttemptToken || ''
+      publicCheckoutCapability: String(checkoutAttempt.publicCheckoutCapability || '').trim()
     };
     const mailDocId = buildRegistrationPaymentReminderMailDocId({
       teamId: registration.teamId,
@@ -3064,10 +3074,17 @@ async function processDueRegistrationFailedPaymentReminder(docSnap, { now, nowIs
       eventId: reminder.lastEventId || 'manual',
       sequence: `followup_${reminderNumber}`
     });
-    const legacyRetryUrl = String(reminder.retryUrl || '').trim();
-    const retryUrl = String(checkoutAttempt.paymentRetryUrl || '').trim()
-      || legacyRetryUrl
-      || buildRegistrationPaymentRetryUrl(appUrl, registrationInput);
+    // Source retry links strictly from server-only checkoutAttempts/current;
+    // never trust or copy paymentReminder.retryUrl from the registration doc.
+    const rawAttemptRetryUrl = String(checkoutAttempt.paymentRetryUrl || '').trim();
+    const retryUrl = sanitizeRegistrationPaymentRetryUrl(rawAttemptRetryUrl, appUrl, {
+      teamId: registration.teamId,
+      formId: registration.formId
+    }) || sanitizeRegistrationPaymentRetryUrl(
+      buildRegistrationPaymentRetryUrl(appUrl, registrationInput),
+      appUrl,
+      { teamId: registration.teamId, formId: registration.formId }
+    );
     const form = {
       programName: registration.programName || 'Program registration'
     };
@@ -3075,6 +3092,7 @@ async function processDueRegistrationFailedPaymentReminder(docSnap, { now, nowIs
       registration,
       form,
       retryUrl,
+      appUrl,
       reminderLabel: 'Your registration payment is still due.',
       metadata: {
         recipientEmail,
@@ -3088,7 +3106,7 @@ async function processDueRegistrationFailedPaymentReminder(docSnap, { now, nowIs
     });
 
     transaction.set(buildRegistrationReminderMailRef(mailDocId), mailJob);
-    if (retryUrl && (!checkoutAttempt.paymentRetryUrl || legacyRetryUrl)) {
+    if (retryUrl && !rawAttemptRetryUrl) {
       transaction.set(checkoutAttemptRef, {
         paymentRetryUrl: retryUrl,
         updatedAt: admin.firestore.FieldValue.serverTimestamp()
@@ -8296,6 +8314,7 @@ exports.stripeTeamPassWebhook = functions.https.onRequest(async (req, res) => {
                 registration,
                 form,
                 retryUrl,
+                appUrl,
                 reminderLabel: 'We could not process your registration payment.',
                 metadata: {
                   recipientEmail,
