@@ -772,50 +772,58 @@ export type LineupDraftPreviewResult = {
   gamePlan: Record<string, any> | null;
 };
 
-function getGoingPlayerIdsFromRsvps(players: any[], rsvps: any[]) {
+function buildLineupPlayersWithRsvpStatus(players: any[], rsvps: any[]): {
+  availablePlayers: AutoFilledLineupPlayer[];
+  goingPlayers: AutoFilledLineupPlayer[];
+} {
+  const activePlayers = (Array.isArray(players) ? players : []).filter(isActiveRosterPlayer);
   const playerIdsByParentUserId = new Map<string, string[]>();
-  (Array.isArray(players) ? players : [])
-    .filter(isActiveRosterPlayer)
-    .forEach((player) => {
-      const playerId = compactString(player?.id);
-      if (!playerId) return;
-      getPlayerParentUserIds(player).forEach((userId) => {
-        playerIdsByParentUserId.set(userId, [...(playerIdsByParentUserId.get(userId) || []), playerId]);
-      });
+  activePlayers.forEach((player) => {
+    const playerId = compactString(player?.id);
+    if (!playerId) return;
+    getPlayerParentUserIds(player).forEach((userId) => {
+      playerIdsByParentUserId.set(userId, [...(playerIdsByParentUserId.get(userId) || []), playerId]);
     });
+  });
 
   const breakdown = buildGameDayRsvpBreakdown({
-    players,
+    players: activePlayers,
     rsvps,
     fallbackByUser: playerIdsByParentUserId
   });
-  return new Set<string>((breakdown.grouped.going || [])
-    .map((row) => compactString(row?.playerId))
-    .filter(Boolean));
-}
 
-function getGoingLineupPlayers(players: any[], rsvps: any[]): AutoFilledLineupPlayer[] {
-  const goingPlayerIds = getGoingPlayerIdsFromRsvps(players, rsvps);
-  if (!goingPlayerIds.size) return [];
-  return (Array.isArray(players) ? players : [])
-    .filter(isActiveRosterPlayer)
-    .map((player: any) => ({
-      id: compactString(player?.id),
-      name: normalizePlayerName(player),
-      number: normalizePlayerNumber(player) || null
-    }))
-    .filter((player) => player.id && goingPlayerIds.has(player.id));
-}
+  const statusByPlayerId = new Map<string, 'going' | 'maybe' | 'not_going' | 'not_responded'>();
+  (breakdown?.grouped?.not_responded || []).forEach((row) => {
+    const playerId = compactString(row?.playerId);
+    if (playerId) statusByPlayerId.set(playerId, 'not_responded');
+  });
+  (breakdown?.grouped?.not_going || []).forEach((row) => {
+    const playerId = compactString(row?.playerId);
+    if (playerId) statusByPlayerId.set(playerId, 'not_going');
+  });
+  (breakdown?.grouped?.maybe || []).forEach((row) => {
+    const playerId = compactString(row?.playerId);
+    if (playerId) statusByPlayerId.set(playerId, 'maybe');
+  });
+  (breakdown?.grouped?.going || []).forEach((row) => {
+    const playerId = compactString(row?.playerId);
+    if (playerId) statusByPlayerId.set(playerId, 'going');
+  });
 
-function getAvailableLineupPlayers(players: any[]): AutoFilledLineupPlayer[] {
-  return (Array.isArray(players) ? players : [])
-    .filter(isActiveRosterPlayer)
-    .map((player: any) => ({
-      id: compactString(player?.id),
-      name: normalizePlayerName(player),
-      number: normalizePlayerNumber(player) || null
-    }))
+  const availablePlayers: AutoFilledLineupPlayer[] = activePlayers
+    .map((player: any) => {
+      const id = compactString(player?.id);
+      return {
+        id,
+        name: normalizePlayerName(player),
+        number: normalizePlayerNumber(player) || null,
+        rsvpStatus: statusByPlayerId.get(id) || 'not_responded'
+      };
+    })
     .filter((player) => player.id);
+
+  const goingPlayers = availablePlayers.filter((player) => player.rsvpStatus === 'going');
+  return { availablePlayers, goingPlayers };
 }
 
 function hasLineupAssignments(gamePlan: Record<string, any> | null | undefined) {
@@ -914,7 +922,8 @@ export async function loadAutoFilledLineupDraftPreviewForApp(event: ParentSchedu
     loadPlayers(event.teamId),
     loadRsvps(event.teamId, event.id)
   ]);
-  return buildLineupDraftPreview(lineupModule, formationId, getAvailableLineupPlayers(players), getGoingLineupPlayers(players, rsvps), event.gamePlan || {});
+  const { availablePlayers, goingPlayers } = buildLineupPlayersWithRsvpStatus(players, rsvps);
+  return buildLineupDraftPreview(lineupModule, formationId, availablePlayers, goingPlayers, event.gamePlan || {});
 }
 
 export async function saveScheduledGameLineupDraftForApp(
@@ -929,8 +938,7 @@ export async function saveScheduledGameLineupDraftForApp(
     loadPlayers(event.teamId),
     loadRsvps(event.teamId, event.id)
   ]);
-  const availablePlayers = getAvailableLineupPlayers(players);
-  const goingPlayers = getGoingLineupPlayers(players, rsvps);
+  const { availablePlayers, goingPlayers } = buildLineupPlayersWithRsvpStatus(players, rsvps);
   const hasLineupOverride = Boolean(options && Object.prototype.hasOwnProperty.call(options, 'lineups'));
   const overrideLineups = hasLineupOverride && options?.lineups && typeof options.lineups === 'object'
     ? normalizeLineupAssignments(options.lineups)

@@ -2813,6 +2813,10 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
     lineupBuilderModule ? lineupBuilderModule.buildLineupEditorPlayers(preview?.availablePlayers || [], preview?.goingPlayers || []) : []
   ), [lineupBuilderModule, preview?.availablePlayers, preview?.goingPlayers]);
   const playerById = useMemo(() => new Map(editorPlayers.map((player) => [player.id, player])), [editorPlayers]);
+  const staleAssignments = useMemo(() => (
+    lineupBuilderModule ? lineupBuilderModule.findStaleLineupAssignments(formationId, draftLineups, editorPlayers) : []
+  ), [lineupBuilderModule, formationId, draftLineups, editorPlayers]);
+  const staleSlotMap = useMemo(() => new Map(staleAssignments.map((item) => [item.slotKey, item])), [staleAssignments]);
   const hasSavedDraft = gameDayService?.hasLineupDraft(preview?.gamePlan ?? event.gamePlan) || false;
   const hasDraft = Object.keys(draftLineups).length > 0 || (!dirtyRef.current && hasSavedDraft);
   const statusCopy = gameDayService?.getLineupPublishStatus(event.gamePlan) || null;
@@ -3053,6 +3057,14 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
             <div className="mt-3 flex flex-wrap gap-2">
               {editorPlayers.map((player) => {
                 const selected = selectedPlayerId === player.id;
+                const rsvpLabel = lineupBuilderModule?.getLineupPlayerRsvpLabel(player.rsvpStatus) || (player.availability === 'going' ? 'Going' : 'No response');
+                const badgeClassName = player.rsvpStatus === 'going'
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : player.rsvpStatus === 'maybe'
+                    ? 'bg-amber-100 text-amber-800'
+                    : player.rsvpStatus === 'not_going'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-gray-100 text-gray-600';
                 return (
                   <button
                     key={player.id}
@@ -3062,15 +3074,38 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
                     onClick={() => setSelectedPlayerId(selected ? '' : player.id)}
                     className={`rounded-full border px-3 py-2 text-xs font-black ${selected ? 'border-primary-300 bg-primary-50 text-primary-700' : 'border-gray-200 bg-white text-gray-700'}`}
                   >
-                    {player.number ? `#${player.number} ` : ''}{player.name}
-                    <span className={`ml-2 rounded-full px-2 py-0.5 text-[10px] ${player.availability === 'going' ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-100 text-gray-500'}`}>
-                      {player.availability === 'going' ? 'Going' : 'Roster'}
+                    {player.number ? `#${player.number} ` : ''}{player.name}{' '}
+                    <span className={`ml-2 rounded-full px-2 py-0.5 text-[10px] ${badgeClassName}`}>
+                      {rsvpLabel}
                     </span>
                   </button>
                 );
               })}
             </div>
           </div>
+          {staleAssignments.length ? (
+            <div
+              role="status"
+              data-testid="lineup-stale-warning"
+              className="mt-3 rounded-2xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+            >
+              <div className="text-xs font-black uppercase tracking-[0.04em] text-amber-800">
+                Lineup availability warning
+              </div>
+              <div className="mt-1 font-semibold">
+                {staleAssignments.length === 1
+                  ? '1 assigned slot includes a player not marked Going. Replace them or keep the manual override before saving or publishing.'
+                  : `${staleAssignments.length} assigned slots include players not marked Going. Replace them or keep the manual overrides before saving or publishing.`}
+              </div>
+              <ul className="mt-2 space-y-1 text-xs font-semibold text-amber-900">
+                {staleAssignments.map((item) => (
+                  <li key={item.slotKey}>
+                    {item.playerNumber ? `#${item.playerNumber} ` : ''}{item.playerName} — {item.period} {item.positionName} ({item.rsvpLabel})
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           <div className="mt-3 overflow-x-auto rounded-2xl border border-white/80 bg-white p-3">
             <table className="min-w-full border-separate border-spacing-2">
               <thead>
@@ -3086,13 +3121,19 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
                     {lineupPeriods.map((period) => {
                       const slotKey = lineupBuilderModule?.getLineupSlotKey(period, position.id) || `${period}-${position.id}`;
                       const player = playerById.get(draftLineups[slotKey] || '');
+                      const staleItem = staleSlotMap.get(slotKey);
                       return (
                         <td key={slotKey}>
                           <button
                             type="button"
                             aria-label={`${period} ${position.name}`}
                             data-testid={`lineup-slot-${slotKey}`}
-                            className="min-h-20 w-full min-w-28 rounded-2xl border border-gray-200 bg-gray-50 px-3 py-2 text-left shadow-sm"
+                            data-stale-assignment={staleItem ? 'true' : undefined}
+                            className={`min-h-20 w-full min-w-28 rounded-2xl border px-3 py-2 text-left shadow-sm ${
+                              staleItem
+                                ? 'border-amber-300 bg-amber-50/80'
+                                : 'border-gray-200 bg-gray-50'
+                            }`}
                             onClick={() => applySelectedPlayerToSlot(slotKey)}
                             onDoubleClick={() => lineupBuilderModule ? updateDraft(lineupBuilderModule.clearLineupPlayer(draftLineups, slotKey)) : undefined}
                             onDragOver={(dragEvent) => dragEvent.preventDefault()}
@@ -3119,6 +3160,17 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
                                 className="mt-1 rounded-xl bg-white px-2 py-2"
                               >
                                 <div className="text-sm font-black text-gray-950">{player.number ? `#${player.number} ` : ''}{player.name}</div>
+                                {staleItem ? (
+                                  <div className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-black ${
+                                    staleItem.rsvpStatus === 'not_going'
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : staleItem.rsvpStatus === 'maybe'
+                                        ? 'bg-amber-100 text-amber-800'
+                                        : 'bg-gray-100 text-gray-600'
+                                  }`}>
+                                    {staleItem.rsvpLabel}
+                                  </div>
+                                ) : null}
                                 <div className="mt-1 text-[11px] font-semibold text-gray-500">Double tap to clear</div>
                               </div>
                             ) : (
