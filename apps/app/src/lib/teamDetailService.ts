@@ -3119,7 +3119,7 @@ export async function loadParentTeamDetail(
       ].filter((config): config is Record<string, any> => Boolean(config))
     : configs;
 
-  const overviewSchedule = await loadTeamDetailOverviewSchedule(teamId, cleanString(team?.name) || teamId, accessUser).catch((error) => {
+  const overviewSchedule = await fetchTeamDetailOverviewSchedule(teamId, cleanString(team?.name) || teamId, accessUser).catch((error) => {
     logger.warn('Unable to merge imported calendar events into team overview.', {
       operation: 'team-overview-schedule-load',
       teamId,
@@ -3153,9 +3153,47 @@ export async function loadParentTeamDetail(
   });
 }
 
-async function loadTeamDetailOverviewSchedule(teamId: string, teamName: string, user: AuthUser | null) {
+export type TeamDetailOverviewSchedulePayload = {
+  upcomingEvents: TeamDetailEvent[];
+  recentResults: TeamDetailEvent[];
+  nextEvent: TeamDetailEvent | null;
+};
+
+async function fetchTeamDetailOverviewSchedule(teamId: string, teamName: string, user: AuthUser | null) {
   const { loadTeamOverviewSchedule } = await import('./scheduleService');
   return withTimeout(loadTeamOverviewSchedule(teamId, teamName, user), 'Optional team calendar', optionalCalendarTimeoutMs);
+}
+
+export async function loadTeamDetailOverviewSchedule(
+  teamId: string,
+  user: AuthUser | null,
+  options: { teamName?: string } = {}
+): Promise<TeamDetailOverviewSchedulePayload | null> {
+  const normalizedTeamId = cleanString(teamId);
+  if (!normalizedTeamId || !user?.uid) return null;
+
+  const cachedBase = teamDetailBaseSnapshotCache.get(normalizedTeamId);
+  const accessUser = await hydrateTeamDetailAccessUser(user, normalizedTeamId, cachedBase?.players || []);
+  if (!accessUser?.uid) return null;
+
+  const teamName = cleanString(options.teamName || cachedBase?.team?.name) || normalizedTeamId;
+  const overviewSchedule = await fetchTeamDetailOverviewSchedule(normalizedTeamId, teamName, accessUser).catch((error) => {
+    logger.warn('Unable to merge imported calendar events into team overview.', {
+      operation: 'team-overview-schedule-load',
+      teamId: normalizedTeamId,
+      error
+    });
+    return null;
+  });
+
+  if (!overviewSchedule) return null;
+
+  const normalizedEvents = normalizeEvents(mergeTeamScheduleSources([], overviewSchedule));
+  return {
+    upcomingEvents: normalizedEvents.upcoming,
+    recentResults: normalizedEvents.recent,
+    nextEvent: normalizedEvents.upcoming[0] || null
+  };
 }
 
 export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUser | null, options: { includeOverviewSchedule?: boolean } = {}): Promise<TeamDetailModel> {
@@ -3168,7 +3206,7 @@ export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUs
 
   const accessUser = await hydrateTeamDetailAccessUser(user, teamId, players);
   const linkedPlayerIds = getLinkedPlayerIds(accessUser, teamId, players);
-  const overviewSchedule = options.includeOverviewSchedule === false ? null : await loadTeamDetailOverviewSchedule(teamId, cleanString(team?.name) || teamId, accessUser).catch((error) => {
+  const overviewSchedule = options.includeOverviewSchedule === false ? null : await fetchTeamDetailOverviewSchedule(teamId, cleanString(team?.name) || teamId, accessUser).catch((error) => {
     logger.warn('Unable to merge imported calendar events into team overview.', {
       operation: 'team-overview-schedule-load',
       teamId,

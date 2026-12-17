@@ -386,6 +386,10 @@ async function mockSearchModules(page) {
                     return loadParentTeamDetail(teamId);
                 }
 
+                export async function loadTeamDetailOverviewSchedule() {
+                    return null;
+                }
+
                 export async function loadParentTeamDetail(teamId) {
                     const isRockets = teamId === 'team-2';
                     return {
