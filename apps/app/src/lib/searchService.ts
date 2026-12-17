@@ -880,7 +880,7 @@ async function loadStreamVolunteerSearchTeams(user: AuthUser): Promise<AppSearch
       where('teamPermissions.streaming.memberIds', 'array-contains', uid)
     )));
   }
-  if (email) {
+  if (email && user?.emailVerified === true) {
     teamQueries.push(getDocs(query(
       teamsRef,
       where('streamVolunteerEmails', 'array-contains', email)
@@ -994,7 +994,7 @@ function canUserDiscoverTeamViaSelectedStreaming(team: AppSearchTeam, user: Auth
   }
 
   const legacyMode = normalizeAccessMode(team.streamAccessMode);
-  if ((legacyMode === 'selected' || legacyMode === 'selected_volunteers') && email) {
+  if ((legacyMode === 'selected' || legacyMode === 'selected_volunteers') && email && user.emailVerified === true) {
     const volunteerEmails = (team.streamVolunteerEmails || [])
       .map((entry) => cleanString(entry).toLowerCase())
       .filter(Boolean);
