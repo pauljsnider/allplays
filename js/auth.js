@@ -12,7 +12,7 @@ import {
     signInWithEmailLink,
     updatePassword
 } from './firebase.js?v=4433197';
-import { validateAccessCode, markAccessCodeAsUsed, updateUserProfile, redeemParentInvite, redeemHouseholdInvite, redeemCoParentInvite, redeemFriendInvite, rollbackParentInviteRedemption, getUserProfile, getUserTeams, getTeam, listMyParentMembershipRequests, normalizeParentScopeLinks } from './db.js?v=4433217';
+import { validateAccessCode, markAccessCodeAsUsed, updateUserProfile, redeemParentInvite, redeemHouseholdInvite, redeemCoParentInvite, redeemFriendInvite, rollbackParentInviteRedemption, getUserProfile, getUserTeams, getTeam, listMyParentMembershipRequests, normalizeParentScopeLinks } from './db.js?v=4433218';
 import { executeEmailPasswordSignup } from './signup-flow.js?v=16';
 import { redeemAdminInviteAcceptance, redeemAdminInviteAtomically } from './admin-invite.js?v=14';
 import { mergeApprovedParentMembershipRequests } from './parent-membership-utils.js?v=3';
@@ -24,10 +24,21 @@ import {
 } from './auth-email.js?v=10';
 import { loadAuthProfileViaRest } from './auth-profile-rest.js?v=2';
 import { raceFirstSuccessfulRead } from './hedged-read.js?v=1';
+import {
+    applyHydratedAuthState,
+    buildAuthSessionSnapshot,
+    clearAuthSessionSnapshot,
+    extractProfileAuthState,
+    getAuthStateFingerprint,
+    getProfileStateFingerprint,
+    readAuthSessionSnapshot,
+    writeAuthSessionSnapshot
+} from './auth-session-cache.js?v=1';
 
 const AUTH_PROFILE_REST_HEDGE_DELAY_MS = 750;
 const AUTH_PROFILE_PRIMARY_TIMEOUT_MS = 8000;
 const AUTH_ACCESS_ENRICHMENT_TIMEOUT_MS = 1500;
+const inFlightProfileReads = new WeakMap();
 
 async function loadAuthProfile(user) {
     const result = await raceFirstSuccessfulRead({
@@ -45,6 +56,47 @@ async function loadAuthProfile(user) {
         console.warn('[auth] Loaded profile through authenticated REST after the SDK read was slow.');
     }
     return result.value;
+}
+
+function loadAuthProfileCoalesced(user) {
+    if (!user || typeof user !== 'object') {
+        return loadAuthProfile(user);
+    }
+    const existing = inFlightProfileReads.get(user);
+    if (existing) return existing;
+    const promise = loadAuthProfile(user).finally(() => {
+        if (inFlightProfileReads.get(user) === promise) {
+            inFlightProfileReads.delete(user);
+        }
+    });
+    inFlightProfileReads.set(user, promise);
+    return promise;
+}
+
+function runParentScopeAutoMigration(uid, profile) {
+    if (!profile || (!Array.isArray(profile.parentOf) && !Array.isArray(profile.parentTeamIds) && !Array.isArray(profile.parentPlayerKeys))) {
+        return;
+    }
+    const currentTeamIds = (profile.parentTeamIds || []).slice().sort();
+    const currentParentPlayerKeys = (profile.parentPlayerKeys || []).slice().sort();
+    normalizeParentScopeLinks(profile.parentOf || [])
+        .then((normalizedParentScope) => {
+            const expectedTeamIds = normalizedParentScope.parentTeamIds.slice().sort();
+            const expectedParentPlayerKeys = normalizedParentScope.parentPlayerKeys.slice().sort();
+            if (JSON.stringify(expectedTeamIds) === JSON.stringify(currentTeamIds) &&
+                JSON.stringify(expectedParentPlayerKeys) === JSON.stringify(currentParentPlayerKeys)) {
+                return null;
+            }
+            return Promise.resolve(updateUserProfile(uid, {
+                parentTeamIds: expectedTeamIds,
+                parentPlayerKeys: expectedParentPlayerKeys
+            })).then(() => console.log('[auth] Auto-migrated parentTeamIds/parentPlayerKeys for user'));
+        })
+        .catch((err) => console.warn('[auth] Failed to auto-migrate parent parent scope fields:', err));
+}
+
+export function clearAuthSessionCache() {
+    clearAuthSessionSnapshot();
 }
 
 function trackSettlement(promise) {
@@ -72,6 +124,7 @@ async function waitForAccessEnrichment(tasks) {
 }
 
 async function cleanupFailedNewUser(user, context, options = {}) {
+    clearAuthSessionSnapshot();
     const activationCode = String(options.activationCode || '').trim().toUpperCase();
     if (user?.uid && activationCode) {
         try {
@@ -200,6 +253,7 @@ async function linkFriendInviteOrRollback(user, friendInviteCode) {
 }
 
 export async function login(email, password) {
+    clearAuthSessionSnapshot();
     const userCredential = await signInWithEmailAndPassword(auth, email, password);
 
     // Keep the successful authentication response off the profile/projection
@@ -222,6 +276,7 @@ export async function login(email, password) {
 }
 
 export async function signup(email, password, activationCode) {
+    clearAuthSessionSnapshot();
     return executeEmailPasswordSignup({
         email,
         password,
@@ -293,12 +348,9 @@ function clearPendingActivationCode() {
     }
 }
 
-function getStringArray(value) {
-    return Array.isArray(value) ? value.filter((item) => typeof item === 'string') : undefined;
-}
-
 // Shared function to process Google auth result (used by both popup and redirect flows)
 async function processGoogleAuthResult(result, activationCode = null) {
+    clearAuthSessionSnapshot();
     console.log('[Google Auth] Processing result for user:', result.user.email);
 
     // Check if this is a new user (first time signing in)
@@ -504,8 +556,13 @@ export async function handleGoogleRedirectResult() {
     return await processGoogleAuthResult(result);
 }
 
-export function logout() {
-    return signOut(auth);
+export async function logout() {
+    clearAuthSessionSnapshot();
+    try {
+        return await signOut(auth);
+    } finally {
+        clearAuthSessionSnapshot();
+    }
 }
 
 export function requireAuth() {
@@ -536,7 +593,12 @@ export function getRedirectUrl(user) {
 }
 
 export function checkAuth(callback, options = {}) {
-    const { skipEmailVerificationCheck = true } = options;
+    const {
+        skipEmailVerificationCheck = true,
+        // Cached delivery can invoke the callback again when roles change.
+        // Only views that reconcile a second delivery should opt in.
+        useSessionCache = false
+    } = options;
     let active = true;
     let authGeneration = 0;
 
@@ -544,154 +606,270 @@ export function checkAuth(callback, options = {}) {
         const generation = ++authGeneration;
         let initialCallbackDelivered = false;
         let lateAccessChanged = false;
-        const publishLateAccess = () => {
-            if (!active || generation !== authGeneration) return;
+        let deliveredFingerprint = null;
+
+        const isCurrentGeneration = () => active && generation === authGeneration;
+
+        const deliverInitial = (nextUser) => {
+            if (!isCurrentGeneration()) return;
+            deliveredFingerprint = getAuthStateFingerprint(nextUser);
+            callback(nextUser);
+            initialCallbackDelivered = true;
+            if (lateAccessChanged && isCurrentGeneration()) {
+                const latestFingerprint = getAuthStateFingerprint(nextUser);
+                if (latestFingerprint !== deliveredFingerprint) {
+                    deliveredFingerprint = latestFingerprint;
+                    callback(nextUser);
+                }
+            }
+        };
+
+        const publishLateAccess = (nextUser) => {
+            if (!isCurrentGeneration()) return;
             if (!initialCallbackDelivered) {
                 lateAccessChanged = true;
                 return;
             }
-            callback(user);
+            const nextFingerprint = getAuthStateFingerprint(nextUser);
+            if (nextFingerprint === deliveredFingerprint) return;
+            deliveredFingerprint = nextFingerprint;
+            callback(nextUser);
         };
-        if (user) {
-            try {
-                const approvedRequestsRead = trackSettlement(listMyParentMembershipRequests(user.uid));
-                const ownedTeamsRead = trackSettlement(getUserTeams(user.uid));
-                const accessEnrichmentDeadline = waitForAccessEnrichment([
-                    approvedRequestsRead.task,
-                    ownedTeamsRead.task
-                ]);
-                let profile = await loadAuthProfile(user) || {};
 
-                const syncApprovedRequests = (result) => {
-                    if (result.status === 'rejected') {
-                        console.warn('[auth] Failed to sync approved parent membership requests:', result.reason);
-                        return false;
-                    }
-                    const parentRequestSync = mergeApprovedParentMembershipRequests(profile, result.value);
-                    if (!parentRequestSync.changed) return { changed: false, persistence: Promise.resolve() };
-                    profile = {
-                        ...profile,
-                        ...parentRequestSync.userUpdate
-                    };
-                    if (Array.isArray(parentRequestSync.userUpdate?.parentOf)) {
-                        user.parentOf = parentRequestSync.userUpdate.parentOf;
-                    }
-                    if (Array.isArray(parentRequestSync.userUpdate?.roles)) {
-                        user.roles = parentRequestSync.userUpdate.roles;
-                    }
-                    const persistence = Promise.resolve(updateUserProfile(user.uid, parentRequestSync.userUpdate))
-                        .then(() => console.log('[auth] Synced approved parent membership requests to user profile'))
-                        .catch((err) => console.warn('[auth] Failed to persist synced parent membership requests:', err));
-                    return { changed: true, persistence };
-                };
-
-                const mergeOwnedTeams = (result) => {
-                    if (result.status === 'rejected') {
-                        console.warn('Error fetching owned teams in auth check:', result.reason);
-                        return false;
-                    }
-                    const coachOf = Array.isArray(profile.coachOf) ? [...profile.coachOf] : [];
-                    result.value?.forEach((team) => {
-                        if (team?.id && !coachOf.includes(team.id)) coachOf.push(team.id);
-                    });
-                    const previousCoachOf = Array.isArray(user.coachOf) ? user.coachOf : [];
-                    const changed = coachOf.length !== previousCoachOf.length
-                        || coachOf.some((teamId, index) => teamId !== previousCoachOf[index]);
-                    profile = { ...profile, coachOf };
-                    user.coachOf = coachOf;
-                    return changed;
-                };
-
-                // These are authoritative access reads. Wait only for the
-                // bounded enrichment window so delayed successes reach this
-                // callback without restoring an unbounded dashboard spinner.
-                await accessEnrichmentDeadline;
-                if (approvedRequestsRead.state.result) {
-                    syncApprovedRequests(approvedRequestsRead.state.result);
-                } else {
-                    void approvedRequestsRead.task.then((result) => {
-                        const syncResult = syncApprovedRequests(result);
-                        if (syncResult?.changed) {
-                            publishLateAccess();
-                        }
-                    });
-                }
-
-                if (profile) {
-                    if (profile.email) {
-                        user.profileEmail = profile.email;
-                    }
-                    if (profile.isAdmin) user.isAdmin = true;
-                    // A successfully loaded profile is authoritative even when
-                    // it has no parent links. Preserve that complete emptiness
-                    // so dashboard callers do not issue a redundant SDK read.
-                    user.parentOf = Array.isArray(profile.parentOf) ? profile.parentOf : [];
-                    const teamMediaUploadTeamIds = getStringArray(profile.teamMediaUploadTeamIds);
-                    const mediaUploadTeamIds = getStringArray(profile.mediaUploadTeamIds);
-                    if (teamMediaUploadTeamIds) user.teamMediaUploadTeamIds = teamMediaUploadTeamIds;
-                    if (mediaUploadTeamIds) user.mediaUploadTeamIds = mediaUploadTeamIds;
-                    const storedCoachOf = getStringArray(profile.coachOf);
-                    if (storedCoachOf) user.coachOf = storedCoachOf;
-
-                    // Auto-migrate denormalized parent scope in the background.
-                    // Authorization continues to use the complete parentOf links
-                    // that were already loaded above.
-                    if (Array.isArray(profile.parentOf) || Array.isArray(profile.parentTeamIds) || Array.isArray(profile.parentPlayerKeys)) {
-                        const currentTeamIds = (profile.parentTeamIds || []).slice().sort();
-                        const currentParentPlayerKeys = (profile.parentPlayerKeys || []).slice().sort();
-                        normalizeParentScopeLinks(profile.parentOf || [])
-                            .then((normalizedParentScope) => {
-                                const expectedTeamIds = normalizedParentScope.parentTeamIds.slice().sort();
-                                const expectedParentPlayerKeys = normalizedParentScope.parentPlayerKeys.slice().sort();
-                                if (JSON.stringify(expectedTeamIds) === JSON.stringify(currentTeamIds) &&
-                                    JSON.stringify(expectedParentPlayerKeys) === JSON.stringify(currentParentPlayerKeys)) {
-                                    return null;
-                                }
-                                return Promise.resolve(updateUserProfile(user.uid, {
-                                    parentTeamIds: expectedTeamIds,
-                                    parentPlayerKeys: expectedParentPlayerKeys
-                                })).then(() => console.log('[auth] Auto-migrated parentTeamIds/parentPlayerKeys for user'));
-                            })
-                            .catch((err) => console.warn('[auth] Failed to auto-migrate parent parent scope fields:', err));
-                    }
-
-                    if (Array.isArray(profile.coachOf)) {
-                        user.coachOf = [...profile.coachOf];
-                    }
-                    const ownedTeamsResult = ownedTeamsRead.state.result;
-                    if (ownedTeamsResult) {
-                        mergeOwnedTeams(ownedTeamsResult);
-                    } else {
-                        void ownedTeamsRead.task.then((result) => {
-                            if (mergeOwnedTeams(result)) publishLateAccess();
-                        });
-                    }
-
-                    if (profile.roles) user.roles = profile.roles;
-                }
-
-                // Email verification: tracked but not enforced.
-                // Users can enter the app unverified. Verification status is
-                // shown on the profile page and admin dashboard.
-                // To re-enable the gate, uncomment the redirect below.
-                // if (!skipEmailVerificationCheck &&
-                //     profile &&
-                //     profile.emailVerificationRequired &&
-                //     !user.emailVerified) {
-                //     if (!window.location.pathname.includes('verify-pending.html') &&
-                //         !window.location.pathname.includes('reset-password.html')) {
-                //         window.location.href = 'verify-pending.html';
-                //         return;
-                //     }
-                // }
-            } catch (e) {
-                console.error('Error fetching user profile for auth check:', e);
-            }
+        if (!user) {
+            clearAuthSessionSnapshot();
+            deliverInitial(null);
+            return;
         }
-        if (!active || generation !== authGeneration) return;
-        callback(user);
-        initialCallbackDelivered = true;
-        if (lateAccessChanged && active && generation === authGeneration) callback(user);
+
+        const cachedSnapshot = useSessionCache === true ? readAuthSessionSnapshot(user.uid) : null;
+        if (cachedSnapshot) {
+            // Hydrate immediately from the validated, complete, uid-scoped session
+            // presentation snapshot so the page shell renders with zero blocking reads.
+            applyHydratedAuthState(user, cachedSnapshot, { fromSessionCache: true });
+            deliverInitial(user);
+
+            // Always reconcile the authoritative profile in the background so role
+            // changes, revoked access, or new grants take effect without blocking
+            // initial shell rendering. Unchanged profiles never restart the page.
+            const cachedProfileFingerprint = getProfileStateFingerprint(cachedSnapshot);
+            void (async () => {
+                try {
+                    const rawProfile = await loadAuthProfileCoalesced(user);
+                    if (!isCurrentGeneration()) return;
+
+                    let profile = rawProfile ? { ...rawProfile } : {};
+                    let profileForSnapshot = rawProfile ? { ...rawProfile } : {};
+                    const freshProfileState = extractProfileAuthState(profile);
+                    const freshProfileFingerprint = getProfileStateFingerprint(freshProfileState);
+
+                    if (freshProfileFingerprint === cachedProfileFingerprint) {
+                        user._authFromSessionCache = false;
+                        return;
+                    }
+
+                    // Profile changed (role update, revocation, or new grant):
+                    // clear the stale snapshot immediately so subsequent navigations
+                    // never observe superseded privileges.
+                    clearAuthSessionSnapshot();
+                    applyHydratedAuthState(user, freshProfileState, { fromSessionCache: false });
+                    runParentScopeAutoMigration(user.uid, profile);
+                    publishLateAccess(user);
+
+                    const approvedRequestsRead = trackSettlement(listMyParentMembershipRequests(user.uid));
+                    const ownedTeamsRead = trackSettlement(getUserTeams(user.uid));
+                    const [approvedResult, ownedResult] = await Promise.all([
+                        approvedRequestsRead.task,
+                        ownedTeamsRead.task
+                    ]);
+                    if (!isCurrentGeneration()) return;
+
+                    if (approvedResult.status === 'fulfilled') {
+                        const parentRequestSync = mergeApprovedParentMembershipRequests(profile, approvedResult.value);
+                        if (parentRequestSync.changed) {
+                            profile = { ...profile, ...parentRequestSync.userUpdate };
+                            profileForSnapshot = { ...profileForSnapshot, ...parentRequestSync.userUpdate };
+                            if (Array.isArray(parentRequestSync.userUpdate?.parentOf)) {
+                                user.parentOf = parentRequestSync.userUpdate.parentOf;
+                            }
+                            if (Array.isArray(parentRequestSync.userUpdate?.roles)) {
+                                user.roles = parentRequestSync.userUpdate.roles;
+                            }
+                            if (Array.isArray(parentRequestSync.userUpdate?.parentTeamIds)) {
+                                user.parentTeamIds = parentRequestSync.userUpdate.parentTeamIds;
+                            }
+                            if (Array.isArray(parentRequestSync.userUpdate?.parentPlayerKeys)) {
+                                user.parentPlayerKeys = parentRequestSync.userUpdate.parentPlayerKeys;
+                            }
+                            void Promise.resolve(updateUserProfile(user.uid, parentRequestSync.userUpdate))
+                                .then(() => console.log('[auth] Synced approved parent membership requests to user profile'))
+                                .catch((err) => console.warn('[auth] Failed to persist synced parent membership requests:', err));
+                        }
+                    } else {
+                        console.warn('[auth] Failed to sync approved parent membership requests:', approvedResult.reason);
+                    }
+
+                    if (ownedResult.status === 'fulfilled') {
+                        const coachOf = Array.isArray(profile.coachOf) ? [...profile.coachOf] : [];
+                        ownedResult.value?.forEach((team) => {
+                            if (team?.id && !coachOf.includes(team.id)) coachOf.push(team.id);
+                        });
+                        profile = { ...profile, coachOf };
+                        user.coachOf = coachOf;
+                    } else {
+                        console.warn('Error fetching owned teams in auth check:', ownedResult.reason);
+                    }
+
+                    if (approvedResult.status === 'fulfilled' && ownedResult.status === 'fulfilled') {
+                        writeAuthSessionSnapshot(buildAuthSessionSnapshot({
+                            uid: user.uid,
+                            profile: profileForSnapshot,
+                            coachOf: user.coachOf
+                        }));
+                    }
+
+                    publishLateAccess(user);
+                } catch (error) {
+                    console.warn('[auth] Background profile refresh failed:', error);
+                }
+            })();
+
+            return;
+        }
+
+        try {
+            const approvedRequestsRead = trackSettlement(listMyParentMembershipRequests(user.uid));
+            const ownedTeamsRead = trackSettlement(getUserTeams(user.uid));
+            const accessEnrichmentDeadline = waitForAccessEnrichment([
+                approvedRequestsRead.task,
+                ownedTeamsRead.task
+            ]);
+            const rawProfile = await loadAuthProfileCoalesced(user);
+            let profile = rawProfile ? { ...rawProfile } : {};
+            let profileForSnapshot = rawProfile ? { ...rawProfile } : {};
+
+            const tryPersistCompleteSnapshot = () => {
+                if (!isCurrentGeneration()) return;
+                if (approvedRequestsRead.state.result?.status !== 'fulfilled') return;
+                if (ownedTeamsRead.state.result?.status !== 'fulfilled') return;
+                writeAuthSessionSnapshot(buildAuthSessionSnapshot({
+                    uid: user.uid,
+                    profile: profileForSnapshot,
+                    coachOf: user.coachOf
+                }));
+            };
+
+            const syncApprovedRequests = (result) => {
+                if (result.status === 'rejected') {
+                    console.warn('[auth] Failed to sync approved parent membership requests:', result.reason);
+                    return false;
+                }
+                const parentRequestSync = mergeApprovedParentMembershipRequests(profile, result.value);
+                if (!parentRequestSync.changed) return { changed: false, persistence: Promise.resolve() };
+                profile = {
+                    ...profile,
+                    ...parentRequestSync.userUpdate
+                };
+                profileForSnapshot = {
+                    ...profileForSnapshot,
+                    ...parentRequestSync.userUpdate
+                };
+                if (Array.isArray(parentRequestSync.userUpdate?.parentOf)) {
+                    user.parentOf = parentRequestSync.userUpdate.parentOf;
+                }
+                if (Array.isArray(parentRequestSync.userUpdate?.roles)) {
+                    user.roles = parentRequestSync.userUpdate.roles;
+                }
+                if (Array.isArray(parentRequestSync.userUpdate?.parentTeamIds)) {
+                    user.parentTeamIds = parentRequestSync.userUpdate.parentTeamIds;
+                }
+                if (Array.isArray(parentRequestSync.userUpdate?.parentPlayerKeys)) {
+                    user.parentPlayerKeys = parentRequestSync.userUpdate.parentPlayerKeys;
+                }
+                const persistence = Promise.resolve(updateUserProfile(user.uid, parentRequestSync.userUpdate))
+                    .then(() => console.log('[auth] Synced approved parent membership requests to user profile'))
+                    .catch((err) => console.warn('[auth] Failed to persist synced parent membership requests:', err));
+                return { changed: true, persistence };
+            };
+
+            const mergeOwnedTeams = (result) => {
+                if (result.status === 'rejected') {
+                    console.warn('Error fetching owned teams in auth check:', result.reason);
+                    return false;
+                }
+                const coachOf = Array.isArray(profile.coachOf) ? [...profile.coachOf] : [];
+                result.value?.forEach((team) => {
+                    if (team?.id && !coachOf.includes(team.id)) coachOf.push(team.id);
+                });
+                const previousCoachOf = Array.isArray(user.coachOf) ? user.coachOf : [];
+                const changed = coachOf.length !== previousCoachOf.length
+                    || coachOf.some((teamId, index) => teamId !== previousCoachOf[index]);
+                profile = { ...profile, coachOf };
+                user.coachOf = coachOf;
+                return changed;
+            };
+
+            // These are authoritative access reads. Wait only for the
+            // bounded enrichment window so delayed successes reach this
+            // callback without restoring an unbounded dashboard spinner.
+            await accessEnrichmentDeadline;
+            if (!isCurrentGeneration()) return;
+
+            if (approvedRequestsRead.state.result) {
+                syncApprovedRequests(approvedRequestsRead.state.result);
+            } else {
+                void approvedRequestsRead.task.then((result) => {
+                    if (!isCurrentGeneration()) return;
+                    const syncResult = syncApprovedRequests(result);
+                    tryPersistCompleteSnapshot();
+                    if (syncResult?.changed) {
+                        publishLateAccess(user);
+                    }
+                });
+            }
+
+            // A successfully loaded profile is authoritative even when it has
+            // no parent links. Preserve that complete emptiness so callers do
+            // not issue a redundant SDK read.
+            applyHydratedAuthState(user, extractProfileAuthState(profile), { fromSessionCache: false });
+
+            // Auto-migrate denormalized parent scope in the background.
+            // Authorization continues to use the complete parentOf links
+            // that were already loaded above.
+            runParentScopeAutoMigration(user.uid, profile);
+
+            const ownedTeamsResult = ownedTeamsRead.state.result;
+            if (ownedTeamsResult) {
+                mergeOwnedTeams(ownedTeamsResult);
+            } else {
+                void ownedTeamsRead.task.then((result) => {
+                    if (!isCurrentGeneration()) return;
+                    const changed = mergeOwnedTeams(result);
+                    tryPersistCompleteSnapshot();
+                    if (changed) publishLateAccess(user);
+                });
+            }
+
+            tryPersistCompleteSnapshot();
+
+            // Email verification: tracked but not enforced.
+            // Users can enter the app unverified. Verification status is
+            // shown on the profile page and admin dashboard.
+            // To re-enable the gate, uncomment the redirect below.
+            // if (!skipEmailVerificationCheck &&
+            //     profile &&
+            //     profile.emailVerificationRequired &&
+            //     !user.emailVerified) {
+            //     if (!window.location.pathname.includes('verify-pending.html') &&
+            //         !window.location.pathname.includes('reset-password.html')) {
+            //         window.location.href = 'verify-pending.html';
+            //         return;
+            //     }
+            // }
+        } catch (e) {
+            console.error('Error fetching user profile for auth check:', e);
+        }
+        deliverInitial(user);
     });
 
     if (typeof unsubscribe !== 'function') return unsubscribe;
@@ -775,6 +953,7 @@ export async function completeEmailLinkSignIn(email) {
         throw new Error('Invalid sign-in link');
     }
 
+    clearAuthSessionSnapshot();
     const result = await signInWithEmailLink(auth, email, window.location.href);
 
     // Clear the stored email
