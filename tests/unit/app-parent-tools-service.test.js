@@ -28,6 +28,7 @@ const dbMocks = vi.hoisted(() => ({
     getPlayers: vi.fn(),
     getNotificationPreferencesForTeam: vi.fn(),
     getParentTeams: vi.fn(),
+    isTeamActive: vi.fn((team) => team.active !== false),
     getTeamRegistrationForm: vi.fn(),
     getTeam: vi.fn(),
     getUserAccessCodes: vi.fn(),
@@ -195,6 +196,11 @@ const stripeMocks = vi.hoisted(() => ({
 
 vi.mock('../../js/db.js', () => dbMocks);
 vi.mock('../../js/firebase.js', () => firebaseMocks);
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', async (importOriginal) => ({
+    ...await importOriginal(),
+    readParentProfile: (uid) => dbMocks.getUserProfile(uid),
+    readParentTeam: async (teamId) => (await dbMocks.getParentTeams(user.uid, { parentOf: [{ teamId }] }))[0]
+}));
 vi.mock('../../js/parent-dashboard-fees.js', () => feeMocks);
 vi.mock('../../js/registration-flow.js', () => registrationMocks);
 vi.mock('../../js/registration-review.js', () => registrationReviewMocks);
@@ -281,6 +287,15 @@ beforeEach(() => {
     delete window.ALLPLAYS_TEAM_CALENDAR_FEED_URL;
     authMocks.firebaseAuth.currentUser.getIdToken.mockResolvedValue('firebase-token');
     authMocks.getNativeAuthIdToken.mockResolvedValue('native-token');
+    dbMocks.getUserProfile.mockResolvedValue({ parentOf: user.parentOf });
+    dbMocks.getParentTeams.mockImplementation(async (_, { parentOf }) =>
+        parentOf.map(({ teamId }) => ({ id: teamId, active: true }))
+    );
+    firebaseMocks.getDoc.mockImplementation(async ({ id, path }) => {
+        if (path !== 'teams/team-1/players/player-1') throw new Error('Unexpected player path ' + path);
+        return { id, exists: () => true, data: () => ({ name: 'Pat Star' }) };
+    });
+    dbMocks.getPlayers.mockResolvedValue([]);
 });
 
 describe('React app parent tools service', () => {
@@ -667,6 +682,58 @@ describe('React app parent tools service', () => {
         expect(dbMocks.revokeFamilyShareToken).toHaveBeenCalledWith('token-1');
         expect(dbMocks.updateFamilyShareTokenCalendars).toHaveBeenCalledWith('token-1', ['https://calendar.example.test/b.ics']);
         vi.useRealTimers();
+    });
+
+    it('applies current parent scope across fees, shares, certificates, registrations, and media (#5252)', async () => {
+        const staleUser = {
+            uid: 'parent-1',
+            parentOf: [
+                { teamId: 'team-revoked', playerId: 'player-1', playerName: 'Revoked Player' },
+                { teamId: 'team-current', playerId: 'player-2', playerName: 'Current Player' }
+            ],
+            parentTeamIds: ['team-revoked', 'team-current'],
+            parentPlayerKeys: ['team-revoked::player-1', 'team-current::player-2'],
+            coachOf: []
+        };
+        dbMocks.getUserProfile.mockResolvedValue({
+            parentOf: [{ teamId: 'team-current', playerId: 'player-2', playerName: 'Current Player' }],
+            parentTeamIds: ['team-current'],
+            parentPlayerKeys: ['team-current::player-2'],
+            coachOf: []
+        });
+        firebaseMocks.getDoc.mockImplementation(async ({ id, path }) => {
+            const players = {
+                'teams/team-revoked/players/player-1': { parents: [{ userId: 'other-parent' }] },
+                'teams/team-current/players/player-2': { parents: [{ userId: 'parent-1' }] }
+            };
+            if (!players[path]) throw new Error('Unexpected player path ' + path);
+            return { id, exists: () => true, data: () => players[path] };
+        });
+        dbMocks.listParentTeamFeeRecipients.mockResolvedValue([]);
+        dbMocks.createFamilyShareToken.mockResolvedValue('token-current');
+        dbMocks.getTeam.mockResolvedValue({ id: 'team-revoked', name: 'Former Team' });
+        dbMocks.getTeamMediaFolders.mockResolvedValue([]);
+
+        await loadParentFeesForApp(staleUser);
+        await createParentFamilyShare(staleUser, 'Family', []);
+        await loadParentCertificates(staleUser);
+        await expect(loadParentRegistrationDetail(staleUser, 'team-revoked', 'form-1'))
+            .rejects.toThrow('Registration is not linked to your family.');
+        await loadTeamMediaForApp(staleUser, 'team-revoked');
+
+        const currentLink = expect.objectContaining({ teamId: 'team-current', playerId: 'player-2' });
+        expect(dbMocks.listParentTeamFeeRecipients).toHaveBeenCalledWith('parent-1', [currentLink]);
+        expect(dbMocks.createFamilyShareToken).toHaveBeenCalledWith('parent-1', [currentLink], 'Family', []);
+        expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledTimes(1);
+        expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledWith(
+            'team-current',
+            'player-2',
+            { status: 'published', limit: 25 }
+        );
+        expect(mediaMocks.canContributeTeamMedia).toHaveBeenCalledWith(
+            expect.objectContaining({ parentOf: [currentLink] }),
+            expect.objectContaining({ id: 'team-revoked' })
+        );
     });
 
     it('loads published registrations for parent and coach teams without scanning every form', async () => {

@@ -256,6 +256,10 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                     };
                 }
 
+                export async function hydrateParentAccessUser(user) {
+                    return user;
+                }
+
                 export async function saveProfileDocument() {
                     return {
                         fullName: 'Pat Parent',

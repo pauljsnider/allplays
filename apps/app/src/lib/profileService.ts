@@ -1,3 +1,4 @@
+import { readParentPlayer, readParentProfile, readParentTeam } from './adapters/parentAccessDb';
 import {
   createAccessCode,
   createAccountMergeRequest,
@@ -22,6 +23,18 @@ import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeR
 import { captureHandledAppError, createAppTimer } from './telemetry';
 import { getFriendInviteTargetError } from './friendInviteCapabilities';
 import { raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
+import {
+  getParentLinkKey,
+  getParentScopeLinkKeys,
+  isActiveParentPlayer,
+  mergeParentAccessUser,
+  mergeParentOfLinks,
+  mergeParentScopeStrings,
+  parseParentPlayerKey,
+  playerListsParent,
+  withParentAccessRetry
+} from './parentAccessScope';
+import type { AuthUser } from './types';
 
 export {
   acquireProfilePhoto,
@@ -558,7 +571,7 @@ function getMillis(value: any) {
   return 0;
 }
 
-export async function loadProfileDocument(userId: string): Promise<ProfileDocument> {
+export async function loadProfileDocument(userId: string, options: { verifyParentAccess?: boolean } = {}): Promise<ProfileDocument> {
   const timer = createAppTimer('profile document service load', {
     category: 'service_load',
     service: 'profile',
@@ -566,7 +579,7 @@ export async function loadProfileDocument(userId: string): Promise<ProfileDocume
   });
   try {
     const result = await raceFirstSuccessfulRead({
-      primary: () => Promise.resolve(getUserProfile(userId)),
+      primary: () => options.verifyParentAccess ? readParentProfile(userId) : Promise.resolve(getUserProfile(userId)),
       fallback: () => nativeLoadProfileDocument(userId),
       label: 'Profile load',
       fallbackDelayMs: restReadHedgeDelayMs,
@@ -594,6 +607,77 @@ export async function saveProfileDocument(userId: string, profile: ProfileDocume
     logProfileWarning('Falling back to REST profile save.', 'profile-save', error, { userId });
     await nativeSaveProfileDocument(userId, profile);
   }
+}
+
+// No consumer of this API carries a completeness bit. Return a complete
+// result or reject so an unreadable document cannot become cached absence.
+export async function hydrateParentAccessUser(user: AuthUser | null): Promise<AuthUser | null> {
+  if (!user?.uid) return user;
+  return withParentAccessRetry(() => loadParentAccessUser(user));
+}
+
+async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
+  const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true }) as Record<string, unknown>;
+  const profileKeys = getParentScopeLinkKeys(profile);
+  const teamIds = new Set(mergeParentScopeStrings([], profile.parentTeamIds));
+  const links = new Map(mergeParentOfLinks(profile.parentOf, user.parentOf).map((link) => [getParentLinkKey(link), link]));
+  const legacyLinks = getParentScopeLinkKeys({ parentOf: profile.parentOf });
+  const candidates = [...new Set([...getParentScopeLinkKeys(user), ...profileKeys])].flatMap((key) => {
+    const pair = parseParentPlayerKey(key);
+    if (!pair) return [];
+    // A bare canonical key may belong to an inactive historical player.
+    if (profileKeys.has(key) && !legacyLinks.has(key) && !teamIds.has(pair.teamId)) return [];
+    return [{ key, ...pair }];
+  });
+  const candidateTeams = new Set(candidates.map(({ teamId }) => teamId));
+  const requested = [...new Set([...teamIds, ...candidateTeams])];
+  if (requested.some((id) => id.includes('/')) || candidates.some(({ playerId }) => playerId.includes('/'))) {
+    throw new Error('Invalid linked document path.');
+  }
+  const teams = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < requested.length; i += nativeBatchTeamLookupSize) {
+    const ids = requested.slice(i, i + nativeBatchTeamLookupSize);
+    const batch = await withTimeout(Promise.all(ids.map(readParentTeam)), 'Parent team verification');
+    for (const team of batch) {
+      if (team && isTeamActive(team)) teams.set(team.id, team);
+    }
+  }
+
+  const validatedSnapshotLinkKeys = new Set<string>();
+  const missing = new Set<string>();
+  const parentOf: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < candidates.length; i += nativeBatchTeamLookupSize) {
+    const batch = candidates.slice(i, i + nativeBatchTeamLookupSize);
+    const players = await withTimeout(Promise.all(batch.map(({ teamId, playerId }) =>
+      teams.has(teamId) ? readParentPlayer(teamId, playerId) : null
+    )), 'Parent player verification');
+    batch.forEach(({ teamId, playerId, key }, index) => {
+      const team = teams.get(teamId);
+      const player = players[index];
+      if (!team || !player) {
+        missing.add(key);
+        return;
+      }
+      if (!isActiveParentPlayer(player)) return;
+      if (!profileKeys.has(key)) {
+        if (!playerListsParent(player, user.uid)) return;
+        validatedSnapshotLinkKeys.add(key);
+      }
+      const child: Record<string, unknown> = { ...links.get(key), teamId, playerId };
+      if (team.name) child.teamName = team.name;
+      if (player.name) child.playerName = player.name;
+      if (player.number != null) child.playerNumber = String(player.number);
+      parentOf.push(child);
+    });
+  }
+  const merged = mergeParentAccessUser(user, profile, { validatedSnapshotLinkKeys })!;
+  const activeTeams = new Set(parentOf.map((link) => link.teamId));
+  return {
+    ...merged,
+    parentOf,
+    parentTeamIds: merged.parentTeamIds?.filter((id) => teams.has(id) && (!candidateTeams.has(id) || activeTeams.has(id))),
+    parentPlayerKeys: merged.parentPlayerKeys?.filter((key) => !missing.has(key))
+  };
 }
 
 export async function loadNotificationTeams(userId: string, email?: string | null): Promise<NotificationTeam[]> {
