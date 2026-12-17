@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
     normalizeAthleteProfileDraft,
+    normalizeAthleteProfileClipUrl,
+    MAX_ATHLETE_PROFILE_CLIPS,
     collectAthleteProfileMediaCleanupPaths,
     summarizeAthleteProfileCareer,
     buildAthleteProfileShareUrl,
@@ -297,5 +299,39 @@ describe('athlete profile helpers', () => {
         expect(normalizeAthleteProfileDraft({ athlete: {}, bio: {}, privacy: 'Public', clips: [] }).privacy).toBe('private');
         expect(normalizeAthleteProfileDraft({ athlete: {}, bio: {}, privacy: 'PUBLIC', clips: [] }).privacy).toBe('private');
         expect(normalizeAthleteProfileDraft({ athlete: {}, bio: {}, privacy: 'secret', clips: [] }).privacy).toBe('private');
+    });
+
+    it('canonicalizes valid HTTP/HTTPS clip URLs and omits unsafe or malformed clip URLs (#4911)', () => {
+        expect(normalizeAthleteProfileClipUrl(' https://example.com/clip ')).toBe('https://example.com/clip');
+        expect(normalizeAthleteProfileClipUrl('http://example.com/watch?v=123')).toBe('http://example.com/watch?v=123');
+        expect(normalizeAthleteProfileClipUrl('javascript:alert(1)')).toBe('');
+        expect(normalizeAthleteProfileClipUrl('data:text/html,<script>alert(1)</script>')).toBe('');
+        expect(normalizeAthleteProfileClipUrl('//evil.example/phish')).toBe('');
+        expect(normalizeAthleteProfileClipUrl('https://user:pass@evil.example/clip')).toBe('');
+        expect(normalizeAthleteProfileClipUrl('https://example.com/clip\nnewline')).toBe('');
+        expect(normalizeAthleteProfileClipUrl('ftp://example.com/clip.mp4')).toBe('');
+
+        const draft = normalizeAthleteProfileDraft({
+            athlete: { name: 'Jordan' },
+            bio: {},
+            privacy: 'public',
+            clips: [
+                { title: 'Safe', url: 'https://example.com/safe.mp4', source: 'upload', mediaType: 'video' },
+                { title: 'XSS', url: 'javascript:alert(1)', source: 'external', mediaType: 'link' },
+                { title: 'Data', url: 'data:image/svg+xml,<svg/>', source: 'upload', mediaType: 'image' },
+                { title: 'ProtoRel', url: '//evil.example/clip', source: 'external', mediaType: 'link' },
+                { title: 'Creds', url: 'https://user:pass@example.com/clip', source: 'external', mediaType: 'link' }
+            ]
+        });
+        expect(draft.clips).toHaveLength(1);
+        expect(draft.clips[0].url).toBe('https://example.com/safe.mp4');
+
+        const overLimit = normalizeAthleteProfileDraft({
+            clips: Array.from({ length: MAX_ATHLETE_PROFILE_CLIPS + 4 }, (_, i) => ({
+                title: `Clip ${i}`,
+                url: `https://example.com/clip-${i}`
+            }))
+        });
+        expect(overLimit.clips).toHaveLength(MAX_ATHLETE_PROFILE_CLIPS);
     });
 });

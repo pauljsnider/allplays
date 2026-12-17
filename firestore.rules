@@ -2631,68 +2631,55 @@ service cloud.firestore {
     }
 
     function hasCanonicalLiveChatSenderPhoto(data) {
-      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
-      let userData = exists(userPath) ? get(userPath).data : {};
-      let senderPhotoUrl = data.get('senderPhotoUrl', null);
-      return senderPhotoUrl == null ||
-             (isAllowedLiveChatSenderPhotoUrl(senderPhotoUrl) &&
-              senderPhotoUrl in [
-                request.auth.token.get('picture', null),
-                userData.get('photoUrl', null),
-                userData.get('photoURL', null)
-              ]);
+      let p = /databases/$(database)/documents/users/$(request.auth.uid);
+      let u = exists(p) ? get(p).data : {};
+      let s = data.get('senderPhotoUrl', null);
+      return s == null ||
+             (isAllowedLiveChatSenderPhotoUrl(s) &&
+              s in [request.auth.token.get('picture', null), u.get('photoUrl', null), u.get('photoURL', null)]);
     }
 
     function hasValidDrillDiagramUrls(data) {
-      let diagramUrls = data.get('diagramUrls', []);
-      return !data.keys().hasAny(['diagramUrls']) ||
-             diagramUrls == null ||
-             (diagramUrls is list &&
-              diagramUrls.size() <= 5 &&
-              (diagramUrls.size() == 0 || isAllowedFirebaseStorageImageUrl(diagramUrls[0])) &&
-              (diagramUrls.size() <= 1 || isAllowedFirebaseStorageImageUrl(diagramUrls[1])) &&
-              (diagramUrls.size() <= 2 || isAllowedFirebaseStorageImageUrl(diagramUrls[2])) &&
-              (diagramUrls.size() <= 3 || isAllowedFirebaseStorageImageUrl(diagramUrls[3])) &&
-              (diagramUrls.size() <= 4 || isAllowedFirebaseStorageImageUrl(diagramUrls[4])));
+      let d = data.get('diagramUrls', []);
+      return !('diagramUrls' in data) || d == null ||
+             (d is list && d.size() <= 5 &&
+              (d.size() == 0 || isAllowedFirebaseStorageImageUrl(d[0])) &&
+              (d.size() <= 1 || isAllowedFirebaseStorageImageUrl(d[1])) &&
+              (d.size() <= 2 || isAllowedFirebaseStorageImageUrl(d[2])) &&
+              (d.size() <= 3 || isAllowedFirebaseStorageImageUrl(d[3])) &&
+              (d.size() <= 4 || isAllowedFirebaseStorageImageUrl(d[4])));
     }
 
-    function isAllowedDrillExternalUrl(value) {
-      return value is string &&
-             value.size() > 0 &&
-             value.size() <= 2048 &&
-             value.matches('[Hh][Tt][Tt][Pp][Ss]?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?([/?#][A-Za-z0-9._~:/?#@!$&()*+,;=%-]*)?');
+    function isAllowedDrillExternalUrl(v) {
+      return v is string && v.size() > 0 && v.size() <= 2048 &&
+             v.matches('[Hh][Tt][Tt][Pp][Ss]?://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?([/?#][A-Za-z0-9._~:/?#@!$&()*+,;=%-]*)?');
     }
 
-    function isNullableDrillExternalUrl(value) {
-      return value == null || isAllowedDrillExternalUrl(value);
+    function isNullableDrillExternalUrl(v) {
+      return v == null || isAllowedDrillExternalUrl(v);
     }
 
     function hasValidDrillExternalUrls(data) {
-      let attribution = data.get('attribution', null);
+      let a = data.get('attribution', null);
       return isNullableDrillExternalUrl(data.get('youtubeUrl', null)) &&
-             (attribution == null ||
-              (attribution is map && isNullableDrillExternalUrl(attribution.get('url', null))));
+             (a == null || (a is map && isNullableDrillExternalUrl(a.get('url', null))));
     }
 
     function hasSafeDrillExternalUrlUpdate() {
-      let affectedKeys = request.resource.data.diff(resource.data).affectedKeys();
-      let existingAttribution = resource.data.get('attribution', null);
-      let nextAttribution = request.resource.data.get('attribution', null);
-      return (!affectedKeys.hasAny(['youtubeUrl']) ||
-              isNullableDrillExternalUrl(request.resource.data.get('youtubeUrl', null))) &&
-             (!affectedKeys.hasAny(['attribution']) ||
-              nextAttribution == null ||
-              (nextAttribution is map &&
-               (isNullableDrillExternalUrl(nextAttribution.get('url', null)) ||
-                (existingAttribution is map &&
-                 nextAttribution.get('url', null) == existingAttribution.get('url', null)))));
+      let k = request.resource.data.diff(resource.data).affectedKeys();
+      let ea = resource.data.get('attribution', null);
+      let na = request.resource.data.get('attribution', null);
+      return (!k.hasAny(['youtubeUrl']) || isNullableDrillExternalUrl(request.resource.data.get('youtubeUrl', null))) &&
+             (!k.hasAny(['attribution']) || na == null ||
+              (na is map && (isNullableDrillExternalUrl(na.get('url', null)) ||
+                (ea is map && na.get('url', null) == ea.get('url', null)))));
     }
 
     function hasSafeDrillDiagramUrlUpdate() {
-      let affectedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      let k = request.resource.data.diff(resource.data).affectedKeys();
       let existingDiagramUrls = resource.data.get('diagramUrls', []);
       let nextDiagramUrls = request.resource.data.get('diagramUrls', []);
-      return !affectedKeys.hasAny(['diagramUrls']) ||
+      return !k.hasAny(['diagramUrls']) ||
              hasValidDrillDiagramUrls(request.resource.data) ||
              (existingDiagramUrls is list &&
               nextDiagramUrls is list &&
@@ -2702,10 +2689,7 @@ service cloud.firestore {
     }
 
     function isSafeNestedChatRegexSegment(value) {
-      return value is string &&
-             value.size() > 0 &&
-             value.size() <= 256 &&
-             value.matches('[A-Za-z0-9_%:-]+');
+      return value is string && value.size() > 0 && value.size() <= 256 && value.matches('[A-Za-z0-9_%:-]+');
     }
 
     function isScopedNestedChatFallbackMediaPath(teamId, conversationId, value) {
@@ -2720,15 +2704,9 @@ service cloud.firestore {
     }
 
     function isCachedLegacyNestedChatFallbackMediaPath(teamId, conversationId, value) {
-      let pathSegments = value.split('/');
-      return conversationId == 'team' &&
-             pathSegments.size() == 6 &&
-             pathSegments[0] == 'stat-sheets' &&
-             pathSegments[1] == 'team-chat' &&
-             pathSegments[2] == teamId &&
-             pathSegments[3] == 'team' &&
-             pathSegments[4] == request.auth.uid &&
-             pathSegments[5].size() > 0;
+      let s = value.split('/');
+      return conversationId == 'team' && s.size() == 6 && s[0] == 'stat-sheets' && s[1] == 'team-chat' &&
+             s[2] == teamId && s[3] == 'team' && s[4] == request.auth.uid && s[5].size() > 0;
     }
 
     function isScopedNestedChatMediaPath(teamId, conversationId, value) {
@@ -3531,13 +3509,33 @@ service cloud.firestore {
 
     // Parent-managed athlete profiles with explicit public/private sharing.
     match /athleteProfiles/{profileId} {
+      function isClipOk(c) {
+        return c is map &&
+               isAllowedDrillExternalUrl(c.get('url', '')) &&
+               (!('source' in c) || c.source in ['external', 'upload']) &&
+               (!('mediaType' in c) || c.mediaType in ['link', 'image', 'video']) &&
+               (!('title' in c) || (c.title is string && c.title.size() <= 160)) &&
+               (!('label' in c) || (c.label is string && c.label.size() <= 160));
+      }
+      function ok(c, i) {
+        return c.size() <= i || isClipOk(c[i]);
+      }
+      function hasValidAthleteClips(d) {
+        let c = d.get('clips', []);
+        return !('clips' in d) || c == null ||
+               (c is list && c.size() <= 10 &&
+                ok(c, 0) && ok(c, 1) && ok(c, 2) && ok(c, 3) && ok(c, 4) &&
+                ok(c, 5) && ok(c, 6) && ok(c, 7) && ok(c, 8) && ok(c, 9));
+      }
       allow read: if resource.data.privacy == 'public' ||
                      (isSignedIn() && resource.data.parentUserId == request.auth.uid);
       allow create: if isVerifiedForSensitiveWrite() &&
-                       request.resource.data.parentUserId == request.auth.uid;
+                       request.resource.data.parentUserId == request.auth.uid &&
+                       hasValidAthleteClips(request.resource.data);
       allow update: if isVerifiedForSensitiveWrite() &&
                        resource.data.parentUserId == request.auth.uid &&
-                       request.resource.data.parentUserId == resource.data.parentUserId;
+                       request.resource.data.parentUserId == resource.data.parentUserId &&
+                       hasValidAthleteClips(request.resource.data);
       allow delete: if isVerifiedForSensitiveWrite() &&
                        resource.data.parentUserId == request.auth.uid;
     }

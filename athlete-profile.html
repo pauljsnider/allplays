@@ -41,7 +41,7 @@
         import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443393';
         import { checkAuth } from './js/auth.js?v=4433222';
         import { getAthleteProfile } from './js/db.js?v=4433217';
-        import { buildAthleteProfileShareUrl } from './js/athlete-profile-utils.js?v=4';
+        import { buildAthleteProfileShareUrl, normalizeAthleteProfileClipUrl } from './js/athlete-profile-utils.js?v=4';
         import { createAthleteProfileAuthLoader } from './js/athlete-profile-auth.js?v=136';
 
         const params = getUrlParams();
@@ -84,7 +84,7 @@
         }
 
         function renderClipMedia(clip) {
-            const url = String(clip?.url || '').trim();
+            const url = normalizeAthleteProfileClipUrl(clip?.url);
             if (!url) {
                 return '<div class="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500">Clip unavailable.</div>';
             }
@@ -105,20 +105,25 @@
                 return '<div class="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500">No manually uploaded highlights attached yet.</div>';
             }
 
-            return clips.map((clip) => `
+            return clips.map((clip) => {
+                const safeUrl = normalizeAthleteProfileClipUrl(clip?.url);
+                const subtitle = clip?.label || (clip?.source === 'upload' ? 'Hosted by ALL PLAYS' : safeUrl);
+                return `
                 <article data-athlete-clip-card class="rounded-3xl border border-slate-200 p-4 bg-white shadow-sm">
                     ${renderClipMedia(clip)}
                     <div class="mt-4">
                         <div class="font-semibold text-slate-900">${escapeHtml(clip?.title || 'Highlight Clip')}</div>
-                        <div class="text-sm text-slate-500 mt-1">${escapeHtml(clip?.label || (clip?.source === 'upload' ? 'Hosted by ALL PLAYS' : clip?.url || ''))}</div>
+                        <div class="text-sm text-slate-500 mt-1">${escapeHtml(subtitle)}</div>
                     </div>
                 </article>
-            `).join('');
+            `;
+            }).join('');
         }
 
         function renderGameClipMedia(clip) {
-            if (clip?.url && clip?.mediaType === 'video') {
-                return `<video controls preload="metadata" class="w-full h-56 rounded-2xl border border-emerald-200 bg-black" src="${escapeHtml(clip.url)}"></video>`;
+            const safeUrl = normalizeAthleteProfileClipUrl(clip?.url);
+            if (safeUrl && clip?.mediaType === 'video') {
+                return `<video controls preload="metadata" class="w-full h-56 rounded-2xl border border-emerald-200 bg-black" src="${escapeHtml(safeUrl)}"></video>`;
             }
 
             return `<a href="${escapeHtml(buildGameClipUrl(clip))}" target="_blank" rel="noopener noreferrer" class="flex h-56 items-center justify-center rounded-2xl border border-emerald-200 bg-emerald-50 text-emerald-800 font-semibold hover:bg-emerald-100">Open game replay clip ↗</a>`;
