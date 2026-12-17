@@ -221,6 +221,9 @@ const {
   isAcceptedHouseholdAccessCode
 } = require('./household-access-core.cjs');
 const {
+  createSendFriendRequestHandler
+} = require('./friend-request-core.cjs');
+const {
   hashRsvpToken,
   createRawRsvpToken,
   normalizeRsvpTokenCreateInput,
@@ -5451,6 +5454,17 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
   });
 
   return responsePayload;
+});
+
+const handleSendFriendRequest = createSendFriendRequestHandler({
+  firestore,
+  HttpsError: functions.https.HttpsError,
+  assertEmailVerified: assertSensitiveEmailVerified,
+  Timestamp: admin.firestore.Timestamp
+});
+
+exports.sendFriendRequest = functions.https.onCall(async (data, context) => {
+  return handleSendFriendRequest(data, context);
 });
 
 exports.revokeHouseholdMemberAccess = functions.https.onCall(async (data, context) => {

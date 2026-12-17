@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const firebaseMocks = vi.hoisted(() => ({
     db: { app: 'test' },
+    functions: { app: 'test-functions' },
+    httpsCallable: vi.fn(),
     collection: vi.fn((db, ...path) => ({ kind: 'collection', path })),
     doc: vi.fn((db, ...path) => ({ kind: 'doc', path })),
     getDocs: vi.fn(),
@@ -332,7 +334,11 @@ describe('React app social service', () => {
         ]);
     });
 
-    it('writes deterministic friendship records and request decisions', async () => {
+    it('routes friend requests through the authoritative callable and keeps member decisions on updateDoc', async () => {
+        const callable = vi.fn().mockResolvedValue({ data: { friendshipId: 'friend-1__user-1' } });
+        firebaseMocks.httpsCallable.mockReturnValue(callable);
+        nativeRuntimeMocks.isNativeRuntime.mockReturnValue(false);
+
         const {
             sendFriendRequest,
             respondToFriendRequest,
@@ -340,7 +346,7 @@ describe('React app social service', () => {
             blockFriend
         } = await import('../../apps/app/src/lib/socialService.ts');
 
-        await sendFriendRequest(user, {
+        const friendshipId = await sendFriendRequest(user, {
             id: 'friendship-1',
             userId: 'friend-1',
             name: 'Jamie Friend',
@@ -356,21 +362,29 @@ describe('React app social service', () => {
         await removeFriend('friend-1__user-1');
         await blockFriend('friend-1__user-1', 'user-1');
 
-        expect(firebaseMocks.doc).toHaveBeenCalledWith(firebaseMocks.db, 'friendships', 'friend-1__user-1');
-        expect(firebaseMocks.setDoc).toHaveBeenCalledWith(
-            expect.objectContaining({ path: ['friendships', 'friend-1__user-1'] }),
-            expect.objectContaining({
-                requesterId: 'user-1',
-                recipientId: 'friend-1',
-                memberIds: ['friend-1', 'user-1'],
-                status: 'pending',
-                sharedTeamIds: ['team-1']
-            }),
-            { merge: true }
-        );
+        expect(friendshipId).toBe('friend-1__user-1');
+        expect(firebaseMocks.httpsCallable).toHaveBeenCalledWith(firebaseMocks.functions, 'sendFriendRequest');
+        expect(callable).toHaveBeenCalledWith({ recipientId: 'friend-1' });
+        expect(firebaseMocks.setDoc).not.toHaveBeenCalled();
         expect(firebaseMocks.updateDoc).toHaveBeenCalledWith(expect.objectContaining({ path: ['friendships', 'friend-1__user-1'] }), expect.objectContaining({ status: 'accepted' }));
         expect(firebaseMocks.updateDoc).toHaveBeenCalledWith(expect.objectContaining({ path: ['friendships', 'friend-1__user-1'] }), expect.objectContaining({ status: 'removed' }));
         expect(firebaseMocks.updateDoc).toHaveBeenCalledWith(expect.objectContaining({ path: ['friendships', 'friend-1__user-1'] }), expect.objectContaining({ status: 'blocked', blockedBy: ['user-1'] }));
+
+        nativeRuntimeMocks.isNativeRuntime.mockReturnValue(true);
+        nativeCallableMocks.callNativeFirebaseFunction.mockResolvedValueOnce({ friendshipId: 'friend-2__user-1' });
+        await expect(sendFriendRequest(user, {
+            id: 'friendship-2',
+            userId: 'friend-2',
+            name: 'Morgan Friend',
+            email: 'morgan@example.com',
+            photoUrl: null,
+            sharedTeamIds: ['team-1'],
+            sharedTeamNames: ['Bears'],
+            status: 'none',
+            requesterId: null,
+            recipientId: 'friend-2'
+        })).resolves.toBe('friend-2__user-1');
+        expect(nativeCallableMocks.callNativeFirebaseFunction).toHaveBeenCalledWith('sendFriendRequest', { recipientId: 'friend-2' });
     });
 
     it('loads only persisted visible posts, friendships, and suggestions into the social home model', async () => {

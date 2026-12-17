@@ -4,8 +4,10 @@ import {
   db,
   doc,
   documentId,
+  functions,
   getDoc,
   getDocs,
+  httpsCallable,
   limit,
   orderBy,
   query,
@@ -1017,21 +1019,16 @@ export async function searchSocialUsers(user: AuthUser | null, queryText: string
 export async function sendFriendRequest(user: AuthUser, friend: SocialFriend) {
   const friendshipId = buildFriendshipId(user.uid, friend.userId);
   if (!friendshipId) throw new Error('Friend request is missing a user.');
-  await setDoc(doc(db, 'friendships', friendshipId), {
-    requesterId: user.uid,
-    recipientId: friend.userId,
-    memberIds: [user.uid, friend.userId].sort(),
-    status: 'pending',
-    sharedTeamIds: friend.sharedTeamIds || [],
-    sharedTeamNames: friend.sharedTeamNames || [],
-    blockedBy: [],
-    // Re-requesting after a prior decline/remove: reset the response so the
-    // recipient sees a fresh pending request rather than stale state (#3867).
-    respondedAt: null,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  }, { merge: true });
-  return friendshipId;
+  const payload = { recipientId: friend.userId };
+  let resultData: { friendshipId?: string } | undefined;
+  if (isNativeRuntime()) {
+    resultData = await callNativeFirebaseFunction<{ friendshipId?: string }>('sendFriendRequest', payload);
+  } else {
+    const callable = httpsCallable(functions, 'sendFriendRequest');
+    const response = await callable(payload);
+    resultData = response?.data || response;
+  }
+  return compactString(resultData?.friendshipId) || friendshipId;
 }
 
 export async function respondToFriendRequest(friendshipId: string, status: 'accepted' | 'declined') {
