@@ -892,6 +892,10 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                 export async function submitParentAccessRequest() {
                     return { id: 'request-new', status: 'pending' };
                 }
+
+                export async function cancelParentAccessRequest(_teamId, requestId) {
+                    return { success: true, requestId };
+                }
             `
         });
     });
