@@ -41,6 +41,13 @@ describe('replay page action index', () => {
             { scoringColumn: 'BUCKETS', columns: ['Buckets'] })).toBe(true);
     });
 
+    it('uses positive points for live football and the tracker side for finalized logs', () => {
+        expect(isTrackedReplayScore({ type: 'football_score', isOpponent: false, points: 6 }, 'tracked')).toBe(true);
+        expect(isTrackedReplayScore({ type: 'football_score', teamSide: 'home', value: 3 }, 'tracked')).toBe(true);
+        expect(isTrackedReplayScore({ type: 'football_score', isOpponent: false, teamSide: 'away', value: 2 }, 'tracked')).toBe(false);
+        expect(isTrackedReplayScore({ type: 'football_score', isOpponent: false, points: -3 }, 'tracked')).toBe(false);
+    });
+
     it('round trips full and bounded links without names, times, or inherited clip parameters', () => {
         for (const mode of ['play', 'clip']) {
             const url = new URL(buildReplayActionUrl('https://allplays.ai/live-game-overlay.html?clipEnd=555#hint', {
