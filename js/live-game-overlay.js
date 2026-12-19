@@ -1,7 +1,7 @@
 import {
     buildReplayActionUrl, createOverlayReplayActions, fingerprintReplayActions, isTrackedReplayScore,
     readReplayActionRequest, resolveReplayActionRequest
-} from './live-game-overlay-actions.js?v=2';
+} from './live-game-overlay-actions.js?v=3';
 import { normalizeYouTubeReplayUrl } from './game-replay-video.js?v=3';
 import { parseOverlayParams, resolveOverlayClip, getOverlayReplayBounds, buildOverlayReplayUrl } from './live-game-overlay-clip.js?v=1';
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
@@ -598,7 +598,8 @@ function renderScoreboard() {
     const state = uiState.game;
     if (!state) return;
     const displayedClockMs = uiState.isReplay
-        ? Math.max(0, Number(uiState.replayElapsedMs) || 0)
+        ? Math.max(0, Number(Array.isArray(uiState.replaySession?.mediaEventRows) ?
+            state.gameClockMs : uiState.replayElapsedMs) || 0)
         : uiState.isDemo ? state.gameClockMs : getDisplayedLiveClockMs();
     elements.homeName.textContent = state.homeName;
     elements.awayName.textContent = state.awayName;
