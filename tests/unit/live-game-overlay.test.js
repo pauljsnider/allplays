@@ -208,7 +208,7 @@ describe('live game overlay page', () => {
         expect(html).toContain('id="away-team-photo"');
         expect(html).toContain('data-score-hidden="false"');
         expect(html).toMatch(/\.panel-tab\s*\{[^}]*min-width:\s*44px;/);
-        expect(html).toContain('js/live-game-overlay.js?v=86');
+        expect(html).toContain('js/live-game-overlay.js?v=87');
     });
 
     it('does not present placeholder score or waiting copy as the loaded game state', () => {
