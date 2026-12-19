@@ -1,7 +1,7 @@
 import {
     buildReplayActionUrl, createOverlayReplayActions, fingerprintReplayActions, isTrackedReplayScore,
     readReplayActionRequest, resolveReplayActionRequest
-} from './live-game-overlay-actions.js?v=3';
+} from './live-game-overlay-actions.js?v=4';
 import { normalizeYouTubeReplayUrl } from './game-replay-video.js?v=3';
 import { parseOverlayParams, resolveOverlayClip, getOverlayReplayBounds, buildOverlayReplayUrl } from './live-game-overlay-clip.js?v=1';
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
@@ -887,7 +887,11 @@ function renderChat() {
         elements.chatList.appendChild(createTextElement(
             'li',
             'empty-state',
-            uiState.isReplay ? 'Saved conversation will appear with the replay timeline.' : 'Live chat is quiet right now.'
+            uiState.isReplay
+                ? Array.isArray(uiState.replaySession?.mediaEventRows)
+                    ? 'Saved chat is unavailable on this synchronized video timeline.'
+                    : 'Saved conversation will appear with the replay timeline.'
+                : 'Live chat is quiet right now.'
         ));
         return;
     }
@@ -1755,6 +1759,9 @@ async function syncReplayMedia({ seek = false, play = uiState.replayPlaying } = 
 
 function applyReplayStreams(elapsedMs, { animateReactions = true } = {}) {
     const session = uiState.replaySession;
+    // Capture-time evidence for an action is not a wall-clock mapping for the
+    // separate chat/reaction streams. Do not reveal them using the media offset.
+    if (Array.isArray(session.mediaEventRows)) return;
     const replayWindow = collectReplayStreamWindow({
         replayChat: session.replayChat,
         replayReactions: session.replayReactions,
@@ -1961,7 +1968,7 @@ async function initializeReplayActionIndex(database, replaySession, stateTools, 
             config = stateTools.resolveLiveStatConfig({ configs, game, team: uiState.game.team }) || config;
         } catch { /* optional config access does not block ordinary replay or standard scoring */ }
     }
-    const isTeamScore = event => isTrackedReplayScore(event, teamId, config);
+    const isTeamScore = event => isTrackedReplayScore(event, teamId, config, { sourceKind });
     let events = [...fullState.events].reverse();
     let sourceKind = 'live';
     let truncated = false;
