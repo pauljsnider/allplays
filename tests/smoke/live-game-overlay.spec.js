@@ -3252,10 +3252,13 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     };
     await page.addInitScript(({ events, evidence, videoId }) => {
         window.__OVERLAY_ACTION_TEST_FINALIZED__ = events.slice().reverse();
+        if (sessionStorage.getItem('edit-action-test-row')) {
+            window.__OVERLAY_ACTION_TEST_FINALIZED__[1].description = 'An edited ordinal row';
+        }
         window.__OVERLAY_ACTION_TEST_GAME__ = {
             isPublicProjection: false, status: 'completed', liveStatus: 'completed',
             recordedReplayTeamPassRequired: false,
-            replayVideo: { provider: 'youtube', status: 'ready', videoId },
+            replayVideo: { provider: 'youtube', status: 'ready', videoId, durationMs: 600000 },
             replayAlignment: evidence
         };
         window.__OVERLAY_EMPTY_REPLAY_EVENTS__ = true;
@@ -3290,10 +3293,7 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await expect(page.locator('#replay-current')).toHaveText('2:12');
     await expect(page.locator('#replay-clip')).toBeHidden();
     await expect(page.locator('#replay-all-actions-list')).toContainText('Tracked team save');
-    await page.addInitScript(() => {
-        const rows = window.__OVERLAY_ACTION_TEST_FINALIZED__ || [];
-        if (rows[1]) rows[1].description = 'An edited ordinal row';
-    });
+    await page.evaluate(() => sessionStorage.setItem('edit-action-test-row', '1'));
     await page.reload();
     await expect(page.locator('#replay-action-notice')).toContainText('no longer matches');
     await expect(page.locator('#replay-highlights-list [aria-current]')).toHaveCount(0);
