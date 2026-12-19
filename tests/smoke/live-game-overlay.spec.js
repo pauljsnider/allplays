@@ -581,6 +581,7 @@ async function stubRealOverlayModules(page) {
                     (window.__OVERLAY_FAIL_REPLAY_CHAT_ONCE__ && window.__OVERLAY_GET_REPLAY_CHAT_CALLS__ === 1)) {
                     throw new Error('saved chat unavailable');
                 }
+                if (window.__OVERLAY_ACTION_TEST_CHAT__) return window.__OVERLAY_ACTION_TEST_CHAT__;
                 if (window.__OVERLAY_RESET_REPLAY__) return [
                     { id: 'stale-reset-chat', senderName: 'Taylor', text: 'Stale chat before reset', createdAt: 150000 },
                     { id: 'fresh-reset-chat', senderName: 'Taylor', text: 'Fresh chat after reset', createdAt: 220000 }
@@ -597,6 +598,7 @@ async function stubRealOverlayModules(page) {
                     (window.__OVERLAY_FAIL_REPLAY_REACTIONS_ONCE__ && window.__OVERLAY_GET_REPLAY_REACTIONS_CALLS__ === 1)) {
                     throw new Error('saved reactions unavailable');
                 }
+                if (window.__OVERLAY_ACTION_TEST_REACTIONS__) return window.__OVERLAY_ACTION_TEST_REACTIONS__;
                 if (window.__OVERLAY_RESET_REPLAY__) return [
                     { id: 'stale-reset-reaction', type: 'heart', createdAt: 190000 },
                     { id: 'fresh-reset-reaction', type: 'clap', createdAt: 225000 }
@@ -1162,6 +1164,7 @@ test('live event feed exposes bounded full history with explicit team context', 
 
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
     await expect(page.locator('#home-team-name')).toHaveText('Current Academy');
+    await expect(page.locator('#history-status')).toContainText('History checked');
 
     const events = Array.from({ length: 70 }, (_, index) => ({
         id: `event-${index}`,
@@ -3347,6 +3350,10 @@ test('verified media cursor does not apply a future basketball score at game sta
     });
     await page.addInitScript(({ events, eventListRevision, first, basket, revision, videoId }) => {
         window.__OVERLAY_ACTION_TEST_LIVE__ = events;
+        window.__OVERLAY_ACTION_TEST_CHAT__ = [
+            { id: 'future-chat', senderName: 'Fan', text: 'Spoiler for the later basket', createdAt: 155000 }
+        ];
+        window.__OVERLAY_ACTION_TEST_REACTIONS__ = [{ id: 'future-heart', type: 'heart', createdAt: 155000 }];
         window.__OVERLAY_ACTION_TEST_CONFIGS__ = [
             { id: 'custom-basketball', baseType: 'basketball', columns: ['Buckets'], scoringColumn: 'Buckets' },
             { id: 'other-config', baseType: 'soccer', columns: ['Goals'], scoringColumn: 'Goals' }
@@ -3374,6 +3381,9 @@ test('verified media cursor does not apply a future basketball score at game sta
     await expect(page.locator('#replay-current')).toHaveText('1:30');
     await expect(page.locator('#home-score')).toHaveText('0');
     await expect(page.locator('#game-clock')).toHaveText('0:00');
+    await expect(page.locator('#chat-list')).toContainText('Saved chat is unavailable on this synchronized video timeline.');
+    await expect(page.locator('#chat-list')).not.toContainText('Spoiler for the later basket');
+    await expect(page.locator('#reactions-overlay .floating-reaction')).toHaveCount(0);
     await jump.click();
     await expect(page.locator('#replay-current')).toHaveText('2:12');
     await expect(page.locator('#home-score')).toHaveText('0');
