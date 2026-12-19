@@ -6,9 +6,17 @@ const playable = result => ['confirmed', 'estimated'].includes(result?.status);
 
 export function isTrackedReplayScore(event, teamId, statConfig = {}) {
     if (!event || event.isOpponent === true) return false;
+    const type = String(event.type || '').toLowerCase();
+    if (type === 'football_score') {
+        // The football tracker uses possession side relative to the tracked
+        // team. Live rows carry points; finalized logs carry value.
+        if (event.teamSide === 'away') return false;
+        const tracked = event.isOpponent === false || event.teamSide === 'home' ||
+            (!!teamId && event.teamId === teamId);
+        return tracked && Number(event.points ?? event.value) > 0;
+    }
     const tracked = event.isOpponent === false || (!!teamId && event.teamId === teamId);
     if (!tracked) return false;
-    const type = String(event.type || '').toLowerCase();
     const key = String(event.statKey || '').toLowerCase();
     if (type === 'goal') return event.value == null || Number(event.value) > 0;
     const configured = String(statConfig?.scoringColumn || '').trim().toLowerCase();
@@ -25,6 +33,7 @@ export async function fingerprintReplayActions(events, cryptoProvider = globalTh
     const entries = events.map(e => [
         e.id, e.type, e.period, e.gameClockMs, e.createdAtMs, e.serverCreatedAtMs,
         e.statKey, e.value, e.isOpponent, e.teamId, e.playerId, e.playerName,
+        ...(e.type === 'football_score' ? [e.points, e.teamSide] : []),
         e.description, e.homeScore, e.awayScore
     ]);
     const bytes = await cryptoProvider.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(entries)));
