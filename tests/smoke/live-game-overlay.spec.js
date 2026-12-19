@@ -477,6 +477,9 @@ async function stubRealOverlayModules(page) {
             export async function getGameEvents() {
                 return window.__OVERLAY_ACTION_TEST_FINALIZED__ || [];
             }
+            export async function getConfigs() {
+                return window.__OVERLAY_ACTION_TEST_CONFIGS__ || [];
+            }
             export async function getPlayers() {
                 if (window.__OVERLAY_DEFER_OPTIONAL_CONTEXT__) return new Promise(() => {});
                 window.__OVERLAY_GET_PLAYERS_CALLS__ = (window.__OVERLAY_GET_PLAYERS_CALLS__ || 0) + 1;
@@ -548,6 +551,7 @@ async function stubRealOverlayModules(page) {
                     (window.__OVERLAY_FAIL_REPLAY_EVENTS_ONCE__ && window.__OVERLAY_GET_REPLAY_EVENTS_CALLS__ === 1)) {
                     throw new Error('saved events unavailable');
                 }
+                if (window.__OVERLAY_ACTION_TEST_LIVE__) return window.__OVERLAY_ACTION_TEST_LIVE__;
                 if (window.__OVERLAY_EMPTY_REPLAY_EVENTS__) return [];
                 if (window.__OVERLAY_RESET_REPLAY__) return [
                     { id: 'stale-before-reset', type: 'goal', description: 'Stale pre-reset goal', homeScore: 8, awayScore: 0, period: 'H1', gameClockMs: 2700000, createdAt: 100000, clientCreatedAt: 250000 },
@@ -630,6 +634,7 @@ async function stubRealOverlayModules(page) {
                     && (!liveStatus || liveStatus === 'scheduled' || liveStatus === 'completed' || liveStatus === 'final'));
             return {
                 mode: 'embed', isRecordedReplay, hasVideo: true,
+                durationMs: game.replayVideo?.durationMs,
                 sourceUrl: 'https://www.youtube.com/embed/PK1HyC37doc?autoplay=1&mute=1',
                 publicUrl: window.__OVERLAY_PROVIDER_PUBLIC_URL__ || 'https://www.youtube.com/watch?v=PK1HyC37doc',
                 publicLabel: 'Watch on YouTube ↗'
@@ -3310,4 +3315,63 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
             left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height
         })))).toBe(false);
     }
+});
+
+test('verified media cursor does not apply a future basketball score at game start or action lead-in', async ({ page, baseURL }) => {
+    const videoId = 'PK1HyC37doc';
+    const revision = 'c'.repeat(64);
+    const events = [
+        { id: 'first-start', createdAt: 100000, gameClockMs: 0, period: 'Q1', type: 'clock_start',
+            description: 'Tip-off', homeScore: 0, awayScore: 0 },
+        { id: 'tracked-basket', createdAt: 150000, gameClockMs: 50000, period: 'Q1', type: 'stat',
+            isOpponent: false, statKey: 'Buckets', value: 2, description: 'Tracked team basket', homeScore: 2, awayScore: 0 },
+        { id: 'unmapped-opponent', createdAt: 160000, gameClockMs: 60000, period: 'Q1', type: 'stat',
+            isOpponent: true, statKey: 'Buckets', value: 2, description: 'Unmapped opposing basket', homeScore: 2, awayScore: 2 }
+    ];
+    const eventListRevision = await fingerprintReplayActions(events.map(normalizeOverlayEvent));
+    const timing = (id, second, isGameStart) => ({
+        id, confirmedMediaRange: [second, second], confirmedRevision: revision, confirmedVideoId: videoId, isGameStart
+    });
+    await page.addInitScript(({ events, eventListRevision, first, basket, revision, videoId }) => {
+        window.__OVERLAY_ACTION_TEST_LIVE__ = events;
+        window.__OVERLAY_ACTION_TEST_CONFIGS__ = [
+            { id: 'custom-basketball', baseType: 'basketball', columns: ['Buckets'], scoringColumn: 'Buckets' },
+            { id: 'other-config', baseType: 'soccer', columns: ['Goals'], scoringColumn: 'Goals' }
+        ];
+        window.__OVERLAY_ACTION_TEST_GAME__ = {
+            isPublicProjection: false, status: 'completed', liveStatus: 'completed',
+            sport: 'basketball', statTrackerConfigId: 'custom-basketball', recordedReplayTeamPassRequired: false,
+            replayVideo: { provider: 'youtube', status: 'ready', videoId, durationMs: 600000 },
+            replayAlignment: { revision, eventListRevision, sourceKind: 'live',
+                recording: { videoId, revision, durationSec: 600 }, events: [first, basket] }
+        };
+    }, { events, eventListRevision, first: timing('first-start', 90, true),
+        basket: timing('tracked-basket', 140, false), revision, videoId });
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page, { duration: 600 });
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
+    const scoring = page.locator('#replay-highlights-list');
+    const jump = scoring.getByRole('link', { name: 'Jump to action' });
+    await expect(scoring).toContainText('Tracked team basket');
+    await expect(scoring).not.toContainText('Unmapped opposing basket');
+    await expect(jump).toBeVisible();
+    await page.getByRole('button', { name: 'Play replay', exact: true }).click();
+    await expect(page.locator('#replay-current')).toHaveText('1:30');
+    await expect(page.locator('#home-score')).toHaveText('0');
+    await expect(page.locator('#game-clock')).toHaveText('0:00');
+    await jump.click();
+    await expect(page.locator('#replay-current')).toHaveText('2:12');
+    await expect(page.locator('#home-score')).toHaveText('0');
+    await expect(scoring.locator('[aria-current]')).toContainText('Tracked team basket');
+    const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
+    await frame.evaluate(() => parent.postMessage(JSON.stringify({
+        event: 'infoDelivery', info: { currentTime: 141, duration: 600, playerState: 2 }
+    }), '*'));
+    await expect(page.locator('#home-score')).toHaveText('2');
+    await expect(page.locator('#away-score')).toHaveText('0');
+    await expect(page.locator('#game-clock')).toHaveText('0:50');
+    await frame.evaluate(() => parent.postMessage(JSON.stringify({
+        event: 'infoDelivery', info: { currentTime: 134, duration: 600, playerState: 2 }
+    }), '*'));
+    await expect(page.locator('#home-score')).toHaveText('0');
 });
