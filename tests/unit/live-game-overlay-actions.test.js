@@ -74,6 +74,12 @@ describe('replay page action index', () => {
         } })).toEqual({ status: 'unavailable' });
     });
 
+    it('keeps finalized evidence on its explicitly chosen source', () => {
+        const finalized = { ...game, replayAlignment: { ...game.replayAlignment, sourceKind: 'finalized' } };
+        expect(create({ game: finalized })).toBeNull();
+        expect(create({ game: finalized, sourceKind: 'finalized' }).gameStartSec).toBe(115);
+    });
+
     it('does not resolve when video access, asset identity, list revision, or timing is unavailable', () => {
         expect(create({ activeVideoId: null })).toBeNull();
         expect(create({ activeVideoId: 'zzzzzzzzzzz' })).toBeNull();
