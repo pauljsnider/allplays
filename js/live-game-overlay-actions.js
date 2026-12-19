@@ -4,14 +4,18 @@ const ACTION_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const REVISION = /^[a-f0-9]{64}$/;
 const playable = result => ['confirmed', 'estimated'].includes(result?.status);
 
-export function isTrackedReplayScore(event, teamId) {
+export function isTrackedReplayScore(event, teamId, statConfig = {}) {
     if (!event || event.isOpponent === true) return false;
     const tracked = event.isOpponent === false || (!!teamId && event.teamId === teamId);
     if (!tracked) return false;
     const type = String(event.type || '').toLowerCase();
     const key = String(event.statKey || '').toLowerCase();
     if (type === 'goal') return event.value == null || Number(event.value) > 0;
-    return type === 'stat' && ['pts', 'points', 'goals'].includes(key) && Number(event.value) > 0;
+    const configured = String(statConfig?.scoringColumn || '').trim().toLowerCase();
+    const validConfigured = configured && Array.isArray(statConfig.columns) &&
+        statConfig.columns.some(column => String(column || '').trim().toLowerCase() === configured);
+    return type === 'stat' && (validConfigured ? key === configured : ['pts', 'points', 'goals'].includes(key)) &&
+        Number(event.value) > 0;
 }
 
 export async function fingerprintReplayActions(events, cryptoProvider = globalThis.crypto) {
