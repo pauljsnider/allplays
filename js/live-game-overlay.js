@@ -1476,6 +1476,10 @@ function refreshReplayActionSelection() {
             // An empty array deliberately suppresses unmapped events after
             // evidence-based media playback is selected. Null is legacy.
             session.mediaEventRows = qualified ? mapped : null;
+            const mappedIds = new Set(mapped.map(row => row.event.id));
+            session.mediaScoreCoverage = !qualified ? null :
+                !mapped.length ? 'unavailable' :
+                source.events.some(event => event.tone !== 'system' && !mappedIds.has(event.id)) ? 'partial' : 'complete';
         }
         uiState.replayActionRenderKey = null;
     }
@@ -1504,11 +1508,12 @@ function refreshReplayActionSelection() {
             }
         }
     }
-    const notice = request && !compatibleVideo ? 'This action link is unavailable or no longer matches the replay.' :
+    const primaryNotice = request && !compatibleVideo ? 'This action link is unavailable or no longer matches the replay.' :
         (!request && source && uiState.replayClip.status === 'none' &&
         uiState.clipParams.clipStart === undefined && uiState.clipParams.clipEnd === undefined &&
         !Number.isFinite(actions?.gameStartSec) ?
             'Game-start timing could not be verified. Play starts from the beginning of the recording.' : '');
+    const notice = [primaryNotice, getReplayScoreCoverageNotice()].filter(Boolean).join(' ');
     elements.replayActionNotice.textContent = notice;
     elements.replayActionNotice.hidden = !notice;
     if (request && compatibleVideo) elements.replayAllActions.open = true;
@@ -1536,6 +1541,13 @@ function refreshReplayClip() {
     setReplayControlState();
 }
 
+function getReplayScoreCoverageNotice() {
+    const coverage = uiState.replaySession?.mediaScoreCoverage;
+    if (coverage === 'unavailable') return 'Score changes are not synchronized in this recording.';
+    if (coverage === 'partial') return 'Some plays are not synchronized. The replay score may be incomplete.';
+    return '';
+}
+
 function setReplayControlState() {
     const { startMs, endMs } = replayBounds();
     const duration = endMs;
@@ -1546,7 +1558,8 @@ function setReplayControlState() {
     elements.replayClip.hidden = clip.status === 'none';
     elements.body.dataset.highlight = String(clip.status !== 'none');
     elements.replayClipLabel.textContent = highlight
-        ? `Highlight · ${formatOverlayClock(startMs)}–${formatOverlayClock(endMs)}`
+        ? [`Highlight · ${formatOverlayClock(startMs)}–${formatOverlayClock(endMs)}`,
+            uiState.replayActionRequest?.mode === 'clip' ? getReplayScoreCoverageNotice() : ''].filter(Boolean).join(' · ')
         : clip.message || '';
     elements.replayRestart.setAttribute('aria-label', highlight ? 'Replay highlight' : 'Restart replay');
     elements.replayProgress.setAttribute('aria-label', highlight ? 'Highlight position' : 'Replay position');
