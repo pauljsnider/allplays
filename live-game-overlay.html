@@ -2321,6 +2321,14 @@
       </div>
       <div class="panel-scroll">
         <p id="history-status" class="announcer-status" role="status">Full history has not been checked; totals may be incomplete.</p>
+        <section id="replay-actions-section" aria-labelledby="replay-highlights-heading" hidden>
+          <h2 id="replay-highlights-heading" class="panel-title">Home team scoring highlights</h2>
+          <ol id="replay-highlights-list" class="event-list"></ol>
+          <details id="replay-all-actions">
+            <summary class="panel-tab">All replay actions</summary>
+            <ol id="replay-all-actions-list" class="event-list"></ol>
+          </details>
+        </section>
         <nav aria-label="Play history pages" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
           <button id="newer-plays" type="button" class="panel-tab" disabled>Newer plays</button>
           <span id="play-page" class="announcer-status">No plays yet</span>
@@ -2413,6 +2421,7 @@
       </div>
     </section>
 
+    <p id="replay-action-notice" class="announcer-status" role="status" hidden></p>
     <div id="replay-scan-status" class="replay-scan-status" role="status" hidden>
       <div class="replay-scan-card">
         <strong id="replay-scan-speed">50× game scan</strong>
@@ -2513,6 +2522,6 @@
   </main>
 
   <span id="screen-reader-update" class="visually-hidden" aria-live="polite"></span>
-    <script type="module" src="js/live-game-overlay.js?v=83"></script>
+    <script type="module" src="js/live-game-overlay.js?v=84"></script>
 </body>
 </html>
