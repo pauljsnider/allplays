@@ -54,154 +54,174 @@
   <script type="module" src="/js/telemetry.js?v=4"></script>
 </head>
 
-<body class="bg-gradient-to-br from-gray-50 to-gray-100 text-gray-900">
+<body class="bg-white text-gray-900 antialiased">
     <div id="header-container"></div>
 
-    <main class="container mx-auto px-4 py-8">
-        <!-- Team Navigation Banner (for logged-in team members) -->
-        <div id="team-nav-banner" class="mb-6"></div>
+    <main>
+        <!-- Public Player Page Banner -->
+        <section class="ap-page-banner">
+            <div class="container mx-auto px-4 pt-6 pb-8 md:pt-8 md:pb-10">
+                <!-- Team Navigation Banner (for logged-in team members) -->
+                <div id="team-nav-banner" class="mb-6"></div>
 
-        <!-- Back link fallback (hidden when banner is shown) -->
-        <div id="back-link-container" class="mb-6">
-            <a id="back-link" href="#"
-                class="inline-flex items-center gap-2 text-primary-600 hover:text-primary-700 transition font-medium">
-                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
-                </svg>
-                Back to Team
-            </a>
-        </div>
-
-        <!-- Player Header -->
-        <div id="player-header" class="bg-white rounded-2xl shadow-lg p-6 md:p-8 mb-8 border border-gray-200">
-            <div class="animate-pulse">
-                <div class="h-8 bg-gray-200 w-1/2 mx-auto mb-4 rounded"></div>
-                <div class="h-12 bg-gray-200 w-1/4 mx-auto rounded"></div>
-            </div>
-        </div>
-
-        <!-- Season Overview -->
-        <div id="season-overview" class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-            <!-- Will be populated with season stats -->
-        </div>
-
-        <!-- Selected Game Insights -->
-        <div id="player-game-insights-section" class="mb-8 hidden">
-            <div class="bg-white rounded-2xl shadow-lg border border-gray-200 overflow-hidden">
-                <div class="p-6 md:p-8">
-                    <div class="flex items-center gap-3 mb-5">
-                        <div class="h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
-                        <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Post-game insights</h2>
-                    </div>
-                    <div id="player-game-insights-body" class="space-y-3"></div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Advanced Stats Section (Premium Feature Preview) -->
-        <div class="mb-8">
-            <div
-                class="relative bg-gradient-to-br from-primary-50 via-white to-primary-50 rounded-2xl shadow-lg border-2 border-primary-200 overflow-hidden">
-                <!-- Premium Badge -->
-                <div class="absolute top-4 right-4 z-10">
-                    <span
-                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-amber-400 to-amber-500 text-white shadow-lg">
-                        <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                            <path
-                                d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z">
-                            </path>
-                        </svg>
-                        Premium
-                    </span>
-                </div>
-
-                <div class="p-6 md:p-8">
-                    <div class="flex items-center gap-3 mb-6">
-                        <div class="h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
-                        <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Advanced Performance Analytics</h2>
-                    </div>
-
-                    <div id="advanced-stats" class="space-y-6">
-                        <!-- Advanced stats will be rendered here -->
-                        <div class="text-center py-8 text-gray-500">
-                            <svg class="w-16 h-16 text-primary-300 mx-auto mb-4" fill="none" stroke="currentColor"
-                                viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                    d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z">
-                                </path>
+                <!-- Back link fallback (hidden when banner is shown) -->
+                <div id="back-link-container" class="mb-5">
+                    <div class="flex flex-wrap items-center gap-2 text-xs font-medium text-gray-500">
+                        <a href="teams.html" class="hover:text-primary-600 transition">Browse Teams</a>
+                        <span aria-hidden="true">/</span>
+                        <a id="back-link" href="#"
+                            class="inline-flex items-center gap-1 text-primary-600 hover:text-primary-700 transition font-semibold">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
                             </svg>
-                            <p class="text-lg font-medium">Advanced analytics loading...</p>
+                            Back to Team
+                        </a>
+                        <span id="player-game-breadcrumb" class="hidden items-center gap-2"></span>
+                    </div>
+                </div>
+
+                <!-- Player Header -->
+                <div id="player-header" class="mb-7">
+                    <div class="animate-pulse flex flex-col md:flex-row items-center gap-5">
+                        <div class="h-24 w-24 rounded-full bg-white/80 border border-gray-200"></div>
+                        <div class="space-y-3 flex-grow w-full">
+                            <div class="h-8 bg-white/80 w-1/3 rounded"></div>
+                            <div class="h-4 bg-white/80 w-1/4 rounded"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Season Overview -->
+                <div id="season-overview" class="grid grid-cols-2 md:grid-cols-4 gap-4">
+                    <!-- Will be populated with season stats -->
+                </div>
+            </div>
+        </section>
+
+        <section class="bg-gradient-to-br from-gray-50 to-gray-100 py-8 md:py-10 border-b border-gray-200">
+            <div class="container mx-auto px-4 space-y-8">
+                <!-- Selected Game Insights -->
+                <div id="player-game-insights-section" class="hidden">
+                    <div class="bg-white rounded-2xl ap-card-shadow border-2 border-primary-200 overflow-hidden">
+                        <div class="p-6 md:p-8">
+                            <div class="flex items-center gap-3 mb-5">
+                                <div class="h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
+                                <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Post-game insights</h2>
+                            </div>
+                            <div id="player-game-insights-body" class="space-y-3"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Public Game-by-Game Production Chart -->
+                <section id="player-trend-chart-section" class="hidden"></section>
+
+                <!-- Stats Tabs -->
+                <div>
+                    <div class="bg-white rounded-2xl ap-card-shadow border border-gray-200 overflow-hidden">
+                        <div class="border-b border-gray-200 bg-gradient-to-r from-gray-50 to-white">
+                            <div class="flex gap-2 p-4 overflow-x-auto">
+                                <button id="tab-games"
+                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
+                                    Game Stats
+                                </button>
+                                <button id="tab-season"
+                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
+                                    Season Averages
+                                </button>
+                                <button id="tab-events"
+                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
+                                    Game Events
+                                </button>
+                                <button id="tab-clips"
+                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
+                                    Video Clips
+                                </button>
+                                <button id="diamond-player-stats-export-btn" type="button"
+                                    class="hidden ml-auto px-4 py-2 rounded-lg border border-primary-200 bg-primary-50 text-primary-700 hover:bg-primary-100 font-semibold whitespace-nowrap">
+                                    Export stats CSV
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="p-6">
+                            <!-- Game Stats Tab -->
+                            <div id="content-games" class="tab-content">
+                                <div id="game-stats" class="space-y-4">
+                                    <div class="text-gray-500 text-sm">Loading statistics...</div>
+                                </div>
+                            </div>
+
+                            <!-- Season Averages Tab -->
+                            <div id="content-season" class="tab-content hidden">
+                                <div id="season-stats">
+                                    <div class="text-gray-500 text-sm">Loading season stats...</div>
+                                </div>
+                            </div>
+
+                            <!-- Game Events Tab -->
+                            <div id="content-events" class="tab-content hidden">
+                                <div id="player-events">
+                                    <div class="text-gray-500 text-sm">Loading events...</div>
+                                </div>
+                            </div>
+
+                            <!-- Video Clips Tab -->
+                            <div id="content-clips" class="tab-content hidden">
+                                <div class="text-center py-10 px-4 border border-dashed border-gray-300 rounded-xl bg-gray-50">
+                                    <svg class="w-14 h-14 text-primary-300 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
+                                    </svg>
+                                    <h3 class="text-lg font-semibold text-gray-900 mb-2">No video clips yet</h3>
+                                    <p class="text-sm text-gray-600 max-w-md mx-auto">
+                                        Player clips will appear here after scored streamed games are processed.
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Advanced Stats Section (Premium Feature Preview) -->
+                <div>
+                    <div
+                        class="relative bg-gradient-to-br from-primary-50 via-white to-primary-50 rounded-2xl ap-card-shadow border border-primary-200 overflow-hidden">
+                        <!-- Premium Badge -->
+                        <div class="absolute top-4 right-4 z-10">
+                            <span
+                                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-amber-400 to-amber-500 text-white shadow-lg">
+                                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                                    <path
+                                        d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z">
+                                    </path>
+                                </svg>
+                                Premium
+                            </span>
+                        </div>
+
+                        <div class="p-6 md:p-8">
+                            <div class="flex items-center gap-3 mb-6">
+                                <div class="h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
+                                <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Advanced Performance Analytics</h2>
+                            </div>
+
+                            <div id="advanced-stats" class="space-y-6">
+                                <!-- Advanced stats will be rendered here -->
+                                <div class="text-center py-8 text-gray-500">
+                                    <svg class="w-16 h-16 text-primary-300 mx-auto mb-4" fill="none" stroke="currentColor"
+                                        viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z">
+                                        </path>
+                                    </svg>
+                                    <p class="text-lg font-medium">Advanced analytics loading...</p>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
             </div>
-        </div>
-
-        <!-- Stats Tabs -->
-        <div class="mb-8">
-            <div class="bg-white rounded-2xl shadow-lg border border-gray-200 overflow-hidden">
-                <div class="border-b border-gray-200 bg-gradient-to-r from-gray-50 to-white">
-                    <div class="flex gap-2 p-4 overflow-x-auto">
-                        <button id="tab-games"
-                            class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
-                            Game Stats
-                        </button>
-                        <button id="tab-season"
-                            class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
-                            Season Averages
-                        </button>
-                        <button id="tab-events"
-                            class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
-                            Game Events
-                        </button>
-                        <button id="tab-clips"
-                            class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
-                            Video Clips
-                        </button>
-                        <button id="diamond-player-stats-export-btn" type="button"
-                            class="hidden ml-auto px-4 py-2 rounded-lg border border-primary-200 bg-primary-50 text-primary-700 hover:bg-primary-100 font-semibold whitespace-nowrap">
-                            Export stats CSV
-                        </button>
-                    </div>
-                </div>
-
-                <div class="p-6">
-                    <!-- Game Stats Tab -->
-                    <div id="content-games" class="tab-content">
-                        <div id="game-stats" class="space-y-4">
-                            <div class="text-gray-500 text-sm">Loading statistics...</div>
-                        </div>
-                    </div>
-
-                    <!-- Season Averages Tab -->
-                    <div id="content-season" class="tab-content hidden">
-                        <div id="season-stats">
-                            <div class="text-gray-500 text-sm">Loading season stats...</div>
-                        </div>
-                    </div>
-
-                    <!-- Game Events Tab -->
-                    <div id="content-events" class="tab-content hidden">
-                        <div id="player-events">
-                            <div class="text-gray-500 text-sm">Loading events...</div>
-                        </div>
-                    </div>
-
-                    <!-- Video Clips Tab -->
-                    <div id="content-clips" class="tab-content hidden">
-                        <div class="text-center py-10 px-4 border border-dashed border-gray-300 rounded-xl bg-gray-50">
-                            <svg class="w-14 h-14 text-primary-300 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
-                            </svg>
-                            <h3 class="text-lg font-semibold text-gray-900 mb-2">No video clips yet</h3>
-                            <p class="text-sm text-gray-600 max-w-md mx-auto">
-                                Player clips will appear here after scored streamed games are processed.
-                            </p>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
+        </section>
     </main>
 
     <div id="footer-container"></div>
@@ -271,6 +291,7 @@
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
+        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=1';
 
         let currentUser = null;
         let currentPlayer = null; // Store for modal access
@@ -327,6 +348,7 @@
             'team-nav-banner',
             'player-header',
             'season-overview',
+            'player-trend-chart-section',
             'advanced-stats',
             'game-stats',
             'season-stats',
@@ -365,7 +387,14 @@
                 const container = document.getElementById(id);
                 if (container) container.innerHTML = playerAuthScopedInitialMarkup.get(id) ?? '';
             });
+            document.getElementById('player-trend-chart-section')?.classList.add('hidden');
             document.getElementById('player-game-insights-section')?.classList.add('hidden');
+            const gameBreadcrumb = document.getElementById('player-game-breadcrumb');
+            if (gameBreadcrumb) {
+                gameBreadcrumb.innerHTML = '';
+                gameBreadcrumb.classList.add('hidden');
+                gameBreadcrumb.classList.remove('inline-flex');
+            }
             const backLinkContainer = document.getElementById('back-link-container');
             if (backLinkContainer) backLinkContainer.classList.remove('hidden');
             const backLink = document.getElementById('back-link');
@@ -454,12 +483,18 @@
             const definitions = presentation?.isDiamond === true
                 ? currentDiamondPlayerStatCatalog
                 : Object.keys(stats || {}).map((id) => ({ id, label: id }));
-            return definitions.map((definition) => `
-                <div class="text-center p-4 bg-white rounded-lg border border-gray-200 hover:border-primary-300 transition">
+            return definitions.map((definition) => {
+                const rawVal = stats?.[definition.id];
+                const labelText = presentation?.isDiamond === true
+                    ? (definition.label || definition.id)
+                    : formatStatLabelForCount(definition.id, rawVal, definition.label);
+                return `
+                <div class="text-center p-4 bg-white rounded-xl border border-gray-200 hover:border-primary-300 transition">
                     <div class="text-2xl md:text-3xl font-bold text-primary-600">${renderCoverageAwarePlayerStat(presentation, stats, definition)}</div>
-                    <div class="text-xs text-gray-600 uppercase mt-1 font-medium">${escapeHtml(definition.label || definition.id)}</div>
+                    <div class="text-xs text-gray-600 uppercase mt-1 font-medium">${escapeHtml(labelText)}</div>
                 </div>
-            `).join('');
+            `;
+            }).join('');
         }
 
         function renderDiamondPlayerProjectionNotice(projection, statVisibility = 'public', privateStatsStatus = 'not-requested') {
@@ -1174,12 +1209,30 @@
                 const selectedGame = games.find((entry) => entry.id === selectedGameId) || null;
                 // Set back-link href to team page (fallback navigation when banner not shown)
                 document.getElementById('back-link').href = `team.html#teamId=${teamId}`;
+                const gameBreadcrumbEl = document.getElementById('player-game-breadcrumb');
+                if (gameBreadcrumbEl) {
+                    if (gameId && selectedGame) {
+                        gameBreadcrumbEl.innerHTML = `
+                            <span aria-hidden="true">/</span>
+                            <a href="game.html#teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(selectedGame.id)}"
+                               class="text-primary-600 hover:text-primary-700 font-semibold transition">
+                                vs. ${escapeHtml(selectedGame.opponent || 'Match Report')}
+                            </a>
+                        `;
+                        gameBreadcrumbEl.classList.remove('hidden');
+                        gameBreadcrumbEl.classList.add('inline-flex');
+                    } else {
+                        gameBreadcrumbEl.innerHTML = '';
+                        gameBreadcrumbEl.classList.add('hidden');
+                        gameBreadcrumbEl.classList.remove('inline-flex');
+                    }
+                }
 
                 const rosterProfileFields = getVisibleRosterFieldValues(team, player, getRosterFieldAccess(player));
                 const rosterProfileFieldsHtml = rosterProfileFields.length > 0 ? `
-                    <div class="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl mx-auto text-left">
+                    <div class="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-left">
                         ${rosterProfileFields.map(({ field, value }) => `
-                            <div class="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+                            <div class="rounded-xl border border-gray-200 bg-white/90 px-4 py-3">
                                 <div class="text-xs font-semibold uppercase tracking-wide text-gray-500">${escapeHtml(field.label)}</div>
                                 <div class="mt-1 text-sm font-medium text-gray-900">${escapeHtml(String(value))}</div>
                             </div>
@@ -1187,37 +1240,54 @@
                     </div>
                 ` : '';
 
-                // Render Player Header
+                const playerNumberClean = String(player.number ?? '').trim();
+                const hasPlayerNumber = Boolean(playerNumberClean && playerNumberClean !== '-');
+                const playerHeroAvatar = player.photoUrl
+                    ? `<span class="inline-flex h-24 w-24 md:h-28 md:w-28 rounded-full bg-gray-100 overflow-hidden ring-4 ring-white shadow-lg flex-shrink-0"><img decoding="async" src="${escapeHtml(player.photoUrl)}" alt="${escapeHtml(player.name)}" class="w-full h-full object-cover"></span>`
+                    : `<span class="inline-flex h-24 w-24 md:h-28 md:w-28 rounded-full bg-gradient-to-br from-primary-600 to-primary-800 text-white ring-4 ring-white shadow-lg items-center justify-center font-bold text-3xl md:text-4xl flex-shrink-0" aria-hidden="true">${escapeHtml(getInitials(player.name, '?'))}</span>`;
+
+                // Render Player Header inside Hero Banner
                 document.getElementById('player-header').innerHTML = `
-                    <div class="relative text-center">
-                        <div id="edit-btn-container" class="absolute top-0 right-0 hidden">
-                             <button id="open-edit-modal" class="flex items-center gap-2 text-sm bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg transition font-medium">
-                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
-                                Edit Profile
-                             </button>
-                        </div>
-                        <div class="text-gray-500 font-semibold uppercase tracking-wider text-sm mb-3">${escapeHtml(team.name)}</div>
-                        <div class="flex justify-center mb-4">
-                            <span class="inline-flex h-28 w-28 rounded-full bg-gray-100 overflow-hidden border-2 border-gray-200">
-                                ${player.photoUrl ? `<img decoding="async" src="${escapeHtml(player.photoUrl)}" alt="${escapeHtml(player.name)}" class="w-full h-full object-cover">` : `<span class="m-auto text-gray-400 text-sm">No Img</span>`}
-                            </span>
-                        </div>
-                        <h1 class="text-4xl md:text-5xl lg:text-6xl font-bold mb-3 text-gray-900">${escapeHtml(player.name)}</h1>
-                        <div class="flex items-center justify-center gap-4 mb-4">
-                            <div class="inline-flex items-center gap-2 px-6 py-3 bg-gradient-to-br from-primary-100 to-primary-200 rounded-2xl border-2 border-primary-300 shadow-lg">
-                                <span class="text-sm font-semibold text-primary-700 uppercase tracking-wide">Number</span>
-                                <span class="text-4xl font-mono font-bold text-primary-600">${escapeHtml(player.number || '-')}</span>
+                    <div class="relative">
+                        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+                            <div class="flex flex-col sm:flex-row items-center sm:items-center gap-5 text-center sm:text-left">
+                                ${playerHeroAvatar}
+                                <div>
+                                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1.5">
+                                        <span class="ap-eyebrow text-xs font-bold text-primary-600">Player Profile</span>
+                                        <span class="text-gray-300" aria-hidden="true">·</span>
+                                        <a href="team.html#teamId=${encodeURIComponent(teamId)}" class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-primary-100 text-primary-800 hover:bg-primary-200 transition">${escapeHtml(team.name)}</a>
+                                        ${player.position ? `<span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-white border border-gray-200 text-gray-700">${escapeHtml(player.position)}</span>` : ''}
+                                    </div>
+                                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-3">
+                                        <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight text-gray-900">${escapeHtml(player.name)}</h1>
+                                        ${hasPlayerNumber ? `
+                                            <span class="inline-flex items-center gap-1 px-3.5 py-1 bg-gradient-to-br from-primary-100 to-primary-200 rounded-xl border border-primary-300 shadow-sm">
+                                                <span class="text-xs font-bold text-primary-700 uppercase">#</span>
+                                                <span class="text-2xl font-mono font-extrabold text-primary-700">${escapeHtml(playerNumberClean)}</span>
+                                            </span>
+                                        ` : ''}
+                                    </div>
+                                </div>
                             </div>
-                        </div>
-                        ${player.position ? `<div class="inline-flex items-center px-4 py-2 bg-gray-100 text-gray-700 rounded-lg font-medium">${escapeHtml(player.position)}</div>` : ''}
-                        <div id="player-share-action" class="hidden mt-5">
-                            <button id="share-player-page" type="button" class="inline-flex items-center justify-center gap-2 rounded-xl border border-primary-200 bg-primary-50 px-4 py-2.5 text-sm font-semibold text-primary-700 transition hover:border-primary-300 hover:bg-primary-100 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-wait disabled:opacity-60">
-                                <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.887 12.938 9 12.482 9 12s-.113-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6 6.632-3.316m0 0a3 3 0 105.368-2.684 3 3 0 00-5.368 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"></path>
-                                </svg>
-                                Share player page
-                            </button>
-                            <p id="player-share-status" class="mt-2 min-h-5 text-xs font-medium text-gray-500" aria-live="polite"></p>
+
+                            <div class="flex flex-wrap items-center justify-center md:justify-end gap-2.5">
+                                <div id="edit-btn-container" class="hidden">
+                                     <button id="open-edit-modal" class="inline-flex items-center gap-2 text-sm bg-white hover:bg-gray-50 text-gray-700 px-4 py-2.5 rounded-xl border border-gray-200 shadow-sm transition font-semibold">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
+                                        Edit Profile
+                                     </button>
+                                </div>
+                                <div id="player-share-action" class="hidden">
+                                    <button id="share-player-page" type="button" class="inline-flex items-center justify-center gap-2 rounded-xl border border-primary-200 bg-white px-4 py-2.5 text-sm font-semibold text-primary-700 shadow-sm transition hover:border-primary-300 hover:bg-primary-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-wait disabled:opacity-60">
+                                        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.887 12.938 9 12.482 9 12s-.113-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6 6.632-3.316m0 0a3 3 0 105.368-2.684 3 3 0 00-5.368 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"></path>
+                                        </svg>
+                                        Share player page
+                                    </button>
+                                    <p id="player-share-status" class="mt-1 min-h-4 text-xs font-medium text-gray-500 text-right" aria-live="polite"></p>
+                                </div>
+                            </div>
                         </div>
                         ${rosterProfileFieldsHtml}
                     </div>
@@ -1287,19 +1357,18 @@
                     averages[stat] = (total / gamesPlayed).toFixed(1);
                 });
 
-                // Render Season Overview Cards (include playing time when available)
-                const overviewCards = [];
+                // Render Season Overview Cards (adaptive — never pad with empty "—" cards)
+                const overviewCards = [{
+                    label: 'Games Played',
+                    value: String(gamesPlayed),
+                    sub: gamesPlayed > 0 ? 'season tracked' : 'no games tracked yet'
+                }];
                 if (!excludePlayingTime && gamesWithTime > 0) {
                     const avgMin = (totalTimeMs / 60000 / gamesWithTime).toFixed(1);
                     overviewCards.push({
                         label: 'MIN/G',
                         value: avgMin,
-                        sub: 'beta tracker'
-                    });
-                    overviewCards.push({
-                        label: 'TOTAL MIN',
-                        value: (totalTimeMs / 60000).toFixed(0),
-                        sub: `${gamesWithTime} game${gamesWithTime === 1 ? '' : 's'}`
+                        sub: `${(totalTimeMs / 60000).toFixed(0)} total min`
                     });
                 }
 
@@ -1318,25 +1387,46 @@
                 } else {
                     statKeys.forEach(stat => {
                         if (overviewCards.length >= 4) return;
+                        const header = formatStatColumnHeader(stat);
                         overviewCards.push({
-                            label: stat,
+                            label: header.full || stat,
                             value: averages[stat],
-                            sub: 'per game'
+                            sub: `${seasonTotals[stat]} total · per game`
                         });
                     });
                 }
 
-                while (overviewCards.length < 4) {
-                    overviewCards.push({ label: '—', value: '—', sub: '' });
-                }
-
-                document.getElementById('season-overview').innerHTML = overviewCards.slice(0, 4).map(card => `
-                    <div class="bg-white rounded-xl shadow-md hover:shadow-lg transition p-6 border border-gray-200">
-                        <div class="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">${escapeHtml(card.label)}</div>
-                        <div class="text-3xl md:text-4xl font-bold text-primary-600">${escapeHtml(card.value)}</div>
+                const seasonOverviewEl = document.getElementById('season-overview');
+                const colCount = Math.min(4, Math.max(1, overviewCards.length));
+                const mdColsClass = colCount === 1 ? 'md:grid-cols-1' : colCount === 2 ? 'md:grid-cols-2' : colCount === 3 ? 'md:grid-cols-3' : 'md:grid-cols-4';
+                seasonOverviewEl.className = `grid grid-cols-2 ${mdColsClass} gap-4`;
+                seasonOverviewEl.innerHTML = overviewCards.slice(0, 4).map(card => `
+                    <div class="bg-white rounded-2xl ap-card-shadow hover:shadow-lg transition p-5 border border-gray-200/90">
+                        <div class="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2">${escapeHtml(card.label)}</div>
+                        <div class="text-3xl font-extrabold text-primary-600">${escapeHtml(card.value)}</div>
                         ${card.sub ? `<div class="text-xs text-gray-500 mt-1">${escapeHtml(card.sub)}</div>` : ''}
                     </div>
                 `).join('');
+
+                // Render public game-by-game production SVG trend chart
+                const trendChartSection = document.getElementById('player-trend-chart-section');
+                if (trendChartSection) {
+                    const renderTrendChart = (selectedStatKey = '') => {
+                        const chartHtml = renderPlayerTrendChartMarkup({
+                            perGameStats,
+                            statKeys,
+                            selectedStat: selectedStatKey,
+                            selectedGameId: gameId ? selectedGameId : '',
+                            teamId
+                        });
+                        trendChartSection.innerHTML = chartHtml;
+                        trendChartSection.classList.toggle('hidden', !chartHtml);
+                        trendChartSection.querySelectorAll('[data-player-trend-stat]').forEach((btn) => {
+                            btn.addEventListener('click', () => renderTrendChart(btn.dataset.playerTrendStat || ''));
+                        });
+                    };
+                    renderTrendChart(statKeys[0] || '');
+                }
 
                 if (gameId && selectedGame) {
                     const selectedStats = perGameStats.find((entry) => entry.gameId === selectedGameId) || null;
@@ -1634,11 +1724,16 @@
                 const gameStatsDiv = document.getElementById('game-stats');
                 if (gameStatsForDisplay.length > 0) {
                     const sortedGames = gameStatsForDisplay.sort((a, b) => b.date - a.date);
-                    gameStatsDiv.innerHTML = sortedGames.map(g => `
-                        <div class="group bg-gradient-to-br from-gray-50 to-white rounded-xl p-6 border border-gray-200 hover:border-primary-300 hover:shadow-md transition">
+                    gameStatsDiv.innerHTML = sortedGames.map(g => {
+                        const filteredGameStats = filterPlayingTimeStatEntries(g.stats, excludePlayingTime);
+                        const statCardsHtml = renderPlayerStatCards(filteredGameStats, g.statPresentation);
+                        const hasMinutesCard = !excludePlayingTime && (g.timeMs || 0) > 0;
+                        const hasAnyStatCard = hasMinutesCard || Boolean(statCardsHtml.trim());
+                        return `
+                        <div class="group bg-gradient-to-br from-gray-50 to-white rounded-xl p-5 md:p-6 border ${g.gameId === selectedGameId ? 'border-primary-300 ring-1 ring-primary-100' : 'border-gray-200'} hover:border-primary-300 hover:shadow-md transition">
                             <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-4 gap-2">
                                 <div>
-                                    <div class="text-sm text-gray-500 font-semibold mb-1">${g.date.toLocaleDateString()}</div>
+                                    <div class="text-xs text-gray-500 font-semibold mb-1">${g.date.toLocaleDateString()}</div>
                                     <div class="text-lg font-bold text-gray-900">vs. ${escapeHtml(g.opponent)}</div>
                                     ${g.recordedIdentity ? `
                                         <div data-recorded-player-identity class="mt-1 text-xs font-semibold text-gray-500">
@@ -1647,7 +1742,7 @@
                                     ` : ''}
                                 </div>
                                 <div class="flex items-center gap-2">
-                                    ${!excludePlayingTime && (g.timeMs || 0) > 0 ? `<span class="text-xs px-3 py-1 rounded-full bg-gray-100 text-gray-700 font-semibold border border-gray-200">⏱ ${formatMMSS(g.timeMs)}</span>` : ''}
+                                    ${hasMinutesCard ? `<span class="text-xs px-3 py-1 rounded-full bg-gray-100 text-gray-700 font-semibold border border-gray-200">⏱ ${formatMMSS(g.timeMs)}</span>` : ''}
                                     ${g.gameId === selectedGameId ? '<span class="text-xs px-3 py-1 rounded-full bg-primary-100 text-primary-700 font-semibold">Current</span>' : ''}
                                     <a class="inline-flex items-center gap-1 text-sm text-primary-600 hover:text-primary-700 transition font-medium"
                                        href="game.html#teamId=${teamId}&gameId=${g.gameId}"
@@ -1660,17 +1755,24 @@
                                     </a>
                                 </div>
                             </div>
-                            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-                                ${!excludePlayingTime && (g.timeMs || 0) > 0 ? `
-                                    <div class="text-center p-4 bg-white rounded-lg border border-gray-200 hover:border-primary-300 transition">
-                                        <div class="text-2xl md:text-3xl font-bold text-primary-600">${(g.timeMs / 60000).toFixed(1)}</div>
-                                        <div class="text-xs text-gray-600 uppercase mt-1 font-medium">MIN</div>
-                                    </div>
-                                ` : ''}
-                                ${renderPlayerStatCards(filterPlayingTimeStatEntries(g.stats, excludePlayingTime), g.statPresentation)}
-                            </div>
+                            ${hasAnyStatCard ? `
+                                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                                    ${hasMinutesCard ? `
+                                        <div class="text-center p-4 bg-white rounded-xl border border-gray-200 hover:border-primary-300 transition">
+                                            <div class="text-2xl md:text-3xl font-bold text-primary-600">${(g.timeMs / 60000).toFixed(1)}</div>
+                                            <div class="text-xs text-gray-600 uppercase mt-1 font-medium">MIN</div>
+                                        </div>
+                                    ` : ''}
+                                    ${statCardsHtml}
+                                </div>
+                            ` : `
+                                <div class="inline-flex items-center rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600">
+                                    Played &middot; No recorded stats
+                                </div>
+                            `}
                         </div>
-                    `).join('');
+                    `;
+                    }).join('');
                 } else {
                     gameStatsDiv.innerHTML = `
                         <div class="text-center py-12 bg-white rounded-xl border border-gray-200">
@@ -1719,13 +1821,16 @@
                             </div>
                         ` : `
                             <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                                ${Object.entries(averages).map(([stat, avg]) => `
+                                ${Object.entries(averages).map(([stat, avg]) => {
+                                    const header = formatStatColumnHeader(stat);
+                                    return `
                                     <div class="bg-gradient-to-br from-white to-gray-50 rounded-xl p-6 border border-gray-200 hover:border-primary-300 hover:shadow-lg transition text-center">
-                                        <div class="text-3xl md:text-4xl font-bold text-primary-600 mb-2">${avg}</div>
-                                        <div class="text-sm text-gray-600 uppercase font-semibold tracking-wide">${stat}</div>
+                                        <div class="text-3xl md:text-4xl font-bold text-primary-600 mb-2">${escapeHtml(String(avg))}</div>
+                                        <div class="text-sm text-gray-600 uppercase font-semibold tracking-wide">${escapeHtml(header.full || stat)}</div>
                                         <div class="text-xs text-gray-400 mt-1">avg</div>
                                     </div>
-                                `).join('')}
+                                `;
+                                }).join('')}
                             </div>
 
                             <div class="mt-8 p-6 bg-gradient-to-r from-gray-50 to-white rounded-xl border border-gray-200">
@@ -1733,8 +1838,8 @@
                                 <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                                     ${Object.entries(seasonTotals).map(([stat, total]) => `
                                         <div class="text-center">
-                                            <div class="text-2xl font-bold text-gray-900">${total}</div>
-                                            <div class="text-xs text-gray-500 uppercase mt-1">${stat}</div>
+                                            <div class="text-2xl font-bold text-gray-900">${escapeHtml(String(total))}</div>
+                                            <div class="text-xs text-gray-500 uppercase mt-1">${escapeHtml(formatStatLabelForCount(stat, total))}</div>
                                         </div>
                                     `).join('')}
                                 </div>
@@ -1791,9 +1896,9 @@
                             </div>
                             <div class="divide-y divide-gray-100">
                                 ${data.events.map(event => {
-                        const timestamp = event.timestamp ? new Date(event.timestamp.seconds * 1000).toLocaleTimeString() : '';
                         const period = event.period || 'Q1';
                         const gameTime = event.gameTime || '';
+                        const cleanedEventText = cleanPlayByPlayText(event.text || event.message || 'Event logged');
                         return `
                                         <div class="px-6 py-3 hover:bg-gray-50 transition">
                                             <div class="flex items-start gap-3">
@@ -1801,7 +1906,7 @@
                                                     <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-primary-100 text-primary-800">${escapeHtml(period)}</span>
                                                 </div>
                                                 <div class="flex-grow">
-                                                    <div class="text-sm text-gray-900">${escapeHtml(event.text || event.message || 'Event logged')}</div>
+                                                    <div class="text-sm text-gray-900">${escapeHtml(cleanedEventText)}</div>
                                                     <div class="text-xs text-gray-500 mt-1 font-mono">${escapeHtml(gameTime)}</div>
                                                 </div>
                                             </div>
