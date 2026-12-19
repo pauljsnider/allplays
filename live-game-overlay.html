@@ -1171,6 +1171,18 @@
     .replay-clip[hidden],
     body[data-highlight="true"] .hero-event { display: none; }
     .replay-clip .replay-button { flex-shrink: 0; }
+    .replay-action-notice {
+      grid-column: 1 / -1;
+      min-width: 0;
+      margin: 0;
+      padding-inline: 2px;
+      color: var(--paper);
+      font-size: 12px;
+      line-height: 1.3;
+      overflow-wrap: anywhere;
+    }
+    .replay-action-notice[hidden],
+    body[data-highlight="true"] .replay-action-notice { display: none; }
     body[data-highlight="true"] .connection-message { top: 300px; }
     body[data-landscape="true"][data-highlight="true"] #replay-controls { height: 92px; }
     body[data-landscape="true"][data-highlight="true"] .video-layer {
@@ -2321,6 +2333,15 @@
       </div>
       <div class="panel-scroll">
         <p id="history-status" class="announcer-status" role="status">Full history has not been checked; totals may be incomplete.</p>
+        <section id="replay-actions-section" aria-labelledby="replay-highlights-heading" hidden>
+          <h2 id="replay-highlights-heading" class="panel-title">Home team scoring highlights</h2>
+          <p id="replay-actions-partial" class="announcer-status" hidden>Showing the latest 200 finalized actions. Earlier actions may not be listed.</p>
+          <ol id="replay-highlights-list" class="event-list"></ol>
+          <details id="replay-all-actions">
+            <summary class="panel-tab">All replay actions</summary>
+            <ol id="replay-all-actions-list" class="event-list"></ol>
+          </details>
+        </section>
         <nav aria-label="Play history pages" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
           <button id="newer-plays" type="button" class="panel-tab" disabled>Newer plays</button>
           <span id="play-page" class="announcer-status">No plays yet</span>
@@ -2421,12 +2442,13 @@
     </div>
 
     <section id="replay-controls" class="replay-controls" aria-label="Replay controls" hidden>
+      <p id="replay-action-notice" class="replay-action-notice" role="status" hidden></p>
       <div id="replay-clip" class="replay-clip" hidden>
         <span id="replay-clip-label" role="status"></span>
         <button id="replay-full-game" class="replay-button" type="button">Watch full game</button>
       </div>
       <button id="replay-restart" class="replay-button" data-kind="restart" type="button" aria-label="Restart replay">↺</button>
-      <button id="replay-play" class="replay-button" data-kind="playback" data-replay-action="play" type="button" aria-label="Play replay">
+      <button id="replay-play" class="replay-button" data-kind="playback" data-replay-action="play" type="button" aria-label="Play replay" aria-describedby="replay-action-notice">
         <svg class="replay-control-icon" viewBox="0 0 24 24" aria-hidden="true">
           <path class="replay-play-glyph" d="M8 5v14l11-7z"></path>
           <path class="replay-pause-glyph" d="M7 5h4v14H7zm6 0h4v14h-4z"></path>
@@ -2513,6 +2535,6 @@
   </main>
 
   <span id="screen-reader-update" class="visually-hidden" aria-live="polite"></span>
-    <script type="module" src="js/live-game-overlay.js?v=83"></script>
+    <script type="module" src="js/live-game-overlay.js?v=87"></script>
 </body>
 </html>

@@ -1,3 +1,8 @@
+import {
+    buildReplayActionUrl, createOverlayReplayActions, fingerprintReplayActions, isTrackedReplayScore,
+    readReplayActionRequest, resolveReplayActionRequest
+} from './live-game-overlay-actions.js?v=4';
+import { normalizeYouTubeReplayUrl } from './game-replay-video.js?v=3';
 import { parseOverlayParams, resolveOverlayClip, getOverlayReplayBounds, buildOverlayReplayUrl } from './live-game-overlay-clip.js?v=1';
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
 import { createOverlayFeedController } from './live-game-overlay-feed.js?v=4';
@@ -17,6 +22,7 @@ import {
     getOverlayReplayStartAt,
     getSafeOverlayProviderUrl,
     hasCompletedReplayLifecycle,
+    normalizeOverlayEvent,
     parseYouTubeReplayTelemetry,
     reconcileOverlayLiveEvents,
     resolvePublicProjectionVideoOptions,
@@ -87,6 +93,11 @@ const elements = {
     period: document.querySelector('#period'),
     gameClock: document.querySelector('#game-clock'),
     eventList: document.querySelector('#event-list'),
+    replayActionsSection: document.querySelector('#replay-actions-section'),
+    replayHighlightsList: document.querySelector('#replay-highlights-list'),
+    replayActionsList: document.querySelector('#replay-all-actions-list'),
+    replayAllActions: document.querySelector('#replay-all-actions'),
+    replayActionNotice: document.querySelector('#replay-action-notice'),
     olderPlays: document.querySelector('#older-plays'),
     newerPlays: document.querySelector('#newer-plays'),
     playPage: document.querySelector('#play-page'),
@@ -175,6 +186,15 @@ const uiState = {
     clipParams: {},
     replayClip: { status: 'none' },
     clipInitialized: false,
+    replayActionRequest: null,
+    replayActionSource: null,
+    replayActionContext: null,
+    replayActionVideoId: null,
+    replayActionRenderKey: null,
+    replayActionInitialized: false,
+    replayActionSelected: null,
+    replayInitialPlay: true,
+    activeReplayVideoId: null,
     replayPlaying: false,
     replaySpeed: 1,
     replayStartTime: null,
@@ -415,9 +435,10 @@ async function shareGame() {
     if (!uiState.teamId || !uiState.gameId || !uiState.game) return;
     const shareReplay = hasReplayExperienceAvailable();
     // Keep requested ranges intact before metadata loads and in error states.
-    const isHighlight = uiState.clipParams.clipStart !== undefined || uiState.clipParams.clipEnd !== undefined;
+    const actionClip = !!uiState.replayActionRequest && uiState.clipParams.actionMode === 'clip';
+    const isHighlight = actionClip || uiState.clipParams.clipStart !== undefined || uiState.clipParams.clipEnd !== undefined;
     const isActiveHighlight = uiState.replayClip.status === 'active';
-    const url = isHighlight && !isActiveHighlight ? buildOverlayReplayUrl(window.location.href) : buildGameWatchShareUrl({
+    const url = actionClip || isHighlight && !isActiveHighlight ? buildOverlayReplayUrl(window.location.href) : buildGameWatchShareUrl({
         teamId: uiState.teamId,
         gameId: uiState.gameId,
         replay: shareReplay,
@@ -577,7 +598,8 @@ function renderScoreboard() {
     const state = uiState.game;
     if (!state) return;
     const displayedClockMs = uiState.isReplay
-        ? Math.max(0, Number(uiState.replayElapsedMs) || 0)
+        ? Math.max(0, Number(Array.isArray(uiState.replaySession?.mediaEventRows) ?
+            state.gameClockMs : uiState.replayElapsedMs) || 0)
         : uiState.isDemo ? state.gameClockMs : getDisplayedLiveClockMs();
     elements.homeName.textContent = state.homeName;
     elements.awayName.textContent = state.awayName;
@@ -623,7 +645,80 @@ function renderEventCard(event, isNew = false) {
         .filter(Boolean)
         .join(' ');
     if (playerLabel) item.appendChild(createTextElement('p', 'event-player', playerLabel));
+    if (uiState.isReplay && uiState.replayActionSource) addReplayActionControls(item, event);
     return item;
+}
+
+function replayActionUrl(eventId, mode) {
+    const actions = uiState.replayActionContext;
+    return actions && buildReplayActionUrl(window.location.href, {
+        teamId: uiState.teamId, gameId: uiState.gameId, action: eventId,
+        actionRev: actions.actionRev, replayRev: actions.revision, mode
+    });
+}
+
+function addReplayActionControls(item, event) {
+    const result = uiState.replayActionContext?.resolveEvent(event.id);
+    const isSelected = uiState.replayActionSelected === event.id;
+    if (isSelected) {
+        item.setAttribute('aria-current', 'true');
+        item.appendChild(createTextElement('span', 'event-label', 'Selected action'));
+    }
+    const trackable = ['confirmed', 'estimated'].includes(result?.status) &&
+        Number.isFinite(result.startSec) && Number.isFinite(result.endSec) &&
+        result.endSec > result.startSec && result.endSec * 1000 <= uiState.videoDurationMs;
+    const playUrl = trackable ? replayActionUrl(event.id, 'play') : null;
+    const clipUrl = trackable ? replayActionUrl(event.id, 'clip') : null;
+    if (!playUrl || !clipUrl) {
+        if (event.tone !== 'system') item.appendChild(createTextElement('p', 'event-player',
+            result?.status === 'not_recorded' ? 'This action is not in the recording.' : 'Jump and clip sharing unavailable: timing not verified.'));
+        return;
+    }
+    const controls = createTextElement('div', 'event-context', '');
+    const jump = createTextElement('a', 'panel-tab', 'Jump to action');
+    jump.href = playUrl;
+    controls.appendChild(jump);
+    const share = createTextElement('button', 'panel-tab', 'Share clip');
+    share.type = 'button';
+    share.onclick = async () => {
+        // Recheck current playback state in case authorization has changed.
+        if (!uiState.activeReplayVideoId || clipUrl !== replayActionUrl(event.id, 'clip')) return;
+        const result = await shareOrCopy({ title: 'Watch replay clip', url: clipUrl, clipboardText: clipUrl });
+        if (result.status === 'shared') showActionToast('Share sheet opened.');
+        else if (result.status === 'copied') showActionToast('Clip link copied.');
+        else if (result.status === 'failed') showActionToast('Could not share this clip.');
+    };
+    controls.appendChild(share);
+    item.appendChild(controls);
+}
+
+function renderReplayActionLists() {
+    if (!uiState.isReplay || !uiState.replayActionSource) return;
+    const { events, scores } = uiState.replayActionSource;
+    const key = [uiState.replayActionContext?.revision || '', uiState.activeReplayVideoId || '',
+        uiState.videoDurationMs, uiState.replayActionSelected, elements.replayAllActions.open].join('|');
+    if (uiState.replayActionRenderKey === key) return;
+    uiState.replayActionRenderKey = key;
+    elements.replayActionsSection.hidden = false;
+    elements.replayHighlightsList.replaceChildren(...scores.map(event => {
+        const item = renderEventCard(event);
+        if (Number.isFinite(event.homeScore) && Number.isFinite(event.awayScore)) {
+            item.appendChild(createTextElement('span', 'event-label', `Score ${event.homeScore}–${event.awayScore}`));
+        }
+        return item;
+    }));
+    document.querySelector('#replay-actions-partial').hidden = !uiState.replayActionSource.truncated;
+    if (!scores.length) elements.replayHighlightsList.appendChild(
+        createTextElement('li', 'empty-state', 'No tracked-team scoring plays in the available replay history.'));
+    elements.replayActionsList.replaceChildren();
+    if (elements.replayAllActions.open) {
+        if (!events.length) elements.replayActionsList.appendChild(createTextElement('li', 'empty-state', 'No saved actions.'));
+        else {
+            const rows = document.createDocumentFragment();
+            for (const event of events) rows.appendChild(renderEventCard(event));
+            elements.replayActionsList.appendChild(rows);
+        }
+    }
 }
 
 function renderEvents() {
@@ -792,7 +887,11 @@ function renderChat() {
         elements.chatList.appendChild(createTextElement(
             'li',
             'empty-state',
-            uiState.isReplay ? 'Saved conversation will appear with the replay timeline.' : 'Live chat is quiet right now.'
+            uiState.isReplay
+                ? Array.isArray(uiState.replaySession?.mediaEventRows)
+                    ? 'Saved chat is unavailable on this synchronized video timeline.'
+                    : 'Saved conversation will appear with the replay timeline.'
+                : 'Live chat is quiet right now.'
         ));
         return;
     }
@@ -1358,9 +1457,82 @@ function replayBounds() {
     return getOverlayReplayBounds(uiState.replayClip, uiState.replayDurationMs);
 }
 
+function refreshReplayActionSelection() {
+    const request = uiState.replayActionRequest;
+    const source = uiState.replayActionSource;
+    const previous = uiState.replayActionContext;
+    const videoId = uiState.videoMode === 'youtube' ? uiState.activeReplayVideoId : null;
+    if (source && uiState.replayActionVideoId !== videoId) {
+        uiState.replayActionVideoId = videoId;
+        const next = createOverlayReplayActions({ ...source, activeVideoId: videoId });
+        uiState.replayActionContext = next ? { ...next, videoId } : null;
+        const session = uiState.replaySession;
+        if (session) {
+            // Only existing live rows drive the replay scoreboard. The
+            // finalized report index remains separate, even with clip marks.
+            const mapped = next && source.sourceKind === 'live'
+                ? session.replayEvents.flatMap(event => {
+                    const result = next.resolveEvent(event.id);
+                    return ['estimated', 'confirmed'].includes(result.status) && Number.isFinite(result.latestSec)
+                        ? [{ event, mediaMs: result.latestSec * 1000 }] : [];
+                }).sort((a, b) => a.mediaMs - b.mediaMs) : [];
+            const qualified = next && (mapped.length || Number.isFinite(next.gameStartSec) ||
+                source.events.some(event => ['estimated', 'confirmed'].includes(next.resolveEvent(event.id).status)));
+            // An empty array deliberately suppresses unmapped events after
+            // evidence-based media playback is selected. Null is legacy.
+            session.mediaEventRows = qualified ? mapped : null;
+            const mappedIds = new Set(mapped.map(row => row.event.id));
+            session.mediaScoreCoverage = !qualified ? null :
+                !mapped.length ? 'unavailable' :
+                source.events.some(event => event.tone !== 'system' && !mappedIds.has(event.id)) ? 'partial' : 'complete';
+        }
+        uiState.replayActionRenderKey = null;
+    }
+    const actions = uiState.replayActionContext;
+    const selection = resolveReplayActionRequest(request, actions);
+    const compatibleVideo = selection.status === 'ready' && uiState.videoDurationMs > 0 &&
+        selection.endMs <= uiState.videoDurationMs;
+    let selectionClip = null;
+    if (request) {
+        if (compatibleVideo) {
+            uiState.replayActionSelected = selection.id;
+            if (selection.mode === 'clip') {
+                selectionClip = resolveOverlayClip({ clipStart: selection.startMs, clipEnd: selection.endMs }, {
+                    durationMs: uiState.videoDurationMs, videoMode: uiState.videoMode
+                });
+            } else if (!uiState.replayActionInitialized && uiState.replaySession) {
+                uiState.replayActionInitialized = true;
+                uiState.replayInitialPlay = false;
+                resetReplayToElapsed(selection.startMs, uiState.replayStateTools);
+                void syncReplayMedia({ seek: true, play: false });
+            }
+        } else {
+            uiState.replayActionSelected = null;
+            if (request.mode === 'clip' || uiState.clipParams.actionMode === 'clip') {
+                selectionClip = { status: 'unavailable', message: 'This action clip is unavailable or no longer matches the replay.' };
+            }
+        }
+    }
+    const primaryNotice = request && !compatibleVideo ? 'This action link is unavailable or no longer matches the replay.' :
+        (!request && source && uiState.replayClip.status === 'none' &&
+        uiState.clipParams.clipStart === undefined && uiState.clipParams.clipEnd === undefined &&
+        !Number.isFinite(actions?.gameStartSec) ?
+            'Game-start timing could not be verified. Play starts from the beginning of the recording.' : '');
+    const notice = [primaryNotice, getReplayScoreCoverageNotice()].filter(Boolean).join(' ');
+    elements.replayActionNotice.textContent = notice;
+    elements.replayActionNotice.hidden = !notice;
+    if (request && compatibleVideo) elements.replayAllActions.open = true;
+    if (source && previous !== actions && uiState.replaySession) {
+        resetReplayToElapsed(uiState.replayElapsedMs, uiState.replayStateTools, { animateReactions: false });
+    }
+    renderReplayActionLists();
+    return selectionClip;
+}
+
 function refreshReplayClip() {
     if (!uiState.isReplay) return;
-    uiState.replayClip = resolveOverlayClip(uiState.clipParams, {
+    const selectionClip = refreshReplayActionSelection();
+    uiState.replayClip = selectionClip || resolveOverlayClip(uiState.clipParams, {
         durationMs: uiState.videoDurationMs,
         videoMode: uiState.videoMode
     });
@@ -1374,6 +1546,13 @@ function refreshReplayClip() {
     setReplayControlState();
 }
 
+function getReplayScoreCoverageNotice() {
+    const coverage = uiState.replaySession?.mediaScoreCoverage;
+    if (coverage === 'unavailable') return 'Score changes are not synchronized in this recording.';
+    if (coverage === 'partial') return 'Some plays are not synchronized. The replay score may be incomplete.';
+    return '';
+}
+
 function setReplayControlState() {
     const { startMs, endMs } = replayBounds();
     const duration = endMs;
@@ -1384,7 +1563,8 @@ function setReplayControlState() {
     elements.replayClip.hidden = clip.status === 'none';
     elements.body.dataset.highlight = String(clip.status !== 'none');
     elements.replayClipLabel.textContent = highlight
-        ? `Highlight · ${formatOverlayClock(startMs)}–${formatOverlayClock(endMs)}`
+        ? [`Highlight · ${formatOverlayClock(startMs)}–${formatOverlayClock(endMs)}`,
+            uiState.replayActionRequest?.mode === 'clip' ? getReplayScoreCoverageNotice() : ''].filter(Boolean).join(' · ')
         : clip.message || '';
     elements.replayRestart.setAttribute('aria-label', highlight ? 'Replay highlight' : 'Restart replay');
     elements.replayProgress.setAttribute('aria-label', highlight ? 'Highlight position' : 'Replay position');
@@ -1579,6 +1759,9 @@ async function syncReplayMedia({ seek = false, play = uiState.replayPlaying } = 
 
 function applyReplayStreams(elapsedMs, { animateReactions = true } = {}) {
     const session = uiState.replaySession;
+    // Capture-time evidence for an action is not a wall-clock mapping for the
+    // separate chat/reaction streams. Do not reveal them using the media offset.
+    if (Array.isArray(session.mediaEventRows)) return;
     const replayWindow = collectReplayStreamWindow({
         replayChat: session.replayChat,
         replayReactions: session.replayReactions,
@@ -1608,41 +1791,48 @@ function resetReplayToElapsed(targetMs, stateTools, { animateReactions = false }
     uiState.replaySession.replayReactionIndex = 0;
     clearReplayReactions();
 
-    const eventWindow = collectReplayEventWindow({
-        replayEvents: uiState.replaySession.replayEvents,
-        replayIndex: 0,
-        elapsedMs: elapsed
-    });
+    const eventWindow = collectOverlayPlaybackEvents(uiState.replaySession, 0, elapsed);
     if (eventWindow.events.length) {
         processLiveEventSnapshot(eventWindow.events, stateTools);
     }
     uiState.replaySession.replayIndex = eventWindow.nextReplayIndex;
     applyReplayStreams(elapsed, { animateReactions });
     uiState.replayElapsedMs = elapsed;
-    uiState.game.gameClockMs = elapsed;
+    if (!Array.isArray(uiState.replaySession.mediaEventRows)) uiState.game.gameClockMs = elapsed;
     renderAll();
     setReplayControlState();
+}
+
+function collectOverlayPlaybackEvents(session, replayIndex, mediaMs) {
+    if (!Array.isArray(session.mediaEventRows)) {
+        const window = collectReplayEventWindow({ replayEvents: session.replayEvents, replayIndex, elapsedMs: mediaMs });
+        return { ...window, snapshot: session.replayEvents };
+    }
+    const rows = session.mediaEventRows;
+    let nextReplayIndex = replayIndex;
+    while (nextReplayIndex < rows.length && rows[nextReplayIndex].mediaMs <= mediaMs) nextReplayIndex += 1;
+    return {
+        events: rows.slice(replayIndex, nextReplayIndex).map(row => row.event),
+        nextReplayIndex,
+        snapshot: rows.slice(0, nextReplayIndex).map(row => row.event)
+    };
 }
 
 function advanceReplayToElapsed(elapsedMs, stateTools) {
     const { startMs, endMs } = replayBounds();
     const elapsed = Math.min(endMs, Math.max(startMs, elapsedMs));
     const session = uiState.replaySession;
-    const eventWindow = collectReplayEventWindow({
-        replayEvents: session.replayEvents,
-        replayIndex: session.replayIndex,
-        elapsedMs: elapsed
-    });
+    const eventWindow = collectOverlayPlaybackEvents(session, session.replayIndex, elapsed);
     if (eventWindow.events.length) {
         // Snapshot reconciliation intentionally rebuilds canonical score, lineup,
         // plays, and stats. Give it the complete replay window so a later
         // clock-only batch cannot erase previously applied stat events.
-        processLiveEventSnapshot(session.replayEvents.slice(0, eventWindow.nextReplayIndex), stateTools);
+        processLiveEventSnapshot(eventWindow.snapshot.slice(0, eventWindow.nextReplayIndex), stateTools);
     }
     session.replayIndex = eventWindow.nextReplayIndex;
     applyReplayStreams(elapsed);
     uiState.replayElapsedMs = elapsed;
-    uiState.game.gameClockMs = elapsed;
+    if (!Array.isArray(session.mediaEventRows)) uiState.game.gameClockMs = elapsed;
     renderScoreboard();
     setReplayControlState();
 }
@@ -1674,6 +1864,14 @@ function replayTick(stateTools) {
 async function playReplay(stateTools) {
     if (uiState.replayDurationMs <= 0 || uiState.replayHistoryStatus !== 'ready' ||
         !['none', 'active'].includes(uiState.replayClip.status)) return;
+    if (uiState.replayInitialPlay) {
+        uiState.replayInitialPlay = false;
+        const startSec = uiState.replayActionContext?.gameStartSec;
+        if (!uiState.replayActionRequest && uiState.replayClip.status === 'none' &&
+            Number.isFinite(startSec) && startSec >= 0 && startSec * 1000 < uiState.videoDurationMs) {
+            resetReplayToElapsed(startSec * 1000, stateTools);
+        }
+    }
     if (uiState.replayElapsedMs >= replayBounds().endMs) {
         resetReplayToElapsed(replayBounds().startMs, stateTools);
     }
@@ -1692,6 +1890,7 @@ async function playReplay(stateTools) {
 }
 
 function seekReplay(targetMs, stateTools) {
+    uiState.replayInitialPlay = false;
     resetReplayToElapsed(targetMs, stateTools);
     if (uiState.replayPlaying) {
         uiState.replayStartTime = rebaseReplayStartTimeMs(Date.now(), uiState.replayElapsedMs, uiState.replaySpeed);
@@ -1703,10 +1902,16 @@ function bindReplayControls(stateTools) {
     elements.replayFullGame.onclick = () => {
         pauseReplay();
         uiState.clipParams = {};
+        uiState.replayActionRequest = null;
+        uiState.replayActionSelected = null;
+        uiState.replayInitialPlay = false;
         uiState.replayClip = { status: 'none' };
         uiState.clipInitialized = false;
-        window.history.replaceState(null, '', buildOverlayReplayUrl(window.location.href, { fullGame: true }));
-        setReplayControlState();
+        const url = new URL(buildOverlayReplayUrl(window.location.href, { fullGame: true }));
+        for (const key of ['action', 'actionMode', 'actionRev', 'replayRev']) url.searchParams.delete(key);
+        window.history.replaceState(null, '', url);
+        refreshReplayClip();
+        renderEvents();
         elements.replayPlay.focus();
     };
     elements.replayPlay.onclick = () => {
@@ -1748,6 +1953,55 @@ function bindReplayControls(stateTools) {
             setReplayControlState();
         };
     });
+}
+
+async function initializeReplayActionIndex(database, replaySession, stateTools, teamId, gameId) {
+    // Build a separate index: never expose future plays to the scoreboard,
+    // announcer, or cursor-scoped live timeline.
+    const fullState = createReplayBaseState();
+    reconcileOverlayLiveEvents(fullState, replaySession.replayEvents, stateTools);
+    const game = uiState.game.game;
+    let config = game?.statConfig || uiState.game.team?.statConfig;
+    if (typeof database.getConfigs === 'function' && typeof stateTools.resolveLiveStatConfig === 'function') {
+        try {
+            const configs = await database.getConfigs(teamId);
+            config = stateTools.resolveLiveStatConfig({ configs, game, team: uiState.game.team }) || config;
+        } catch { /* optional config access does not block ordinary replay or standard scoring */ }
+    }
+    const isTeamScore = event => isTrackedReplayScore(event, teamId, config, { sourceKind });
+    let events = [...fullState.events].reverse();
+    let sourceKind = 'live';
+    let truncated = false;
+    // Some historical games have only a start marker in liveEvents.
+    // Read the same authorized finalized collection used by the report;
+    // never mix ordinal events into live playback state or double-count.
+    if ((game?.replayAlignment?.sourceKind === 'finalized' || (!game?.replayAlignment && !events.some(isTeamScore))) &&
+        typeof database.getGameEvents === 'function') {
+        try {
+            const finalized = await database.getGameEvents(teamId, gameId, { limit: 200 });
+            if (Array.isArray(finalized) && finalized.length) {
+                sourceKind = 'finalized';
+                truncated = finalized.length >= 200;
+                events = finalized.slice().reverse().map((event, index) => {
+                    const clock = String(event.gameTime || '').match(/^(\d+):([0-5]\d)$/);
+                    return normalizeOverlayEvent({
+                        ...event, description: event.description || event.text,
+                        gameClockMs: Number.isFinite(event.gameClockMs) ? event.gameClockMs :
+                            clock ? (Number(clock[1]) * 60 + Number(clock[2])) * 1000 : undefined
+                    }, index);
+                });
+            }
+        } catch { /* the normal timeline and video remain independently available */ }
+    }
+    let actionRev = null;
+    try { if (!truncated) actionRev = await fingerprintReplayActions(events); }
+    catch { /* ordinary playback remains available */ }
+    if (uiState.replaySession !== replaySession) return;
+    uiState.replayActionVideoId = null;
+    uiState.replayActionSource = { events, actionRev, game, sourceKind, truncated, scores: events.filter(isTeamScore) };
+    uiState.replayActionRenderKey = null;
+    refreshReplayClip();
+    renderEvents();
 }
 
 async function loadReplaySnapshot(database, stateTools, teamId, gameId) {
@@ -1817,6 +2071,10 @@ async function loadReplaySnapshot(database, stateTools, teamId, gameId) {
         setConnectionIssue('replay');
     }
     await syncReplayMedia({ seek: true, play: false });
+    if (eventsResult.ok && !uiState.isDemo) {
+        void initializeReplayActionIndex(database, replaySession, stateTools, teamId, gameId)
+            .catch(error => console.warn('Replay action index is unavailable:', error));
+    }
 }
 
 async function loadWithBoundedRetry(loader, attempts = 2) {
@@ -1841,6 +2099,7 @@ function resetVideoElements() {
     elements.replayAccessGate.hidden = true;
     setProviderLink('');
     uiState.videoMode = 'none';
+    uiState.activeReplayVideoId = null;
     uiState.videoOrigin = '';
     uiState.videoMuted = true;
     updateMuteControl();
@@ -1899,6 +2158,8 @@ function showEmbedVideo(sourceUrl, publicUrl = '', { controllableReplay = false,
         const isYouTube = ['www.youtube.com', 'youtube.com', 'www.youtube-nocookie.com', 'youtube-nocookie.com']
             .includes(source.hostname.toLowerCase());
         uiState.videoMode = isYouTube ? 'youtube' : 'embed';
+        uiState.activeReplayVideoId = controllableReplay && isYouTube ?
+            normalizeYouTubeReplayUrl(sourceUrl)?.videoId || null : null;
         uiState.videoOrigin = source.origin;
         uiState.videoMuted = isYouTube ? source.searchParams.get('mute') === '1' : true;
     } catch {
@@ -2681,7 +2942,10 @@ async function init() {
     renderPanelVisibility();
     const params = getQueryParams();
     uiState.clipParams = params;
-    if (params.clipStart !== undefined || params.clipEnd !== undefined) params.replay = 'true';
+    const savedClip = params.clipStart !== undefined || params.clipEnd !== undefined;
+    if (!savedClip) uiState.replayActionRequest = readReplayActionRequest(params);
+    if (savedClip || uiState.replayActionRequest) params.replay = 'true';
+    elements.replayAllActions.addEventListener('toggle', renderReplayActionLists);
     if (params.demo === '1' || params.demo === 'true') await startDemoMode(params);
     else await startRealMode(params);
     startDisplayClock();
