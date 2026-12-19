@@ -43,7 +43,10 @@ describe('replay page action index', () => {
 
     it('uses positive points for live football and the tracker side for finalized logs', () => {
         expect(isTrackedReplayScore({ type: 'football_score', isOpponent: false, points: 6 }, 'tracked')).toBe(true);
-        expect(isTrackedReplayScore({ type: 'football_score', teamSide: 'home', value: 3 }, 'tracked')).toBe(true);
+        expect(isTrackedReplayScore({ type: 'football_score', teamSide: 'home', value: 3 }, 'tracked',
+            undefined, { sourceKind: 'finalized' })).toBe(true);
+        expect(isTrackedReplayScore({ id: 'finish-log-000002', type: 'football_score', isOpponent: false,
+            value: 3, playerId: null, statKey: null }, 'tracked', undefined, { sourceKind: 'finalized' })).toBe(false);
         expect(isTrackedReplayScore({ type: 'football_score', isOpponent: false, teamSide: 'away', value: 2 }, 'tracked')).toBe(false);
         expect(isTrackedReplayScore({ type: 'football_score', isOpponent: false, points: -3 }, 'tracked')).toBe(false);
     });
