@@ -161,7 +161,7 @@ describe('legacy dashboard, match report, live viewer, team, player, and tracker
     it('filters playing-time stats and guards AI assistant prompts in live-game-overlay.js and live-game.js', () => {
         const overlayJs = readRepoFile('js/live-game-overlay.js');
         const overlayHtml = readRepoFile('live-game-overlay.html');
-        expect(overlayHtml).toContain('src="js/live-game-overlay.js?v=86"');
+        expect(overlayHtml).toContain('src="js/live-game-overlay.js?v=87"');
         expect(overlayJs).toContain("from './playing-time-visibility.js?v=1'");
         expect(overlayJs).toContain('function shouldExcludePlayingTime(state = uiState.game)');
         expect(overlayJs).toContain('filterPlayingTimeStatEntries(stats, excludePlayingTime)');
