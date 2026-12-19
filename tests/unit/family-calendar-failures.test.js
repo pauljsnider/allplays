@@ -17,13 +17,12 @@ describe('family page external calendar failures', () => {
         expect(source).toContain('Events saved in ALL PLAYS are still shown.');
     });
 
-    it('records both team and share-token calendar failures without blocking the page', () => {
+    it('records server-projected calendar warnings without fetching raw calendar URLs on the client', () => {
         const source = readRepoFile('family.html');
 
-        expect(source).toMatch(/recordExternalCalendarFailure\(\{\s*url:\s*calendarUrl,/);
-        expect(source).toMatch(/recordExternalCalendarFailure\(\{\s*url:\s*calUrl,/);
-        expect(source).toContain('return { calendarEvents: [] };');
-        expect(source).toContain('return [];');
+        expect(source).toContain('viewProjection.calendarWarnings');
+        expect(source).toMatch(/recordExternalCalendarFailure\(\{\s*url:\s*`projected-\$\{index\}`/);
+        expect(source).not.toContain('fetchAndParseCalendar');
         expect(source).not.toContain("console.error('[family] Error fetching calendar:'");
     });
 
