@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { stubReplayPlayback, expectReplayPlayback, RAW_REPLAY_AUTH_FIXTURE, stubDelayedProfileAuth, verifyRawReplayAuthIsolation, verifyReplayProjectionPolling, verifyExplicitReplayRevalidation } from './replay-playback-fixture.js';
 import { expect, test } from '@playwright/test';
+import { fingerprintReplayActions } from '../../js/live-game-overlay-actions.js';
+import { normalizeOverlayEvent } from '../../js/live-game-overlay-model.js';
 
 function collectPageErrors(page) {
     const errors = [];
@@ -470,7 +472,10 @@ async function stubRealOverlayModules(page) {
                 if (window.__OVERLAY_DELAY_GAME__) {
                     await new Promise((resolve) => { window.__OVERLAY_RELEASE_GAME__ = resolve; });
                 }
-                return game;
+                return { ...game, ...window.__OVERLAY_ACTION_TEST_GAME__ };
+            }
+            export async function getGameEvents() {
+                return window.__OVERLAY_ACTION_TEST_FINALIZED__ || [];
             }
             export async function getPlayers() {
                 if (window.__OVERLAY_DEFER_OPTIONAL_CONTEXT__) return new Promise(() => {});
@@ -3223,3 +3228,73 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         expect(errors).toEqual([]);
     });
 }
+
+test('revision-bound finalized replay actions seek actual start, share a bounded clip, and reject an edited ordinal', async ({ page, baseURL }) => {
+    const videoId = 'PK1HyC37doc';
+    const revision = 'b'.repeat(64);
+    const events = [
+        { id: 'finish-log-000001', timestamp: 100000, gameClockMs: 0, period: 'H1', type: 'clock_start', description: 'Actual start' },
+        { id: 'finish-log-000002', timestamp: 130000, gameClockMs: 30000, period: 'H1', type: 'goal',
+            isOpponent: true, value: 1, description: 'Opponent goal' },
+        { id: 'finish-log-000003', timestamp: 150000, gameClockMs: 50000, period: 'H1', type: 'goal',
+            isOpponent: false, value: 1, description: 'Tracked team equalizes' },
+        { id: 'finish-log-000004', timestamp: 170000, gameClockMs: 70000, period: 'H1', type: 'stat',
+            isOpponent: false, statKey: 'saves', value: 1, description: 'Tracked team save' }
+    ];
+    const eventListRevision = await fingerprintReplayActions(events.map(normalizeOverlayEvent));
+    const evidence = {
+        revision, sourceKind: 'finalized', eventListRevision,
+        recording: { videoId, revision, durationSec: 600 },
+        events: [90, 120, 140, 160].map((time, index) => ({
+            id: events[index].id, confirmedMediaRange: [time, time],
+            confirmedRevision: revision, confirmedVideoId: videoId, isGameStart: index === 0
+        }))
+    };
+    await page.addInitScript(({ events, evidence, videoId }) => {
+        window.__OVERLAY_ACTION_TEST_FINALIZED__ = events.slice().reverse();
+        window.__OVERLAY_ACTION_TEST_GAME__ = {
+            isPublicProjection: false, status: 'completed', liveStatus: 'completed',
+            recordedReplayTeamPassRequired: false,
+            replayVideo: { provider: 'youtube', status: 'ready', videoId },
+            replayAlignment: evidence
+        };
+        window.__OVERLAY_EMPTY_REPLAY_EVENTS__ = true;
+        window.__ACTION_CLIP_SHARES__ = [];
+        Object.defineProperty(navigator, 'share', { configurable: true,
+            value: data => { window.__ACTION_CLIP_SHARES__.push(data); return Promise.resolve(); } });
+    }, { events, evidence, videoId });
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page, { duration: 600 });
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
+    const scoring = page.locator('#replay-highlights-list');
+    await expect(scoring).toContainText('Tracked team equalizes');
+    await expect(scoring).not.toContainText('Opponent goal');
+    await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
+    await page.getByRole('button', { name: 'Play replay', exact: true }).click();
+    await expect(page.locator('#replay-current')).toHaveText('1:30');
+    await scoring.getByRole('button', { name: 'Share clip' }).click();
+    const clip = await page.evaluate(() => window.__ACTION_CLIP_SHARES__[0].url);
+    expect(new URL(clip).searchParams.get('actionMode')).toBe('clip');
+    await page.goto(clip);
+    await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 2:12–2:27');
+    await expect(page.locator('#replay-highlights-list [aria-current]')).toContainText('Tracked team equalizes');
+    await page.getByRole('button', { name: 'Play replay', exact: true }).click();
+    const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
+    await frame.evaluate(() => parent.postMessage(JSON.stringify({
+        event: 'infoDelivery', info: { currentTime: 147, duration: 600, playerState: 1 }
+    }), '*'));
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
+    await expect(page.locator('#replay-current')).toHaveText('2:27');
+    const jump = await page.locator('#replay-highlights-list').getByRole('link', { name: 'Jump to action' }).getAttribute('href');
+    await page.goto(jump);
+    await expect(page.locator('#replay-current')).toHaveText('2:12');
+    await expect(page.locator('#replay-clip')).toBeHidden();
+    await expect(page.locator('#replay-all-actions-list')).toContainText('Tracked team save');
+    await page.addInitScript(() => {
+        const rows = window.__OVERLAY_ACTION_TEST_FINALIZED__ || [];
+        if (rows[1]) rows[1].description = 'An edited ordinal row';
+    });
+    await page.reload();
+    await expect(page.locator('#replay-action-notice')).toContainText('no longer matches');
+    await expect(page.locator('#replay-highlights-list [aria-current]')).toHaveCount(0);
+});
