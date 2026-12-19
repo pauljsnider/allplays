@@ -1,7 +1,7 @@
 import {
     buildReplayActionUrl, createOverlayReplayActions, fingerprintReplayActions, isTrackedReplayScore,
     readReplayActionRequest, resolveReplayActionRequest
-} from './live-game-overlay-actions.js?v=1';
+} from './live-game-overlay-actions.js?v=2';
 import { normalizeYouTubeReplayUrl } from './game-replay-video.js?v=3';
 import { parseOverlayParams, resolveOverlayClip, getOverlayReplayBounds, buildOverlayReplayUrl } from './live-game-overlay-clip.js?v=1';
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
@@ -1461,6 +1461,22 @@ function refreshReplayActionSelection() {
         uiState.replayActionVideoId = videoId;
         const next = createOverlayReplayActions({ ...source, activeVideoId: videoId });
         uiState.replayActionContext = next ? { ...next, videoId } : null;
+        const session = uiState.replaySession;
+        if (session) {
+            // Only existing live rows drive the replay scoreboard. The
+            // finalized report index remains separate, even with clip marks.
+            const mapped = next && source.sourceKind === 'live'
+                ? session.replayEvents.flatMap(event => {
+                    const result = next.resolveEvent(event.id);
+                    return ['estimated', 'confirmed'].includes(result.status) && Number.isFinite(result.latestSec)
+                        ? [{ event, mediaMs: result.latestSec * 1000 }] : [];
+                }).sort((a, b) => a.mediaMs - b.mediaMs) : [];
+            const qualified = next && (mapped.length || Number.isFinite(next.gameStartSec) ||
+                source.events.some(event => ['estimated', 'confirmed'].includes(next.resolveEvent(event.id).status)));
+            // An empty array deliberately suppresses unmapped events after
+            // evidence-based media playback is selected. Null is legacy.
+            session.mediaEventRows = qualified ? mapped : null;
+        }
         uiState.replayActionRenderKey = null;
     }
     const actions = uiState.replayActionContext;
@@ -1496,7 +1512,9 @@ function refreshReplayActionSelection() {
     elements.replayActionNotice.textContent = notice;
     elements.replayActionNotice.hidden = !notice;
     if (request && compatibleVideo) elements.replayAllActions.open = true;
-    if (source && previous !== actions && uiState.replaySession) renderEvents();
+    if (source && previous !== actions && uiState.replaySession) {
+        resetReplayToElapsed(uiState.replayElapsedMs, uiState.replayStateTools, { animateReactions: false });
+    }
     renderReplayActionLists();
     return selectionClip;
 }
@@ -1752,41 +1770,48 @@ function resetReplayToElapsed(targetMs, stateTools, { animateReactions = false }
     uiState.replaySession.replayReactionIndex = 0;
     clearReplayReactions();
 
-    const eventWindow = collectReplayEventWindow({
-        replayEvents: uiState.replaySession.replayEvents,
-        replayIndex: 0,
-        elapsedMs: elapsed
-    });
+    const eventWindow = collectOverlayPlaybackEvents(uiState.replaySession, 0, elapsed);
     if (eventWindow.events.length) {
         processLiveEventSnapshot(eventWindow.events, stateTools);
     }
     uiState.replaySession.replayIndex = eventWindow.nextReplayIndex;
     applyReplayStreams(elapsed, { animateReactions });
     uiState.replayElapsedMs = elapsed;
-    uiState.game.gameClockMs = elapsed;
+    if (!Array.isArray(uiState.replaySession.mediaEventRows)) uiState.game.gameClockMs = elapsed;
     renderAll();
     setReplayControlState();
+}
+
+function collectOverlayPlaybackEvents(session, replayIndex, mediaMs) {
+    if (!Array.isArray(session.mediaEventRows)) {
+        const window = collectReplayEventWindow({ replayEvents: session.replayEvents, replayIndex, elapsedMs: mediaMs });
+        return { ...window, snapshot: session.replayEvents };
+    }
+    const rows = session.mediaEventRows;
+    let nextReplayIndex = replayIndex;
+    while (nextReplayIndex < rows.length && rows[nextReplayIndex].mediaMs <= mediaMs) nextReplayIndex += 1;
+    return {
+        events: rows.slice(replayIndex, nextReplayIndex).map(row => row.event),
+        nextReplayIndex,
+        snapshot: rows.slice(0, nextReplayIndex).map(row => row.event)
+    };
 }
 
 function advanceReplayToElapsed(elapsedMs, stateTools) {
     const { startMs, endMs } = replayBounds();
     const elapsed = Math.min(endMs, Math.max(startMs, elapsedMs));
     const session = uiState.replaySession;
-    const eventWindow = collectReplayEventWindow({
-        replayEvents: session.replayEvents,
-        replayIndex: session.replayIndex,
-        elapsedMs: elapsed
-    });
+    const eventWindow = collectOverlayPlaybackEvents(session, session.replayIndex, elapsed);
     if (eventWindow.events.length) {
         // Snapshot reconciliation intentionally rebuilds canonical score, lineup,
         // plays, and stats. Give it the complete replay window so a later
         // clock-only batch cannot erase previously applied stat events.
-        processLiveEventSnapshot(session.replayEvents.slice(0, eventWindow.nextReplayIndex), stateTools);
+        processLiveEventSnapshot(eventWindow.snapshot.slice(0, eventWindow.nextReplayIndex), stateTools);
     }
     session.replayIndex = eventWindow.nextReplayIndex;
     applyReplayStreams(elapsed);
     uiState.replayElapsedMs = elapsed;
-    uiState.game.gameClockMs = elapsed;
+    if (!Array.isArray(session.mediaEventRows)) uiState.game.gameClockMs = elapsed;
     renderScoreboard();
     setReplayControlState();
 }
@@ -1915,7 +1940,13 @@ async function initializeReplayActionIndex(database, replaySession, stateTools, 
     const fullState = createReplayBaseState();
     reconcileOverlayLiveEvents(fullState, replaySession.replayEvents, stateTools);
     const game = uiState.game.game;
-    const config = game?.statConfig || uiState.game.team?.statConfig;
+    let config = game?.statConfig || uiState.game.team?.statConfig;
+    if (typeof database.getConfigs === 'function' && typeof stateTools.resolveLiveStatConfig === 'function') {
+        try {
+            const configs = await database.getConfigs(teamId);
+            config = stateTools.resolveLiveStatConfig({ configs, game, team: uiState.game.team }) || config;
+        } catch { /* optional config access does not block ordinary replay or standard scoring */ }
+    }
     const isTeamScore = event => isTrackedReplayScore(event, teamId, config);
     let events = [...fullState.events].reverse();
     let sourceKind = 'live';
