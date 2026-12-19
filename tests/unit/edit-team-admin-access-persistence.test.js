@@ -290,6 +290,8 @@ function createEnvironment(initialState, overrides = {}) {
         'manage-schedule-btn',
         'photo-preview',
         'photo-upload',
+        'banner-preview',
+        'banner-upload',
         'save-btn',
         'add-default-assignment-btn',
         'default-assignment-rows',
@@ -321,6 +323,7 @@ function createEnvironment(initialState, overrides = {}) {
     elements.get('diamond-team-setup-options').classList.add('hidden');
     elements.get('diamond-capture-mode').value = 'quick';
     elements.get('photo-upload').files = [];
+    elements.get('banner-upload').files = [];
 
     const document = {
         createElement() { return new MockElement(); },
@@ -2466,6 +2469,285 @@ describe('edit team admin access persistence', () => {
 
             expect(env.state.updateCalls).toHaveLength(2);
             expect(env.state.updateCalls[1].teamData.excludePlayingTime).toBe(true);
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it('renders Team Logo label and Team Photo / Banner upload controls on edit-team.html', () => {
+        const html = readFileSync(new URL('../../edit-team.html', import.meta.url), 'utf8');
+
+        expect(html).toContain('<label for="photo-upload" class="block text-sm font-medium text-gray-700">Team Logo</label>');
+        expect(html).not.toContain('>Team Photo</label>');
+        expect(html).toContain('<label for="banner-upload" class="block text-sm font-medium text-gray-700">Team Photo / Banner</label>');
+        expect(html).toContain('id="banner-preview"');
+        expect(html).toContain('id="banner-upload"');
+        expect(html).toContain('logo, team photo / banner');
+    });
+
+    it('creates a team before uploading and saving both Team Logo and Team Photo / Banner', async () => {
+        const operations = [];
+        let uploadCount = 0;
+        const env = await bootEditTeam({
+            currentUser: { uid: 'owner-1', email: 'owner@example.com' },
+            createCalls: [],
+            updateCalls: []
+        }, { href: 'http://example.com/edit-team.html' }, {
+            db: {
+                async createTeam(teamData) {
+                    operations.push({ type: 'create', teamData: deepClone(teamData) });
+                    return 'team-created';
+                },
+                async uploadTeamPhoto(file, options) {
+                    uploadCount += 1;
+                    operations.push({ type: 'upload', fileName: file.name, options: deepClone(options) });
+                    return uploadCount === 1
+                        ? {
+                            url: 'https://cdn.example.test/logo.png',
+                            path: 'profile-photos/teams/team-created/team/logo.png'
+                        }
+                        : {
+                            url: 'https://cdn.example.test/banner.jpg',
+                            path: 'profile-photos/teams/team-created/team/banner.jpg'
+                        };
+                },
+                async updateTeam(teamId, teamData) {
+                    operations.push({ type: 'update', teamId, teamData: deepClone(teamData) });
+                }
+            }
+        });
+        try {
+            env.elements.get('name').value = 'Banner Sharks';
+            env.elements.get('sport').value = 'Basketball';
+            env.elements.get('photo-upload').files = [{ name: 'logo.png', type: 'image/png', size: 123 }];
+            env.elements.get('banner-upload').files = [{ name: 'banner.jpg', type: 'image/jpeg', size: 456 }];
+
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(operations.map(({ type }) => type)).toEqual(['create', 'upload', 'upload', 'update']);
+            expect(operations[0].teamData).toMatchObject({
+                photoUrl: null,
+                photoPath: null,
+                bannerUrl: null,
+                bannerPath: null
+            });
+            expect(operations[1]).toMatchObject({
+                fileName: 'logo.png',
+                options: { returnUpload: true, teamId: 'team-created' }
+            });
+            expect(operations[2]).toMatchObject({
+                fileName: 'banner.jpg',
+                options: { returnUpload: true, teamId: 'team-created' }
+            });
+            expect(operations[3]).toMatchObject({
+                teamId: 'team-created',
+                teamData: {
+                    photoUrl: 'https://cdn.example.test/logo.png',
+                    photoPath: 'profile-photos/teams/team-created/team/logo.png',
+                    bannerUrl: 'https://cdn.example.test/banner.jpg',
+                    bannerPath: 'profile-photos/teams/team-created/team/banner.jpg'
+                }
+            });
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it.each([
+        [{ name: 'empty.jpg', type: 'image/jpeg', size: 0 }, 'non-empty image file'],
+        [{ name: 'notes.txt', type: 'text/plain', size: 123 }, 'image file'],
+        [{ name: 'huge.jpg', type: 'image/jpeg', size: 6 * 1024 * 1024 }, '5 MB or smaller']
+    ])('rejects an invalid new-team banner before creating its owner', async (file, expectedMessage) => {
+        const env = await bootEditTeam({
+            currentUser: { uid: 'owner-1', email: 'owner@example.com' },
+            createCalls: [],
+            updateCalls: []
+        }, { href: 'http://example.com/edit-team.html' });
+        try {
+            env.elements.get('name').value = 'Banner Sharks';
+            env.elements.get('sport').value = 'Basketball';
+            env.elements.get('photo-upload').files = [{ name: 'valid-logo.png', type: 'image/png', size: 123 }];
+            env.elements.get('banner-upload').files = [file];
+
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(env.state.createCalls).toEqual([]);
+            expect(env.state.updateCalls).toEqual([]);
+            expect(env.alerts.at(-1)).toContain(expectedMessage);
+            expect(env.elements.get('save-btn').disabled).toBe(false);
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it('loads, preserves, and replaces an existing Team Photo / Banner with prior-path cleanup', async () => {
+        const deletedPaths = [];
+        const initialState = {
+            currentUser: { uid: 'owner-1', email: 'owner@example.com' },
+            team: {
+                id: 'team-1',
+                ownerId: 'owner-1',
+                name: 'Banner Sharks',
+                description: '',
+                sport: 'Basketball',
+                notificationEmail: '',
+                leagueUrl: '',
+                standingsConfig: { enabled: false, rankingMode: 'points', tiebreakers: [] },
+                zip: '66209',
+                isPublic: true,
+                photoUrl: 'https://cdn.example.test/logo.png',
+                photoPath: 'profile-photos/teams/team-1/team/logo.png',
+                bannerUrl: 'https://cdn.example.test/old-banner.jpg',
+                bannerPath: 'profile-photos/teams/team-1/team/old-banner.jpg'
+            },
+            updateCalls: []
+        };
+        const env = await bootEditTeam(initialState, undefined, {
+            db: {
+                async uploadTeamPhoto() {
+                    return {
+                        url: 'https://cdn.example.test/new-banner.jpg',
+                        path: 'profile-photos/teams/team-1/team/new-banner.jpg'
+                    };
+                },
+                async deleteLegacyImageUpload(path) {
+                    deletedPaths.push(path);
+                }
+            }
+        });
+        try {
+            expect(env.elements.get('banner-preview').innerHTML).toContain('https://cdn.example.test/old-banner.jpg');
+
+            // First save without choosing a new banner preserves existing bannerUrl/bannerPath
+            await env.elements.get('team-form').requestSubmit();
+            expect(env.state.updateCalls[0].teamData).toMatchObject({
+                bannerUrl: 'https://cdn.example.test/old-banner.jpg',
+                bannerPath: 'profile-photos/teams/team-1/team/old-banner.jpg'
+            });
+            expect(deletedPaths).toEqual([]);
+
+            // Replacing banner uploads new banner and deletes prior banner path
+            env.elements.get('banner-upload').files = [{ name: 'new-banner.jpg', type: 'image/jpeg', size: 256 }];
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(env.state.updateCalls[1].teamData).toMatchObject({
+                bannerUrl: 'https://cdn.example.test/new-banner.jpg',
+                bannerPath: 'profile-photos/teams/team-1/team/new-banner.jpg'
+            });
+            expect(deletedPaths).toEqual(['profile-photos/teams/team-1/team/old-banner.jpg']);
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it('rolls back an uploaded logo if an existing-team banner upload fails before save', async () => {
+        const deletedPaths = [];
+        let uploadAttempt = 0;
+        const env = await bootEditTeam({
+            currentUser: { uid: 'owner-1', email: 'owner@example.com' },
+            team: {
+                id: 'team-1',
+                ownerId: 'owner-1',
+                name: 'Banner Sharks',
+                description: '',
+                sport: 'Basketball',
+                notificationEmail: '',
+                leagueUrl: '',
+                standingsConfig: { enabled: false, rankingMode: 'points', tiebreakers: [] },
+                zip: '66209',
+                isPublic: true,
+                photoUrl: 'https://cdn.example.test/old-logo.png',
+                photoPath: 'profile-photos/teams/team-1/team/old-logo.png',
+                bannerUrl: 'https://cdn.example.test/old-banner.jpg',
+                bannerPath: 'profile-photos/teams/team-1/team/old-banner.jpg'
+            },
+            updateCalls: []
+        }, undefined, {
+            db: {
+                async uploadTeamPhoto() {
+                    uploadAttempt += 1;
+                    if (uploadAttempt === 1) {
+                        return {
+                            url: 'https://cdn.example.test/new-logo.png',
+                            path: 'profile-photos/teams/team-1/team/new-logo.png'
+                        };
+                    }
+                    throw new Error('storage unavailable');
+                },
+                async deleteLegacyImageUpload(path) {
+                    deletedPaths.push(path);
+                }
+            }
+        });
+        try {
+            env.elements.get('photo-upload').files = [{ name: 'new-logo.png', type: 'image/png', size: 123 }];
+            env.elements.get('banner-upload').files = [{ name: 'new-banner.jpg', type: 'image/jpeg', size: 456 }];
+
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(env.state.updateCalls).toEqual([]);
+            expect(deletedPaths).toEqual(['profile-photos/teams/team-1/team/new-logo.png']);
+            expect(env.alerts.at(-1)).toContain('Failed to upload team photo / banner');
+            expect(env.elements.get('save-btn').disabled).toBe(false);
+        } finally {
+            env.cleanup();
+        }
+    });
+
+    it('reconciles ambiguous and non-committed existing-team banner saves safely', async () => {
+        const deletedPaths = [];
+        let teamReads = 0;
+        const oldTeam = {
+            id: 'team-1',
+            ownerId: 'owner-1',
+            name: 'Banner Sharks',
+            description: '',
+            sport: 'Basketball',
+            notificationEmail: '',
+            leagueUrl: '',
+            standingsConfig: { enabled: false, rankingMode: 'points', tiebreakers: [] },
+            zip: '66209',
+            isPublic: true,
+            bannerUrl: 'https://cdn.example.test/old-banner.jpg',
+            bannerPath: 'profile-photos/teams/team-1/team/old-banner.jpg'
+        };
+        const env = await bootEditTeam({
+            currentUser: { uid: 'owner-1', email: 'owner@example.com' },
+            team: oldTeam,
+            updateCalls: []
+        }, undefined, {
+            db: {
+                async getTeam() {
+                    teamReads += 1;
+                    return teamReads === 1
+                        ? deepClone(oldTeam)
+                        : {
+                            ...deepClone(oldTeam),
+                            bannerUrl: 'https://cdn.example.test/new-banner.jpg',
+                            bannerPath: 'profile-photos/teams/team-1/team/new-banner.jpg'
+                        };
+                },
+                async uploadTeamPhoto() {
+                    return {
+                        url: 'https://cdn.example.test/new-banner.jpg',
+                        path: 'profile-photos/teams/team-1/team/new-banner.jpg'
+                    };
+                },
+                async updateTeam() {
+                    throw Object.assign(new Error('network unavailable'), { code: 'firestore/unavailable' });
+                },
+                async deleteLegacyImageUpload(path) {
+                    deletedPaths.push(path);
+                }
+            }
+        });
+        try {
+            env.elements.get('banner-upload').files = [{ name: 'new-banner.jpg', type: 'image/jpeg', size: 256 }];
+
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(deletedPaths).toEqual(['profile-photos/teams/team-1/team/old-banner.jpg']);
+            expect(env.window.location.href).toMatch(/\/dashboard\.html$/);
         } finally {
             env.cleanup();
         }

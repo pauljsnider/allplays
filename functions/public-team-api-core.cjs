@@ -432,9 +432,11 @@ function serializePublicTeamProfile(teamId, team = {}) {
     ? legacyTournament
     : null;
   const twitchChannel = compactText(team?.twitchChannel, 25);
+  const bannerUrl = publicHttpUrl(team?.bannerUrl);
   return {
     ...discovery,
     active: true,
+    ...(bannerUrl ? { bannerUrl } : {}),
     ...(isRecordedReplayPaywallEnabled({}, team) ? { recordedReplayPaywallEnabled: true } : {}),
     ...(team?.excludePlayingTime === true ? { excludePlayingTime: true } : {}),
     leagueUrl: publicHttpUrl(team?.leagueUrl),
