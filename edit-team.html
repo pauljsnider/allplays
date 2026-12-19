@@ -2689,9 +2689,13 @@
                 const definitiveBannerNonCommit = !teamBannerWriteAttempted || isDefinitiveFirestoreWriteFailure(error);
                 if (newlyUploadedTeamPhotoPath && !teamPhotoPersisted && definitiveNonCommit) {
                     await deleteLegacyImageUpload(newlyUploadedTeamPhotoPath).catch(() => undefined);
+                    currentPhotoUrl = previousTeamPhotoUrl;
+                    currentPhotoPath = previousTeamPhotoPath;
                 }
                 if (newlyUploadedTeamBannerPath && !teamBannerPersisted && definitiveBannerNonCommit) {
                     await deleteLegacyImageUpload(newlyUploadedTeamBannerPath).catch(() => undefined);
+                    currentBannerUrl = previousTeamBannerUrl;
+                    currentBannerPath = previousTeamBannerPath;
                 }
                 const preservedUncertainUpload = (!definitiveNonCommit && newlyUploadedTeamPhotoPath)
                     || (!definitiveBannerNonCommit && newlyUploadedTeamBannerPath);

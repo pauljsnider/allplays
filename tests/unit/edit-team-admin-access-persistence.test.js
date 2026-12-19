@@ -2752,4 +2752,80 @@ describe('edit team admin access persistence', () => {
             env.cleanup();
         }
     });
+
+    it('restores previous banner and logo state when a pre-write failure rolls back an upload', async () => {
+        const deletedPaths = [];
+        let getConfigsAttempts = 0;
+        const env = await bootEditTeam({
+            currentUser: { uid: 'owner-1', email: 'owner@example.com' },
+            team: {
+                id: 'team-1',
+                ownerId: 'owner-1',
+                name: 'Banner Sharks',
+                description: '',
+                sport: 'Basketball',
+                notificationEmail: '',
+                leagueUrl: '',
+                standingsConfig: { enabled: false, rankingMode: 'points', tiebreakers: [] },
+                zip: '66209',
+                isPublic: true,
+                photoUrl: 'https://cdn.example.test/old-logo.png',
+                photoPath: 'profile-photos/teams/team-1/team/old-logo.png',
+                bannerUrl: 'https://cdn.example.test/old-banner.jpg',
+                bannerPath: 'profile-photos/teams/team-1/team/old-banner.jpg'
+            },
+            updateCalls: []
+        }, undefined, {
+            db: {
+                async uploadTeamPhoto(file) {
+                    return file.name === 'new-logo.png'
+                        ? {
+                            url: 'https://cdn.example.test/new-logo.png',
+                            path: 'profile-photos/teams/team-1/team/new-logo.png'
+                        }
+                        : {
+                            url: 'https://cdn.example.test/new-banner.jpg',
+                            path: 'profile-photos/teams/team-1/team/new-banner.jpg'
+                        };
+                },
+                async getConfigs() {
+                    getConfigsAttempts += 1;
+                    if (getConfigsAttempts === 1) {
+                        throw new Error('configs load failed');
+                    }
+                    return [];
+                },
+                async deleteLegacyImageUpload(path) {
+                    deletedPaths.push(path);
+                }
+            }
+        });
+        try {
+            env.elements.get('photo-upload').files = [{ name: 'new-logo.png', type: 'image/png', size: 123 }];
+            env.elements.get('banner-upload').files = [{ name: 'new-banner.jpg', type: 'image/jpeg', size: 256 }];
+
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(env.state.updateCalls).toEqual([]);
+            expect(deletedPaths).toEqual([
+                'profile-photos/teams/team-1/team/new-logo.png',
+                'profile-photos/teams/team-1/team/new-banner.jpg'
+            ]);
+
+            env.elements.get('photo-upload').files = [];
+            env.elements.get('banner-upload').files = [];
+
+            await env.elements.get('team-form').requestSubmit();
+
+            expect(env.state.updateCalls).toHaveLength(1);
+            expect(env.state.updateCalls[0].teamData).toMatchObject({
+                photoUrl: 'https://cdn.example.test/old-logo.png',
+                photoPath: 'profile-photos/teams/team-1/team/old-logo.png',
+                bannerUrl: 'https://cdn.example.test/old-banner.jpg',
+                bannerPath: 'profile-photos/teams/team-1/team/old-banner.jpg'
+            });
+        } finally {
+            env.cleanup();
+        }
+    });
 });
