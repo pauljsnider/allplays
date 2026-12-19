@@ -13,6 +13,14 @@ const median = values => {
     return midpoint([ordered[Math.floor((ordered.length - 1) / 2)], ordered[Math.floor(ordered.length / 2)]]);
 };
 
+function validateMediaGeometry(segments, durationSec) {
+    if (!valid(durationSec) || durationSec <= 0 || !Array.isArray(segments) ||
+        segments.some(s => !s || !finiteRange([s.startSec, s.endSec]) || s.startSec < 0 ||
+            s.endSec <= s.startSec || s.endSec > durationSec)) return null;
+    const ordered = [...segments].sort((a, b) => a.startSec - b.startSec);
+    return ordered.some((s, i) => i > 0 && ordered[i - 1].endSec > s.startSec) ? null : ordered;
+}
+
 /**
  * Independently bounded recording segments. All wall values are UTC seconds.
  * Caller supplies non-scoring capture markers from the same asset revision and
@@ -20,19 +28,16 @@ const median = values => {
  * A YouTube live start is only a prior, not a frame timestamp.
  */
 export function calibrateReplayRecording({ segments = [], broadcastStartUtcSec, durationSec } = {}) {
-    if (!valid(durationSec) || durationSec <= 0) return [];
-    if (!segments.length) {
+    const ordered = validateMediaGeometry(segments, durationSec);
+    if (!ordered) return [];
+    if (!ordered.length) {
         return valid(broadcastStartUtcSec) ? [{
             startSec: 0, endSec: durationSec, origin: broadcastStartUtcSec,
             error: 30, trusted: false
         }] : [];
     }
-    const ordered = [...segments].sort((a, b) => a.startSec - b.startSec);
-    if (ordered.some((s, i) => !finiteRange([s.startSec, s.endSec]) ||
-        s.startSec < 0 || s.endSec <= s.startSec || s.endSec > durationSec ||
-        (i > 0 && ordered[i - 1].endSec > s.startSec))) return [];
     return ordered.flatMap(({ startSec, endSec, markers = [] }) => {
-        const observations = markers.filter(m => valid(m.wallSec) && valid(m.mediaSec) &&
+        const observations = (Array.isArray(markers) ? markers : []).filter(m => m && valid(m.wallSec) && valid(m.mediaSec) &&
             m.mediaSec >= startSec && m.mediaSec <= endSec && valid(m.uncertaintySec) &&
             m.uncertaintySec >= 0 &&
             ['capture', 'camera_clock'].includes(m.source));
@@ -59,6 +64,7 @@ export function buildReplayClockSpans(cues = []) {
         const a = cues[i - 1];
         const b = cues[i];
         if (a?.period == null || a.period !== b?.period || a.epoch == null || a.epoch !== b.epoch ||
+            (a.runId != null && b.runId != null && a.runId !== b.runId) ||
             ![a.clockSec, b.clockSec, a.wallSec, b.wallSec].every(valid) || a.wallSec >= b.wallSec ||
             !valid(a.uncertaintySec) || a.uncertaintySec < 0 ||
             !valid(b.uncertaintySec) || b.uncertaintySec < 0 ||
@@ -201,8 +207,13 @@ export function createReplayAlignment({
             event.confirmedVideoId === videoId &&
             event.confirmedMediaRange[0] >= 0 && valid(recording.durationSec) &&
             event.confirmedMediaRange[1] <= recording.durationSec) {
-            const coverage = recording.segments?.length ? segments : [{ startSec: 0, endSec: recording.durationSec }];
-            const s = coverage.find(s => event.confirmedMediaRange[0] >= s.startSec &&
+            // The authoritative mark already lives on the media clock. Missing
+            // UTC calibration does not erase otherwise valid media coverage.
+            const geometry = validateMediaGeometry(
+                recording.segments === undefined ? [] : recording.segments, recording.durationSec
+            );
+            const coverage = geometry?.length === 0 ? [{ startSec: 0, endSec: recording.durationSec }] : geometry;
+            const s = coverage?.find(s => event.confirmedMediaRange[0] >= s.startSec &&
                 event.confirmedMediaRange[1] <= s.endSec);
             if (s) return clip(event.confirmedMediaRange, s, 'confirmed', 'authoritative_media_mark', []);
         }
