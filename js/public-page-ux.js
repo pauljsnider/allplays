@@ -1,5 +1,10 @@
 import { escapeHtml } from './utils.js?v=443393';
-import { getTeamScorePair } from './season-record.js';
+import {
+    gameCountsTowardSeasonRecord,
+    getTeamScorePair,
+    inferSeasonLabelFromGame,
+    isCompletedGame
+} from './season-record.js';
 
 const SHORT_STAT_LABELS = {
     SHOTS_ON_TARGET: { short: 'SOT', full: 'Shots on Target' },
@@ -204,15 +209,18 @@ export function renderTeamPerformanceGraphs({
     games = [],
     sport = '',
     teamName = 'Team',
-    teamId = ''
+    teamId = '',
+    seasonLabel = ''
 } = {}) {
+    const selectedSeason = String(seasonLabel || '').trim();
     const completed = (Array.isArray(games) ? games : [])
         .filter((g) => (
             g
-            && g.type !== 'practice'
             && !g.isPractice
             && g.isCancelled !== true
-            && g.status === 'completed'
+            && isCompletedGame(g)
+            && gameCountsTowardSeasonRecord(g)
+            && (!selectedSeason || inferSeasonLabelFromGame(g) === selectedSeason)
         ))
         .map((g) => {
             const date = toDateSafe(g.date);
@@ -404,11 +412,15 @@ export function renderGameVisualsMarkup({
         const key = String(ev?.statKey || ev?.type || '').toLowerCase();
         const text = String(ev?.text || ev?.message || '').toLowerCase();
         if (key === 'goals' || key === 'goal' || key === 'pts' || key === 'points' || key === 'runs' || key === 'run') return true;
-        return /\+\d+\s*(goal|goals|pts|points|run|runs)\b/i.test(text);
+        return /[+-]\d+\s*(goal|goals|pts|points|run|runs)\b/i.test(text);
     };
     const extractDelta = (ev) => {
-        if (Number.isFinite(Number(ev?.value)) && Number(ev.value) > 0) return Number(ev.value);
-        const match = String(ev?.text || ev?.message || '').match(/\+(\d+)/);
+        if (ev?.value != null && ev.value !== '' && Number.isFinite(Number(ev.value)) && Number(ev.value) !== 0) {
+            return Number(ev.value);
+        }
+        const text = String(ev?.text || ev?.message || '');
+        const match = text.match(/([+-]\d+)\s*(?:goal|goals|pts|points|run|runs)\b/i)
+            || text.match(/([+-]\d+)/);
         return match ? Number(match[1]) : 1;
     };
 
@@ -418,8 +430,8 @@ export function renderGameVisualsMarkup({
         const isOpp = ev?.isOpponent === true
             || String(ev?.side || '').toLowerCase() === 'opponent'
             || /\(opp\)/i.test(String(ev?.text || ev?.message || ''));
-        if (isOpp) runningOpp += delta;
-        else runningTeam += delta;
+        if (isOpp) runningOpp = Math.max(0, runningOpp + delta);
+        else runningTeam = Math.max(0, runningTeam + delta);
         scoringPoints.push({
             step: scoringPoints.length,
             team: runningTeam,
@@ -431,15 +443,22 @@ export function renderGameVisualsMarkup({
     const hasTimeline = scoringPoints.length >= 2;
     if (!hasTimeline && totals.length === 0) return '';
 
-    const finalTeam = Math.max(Number(teamScore) || 0, runningTeam);
-    const finalOpp = Math.max(Number(opponentScore) || 0, runningOpp);
+    const hasAuthoritativeTeamScore = teamScore != null && teamScore !== '' && Number.isFinite(Number(teamScore));
+    const hasAuthoritativeOppScore = opponentScore != null && opponentScore !== '' && Number.isFinite(Number(opponentScore));
+    const finalTeam = hasAuthoritativeTeamScore ? Math.max(0, Number(teamScore)) : runningTeam;
+    const finalOpp = hasAuthoritativeOppScore ? Math.max(0, Number(opponentScore)) : runningOpp;
     if (hasTimeline && (runningTeam !== finalTeam || runningOpp !== finalOpp)) {
         scoringPoints.push({ step: scoringPoints.length, team: finalTeam, opp: finalOpp, label: 'Final' });
     }
 
     let leftCard = '';
     if (hasTimeline) {
-        const maxScore = Math.max(finalTeam, finalOpp, 4);
+        const maxScore = Math.max(
+            ...scoringPoints.flatMap((p) => [p.team, p.opp]),
+            finalTeam,
+            finalOpp,
+            4
+        );
         const w = 480;
         const h = 185;
         const padL = 32;

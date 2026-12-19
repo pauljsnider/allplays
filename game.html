@@ -488,7 +488,7 @@
         import { normalizePublishedDiamondAiArtifact } from './js/diamond-ai-presentation.js?v=1';
         import { GAME_REPLAY_ARCHIVE_FIELDS, GAME_REPLAY_CLEAR_FIELDS, buildYouTubeReplayVideo, fingerprintGameReplayArchiveState, getGameReplayArchiveState, getGameReplayLifecycle, hasGameReplayArchiveEvidence, normalizeYouTubeReplayUrl } from './js/game-replay-video.js?v=3';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=1';
+        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=2';
 
         let currentUser = null;
         let canManageStatSheet = false;
@@ -3222,7 +3222,7 @@ Write the match report now:`, excludePlayingTime);
                         const key = String(ev?.statKey || ev?.type || '').toLowerCase();
                         const txt = String(ev?.text || ev?.message || '').toLowerCase();
                         return ['goals', 'goal', 'pts', 'points', 'runs', 'run'].includes(key)
-                            || /\+\d+\s*(goal|goals|pts|points|run|runs)\b/i.test(txt);
+                            || /[+-]\d+\s*(goal|goals|pts|points|run|runs)\b/i.test(txt);
                     };
                     let activeLogFilter = 'all';
 

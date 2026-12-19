@@ -378,7 +378,7 @@
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
-        import { renderAvatarMarkup, renderTeamPerformanceGraphs } from './js/public-page-ux.js?v=1';
+        import { renderAvatarMarkup, renderTeamPerformanceGraphs } from './js/public-page-ux.js?v=2';
 
         renderFooter(document.getElementById('footer-container'));
 
@@ -2631,24 +2631,28 @@
                     </div>
                 `;
 
-                // Render public season performance SVG graphs from completed games
-                const graphsSection = document.getElementById('team-performance-graphs');
-                if (graphsSection) {
+                // Render public season performance SVG graphs from completed games in the selected season
+                const renderTeamPerformanceGraphsSection = (selectedSeason) => {
+                    const graphsSection = document.getElementById('team-performance-graphs');
+                    if (!graphsSection) return;
                     const graphsHtml = renderTeamPerformanceGraphs({
                         games: dbGames,
                         sport: team.sport,
                         teamName: team.name,
-                        teamId
+                        teamId,
+                        seasonLabel: selectedSeason
                     });
                     graphsSection.innerHTML = graphsHtml;
                     graphsSection.classList.toggle('hidden', !graphsHtml);
-                }
+                };
+                renderTeamPerformanceGraphsSection(seasonFilterLabel);
 
                 const seasonFilterEl = document.getElementById('season-record-filter');
                 if (seasonFilterEl) {
                     seasonFilterEl.addEventListener('change', async () => {
                         seasonFilterLabel = seasonFilterEl.value;
                         updateSeasonRecordCard(dbGames, seasonFilterLabel);
+                        renderTeamPerformanceGraphsSection(seasonFilterLabel);
                         try {
                             const updatedLeaderboardSnapshot = await buildLeaderboardSnapshotForSeason(seasonFilterLabel);
                             if (!isCurrentLoad()) return;

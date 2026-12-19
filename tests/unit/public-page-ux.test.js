@@ -153,6 +153,73 @@ describe('public-page-ux helpers', () => {
         expect(chartHtml).toContain('3-1');
     });
 
+    it('filters team performance graphs to the selected season and excludes exhibition games', () => {
+        const games = [
+            {
+                id: 'prev-season-win',
+                status: 'completed',
+                seasonLabel: '2025',
+                date: '2025-10-10T18:00:00Z',
+                homeScore: 4,
+                awayScore: 1,
+                opponent: 'Last Year Rival'
+            },
+            {
+                id: 'current-season-loss',
+                status: 'completed',
+                seasonLabel: '2026',
+                date: '2026-10-10T18:00:00Z',
+                homeScore: 0,
+                awayScore: 2,
+                opponent: 'Current Rival'
+            },
+            {
+                id: 'current-exhibition-win',
+                status: 'completed',
+                seasonLabel: '2026',
+                countsTowardSeasonRecord: false,
+                date: '2026-10-12T18:00:00Z',
+                homeScore: 6,
+                awayScore: 0,
+                opponent: 'Exhibition Opponent'
+            }
+        ];
+
+        const season2026 = renderTeamPerformanceGraphs({
+            games,
+            sport: 'Soccer',
+            teamName: 'Vipers',
+            teamId: 'team-1',
+            seasonLabel: '2026'
+        });
+        expect(season2026).toContain('aria-label="0 wins, 1 losses, 0 ties"');
+        expect(season2026).toContain('Current Rival');
+        expect(season2026).not.toContain('Last Year Rival');
+        expect(season2026).not.toContain('Exhibition Opponent');
+
+        const teamHtml = readFileSync(new URL('../../team.html', import.meta.url), 'utf8');
+        expect(teamHtml).toContain('renderTeamPerformanceGraphsSection(seasonFilterLabel);');
+    });
+
+    it('applies negative score corrections and reconciles game visuals to authoritative final score', () => {
+        const correctedVisuals = renderGameVisualsMarkup({
+            teamName: 'Team',
+            opponentName: 'Opponent',
+            teamScore: 0,
+            opponentScore: 0,
+            statsMap: {},
+            statKeys: ['GOALS'],
+            statLabels: {},
+            events: [
+                { text: '#7 Pat +1 GOALS', period: 'H1' },
+                { text: '#7 Pat -1 GOALS', period: 'H1' }
+            ]
+        });
+        expect(correctedVisuals).toContain('Team (0)');
+        expect(correctedVisuals).toContain('Opponent (0)');
+        expect(correctedVisuals).not.toContain('Team (1)');
+    });
+
     it('renders SVG game visuals and player trend charts from public game data', () => {
         const gameVisuals = renderGameVisualsMarkup({
             teamName: 'Vipers',
