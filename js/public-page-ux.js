@@ -1,4 +1,5 @@
 import { escapeHtml } from './utils.js?v=443393';
+import { getTeamScorePair } from './season-record.js';
 
 const SHORT_STAT_LABELS = {
     SHOTS_ON_TARGET: { short: 'SOT', full: 'Shots on Target' },
@@ -186,13 +187,15 @@ export function filterRecentAndUpcomingScheduleEvents(events = [], {
 }
 
 export function resolveGameScoresForTeam(game = {}) {
-    const isAway = game.isAway === true || String(game.homeAway || '').toLowerCase() === 'away';
-    const rawHome = Number(game.homeScore);
-    const rawAway = Number(game.awayScore);
-    const homeScore = Number.isFinite(rawHome) ? rawHome : 0;
-    const awayScore = Number.isFinite(rawAway) ? rawAway : 0;
-    const teamScore = isAway ? awayScore : homeScore;
-    const opponentScore = isAway ? homeScore : awayScore;
+    const normalizedGame = game && game.isHome === undefined
+        && (game.isAway === true || String(game.homeAway || '').toLowerCase() === 'away')
+        ? { ...game, isHome: false }
+        : game;
+    const pair = getTeamScorePair(normalizedGame || {});
+    const rawTeam = Number(pair?.teamScore);
+    const rawOpponent = Number(pair?.opponentScore);
+    const teamScore = Number.isFinite(rawTeam) ? rawTeam : 0;
+    const opponentScore = Number.isFinite(rawOpponent) ? rawOpponent : 0;
     const result = teamScore > opponentScore ? 'W' : teamScore < opponentScore ? 'L' : 'T';
     return { teamScore, opponentScore, result };
 }

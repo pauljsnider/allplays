@@ -11,7 +11,8 @@ import {
     renderAvatarMarkup,
     renderGameVisualsMarkup,
     renderPlayerTrendChartMarkup,
-    renderTeamPerformanceGraphs
+    renderTeamPerformanceGraphs,
+    resolveGameScoresForTeam
 } from '../../js/public-page-ux.js';
 
 describe('public-page-ux helpers', () => {
@@ -100,6 +101,56 @@ describe('public-page-ux helpers', () => {
         expect(completedGames.map((e) => e.id)).toEqual(['c4', 'c3', 'c2']);
         expect(upcomingEvents.map((e) => e.id)).toEqual(['u1']);
         expect(combined.map((e) => e.id)).toEqual(['c4', 'c3', 'c2', 'u1']);
+    });
+
+    it('resolves away-game venue, team-opponent, legacy tracker, and shared-mirror scores consistently with season-record', () => {
+        expect(resolveGameScoresForTeam({
+            isHome: false,
+            scoreOrientation: 'venue',
+            homeScore: 1,
+            awayScore: 3
+        })).toEqual({ teamScore: 3, opponentScore: 1, result: 'W' });
+
+        expect(resolveGameScoresForTeam({
+            isHome: false,
+            scoreOrientation: 'team-opponent',
+            homeScore: 3,
+            awayScore: 1
+        })).toEqual({ teamScore: 3, opponentScore: 1, result: 'W' });
+
+        expect(resolveGameScoresForTeam({
+            isHome: false,
+            liveHasData: true,
+            homeScore: 3,
+            awayScore: 1
+        })).toEqual({ teamScore: 3, opponentScore: 1, result: 'W' });
+
+        expect(resolveGameScoresForTeam({
+            isHome: false,
+            sharedScheduleSourceTeamId: 'source-team-1',
+            homeScore: 3,
+            awayScore: 1
+        })).toEqual({ teamScore: 3, opponentScore: 1, result: 'W' });
+
+        const chartHtml = renderTeamPerformanceGraphs({
+            games: [
+                {
+                    id: 'away-win',
+                    status: 'completed',
+                    date: '2026-12-19T18:00:00Z',
+                    isHome: false,
+                    scoreOrientation: 'venue',
+                    homeScore: 1,
+                    awayScore: 3,
+                    opponent: 'Road Rival'
+                }
+            ],
+            sport: 'Soccer',
+            teamName: 'Vipers',
+            teamId: 'team-1'
+        });
+        expect(chartHtml).toContain('aria-label="1 wins, 0 losses, 0 ties"');
+        expect(chartHtml).toContain('3-1');
     });
 
     it('renders SVG game visuals and player trend charts from public game data', () => {
