@@ -21,6 +21,13 @@ async function stubYouTubeEmbed(page, { responseGate, duration = null } = {}) {
             body: `<!doctype html><title>Overlay video fixture</title><body style="background:#05090d">
                 <script>
                     let currentTime = 0;
+                    window.__setFixturePlaybackTime = (time, playerState) => {
+                        currentTime = time;
+                        parent.postMessage(JSON.stringify({
+                            event: 'infoDelivery',
+                            info: { currentTime, duration: ${JSON.stringify(duration)}, playerState }
+                        }), '*');
+                    };
                     addEventListener('message', (event) => {
                         parent.postMessage({ source: 'overlay-youtube-fixture', payload: event.data }, '*');
                         try {
@@ -3289,10 +3296,9 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 2:12–2:27 · Score changes are not synchronized in this recording.');
     await expect(page.locator('#replay-highlights-list [aria-current]')).toContainText('Tracked team equalizes');
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
     const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
-    await frame.evaluate(() => parent.postMessage(JSON.stringify({
-        event: 'infoDelivery', info: { currentTime: 147, duration: 600, playerState: 1 }
-    }), '*'));
+    await frame.evaluate(() => window.__setFixturePlaybackTime(148, 1));
     await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
     await expect(page.locator('#replay-current')).toHaveText('2:27');
     if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
