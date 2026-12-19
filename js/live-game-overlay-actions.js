@@ -4,15 +4,17 @@ const ACTION_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const REVISION = /^[a-f0-9]{64}$/;
 const playable = result => ['confirmed', 'estimated'].includes(result?.status);
 
-export function isTrackedReplayScore(event, teamId, statConfig = {}) {
+export function isTrackedReplayScore(event, teamId, statConfig = {}, { sourceKind = 'live' } = {}) {
     if (!event || event.isOpponent === true) return false;
     const type = String(event.type || '').toLowerCase();
     if (type === 'football_score') {
         // The football tracker uses possession side relative to the tracked
         // team. Live rows carry points; finalized logs carry value.
         if (event.teamSide === 'away') return false;
-        const tracked = event.isOpponent === false || event.teamSide === 'home' ||
-            (!!teamId && event.teamId === teamId);
+        // Some older finalizers defaulted isOpponent to false even for
+        // opposing scores and discarded the tracker possession token.
+        const tracked = event.teamSide === 'home' || (!!teamId && event.teamId === teamId) ||
+            (sourceKind === 'live' && event.isOpponent === false);
         return tracked && Number(event.points ?? event.value) > 0;
     }
     const tracked = event.isOpponent === false || (!!teamId && event.teamId === teamId);
