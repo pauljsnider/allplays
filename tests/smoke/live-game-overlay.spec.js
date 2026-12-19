@@ -3295,6 +3295,19 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await expect(page.locator('#replay-all-actions-list')).toContainText('Tracked team save');
     await page.evaluate(() => sessionStorage.setItem('edit-action-test-row', '1'));
     await page.reload();
-    await expect(page.locator('#replay-action-notice')).toContainText('no longer matches');
+    const notice = page.locator('#replay-controls #replay-action-notice');
+    await expect(notice).toContainText('no longer matches');
+    await expect(notice).toBeVisible();
     await expect(page.locator('#replay-highlights-list [aria-current]')).toHaveCount(0);
+    for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+        await page.setViewportSize(size);
+        await expect(notice).toBeVisible();
+        await expect(page.locator('#replay-play')).toBeInViewport();
+        await expect(page.locator('#replay-progress')).toBeInViewport();
+        expect(rectanglesOverlap(await notice.boundingBox().then(b => ({
+            left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height
+        })), await page.locator('#replay-play').boundingBox().then(b => ({
+            left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height
+        })))).toBe(false);
+    }
 });
