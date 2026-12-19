@@ -3235,6 +3235,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
 }
 
 test('revision-bound finalized replay actions seek actual start, share a bounded clip, and reject an edited ordinal', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     const videoId = 'PK1HyC37doc';
     const revision = 'b'.repeat(64);
     const events = [
@@ -3277,6 +3278,7 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     const scoring = page.locator('#replay-highlights-list');
     await expect(scoring).toContainText('Tracked team equalizes');
     await expect(scoring).not.toContainText('Opponent goal');
+    if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
     await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     await expect(page.locator('#replay-current')).toHaveText('1:30');
@@ -3284,7 +3286,7 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     const clip = await page.evaluate(() => window.__ACTION_CLIP_SHARES__[0].url);
     expect(new URL(clip).searchParams.get('actionMode')).toBe('clip');
     await page.goto(clip);
-    await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 2:12–2:27');
+    await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 2:12–2:27 · Score changes are not synchronized in this recording.');
     await expect(page.locator('#replay-highlights-list [aria-current]')).toContainText('Tracked team equalizes');
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
@@ -3293,7 +3295,8 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     }), '*'));
     await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
     await expect(page.locator('#replay-current')).toHaveText('2:27');
-    const jump = await page.locator('#replay-highlights-list').getByRole('link', { name: 'Jump to action' }).getAttribute('href');
+    if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
+    const jump = await scoring.getByRole('link', { name: 'Jump to action' }).getAttribute('href');
     await page.goto(jump);
     await expect(page.locator('#replay-current')).toHaveText('2:12');
     await expect(page.locator('#replay-clip')).toBeHidden();
@@ -3306,6 +3309,9 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await expect(page.locator('#replay-highlights-list [aria-current]')).toHaveCount(0);
     for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
         await page.setViewportSize(size);
+        if (await page.locator('body').getAttribute('data-panel-open') === 'true') {
+            await page.locator('[data-panel="plays"]').click();
+        }
         await expect(notice).toBeVisible();
         await expect(page.locator('#replay-play')).toBeInViewport();
         await expect(page.locator('#replay-progress')).toBeInViewport();
@@ -3318,6 +3324,7 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
 });
 
 test('verified media cursor does not apply a future basketball score at game start or action lead-in', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     const videoId = 'PK1HyC37doc';
     const revision = 'c'.repeat(64);
     const events = [
@@ -3354,7 +3361,9 @@ test('verified media cursor does not apply a future basketball score at game sta
     const jump = scoring.getByRole('link', { name: 'Jump to action' });
     await expect(scoring).toContainText('Tracked team basket');
     await expect(scoring).not.toContainText('Unmapped opposing basket');
+    if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
     await expect(jump).toBeVisible();
+    await expect(page.locator('#replay-action-notice')).toContainText('The replay score may be incomplete.');
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     await expect(page.locator('#replay-current')).toHaveText('1:30');
     await expect(page.locator('#home-score')).toHaveText('0');
