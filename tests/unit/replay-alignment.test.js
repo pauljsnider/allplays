@@ -128,6 +128,30 @@ describe('deterministic replay alignment', () => {
             warnings: ['weak_recording_calibration'] });
     });
 
+    it('accepts a confirmed media mark in declared geometry even without UTC markers', () => {
+        const events = [{ ...baseEvent, confirmedMediaRange: [61, 62], confirmedRevision: revision, confirmedVideoId: videoId }];
+        const service = make({ events, recording: { ...recording, segments: [{ startSec: 60, endSec: 120 }] } });
+        expect(service.resolveEvent('play')).toMatchObject({ status: 'confirmed', startSec: 60, endSec: 69 });
+    });
+
+    it('does not confirm a mark across malformed, overlapping, or uncovered media geometry', () => {
+        const events = [{ ...baseEvent, confirmedMediaRange: [61, 62], confirmedRevision: revision, confirmedVideoId: videoId }];
+        for (const segments of [
+            [null],
+            [{ startSec: 0, endSec: 63 }, { startSec: 60, endSec: 120 }],
+            [{ startSec: 0, endSec: 61.5 }, { startSec: 62, endSec: 120 }]
+        ]) {
+            expect(make({ events, recording: { ...recording, segments } }).resolveEvent('play').status).toBe('unknown');
+        }
+    });
+
+    it('does not interpolate between distinct explicit run IDs', () => {
+        expect(buildReplayClockSpans([
+            { ...cue(1100, 100, true), runId: 'before' },
+            { ...cue(1130, 130, true), runId: 'after' }
+        ])).toEqual([]);
+    });
+
     it('accepts a separately confirmed mark only for the matching replay identity', () => {
         const event = { ...baseEvent, confirmedMediaRange: [61, 62], confirmedRevision: revision, confirmedVideoId: videoId };
         expect(make({ events: [event] }).resolveEvent('play')).toMatchObject({ status: 'confirmed', startSec: 53, endSec: 69 });
