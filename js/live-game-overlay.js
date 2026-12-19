@@ -706,6 +706,7 @@ function renderReplayActionLists() {
         }
         return item;
     }));
+    document.querySelector('#replay-actions-partial').hidden = !uiState.replayActionSource.truncated;
     if (!scores.length) elements.replayHighlightsList.appendChild(
         createTextElement('li', 'empty-state', 'No tracked-team scoring plays in the available replay history.'));
     elements.replayActionsList.replaceChildren();
@@ -1917,14 +1918,18 @@ async function initializeReplayActionIndex(database, replaySession, stateTools, 
     const config = game?.statConfig || uiState.game.team?.statConfig;
     const isTeamScore = event => isTrackedReplayScore(event, teamId, config);
     let events = [...fullState.events].reverse();
+    let sourceKind = 'live';
+    let truncated = false;
     // Some historical games have only a start marker in liveEvents.
     // Read the same authorized finalized collection used by the report;
     // never mix ordinal events into live playback state or double-count.
-    if (!game?.replayAlignment && !events.some(isTeamScore) &&
+    if ((game?.replayAlignment?.sourceKind === 'finalized' || (!game?.replayAlignment && !events.some(isTeamScore))) &&
         typeof database.getGameEvents === 'function') {
         try {
-            const finalized = await database.getGameEvents(teamId, gameId, { limit: 1000 });
+            const finalized = await database.getGameEvents(teamId, gameId, { limit: 200 });
             if (Array.isArray(finalized) && finalized.length) {
+                sourceKind = 'finalized';
+                truncated = finalized.length >= 200;
                 events = finalized.slice().reverse().map((event, index) => {
                     const clock = String(event.gameTime || '').match(/^(\d+):([0-5]\d)$/);
                     return normalizeOverlayEvent({
@@ -1937,11 +1942,11 @@ async function initializeReplayActionIndex(database, replaySession, stateTools, 
         } catch { /* the normal timeline and video remain independently available */ }
     }
     let actionRev = null;
-    try { actionRev = await fingerprintReplayActions(events); }
+    try { if (!truncated) actionRev = await fingerprintReplayActions(events); }
     catch { /* ordinary playback remains available */ }
     if (uiState.replaySession !== replaySession) return;
     uiState.replayActionVideoId = null;
-    uiState.replayActionSource = { events, actionRev, game, scores: events.filter(isTeamScore) };
+    uiState.replayActionSource = { events, actionRev, game, sourceKind, truncated, scores: events.filter(isTeamScore) };
     uiState.replayActionRenderKey = null;
     refreshReplayClip();
     renderEvents();
