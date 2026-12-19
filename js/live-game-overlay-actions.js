@@ -49,9 +49,10 @@ export function buildReplayActionUrl(href, { teamId, gameId, action, actionRev, 
     return url.toString();
 }
 
-export function createOverlayReplayActions({ game, events, actionRev, activeVideoId }) {
+export function createOverlayReplayActions({ game, events, actionRev, activeVideoId, sourceKind = 'live' }) {
     const evidence = game?.replayAlignment;
     if (!actionRev || !activeVideoId || evidence?.eventListRevision !== actionRev ||
+        (evidence?.sourceKind ?? 'live') !== sourceKind ||
         !REVISION.test(evidence?.revision || '') || evidence.recording?.videoId !== activeVideoId) return null;
     const evidenceById = new Map();
     for (const entry of Array.isArray(evidence.events) ? evidence.events : []) {
