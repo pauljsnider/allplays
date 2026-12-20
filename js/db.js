@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443393'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443394'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -1136,15 +1136,7 @@ export async function getTeams(options = {}) {
 
 export async function getTeam(teamId, options = {}) {
     const includeInactive = !!options.includeInactive;
-    const docRef = doc(db, "teams", teamId);
-    try {
-        const docSnap = await getDoc(docRef);
-        if (!docSnap.exists()) return null;
-        const team = { id: docSnap.id, ...docSnap.data() };
-        if (!includeInactive && !isTeamActive(team)) return null;
-        return team;
-    } catch (error) {
-        if (!isPermissionDeniedError(error)) throw error;
+    const readPublicProfile = async () => {
         const callable = httpsCallable(functions, 'getPublicTeamProfile');
         try {
             const response = await callable({ teamId });
@@ -1157,6 +1149,20 @@ export async function getTeam(teamId, options = {}) {
             }
             throw projectionError;
         }
+    };
+    if (options?.preferPublicProjection === true) {
+        return readPublicProfile();
+    }
+    const docRef = doc(db, "teams", teamId);
+    try {
+        const docSnap = await getDoc(docRef);
+        if (!docSnap.exists()) return null;
+        const team = { id: docSnap.id, ...docSnap.data() };
+        if (!includeInactive && !isTeamActive(team)) return null;
+        return team;
+    } catch (error) {
+        if (!isPermissionDeniedError(error)) throw error;
+        return readPublicProfile();
     }
 }
 
@@ -4556,6 +4562,9 @@ export async function getGames(teamId, options = {}) {
     const requireCompleteSharedGames = options?.requireCompleteSharedGames === true;
     const tournamentGroups = normalizeTournamentStandingsGroups(options);
     const hasTournamentGroup = tournamentGroups.length > 0;
+    if (options?.preferPublicProjection === true && !hasTournamentGroup && !requireCompleteSharedGames) {
+        return getPublicGamesProjection(teamId, options);
+    }
     const gamesRef = getTeamGameCollectionRef(teamId);
     let teamGames = [];
     const rangeConstraints = [];
@@ -4732,6 +4741,9 @@ export async function getAggregatedStatsDocumentForPlayer(teamId, gameId, player
 }
 
 export async function getGame(teamId, gameId, options = {}) {
+    if (options?.preferPublicProjection === true) {
+        return getPublicGameProjection(teamId, gameId);
+    }
     const docRef = getGameDocRef(teamId, gameId);
     let docSnap;
     try {

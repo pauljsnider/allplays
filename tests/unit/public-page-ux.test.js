@@ -311,4 +311,24 @@ describe('public pages banner and layout contracts', () => {
         expect(html.indexOf('id="tab-games"')).toBeLessThan(html.indexOf('id="advanced-stats"'));
         expect(html).not.toContain("overviewCards.push({ label: '—', value: '—', sub: '' });");
     });
+
+    it('uses preferPublicProjection for anonymous visitors and avoids duplicate getGames in team.html schedule tracking', () => {
+        const teamHtml = readFileSync(new URL('../../team.html', import.meta.url), 'utf8');
+        const gameHtml = readFileSync(new URL('../../game.html', import.meta.url), 'utf8');
+        const playerHtml = readFileSync(new URL('../../player.html', import.meta.url), 'utf8');
+
+        expect(teamHtml).toContain('const preferPublicProjection = !currentUser;');
+        expect(teamHtml).toContain('getTeam(teamId, { preferPublicProjection })');
+        expect(teamHtml).toContain('getGames(teamId, { preferPublicProjection })');
+        expect(teamHtml).toContain('getTrackedCalendarEventUids(teamId, dbGames)');
+
+        expect(gameHtml).toContain('const preferPublicProjection = !currentUser;');
+        expect(gameHtml).toContain('getTeam(teamId, { includeInactive: true, preferPublicProjection })');
+        expect(gameHtml).toContain('getGame(teamId, gameId, { exactPublicDiamondReport: true, preferPublicProjection })');
+
+        expect(playerHtml).toContain('const preferPublicProjection = !currentUser;');
+        expect(playerHtml).toContain('getTeam(teamId, { preferPublicProjection })');
+        expect(playerHtml).toContain('getGames(teamId, { preferPublicProjection })');
+    });
 });
+
