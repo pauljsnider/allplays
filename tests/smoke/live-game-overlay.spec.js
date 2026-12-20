@@ -13,6 +13,9 @@ function collectPageErrors(page) {
 }
 
 async function stubYouTubeEmbed(page, { responseGate, duration = null } = {}) {
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({
+        path: 'img/ai-soccer.jpg'
+    }));
     const requests = { count: 0 };
     await page.route('https://www.youtube.com/embed/**', async (route) => {
         requests.count += 1;
@@ -3340,7 +3343,6 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await page.goto(clip);
     await expect(page.locator('#replay-clip-label')).toHaveText('Highlight · 2:12–2:27 · Score changes are not synchronized in this recording.');
     await expect(page.locator('#replay-highlights-list [aria-current]')).toContainText('Tracked team equalizes');
-    await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
     const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
     await frame.evaluate(() => window.__setFixturePlaybackTime(148, 1));
@@ -3559,7 +3561,6 @@ for (const { label, clock, media, width, height } of referenceReplayScenarios) {
         await expect(page.locator('#replay-clip')).toBeHidden();
         await page.goto(clip);
         await expect(page.locator('#replay-clip-label')).toContainText(`${clockText(media[0] - 8)}–${clockText(media[1] + 7)}`);
-        await page.locator('#replay-play').click();
         await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
         const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
         await frame.evaluate(end => window.__setFixturePlaybackTime(end + 1, 1), media[1] + 7);
@@ -3590,7 +3591,7 @@ test('stream-start timing places tracked taps in the replay with one offset (#55
             isPublicProjection: false, status: 'completed', liveStatus: 'completed',
             recordedReplayTeamPassRequired: false,
             replayVideo: { provider: 'youtube', status: 'ready', videoId, durationMs: 600000 },
-            replayTiming
+            replayTiming: location.search.includes('actionMode') ? undefined : replayTiming
         };
         window.__OVERLAY_EMPTY_REPLAY_EVENTS__ = true;
         window.__ACTION_CLIP_SHARES__ = [];
@@ -3598,19 +3599,45 @@ test('stream-start timing places tracked taps in the replay with one offset (#55
             value: data => { window.__ACTION_CLIP_SHARES__.push(data); return Promise.resolve(); } });
     }, { events, replayTiming, videoId });
     await stubRealOverlayModules(page);
+    await page.route(/\/js\/firebase\.js(?:\?.*)?$/, route => route.fulfill({
+        contentType: 'application/javascript',
+        body: RAW_REPLAY_AUTH_FIXTURE + `export const functions = {};
+            export const httpsCallable = () => () => new Promise(resolve => {
+                window.finishSync = (state = 'ready') => resolve({ data: { state, replayTiming: ${JSON.stringify(replayTiming)} } });
+            });`
+    }));
     await stubYouTubeEmbed(page, { duration: 600 });
     await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
     const scoring = page.locator('#replay-highlights-list');
     await showPlaysPanel(page, scoring);
     await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
+    const poster = page.locator('#replay-poster');
+    await expect(poster).toHaveAttribute('src', `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`);
+    await expect(poster).toBeVisible();
     // Kickoff tap at 100s, 5s lead-in.
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     await expect(page.locator('#replay-current')).toHaveText('1:35');
     // Goal tap at 150s: jump 25s before the tap so the play itself is shown.
     await scoring.getByRole('link', { name: 'Jump to action' }).click();
+    await page.waitForFunction(() => !!window.finishSync);
+    await expect(page.locator('#replay-action-notice')).toContainText('Loading');
+    await page.evaluate(() => window.finishSync());
     await expect(page.locator('#replay-current')).toHaveText('2:05');
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+    await expect(poster).toBeHidden();
     await scoring.getByRole('button', { name: 'Share clip' }).click();
     const clip = await page.evaluate(() => window.__ACTION_CLIP_SHARES__[0].url);
     await page.goto(clip);
+    await page.waitForFunction(() => !!window.finishSync);
+    await expect(page.locator('#replay-clip-label')).toContainText('Loading');
+    await page.evaluate(() => window.finishSync());
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
     await expect(page.locator('#replay-clip-label')).toContainText('Highlight · 2:05–2:35');
+
+    await page.reload();
+    await page.waitForFunction(() => !!window.finishSync);
+    await expect(page.locator('#replay-clip-label')).toContainText('Loading');
+    await page.evaluate(() => window.finishSync('unavailable'));
+    await expect(page.locator('#replay-clip-label')).toContainText('unavailable');
+    await expect(page.locator('#replay-play')).toBeDisabled();
 });

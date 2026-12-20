@@ -55,6 +55,7 @@ import {
 
 const elements = {
     body: document.body,
+    replayPoster: document.querySelector('#replay-poster'),
     iframe: document.querySelector('#overlay-video'),
     recordedVideo: document.querySelector('#overlay-recorded-video'),
     videoFallback: document.querySelector('#video-fallback'),
@@ -192,6 +193,11 @@ const uiState = {
     replayActionContext: null,
     replayActionVideoId: null,
     replayVideoKeys: new Map(),
+    pendingReplayTiming: new Set(),
+    replayVideoPending: true,
+    replayIndexFailed: false,
+    replayActionLoading: false,
+    pendingActionPlay: false,
     fetchedReplayTiming: new Map(),
     replayActionRenderKey: null,
     replayActionInitialized: false,
@@ -674,6 +680,7 @@ function addReplayActionControls(item, event) {
     const clipUrl = trackable ? replayActionUrl(event.id, 'clip') : null;
     if (!playUrl || !clipUrl) {
         if (event.tone !== 'system') item.appendChild(createTextElement('p', 'event-player',
+            uiState.replayActionLoading ? 'Loading replay timing…' :
             result?.status === 'not_recorded' ? 'This action is not in the recording.' : 'Jump and clip sharing unavailable: timing not verified.'));
         return;
     }
@@ -699,7 +706,7 @@ function renderReplayActionLists() {
     if (!uiState.isReplay || !uiState.replayActionSource) return;
     const { events, scores } = uiState.replayActionSource;
     const key = [uiState.replayActionContext?.revision || '', uiState.activeReplayVideoId || '',
-        uiState.videoDurationMs, uiState.replayActionSelected, elements.replayAllActions.open].join('|');
+        uiState.replayActionLoading, uiState.videoDurationMs, uiState.replayActionSelected, elements.replayAllActions.open].join('|');
     if (uiState.replayActionRenderKey === key) return;
     uiState.replayActionRenderKey = key;
     elements.replayActionsSection.hidden = false;
@@ -1474,13 +1481,17 @@ async function ensureReplayTiming(source, videoId) {
             if (timing?.videoKey === key && timing.status === 'ready') uiState.fetchedReplayTiming.set(key, timing);
         }
         uiState.replayVideoKeys.set(videoId, key);
+    } catch { /* ordinary playback remains available */ }
+    finally {
+        uiState.pendingReplayTiming.delete(videoId);
         // The action source can be rebuilt while this was in flight (replay
         // session reload); always rebuild against whichever source is current.
-        if (uiState.activeReplayVideoId !== videoId) return;
-        uiState.replayActionVideoId = null;
-        refreshReplayClip();
-        renderEvents();
-    } catch { /* ordinary playback remains available */ }
+        if (uiState.activeReplayVideoId === videoId) {
+            uiState.replayActionVideoId = null;
+            refreshReplayClip();
+            renderEvents();
+        }
+    }
 }
 
 function refreshReplayActionSelection() {
@@ -1491,6 +1502,7 @@ function refreshReplayActionSelection() {
     const needsVideoKey = Boolean(source && videoId && !source.game?.replayAlignment);
     if (needsVideoKey && !uiState.replayVideoKeys.has(videoId)) {
         uiState.replayVideoKeys.set(videoId, null);
+        uiState.pendingReplayTiming.add(videoId);
         void ensureReplayTiming(source, videoId);
     }
     const videoKey = needsVideoKey ? uiState.replayVideoKeys.get(videoId) : null;
@@ -1527,6 +1539,12 @@ function refreshReplayActionSelection() {
     const selection = resolveReplayActionRequest(request, actions);
     const compatibleVideo = selection.status === 'ready' && uiState.videoDurationMs > 0 &&
         selection.endMs <= uiState.videoDurationMs;
+    const waitingForDuration = selection.status === 'ready' && !uiState.videoDurationMs;
+    const waitingForTiming = videoId && (!source || uiState.pendingReplayTiming.has(videoId) || waitingForDuration);
+    const loading = !request?.invalid && !uiState.replayIndexFailed && uiState.replayHistoryStatus !== 'failed' &&
+        (uiState.replayVideoPending || Boolean(waitingForTiming));
+    uiState.replayActionLoading = loading;
+    const loadingNotice = 'Loading replay timing…';
     let selectionClip = null;
     if (request) {
         if (compatibleVideo) {
@@ -1539,16 +1557,18 @@ function refreshReplayActionSelection() {
                 uiState.replayActionInitialized = true;
                 uiState.replayInitialPlay = false;
                 resetReplayToElapsed(selection.startMs, uiState.replayStateTools);
-                void syncReplayMedia({ seek: true, play: false });
+                startReplayAction();
             }
         } else {
             uiState.replayActionSelected = null;
             if (request.mode === 'clip' || uiState.clipParams.actionMode === 'clip') {
-                selectionClip = { status: 'unavailable', message: 'This action clip is unavailable or no longer matches the replay.' };
+                selectionClip = loading ? { status: 'pending', message: loadingNotice } :
+                    { status: 'unavailable', message: 'This action clip is unavailable or no longer matches the replay.' };
             }
         }
     }
-    const primaryNotice = request && !compatibleVideo ? 'This action link is unavailable or no longer matches the replay.' :
+    const primaryNotice = loading && (request || source) ? loadingNotice :
+        request && !compatibleVideo ? 'This action link is unavailable or no longer matches the replay.' :
         (!request && source && uiState.replayClip.status === 'none' &&
         uiState.clipParams.clipStart === undefined && uiState.clipParams.clipEnd === undefined &&
         !Number.isFinite(actions?.gameStartSec) ?
@@ -1566,6 +1586,16 @@ function refreshReplayActionSelection() {
     return selectionClip;
 }
 
+function startReplayAction() {
+    // Navigation can finish resolving the action before the iframe loads.
+    // Keep the play intent until YouTube confirms it, including on slow loads.
+    uiState.pendingActionPlay = true;
+    uiState.videoMuted = true;
+    updateMuteControl();
+    sendYouTubeCommand('mute');
+    void playReplay(uiState.replayStateTools);
+}
+
 function refreshReplayClip() {
     if (!uiState.isReplay) return;
     const selectionClip = refreshReplayActionSelection();
@@ -1576,7 +1606,8 @@ function refreshReplayClip() {
     if (uiState.replayClip.status === 'active' && uiState.replaySession && !uiState.clipInitialized) {
         uiState.clipInitialized = true;
         resetReplayToElapsed(uiState.replayClip.startMs, uiState.replayStateTools);
-        void syncReplayMedia({ seek: true, play: false });
+        if (selectionClip) startReplayAction();
+        else void syncReplayMedia({ seek: true, play: false });
     } else if (!['none', 'active'].includes(uiState.replayClip.status)) {
         pauseReplay();
     }
@@ -1729,6 +1760,10 @@ function handleYouTubeReplayMessage(event, stateTools) {
     const telemetry = parseYouTubeReplayTelemetry(event.data);
     if (!telemetry) return;
 
+    if (telemetry.playerState === 1) {
+        uiState.pendingActionPlay = false;
+        elements.replayPoster.hidden = true;
+    }
     updateReplayVideoDuration(telemetry.durationMs);
     const staleSeekEcho = isStaleMediaSeekEcho(telemetry.currentTimeMs);
     const handledMediaTime = syncReplayFromMediaTime(telemetry.currentTimeMs, stateTools);
@@ -1875,6 +1910,7 @@ function advanceReplayToElapsed(elapsedMs, stateTools) {
 }
 
 function pauseReplay({ syncMedia = true } = {}) {
+    uiState.pendingActionPlay = false;
     const wasScanning = uiState.replayPlaying && uiState.replaySpeed > 2;
     uiState.replayPlaying = false;
     if (uiState.replayFrame !== null) cancelAnimationFrame(uiState.replayFrame);
@@ -1927,6 +1963,7 @@ async function playReplay(stateTools) {
 }
 
 function seekReplay(targetMs, stateTools) {
+    elements.replayPoster.hidden = true;
     uiState.replayInitialPlay = false;
     resetReplayToElapsed(targetMs, stateTools);
     if (uiState.replayPlaying) {
@@ -1953,7 +1990,10 @@ function bindReplayControls(stateTools) {
     };
     elements.replayPlay.onclick = () => {
         if (uiState.replayPlaying) pauseReplay();
-        else void playReplay(stateTools);
+        else {
+            elements.replayPoster.hidden = true;
+            void playReplay(stateTools);
+        }
     };
     elements.replayRestart.onclick = () => {
         seekReplay(replayBounds().startMs, stateTools);
@@ -2010,6 +2050,7 @@ async function initializeReplayActionIndex(database, replaySession, stateTools, 
     });
     if (uiState.replaySession !== replaySession) return;
     uiState.replayActionVideoId = null;
+    uiState.replayIndexFailed = false;
     uiState.replayActionSource = source;
     uiState.replayActionRenderKey = null;
     refreshReplayClip();
@@ -2085,7 +2126,12 @@ async function loadReplaySnapshot(database, stateTools, teamId, gameId) {
     await syncReplayMedia({ seek: true, play: false });
     if (eventsResult.ok && !uiState.isDemo) {
         void initializeReplayActionIndex(database, replaySession, stateTools, teamId, gameId)
-            .catch(error => console.warn('Replay action index is unavailable:', error));
+            .catch(error => {
+                if (uiState.replaySession !== replaySession) return;
+                uiState.replayIndexFailed = true;
+                refreshReplayClip();
+                console.warn('Replay action index is unavailable:', error);
+            });
     }
 }
 
@@ -2101,7 +2147,11 @@ async function loadWithBoundedRetry(loader, attempts = 2) {
     return { ok: false, error: lastError, attempts };
 }
 
-function resetVideoElements() {
+function resetVideoElements(pending = false) {
+    uiState.replayVideoPending = pending;
+    uiState.pendingActionPlay = false;
+    elements.replayPoster.hidden = true;
+    elements.replayPoster.removeAttribute('src');
     elements.iframe.hidden = true;
     elements.iframe.removeAttribute('src');
     elements.recordedVideo.hidden = true;
@@ -2117,8 +2167,8 @@ function resetVideoElements() {
     updateMuteControl();
 }
 
-function showVideoFallback(message = 'The scoreboard and live context stay ready while video connects.', title = 'Waiting for the game feed') {
-    resetVideoElements();
+function showVideoFallback(message = 'The scoreboard and live context stay ready while video connects.', title = 'Waiting for the game feed', pending = false) {
+    resetVideoElements(pending);
     if (elements.videoFallbackTitle) elements.videoFallbackTitle.textContent = title;
     elements.videoFallbackCopy.textContent = message;
     elements.videoFallback.hidden = false;
@@ -2126,7 +2176,7 @@ function showVideoFallback(message = 'The scoreboard and live context stay ready
 }
 
 function showReplayAccessGate({ state = 'checking' } = {}) {
-    resetVideoElements();
+    resetVideoElements(state === 'checking');
     elements.videoFallback.hidden = true;
     const presentations = {
         checking: {
@@ -2172,6 +2222,10 @@ function showEmbedVideo(sourceUrl, publicUrl = '', { controllableReplay = false,
         uiState.videoMode = isYouTube ? 'youtube' : 'embed';
         uiState.activeReplayVideoId = controllableReplay && isYouTube ?
             normalizeYouTubeReplayUrl(sourceUrl)?.videoId || null : null;
+        if (uiState.activeReplayVideoId) {
+            elements.replayPoster.src = `https://i.ytimg.com/vi/${uiState.activeReplayVideoId}/hqdefault.jpg`;
+            elements.replayPoster.hidden = false;
+        }
         uiState.videoOrigin = source.origin;
         uiState.videoMuted = isYouTube ? source.searchParams.get('mute') === '1' : true;
     } catch {
@@ -2454,12 +2508,13 @@ function bindInteractions() {
     elements.demoLabToggle.addEventListener('click', () => setDemoLabOpen(elements.demoLab.hidden));
     elements.demoLabClose.addEventListener('click', () => setDemoLabOpen(false));
     elements.demoActions.forEach((button) => button.addEventListener('click', () => handleDemoAction(button.dataset.action)));
+    elements.replayPoster.addEventListener('error', () => { elements.replayPoster.hidden = true; });
     elements.iframe.addEventListener('load', () => {
         window.setTimeout(() => {
             if (uiState.videoMode === 'youtube') sendYouTubeCommand(uiState.videoMuted ? 'mute' : 'unMute');
             if (!uiState.isReplay) return;
             startYouTubeReplayListening();
-            syncReplayMedia({ seek: true });
+            syncReplayMedia({ seek: true, play: uiState.pendingActionPlay || uiState.replayPlaying });
         }, 0);
     });
     elements.recordedVideo.addEventListener('loadedmetadata', () => {
@@ -2645,7 +2700,7 @@ async function startRealMode(params) {
                     // player. Changed projection data and raw auth events still
                     // invalidate immediately; denial/failure clears below.
                     const projection = JSON.stringify(playbackGame);
-                    if (projection !== replayPlaybackProjection) showVideoFallback('Checking replay access…', 'Checking replay access');
+                    if (projection !== replayPlaybackProjection) showVideoFallback('Checking replay access…', 'Checking replay access', true);
                     replayPlaybackProjection = projection;
                     if (!await playbackAuthReady || requestId !== uiState.videoRequestId) return false;
                     const { resolveAuthorizedReplayPlayback } = await import('./game-replay-playback.js?v=5');
@@ -2750,7 +2805,7 @@ async function startRealMode(params) {
                         refresh: renderVideoNow,
                         invalidate: (message) => {
                             ++uiState.videoRequestId;
-                            showVideoFallback(message);
+                            showVideoFallback(message, undefined, message === 'Checking replay access…');
                         }
                     });
                 }
@@ -2762,7 +2817,7 @@ async function startRealMode(params) {
                     const playbackGame = isReplay ? game : uiState.game.game;
                     if (!hasCompletedReplayLifecycle(playbackGame)) return;
                     ++uiState.videoRequestId;
-                    showVideoFallback('Checking replay access…', 'Checking replay access');
+                    showVideoFallback('Checking replay access…', 'Checking replay access', true);
                     void renderVideoSafely();
                 });
                 if (replayPlaybackRevalidator) {

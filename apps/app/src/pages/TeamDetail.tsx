@@ -292,11 +292,14 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
       setLoading(true);
       setError(null);
       try {
-        // The bootstrap restores the overview schedule below so the Schedule tab
-        // has fallback rows while the targeted load runs. The overview load is
-        // bounded by the optional-calendar timeout and falls back to null, so it
-        // can delay but never block roster/navigation (#5318).
-        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current);
+        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current, {
+          onOverviewReady: (base, events) => {
+            if (cancelled) return;
+            // Keep #5318 fallback rows only for this bootstrap. A newer full
+            // model owns its own events, while sponsors and permissions can merge.
+            setModel((current) => current?.team === base.team ? { ...current, ...events } : current);
+          }
+        });
         if (!cancelled) {
           setModel(nextModel);
           setDetailCollectionsLoaded(false);
