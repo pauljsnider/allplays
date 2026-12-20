@@ -192,6 +192,7 @@ const uiState = {
     replayActionContext: null,
     replayActionVideoId: null,
     replayVideoKeys: new Map(),
+    fetchedReplayTiming: new Map(),
     replayActionRenderKey: null,
     replayActionInitialized: false,
     replayActionSelected: null,
@@ -1470,10 +1471,12 @@ async function ensureReplayTiming(source, videoId) {
         // unavailable results are re-checked there (it rate-limits retries).
         if ((stored?.videoKey !== key || stored?.status !== 'ready') && uiState.teamId && uiState.gameId) {
             const timing = await syncReplayTiming({ teamId: uiState.teamId, gameId: uiState.gameId });
-            if (timing?.videoKey === key) source.game = { ...source.game, replayTiming: timing };
+            if (timing?.videoKey === key && timing.status === 'ready') uiState.fetchedReplayTiming.set(key, timing);
         }
         uiState.replayVideoKeys.set(videoId, key);
-        if (uiState.replayActionSource !== source || uiState.activeReplayVideoId !== videoId) return;
+        // The action source can be rebuilt while this was in flight (replay
+        // session reload); always rebuild against whichever source is current.
+        if (uiState.activeReplayVideoId !== videoId) return;
         uiState.replayActionVideoId = null;
         refreshReplayClip();
         renderEvents();
@@ -1493,7 +1496,10 @@ function refreshReplayActionSelection() {
     const videoKey = needsVideoKey ? uiState.replayVideoKeys.get(videoId) : null;
     if (source && (uiState.replayActionVideoId !== videoId || (needsVideoKey && !videoKey))) {
         uiState.replayActionVideoId = needsVideoKey && !videoKey ? null : videoId;
-        const next = createOverlayReplayActions({ ...source, activeVideoId: videoId, activeVideoKey: videoKey });
+        const fetched = videoKey ? uiState.fetchedReplayTiming.get(videoKey) : null;
+        const actionSource = fetched && source.game?.replayTiming?.status !== 'ready'
+            ? { ...source, game: { ...source.game, replayTiming: fetched } } : source;
+        const next = createOverlayReplayActions({ ...actionSource, activeVideoId: videoId, activeVideoKey: videoKey });
         uiState.replayActionContext = next ? { ...next, videoId } : null;
         const session = uiState.replaySession;
         if (session) {
