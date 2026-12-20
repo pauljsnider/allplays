@@ -351,6 +351,8 @@ async function installMocks(page, scenario, {
             return clone(loadStore().players || []);
         }
 
+        export async function getLiveEvents() { return []; }
+
         export async function getGames() {
             return clone(loadStore().games || []);
         }
@@ -534,6 +536,18 @@ async function installMocks(page, scenario, {
                 const store = loadStore();
                 store.callableCalls = [...(store.callableCalls || []), { name, payload: clone(payload) }];
                 saveStore(store);
+                if (name === 'getGameReplayPlayback') {
+                    return { data: { state: 'ready', available: true,
+                        replayVideo: { provider: 'youtube', videoId: 'T3f9AjVhn9U', status: 'ready' } } };
+                }
+                if (name === 'syncGameReplayTiming') {
+                    await new Promise(resolve => window.finishTiming = resolve);
+                    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('youtube:T3f9AjVhn9U'));
+                    return { data: { state: 'ready', replayTiming: {
+                        status: 'ready', startedAtMs: 1772400000000, durationSec: 3600, revision: 'a'.repeat(64),
+                        videoKey: Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('')
+                    } } };
+                }
                 if (name === 'getPublicDiamondGame') {
                     return { data: clone(store.diamondReplays?.[payload.gameId] || {}) };
                 }
@@ -1143,4 +1157,28 @@ test('Diamond player cards and CSV preserve each game-time public identity', asy
     expect(gameRow).toContain('"7"');
     expect(gameRow).not.toContain('Current Ava');
     expect(gameRow).not.toContain('"99"');
+});
+
+test('player action and highlight share one sync after direct reload on mobile', async ({ page, baseURL }) => {
+    const scenario = createScenario();
+    scenario.games[0].hasRecordedReplay = true;
+    Object.assign(scenario.eventsByGame['older-game'][0], { type: 'stat', isOpponent: false, timestamp: 1772400100000 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openRequestedPlayerGame(page, baseURL, scenario);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.locator('#tab-events').click();
+    const events = page.locator('#player-events');
+    await expect(events.getByText('Loading replay…')).toHaveCount(2);
+    await expect(events).not.toContainText('Replay unavailable');
+    await page.waitForFunction(() => !!window.finishTiming);
+    await page.evaluate(() => window.finishTiming());
+    const links = events.getByRole('link', { name: 'Jump to replay' });
+    await expect(links).toHaveCount(2);
+    const play = new URL(await links.first().getAttribute('href'));
+    expect(play.searchParams.get('actionMode')).toBe('play');
+    await events.getByRole('button', { name: 'Share clip' }).first().click();
+    await expect(events).toContainText('Clip link copied');
+    play.searchParams.set('actionMode', 'clip');
+    expect(await page.evaluate(() => window.__lastPlayerShare.url)).toBe(play.href);
+    expect(await events.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

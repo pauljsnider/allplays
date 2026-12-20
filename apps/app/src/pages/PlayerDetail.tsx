@@ -1,3 +1,4 @@
+import { sharePlayerClip } from '../lib/adapters/legacyPlayerReplay';
 import { resourcePacketsAvailable } from '../lib/resourcePacketsService';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -819,7 +820,10 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
           </button>
         </div>
         {resourcePacketsAvailable() && (
-          <Link className="inline-block min-h-11 px-4 py-3 text-emerald-800 underline" to={`/players/${encodeURIComponent(data.child.teamId)}/${encodeURIComponent(data.child.playerId)}/resources`}>
+          <Link
+            className="inline-block min-h-11 px-4 py-3 text-emerald-800 underline"
+            to={`/players/${encodeURIComponent(data.child.teamId)}/${encodeURIComponent(data.child.playerId)}/resources`}
+          >
             Open player practice resources
           </Link>
         )}
@@ -1719,6 +1723,37 @@ function SeasonComparisonChart({ averages, totals }: { averages: Array<[string, 
   );
 }
 
+type PlayerAction = ParentPlayerStatsDetailData['gameEventRows'][number]['events'][number];
+
+function ReplayControls({ replay }: Pick<PlayerAction, 'replay'>) {
+  const [result, setResult] = useState<{ request: typeof replay; links: Awaited<typeof replay> }>();
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    let active = true;
+    replay?.then((links) => {
+      if (active) setResult({ request: replay, links });
+    });
+    return () => {
+      active = false;
+    };
+  }, [replay]);
+  if (!replay) return null;
+  if (result?.request !== replay) return <span role="status">Loading replay…</span>;
+  const { links } = result;
+  if (!links) return <span className="text-xs text-gray-600">Replay unavailable · No verified clip to share</span>;
+  return (
+    <div className="text-primary-700 mt-1 flex flex-wrap items-center gap-3 text-sm font-bold">
+      <a className="underline" href={links.play}>
+        Jump to replay
+      </a>
+      <button type="button" className="rounded-lg border px-3 py-2" onClick={async () => setNotice(await sharePlayerClip(links.share))}>
+        Share clip
+      </button>
+      <span role="status">{notice}</span>
+    </div>
+  );
+}
+
 function GameEventsPanel({
   statsDetail,
   fallbackEvents,
@@ -1735,10 +1770,23 @@ function GameEventsPanel({
       Diamond player events could not be loaded completely. Refresh to retry; missing plays are not being reported as no events.
     </div>
   ) : null;
+  const highlights = gameEventRows.flatMap((row) => row.events.filter((event) => event.highlightRole).map((event) => ({ row, event })));
   if (gameEventRows.length) {
     return (
       <div className="space-y-3">
         {retryNotice}
+        {highlights.length > 0 && (
+          <section className="space-y-3 rounded-xl border border-gray-200 bg-white p-3">
+            <h3 className="font-black text-gray-950">Scoring Highlights</h3>
+            {highlights.map(({ row, event }) => (
+              <div key={`${row.gameId}:${event.id}`} className="border-t border-gray-200 pt-2 text-sm">
+                <strong>{event.highlightRole}</strong> ·{' '}
+                {[row.gameLabel, row.gameDate, event.period, event.clock].filter(Boolean).join(' · ')}
+                <ReplayControls replay={event.replay} />
+              </div>
+            ))}
+          </section>
+        )}
         <GameEventTimelineChart rows={gameEventRows} />
         {gameEventRows.map((row) => (
           <div key={row.gameId} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
@@ -1758,6 +1806,7 @@ function GameEventsPanel({
                   <div className="mt-0.5 text-xs font-semibold text-gray-500">
                     {[event.statKey.toUpperCase(), event.value].filter((value) => String(value || '').trim()).join(' · ')}
                   </div>
+                  <ReplayControls replay={event.replay} />
                 </div>
               ))}
             </div>

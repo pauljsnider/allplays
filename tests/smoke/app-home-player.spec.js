@@ -1169,7 +1169,8 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                             gameId: 'game-final',
                             gameLabel: 'vs. Falcons',
                             gameDate: 'Jun 1, 2000',
-                            events: [{ id: 'evt-1', statKey: 'pts', value: 2, period: 'Q4', clock: '1:22', description: 'Pat Star layup', timestampMs: 960000000000 }]
+                            events: [{ id: 'evt-1', statKey: 'pts', value: 2, period: 'Q4', clock: '1:22', description: 'Pat Star layup', timestampMs: 960000000000,
+                                highlightRole: 'Scorer', replay: Promise.resolve({ play: '/live-game-overlay.html?actionMode=play', share: '/live-game-overlay.html?actionMode=clip' }) }]
                         }]
                     };
                 }
@@ -2165,4 +2166,22 @@ test.describe('desktop Home workspace', () => {
         }).toBeLessThan(170);
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     });
+});
+
+test('mobile player reports show the same jump and share controls on scores and actions', async ({ page, baseURL }) => {
+    await mockHomePlayerModules(page);
+    const player = appUrl(baseURL, '/players/team-1/player-1');
+    await page.goto(player, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Reports' }).click();
+    await page.getByRole('button', { name: 'Game Events' }).click();
+    await expect(page.getByRole('heading', { name: 'Scoring Highlights' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Share clip' })).toHaveCount(2);
+    const links = page.getByRole('link', { name: 'Jump to replay' });
+    await expect(links).toHaveCount(2);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.route('**/live-game-overlay.html?*', route => route.fulfill({ body: 'Replay' }));
+    await links.first().click();
+    await page.goBack();
+    await expect(page).toHaveURL(player + '?section=performance&panel=events');
+    await expect(page.getByRole('heading', { name: 'Scoring Highlights' })).toBeVisible();
 });

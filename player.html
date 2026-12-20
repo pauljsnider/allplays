@@ -273,7 +273,8 @@
     </div>
 
     <script type="module">
-        import { getTeam, getGame, getPlayers, getGames, getConfigs, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433218';
+        import { playerActions, sharePlayerClip } from './js/player-replay.js?v=2';
+        import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433218';
         import { collectRosterProfileValues, getRosterProfileValues, normalizeRosterFieldDefinitions, renderRosterProfileFields, validateRosterProfileValues } from './js/roster-profile-fields.js?v=2';
         import { generatePlayerGameInsights } from './js/post-game-insights.js?v=3';
         import { filterPlayingTimeStatEntries, isPlayingTimeExcluded, isPlayingTimeStatKey } from './js/playing-time-visibility.js?v=1';
@@ -833,17 +834,10 @@
                     } else {
                         const eventsQuery = query(
                             collection(db, `teams/${teamId}/games/${gameId}/events`),
-                            orderBy('timestamp', 'asc')
+                            orderBy('timestamp', 'desc')
                         );
                         const eventsSnapshot = await getDocs(eventsQuery);
-                        events = eventsSnapshot.docs
-                            .map((docSnap) => docSnap.data())
-                            .filter((event) => event.playerId === playerId || (event.text && event.text.includes(playerName)))
-                            .map((event) => ({
-                                ...event,
-                                gameId,
-                                opponent: game.opponent || 'Opponent'
-                            }));
+                        events = eventsSnapshot.docs.map((docSnap) => ({ id: docSnap.id, ...docSnap.data() }));
                     }
                 } catch (error) {
                     console.warn('Player events unavailable for game:', gameId, error);
@@ -1241,6 +1235,18 @@
                         } : null
                     };
                 });
+
+                await Promise.all(preparedGameLoadResults.map(async (result) => {
+                    if (result.diamondGame || !result.playerGameStats) return;
+                    const { game } = result;
+                    const actions = await playerActions({
+                        teamId, game, team, configs, playerId, finalized: result.events, href: location.href
+                    }, { database: { getLiveEvents } });
+                    result.events = actions.map(event => ({
+                        ...event, gameId: game.id, opponent: game.opponent || 'Opponent'
+                    }));
+                }));
+                if (!isCurrentLoad()) return;
 
                 preparedGameLoadResults.forEach(({ game, diamondGame, statDocuments, playerGameStats, statsByPlayerId, events, eventsLoadStatus }) => {
                     if (diamondGame) {
@@ -1869,15 +1875,16 @@
 
                 // Render events across all games
                 const playerEvents = allEvents.sort((a, b) => {
-                    const aT = a.timestamp?.seconds || 0;
-                    const bT = b.timestamp?.seconds || 0;
+                    const aT = a.createdAtMs || a.timestamp?.seconds * 1000 || Number(a.timestamp) || 0;
+                    const bT = b.createdAtMs || b.timestamp?.seconds * 1000 || Number(b.timestamp) || 0;
                     return bT - aT; // Most recent first
                 });
                 const playerEventsDiv = document.getElementById('player-events');
                 if (playerEvents.length > 0) {
                     // Group events by game
-                    const eventsByGame = {};
-                    playerEvents.forEach(event => {
+                    const eventsByGame = Object.create(null);
+                    playerEvents.forEach((event, index) => {
+                        event.replayIndex = index;
                         if (!eventsByGame[event.gameId]) {
                             eventsByGame[event.gameId] = {
                                 opponent: event.opponent,
@@ -1887,7 +1894,21 @@
                         eventsByGame[event.gameId].events.push(event);
                     });
 
+                    const highlights = playerEvents.filter(event => event.highlightRole);
+                    const replaySlot = event => event.replay
+                        ? `<div class="flex flex-wrap items-center gap-3 text-sm mt-1" data-replay="${event.replayIndex}" aria-live="polite">Loading replay…</div>`
+                        : '';
                     playerEventsDiv.innerHTML = `
+                        ${highlights.length ? `
+                            <section class="mb-6 rounded-xl border border-gray-200 bg-white p-4">
+                                <h3 class="font-bold text-gray-900">Scoring Highlights</h3>
+                                ${highlights.map(event => `
+                                    <div class="mt-3 border-t pt-3 text-sm">
+                                        <strong>${escapeHtml(event.highlightRole)}</strong> · vs. ${escapeHtml(event.opponent)}
+                                        · ${escapeHtml([event.period, event.gameTime].filter(Boolean).join(' '))}
+                                        ${replaySlot(event)}
+                                    </div>`).join('')}
+                            </section>` : ''}
                         ${eventsLoadIncomplete ? `
                             <div class="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
                                 Some Diamond play-by-play could not be refreshed completely. Refresh this page to retry.
@@ -1906,9 +1927,9 @@
                             </div>
                             <div class="divide-y divide-gray-100">
                                 ${data.events.map(event => {
-                        const period = event.period || 'Q1';
+                        const period = event.period || '';
                         const gameTime = event.gameTime || '';
-                        const cleanedEventText = cleanPlayByPlayText(event.text || event.message || 'Event logged');
+                        const cleanedEventText = cleanPlayByPlayText(event.text || event.description || event.message || 'Event logged');
                         return `
                                         <div class="px-6 py-3 hover:bg-gray-50 transition">
                                             <div class="flex items-start gap-3">
@@ -1918,6 +1939,7 @@
                                                 <div class="flex-grow">
                                                     <div class="text-sm text-gray-900">${escapeHtml(cleanedEventText)}</div>
                                                     <div class="text-xs text-gray-500 mt-1 font-mono">${escapeHtml(gameTime)}</div>
+                                                    ${replaySlot(event)}
                                                 </div>
                                             </div>
                                         </div>
@@ -1926,6 +1948,21 @@
                             </div>
                         </div>
                     `).join('')}`;
+                    playerEventsDiv.querySelectorAll('[data-replay]').forEach(async slot => {
+                        const links = await playerEvents[Number(slot.dataset.replay)].replay;
+                        if (!isCurrentLoad() || !slot.isConnected) return;
+                        if (!links) {
+                            slot.textContent = 'Replay unavailable · No verified clip to share';
+                            return;
+                        }
+                        slot.innerHTML = `
+                            <a class="font-semibold text-primary-700 underline" href="${escapeHtml(links.play)}">Jump to replay</a>
+                            <button type="button" class="rounded-lg border px-3 py-2 font-semibold text-primary-700">Share clip</button>
+                            <span role="status"></span>`;
+                        slot.querySelector('button').addEventListener('click', async () => {
+                            slot.querySelector('span').textContent = await sharePlayerClip(links.share);
+                        });
+                    });
                 } else if (eventsLoadIncomplete) {
                     playerEventsDiv.innerHTML = `
                         <div class="text-center py-12 bg-amber-50 rounded-xl border border-amber-200">

@@ -592,6 +592,8 @@ describe('PlayerDetail athlete profile season selection', () => {
               period: 'Q4',
               clock: '1:22',
               description: 'Sam made layup',
+              highlightRole: 'Scorer',
+              replay: Promise.resolve({ play: '/overlay?actionMode=play', share: '/overlay?actionMode=clip' }),
               timestampMs: 1772388000000
             }
           ]
@@ -622,6 +624,11 @@ describe('PlayerDetail athlete profile season selection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Game Events' }));
     expect(await screen.findByText('Event volume')).toBeTruthy();
     expect(await screen.findByText('Sam made layup')).toBeTruthy();
+    expect(screen.getByText('Scoring Highlights')).toBeTruthy();
+    expect(await screen.findAllByRole('button', { name: 'Share clip' })).toHaveLength(2);
+    for (const link of screen.getAllByRole('link', { name: 'Jump to replay' })) {
+      expect(link.getAttribute('href')).toBe('/overlay?actionMode=play');
+    }
     expect(await screen.findByText('PTS · 2')).toBeTruthy();
   });
 
