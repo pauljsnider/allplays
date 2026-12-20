@@ -542,6 +542,43 @@
       gap: 6px;
     }
 
+    #replay-actions-section > .panel-title {
+      margin: 0;
+      padding: 10px 14px 0;
+    }
+
+    #replay-all-actions > summary {
+      display: list-item;
+      box-sizing: border-box;
+      min-height: 44px;
+      padding: 13px 14px;
+    }
+
+    .replay-action-buttons {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .replay-action-button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      min-width: 44px;
+      min-height: 44px;
+      padding: 6px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      color: var(--paper);
+      background: rgba(97, 228, 219, 0.08);
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 700;
+      text-decoration: none;
+    }
+
     .event-side-tag {
       display: inline-flex;
       align-items: center;
@@ -2176,6 +2213,20 @@
       opacity: 1;
       pointer-events: auto;
     }
+    /* A timing notice adds its own row; do not squeeze it and the tap
+       targets into the ordinary 44px player shelf. This does not change
+       the saved-clip shelf or the live/ordinary video layout. */
+    body[data-landscape="true"][data-replay="true"][data-highlight="false"][data-replay-notice="true"] #replay-controls {
+      box-sizing: border-box;
+      height: auto;
+      min-height: 76px;
+      padding: 4px;
+    }
+
+    body[data-landscape="true"][data-replay="true"][data-highlight="false"][data-replay-notice="true"] .video-layer {
+      bottom: calc(var(--land-bottom) + 104px);
+    }
+
     body[data-landscape="true"] .replay-timeline {
       grid-template-columns: minmax(0, 1fr);
       height: 44px;
@@ -2535,6 +2586,6 @@
   </main>
 
   <span id="screen-reader-update" class="visually-hidden" aria-live="polite"></span>
-    <script type="module" src="js/live-game-overlay.js?v=87"></script>
+    <script type="module" src="js/live-game-overlay.js?v=88"></script>
 </body>
 </html>

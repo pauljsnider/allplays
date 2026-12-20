@@ -674,11 +674,11 @@ function addReplayActionControls(item, event) {
             result?.status === 'not_recorded' ? 'This action is not in the recording.' : 'Jump and clip sharing unavailable: timing not verified.'));
         return;
     }
-    const controls = createTextElement('div', 'event-context', '');
-    const jump = createTextElement('a', 'panel-tab', 'Jump to action');
+    const controls = createTextElement('div', 'replay-action-buttons', '');
+    const jump = createTextElement('a', 'replay-action-button', 'Jump to action');
     jump.href = playUrl;
     controls.appendChild(jump);
-    const share = createTextElement('button', 'panel-tab', 'Share clip');
+    const share = createTextElement('button', 'replay-action-button', 'Share clip');
     share.type = 'button';
     share.onclick = async () => {
         // Recheck current playback state in case authorization has changed.
@@ -1521,6 +1521,8 @@ function refreshReplayActionSelection() {
     const notice = [primaryNotice, getReplayScoreCoverageNotice()].filter(Boolean).join(' ');
     elements.replayActionNotice.textContent = notice;
     elements.replayActionNotice.hidden = !notice;
+    const noticeVisible = String(Boolean(notice));
+    if (elements.body.dataset.replayNotice !== noticeVisible) elements.body.dataset.replayNotice = noticeVisible;
     if (request && compatibleVideo) elements.replayAllActions.open = true;
     if (source && previous !== actions && uiState.replaySession) {
         resetReplayToElapsed(uiState.replayElapsedMs, uiState.replayStateTools, { animateReactions: false });
