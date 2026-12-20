@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stubReplayPlayback, expectReplayPlayback, RAW_REPLAY_AUTH_FIXTURE, stubDelayedProfileAuth, verifyRawReplayAuthIsolation, verifyReplayProjectionPolling, verifyExplicitReplayRevalidation } from './replay-playback-fixture.js';
 import { expect, test } from '@playwright/test';
@@ -3245,6 +3246,19 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     });
 }
 
+async function showPlaysPanel(page, scoring) {
+    // The Plays button is a toggle. Decide from its rendered pressed state,
+    // not from list visibility: an empty list is not visible yet during boot,
+    // and clicking then would close an already-open panel.
+    const toggle = page.locator('[data-panel="plays"]');
+    await expect(toggle).toHaveAttribute('aria-pressed', /^(true|false)$/);
+    await expect(async () => {
+        if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click();
+        await expect(toggle).toHaveAttribute('aria-pressed', 'true', { timeout: 1000 });
+        await expect(scoring).toBeVisible({ timeout: 1000 });
+    }).toPass();
+}
+
 async function expectReplayTapTarget(locator) {
     await locator.scrollIntoViewIfNeeded();
     await expect.poll(() => locator.evaluate(element => {
@@ -3298,11 +3312,11 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     const scoring = page.locator('#replay-highlights-list');
     await expect(scoring).toContainText('Tracked team equalizes');
     await expect(scoring).not.toContainText('Opponent goal');
-    if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
+    await showPlaysPanel(page, scoring);
     await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
     for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
         await page.setViewportSize(size);
-        if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
+        await showPlaysPanel(page, scoring);
         const mobileJump = scoring.getByRole('link', { name: 'Jump to action' });
         const mobileShare = scoring.getByRole('button', { name: 'Share clip' });
         for (const action of [mobileJump, mobileShare]) {
@@ -3332,7 +3346,7 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await frame.evaluate(() => window.__setFixturePlaybackTime(148, 1));
     await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
     await expect(page.locator('#replay-current')).toHaveText('2:27');
-    if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
+    await showPlaysPanel(page, scoring);
     const jump = await scoring.getByRole('link', { name: 'Jump to action' }).getAttribute('href');
     await page.goto(jump);
     await expect(page.locator('#replay-current')).toHaveText('2:12');
@@ -3402,7 +3416,7 @@ test('verified media cursor does not apply a future basketball score at game sta
     const jump = scoring.getByRole('link', { name: 'Jump to action' });
     await expect(scoring).toContainText('Tracked team basket');
     await expect(scoring).not.toContainText('Unmapped opposing basket');
-    if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
+    await showPlaysPanel(page, scoring);
     await expect(jump).toBeVisible();
     await expect(page.locator('#replay-action-notice')).toContainText('The replay score may be incomplete.');
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
@@ -3553,3 +3567,50 @@ for (const { label, clock, media, width, height } of referenceReplayScenarios) {
         await expect(page.locator('#replay-current')).toHaveText(clockText(media[1] + 7));
     });
 }
+
+test('stream-start timing places tracked taps in the replay with one offset (#5546)', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const videoId = 'PK1HyC37doc';
+    const startedAtMs = 1797690000000;
+    const at = sec => startedAtMs + sec * 1000;
+    const events = [
+        { id: 'finish-log-000001', timestamp: at(100), gameTime: '0:00', period: 'H1', type: 'game_log', description: 'Game started' },
+        { id: 'finish-log-000002', timestamp: at(130), gameTime: '0:30', period: 'H1', type: 'goal',
+            isOpponent: true, value: 1, description: 'Opponent goal' },
+        { id: 'finish-log-000003', timestamp: at(150), gameTime: '0:50', period: 'H1', type: 'goal',
+            isOpponent: false, value: 1, description: 'Tracked team equalizes' }
+    ];
+    const replayTiming = {
+        videoKey: createHash('sha256').update(`youtube:${videoId}`).digest('hex'),
+        revision: 'c'.repeat(64), status: 'ready', source: 'youtube_live', startedAtMs, durationSec: 600
+    };
+    await page.addInitScript(({ events, replayTiming, videoId }) => {
+        window.__OVERLAY_ACTION_TEST_FINALIZED__ = events.slice().reverse();
+        window.__OVERLAY_ACTION_TEST_GAME__ = {
+            isPublicProjection: false, status: 'completed', liveStatus: 'completed',
+            recordedReplayTeamPassRequired: false,
+            replayVideo: { provider: 'youtube', status: 'ready', videoId, durationMs: 600000 },
+            replayTiming
+        };
+        window.__OVERLAY_EMPTY_REPLAY_EVENTS__ = true;
+        window.__ACTION_CLIP_SHARES__ = [];
+        Object.defineProperty(navigator, 'share', { configurable: true,
+            value: data => { window.__ACTION_CLIP_SHARES__.push(data); return Promise.resolve(); } });
+    }, { events, replayTiming, videoId });
+    await stubRealOverlayModules(page);
+    await stubYouTubeEmbed(page, { duration: 600 });
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
+    const scoring = page.locator('#replay-highlights-list');
+    await showPlaysPanel(page, scoring);
+    await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
+    // Kickoff tap at 100s, 5s lead-in.
+    await page.getByRole('button', { name: 'Play replay', exact: true }).click();
+    await expect(page.locator('#replay-current')).toHaveText('1:35');
+    // Goal tap at 150s: jump 25s before the tap so the play itself is shown.
+    await scoring.getByRole('link', { name: 'Jump to action' }).click();
+    await expect(page.locator('#replay-current')).toHaveText('2:05');
+    await scoring.getByRole('button', { name: 'Share clip' }).click();
+    const clip = await page.evaluate(() => window.__ACTION_CLIP_SHARES__[0].url);
+    await page.goto(clip);
+    await expect(page.locator('#replay-clip-label')).toContainText('Highlight · 2:05–2:35');
+});

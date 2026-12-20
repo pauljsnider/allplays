@@ -1,7 +1,8 @@
 import {
     buildReplayActionUrl, createOverlayReplayActions, fingerprintReplayActions, isTrackedReplayScore,
     readReplayActionRequest, resolveReplayActionRequest
-} from './live-game-overlay-actions.js?v=4';
+} from './live-game-overlay-actions.js?v=5';
+import { replayVideoKey, syncReplayTiming } from './replay-tap-timing.js?v=1';
 import { normalizeYouTubeReplayUrl } from './game-replay-video.js?v=3';
 import { parseOverlayParams, resolveOverlayClip, getOverlayReplayBounds, buildOverlayReplayUrl } from './live-game-overlay-clip.js?v=1';
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
@@ -190,6 +191,8 @@ const uiState = {
     replayActionSource: null,
     replayActionContext: null,
     replayActionVideoId: null,
+    replayVideoKeys: new Map(),
+    fetchedReplayTiming: new Map(),
     replayActionRenderKey: null,
     replayActionInitialized: false,
     replayActionSelected: null,
@@ -1457,14 +1460,46 @@ function replayBounds() {
     return getOverlayReplayBounds(uiState.replayClip, uiState.replayDurationMs);
 }
 
+// One offset per recording: tracker tap time minus the stream's start time.
+// Missing or stale timing is filled by the server on first view.
+async function ensureReplayTiming(source, videoId) {
+    try {
+        const key = await replayVideoKey(videoId);
+        if (!key) return;
+        const stored = source.game?.replayTiming;
+        // Only a ready result for this video skips the server; pending or
+        // unavailable results are re-checked there (it rate-limits retries).
+        if ((stored?.videoKey !== key || stored?.status !== 'ready') && uiState.teamId && uiState.gameId) {
+            const timing = await syncReplayTiming({ teamId: uiState.teamId, gameId: uiState.gameId });
+            if (timing?.videoKey === key && timing.status === 'ready') uiState.fetchedReplayTiming.set(key, timing);
+        }
+        uiState.replayVideoKeys.set(videoId, key);
+        // The action source can be rebuilt while this was in flight (replay
+        // session reload); always rebuild against whichever source is current.
+        if (uiState.activeReplayVideoId !== videoId) return;
+        uiState.replayActionVideoId = null;
+        refreshReplayClip();
+        renderEvents();
+    } catch { /* ordinary playback remains available */ }
+}
+
 function refreshReplayActionSelection() {
     const request = uiState.replayActionRequest;
     const source = uiState.replayActionSource;
     const previous = uiState.replayActionContext;
     const videoId = uiState.videoMode === 'youtube' ? uiState.activeReplayVideoId : null;
-    if (source && uiState.replayActionVideoId !== videoId) {
-        uiState.replayActionVideoId = videoId;
-        const next = createOverlayReplayActions({ ...source, activeVideoId: videoId });
+    const needsVideoKey = Boolean(source && videoId && !source.game?.replayAlignment);
+    if (needsVideoKey && !uiState.replayVideoKeys.has(videoId)) {
+        uiState.replayVideoKeys.set(videoId, null);
+        void ensureReplayTiming(source, videoId);
+    }
+    const videoKey = needsVideoKey ? uiState.replayVideoKeys.get(videoId) : null;
+    if (source && (uiState.replayActionVideoId !== videoId || (needsVideoKey && !videoKey))) {
+        uiState.replayActionVideoId = needsVideoKey && !videoKey ? null : videoId;
+        const fetched = videoKey ? uiState.fetchedReplayTiming.get(videoKey) : null;
+        const actionSource = fetched && source.game?.replayTiming?.status !== 'ready'
+            ? { ...source, game: { ...source.game, replayTiming: fetched } } : source;
+        const next = createOverlayReplayActions({ ...actionSource, activeVideoId: videoId, activeVideoKey: videoKey });
         uiState.replayActionContext = next ? { ...next, videoId } : null;
         const session = uiState.replaySession;
         if (session) {

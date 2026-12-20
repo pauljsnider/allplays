@@ -591,6 +591,11 @@ const {
   serializeReplayManagementState
 } = require('./replay-private-archive-core.cjs');
 const {
+  fetchYouTubeReplayTiming,
+  isReplayTimingCurrent,
+  serializeReplayTiming
+} = require('./replay-tap-timing-core.cjs');
+const {
   AUTOMATED_GAME_COPY_MARKER_FIELDS,
   buildStructuredReplayClipIdentityReport,
   extractStructuredReplayIdentitySources
@@ -6819,6 +6824,72 @@ function assertReplayPlaybackRateLimit(context = {}) {
     );
   }
 }
+
+// Stream start time for one-offset replay timing (#5546). The replay page
+// calls this when a game has no timing for its current video; the first view
+// fills it from YouTube live metadata and later views reuse the stored value.
+exports.syncGameReplayTiming = functions.runWith({ secrets: ['YOUTUBE_DATA_API_KEY'], maxInstances: 5 })
+  .https.onCall(async (data, context = {}) => {
+    setReplayCallableNoStore(context);
+    let teamId;
+    let gameId;
+    // Organization/tournament replays use a synthetic shared_<path> id, as
+    // in getGameReplayPlayback; timing then lives on the shared game doc.
+    const sharedPath = decodePublicSharedGamePath(data?.gameId);
+    try {
+      teamId = normalizeReplayResourceId(data?.teamId, 'teamId');
+      gameId = sharedPath ? '' : normalizeReplayResourceId(data?.gameId, 'gameId');
+    } catch (error) {
+      throw toReplayArchiveHttpsError(error, 'invalid-argument');
+    }
+    assertReplayPlaybackRateLimit(context);
+    const gameRef = firestore.doc(sharedPath || `teams/${teamId}/games/${gameId}`);
+    const uid = String(context.auth?.uid || '').trim();
+    const authUser = uid ? await loadEnabledReplayAuthUser(context) : null;
+    const [teamSnap, gameSnap, archiveSnap, userSnap] = await Promise.all([
+      firestore.doc(`teams/${teamId}`).get(),
+      gameRef.get(),
+      firestore.doc(`${gameRef.path}/privateReplay/archive`).get(),
+      uid ? firestore.doc(`users/${uid}`).get() : Promise.resolve(null)
+    ]);
+    if (!teamSnap.exists || !gameSnap.exists) throw new functions.https.HttpsError('not-found', 'Replay not found.');
+    const team = { id: teamId, ...(teamSnap.data() || {}) };
+    const rawGame = gameSnap.data() || {};
+    const game = sharedPath
+      ? projectSharedGameForPublicTeam({ id: gameSnap.id, ...rawGame, _sharedGamePath: gameRef.path, isSharedGame: true }, teamId)
+      : { id: gameId, ...rawGame };
+    if (!game) throw new functions.https.HttpsError('not-found', 'Replay not found.');
+    const user = userSnap?.exists ? userSnap.data() || {} : {};
+    const access = uid ? getReplayDelegatedAccess({ context, authUser, teamId, team, game, user }) : {};
+    const allowed = canProjectPublicGame(team, game) || access.full === true ||
+      (!sharedPath && canManageReplayArchive(access)) ||
+      Boolean(uid && hasCurrentTeamAccess({ team, user, userId: uid,
+        email: String(authUser?.email || '').trim().toLowerCase() }));
+    if (!allowed) throw new functions.https.HttpsError('permission-denied', 'You do not have access to this replay.');
+
+    const archive = archiveSnap.exists ? normalizeStoredReplayArchive(archiveSnap.data() || {}) : null;
+    const videoId = archive?.state === 'ready' ? archive.videoId
+      : (() => {
+          const state = getReplayCompatibilityState(rawGame);
+          return state.state === 'ready' ? state.replayVideo?.videoId : null;
+        })();
+    if (!videoId) return { state: 'none' };
+    if (isReplayTimingCurrent(rawGame.replayTiming, videoId)) {
+      return { state: 'ready', replayTiming: serializeReplayTiming(rawGame.replayTiming) };
+    }
+    let timing;
+    try {
+      timing = await fetchYouTubeReplayTiming(videoId, { apiKey: process.env.YOUTUBE_DATA_API_KEY });
+    } catch (error) {
+      console.warn('Replay timing lookup failed:', error?.message || 'unknown');
+      return { state: 'unavailable' };
+    }
+    if (!timing) return { state: 'unavailable' };
+    // Replace the whole map: a merge would keep the previous video's
+    // revision and offsets next to a new pending/unavailable status.
+    await gameRef.update({ replayTiming: timing });
+    return { state: 'ready', replayTiming: serializeReplayTiming(timing) };
+  });
 
 exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}) => {
   setReplayCallableNoStore(context);
