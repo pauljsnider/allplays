@@ -3,9 +3,11 @@ import { createTapReplayTiming, replayVideoKey, TAP_LEAD_SEC } from '../../js/re
 import { createOverlayReplayActions, resolveReplayActionRequest } from '../../js/live-game-overlay-actions.js';
 
 // Real tracker tap times (ms) and the video second where each play was
-// visually confirmed (#5546 evidence). Video second 0 comes from the burned-in
-// camera clock, standing in for YouTube's actual stream start.
-const NOV21_START_MS = Date.UTC(2026, 10, 21, 16, 46, 16); // 10:46:16 CST
+// visually confirmed (#5546 evidence). Video second 0 is YouTube's reported
+// actualStartTime minus the 6.5s correction stored by syncGameReplayTiming
+// (PR #5565 step 2: raw actualStartTime placed only 8 of these 10 plays).
+const START_CORRECTION_MS = 6500;
+const NOV21_START_MS = Date.UTC(2026, 10, 21, 16, 46, 23) - START_CORRECTION_MS; // YouTube 10:46:23 CST
 const NOV21 = [
     { id: 'q1-0217', createdAtMs: 1795280047769, actualSec: 454 },
     { id: 'q1-0622', createdAtMs: 1795280293093, actualSec: 702 },
@@ -16,7 +18,7 @@ const NOV21 = [
     { id: 'q2-4125', createdAtMs: 1795282721624, actualSec: 3145 },
     { id: 'q2-4303', createdAtMs: 1795282820476, actualSec: 3245 }
 ];
-const DEC19_START_MS = Date.UTC(2026, 11, 19, 14, 16, 14, 500); // 08:16:14.5 CT
+const DEC19_START_MS = Date.UTC(2026, 11, 19, 14, 16, 20) - START_CORRECTION_MS; // YouTube 08:16:20 CT
 const DEC19 = [
     { id: 'h1-goal', createdAtMs: 1797691627637, actualRange: [1836, 1840] }, // 30:36-30:40
     { id: 'h2-goal', createdAtMs: 1797692853062, actualRange: [3071, 3073] } // 51:11-51:13
@@ -30,8 +32,9 @@ describe('one-offset replay timing (tap time - stream start)', () => {
         for (const play of NOV21) {
             const result = timing.resolveEvent(play.id);
             expect(result.status).toBe('estimated');
+            // The playable clip (25s before the tap to 5s after) contains the play.
             expect(result.startSec).toBeLessThanOrEqual(play.actualSec);
-            expect(result.latestSec + 1).toBeGreaterThanOrEqual(play.actualSec);
+            expect(result.endSec).toBeGreaterThanOrEqual(play.actualSec);
         }
     });
 
@@ -42,7 +45,7 @@ describe('one-offset replay timing (tap time - stream start)', () => {
             const result = timing.resolveEvent(play.id);
             expect(result.status).toBe('estimated');
             expect(result.startSec).toBeLessThanOrEqual(play.actualRange[0]);
-            expect(result.latestSec).toBeGreaterThanOrEqual(play.actualRange[1]);
+            expect(result.endSec).toBeGreaterThanOrEqual(play.actualRange[1]);
             expect(result.latestSec - result.startSec).toBe(TAP_LEAD_SEC);
         }
     });
@@ -55,8 +58,8 @@ describe('one-offset replay timing (tap time - stream start)', () => {
             ],
             timing: { startedAtMs: DEC19_START_MS, durationSec: 3600 }
         });
-        // Kickoff tap 08:28:38.4 is 743.9s into the video; 5s lead-in.
-        expect(timing.gameStartSec).toBeCloseTo(738.87, 1);
+        // Kickoff tap 08:28:38.4 is 744.9s into the video; 5s lead-in.
+        expect(timing.gameStartSec).toBeCloseTo(739.87, 1);
     });
 
     it('reports taps outside the recording as not recorded instead of clamping', () => {

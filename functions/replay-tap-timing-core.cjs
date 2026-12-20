@@ -8,6 +8,11 @@ const crypto = require('crypto');
 
 const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 const TIMING_SOURCE = 'youtube_live';
+// YouTube marks a broadcast live a few seconds after the first archived
+// frame (camera-to-ingest delay). Measured against burned-in camera clocks:
+// +6s (Dec 19, 2026) and +7s (Nov 21, 2026). Video second 0 is this much
+// earlier than actualStartTime. See PR #5565 step 2 results.
+const YOUTUBE_START_CORRECTION_SEC = 6.5;
 
 function replayVideoKey(videoId) {
   return crypto.createHash('sha256').update(`youtube:${videoId}`).digest('hex');
@@ -24,8 +29,12 @@ function parseIsoDurationSec(value) {
 /** Build stored timing from one YouTube videos.list item. */
 function buildReplayTiming(videoId, item) {
   const videoKey = replayVideoKey(videoId);
-  const startedAtMs = Date.parse(item?.liveStreamingDetails?.actualStartTime || '');
-  const endedAtMs = Date.parse(item?.liveStreamingDetails?.actualEndTime || '');
+  const correctionMs = YOUTUBE_START_CORRECTION_SEC * 1000;
+  const reportedStartMs = Date.parse(item?.liveStreamingDetails?.actualStartTime || '');
+  const reportedEndMs = Date.parse(item?.liveStreamingDetails?.actualEndTime || '');
+  // Shift both ends so the stream span stays comparable to the video length.
+  const startedAtMs = reportedStartMs - correctionMs;
+  const endedAtMs = reportedEndMs - correctionMs;
   const durationSec = parseIsoDurationSec(item?.contentDetails?.duration);
   if (!Number.isFinite(startedAtMs) || !durationSec) {
     // Not a finished live stream: there is no start time to align against.
@@ -37,10 +46,11 @@ function buildReplayTiming(videoId, item) {
     source: TIMING_SOURCE,
     startedAtMs,
     durationSec,
+    startCorrectionSec: YOUTUBE_START_CORRECTION_SEC,
     ...(Number.isFinite(endedAtMs) ? { endedAtMs } : {})
   };
   timing.revision = crypto.createHash('sha256')
-    .update(JSON.stringify(['tap-v1', videoId, startedAtMs, timing.endedAtMs ?? null, durationSec]))
+    .update(JSON.stringify(['tap-v2', videoId, startedAtMs, timing.endedAtMs ?? null, durationSec]))
     .digest('hex');
   return timing;
 }
@@ -71,6 +81,7 @@ function serializeReplayTiming(stored) {
 }
 
 module.exports = {
+  YOUTUBE_START_CORRECTION_SEC,
   YOUTUBE_VIDEO_ID,
   buildReplayTiming,
   fetchYouTubeReplayTiming,
