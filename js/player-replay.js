@@ -49,6 +49,67 @@ function links(actions, ids, action, href) {
     return play && share ? { play, share } : null;
 }
 
+// Reconcile only the display list. The overlay hashes the entire sequence,
+// including removals, so the source used for timing must stay untouched.
+function activeLiveEvents(events, finalized) {
+    const pending = new Map();
+    const canceled = new Set();
+    for (const event of events) {
+        if (event.type !== 'stat' || !event.playerId || event.isOpponent) continue;
+        const key = JSON.stringify([event.playerId, String(event.statKey).toLowerCase(), Math.abs(event.value)]);
+        const stack = pending.get(key) || [];
+        if (event.value > 0) {
+            stack.push(event);
+            pending.set(key, stack);
+        } else if (event.value < 0 && /^(UNDO|REMOVE)\b/i.test(event.description)) {
+            canceled.add(event);
+            // REMOVE can target an older entry. Keep plays corroborated by
+            // the final log and withhold ambiguous live clips.
+            if (/^REMOVE\b/i.test(event.description) && stack.length > 1) {
+                const surviving = new Set(finalized.filter(row => /^finish-log-\d+$/.test(row.id)).map(finishKey).filter(Boolean));
+                const missing = stack.filter(row => !surviving.has(finishKey(row)));
+                if (missing.length === 1) {
+                    canceled.add(missing[0]);
+                    stack.splice(stack.indexOf(missing[0]), 1);
+                } else {
+                    for (const row of stack.splice(0)) canceled.add(row);
+                }
+            } else if (stack.length) {
+                canceled.add(stack.pop());
+            }
+        }
+    }
+    return events.filter(event => !canceled.has(event));
+}
+
+// Finish writes use ordinal IDs for copies of live taps. Consume at most one
+// matching copy per live row, never transfer a replay link across IDs.
+function finishKey(event) {
+    const clock = event.gameTime || event.clock || (Number.isFinite(event.gameClockMs) ? formatOverlayClock(event.gameClockMs) : '');
+    if (!event.playerId || !clock || !event.period) return null;
+    return JSON.stringify([event.playerId, event.period, String(clock).replace(/^0+(?=\d)/, ''),
+        event.type, String(event.statKey || '').toLowerCase(), event.value, !!event.isOpponent]);
+}
+
+function playerHistory(source, finalized, playerId) {
+    if (source.sourceKind !== 'live') return source.events;
+    const live = activeLiveEvents(source.events, finalized);
+    const ids = new Set(source.events.map(event => event.id));
+    const copies = new Map();
+    for (const event of live) {
+        const key = finishKey(event);
+        if (key && credit(event, playerId)) copies.set(key, (copies.get(key) || 0) + 1);
+    }
+    const extras = finalized.filter(event => {
+        if (!credit(event, playerId) || ids.has(event.id)) return false;
+        const key = finishKey(event);
+        if (!/^finish-log-\d+$/.test(event.id) || !copies.get(key)) return true;
+        copies.set(key, copies.get(key) - 1);
+        return false;
+    });
+    return live.concat(extras);
+}
+
 // Each page load keeps one promise per game, shared across all actions and highlights.
 export async function playerActions({ teamId, game, team, configs, playerId, finalized, href }, deps = {}) {
     const gameId = game.id;
@@ -59,7 +120,7 @@ export async function playerActions({ teamId, game, team, configs, playerId, fin
     let source = { events: finalized, sourceKind: 'finalized' };
     let persisted = finalized;
     if (video) {
-        const database = deps.database || await import('./db.js?v=4433218');
+        const database = deps.database;
         const raw = await database.getLiveEvents(teamId, gameId).catch(() => []);
         const epoch = filterOverlayReplayStreams({ replayEvents: raw, fallbackResetAt: game.liveResetAt });
         const session = buildReplaySessionState({ ...ids, game, replayEvents: epoch.replayEvents });
@@ -78,12 +139,15 @@ export async function playerActions({ teamId, game, team, configs, playerId, fin
     for (const { id } of persisted) {
         if (typeof id === 'string' && id) counts.set(id, (counts.get(id) || 0) + 1);
     }
+    const fallbackRows = new Set(source.sourceKind === 'live' ? finalized : []);
     const seen = new Set();
     let resolution;
     const rows = [];
-    for (const event of source.events) {
+    for (const event of playerHistory(source, finalized, playerId)) {
         const role = credit(event, playerId);
-        if (!role || !counts.has(event.id) || seen.has(event.id)) continue;
+        if (!role || typeof event.id !== 'string' || !event.id || seen.has(event.id)) continue;
+        const indexed = counts.has(event.id);
+        if (!indexed && !fallbackRows.has(event)) continue;
         seen.add(event.id);
         const score = role !== 'Participant' && event.type !== 'football_score' &&
             isTrackedReplayScore(event, teamId, config, source);
@@ -91,7 +155,9 @@ export async function playerActions({ teamId, game, team, configs, playerId, fin
             ...event, replay: undefined, highlightRole: score ? role : null,
             gameTime: event.gameTime || event.clock || (Number.isFinite(event.gameClockMs) ? formatOverlayClock(event.gameClockMs) : '')
         };
-        if (video) {
+        if (video && !indexed) {
+            row.replay = Promise.resolve(null);
+        } else if (video) {
             resolution ||= resolveGame(source, ids, deps).catch(() => null);
             row.replay = resolution.then(actions => counts.get(event.id) === 1 ? links(actions, ids, event.id, href) : null);
         }

@@ -65,8 +65,47 @@ describe('player replay', () => {
             { ...goal, id: 'opp', isOpponent: true, createdAt: startedAtMs + 80000 }
         ];
         const rows = await playerActions(input, deps);
-        expect(rows.map(row => row.id)).toEqual(['live']);
+        expect(rows.map(row => row.id)).toEqual(['live', 'second', 'first', 'save']);
+        expect(await rows[1].replay).toBeNull();
         expect((await rows[0].replay).play).toContain('action=live');
+    });
+    it('keeps a finalized save when only a teammate scored live and never borrows that link', async () => {
+        const { input, deps } = await fixture();
+        input.finalized = [finalized[2]];
+        deps.database.getLiveEvents = async () => [{ ...goal, id: 'other', playerId: 'lee', createdAt: startedAtMs + 60000 }];
+        const rows = await playerActions(input, deps);
+        expect(rows.map(row => row.id)).toEqual(['save']);
+        expect(await rows[0].replay).toBeNull();
+        expect(deps.authorize).not.toHaveBeenCalled();
+    });
+    it.each(['UNDO', 'REMOVE'])('reconciles %s before highlighting and keeps the complete overlay revision', async verb => {
+        const { input, deps } = await fixture();
+        const score = { ...goal, type: 'stat', statKey: 'pts', period: 'Q1', gameClockMs: 120000, value: 2 };
+        const live = [
+            { ...score, id: 'basket', createdAt: startedAtMs + 60000 },
+            { ...score, id: 'cancel', value: -2, description: verb + ' basket', createdAt: startedAtMs + 61000 },
+            { ...score, id: 'rebound', assistPlayerId: null, statKey: 'reb', value: 1, createdAt: startedAtMs + 62000 }
+        ];
+        deps.database.getLiveEvents = async () => live;
+        input.finalized = [{ ...live[2], id: 'finish-log-000001', gameTime: '02:00' }];
+        const rows = await playerActions(input, deps);
+        expect(rows.map(row => row.id)).toEqual(['rebound']);
+        expect(rows[0].highlightRole).toBeNull();
+        expect((await rows[0].replay).play).toContain('action=rebound');
+        expect(await playerActions({ ...input, playerId: 'sam' }, deps)).toHaveLength(0);
+    });
+    it('does not reverse the latest basket when an earlier basket was removed', async () => {
+        const { input, deps } = await fixture();
+        const score = { ...goal, type: 'stat', statKey: 'pts', period: 'Q1', value: 2 };
+        deps.database.getLiveEvents = async () => [
+            { ...score, id: 'old', gameClockMs: 10000, createdAt: startedAtMs + 60000 },
+            { ...score, id: 'kept', gameClockMs: 20000, createdAt: startedAtMs + 70000 },
+            { ...score, id: 'cancel', value: -2, description: 'REMOVE basket', createdAt: startedAtMs + 80000 }
+        ];
+        input.finalized = [{ ...score, id: 'finish-log-000001', gameTime: '00:20' }];
+        const rows = await playerActions(input, deps);
+        expect(rows.map(row => row.id)).toEqual(['kept']);
+        expect((await rows[0].replay).play).toContain('action=kept');
     });
     it.each(['gap', 'outside', 'denied', 'wrong video'])('withholds links for %s', async reason => {
         const { input, deps, timing } = await fixture();
