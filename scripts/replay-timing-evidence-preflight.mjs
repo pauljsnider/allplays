@@ -7,7 +7,7 @@ import { resolveHistoricalReplayAction } from './historical-replay-anchors.mjs';
  * Independently validated acquisition and private replay revision binding are
  * still required before an audit result may become a playable production link.
  */
-export function auditReplayTimingEvidence({ timingInputs, targets = [], historicalInputs = {} } = {}) {
+export function auditReplayTimingEvidence({ timingInputs, targets = [], historicalInputs = {}, holdouts = [] } = {}) {
     const timeline = createAutomaticReplayTimeline(timingInputs);
     const kickoff = timeline.resolveGameStart();
     const rows = targets.map(target => {
@@ -17,7 +17,21 @@ export function auditReplayTimingEvidence({ timingInputs, targets = [], historic
             phase: (historicalInputs.phases || []).find(phase => phase.period === target.period &&
                 phase.epoch === target.epoch && phase.runId === target.runId)
         });
+        const holdout = holdouts.find(item => item.id === target.id && item.independentlyObserved === true);
+        const given = holdout?.mediaRange;
+        const seek = candidate.predictedSec;
+        let fullReplayCheck = 'not_tested';
+        if (Array.isArray(given) && given.length === 2 && given.every(Number.isFinite) &&
+            given[0] >= 0 && given[0] <= given[1] && Number.isFinite(seek)) {
+            const earliestDelay = given[0] - seek;
+            const latestDelay = given[1] - seek;
+            if (latestDelay < 0) fullReplayCheck = 'seek_after_action';
+            else if (earliestDelay > 15) fullReplayCheck = 'seek_over_15_seconds_early';
+            else if (earliestDelay >= 0 && latestDelay <= 15) fullReplayCheck = 'within_15_seconds_before_action';
+            else fullReplayCheck = 'uncertainty_crosses_tolerance';
+        }
         return {
+            fullReplayCheck, boundedClipCheck: 'not_tested',
             // Omit original row IDs, player data, video IDs, and URLs.
             period: target.period, clockSec: target.clockSec,
             automatic: { status: automatic.status, reason: automatic.reason || null },
