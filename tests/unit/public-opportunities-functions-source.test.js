@@ -276,8 +276,11 @@ describe('public opportunity callable wiring', () => {
     expect(source).toMatch(/getPublicOpportunity[\s\S]*canManageOpportunity\(caller, listing\)/);
   });
 
-  it('keeps hot public page read callables warm with minInstances: 1', () => {
-    expect(source).toMatch(/const publicReadCallableRuntime = \{\s*minInstances:\s*1,/);
+  it('shares one runtime for public page read callables without raising the minimum bill', () => {
+    // minInstances needs `firebase deploy --force`, which deploy-prod refuses
+    // for the full fleet, so it would block every production deploy.
+    expect(source).toMatch(/const publicReadCallableRuntime = \{\s*memory:\s*'256MB',\s*timeoutSeconds:\s*30\s*\};/);
+    expect(source).not.toMatch(/minInstances\s*:/);
     for (const name of [
       'getPublicTeamProfile',
       'getPublicTeamGamesProjection',

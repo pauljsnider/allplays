@@ -21318,8 +21318,9 @@ exports.resetTeamStatConfigs = functions.https.onCall(statConfigManagementHandle
 
 exports.getDelegatedTeamContext = functions.https.onCall(delegatedTeamContextHandler);
 
+// No minimum instances: a minimum-bill increase needs `firebase deploy --force`,
+// which the production workflow deliberately refuses for the full fleet.
 const publicReadCallableRuntime = {
-  minInstances: 1,
   memory: '256MB',
   timeoutSeconds: 30
 };
