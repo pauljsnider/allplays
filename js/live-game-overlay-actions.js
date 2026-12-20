@@ -63,8 +63,9 @@ export function buildReplayActionUrl(href, { teamId, gameId, action, actionRev, 
 
 function createTapTimingActions({ game, events, actionRev, activeVideoKey }) {
     const timing = game?.replayTiming;
-    if (!actionRev || !activeVideoKey || timing?.videoKey !== activeVideoKey ||
-        !REVISION.test(timing?.revision || '')) return null;
+    // Only a ready record for this exact video may drive seeks and clips.
+    if (!actionRev || !activeVideoKey || timing?.status !== 'ready' || timing.videoKey !== activeVideoKey ||
+        !REVISION.test(timing.revision || '')) return null;
     const resolver = createTapReplayTiming({
         events: events.filter(event => ACTION_ID.test(event.id || '')), timing
     });

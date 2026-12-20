@@ -88,3 +88,12 @@ test('a video YouTube does not return is retried rather than stored as unavailab
   assert.equal(missing.status, 'pending');
   assert.ok(!isReplayTimingCurrent(missing, 'tVB76bSJy9c', now + PENDING_RETRY_MS));
 });
+
+test('syncGameReplayTiming replaces the stored timing map instead of merging into it', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'index.js'), 'utf8');
+  const start = source.indexOf('exports.syncGameReplayTiming');
+  const callable = source.slice(start, source.indexOf('exports.getGameReplayPlayback', start));
+  assert.ok(start >= 0 && callable.length > 0);
+  assert.match(callable, /gameRef\.update\(\{ replayTiming: timing \}\)/);
+  assert.doesNotMatch(callable, /replayTiming[^\n]*merge: true/);
+});

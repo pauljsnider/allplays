@@ -120,4 +120,14 @@ describe('overlay binding of stored replay timing', () => {
         const otherKey = await replayVideoKey('abcdefghijk');
         expect(createOverlayReplayActions({ game, events, actionRev, activeVideoId: 'abcdefghijk', activeVideoKey: otherKey })).toBeNull();
     });
+
+    it('keeps action links disabled when a replaced video left a non-ready record with old offsets', async () => {
+        const videoKey = await replayVideoKey(videoId);
+        const events = DEC19.map(stat);
+        for (const status of ['pending', 'unavailable']) {
+            // Old video's revision and offsets next to the new video's key.
+            const game = { replayTiming: { videoKey, revision, status, startedAtMs: DEC19_START_MS, durationSec: 3600 } };
+            expect(createOverlayReplayActions({ game, events, actionRev, activeVideoId: videoId, activeVideoKey: videoKey })).toBeNull();
+        }
+    });
 });

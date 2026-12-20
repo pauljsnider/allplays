@@ -6878,7 +6878,9 @@ exports.syncGameReplayTiming = functions.runWith({ secrets: ['YOUTUBE_DATA_API_K
       return { state: 'unavailable' };
     }
     if (!timing) return { state: 'unavailable' };
-    await gameRef.set({ replayTiming: timing }, { merge: true });
+    // Replace the whole map: a merge would keep the previous video's
+    // revision and offsets next to a new pending/unavailable status.
+    await gameRef.update({ replayTiming: timing });
     return { state: 'ready', replayTiming: serializeReplayTiming(timing) };
   });
 
