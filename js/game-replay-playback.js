@@ -36,7 +36,12 @@ export async function resolveAuthorizedReplayPlayback({ teamId, gameId, clipStar
         const source = resolveGameReplayPlaybackSource({ replayVideo: data.replayVideo });
         if (source.state !== 'playable') return unavailableReplayPlayback();
         const options = {
-            ...source, hasVideo: true, isRecordedReplay: true, replayState: null,
+            ...source, hasVideo: true,
+            ...(Number.isFinite(data.kickoffSec) && data.kickoffSec >= 0 &&
+                Number.isFinite(data.kickoffDurationSec) && data.kickoffDurationSec > data.kickoffSec &&
+                typeof data.replayArchiveRevision === 'string'
+                ? { kickoffSec: data.kickoffSec, kickoffDurationSec: data.kickoffDurationSec,
+                    replayArchiveRevision: data.replayArchiveRevision, authorizedReplayVideo: data.replayVideo } : {}), isRecordedReplay: true, replayState: null,
             publicLabel: source.provider === 'youtube' ? 'Watch replay on YouTube ↗' : 'Open replay video ↗',
             clipStartMs: Number.isFinite(clipStartMs) && clipStartMs >= 0 ? clipStartMs : null,
             clipEndMs: Number.isFinite(clipEndMs) && clipEndMs > clipStartMs ? clipEndMs : null
