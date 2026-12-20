@@ -48,9 +48,12 @@ it('abstains for missing half, frozen clocks, kickoff, gaps and edited revisions
     expect(resolve(target('H2', 2485), h2, { revision: 'edited' }).reason).toBe('asset_not_verified');
 });
 
-it('abstains rather than clamping 3% drift or accepting caller certification', () => {
-    const excessDrift = convert('H1', [[100, 400], [200, 503]]);
+it('bounds the drift clamp residual, abstains on excessive drift and ignores caller certification', () => {
+    const excessDrift = convert('H1', [[100, 400], [200, 506]]);
     expect(resolve(target('H1', 150), excessDrift).reason).toBe('phase_drift_excessive');
+    const threePercent = convert('H1', [[100, 400], [200, 503]]).map(row => ({ ...row, uncertaintySec: 0 }));
+    const bounded = resolve(target('H1', 150), threePercent);
+    expect(bounded.predictedSec - bounded.earliestSec).toBe(26.5);
     const callerClaim = { validated: true, method: 'held_out_same_tracker', errorSec: 0 };
     const normal = convert('H1', [[100, 400], [200, 500]]).map(row => ({ ...row, uncertaintySec: 0 }));
     expect(resolve(target('H1', 150), normal, { calibration: callerClaim }).status).toBe('search_window');
