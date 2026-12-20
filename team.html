@@ -378,7 +378,7 @@
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
-        import { renderAvatarMarkup, renderTeamPerformanceGraphs } from './js/public-page-ux.js?v=2';
+        import { renderAvatarMarkup, renderTeamPerformanceGraphs } from './js/public-page-ux.js?v=3';
 
         renderFooter(document.getElementById('footer-container'));
 
@@ -2057,11 +2057,10 @@
                 ]);
                 if (!isCurrentLoad()) return;
                 const completedGames = dbGames.filter(g => g.status === 'completed');
-                const initialConfigLoad = await (completedGames.some(isDiamondV2Game)
+                const initialConfigLoadPromise = (completedGames.some(isDiamondV2Game)
                     ? loadRawDiamondStatConfigs(teamId).then(({ configs }) => ({ configs, error: null }))
                     : getConfigs(teamId).then((configs) => ({ configs, error: null })))
                     .catch((error) => ({ configs: null, error }));
-                if (!isCurrentLoad()) return;
                 currentTeamId = teamId;
                 const aggregatedStatDocumentsByGameId = new Map();
                 async function loadAggregatedStatDocumentsForGame(game) {
@@ -2098,10 +2097,22 @@
                     });
                     return statsByPlayerId;
                 }
-                let configs = initialConfigLoad.configs || [];
-                let configLoadError = initialConfigLoad.error;
-                let analyticsConfig = selectAnalyticsConfig(configs, team?.sport || '');
+                let configs = [];
+                let configLoadError = null;
+                let analyticsConfig = null;
+                let initialConfigHydrated = false;
+                async function ensureInitialConfigLoaded() {
+                    if (initialConfigHydrated) return;
+                    const initialConfigLoad = await initialConfigLoadPromise;
+                    if (!isCurrentLoad()) return;
+                    configs = initialConfigLoad.configs || [];
+                    configLoadError = initialConfigLoad.error;
+                    analyticsConfig = selectAnalyticsConfig(configs, team?.sport || '');
+                    initialConfigHydrated = true;
+                }
                 async function buildLeaderboardSnapshotForSeason(selectedSeason) {
+                    await ensureInitialConfigLoaded();
+                    if (!isCurrentLoad()) return null;
                     const leaderboardContext = captureTeamAuthContext();
                     const diamondGames = [];
                     const requestManagerStats = isTeamAuthContextCurrent(leaderboardContext, { requireManager: true });
@@ -2529,7 +2540,66 @@
                     </div>
                 `;
 
-                // Render Season Overview Cards
+                // Render Roster immediately using already-loaded players
+                const rosterBody = document.getElementById('roster-list');
+                if (rosterBody) {
+                    if (players.length === 0) {
+                        rosterBody.innerHTML = `
+                            <div class="p-6 text-center text-gray-500">
+                                <svg class="w-12 h-12 text-gray-300 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656-.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path>
+                                </svg>
+                                <p class="text-sm">No players added yet</p>
+                            </div>
+                        `;
+                    } else {
+                        rosterBody.innerHTML = players.map(p => {
+                            const href = latestGameId ? `player.html#teamId=${currentTeamId}&gameId=${latestGameId}&playerId=${p.id}` : `player.html#teamId=${currentTeamId}&playerId=${p.id}`;
+                            const rosterFields = getVisibleRosterFieldValues(currentTeam, p, getRosterFieldAccess(p));
+                            const rosterFieldsHtml = rosterFields.length > 0 ? `
+                                <div class="mt-1 flex flex-wrap gap-1.5">
+                                    ${rosterFields.map(({ field, value }) => `
+                                        <span class="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600">
+                                            <span class="font-semibold">${escapeHtml(field.label)}:</span>
+                                            <span>${escapeHtml(String(value))}</span>
+                                        </span>
+                                    `).join('')}
+                                </div>
+                            ` : '';
+                            const numberValue = String(p.number ?? '').trim();
+                            const hasNumber = Boolean(numberValue && numberValue !== '-');
+                            const avatarHtml = renderAvatarMarkup({
+                                photoUrl: p.photoUrl,
+                                name: p.name,
+                                sizeClass: 'h-10 w-10',
+                                roundedClass: 'rounded-full',
+                                fallbackClass: 'bg-primary-100 text-primary-700',
+                                textSizeClass: 'text-xs',
+                                ringClass: 'border border-gray-200'
+                            });
+                            return `
+                        <div class="px-5 py-3.5 hover:bg-primary-50/70 transition group">
+                            <a href="${href}" class="flex items-center justify-between gap-3 text-gray-900 group-hover:text-primary-700 transition">
+                                <div class="flex items-center gap-3 min-w-0">
+                                    ${avatarHtml}
+                                    <div class="min-w-0">
+                                        <div class="flex items-center gap-2">
+                                            <span class="font-semibold text-gray-900 group-hover:text-primary-700 truncate">${escapeHtml(p.name)}</span>
+                                            ${hasNumber ? `<span class="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs font-semibold text-gray-600 group-hover:bg-primary-100 group-hover:text-primary-700">#${escapeHtml(numberValue)}</span>` : ''}
+                                        </div>
+                                        ${p.position ? `<div class="text-xs text-gray-500 mt-0.5 truncate">${escapeHtml(p.position)}</div>` : ''}
+                                    </div>
+                                </div>
+                                <span class="text-xs font-semibold text-gray-400 group-hover:text-primary-600 flex-shrink-0" aria-hidden="true">&rarr;</span>
+                            </a>
+                            ${rosterFieldsHtml}
+                        </div>
+                            `;
+                        }).join('');
+                    }
+                }
+
+                // Render Season Overview Cards immediately from already-loaded DB data
                 const totalGames = seasonMeta.totalGames;
                 const winPercentage = seasonMeta.winPercentage;
                 const record = seasonMeta.record;
@@ -2541,31 +2611,28 @@
                     tournamentPools: team?.tournamentPools || team?.tournament?.pools,
                     poolOverrides: team?.tournamentPoolOverrides || {}
                 });
-                const leagueSnapshot = (nativeStandingsSnapshot && nativeStandingsSnapshot.ok)
+                const needsExternalLeagueStandings = !(nativeStandingsSnapshot && nativeStandingsSnapshot.ok) && Boolean(team.leagueUrl);
+                const initialLeagueSnapshot = (nativeStandingsSnapshot && nativeStandingsSnapshot.ok)
                     ? null
-                    : (team.leagueUrl
-                        ? await fetchLeagueStandings(team.leagueUrl, { teamName: team.name })
-                        : { ok: false, reason: 'missing-url', rows: [], match: null });
-                if (!isCurrentLoad()) return;
-
-                try {
-                    adSpaceSponsors = await getAdSpaceSponsors(teamId);
-                    if (!isCurrentLoad()) return;
-                } catch (error) {
-                    if (!isCurrentLoad()) return;
-                    console.error('Error loading sponsor ad placements:', error);
-                    adSpaceSponsors = [];
-                }
+                    : { ok: false, reason: 'missing-url', rows: [], match: null };
 
                 updatePublicGamesFeedButton(team, dbGames);
 
-                // Fetch calendar events and render schedule
-                const scheduleRendered = await renderSchedule(team, dbGames, captureTeamAuthContext());
-                if (!scheduleRendered || !isCurrentLoad()) return;
-
-                // After schedule is rendered, update season overview with next game info
-                const nextGame = getNextGame(allScheduleEvents);
-                nextGameCountdown = nextGame;
+                const initialDbSchedulePreview = dbGames
+                    .filter((game) => game && !game.isCancelled && !game.deleted && !game.isDeleted && game.date)
+                    .map((game) => ({
+                        type: 'db',
+                        status: String(game.status || '').trim().toLowerCase(),
+                        isPractice: game.type === 'practice',
+                        isCancelled: false,
+                        date: game.date?.toDate ? game.date.toDate() : new Date(game.date),
+                        opponent: game.opponent || game.title || 'TBD',
+                        location: game.location || 'TBD',
+                        title: game.title || null
+                    }))
+                    .filter((event) => !Number.isNaN(event.date?.getTime?.()));
+                const initialNextGame = getNextGame(initialDbSchedulePreview);
+                nextGameCountdown = initialNextGame;
 
                 document.getElementById('season-overview').innerHTML = `
                     <!-- Season Record -->
@@ -2602,7 +2669,7 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                             </svg>
                         </div>
-                        <div id="season-overview-next-game-body">${renderNextGameBody(nextGame)}</div>
+                        <div id="season-overview-next-game-body">${renderNextGameBody(initialNextGame)}</div>
                     </div>
 
                     <!-- Total Players -->
@@ -2610,7 +2677,7 @@
                         <div class="flex items-center justify-between mb-3">
                             <h3 class="text-xs font-bold text-gray-500 uppercase tracking-wider">Roster Size</h3>
                             <svg class="w-5 h-5 text-primary-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path>
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656-.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path>
                             </svg>
                         </div>
                         <div class="text-3xl font-extrabold text-gray-900">${players.length}</div>
@@ -2625,11 +2692,20 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 17v-5m3 5V7m3 10v-3m4 8H5a2 2 0 01-2-2V4a2 2 0 012-2h14a2 2 0 012 2v16a2 2 0 01-2 2z"></path>
                             </svg>
                         </div>
-                        ${(nativeStandingsSnapshot && nativeStandingsSnapshot.ok)
-                            ? renderNativeStandingsOverviewBody(nativeStandingsSnapshot)
-                            : renderLeagueOverviewBody(leagueSnapshot, team)}
+                        <div id="season-overview-standings-body">
+                            ${(nativeStandingsSnapshot && nativeStandingsSnapshot.ok)
+                                ? renderNativeStandingsOverviewBody(nativeStandingsSnapshot)
+                                : (needsExternalLeagueStandings
+                                    ? '<p class="text-sm text-gray-400">Loading standings...</p>'
+                                    : renderLeagueOverviewBody(initialLeagueSnapshot, team))}
+                        </div>
                     </div>
                 `;
+
+                if (initialNextGame) {
+                    updateCountdown();
+                    ensureCountdownTimer();
+                }
 
                 // Render public season performance SVG graphs from completed games in the selected season
                 const renderTeamPerformanceGraphsSection = (selectedSeason) => {
@@ -2667,27 +2743,66 @@
 
                 renderTournamentStandingsSection(tournamentStandings, team);
 
-                try {
-                    const localAttractions = await getLocalAttractionSponsors(teamId);
-                    if (!isCurrentLoad()) return;
-                    renderLocalAttractionsSection(localAttractions);
-                } catch (error) {
-                    if (!isCurrentLoad()) return;
-                    console.error('Error loading local attractions:', error);
-                    renderLocalAttractionsSection([], error);
-                }
-                if (!isCurrentLoad()) return;
-                maybeShowSponsorPromo(teamId, adSpaceSponsors);
+                // Hydrate secondary async sections concurrently instead of serially
+                const teamAuthContext = captureTeamAuthContext();
 
-                // Start countdown updates
-                if (nextGame) {
-                    updateCountdown();
-                    ensureCountdownTimer();
-                }
+                let scheduleHydrated = false;
+                const scheduleTask = (async () => {
+                    const scheduleRendered = await renderSchedule(team, dbGames, teamAuthContext);
+                    if (!scheduleRendered || !isCurrentLoad()) return;
+                    scheduleHydrated = true;
+                    const mergedNextGame = getNextGame(allScheduleEvents);
+                    nextGameCountdown = mergedNextGame;
+                    const nextGameBody = document.getElementById('season-overview-next-game-body');
+                    if (nextGameBody) nextGameBody.innerHTML = renderNextGameBody(mergedNextGame);
+                    if (mergedNextGame) {
+                        updateCountdown();
+                        ensureCountdownTimer();
+                    }
+                })();
 
-                await renderPlayingTimeInsights(teamId, team, players, dbGames, isCurrentLoad);
-                if (!isCurrentLoad()) return;
+                const standingsTask = needsExternalLeagueStandings
+                    ? (async () => {
+                        const leagueSnapshot = await fetchLeagueStandings(team.leagueUrl, { teamName: team.name });
+                        if (!isCurrentLoad()) return;
+                        const standingsBody = document.getElementById('season-overview-standings-body');
+                        if (standingsBody) standingsBody.innerHTML = renderLeagueOverviewBody(leagueSnapshot, team);
+                    })()
+                    : Promise.resolve();
 
+                const adSpaceSponsorsTask = (async () => {
+                    try {
+                        adSpaceSponsors = await getAdSpaceSponsors(teamId);
+                        if (!isCurrentLoad()) return;
+                    } catch (error) {
+                        if (!isCurrentLoad()) return;
+                        console.error('Error loading sponsor ad placements:', error);
+                        adSpaceSponsors = [];
+                    }
+                    if (adSpaceSponsors.length > 0) {
+                        renderTournamentStandingsSection(tournamentStandings, team);
+                        if (scheduleHydrated) {
+                            renderScheduleFromControls();
+                        }
+                    }
+                    maybeShowSponsorPromo(teamId, adSpaceSponsors);
+                })();
+
+                const localAttractionsTask = (async () => {
+                    try {
+                        const localAttractions = await getLocalAttractionSponsors(teamId);
+                        if (!isCurrentLoad()) return;
+                        renderLocalAttractionsSection(localAttractions);
+                    } catch (error) {
+                        if (!isCurrentLoad()) return;
+                        console.error('Error loading local attractions:', error);
+                        renderLocalAttractionsSection([], error);
+                    }
+                })();
+
+                const playingTimeTask = renderPlayingTimeInsights(teamId, team, players, dbGames, isCurrentLoad);
+
+                const advancedStatsTask = (async () => {
                 // Render Team Advanced Stats
                 const teamAdvancedStatsDiv = document.getElementById('team-advanced-stats');
                 const teamPremiumEntitlement = await readTeamPremiumEntitlement({
@@ -2859,66 +2974,19 @@
                 if (!isCurrentLoad()) return;
                 updateConfiguredTeamLeaderboardSection(leaderboardSnapshot, teamId);
                 }
+                })();
 
-                await renderPlayerTrackingSection(teamId, players, captureTeamAuthContext());
-                if (!isCurrentLoad()) return;
+                const playerTrackingTask = renderPlayerTrackingSection(teamId, players, teamAuthContext);
 
-                // Render Roster
-                const rosterBody = document.getElementById('roster-list');
-                if (players.length === 0) {
-                    rosterBody.innerHTML = `
-                        <div class="p-6 text-center text-gray-500">
-                            <svg class="w-12 h-12 text-gray-300 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path>
-                            </svg>
-                            <p class="text-sm">No players added yet</p>
-                        </div>
-                    `;
-                } else {
-                    rosterBody.innerHTML = players.map(p => {
-                        const href = latestGameId ? `player.html#teamId=${currentTeamId}&gameId=${latestGameId}&playerId=${p.id}` : `player.html#teamId=${currentTeamId}&playerId=${p.id}`;
-                        const rosterFields = getVisibleRosterFieldValues(currentTeam, p, getRosterFieldAccess(p));
-                        const rosterFieldsHtml = rosterFields.length > 0 ? `
-                            <div class="mt-1 flex flex-wrap gap-1.5">
-                                ${rosterFields.map(({ field, value }) => `
-                                    <span class="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600">
-                                        <span class="font-semibold">${escapeHtml(field.label)}:</span>
-                                        <span>${escapeHtml(String(value))}</span>
-                                    </span>
-                                `).join('')}
-                            </div>
-                        ` : '';
-                        const numberValue = String(p.number ?? '').trim();
-                        const hasNumber = Boolean(numberValue && numberValue !== '-');
-                        const avatarHtml = renderAvatarMarkup({
-                            photoUrl: p.photoUrl,
-                            name: p.name,
-                            sizeClass: 'h-10 w-10',
-                            roundedClass: 'rounded-full',
-                            fallbackClass: 'bg-primary-100 text-primary-700',
-                            textSizeClass: 'text-xs',
-                            ringClass: 'border border-gray-200'
-                        });
-                        return `
-                    <div class="px-5 py-3.5 hover:bg-primary-50/70 transition group">
-                        <a href="${href}" class="flex items-center justify-between gap-3 text-gray-900 group-hover:text-primary-700 transition">
-                            <div class="flex items-center gap-3 min-w-0">
-                                ${avatarHtml}
-                                <div class="min-w-0">
-                                    <div class="flex items-center gap-2">
-                                        <span class="font-semibold text-gray-900 group-hover:text-primary-700 truncate">${escapeHtml(p.name)}</span>
-                                        ${hasNumber ? `<span class="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs font-semibold text-gray-600 group-hover:bg-primary-100 group-hover:text-primary-700">#${escapeHtml(numberValue)}</span>` : ''}
-                                    </div>
-                                    ${p.position ? `<div class="text-xs text-gray-500 mt-0.5 truncate">${escapeHtml(p.position)}</div>` : ''}
-                                </div>
-                            </div>
-                            <span class="text-xs font-semibold text-gray-400 group-hover:text-primary-600 flex-shrink-0" aria-hidden="true">&rarr;</span>
-                        </a>
-                        ${rosterFieldsHtml}
-                    </div>
-                        `;
-                    }).join('');
-                }
+                await Promise.all([
+                    scheduleTask,
+                    standingsTask,
+                    adSpaceSponsorsTask,
+                    localAttractionsTask,
+                    playingTimeTask,
+                    advancedStatsTask,
+                    playerTrackingTask
+                ]);
 
             } catch (error) {
                 if (!isCurrentLoad()) return;
@@ -3071,12 +3139,12 @@
                 });
             }
 
-            const trackedUids = await getTrackedCalendarEventUids(teamId);
-            if (!isContextCurrent()) return null;
-
-            const publicCalendarEvents = team.hasCalendarSources && !team.calendarUrls?.length
-                ? await getPublicTeamCalendarEvents(teamId)
-                : [];
+            const [trackedUids, publicCalendarEvents] = await Promise.all([
+                getTrackedCalendarEventUids(teamId),
+                team.hasCalendarSources && !team.calendarUrls?.length
+                    ? getPublicTeamCalendarEvents(teamId)
+                    : Promise.resolve([])
+            ]);
             if (!isContextCurrent()) return null;
             const calendarSources = team.calendarUrls?.length
                 ? team.calendarUrls.map((calendarUrl) => ({ calendarUrl }))

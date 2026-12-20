@@ -552,7 +552,15 @@ export function renderPlayerTrendChartMarkup({
 
     if (games.length < 2 || safeKeys.length === 0) return '';
 
-    const activeStat = safeKeys.includes(selectedStat) ? selectedStat : safeKeys[0];
+    const tabKeys = safeKeys.slice(0, 5);
+    const defaultStat = tabKeys.reduce((best, key) => {
+        const keyTotal = games.reduce((sum, g) => {
+            const raw = Number((g.completeStats || g.stats || {})[key]);
+            return sum + (Number.isFinite(raw) ? raw : 0);
+        }, 0);
+        return keyTotal > best.total ? { key, total: keyTotal } : best;
+    }, { key: tabKeys[0], total: -1 }).key;
+    const activeStat = safeKeys.includes(selectedStat) ? selectedStat : defaultStat;
     const activeHeader = formatStatColumnHeader(activeStat);
     const values = games.map((g) => {
         const raw = Number((g.completeStats || g.stats || {})[activeStat]);
@@ -596,10 +604,16 @@ export function renderPlayerTrendChartMarkup({
             <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <div>
                     <p class="ap-eyebrow text-xs font-bold text-primary-600">Season Trend</p>
-                    <h2 class="text-xl font-bold text-gray-900 mt-0.5">Game-by-Game Production</h2>
+                    <div class="flex flex-wrap items-center gap-2.5 mt-0.5">
+                        <h2 class="text-xl font-bold text-gray-900">Game-by-Game Production</h2>
+                        <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-bold text-emerald-700">
+                            <span class="w-3 border-t-2 border-dashed border-emerald-500" aria-hidden="true"></span>
+                            Avg ${avg.toFixed(1)} / gm
+                        </span>
+                    </div>
                 </div>
                 <div class="inline-flex flex-wrap rounded-xl border border-gray-200 bg-gray-50 p-1 gap-1" role="tablist">
-                    ${safeKeys.slice(0, 5).map((stat) => {
+                    ${tabKeys.map((stat) => {
                         const label = formatStatColumnHeader(stat).short;
                         const active = stat === activeStat;
                         return `<button type="button" data-player-trend-stat="${escapeHtml(stat)}" class="px-3 py-1 rounded-lg text-xs font-semibold transition ${active ? 'bg-white text-primary-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}">${escapeHtml(label)}</button>`;
@@ -614,10 +628,9 @@ export function renderPlayerTrendChartMarkup({
                     <text x="${padL - 8}" y="${padT + 4}" text-anchor="end" fill="#6b7280" font-size="11">${maxVal}</text>
                     ${bars}
                     <line x1="${padL}" y1="${avgY.toFixed(1)}" x2="${w - padR}" y2="${avgY.toFixed(1)}" stroke="#10b981" stroke-width="2" stroke-dasharray="5 4" />
-                    <text x="${w - padR}" y="${Math.max(12, avgY - 6).toFixed(1)}" text-anchor="end" fill="#059669" font-size="11" font-weight="700">Avg ${avg.toFixed(1)}</text>
                 </svg>
             </div>
-            <p class="mt-2 text-xs text-gray-500">Dashed line shows per-game average across the last ${games.length} games.${selectedGameId ? ' Darker indigo bar marks the selected game.' : ''}</p>
+            <p class="mt-2 text-xs text-gray-500">Dashed line shows per-game average (${avg.toFixed(1)}) across the last ${games.length} games.${selectedGameId ? ' Darker indigo bar marks the selected game.' : ''}</p>
         </div>
     `;
 }
