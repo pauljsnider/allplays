@@ -1699,6 +1699,12 @@ function handleYouTubeReplayMessage(event, stateTools) {
     if (!telemetry) return;
 
     updateReplayVideoDuration(telemetry.durationMs);
+    if (telemetry.playerState === 1 && applyInitialVerifiedKickoff(stateTools)) {
+        // The iframe's own Play button bypasses overlay controls. Ignore the
+        // initiating zero-time telemetry and seek using the same resolver.
+        void syncReplayMedia({ seek: true, play: true });
+        return;
+    }
     const staleSeekEcho = isStaleMediaSeekEcho(telemetry.currentTimeMs);
     const handledMediaTime = syncReplayFromMediaTime(telemetry.currentTimeMs, stateTools);
     if (handledMediaTime) {
@@ -1870,15 +1876,7 @@ function replayTick(stateTools) {
 async function playReplay(stateTools) {
     if (uiState.replayDurationMs <= 0 || uiState.replayHistoryStatus !== 'ready' ||
         !['none', 'active'].includes(uiState.replayClip.status)) return;
-    if (uiState.replayInitialPlay) {
-        uiState.replayInitialPlay = false;
-        const startSec = uiState.archiveKickoffSec ?? uiState.replayActionContext?.gameStartSec;
-        if (!uiState.replayActionRequest && uiState.replayClip.status === 'none' &&
-            Number.isFinite(startSec) && startSec >= 0 &&
-            startSec * 1000 < (uiState.videoDurationMs || uiState.archiveKickoffDurationMs)) {
-            seekVerifiedReplayStart(startSec, stateTools);
-        }
-    }
+    applyInitialVerifiedKickoff(stateTools);
     if (uiState.replayElapsedMs >= replayBounds().endMs) {
         resetReplayToElapsed(replayBounds().startMs, stateTools);
     }
@@ -1894,6 +1892,17 @@ async function playReplay(stateTools) {
     // not advance the score/event timeline until the video actually starts.
     if (waitsForYouTube) return;
     resumeReplayFromMedia(stateTools);
+}
+
+function applyInitialVerifiedKickoff(stateTools) {
+    if (!uiState.replayInitialPlay || !uiState.replaySession) return false;
+    uiState.replayInitialPlay = false;
+    const startSec = uiState.archiveKickoffSec ?? uiState.replayActionContext?.gameStartSec;
+    if (uiState.replayActionRequest || uiState.replayClip.status !== 'none' ||
+        !Number.isFinite(startSec) || startSec < 0 ||
+        startSec * 1000 >= (uiState.videoDurationMs || uiState.archiveKickoffDurationMs)) return false;
+    seekVerifiedReplayStart(startSec, stateTools);
+    return true;
 }
 
 function seekVerifiedReplayStart(startSec, stateTools) {
