@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { stubReplayPlayback, expectReplayPlayback, RAW_REPLAY_AUTH_FIXTURE, stubDelayedProfileAuth, verifyRawReplayAuthIsolation, verifyReplayProjectionPolling, verifyExplicitReplayRevalidation } from './replay-playback-fixture.js';
 import { expect, test } from '@playwright/test';
+import { buildVerifiedFinalizedReplayAlignment } from '../../scripts/verified-finalized-replay-alignment.mjs';
 import { fingerprintReplayActions } from '../../js/live-game-overlay-actions.js';
 import { normalizeOverlayEvent } from '../../js/live-game-overlay-model.js';
 
@@ -3480,5 +3481,75 @@ for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
         await expect(scoringPanel.getByRole('link', { name: 'Jump to action' })).toHaveCount(0);
         await page.locator('[data-panel="plays"]').click();
         await expectReplayTapTarget(play);
+    });
+}
+
+const referenceReplayScenarios = [
+    { label: 'soccer late goal', clock: '35:28', media: [3071, 3073], width: 844, height: 390 },
+    { label: 'basketball first-period basket', clock: '2:36', media: [654, 654], width: 390, height: 844 },
+    { label: 'basketball opening basket', clock: '0:05', media: [616, 617], width: 844, height: 390 },
+    { label: 'soccer goalmouth glare', clock: '10:14', media: null, width: 390, height: 844 },
+    { label: 'soccer partial uncertain footage', clock: '35:08', media: null, width: 844, height: 390 }
+];
+
+for (const { label, clock, media, width, height } of referenceReplayScenarios) {
+    test(`verified evidence fixture round-trips ${label} at ${width}×${height}`, async ({ page, baseURL }) => {
+        // The media bounds are given inputs from a visual reference, not a
+        // prediction or a claim of frame-exact accuracy. IDs and timestamps
+        // are synthetic; no original game, video, or player can be opened.
+        const videoId = 'PK1HyC37doc';
+        const durationSec = 4400;
+        const events = [
+            { id: 'finish-log-000002', timestamp: 200000, gameTime: clock, period: 'H1', type: 'goal',
+                isOpponent: false, value: 1, description: 'Reference action' },
+            { id: 'finish-log-000001', timestamp: 100000, gameTime: '0:01', period: 'H1', type: 'note',
+                isOpponent: false, description: 'Action outside verified coverage' }
+        ];
+        const replayAlignment = media ? await buildVerifiedFinalizedReplayAlignment({ videoId, durationSec, events,
+            marks: [{ id: events[0].id, earliestSec: media[0], latestSec: media[1], verificationRef: 'local-reference' }] }) : undefined;
+        await page.setViewportSize({ width, height });
+        await page.addInitScript(({ events, replayAlignment, videoId, durationSec }) => {
+            window.__OVERLAY_ACTION_TEST_FINALIZED__ = events;
+            window.__OVERLAY_ACTION_TEST_GAME__ = {
+                isPublicProjection: false, status: 'completed', liveStatus: 'completed',
+                recordedReplayTeamPassRequired: false,
+                replayVideo: { provider: 'youtube', status: 'ready', videoId, durationMs: durationSec * 1000 },
+                replayAlignment
+            };
+            window.__OVERLAY_EMPTY_REPLAY_EVENTS__ = true;
+            window.__REFERENCE_SHARES__ = [];
+            Object.defineProperty(navigator, 'share', { configurable: true,
+                value: data => { window.__REFERENCE_SHARES__.push(data); return Promise.resolve(); } });
+        }, { events, replayAlignment, videoId, durationSec });
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page, { duration: durationSec });
+        const url = `${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`;
+        await page.goto(url);
+        await page.locator('[data-panel="plays"]').click();
+        const score = page.locator('#replay-highlights-list .event-card').filter({ hasText: 'Reference action' });
+        const jump = score.getByRole('link', { name: 'Jump to action' });
+        const share = score.getByRole('button', { name: 'Share clip' });
+        if (!media) {
+            await expect(score).toContainText('timing not verified');
+            await expect(jump).toHaveCount(0);
+            await expect(share).toHaveCount(0);
+            return;
+        }
+        await expectReplayTapTarget(jump);
+        await expectReplayTapTarget(share);
+        await share.click();
+        const clip = await page.evaluate(() => window.__REFERENCE_SHARES__.at(-1).url);
+        await jump.click();
+        const clockText = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+        await expect(page.locator('#replay-current')).toHaveText(clockText(media[0] - 8));
+        await expect(page.locator('#replay-clip')).toBeHidden();
+        await page.goto(clip);
+        await expect(page.locator('#replay-clip-label')).toContainText(`${clockText(media[0] - 8)}–${clockText(media[1] + 7)}`);
+        await page.locator('#replay-play').click();
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+        const frame = page.frames().find(frame => frame.url().startsWith('https://www.youtube.com/embed/'));
+        await frame.evaluate(end => window.__setFixturePlaybackTime(end + 1, 1), media[1] + 7);
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
+        await expect(page.locator('#replay-current')).toHaveText(clockText(media[1] + 7));
     });
 }
