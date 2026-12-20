@@ -630,6 +630,10 @@ describe('PlayerDetail athlete profile season selection', () => {
       expect(link.getAttribute('href')).toBe('/overlay?actionMode=play');
     }
     expect(await screen.findByText('PTS · 2')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Video Clips' }));
+    expect((await screen.findByRole('link', { name: /Play Basket vs. Owls/ })).getAttribute('href')).toBe('/overlay?actionMode=play');
+    expect(screen.getByRole('heading', { name: 'Saved Clips' })).toBeTruthy();
+    expect(playerServiceMocks.loadParentPlayerStatsDetail).toHaveBeenCalledTimes(1);
   });
 
   it('shows retry evidence instead of a no-events claim when Diamond replay stays incomplete', async () => {

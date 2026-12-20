@@ -1182,3 +1182,34 @@ test('player action and highlight share one sync after direct reload on mobile',
     expect(await page.evaluate(() => window.__lastPlayerShare.url)).toBe(play.href);
     expect(await events.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
+
+test('Video Clips previews the five most recent playable highlights and preserves saved clips', async ({ page, baseURL }) => {
+    const scenario = createScenario();
+    scenario.games[0].hasRecordedReplay = true;
+    scenario.games[0].gameClips = [{ id: 'saved', playerId: 'p1', title: 'Fast break', videoUrl: 'https://video.example.test/saved.mp4' }];
+    scenario.eventsByGame['older-game'] = Array.from({ length: 7 }, (_, index) => ({
+        type: 'stat', statKey: 'pts', isOpponent: false, value: 2, period: 'Q4', gameTime: '0' + (7 - index) + ':12',
+        playerId: index === 4 ? 'p2' : 'p1', assistPlayerId: index === 4 ? 'p1' : null,
+        timestamp: 1772400100000 + index * 60000
+    }));
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-basketball.jpg' }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openRequestedPlayerGame(page, baseURL, scenario);
+    await page.locator('#tab-clips').click();
+    const gallery = page.locator('#player-highlights');
+    await expect(gallery).toHaveText('Loading highlights…');
+    await expect(page.locator('#saved-clips')).toContainText('Fast break');
+    await page.waitForFunction(() => !!window.finishTiming);
+    await page.evaluate(() => window.finishTiming());
+    const links = gallery.getByRole('link');
+    await expect(links).toHaveCount(5);
+    await expect(links.first()).toHaveAttribute('href', /action=event-6&actionMode=play/);
+    await expect(gallery).toContainText('Assist vs. Owls');
+    await expect(gallery.getByRole('button', { name: 'Share clip' })).toHaveCount(5);
+    expect(await gallery.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await gallery.getByRole('button', { name: 'Show all 7 highlights' }).click();
+    await expect(links).toHaveCount(7);
+    await gallery.getByRole('button', { name: 'Share clip' }).first().click();
+    await expect(gallery).toContainText('Clip link copied');
+    expect(await page.evaluate(() => window.__lastPlayerShare.url)).toContain('action=event-6&actionMode=clip');
+});

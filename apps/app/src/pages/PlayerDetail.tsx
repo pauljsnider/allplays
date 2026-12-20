@@ -1,4 +1,4 @@
-import { sharePlayerClip } from '../lib/adapters/legacyPlayerReplay';
+import { getHighlightPreviews, sharePlayerClip, type HighlightPreview } from '../lib/adapters/legacyPlayerReplay';
 import { resourcePacketsAvailable } from '../lib/resourcePacketsService';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
@@ -22,6 +22,7 @@ import {
   Link2,
   Mail,
   Loader2,
+  Play,
   Plus,
   RefreshCw,
   Save,
@@ -1103,7 +1104,13 @@ function ReportsSection({
             <GameEventsPanel statsDetail={statsDetail} fallbackEvents={data.events} loading={statsDetailState === 'loading'} />
           ) : null}
           {activePanel === 'clips' ? (
-            <ClipsPanel clips={data.clips} loading={videoClipsLoading} error={videoClipsError} onRetry={onRetryVideoClips} />
+            <div className="space-y-6">
+              {statsDetail && <HighlightGallery games={statsDetail.gameEventRows} />}
+              <section>
+                <h3 className="mb-3 font-black text-gray-950">Saved Clips</h3>
+                <ClipsPanel clips={data.clips} loading={videoClipsLoading} error={videoClipsError} onRetry={onRetryVideoClips} />
+              </section>
+            </div>
           ) : null}
         </div>
       </section>
@@ -1877,6 +1884,103 @@ function GameEventTimelineChart({ rows }: { rows: ParentPlayerStatsDetailData['g
   );
 }
 
+function HighlightGallery({ games }: { games: ParentPlayerStatsDetailData['gameEventRows'] }) {
+  const [result, setResult] = useState<{ games: typeof games; clips: HighlightPreview[] }>();
+  const [expanded, setExpanded] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void getHighlightPreviews(games).then((clips) => {
+      if (current) setResult({ games, clips });
+    });
+    return () => {
+      current = false;
+    };
+  }, [games]);
+  const clips = result?.games === games ? result.clips : undefined;
+  return (
+    <section aria-label="Scoring Highlights">
+      <h3 className="mb-3 font-black text-gray-950">Scoring Highlights</h3>
+      {!clips ? (
+        <p role="status" className="text-sm text-gray-600">
+          Loading highlights…
+        </p>
+      ) : !clips.length ? (
+        <p className="text-sm text-gray-600">No playable scoring highlights yet. Check Game Events for recorded plays.</p>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {clips.slice(0, expanded ? clips.length : 5).map((clip, index) => (
+            <HighlightCard key={clip.key} clip={clip} featured={index === 0} />
+          ))}
+        </div>
+      )}
+      {clips && clips.length > 5 && (
+        <button
+          type="button"
+          className="text-primary-700 mt-2 min-h-11 text-sm font-bold"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? 'Show fewer highlights' : `Show all ${clips.length} highlights`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+function HighlightCard({ clip, featured }: { clip: HighlightPreview; featured: boolean }) {
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(''), 3000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const label = `${clip.role} ${clip.gameLabel}`;
+  return (
+    <article className={`relative overflow-hidden rounded-xl border border-gray-200 bg-white ${featured ? 'sm:col-span-2' : ''}`}>
+      <a
+        className={`focus-visible:ring-primary-600 focus-visible:ring-2 focus-visible:ring-inset ${featured ? 'block' : 'flex items-stretch'}`}
+        href={clip.play}
+        aria-label={`Play ${label} ${clip.clock} ${clip.gameDate}`}
+      >
+        <div
+          className={`relative grid shrink-0 place-items-center overflow-hidden bg-slate-800 ${featured ? 'aspect-video max-h-64 w-full' : 'w-1/3'}`}
+        >
+          {clip.poster && (
+            <img
+              className="absolute inset-0 h-full w-full object-cover opacity-80"
+              src={clip.poster}
+              referrerPolicy="no-referrer"
+              loading="lazy"
+              alt=""
+              onError={(event) => {
+                event.currentTarget.hidden = true;
+              }}
+            />
+          )}
+          <span
+            className={`relative grid place-items-center rounded-full bg-white text-gray-950 shadow ${featured ? 'h-12 w-12' : 'h-8 w-8'}`}
+          >
+            <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+          </span>
+        </div>
+        <div className="min-w-0 px-3 pt-2.5 pb-12">
+          <div className="text-sm font-black break-words text-gray-950">{label}</div>
+          <div className="mt-1 text-xs font-medium text-gray-600">{[clip.gameDate, clip.clock].filter(Boolean).join(' · ')}</div>
+        </div>
+      </a>
+      <div className={`absolute bottom-0 flex items-center gap-2 px-3 ${featured ? 'left-0' : 'left-1/3'}`}>
+        <button
+          type="button"
+          className="text-primary-700 flex min-h-11 items-center gap-1.5 text-sm font-bold"
+          onClick={async () => setNotice(await sharePlayerClip(clip.share))}
+        >
+          <Share2 className="h-4 w-4" aria-hidden="true" /> <span aria-live="polite">{notice || 'Share clip'}</span>
+        </button>
+      </div>
+    </article>
+  );
+}
+
 function ClipsPanel({
   clips,
   loading,
@@ -1932,7 +2036,7 @@ function ClipsPanel({
             </a>
           ))
         ) : (
-          <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-semibold text-gray-500">No clips yet.</div>
+          <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-semibold text-gray-500">No saved clips yet.</div>
         )}
       </div>
     </div>

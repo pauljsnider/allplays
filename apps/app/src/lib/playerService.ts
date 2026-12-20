@@ -372,6 +372,7 @@ export type ParentPlayerGameEventRow = {
     clock: string;
     description: string;
     timestampMs: number;
+    type?: string;
     highlightRole?: string;
     replay?: Promise<{ play: string; share: string } | null>;
   }>;
@@ -2004,6 +2005,7 @@ function normalizePlayerGameEvent(event: Record<string, any>): ParentPlayerGameE
   const timestampMs = event.createdAtMs || getTimestampMs(event.timestamp || event.createdAt || event.time);
   return {
     id: event.id,
+    type: event.type,
     highlightRole: event.highlightRole,
     replay: event.replay,
     statKey: String(event?.statKey || event?.stat || event?.type || '').trim(),

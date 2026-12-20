@@ -20,8 +20,8 @@ describe('player video clips tab', () => {
     it('renders an empty state for clips without changing existing tab content', () => {
         const html = readPlayerPage();
 
-        expect(html).toContain('No video clips yet');
-        expect(html).toContain('Player clips will appear here after scored streamed games are processed.');
+        expect(html).toContain('No saved clips yet.');
+        expect(html).toContain('No playable scoring highlights yet. Check Game Events for recorded plays.');
         expect(html).toContain('id="content-games"');
         expect(html).toContain('id="content-season"');
         expect(html).toContain('id="content-events"');

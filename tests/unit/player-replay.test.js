@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { playerActions, sharePlayerClip } from '../../js/player-replay.js';
+import { playerActions, playerHighlightPreviews, sharePlayerClip } from '../../js/player-replay.js';
 import { replayVideoKey } from '../../js/replay-tap-timing.js';
 import { createOverlayReplayActions, readReplayActionRequest, resolveReplayActionRequest } from '../../js/live-game-overlay-actions.js';
 import { loadReplayActionSource } from '../../js/replay-action-source.js';
@@ -138,4 +138,19 @@ it('shares the bounded URL natively or copies the same link with confirmation', 
     } finally {
         vi.unstubAllGlobals();
     }
+});
+
+it('orders playable scores across games and skips gaps, duplicate IDs and non-scoring events', async () => {
+    const replay = Promise.resolve({ play: 'play', share: 'share', poster: 'poster' });
+    const goal = { id: 'goal', type: 'goal', timestampMs: 10, highlightRole: 'Scorer', replay };
+    const previews = await playerHighlightPreviews([
+        { gameId: 'one', events: [goal, goal, { ...goal, id: 'gap', replay: Promise.resolve(null) }] },
+        { gameId: 'two', events: [
+            { ...goal, timestampMs: 20, highlightRole: 'Assist' },
+            { ...goal, id: 'save', highlightRole: null },
+            { ...goal, id: 'unrecorded', replay: undefined }
+        ] }
+    ]);
+    expect(previews.map(clip => clip.role)).toEqual(['Assist', 'Goal']);
+    expect(previews[1]).toMatchObject({ play: 'play', share: 'share', poster: 'poster' });
 });
