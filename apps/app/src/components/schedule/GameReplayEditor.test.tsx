@@ -15,6 +15,14 @@ const publicActionMocks = vi.hoisted(() => ({
   openPublicUrl: vi.fn()
 }));
 
+const kickoffCallable = vi.hoisted(() => vi.fn());
+vi.mock('../../lib/nativeRuntime', () => ({ isNativeRuntime: () => false }));
+vi.mock('@legacy/firebase.js', () => ({
+  auth: { currentUser: { uid: 'videographer-1' } },
+  functions: {},
+  httpsCallable: () => kickoffCallable
+}));
+
 vi.mock('../../lib/scheduleService', () => serviceMocks);
 vi.mock('../../lib/publicActions', () => publicActionMocks);
 
@@ -471,5 +479,51 @@ describe('GameReplayEditor', () => {
       auth.user,
       { expectedReplayState: { recordedVideo: existingReplay } }
     ));
+  });
+});
+
+describe('verified kickoff manager form', () => {
+  afterEach(cleanup);
+  function openKickoff() {
+    render(<GameReplayEditor auth={auth} event={buildEvent({ replayVideo: existingReplay })} onReplayVideoUpdated={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Replace link' }));
+    fireEvent.change(screen.getByLabelText('Start in video (seconds)'), { target: { value: '90' } });
+    fireEvent.change(screen.getByLabelText('Video duration (seconds)'), { target: { value: '600' } });
+  }
+
+  it('reads the current authorized archive then saves with its exact CAS revision', async () => {
+    kickoffCallable.mockReset()
+      .mockResolvedValueOnce({ data: { state: 'ready', replayArchiveRevision: 'revision-1', replayVideo: existingReplay } })
+      .mockResolvedValueOnce({ data: { state: 'ready', kickoffSec: 90 } });
+    openKickoff();
+    fireEvent.click(screen.getByRole('button', { name: 'Save verified game start' }));
+    await screen.findByText('Verified game start saved.');
+    expect(kickoffCallable).toHaveBeenNthCalledWith(1, { teamId: 'team-1', gameId: 'game-1', action: 'read' });
+    expect(kickoffCallable).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      action: 'set-kickoff', expectedRevision: 'revision-1', videoId: existingReplay.videoId, kickoffSec: 90, durationSec: 600
+    }));
+  });
+
+  it.each(['different video', 'stale revision', 'forbidden'])('never claims a save for %s', async failure => {
+    kickoffCallable.mockReset();
+    if (failure === 'forbidden') kickoffCallable.mockRejectedValueOnce(new Error(failure));
+    else {
+      kickoffCallable.mockResolvedValueOnce({ data: { state: 'ready', replayArchiveRevision: 'revision-1',
+        replayVideo: { ...existingReplay, videoId: failure === 'different video' ? 'abcdefghijk' : existingReplay.videoId } } });
+      if (failure === 'stale revision') kickoffCallable.mockRejectedValueOnce(new Error(failure));
+    }
+    openKickoff();
+    fireEvent.click(screen.getByRole('button', { name: 'Save verified game start' }));
+    await screen.findByRole('alert');
+    expect(screen.queryByText('Verified game start saved.')).toBeNull();
+    expect(kickoffCallable).toHaveBeenCalledTimes(failure === 'stale revision' ? 2 : 1);
+  });
+
+  it('clears the prior observation when the replacement URL changes', () => {
+    openKickoff();
+    fireEvent.change(screen.getByLabelText('YouTube video URL'), { target: { value: 'https://youtu.be/abcdefghijk' } });
+    expect(screen.queryByRole('button', { name: 'Save verified game start' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('YouTube video URL'), { target: { value: existingReplay.publicUrl } });
+    expect((screen.getByLabelText('Start in video (seconds)') as HTMLInputElement).value).toBe('');
   });
 });
