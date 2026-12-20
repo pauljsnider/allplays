@@ -2651,6 +2651,12 @@ async function startRealMode(params) {
         let playbackAuthReady = Promise.resolve(true);
         let replayPlaybackProjection = null;
         let replayPlaybackRevalidator = null;
+        const usesAuthorizedReplayArchive = playbackGame => hasCompletedReplayLifecycle(playbackGame) &&
+            ((playbackGame?.isPublicProjection === true &&
+                (playbackGame.hasRecordedReplay === true ||
+                    (typeof playbackGame.hasRecordedReplay !== 'boolean' && !playbackGame.videoUrl))) ||
+                (playbackGame?.hasRecordedReplay === true && typeof playbackGame.replayArchiveRevision === 'string' &&
+                    playbackGame.replayArchiveRevision.length > 0));
         const renderVideoNow = async () => {
             const requestId = ++uiState.videoRequestId;
             uiState.replayPlaybackAvailable = false;
@@ -2666,10 +2672,7 @@ async function startRealMode(params) {
                     players: uiState.game.players,
                     isReplay
                 });
-                needsAuthorizedReplay = playbackGame?.isPublicProjection === true
-                    && (playbackGame?.hasRecordedReplay === true
-                        || (typeof playbackGame?.hasRecordedReplay !== 'boolean' && !playbackGame?.videoUrl))
-                    && hasCompletedReplayLifecycle(playbackGame);
+                needsAuthorizedReplay = usesAuthorizedReplayArchive(playbackGame);
                 if (needsAuthorizedReplay) {
                     // Revalidate on every poll without destroying an unchanged
                     // player. Changed projection data and raw auth events still
@@ -2784,7 +2787,7 @@ async function startRealMode(params) {
             return replayPlaybackRevalidator ? replayPlaybackRevalidator.refresh() : renderVideoNow();
         };
         uiState.refreshReplayPlayback = renderVideoSafely;
-        if (game.isPublicProjection === true) {
+        if (game.isPublicProjection === true || usesAuthorizedReplayArchive(game)) {
             // Do not delay score/chat subscriptions on a video-only module.
             // Authorized playback itself waits until this observer is installed.
             playbackAuthReady = (async () => {
