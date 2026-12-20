@@ -3540,8 +3540,14 @@ describe('canManageTeamAdmins adminEmails parity with legacy js/team-access.js',
     __resetTeamDetailBaseSnapshotCacheForTests();
   });
 
-  it('allows a user listed in team.adminEmails (not owner, not isAdmin) to manage admins', async () => {
+  it('allows a user listed in team.adminEmails (not owner, not isAdmin) to manage admins and invalidates their access scope cache', async () => {
+    const cacheModule = await import('./appDataCache');
+    cacheModule.clearAppDataCache();
     const teamAdminUser = { uid: 'admin-uid', email: 'teamadmin@example.com', roles: [] } as any;
+    const scopeKey = cacheModule.getParentScheduleScopeCacheKey(teamAdminUser.uid);
+    const teamsKey = cacheModule.getTeamsSummaryBootstrapCacheKey(teamAdminUser.uid);
+    await cacheModule.loadCachedAppData(scopeKey, async () => 'cached-scope', { persist: false });
+    await cacheModule.loadCachedAppData(teamsKey, async () => 'cached-teams', { persist: false });
 
     await expect(revokeTeamAdminAccessForApp('team-1', 'someoneelse@example.com', teamAdminUser)).resolves.toBeUndefined();
     expect(firebaseMocks.httpsCallable).toHaveBeenCalledWith(firebaseMocks.functions, 'revokeTeamAdminAccess');
@@ -3550,6 +3556,8 @@ describe('canManageTeamAdmins adminEmails parity with legacy js/team-access.js',
       email: 'someoneelse@example.com'
     });
     expect(dbMocks.updateTeam).not.toHaveBeenCalled();
+    expect(cacheModule.getCachedAppData(scopeKey)).toBeNull();
+    expect(cacheModule.getCachedAppData(teamsKey)).toBeNull();
   });
 
   it('denies a user who is neither owner, adminEmails member, isAdmin, isPlatformAdmin, nor admin-role', async () => {

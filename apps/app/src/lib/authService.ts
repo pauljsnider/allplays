@@ -31,7 +31,14 @@ import { createLogger } from './logger';
 import { getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
 import { loadAuthProfileViaRest } from './adapters/legacyAuthProfileRest';
 import { raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
-import { clearAppDataCache } from './appDataCache';
+import {
+  clearAppDataCache,
+  getParentHomeSecondaryCacheKey,
+  getParentScheduleScopeCacheKey,
+  getParentScheduleSummaryCacheKey,
+  getTeamsSummaryBootstrapCacheKey,
+  invalidateCachedAppData
+} from './appDataCache';
 import { buildFirebaseSdkActionHref } from './appLinks';
 import { getSafeAuthNextRoute } from './authNextRoute';
 import { normalizeAppInviteType } from './inviteUrls';
@@ -1981,7 +1988,12 @@ export async function redeemInviteForUser(userId: string, code: string, authEmai
     markAccessCodeAsUsed: dbModule.markAccessCodeAsUsed
   });
   try {
-    return await processInvite(userId, normalizedCode, authEmail || null);
+    const result = await processInvite(userId, normalizedCode, authEmail || null);
+    invalidateCachedAppData(getParentScheduleScopeCacheKey(userId));
+    invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(userId));
+    invalidateCachedAppData(getParentScheduleSummaryCacheKey(userId));
+    invalidateCachedAppData(getParentHomeSecondaryCacheKey(userId));
+    return result;
   } catch (error: any) {
     if (error?.details?.reason === 'email-verification-required' && validatedInviteType) {
       error.details = { ...error.details, inviteType: validatedInviteType };

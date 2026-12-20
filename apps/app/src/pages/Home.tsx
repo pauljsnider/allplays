@@ -289,20 +289,12 @@ export function Home({ auth }: { auth: AuthState }) {
         let latestSocialRequestId = 0;
         const summaryTeamScope = getHomeTeamScope(summary.home);
         let latestRequestedSocialScope = summaryTeamScope;
-        const socialHomePromise = loadSocialHome(user, summary.home)
-          .then((socialHome) => ({ socialHome, error: null }))
-          .catch((socialError: unknown) => ({ socialHome: null, error: socialError }));
-        const loadAndApplySocial = async (
-          targetHome: ParentHomeModel,
-          useSummaryRequest = false
-        ) => {
+        const loadAndApplySocial = async (targetHome: ParentHomeModel) => {
           const targetScope = getHomeTeamScope(targetHome);
           const requestId = latestSocialRequestId + 1;
           latestSocialRequestId = requestId;
           latestRequestedSocialScope = targetScope;
-          const socialResult = useSummaryRequest && targetScope === summaryTeamScope
-            ? await socialHomePromise
-            : await loadSocialHome(user, targetHome)
+          const socialResult = await loadSocialHome(user, targetHome)
               .then((socialHome) => ({ socialHome, error: null }))
               .catch((socialError: unknown) => ({ socialHome: null, error: socialError }));
           if (!isCurrentHomeLoad() || requestId !== latestSocialRequestId) return null;
@@ -311,6 +303,18 @@ export function Home({ auth }: { auth: AuthState }) {
           }
           setSocial(socialResult.socialHome);
           return socialResult.socialHome;
+        };
+
+        // Publish the feed as soon as it arrives, independent of fees and chat.
+        // Observe failures immediately, then report them through the secondary load.
+        let socialRequest = loadAndApplySocial(summary.home);
+        void socialRequest.catch(() => {});
+        const socialForScope = (target: ParentHomeModel) => {
+          if (getHomeTeamScope(target) !== latestRequestedSocialScope) {
+            setSocial(emptySocialHome());
+            socialRequest = loadAndApplySocial(target);
+          }
+          return socialRequest;
         };
 
         secondaryLoadPromise = runSecondaryLoad(
@@ -327,11 +331,12 @@ export function Home({ auth }: { auth: AuthState }) {
                 latestSecondaryHome = partial;
                 if (!hasExistingHome) setHome(partial);
                 const partialTeamScope = getHomeTeamScope(partial);
-                if (secondaryResultReturned && partialTeamScope !== latestRequestedSocialScope) {
+                if (partialTeamScope !== latestRequestedSocialScope) {
                   // Do not retain social records authorized by the stale team
                   // scope while its background replacement is still loading.
-                  setSocial(emptySocialHome());
-                  void loadAndApplySocial(partial).catch(handleBackgroundError);
+                  void socialForScope(partial).catch((error) => {
+                    if (secondaryResultReturned) handleBackgroundError(error);
+                  });
                 }
               }
             });
@@ -342,8 +347,7 @@ export function Home({ auth }: { auth: AuthState }) {
             setLoadedHomeDetailsUserId(user.uid);
             setFailedHomeDetailsUserId(null);
             setHomeLoadError(null);
-            const secondaryTeamScope = getHomeTeamScope(secondaryHome);
-            const socialHome = await loadAndApplySocial(secondaryHome, secondaryTeamScope === summaryTeamScope);
+            const socialHome = await socialForScope(secondaryHome);
             if (!isCurrentHomeLoad() || !socialHome) return;
             timer.end({
               hydrated: true,
@@ -369,8 +373,7 @@ export function Home({ auth }: { auth: AuthState }) {
               setFailedHomeDetailsUserId(user.uid);
               setHomeLoadError(appError);
               setSocialStatus({ tone: 'error', message: getHomeSecondaryErrorMessage(appError) });
-              const latestTeamScope = getHomeTeamScope(latestSecondaryHome);
-              void loadAndApplySocial(latestSecondaryHome, latestTeamScope === summaryTeamScope).catch(() => {
+              void socialForScope(latestSecondaryHome).catch(() => {
                 // The Home details error remains the visible retry signal. Social
                 // state is left untouched so a failed independent load cannot
                 // replace the last verified feed with an authoritative empty one.
@@ -431,7 +434,9 @@ export function Home({ auth }: { auth: AuthState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 
-  useRefreshOnResume(() => refreshHome({ force: true }), { enabled: Boolean(auth.user?.uid) });
+  // Foreground returns revalidate from cache instead of forcing a full reload:
+  // useRefreshOnResume already waits for the 5-minute staleness window.
+  useRefreshOnResume(() => refreshHome(), { enabled: Boolean(auth.user?.uid) });
 
   useEffect(() => {
     if (!hasStartedInitialHomeLoadRef.current) {

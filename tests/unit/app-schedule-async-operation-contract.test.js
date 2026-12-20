@@ -27,7 +27,7 @@ describe('Schedule async operation contract', () => {
         expect(refreshScheduleSource).toContain('() => loadCachedAppData(');
         expect(refreshScheduleSource).toContain('const parentScope = await parentScopePromise;');
         expect(refreshScheduleSource).toContain('return loadParentSchedule(auth.user, {');
-        expect(refreshScheduleSource).toContain('...(parentScope && parentScope.isPartial !== true ? { parentScope } : {})');
+        expect(refreshScheduleSource).toContain('...(parentScope && parentScope.isPartial !== true && parentScope.staffTeamsPartial !== true ? { parentScope } : {})');
         expect(refreshScheduleSource).toContain('{ ttlMs: scheduleCacheTtlMs, force }');
         expect(refreshScheduleSource).not.toContain('setLoading(');
     });
@@ -44,7 +44,7 @@ describe('Schedule async operation contract', () => {
     });
 
     it('keeps resume refresh and first meaningful render on the shared loading state', () => {
-        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid) });');
+        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(), { enabled: Boolean(auth.user?.uid) });');
         expect(scheduleSource).toContain("recordFirstMeaningfulRender('schedule');");
         expect(scheduleSource).toContain('if (!hasStartedInitialScheduleLoadRef.current || scheduleReadLoading || isInitialScheduleLoad) {');
     });

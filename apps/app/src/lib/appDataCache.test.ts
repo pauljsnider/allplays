@@ -265,6 +265,25 @@ describe('appDataCache replay lifecycle fidelity', () => {
     expect(cacheModule.getCachedAppData(cacheKey)).toBeNull();
     expect(window.localStorage.getItem(storageKey)).toBeNull();
   });
+
+  it('clears parent schedule scope cache on sign-out/account switch and blocks in-flight repopulation', async () => {
+    const cacheModule = await import('./appDataCache');
+    const userAKey = cacheModule.getParentScheduleScopeCacheKey('user-a');
+    let resolveInFlight!: (value: { staffTeams: string[] }) => void;
+
+    const pending = cacheModule.loadCachedAppData(
+      userAKey,
+      () => new Promise<{ staffTeams: string[] }>((resolve) => { resolveInFlight = resolve; }),
+      { persist: false }
+    );
+
+    // Sign-out / account switch clears all cached data while user-a scope is in flight.
+    cacheModule.clearAppDataCache();
+    resolveInFlight({ staffTeams: ['team-a'] });
+    await pending;
+
+    expect(cacheModule.getCachedAppData(userAKey)).toBeNull();
+  });
 });
 
 describe('appDataCache clear listeners', () => {

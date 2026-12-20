@@ -142,7 +142,7 @@ import {
 } from './scheduleLogic';
 import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
-import { getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleSummaryCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
+import { getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleScopeCacheKey, getParentScheduleSummaryCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
 import { toAppServiceError } from './appErrors';
 import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
@@ -466,9 +466,17 @@ export type ParentScheduleScope = {
   isPartial?: boolean;
 };
 
+export type ParentScheduleScopeLoadOptions = {
+  force?: boolean;
+  /** Request-scoped native loaders shared with chat to avoid duplicate profile/access reads. */
+  nativeProfileLoader?: () => Promise<Record<string, unknown>>;
+  nativeStaffTeamsLoader?: () => Promise<{ teams: any[]; isPartial: boolean }>;
+};
+
 export type ParentScheduleLoadOptions = {
   hydrateDetails?: boolean;
   expandStaffPlayers?: boolean;
+  force?: boolean;
   /** Restrict access resolution and event loading to one explicitly requested team. */
   targetTeamId?: string;
   /** Internal game scope used to verify a delegated all-confirmed grant. */
@@ -1944,7 +1952,7 @@ async function loadStaffTeamsFromRestWithRetry(maxAttempts: number): Promise<Sta
   throw lastError;
 }
 
-async function loadStaffTeams(user: AuthUser): Promise<StaffTeamsLoadResult> {
+async function loadStaffTeams(user: AuthUser, profile?: Promise<Record<string, unknown>>): Promise<StaffTeamsLoadResult> {
   const coachTeamIds = Array.isArray(user.coachOf) ? user.coachOf.map(compactString).filter(Boolean) : [];
   const timers = getTimerScope();
   let httpHedgeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1957,22 +1965,35 @@ async function loadStaffTeams(user: AuthUser): Promise<StaffTeamsLoadResult> {
     if (httpHedgeTimer !== undefined) timers.clearTimeout(httpHedgeTimer);
     httpHedgeTimer = undefined;
   };
-  if (!isNativeRuntime()) {
-    // Start the equivalent authenticated HTTP transport while a cold SDK
-    // callable is still inside its timeout. If the SDK succeeds quickly the
-    // normal exact-result verification below remains unchanged; if it stalls,
-    // fallback latency overlaps instead of serializing two long waits.
+  // Only a complete authenticated response covering all known coach links
+  // can finish discovery early. Otherwise preserve the SDK/HTTP union below.
+  const earlyHttp = new Promise<StaffTeamsLoadResult>((resolve) => {
+    if (isNativeRuntime()) return;
     httpHedgeTimer = timers.setTimeout(() => {
       httpHedgeTimer = undefined;
-      void startHttpHedge().catch(() => {});
+      void startHttpHedge().then(async (result) => {
+        if (result.isPartial || !result.teams.length) return;
+        const profileLinks = (await profile)?.coachOf;
+        const required = Array.isArray(profileLinks)
+          ? [...coachTeamIds, ...profileLinks.map(compactString).filter(Boolean)]
+          : coachTeamIds;
+        const ids = new Set(result.teams.map((team) => team.id));
+        if (required.every((id) => ids.has(id))) resolve(result);
+      }).catch(() => { /* SDK can still succeed. */ });
     }, staffTeamHttpHedgeDelayMs);
-  }
+  });
   try {
-    const staffTeamResult = await withTimeout(Promise.resolve(getStaffTeams({
+    const sdk = Promise.resolve(getStaffTeams({
       userId: user.uid,
       email: user.email,
       coachTeamIds
-    })), 'staff teams', staffTeamDiscoveryTimeoutMs);
+    }));
+    const first = await withTimeout(Promise.race([
+      sdk.then((result) => ({ sdk: result })),
+      earlyHttp.then((result) => ({ http: result }))
+    ]), 'staff teams', staffTeamDiscoveryTimeoutMs);
+    if ('http' in first) return first.http;
+    const staffTeamResult = first.sdk;
     const teamsById = new Map<string, any>();
     staffTeamResult.teams.filter(Boolean).forEach((team: any) => {
       if (team?.id && isTeamActive(team)) teamsById.set(team.id, team);
@@ -3549,7 +3570,19 @@ export async function loadParentScheduleChildren(user: AuthUser | null, options:
   return result.children;
 }
 
-export async function loadParentScheduleScope(user: AuthUser | null): Promise<ParentScheduleScope> {
+const parentScheduleScopeTtlMs = 5 * 60 * 1000;
+
+/**
+ * Shared verified team/player access scope across Home, My Teams, Schedule,
+ * and Search within a session. Cached in memory for 5 minutes (never persisted
+ * to storage) so concurrent callers coalesce and repeated route transitions
+ * avoid re-running profile, callable/HTTP verification, and player validation.
+ * Partial results are never cached as complete.
+ */
+export async function loadParentScheduleScope(
+  user: AuthUser | null,
+  options: ParentScheduleScopeLoadOptions = {}
+): Promise<ParentScheduleScope> {
   if (!user?.uid) {
     return {
       profile: {},
@@ -3557,15 +3590,54 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
       staffTeams: []
     };
   }
+  return loadCachedAppData(
+    getParentScheduleScopeCacheKey(user.uid),
+    () => loadParentScheduleScopeUncached(user, options),
+    {
+      ttlMs: parentScheduleScopeTtlMs,
+      force: options.force === true,
+      persist: false,
+      shouldCache: (result) => result?.isPartial !== true && result?.staffTeamsPartial !== true
+    }
+  );
+}
+
+async function loadParentScheduleScopeUncached(
+  user: AuthUser,
+  options: ParentScheduleScopeLoadOptions = {}
+): Promise<ParentScheduleScope> {
   let profileLoadPartial = false;
+  const profilePromise = (options.nativeProfileLoader
+    ? options.nativeProfileLoader()
+    : loadProfileDocument(user.uid)
+  ).catch(() => {
+    profileLoadPartial = true;
+    return {};
+  });
+  const loadInitialStaffTeams = async (): Promise<StaffTeamsLoadResult> => {
+    if (options.nativeStaffTeamsLoader) {
+      try {
+        const sharedResult = await options.nativeStaffTeamsLoader();
+        return {
+          teams: sharedResult.teams.filter((team: any) => team?.id && isTeamActive(team)),
+          isPartial: sharedResult.isPartial,
+          verifiedByHttp: true,
+          httpAttempted: true
+        };
+      } catch {
+        // Fall through to standard staff discovery + HTTP verification fallback.
+      }
+    }
+    return loadStaffTeams(user, profilePromise).catch(() => ({
+      teams: [],
+      isPartial: true,
+      verifiedByHttp: false,
+      httpAttempted: true
+    }));
+  };
   const [profile, initialStaffTeamResult] = await Promise.all([
-    loadProfileDocument(user.uid).catch(() => {
-      profileLoadPartial = true;
-      return {};
-    }),
-    loadStaffTeams(user).catch(() => {
-      return { teams: [], isPartial: true, verifiedByHttp: false, httpAttempted: true };
-    })
+    profilePromise,
+    loadInitialStaffTeams()
   ]);
   let staffTeamResult = initialStaffTeamResult;
   const declaredCoachTeamIds = [
@@ -5227,6 +5299,44 @@ export async function hydrateParentScheduleDetails(schedule: ParentScheduleLoadR
   return schedule;
 }
 
+async function loadScheduleStaffTeams(
+  user: AuthUser,
+  profile: Record<string, unknown>,
+  options: ParentScheduleLoadOptions
+) {
+  let staffTeamResult: StaffTeamsLoadResult;
+  if (options.parentScope?.staffTeams) {
+    staffTeamResult = { teams: options.parentScope.staffTeams, isPartial: options.parentScope.isPartial === true };
+  } else if (options.nativeStaffTeamsLoader) {
+    try {
+      const sharedResult = await options.nativeStaffTeamsLoader();
+      staffTeamResult = {
+        teams: sharedResult.teams.filter((team: any) => team?.id && isTeamActive(team)),
+        isPartial: sharedResult.isPartial,
+        verifiedByHttp: true,
+        httpAttempted: true
+      };
+      if (staffTeamResult.isPartial) {
+        const retryResult = await loadStaffTeams(user, Promise.resolve(profile));
+        const teamsById = new Map<string, any>();
+        [...staffTeamResult.teams, ...retryResult.teams].forEach((team: any) => {
+          const teamId = compactString(team?.id || team?.teamId);
+          if (teamId) teamsById.set(teamId, team);
+        });
+        staffTeamResult = {
+          ...retryResult,
+          teams: [...teamsById.values()]
+        };
+      }
+    } catch {
+      staffTeamResult = await loadStaffTeams(user, Promise.resolve(profile)).catch(() => ({ teams: [], isPartial: true }));
+    }
+  } else {
+    staffTeamResult = await loadStaffTeams(user, Promise.resolve(profile)).catch(() => ({ teams: [], isPartial: true }));
+  }
+  return staffTeamResult;
+}
+
 async function buildParentScheduleTeamChildren(
   user: AuthUser,
   profile: Record<string, unknown>,
@@ -5236,6 +5346,7 @@ async function buildParentScheduleTeamChildren(
   const expandStaffPlayers = options.expandStaffPlayers !== false;
   const targetTeamId = compactString(options.targetTeamId);
   const delegatedGameId = compactString(options.delegatedGameId);
+  const staffPromise = loadScheduleStaffTeams(user, profile, options);
   const childResult: ParentScheduleChildrenResult = options.parentScope?.children
     ? {
         children: options.parentScope.children.filter((child) => !targetTeamId || child.teamId === targetTeamId),
@@ -5253,36 +5364,7 @@ async function buildParentScheduleTeamChildren(
     byTeam.get(child.teamId)?.push(child);
   });
 
-  let staffTeamResult: StaffTeamsLoadResult;
-  if (options.parentScope?.staffTeams) {
-    staffTeamResult = { teams: options.parentScope.staffTeams, isPartial: options.parentScope.isPartial === true };
-  } else if (options.nativeStaffTeamsLoader) {
-    try {
-      const sharedResult = await options.nativeStaffTeamsLoader();
-      staffTeamResult = {
-        teams: sharedResult.teams.filter((team: any) => team?.id && isTeamActive(team)),
-        isPartial: sharedResult.isPartial,
-        verifiedByHttp: true,
-        httpAttempted: true
-      };
-      if (staffTeamResult.isPartial) {
-        const retryResult = await loadStaffTeams(user);
-        const teamsById = new Map<string, any>();
-        [...staffTeamResult.teams, ...retryResult.teams].forEach((team: any) => {
-          const teamId = compactString(team?.id || team?.teamId);
-          if (teamId) teamsById.set(teamId, team);
-        });
-        staffTeamResult = {
-          ...retryResult,
-          teams: [...teamsById.values()]
-        };
-      }
-    } catch {
-      staffTeamResult = await loadStaffTeams(user).catch(() => ({ teams: [], isPartial: true }));
-    }
-  } else {
-    staffTeamResult = await loadStaffTeams(user).catch(() => ({ teams: [], isPartial: true }));
-  }
+  const staffTeamResult = await staffPromise;
   const staffTeams = staffTeamResult.teams.filter((team: any) => (
     !targetTeamId || compactString(team?.id || team?.teamId) === targetTeamId
   ));
@@ -5646,16 +5728,31 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
   const scheduleRangeByTeam = options.scheduleRangeByTeam || null;
 
   try {
-    const canReuseParentScope = Boolean(options.parentScope && options.parentScope.isPartial !== true);
+    const explicitParentScope = options.parentScope
+      && options.parentScope.isPartial !== true
+      && options.parentScope.staffTeamsPartial !== true
+      ? options.parentScope
+      : undefined;
+    const cachedParentScope = !options.parentScope && options.force !== true
+      ? getCachedAppData<ParentScheduleScope>(getParentScheduleScopeCacheKey(user.uid), { maxStaleMs: 0 })
+      : null;
+    const reusableParentScope = explicitParentScope || (
+      cachedParentScope
+      && cachedParentScope.isPartial !== true
+      && cachedParentScope.staffTeamsPartial !== true
+        ? cachedParentScope
+        : undefined
+    );
+    const canReuseParentScope = Boolean(reusableParentScope);
     const profile = canReuseParentScope
-      ? options.parentScope!.profile
+      ? reusableParentScope!.profile
       : options.nativeProfileLoader
         ? await options.nativeProfileLoader()
         : await loadProfileDocument(user.uid);
     const { children, byTeam, staffTeams, isParentScopePartial, targetAccessVerified } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       ...options,
       expandStaffPlayers,
-      parentScope: canReuseParentScope ? options.parentScope : undefined
+      parentScope: reusableParentScope
     }, options.previewParentChildren && options.onPartial ? (verifiedChildren) => {
       try {
         options.onPartial?.({ children: verifiedChildren, events: [], staffTeams: [], isPartial: true });
