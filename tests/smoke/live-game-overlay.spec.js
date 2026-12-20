@@ -3553,3 +3553,32 @@ for (const { label, clock, media, width, height } of referenceReplayScenarios) {
         await expect(page.locator('#replay-current')).toHaveText(clockText(media[1] + 7));
     });
 }
+
+for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+    test(`authorized kickoff starts once and restart returns to kickoff at ${size.width}×${size.height}`, async ({ page, baseURL }) => {
+        await page.setViewportSize(size);
+        await page.addInitScript(() => {
+            window.__VERIFIED_KICKOFF_REPLY__ = { kickoffSec: 90, kickoffDurationSec: 690,
+                replayArchiveRevision: 'r:11111111-1111-1111-1111-111111111111' };
+            window.__OVERLAY_REPLAY_MARKER__ = true;
+        });
+        await stubRealOverlayModules(page);
+        await stubReplayPlayback(page, 'allowed');
+        await stubYouTubeEmbed(page, { duration: 690 });
+        await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
+        await expect(page.locator('#overlay-video')).toHaveAttribute('src', /T3f9AjVhn9U/);
+        await page.locator('#replay-play').click();
+        await expect(page.locator('#replay-current')).toHaveText('1:30');
+        await expect(page.locator('#game-clock')).toHaveText('0:00');
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+        await page.locator('#replay-play').click();
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'play');
+        await page.locator('#replay-progress').fill('25');
+        await expect(page.locator('#replay-current')).toHaveText('2:52');
+        await page.locator('#replay-play').click();
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+        await expect(page.locator('#replay-current')).not.toHaveText('1:30');
+        await page.locator('#replay-restart').click();
+        await expect(page.locator('#replay-current')).toHaveText('1:30');
+    });
+}
