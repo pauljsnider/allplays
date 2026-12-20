@@ -3302,12 +3302,21 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
         await page.setViewportSize(size);
         if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
-        for (const action of [scoring.getByRole('link', { name: 'Jump to action' }), scoring.getByRole('button', { name: 'Share clip' })]) {
+        const mobileJump = scoring.getByRole('link', { name: 'Jump to action' });
+        const mobileShare = scoring.getByRole('button', { name: 'Share clip' });
+        for (const action of [mobileJump, mobileShare]) {
             await expectReplayTapTarget(action);
             expect((await action.boundingBox()).height).toBeGreaterThanOrEqual(44);
         }
+        await mobileShare.click();
+        expect(await page.evaluate(() => new URL(window.__ACTION_CLIP_SHARES__.at(-1).url).searchParams.get('actionMode'))).toBe('clip');
+        await mobileJump.click();
+        await expect(page.locator('#replay-current')).toHaveText('2:12');
+        await expect(page.locator('#replay-clip')).toBeHidden();
     }
     await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
+    await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     await expect(page.locator('#replay-current')).toHaveText('1:30');
     await scoring.getByRole('button', { name: 'Share clip' }).click();
