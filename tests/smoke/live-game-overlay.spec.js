@@ -3559,11 +3559,15 @@ for (const { label, clock, media, width, height } of referenceReplayScenarios) {
 for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
     test(`authorized kickoff starts once and restart returns to kickoff at ${size.width}×${size.height}`, async ({ page, baseURL }) => {
         await page.setViewportSize(size);
-        await page.addInitScript(() => {
+        await page.addInitScript(canonical => {
             window.__VERIFIED_KICKOFF_REPLY__ = { kickoffSec: 90, kickoffDurationSec: 690,
                 replayArchiveRevision: 'r:11111111-1111-1111-1111-111111111111' };
             window.__OVERLAY_REPLAY_MARKER__ = true;
-        });
+            if (canonical) window.__OVERLAY_ACTION_TEST_GAME__ = {
+                isPublicProjection: false, hasRecordedReplay: true, status: 'completed', liveStatus: 'completed',
+                replayArchiveRevision: 'r:11111111-1111-1111-1111-111111111111'
+            };
+        }, size.width < size.height);
         await stubRealOverlayModules(page);
         await stubReplayPlayback(page, 'allowed');
         await stubYouTubeEmbed(page, { duration: 690 });
