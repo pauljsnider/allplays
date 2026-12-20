@@ -828,6 +828,10 @@ function buildReplayCompatibilityReceipt({
   };
 }
 
+function normalizeReplayKickoff(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 86400 ? value : null;
+}
+
 function normalizeStoredReplayArchive(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   if (value.schemaVersion !== REPLAY_PRIVATE_SCHEMA_VERSION) return null;
@@ -858,6 +862,7 @@ function normalizeStoredReplayArchive(value) {
     protectedVideoIdHashes,
     ...(compactText(value.title, 120) ? { title: compactText(value.title, 120) } : {}),
     linkedBy: compactText(value.linkedBy, 128) || null,
+    kickoffSec: normalizeReplayKickoff(value.kickoffSec),
     revision,
     lastMutationId: compactText(value.lastMutationId, 128) || null,
     lastMutationHash: compactText(value.lastMutationHash, 128) || null
@@ -921,8 +926,8 @@ function canManageReplayArchive(access = {}) {
 
 function normalizeReplayManagementInput(data = {}) {
   const action = compactText(data.action, 16).toLowerCase();
-  if (!['read', 'set', 'remove'].includes(action)) {
-    const error = new Error('action must be read, set, or remove.');
+  if (!['read', 'set', 'remove', 'set-kickoff'].includes(action)) {
+    const error = new Error('action must be read, set, set-kickoff, or remove.');
     error.code = 'invalid-argument';
     throw error;
   }
@@ -938,6 +943,17 @@ function normalizeReplayManagementInput(data = {}) {
     const error = new Error('expectedRevision must be supplied (use null when no archive exists).');
     error.code = 'invalid-argument';
     throw error;
+  }
+  if (action === 'set-kickoff') {
+    input.kickoffSec = normalizeReplayKickoff(data.kickoffSec);
+    input.videoId = compactText(data.videoId, 32);
+    const durationSec = normalizeReplayKickoff(data.durationSec);
+    if (!input.expectedRevision || !isValidYouTubeVideoId(input.videoId) || input.kickoffSec === null ||
+      durationSec === null || input.kickoffSec >= durationSec) {
+      const error = new Error('Select the current replay and provide a verified kickoff within its video duration.');
+      error.code = 'invalid-argument';
+      throw error;
+    }
   }
   if (action === 'set') {
     const normalized = normalizeYouTubeReplayUrl(data.youtubeUrl || data.replayUrl || data.url);
@@ -961,7 +977,9 @@ function normalizeReplayManagementInput(data = {}) {
 function getReplayMutationHash(input = {}) {
   const payload = input.action === 'set'
     ? [input.action, input.teamId, input.gameId, input.replay?.videoId || '', input.title || '']
-    : [input.action, input.teamId, input.gameId];
+    : input.action === 'set-kickoff'
+      ? [input.action, input.teamId, input.gameId, input.videoId, input.kickoffSec]
+      : [input.action, input.teamId, input.gameId];
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
@@ -1279,7 +1297,7 @@ function serializeReplayManagementState(game = {}, archive = null) {
     hasRecordedReplay: state === 'ready',
     replayArchiveRevision: consistent ? normalized.revision : null,
     lastMutationId: consistent ? normalized.lastMutationId : null,
-    ...(replayVideo ? { replayVideo } : {})
+    ...(replayVideo ? { replayVideo, kickoffSec: normalized.kickoffSec } : {})
   };
 }
 
