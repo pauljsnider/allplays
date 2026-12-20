@@ -6584,6 +6584,26 @@ exports.manageGameReplayArchive = functions.https.onCall(async (data, context = 
       }
 
       const timestamp = admin.firestore.FieldValue.serverTimestamp();
+      if (input.action === 'set-kickoff') {
+        if (!lifecycle.isCompleted || archive?.state !== 'ready' || archive.videoId !== input.videoId) {
+          throw new functions.https.HttpsError('failed-precondition',
+            'Save kickoff against the current video of a completed replay.');
+        }
+        const kickoffUpdate = {
+          kickoffSec: input.kickoffSec,
+          kickoffVerifiedBy: uid,
+          kickoffVerifiedAt: timestamp,
+          revision: proposedRevision,
+          lastMutationId: input.mutationId,
+          lastMutationHash: mutationHash,
+          updatedAt: timestamp
+        };
+        transaction.set(archiveRef, kickoffUpdate, { merge: true });
+        transaction.set(gameRef, { replayArchiveRevision: proposedRevision, updatedAt: timestamp }, { merge: true });
+        return serializeReplayManagementState({ ...game, replayArchiveRevision: proposedRevision }, {
+          ...archive, ...kickoffUpdate
+        });
+      }
       const protectedIdentity = input.action === 'set'
         ? getReplayProtectedYouTubeIdentityRecord(input.replay.videoId)
         : null;
@@ -6974,7 +6994,9 @@ exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}
       tier: 'team-pass',
       hasRecordedReplay: true,
       replayArchiveRevision: resolvedRevision,
-      replayVideo
+      replayVideo,
+      ...(archive?.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
+        ? { kickoffSec: archive.kickoffSec } : {})
     };
   }
   const paywallEnabled = isRecordedReplayPaywallEnabled(game, team);
@@ -6987,7 +7009,9 @@ exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}
       tier: 'team-pass',
       hasRecordedReplay: true,
       replayArchiveRevision: resolvedRevision,
-      replayVideo
+      replayVideo,
+      ...(archive?.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
+        ? { kickoffSec: archive.kickoffSec } : {})
     };
   }
   const premiumConfigSnap = await firestore.doc('platformConfig/premium').get().catch(() => {
@@ -7043,7 +7067,9 @@ exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}
     tier: 'team-pass',
     hasRecordedReplay: true,
     replayArchiveRevision: resolvedRevision,
-    replayVideo
+    replayVideo,
+    ...(archive?.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
+      ? { kickoffSec: archive.kickoffSec } : {})
   };
 });
 
