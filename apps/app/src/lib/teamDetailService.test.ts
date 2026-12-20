@@ -1551,6 +1551,20 @@ describe('team detail bootstrap loading', () => {
     expect(dbMocks.getConfigs).not.toHaveBeenCalled();
   });
 
+  it('returns the authorized roster while the optional overview is pending (#5533)', async () => {
+    let finish!: (events: unknown[]) => void;
+    scheduleServiceMocks.loadTeamOverviewSchedule.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const onOverviewReady = vi.fn();
+    const model = await loadParentTeamDetailBootstrap('team-1', { uid: 'parent-1' } as any, { onOverviewReady });
+    await vi.waitFor(() => expect(scheduleServiceMocks.loadTeamOverviewSchedule).toHaveBeenCalled());
+    expect(model.players).toHaveLength(1);
+    expect(onOverviewReady).not.toHaveBeenCalled();
+    finish([]);
+    await vi.waitFor(() => expect(onOverviewReady).toHaveBeenCalledWith(model, {
+      upcomingEvents: [], recentResults: [], nextEvent: null
+    }));
+  });
+
   it('uses the bounded overview schedule during bootstrap without hydrating games', async () => {
     scheduleServiceMocks.loadTeamOverviewSchedule.mockResolvedValueOnce([
       {
