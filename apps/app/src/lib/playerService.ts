@@ -1,3 +1,4 @@
+import { playerActions } from './adapters/legacyPlayerReplay';
 import {
   collectRosterParentContacts,
   deleteAthleteProfileMediaByPath,
@@ -371,6 +372,8 @@ export type ParentPlayerGameEventRow = {
     clock: string;
     description: string;
     timestampMs: number;
+    highlightRole?: string;
+    replay?: Promise<{ play: string; share: string } | null>;
   }>;
 };
 
@@ -1306,6 +1309,7 @@ async function loadParentPlayerStatsDetailUncached(user: AuthUser, teamId: strin
     playerId,
     games: limitedGames,
     team,
+    configs: configRead.configs,
     diamondEventEvidenceByGameId,
     diamondReplayVisibility: access.isTeamStaff ? 'manager-internal' : 'public'
   });
@@ -1917,6 +1921,7 @@ async function loadPlayerGameEventRows({
   playerId,
   games,
   team,
+  configs,
   diamondEventEvidenceByGameId,
   diamondReplayVisibility
 }: {
@@ -1924,10 +1929,11 @@ async function loadPlayerGameEventRows({
   playerId: string;
   games: Record<string, any>[];
   team: LegacyTeamRecord | null;
+  configs: unknown[];
   diamondEventEvidenceByGameId: ReadonlyMap<string, DiamondPlayerEventEvidence>;
   diamondReplayVisibility: 'public' | 'manager-internal';
 }): Promise<{ rows: ParentPlayerGameEventRow[]; status: PlayerGameEventsLoadStatus }> {
-  const eventGroups = await mapInDiamondReadBatches(games.slice(0, 10), async (game) => {
+  const eventGroups = await mapInDiamondReadBatches(games, async (game) => {
     const gameId = String(game.id || '');
     if (!gameId) return { row: null, diamondStatus: null };
     let playerEvents: ParentPlayerGameEventRow['events'] = [];
@@ -1962,13 +1968,9 @@ async function loadPlayerGameEventRows({
         .slice(0, 12);
       diamondStatus = replay.complete ? 'complete' : playerEvents.length ? 'partial' : 'unavailable';
     } else {
-      const events = await getGameEvents(teamId, gameId, { limit: 100 }).catch(() => []);
-      playerEvents = (Array.isArray(events) ? events : [])
-        .filter((event) => isEventForPlayer(event, playerId))
-        .map(normalizePlayerGameEvent)
-        .filter((event): event is ParentPlayerGameEventRow['events'][number] => !!event)
-        .sort((a, b) => b.timestampMs - a.timestampMs)
-        .slice(0, 12);
+      const finalized = await getGameEvents(teamId, gameId, { limit: 200 }).catch(() => []);
+      const actions = await playerActions({ teamId, game, team, configs, playerId, finalized });
+      playerEvents = actions.map(normalizePlayerGameEvent).sort((a, b) => b.timestampMs - a.timestampMs);
     }
     if (!playerEvents.length) return { row: null, diamondStatus };
     const event = buildStatsEventFromGame(game, teamId, team, playerId);
@@ -1998,19 +2000,12 @@ async function loadPlayerGameEventRows({
   };
 }
 
-function isEventForPlayer(event: Record<string, any>, playerId: string) {
-  if (String(event?.playerId || event?.playerID || '') === playerId) return true;
-  if (Array.isArray(event?.playerIds) && event.playerIds.map(String).includes(playerId)) return true;
-  if (Array.isArray(event?.players) && event.players.some((player: any) => String(player?.id || player?.playerId || player) === playerId))
-    return true;
-  return false;
-}
-
-function normalizePlayerGameEvent(event: Record<string, any>): ParentPlayerGameEventRow['events'][number] | null {
-  const id = String(event?.id || event?.eventId || event?.timestamp?.seconds || Math.random()).trim();
-  const timestampMs = getTimestampMs(event?.timestamp || event?.createdAt || event?.time);
+function normalizePlayerGameEvent(event: Record<string, any>): ParentPlayerGameEventRow['events'][number] {
+  const timestampMs = event.createdAtMs || getTimestampMs(event.timestamp || event.createdAt || event.time);
   return {
-    id,
+    id: event.id,
+    highlightRole: event.highlightRole,
+    replay: event.replay,
     statKey: String(event?.statKey || event?.stat || event?.type || '').trim(),
     value: typeof event?.value === 'undefined' ? '' : event.value,
     period: String(event?.period || event?.quarter || event?.segment || '').trim(),
