@@ -250,7 +250,20 @@ describe('public-page-ux helpers', () => {
         });
         expect(playerTrend).toContain('Game-by-Game Production');
         expect(playerTrend).toContain('data-player-trend-stat="SHOTS"');
-        expect(playerTrend).toContain('Avg 2.0');
+        expect(playerTrend).toContain('Avg 2.0 / gm');
+        expect(playerTrend).not.toMatch(/<svg[\s\S]*Avg 2\.0[\s\S]*<\/svg>/);
+
+        const autoSelectedTrend = renderPlayerTrendChartMarkup({
+            perGameStats: [
+                { gameId: 'g1', date: new Date('2026-12-13T18:00:00Z'), opponent: 'Rams', stats: { assists: 0, goals: 1, shots: 4 } },
+                { gameId: 'g2', date: new Date('2026-12-19T18:00:00Z'), opponent: 'Wolfpack KC', stats: { assists: 0, goals: 0, shots: 3 } }
+            ],
+            statKeys: ['assists', 'goals', 'shots'],
+            selectedStat: '',
+            teamId: 't1'
+        });
+        expect(autoSelectedTrend).toContain('aria-label="Game by game shots trend chart"');
+        expect(autoSelectedTrend).toContain('Avg 3.5 / gm');
     });
 });
 
@@ -266,6 +279,25 @@ describe('public pages banner and layout contracts', () => {
         const html = readFileSync(new URL('../../team.html', import.meta.url), 'utf8');
         expect(html.indexOf('id="schedule-list"')).toBeLessThan(html.indexOf('id="team-performance-graphs"'));
         expect(html.indexOf('id="team-performance-graphs"')).toBeLessThan(html.indexOf('id="team-advanced-stats"'));
+    });
+
+    it('renders roster, overview, and graphs before awaiting secondary async tasks on team.html', () => {
+        const html = readFileSync(new URL('../../team.html', import.meta.url), 'utf8');
+        expect(html.indexOf('// Render Roster immediately using already-loaded players')).toBeLessThan(
+            html.indexOf('const scheduleTask = (async () => {')
+        );
+        expect(html.indexOf('renderTeamPerformanceGraphsSection(seasonFilterLabel);')).toBeLessThan(
+            html.indexOf('const scheduleTask = (async () => {')
+        );
+    });
+
+    it('renders player hero header before awaiting per-game stats on player.html and parallelizes legacy game reads on game.html', () => {
+        const playerHtml = readFileSync(new URL('../../player.html', import.meta.url), 'utf8');
+        expect(playerHtml.indexOf("document.getElementById('player-header').innerHTML =")).toBeLessThan(
+            playerHtml.indexOf('const managerStatLoad =')
+        );
+        const gameHtml = readFileSync(new URL('../../game.html', import.meta.url), 'utf8');
+        expect(gameHtml).toContain('const legacyParallelReads = !diamondGame');
     });
 
     it('prioritizes stats tabs and player trend chart ahead of advanced-stats on player.html and never pads blank overview cards', () => {

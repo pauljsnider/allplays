@@ -488,7 +488,7 @@
         import { normalizePublishedDiamondAiArtifact } from './js/diamond-ai-presentation.js?v=1';
         import { GAME_REPLAY_ARCHIVE_FIELDS, GAME_REPLAY_CLEAR_FIELDS, buildYouTubeReplayVideo, fingerprintGameReplayArchiveState, getGameReplayArchiveState, getGameReplayLifecycle, hasGameReplayArchiveEvidence, normalizeYouTubeReplayUrl } from './js/game-replay-video.js?v=3';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=2';
+        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=3';
 
         let currentUser = null;
         let canManageStatSheet = false;
@@ -2609,7 +2609,26 @@ Write the match report now:`, excludePlayingTime);
                 if (!publicPlayerStatsPath) {
                     throw new Error('The Diamond public stat head is unavailable.');
                 }
-                const statsSnapshot = await getDocs(collection(db, publicPlayerStatsPath));
+                const legacyParallelReads = !diamondGame
+                    ? await Promise.all([
+                        getDocs(collection(db, publicPlayerStatsPath)),
+                        canEditStats
+                            ? getTeamStatsForGame(teamId, gameId).catch((err) => {
+                                console.error('Error fetching team stats:', err);
+                                return {};
+                            })
+                            : Promise.resolve({}),
+                        getDocs(query(collection(db, `teams/${diamondReadTeamId}/statTrackerConfigs`)))
+                            .then((docSnap) => ({ ok: true, docSnap }), (error) => ({ ok: false, error })),
+                        !canEditStats
+                            ? getDocs(query(collection(db, `teams/${teamId}/games/${gameId}/events`), orderBy('timestamp', 'asc')))
+                                .then((snapshot) => ({ ok: true, snapshot }), (error) => ({ ok: false, error }))
+                            : Promise.resolve(null)
+                    ])
+                    : null;
+                const statsSnapshot = legacyParallelReads
+                    ? legacyParallelReads[0]
+                    : await getDocs(collection(db, publicPlayerStatsPath));
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
                 const statsMap = {};
                 const completeStatsMap = {};
@@ -2658,11 +2677,7 @@ Write the match report now:`, excludePlayingTime);
                 let managerTeamStatDocument = null;
                 let managerTeamStatLoadStatus = 'not-requested';
                 if (canEditStats && !diamondGame) {
-                    try {
-                        teamStats = await getTeamStatsForGame(teamId, gameId);
-                    } catch (err) {
-                        console.error('Error fetching team stats:', err);
-                    }
+                    teamStats = legacyParallelReads ? legacyParallelReads[1] : {};
                 }
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
 
@@ -2683,7 +2698,13 @@ Write the match report now:`, excludePlayingTime);
                 const configAttempts = diamondGame ? 2 : 1;
                 for (let attempt = 0; attempt < configAttempts; attempt += 1) {
                     try {
-                        const configDoc = await getDocs(query(collection(db, `teams/${diamondReadTeamId}/statTrackerConfigs`)));
+                        let configDoc;
+                        if (!diamondGame && legacyParallelReads) {
+                            if (!legacyParallelReads[2].ok) throw legacyParallelReads[2].error;
+                            configDoc = legacyParallelReads[2].docSnap;
+                        } else {
+                            configDoc = await getDocs(query(collection(db, `teams/${diamondReadTeamId}/statTrackerConfigs`)));
+                        }
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
                         const configs = configDoc.docs.map(d => ({ id: d.id, ...d.data() }));
                         if (diamondGame) {
@@ -3163,8 +3184,14 @@ Write the match report now:`, excludePlayingTime);
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
                         events = [...diamondReplay.events];
                     } else {
-                        const eventsQuery = query(collection(db, `teams/${teamId}/games/${gameId}/events`), orderBy('timestamp', 'asc'));
-                        const eventsSnapshot = await getDocs(eventsQuery);
+                        let eventsSnapshot;
+                        if (legacyParallelReads?.[3]) {
+                            if (!legacyParallelReads[3].ok) throw legacyParallelReads[3].error;
+                            eventsSnapshot = legacyParallelReads[3].snapshot;
+                        } else {
+                            const eventsQuery = query(collection(db, `teams/${teamId}/games/${gameId}/events`), orderBy('timestamp', 'asc'));
+                            eventsSnapshot = await getDocs(eventsQuery);
+                        }
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
                         events = eventsSnapshot.docs.map(doc => {
                             const data = doc.data();

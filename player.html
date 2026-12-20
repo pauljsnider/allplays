@@ -291,7 +291,7 @@
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=2';
+        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=3';
 
         let currentUser = null;
         let currentPlayer = null; // Store for modal access
@@ -949,14 +949,28 @@
                     getGames(teamId)
                 ]);
                 if (!isCurrentLoad()) return;
+                const player = players.find(p => p.id === playerId);
+                if (!player) {
+                    document.querySelector('main').innerHTML = '<div class="text-center py-12 text-red-500">Player not found</div>';
+                    return;
+                }
                 const scheduledDiamondGames = games.filter((game) => (
                     isDiamondV2Game(game)
                     && getDiamondPublicPlayerStatsCollectionPath({ teamId, gameId: game.id, game })
                 ));
-                const initialConfigLoad = await (scheduledDiamondGames.length > 0
-                    ? loadRawDiamondStatConfigs(teamId).then(({ configs }) => ({ configs, error: null }))
-                    : getConfigs(teamId).then((configs) => ({ configs, error: null })))
-                    .catch((error) => ({ configs: null, error }));
+                const prefetchedPublicGameDataPromise = (!currentUser && scheduledDiamondGames.length === 0)
+                    ? loadPlayerGameData(teamId, games, playerId, player.name, {
+                        requestManagerStats: false,
+                        profilePlayerId: player.id
+                    })
+                    : null;
+                const [initialConfigLoad, rawRosterFieldDefs] = await Promise.all([
+                    (scheduledDiamondGames.length > 0
+                        ? loadRawDiamondStatConfigs(teamId).then(({ configs }) => ({ configs, error: null }))
+                        : getConfigs(teamId).then((configs) => ({ configs, error: null })))
+                        .catch((error) => ({ configs: null, error })),
+                    getRosterFieldDefinitions(teamId, team)
+                ]);
                 if (!isCurrentLoad()) return;
                 let configs = initialConfigLoad.configs;
                 let diamondConfigResolution = configs
@@ -992,18 +1006,11 @@
                         visibility: 'public'
                     })
                     : [];
-                const loadedRosterFieldDefinitions = normalizeRosterFieldDefinitions(
-                    await getRosterFieldDefinitions(teamId, team)
-                );
+                const loadedRosterFieldDefinitions = normalizeRosterFieldDefinitions(rawRosterFieldDefs);
                 if (!isCurrentLoad()) return;
                 currentDiamondPlayerStatCatalog = diamondStatCatalog;
                 rosterFieldDefinitions = loadedRosterFieldDefinitions;
 
-                const player = players.find(p => p.id === playerId);
-                if (!player) {
-                    document.querySelector('main').innerHTML = '<div class="text-center py-12 text-red-500">Player not found</div>';
-                    return;
-                }
                 currentTeamId = teamId;
                 currentTeam = team;
                 currentPlayer = player; // Store global
@@ -1058,6 +1065,93 @@
                     }
                 }
 
+                // Paint breadcrumbs and player hero header immediately before per-game stats finish
+                const requestedGame = gameId ? games.find((entry) => entry.id === gameId) : null;
+                document.getElementById('back-link').href = `team.html#teamId=${teamId}`;
+                const gameBreadcrumbEl = document.getElementById('player-game-breadcrumb');
+                if (gameBreadcrumbEl) {
+                    if (gameId && requestedGame) {
+                        gameBreadcrumbEl.innerHTML = `
+                            <span aria-hidden="true">/</span>
+                            <a href="game.html#teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(requestedGame.id)}"
+                               class="text-primary-600 hover:text-primary-700 font-semibold transition">
+                                vs. ${escapeHtml(requestedGame.opponent || 'Match Report')}
+                            </a>
+                        `;
+                        gameBreadcrumbEl.classList.remove('hidden');
+                        gameBreadcrumbEl.classList.add('inline-flex');
+                    } else {
+                        gameBreadcrumbEl.innerHTML = '';
+                        gameBreadcrumbEl.classList.add('hidden');
+                        gameBreadcrumbEl.classList.remove('inline-flex');
+                    }
+                }
+
+                const rosterProfileFields = getVisibleRosterFieldValues(team, player, getRosterFieldAccess(player));
+                const rosterProfileFieldsHtml = rosterProfileFields.length > 0 ? `
+                    <div class="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-left">
+                        ${rosterProfileFields.map(({ field, value }) => `
+                            <div class="rounded-xl border border-gray-200 bg-white/90 px-4 py-3">
+                                <div class="text-xs font-semibold uppercase tracking-wide text-gray-500">${escapeHtml(field.label)}</div>
+                                <div class="mt-1 text-sm font-medium text-gray-900">${escapeHtml(String(value))}</div>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : '';
+
+                const playerNumberClean = String(player.number ?? '').trim();
+                const hasPlayerNumber = Boolean(playerNumberClean && playerNumberClean !== '-');
+                const playerHeroAvatar = player.photoUrl
+                    ? `<span class="inline-flex h-24 w-24 md:h-28 md:w-28 rounded-full bg-gray-100 overflow-hidden ring-4 ring-white shadow-lg flex-shrink-0"><img decoding="async" src="${escapeHtml(player.photoUrl)}" alt="${escapeHtml(player.name)}" class="w-full h-full object-cover"></span>`
+                    : `<span class="inline-flex h-24 w-24 md:h-28 md:w-28 rounded-full bg-gradient-to-br from-primary-600 to-primary-800 text-white ring-4 ring-white shadow-lg items-center justify-center font-bold text-3xl md:text-4xl flex-shrink-0" aria-hidden="true">${escapeHtml(getInitials(player.name, '?'))}</span>`;
+
+                document.getElementById('player-header').innerHTML = `
+                    <div class="relative">
+                        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
+                            <div class="flex flex-col sm:flex-row items-center sm:items-center gap-5 text-center sm:text-left">
+                                ${playerHeroAvatar}
+                                <div>
+                                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1.5">
+                                        <span class="ap-eyebrow text-xs font-bold text-primary-600">Player Profile</span>
+                                        <span class="text-gray-300" aria-hidden="true">·</span>
+                                        <a href="team.html#teamId=${encodeURIComponent(teamId)}" class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-primary-100 text-primary-800 hover:bg-primary-200 transition">${escapeHtml(team.name)}</a>
+                                        ${player.position ? `<span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-white border border-gray-200 text-gray-700">${escapeHtml(player.position)}</span>` : ''}
+                                    </div>
+                                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-3">
+                                        <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight text-gray-900">${escapeHtml(player.name)}</h1>
+                                        ${hasPlayerNumber ? `
+                                            <span class="inline-flex items-center gap-1 px-3.5 py-1 bg-gradient-to-br from-primary-100 to-primary-200 rounded-xl border border-primary-300 shadow-sm">
+                                                <span class="text-xs font-bold text-primary-700 uppercase">#</span>
+                                                <span class="text-2xl font-mono font-extrabold text-primary-700">${escapeHtml(playerNumberClean)}</span>
+                                            </span>
+                                        ` : ''}
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center justify-center md:justify-end gap-2.5">
+                                <div id="edit-btn-container" class="hidden">
+                                     <button id="open-edit-modal" class="inline-flex items-center gap-2 text-sm bg-white hover:bg-gray-50 text-gray-700 px-4 py-2.5 rounded-xl border border-gray-200 shadow-sm transition font-semibold">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
+                                        Edit Profile
+                                     </button>
+                                </div>
+                                <div id="player-share-action" class="hidden">
+                                    <button id="share-player-page" type="button" class="inline-flex items-center justify-center gap-2 rounded-xl border border-primary-200 bg-white px-4 py-2.5 text-sm font-semibold text-primary-700 shadow-sm transition hover:border-primary-300 hover:bg-primary-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-wait disabled:opacity-60">
+                                        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.887 12.938 9 12.482 9 12s-.113-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6 6.632-3.316m0 0a3 3 0 105.368-2.684 3 3 0 00-5.368 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"></path>
+                                        </svg>
+                                        Share player page
+                                    </button>
+                                    <p id="player-share-status" class="mt-1 min-h-4 text-xs font-medium text-gray-500 text-right" aria-live="polite"></p>
+                                </div>
+                            </div>
+                        </div>
+                        ${rosterProfileFieldsHtml}
+                    </div>
+                `;
+                configurePublicPlayerShare({ team, player, teamId, playerId, gameId });
+
                 // Build per-game stats across all games
                 const perGameStats = [];
                 let gamesPlayed = 0;
@@ -1072,10 +1166,12 @@
                 let eventsLoadIncomplete = false;
                 let totalTimeMs = 0;
                 let gamesWithTime = 0;
-                const managerStatLoad = await loadPlayerGameData(teamId, games, playerId, player.name, {
-                    requestManagerStats: canViewManagerStats,
-                    profilePlayerId: player.id
-                });
+                const managerStatLoad = prefetchedPublicGameDataPromise
+                    ? await prefetchedPublicGameDataPromise
+                    : await loadPlayerGameData(teamId, games, playerId, player.name, {
+                        requestManagerStats: canViewManagerStats,
+                        profilePlayerId: player.id
+                    });
                 if (!isCurrentLoad()) return;
                 const gameLoadResults = managerStatLoad.results;
                 const statVisibility = managerStatLoad.statVisibility;
@@ -1200,99 +1296,12 @@
                     seasonCompleteStatsByPlayerId = legacySeasonStatsByPlayerId;
                 }
 
-                // Choose a primary game for back link and insights. Honor a requested game
+                // Choose a primary game for insights. Honor a requested game
                 // even when the player has a filtered DNP/zero-stat entry for that game.
-                const requestedGame = gameId ? games.find((entry) => entry.id === gameId) : null;
                 const selectedGameId = requestedGame
                     ? requestedGame.id
                     : ([...perGameStats].sort((a, b) => b.date - a.date)[0]?.gameId || games[0]?.id || null);
                 const selectedGame = games.find((entry) => entry.id === selectedGameId) || null;
-                // Set back-link href to team page (fallback navigation when banner not shown)
-                document.getElementById('back-link').href = `team.html#teamId=${teamId}`;
-                const gameBreadcrumbEl = document.getElementById('player-game-breadcrumb');
-                if (gameBreadcrumbEl) {
-                    if (gameId && selectedGame) {
-                        gameBreadcrumbEl.innerHTML = `
-                            <span aria-hidden="true">/</span>
-                            <a href="game.html#teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(selectedGame.id)}"
-                               class="text-primary-600 hover:text-primary-700 font-semibold transition">
-                                vs. ${escapeHtml(selectedGame.opponent || 'Match Report')}
-                            </a>
-                        `;
-                        gameBreadcrumbEl.classList.remove('hidden');
-                        gameBreadcrumbEl.classList.add('inline-flex');
-                    } else {
-                        gameBreadcrumbEl.innerHTML = '';
-                        gameBreadcrumbEl.classList.add('hidden');
-                        gameBreadcrumbEl.classList.remove('inline-flex');
-                    }
-                }
-
-                const rosterProfileFields = getVisibleRosterFieldValues(team, player, getRosterFieldAccess(player));
-                const rosterProfileFieldsHtml = rosterProfileFields.length > 0 ? `
-                    <div class="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-left">
-                        ${rosterProfileFields.map(({ field, value }) => `
-                            <div class="rounded-xl border border-gray-200 bg-white/90 px-4 py-3">
-                                <div class="text-xs font-semibold uppercase tracking-wide text-gray-500">${escapeHtml(field.label)}</div>
-                                <div class="mt-1 text-sm font-medium text-gray-900">${escapeHtml(String(value))}</div>
-                            </div>
-                        `).join('')}
-                    </div>
-                ` : '';
-
-                const playerNumberClean = String(player.number ?? '').trim();
-                const hasPlayerNumber = Boolean(playerNumberClean && playerNumberClean !== '-');
-                const playerHeroAvatar = player.photoUrl
-                    ? `<span class="inline-flex h-24 w-24 md:h-28 md:w-28 rounded-full bg-gray-100 overflow-hidden ring-4 ring-white shadow-lg flex-shrink-0"><img decoding="async" src="${escapeHtml(player.photoUrl)}" alt="${escapeHtml(player.name)}" class="w-full h-full object-cover"></span>`
-                    : `<span class="inline-flex h-24 w-24 md:h-28 md:w-28 rounded-full bg-gradient-to-br from-primary-600 to-primary-800 text-white ring-4 ring-white shadow-lg items-center justify-center font-bold text-3xl md:text-4xl flex-shrink-0" aria-hidden="true">${escapeHtml(getInitials(player.name, '?'))}</span>`;
-
-                // Render Player Header inside Hero Banner
-                document.getElementById('player-header').innerHTML = `
-                    <div class="relative">
-                        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
-                            <div class="flex flex-col sm:flex-row items-center sm:items-center gap-5 text-center sm:text-left">
-                                ${playerHeroAvatar}
-                                <div>
-                                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2 mb-1.5">
-                                        <span class="ap-eyebrow text-xs font-bold text-primary-600">Player Profile</span>
-                                        <span class="text-gray-300" aria-hidden="true">·</span>
-                                        <a href="team.html#teamId=${encodeURIComponent(teamId)}" class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-primary-100 text-primary-800 hover:bg-primary-200 transition">${escapeHtml(team.name)}</a>
-                                        ${player.position ? `<span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-white border border-gray-200 text-gray-700">${escapeHtml(player.position)}</span>` : ''}
-                                    </div>
-                                    <div class="flex flex-wrap items-center justify-center sm:justify-start gap-3">
-                                        <h1 class="text-3xl md:text-5xl font-extrabold tracking-tight text-gray-900">${escapeHtml(player.name)}</h1>
-                                        ${hasPlayerNumber ? `
-                                            <span class="inline-flex items-center gap-1 px-3.5 py-1 bg-gradient-to-br from-primary-100 to-primary-200 rounded-xl border border-primary-300 shadow-sm">
-                                                <span class="text-xs font-bold text-primary-700 uppercase">#</span>
-                                                <span class="text-2xl font-mono font-extrabold text-primary-700">${escapeHtml(playerNumberClean)}</span>
-                                            </span>
-                                        ` : ''}
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="flex flex-wrap items-center justify-center md:justify-end gap-2.5">
-                                <div id="edit-btn-container" class="hidden">
-                                     <button id="open-edit-modal" class="inline-flex items-center gap-2 text-sm bg-white hover:bg-gray-50 text-gray-700 px-4 py-2.5 rounded-xl border border-gray-200 shadow-sm transition font-semibold">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg>
-                                        Edit Profile
-                                     </button>
-                                </div>
-                                <div id="player-share-action" class="hidden">
-                                    <button id="share-player-page" type="button" class="inline-flex items-center justify-center gap-2 rounded-xl border border-primary-200 bg-white px-4 py-2.5 text-sm font-semibold text-primary-700 shadow-sm transition hover:border-primary-300 hover:bg-primary-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 disabled:cursor-wait disabled:opacity-60">
-                                        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.887 12.938 9 12.482 9 12s-.113-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6 6.632-3.316m0 0a3 3 0 105.368-2.684 3 3 0 00-5.368 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"></path>
-                                        </svg>
-                                        Share player page
-                                    </button>
-                                    <p id="player-share-status" class="mt-1 min-h-4 text-xs font-medium text-gray-500 text-right" aria-live="polite"></p>
-                                </div>
-                            </div>
-                        </div>
-                        ${rosterProfileFieldsHtml}
-                    </div>
-                `;
-                configurePublicPlayerShare({ team, player, teamId, playerId, gameId });
 
                 // Calculate key stats for overview
                 const hasDiamondStats = diamondGames.length > 0;
@@ -1425,7 +1434,7 @@
                             btn.addEventListener('click', () => renderTrendChart(btn.dataset.playerTrendStat || ''));
                         });
                     };
-                    renderTrendChart(statKeys[0] || '');
+                    renderTrendChart('');
                 }
 
                 if (gameId && selectedGame) {
