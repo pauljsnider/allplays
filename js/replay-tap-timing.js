@@ -75,7 +75,8 @@ export function createTapReplayTiming({ events = [], timing } = {}) {
         .filter(row => row.ms !== null)
         .sort((a, b) => a.ms - b.ms)[0];
     const startSec = usable && start ? (start.ms - startedAtMs) / 1000 : null;
-    const gameStartSec = startSec !== null && startSec >= 0 && startSec < durationSec
+    // A gap or trim breaks the single offset: do not auto-seek to kickoff.
+    const gameStartSec = !hasGap && startSec !== null && startSec >= 0 && startSec < durationSec
         ? Math.max(0, startSec - GAME_START_LEAD_SEC) : null;
 
     return { resolveEvent, gameStartSec };

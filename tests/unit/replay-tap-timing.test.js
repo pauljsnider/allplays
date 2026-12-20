@@ -72,14 +72,16 @@ describe('one-offset replay timing (tap time - stream start)', () => {
         expect(timing.resolveEvent('late').status).toBe('not_recorded');
     });
 
-    it('does not link playably when the stream span and video length disagree (gap or trim)', () => {
+    it('does not link playably or auto-seek kickoff when the stream span and video length disagree (gap or trim)', () => {
         const timing = createTapReplayTiming({
-            events: [stat({ id: 'goal', createdAtMs: DEC19_START_MS + 1800 * 1000 })],
+            events: [stat({ id: 'goal', createdAtMs: DEC19_START_MS + 1800 * 1000 }),
+                { id: 'start', type: 'game_log', description: 'Game started', createdAtMs: DEC19_START_MS + 300 * 1000 }],
             timing: { startedAtMs: DEC19_START_MS, endedAtMs: DEC19_START_MS + 3700 * 1000, durationSec: 3600 }
         });
         const result = timing.resolveEvent('goal');
         expect(result.status).toBe('search_window');
         expect(result.startSec).toBeNull();
+        expect(timing.gameStartSec).toBeNull();
     });
 
     it('treats several scoring rows sharing one millisecond as lost tap times', () => {

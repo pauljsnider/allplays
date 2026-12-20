@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const {
-  YOUTUBE_START_CORRECTION_SEC, buildReplayTiming, fetchYouTubeReplayTiming, isReplayTimingCurrent, parseIsoDurationSec,
+  PENDING_RETRY_MS, YOUTUBE_START_CORRECTION_SEC, buildReplayTiming, fetchYouTubeReplayTiming, isReplayTimingCurrent, parseIsoDurationSec,
   replayVideoKey, serializeReplayTiming
 } = require('../replay-tap-timing-core.cjs');
 
@@ -57,4 +57,34 @@ test('fetches only liveStreamingDetails and contentDetails for one valid ID', as
   await assert.rejects(fetchYouTubeReplayTiming('tVB76bSJy9c', {
     apiKey: 'k', fetchImpl: async () => ({ ok: false, status: 403 })
   }), /403/);
+});
+
+test('a stream still live or processing is retried, then stored once finished', async () => {
+  const now = Date.parse('2026-12-19T15:00:00Z');
+  const live = buildReplayTiming('tVB76bSJy9c', {
+    id: 'tVB76bSJy9c',
+    liveStreamingDetails: { actualStartTime: '2026-12-19T14:16:20Z' },
+    contentDetails: { duration: 'P0D' }
+  }, now);
+  assert.equal(live.status, 'pending');
+  assert.equal(live.checkedAtMs, now);
+  assert.equal(serializeReplayTiming(live), null);
+  assert.ok(isReplayTimingCurrent(live, 'tVB76bSJy9c', now + PENDING_RETRY_MS - 1));
+  assert.ok(!isReplayTimingCurrent(live, 'tVB76bSJy9c', now + PENDING_RETRY_MS));
+
+  const finished = await fetchYouTubeReplayTiming('tVB76bSJy9c', {
+    apiKey: 'k', nowMs: now + PENDING_RETRY_MS,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ items: [liveItem] }) })
+  });
+  assert.equal(finished.status, 'ready');
+  assert.ok(isReplayTimingCurrent(finished, 'tVB76bSJy9c', now + 10 * PENDING_RETRY_MS));
+});
+
+test('a video YouTube does not return is retried rather than stored as unavailable', async () => {
+  const now = Date.parse('2026-12-19T15:00:00Z');
+  const missing = await fetchYouTubeReplayTiming('tVB76bSJy9c', {
+    apiKey: 'k', nowMs: now, fetchImpl: async () => ({ ok: true, json: async () => ({ items: [] }) })
+  });
+  assert.equal(missing.status, 'pending');
+  assert.ok(!isReplayTimingCurrent(missing, 'tVB76bSJy9c', now + PENDING_RETRY_MS));
 });

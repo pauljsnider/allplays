@@ -1465,7 +1465,10 @@ async function ensureReplayTiming(source, videoId) {
     try {
         const key = await replayVideoKey(videoId);
         if (!key) return;
-        if (source.game?.replayTiming?.videoKey !== key && uiState.teamId && uiState.gameId) {
+        const stored = source.game?.replayTiming;
+        // Only a ready result for this video skips the server; pending or
+        // unavailable results are re-checked there (it rate-limits retries).
+        if ((stored?.videoKey !== key || stored?.status !== 'ready') && uiState.teamId && uiState.gameId) {
             const timing = await syncReplayTiming({ teamId: uiState.teamId, gameId: uiState.gameId });
             if (timing?.videoKey === key) source.game = { ...source.game, replayTiming: timing };
         }
