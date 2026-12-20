@@ -36,7 +36,8 @@ async function resolveGame(source, ids, deps) {
     if (replayTiming?.videoKey !== activeVideoKey || replayTiming.status !== 'ready') {
         replayTiming = await (deps.sync || syncReplayTiming)(ids);
     }
-    return createOverlayReplayActions({ ...source, game: { ...game, replayTiming }, activeVideoKey });
+    const actions = createOverlayReplayActions({ ...source, game: { ...game, replayTiming }, activeVideoKey });
+    return actions && { ...actions, poster: `https://i.ytimg.com/vi/${playback.videoId}/mqdefault.jpg` };
 }
 
 function links(actions, ids, action, href) {
@@ -46,7 +47,7 @@ function links(actions, ids, action, href) {
     const params = { ...ids, action, actionRev: actions.actionRev, replayRev: actions.revision };
     const play = buildReplayActionUrl(href, params);
     const share = buildReplayActionUrl(href, { ...params, mode: 'clip' });
-    return play && share ? { play, share } : null;
+    return play && share ? { play, share, poster: actions.poster } : null;
 }
 
 // Reconcile only the display list. The overlay hashes the entire sequence,
@@ -164,4 +165,30 @@ export async function playerActions({ teamId, game, team, configs, playerId, fin
         rows.push(row);
     }
     return rows;
+}
+
+// Reuse the action promises so the gallery never requests playback or timing again.
+export async function playerHighlightPreviews(games) {
+    const candidates = games.flatMap(({ gameId, gameLabel, gameDate, events }) =>
+        events.filter(event => event.replay).map(async event => {
+            const links = await event.replay;
+            if (!links) return null;
+            const stat = String(event.statKey || event.stat || event.type || '').trim();
+            const defense = /^(blk|block)s?$/i.test(stat) ? 'Block' : /^(stl|steal)s?$/i.test(stat) ? 'Steal' : null;
+            const role = !event.highlightRole ? defense || (/^reb(ound)?s?$/i.test(stat) ? 'Rebound' : stat || 'Play') :
+                event.highlightRole === 'Assist' ? 'Assist' :
+                event.type === 'goal' || /^goals?$/i.test(stat) ? 'Goal' :
+                /^(pts|points)$/i.test(stat) ? 'Basket' : 'Score';
+            return {
+                ...links, role, gameLabel, gameDate, preferred: Boolean(event.highlightRole || defense),
+                key: JSON.stringify([gameId, event.id]),
+                clock: [event.period, event.clock || event.gameTime].filter(Boolean).join(' '),
+                time: event.timestampMs || event.createdAtMs || event.timestamp?.toMillis?.() ||
+                    event.timestamp?.seconds * 1000 || Number(event.timestamp) || 0
+            };
+        })
+    );
+    const playable = (await Promise.all(candidates)).filter(Boolean)
+        .sort((a, b) => Number(b.preferred) - Number(a.preferred) || b.time - a.time);
+    return [...new Map(playable.map(item => [item.key, item])).values()];
 }

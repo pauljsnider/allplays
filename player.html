@@ -99,52 +99,82 @@
         </section>
 
         <section class="bg-gradient-to-br from-gray-50 to-gray-100 py-8 md:py-10 border-b border-gray-200">
-            <div class="container mx-auto px-4 space-y-8">
-                <!-- Selected Game Insights -->
-                <div id="player-game-insights-section" class="hidden">
-                    <div class="bg-white rounded-2xl ap-card-shadow border-2 border-primary-200 overflow-hidden">
-                        <div class="p-6 md:p-8">
-                            <div class="flex items-center gap-3 mb-5">
-                                <div class="h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
-                                <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Post-game insights</h2>
+            <div class="container max-w-6xl mx-auto px-4 space-y-5 md:space-y-6">
+                <!-- Public Game-by-Game Production Chart -->
+                <section id="player-trend-chart-section" class="hidden"></section>
+
+                <!-- Advanced Stats Section (Premium Feature Preview) -->
+                <div>
+                    <div
+                        class="relative bg-gradient-to-br from-primary-50 via-white to-primary-50 rounded-2xl ap-card-shadow border border-primary-200 overflow-hidden">
+                        <div class="p-4 md:p-6">
+                            <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+                                <h2 class="text-xl md:text-2xl font-bold text-gray-900">Advanced Performance Analytics</h2>
+                                <span
+                                    class="inline-flex shrink-0 items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-amber-400 to-amber-500 text-white shadow-lg">
+                                    <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
+                                        <path
+                                            d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z">
+                                        </path>
+                                    </svg>
+                                    Premium
+                                </span>
                             </div>
-                            <div id="player-game-insights-body" class="space-y-3"></div>
+
+                            <div id="advanced-stats" class="space-y-6">
+                                <!-- Advanced stats will be rendered here -->
+                                <div class="text-center py-8 text-gray-500">
+                                    <svg class="w-16 h-16 text-primary-300 mx-auto mb-4" fill="none" stroke="currentColor"
+                                        viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z">
+                                        </path>
+                                    </svg>
+                                    <p class="text-lg font-medium">Advanced analytics loading...</p>
+                                </div>
+                            </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- Public Game-by-Game Production Chart -->
-                <section id="player-trend-chart-section" class="hidden"></section>
+                <div id="content-clips" class="rounded-2xl border border-gray-200 bg-white p-4 md:p-6 text-gray-900 ap-card-shadow">
+                    <section aria-label="Videos">
+                        <div class="mb-3 flex items-center justify-between gap-2" id="highlights-heading">
+                            <h2 class="text-xl md:text-2xl font-bold text-gray-900">Videos</h2>
+                        </div>
+                        <div id="player-highlights" role="status" class="text-sm text-gray-600">Loading highlights…</div>
+                    </section>
+                    <details class="mt-3 border-t border-gray-200">
+                        <summary class="cursor-pointer py-3 text-sm font-bold text-gray-800">Saved Clips</summary>
+                        <div id="saved-clips" class="text-sm text-gray-600">Loading saved clips…</div>
+                    </details>
+                </div>
 
                 <!-- Stats Tabs -->
                 <div>
                     <div class="bg-white rounded-2xl ap-card-shadow border border-gray-200 overflow-hidden">
                         <div class="border-b border-gray-200 bg-gradient-to-r from-gray-50 to-white">
-                            <div class="flex gap-2 p-4 overflow-x-auto">
+                            <div class="grid grid-cols-3 gap-1 p-2 sm:flex sm:gap-2">
                                 <button id="tab-games"
-                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
+                                    class="tab-btn min-h-11 px-1 sm:px-4 py-2 rounded-lg text-sm sm:text-base font-semibold transition">
                                     Game Stats
                                 </button>
                                 <button id="tab-season"
-                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
+                                    class="tab-btn min-h-11 px-1 sm:px-4 py-2 rounded-lg text-sm sm:text-base font-semibold transition">
                                     Season Averages
                                 </button>
                                 <button id="tab-events"
-                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
+                                    class="tab-btn min-h-11 px-1 sm:px-4 py-2 rounded-lg text-sm sm:text-base font-semibold transition">
                                     Game Events
                                 </button>
-                                <button id="tab-clips"
-                                    class="tab-btn px-4 py-2 rounded-lg font-medium transition whitespace-nowrap">
-                                    Video Clips
-                                </button>
                                 <button id="diamond-player-stats-export-btn" type="button"
-                                    class="hidden ml-auto px-4 py-2 rounded-lg border border-primary-200 bg-primary-50 text-primary-700 hover:bg-primary-100 font-semibold whitespace-nowrap">
+                                    class="hidden col-span-3 sm:ml-auto px-4 py-2 rounded-lg border border-primary-200 bg-primary-50 text-primary-700 hover:bg-primary-100 font-semibold whitespace-nowrap">
                                     Export stats CSV
                                 </button>
                             </div>
                         </div>
 
-                        <div class="p-6">
+                        <div class="p-4 md:p-6">
                             <!-- Game Stats Tab -->
                             <div id="content-games" class="tab-content">
                                 <div id="game-stats" class="space-y-4">
@@ -166,57 +196,19 @@
                                 </div>
                             </div>
 
-                            <!-- Video Clips Tab -->
-                            <div id="content-clips" class="tab-content hidden">
-                                <div class="text-center py-10 px-4 border border-dashed border-gray-300 rounded-xl bg-gray-50">
-                                    <svg class="w-14 h-14 text-primary-300 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"></path>
-                                    </svg>
-                                    <h3 class="text-lg font-semibold text-gray-900 mb-2">No video clips yet</h3>
-                                    <p class="text-sm text-gray-600 max-w-md mx-auto">
-                                        Player clips will appear here after scored streamed games are processed.
-                                    </p>
-                                </div>
-                            </div>
                         </div>
                     </div>
                 </div>
 
-                <!-- Advanced Stats Section (Premium Feature Preview) -->
-                <div>
-                    <div
-                        class="relative bg-gradient-to-br from-primary-50 via-white to-primary-50 rounded-2xl ap-card-shadow border border-primary-200 overflow-hidden">
-                        <!-- Premium Badge -->
-                        <div class="absolute top-4 right-4 z-10">
-                            <span
-                                class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-amber-400 to-amber-500 text-white shadow-lg">
-                                <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-                                    <path
-                                        d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z">
-                                    </path>
-                                </svg>
-                                Premium
-                            </span>
-                        </div>
-
+                <!-- Selected Game Insights -->
+                <div id="player-game-insights-section" class="hidden">
+                    <div class="bg-white rounded-2xl ap-card-shadow border-2 border-primary-200 overflow-hidden">
                         <div class="p-6 md:p-8">
-                            <div class="flex items-center gap-3 mb-6">
+                            <div class="flex items-center gap-3 mb-5">
                                 <div class="h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
-                                <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Advanced Performance Analytics</h2>
+                                <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Post-game insights</h2>
                             </div>
-
-                            <div id="advanced-stats" class="space-y-6">
-                                <!-- Advanced stats will be rendered here -->
-                                <div class="text-center py-8 text-gray-500">
-                                    <svg class="w-16 h-16 text-primary-300 mx-auto mb-4" fill="none" stroke="currentColor"
-                                        viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z">
-                                        </path>
-                                    </svg>
-                                    <p class="text-lg font-medium">Advanced analytics loading...</p>
-                                </div>
-                            </div>
+                            <div id="player-game-insights-body" class="space-y-3"></div>
                         </div>
                     </div>
                 </div>
@@ -273,7 +265,7 @@
     </div>
 
     <script type="module">
-        import { playerActions, sharePlayerClip } from './js/player-replay.js?v=2';
+        import { playerActions, playerHighlightPreviews, sharePlayerClip } from './js/player-replay.js?v=4';
         import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433218';
         import { collectRosterProfileValues, getRosterProfileValues, normalizeRosterFieldDefinitions, renderRosterProfileFields, validateRosterProfileValues } from './js/roster-profile-fields.js?v=2';
         import { generatePlayerGameInsights } from './js/post-game-insights.js?v=3';
@@ -437,7 +429,7 @@
         renderFooter(document.getElementById('footer-container'));
 
         // Tab switching
-        const tabs = ['games', 'season', 'events', 'clips'];
+        const tabs = ['games', 'season', 'events'];
         tabs.forEach(tab => {
             document.getElementById(`tab-${tab}`).addEventListener('click', () => {
                 tabs.forEach(t => {
@@ -616,9 +608,83 @@
             `;
         }
 
+        async function renderHighlightGallery(results, isCurrentLoad) {
+            const container = document.getElementById('player-highlights');
+            const clips = await playerHighlightPreviews(results.filter(row => !row.diamondGame && row.playerGameStats).map(row => ({
+                gameId: row.gameId,
+                gameLabel: `vs. ${row.game.opponent || 'Opponent'}`,
+                gameDate: row.playerGameStats.date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }),
+                events: row.events
+            })));
+            if (!isCurrentLoad() || !container.isConnected) return;
+            if (!clips.length) {
+                container.textContent = 'No playable videos yet. Check Game Events for tracked plays.';
+                return;
+            }
+            container.removeAttribute('role');
+            container.innerHTML = `<div class="grid grid-cols-1 gap-3 lg:grid-cols-2"></div>`;
+            const grid = container.firstElementChild;
+            function showClips(expanded) {
+                const cards = clips.slice(0, expanded ? clips.length : 5).map((clip, index) => {
+                    const label = `${clip.role} ${clip.gameLabel}`;
+                    return `
+                        <article class="relative overflow-hidden rounded-xl border border-gray-200 bg-white min-w-0 self-start ${index && !expanded ? 'w-[85%] shrink-0 snap-start lg:w-full' : ''}">
+                            <a class="${index ? 'flex items-stretch' : 'block'}" href="${escapeHtml(clip.play)}"
+                               aria-label="${escapeHtml(`Play ${label} ${clip.clock} ${clip.gameDate}`)}">
+                                <div class="relative grid shrink-0 place-items-center overflow-hidden bg-slate-800 ${index ? 'w-1/3' : 'aspect-video max-h-64 w-full'}">
+                                    <img src="${escapeHtml(clip.poster)}" alt="" referrerpolicy="no-referrer" loading="lazy"
+                                         class="absolute inset-0 h-full w-full object-cover opacity-80">
+                                    <span class="relative grid place-items-center rounded-full bg-white text-gray-900 shadow ${index ? 'h-8 w-8' : 'h-12 w-12'}">
+                                        <svg aria-hidden="true" viewBox="0 0 24 24" class="ml-0.5 h-4 w-4 fill-current"><path d="M5 3v18l16-9z"/></svg>
+                                    </span>
+                                </div>
+                                <div class="min-w-0 px-3 pt-2.5 pb-12">
+                                    <div class="text-sm font-bold break-words text-gray-900">${escapeHtml(label)}</div>
+                                    <div class="mt-1 text-xs font-medium text-gray-600">${escapeHtml([clip.gameDate, clip.clock].filter(Boolean).join(' · '))}</div>
+                                </div>
+                            </a>
+                            <button type="button" class="absolute bottom-0 ${index ? 'left-1/3' : 'left-0'} px-3 flex min-h-11 items-center gap-1.5 text-sm font-bold text-primary-700">
+                                <svg aria-hidden="true" viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M9 10l6-4M9 14l6 4"/></svg>
+                                <span aria-live="polite">Share clip</span>
+                            </button>
+                        </article>`;
+                });
+                const layout = expanded ? 'grid gap-3' : 'flex snap-x gap-3 overflow-x-auto pb-1 lg:grid lg:pb-0';
+                grid.innerHTML = cards[0] + (cards.length > 1 ? `<div class="${layout}">${cards.slice(1).join('')}</div>` : '');
+                grid.querySelectorAll('img').forEach(img => img.addEventListener('error', () => { img.hidden = true; }));
+                grid.querySelectorAll('button').forEach((button, index) => {
+                    button.addEventListener('click', async () => {
+                        const status = button.querySelector('span');
+                        status.textContent = await sharePlayerClip(clips[index].share) || 'Share clip';
+                        setTimeout(() => { status.textContent = 'Share clip'; }, 3000);
+                    });
+                });
+            }
+            showClips(false);
+            if (clips.length > 5) {
+                const toggle = document.createElement('button');
+                toggle.type = 'button';
+                toggle.className = 'text-primary-700 min-h-10 shrink-0 text-sm font-bold';
+                const more = `Show all ${clips.length}`;
+                toggle.textContent = more;
+                toggle.setAttribute('aria-expanded', 'false');
+                toggle.addEventListener('click', () => {
+                    const expanded = toggle.getAttribute('aria-expanded') !== 'true';
+                    toggle.setAttribute('aria-expanded', String(expanded));
+                    toggle.textContent = expanded ? 'Show fewer' : more;
+                    showClips(expanded);
+                });
+                document.getElementById('highlights-heading').append(toggle);
+            }
+        }
+
         function renderPlayerVideoClips(clips = []) {
-            const clipsContent = document.getElementById('content-clips');
-            if (!clipsContent || !clips.length) return;
+            const clipsContent = document.getElementById('saved-clips');
+            if (!clipsContent) return;
+            if (!clips.length) {
+                clipsContent.textContent = 'No saved clips yet.';
+                return;
+            }
 
             clipsContent.innerHTML = `
                 <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5" data-player-video-clips>
@@ -653,8 +719,8 @@
             if (!topStats.length) return '';
 
             return `
-                <div class="bg-white rounded-xl p-6 shadow-md border border-primary-100">
-                    <div class="flex items-center justify-between gap-3 mb-4">
+                <div class="bg-white rounded-xl p-4 md:p-6 shadow-sm border border-primary-100">
+                    <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
                         <div>
                             <h3 class="text-lg font-bold text-gray-900">Configured Top Stats</h3>
                             <p class="text-sm text-gray-500">Season rank based on your team stat settings.</p>
@@ -1734,6 +1800,7 @@
                 }
                 }
 
+                void renderHighlightGallery(preparedGameLoadResults, isCurrentLoad);
                 renderPlayerVideoClips(collectPlayerVideoClips(games, { teamId, playerId }));
 
                 // Render per-game stats

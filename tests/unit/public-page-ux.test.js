@@ -305,10 +305,12 @@ describe('public pages banner and layout contracts', () => {
         expect(gameHtml).toContain('const legacyParallelReads = !diamondGame');
     });
 
-    it('prioritizes stats tabs and player trend chart ahead of advanced-stats on player.html and never pads blank overview cards', () => {
+    it('orders the player trend, analytics, videos and stats tabs without padding blank overview cards', () => {
         const html = readFileSync(new URL('../../player.html', import.meta.url), 'utf8');
-        expect(html.indexOf('id="player-trend-chart-section"')).toBeLessThan(html.indexOf('id="tab-games"'));
-        expect(html.indexOf('id="tab-games"')).toBeLessThan(html.indexOf('id="advanced-stats"'));
+        const positions = ['player-header', 'season-overview', 'player-trend-chart-section', 'advanced-stats', 'content-clips', 'tab-games']
+            .map(id => html.indexOf(`id="${id}"`));
+        expect(positions).not.toContain(-1);
+        expect(positions).toEqual([...positions].sort((a, b) => a - b));
         expect(html).not.toContain("overviewCards.push({ label: '—', value: '—', sub: '' });");
     });
 
