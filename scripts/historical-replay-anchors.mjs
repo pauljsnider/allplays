@@ -3,13 +3,31 @@ import { resolveGameReplayPlaybackSource } from '../js/game-replay-video.js';
 const unavailable = (reason) => ({ status: 'unknown', eventVideoSec: null, reason });
 const finite = Number.isFinite;
 
+// Canonical rows are projected by the read-only evidence adapter, not by
+// the person labeling footage. "score" denotes a positive scoring stat;
+// "other_action" requires an explicitly verified non-scoring action type.
+const scoringStats = new Set(['pts', 'points', 'goal', 'goals']);
+const excludedTypes = new Set(['correction', 'undo', 'delete', 'duplicate']);
+
+function matchesCanonicalSemantics(anchor, row) {
+    if (!row || row.period !== anchor.period || row.epoch !== anchor.epoch ||
+        row.runId !== anchor.runId || row.clockSec !== anchor.clockSec ||
+        row.corrected || row.duplicate || excludedTypes.has(row.type)) return false;
+    const stat = typeof row.statKey === 'string' ? row.statKey.trim().toLowerCase() : '';
+    const isScore = row.type === 'stat' && scoringStats.has(stat) && finite(row.delta) && row.delta > 0;
+    if (anchor.evidenceKind === 'score') return isScore;
+    return anchor.evidenceKind === 'other_action' && row.type === 'stat' && !!stat &&
+        !scoringStats.has(stat) && finite(row.delta) && row.delta > 0 &&
+        anchor.observedAction === stat;
+}
+
 /**
  * Recover a search interval for a legacy action from independently located
  * events in the same uninterrupted phase. This is not kickoff evidence.
  * Do not use a held-out event (or an alias at the same clock) as an anchor.
  */
 export function resolveHistoricalReplayAction(action, {
-    game, revision, recording, anchors = [], phase
+    game, revision, recording, anchors = [], canonicalEvents = [], phase
 } = {}) {
     const source = resolveGameReplayPlaybackSource(game);
     if (source.state !== 'playable' || source.provider !== 'youtube' || !revision ||
@@ -21,7 +39,13 @@ export function resolveHistoricalReplayAction(action, {
         phase.clockMode !== 'elapsed' || phase.frozen || !finite(phase.mediaStartSec) || !finite(phase.mediaEndSec) ||
         phase.mediaStartSec < 0 || phase.mediaEndSec > recording.durationSec ||
         phase.mediaStartSec >= phase.mediaEndSec) return unavailable('phase_unavailable');
+    const canonicalById = new Map();
+    for (const row of canonicalEvents) {
+        if (!row?.id) continue;
+        canonicalById.set(row.id, canonicalById.has(row.id) ? null : row);
+    }
     const samples = anchors.filter(a => a?.id && a.id !== action.id && a.independentlyLocated === true &&
+        matchesCanonicalSemantics(a, canonicalById.get(a.id)) &&
         a.period === action.period && a.epoch === action.epoch && a.runId === action.runId &&
         a.videoId === source.videoId && a.revision === revision &&
         finite(a.clockSec) && a.clockSec !== action.clockSec && finite(a.mediaSec) &&
