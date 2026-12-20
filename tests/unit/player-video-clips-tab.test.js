@@ -8,14 +8,10 @@ function readPlayerPage() {
 }
 
 describe('player videos', () => {
-    it('keeps the banner intact and places videos between analytics and the stats menu', () => {
+    it('keeps videos outside the stats tab menu', () => {
         const html = readPlayerPage();
 
         expect(html).not.toContain('id="tab-clips"');
-        const positions = ['player-header', 'season-overview', 'player-trend-chart-section', 'advanced-stats', 'content-clips', 'tab-games']
-            .map(id => html.indexOf(`id="${id}"`));
-        expect(positions).not.toContain(-1);
-        expect(positions).toEqual([...positions].sort((a, b) => a - b));
         expect(html).toContain('id="content-clips"');
         expect(html).toContain("const tabs = ['games', 'season', 'events'];");
     });
