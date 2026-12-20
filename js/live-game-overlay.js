@@ -1896,11 +1896,16 @@ async function playReplay(stateTools) {
 
 function applyInitialVerifiedKickoff(stateTools) {
     if (!uiState.replayInitialPlay || !uiState.replaySession) return false;
-    uiState.replayInitialPlay = false;
+    if (uiState.replayActionRequest || uiState.replayClip.status !== 'none') {
+        uiState.replayInitialPlay = false;
+        return false;
+    }
+    const durationMs = uiState.videoDurationMs || uiState.archiveKickoffDurationMs;
     const startSec = uiState.archiveKickoffSec ?? uiState.replayActionContext?.gameStartSec;
-    if (uiState.replayActionRequest || uiState.replayClip.status !== 'none' ||
-        !Number.isFinite(startSec) || startSec < 0 ||
-        startSec * 1000 >= (uiState.videoDurationMs || uiState.archiveKickoffDurationMs)) return false;
+    if (uiState.videoMode !== 'youtube' || durationMs <= 0 ||
+        (!Number.isFinite(startSec) && !uiState.replayActionSource && !uiState.isDemo)) return false;
+    uiState.replayInitialPlay = false;
+    if (!Number.isFinite(startSec) || startSec < 0 || startSec * 1000 >= durationMs) return false;
     seekVerifiedReplayStart(startSec, stateTools);
     return true;
 }
