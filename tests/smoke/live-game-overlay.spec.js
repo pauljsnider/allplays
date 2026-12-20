@@ -3244,6 +3244,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     });
 }
 
+async function expectReplayTapTarget(locator) {
+    await locator.scrollIntoViewIfNeeded();
+    await expect.poll(() => locator.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return Boolean(hit && element.contains(hit));
+    })).toBe(true);
+}
+
 test('revision-bound finalized replay actions seek actual start, share a bounded clip, and reject an edited ordinal', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const videoId = 'PK1HyC37doc';
@@ -3290,6 +3299,15 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await expect(scoring).not.toContainText('Opponent goal');
     if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
     await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
+    for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+        await page.setViewportSize(size);
+        if (!await scoring.isVisible()) await page.locator('[data-panel="plays"]').click();
+        for (const action of [scoring.getByRole('link', { name: 'Jump to action' }), scoring.getByRole('button', { name: 'Share clip' })]) {
+            await expectReplayTapTarget(action);
+            expect((await action.boundingBox()).height).toBeGreaterThanOrEqual(44);
+        }
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     await expect(page.locator('#replay-current')).toHaveText('1:30');
     await scoring.getByRole('button', { name: 'Share clip' }).click();
@@ -3400,3 +3418,58 @@ test('verified media cursor does not apply a future basketball score at game sta
     }), '*'));
     await expect(page.locator('#home-score')).toHaveText('0');
 });
+
+for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+    test(`unaligned replay remains playable and scrollable at ${size.width}×${size.height}`, async ({ page, baseURL }) => {
+        await page.setViewportSize(size);
+        await page.addInitScript(() => {
+            window.__OVERLAY_EMPTY_REPLAY_EVENTS__ = true;
+            window.__OVERLAY_ACTION_TEST_GAME__ = {
+                isPublicProjection: false, status: 'completed', liveStatus: 'completed',
+                sport: 'soccer', recordedReplayTeamPassRequired: false,
+                replayVideo: { provider: 'youtube', status: 'ready', videoId: 'PK1HyC37doc', durationMs: 600000 }
+            };
+            window.__OVERLAY_ACTION_TEST_FINALIZED__ = Array.from({ length: 17 }, (_, i) => ({
+                id: 'fixture-goal-' + i, timestamp: 100000 + i * 1000, gameClockMs: i * 1000,
+                period: 'H1', type: 'goal', isOpponent: false, description: 'Tracked goal ' + i
+            }));
+        });
+        await stubRealOverlayModules(page);
+        await stubYouTubeEmbed(page, { duration: 600 });
+        await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
+        const notice = page.locator('#replay-action-notice');
+        await expect(notice).toContainText('Game-start timing could not be verified');
+        const controls = page.locator('#replay-controls');
+        const play = page.locator('#replay-play');
+        const scrub = page.locator('#replay-progress');
+        for (const target of [play, scrub, page.locator('[data-panel="plays"]')]) await expectReplayTapTarget(target);
+        const holder = await controls.boundingBox();
+        const playBox = await play.boundingBox();
+        expect(playBox.y + playBox.height).toBeLessThanOrEqual(holder.y + holder.height + 1);
+        if (size.width > size.height) {
+            const video = await page.locator('.video-layer').boundingBox();
+            expect(video.y + video.height).toBeLessThanOrEqual(holder.y + 1);
+            await expectReplayTapTarget(page.locator('#landscape-speed'));
+        }
+        await play.click();
+        await expect(play).toHaveAttribute('data-replay-action', 'pause');
+        await play.click();
+        await expect(play).toHaveAttribute('data-replay-action', 'play');
+        await scrub.fill('25');
+        await expect(page.locator('#replay-current')).toHaveText('2:30');
+        await page.locator('#game-actions-toggle').click();
+        const provider = page.locator('#provider-menu-link');
+        await expect(provider).toHaveAttribute('href', /youtube\.com\/watch\?v=PK1HyC37doc/);
+        await expectReplayTapTarget(provider);
+        await page.locator('#game-actions-toggle').click();
+        await page.locator('[data-panel="plays"]').click();
+        const scoringPanel = page.locator('#replay-highlights-list');
+        const endGoal = scoringPanel.locator('.event-card').last();
+        await endGoal.scrollIntoViewIfNeeded();
+        await expect(endGoal).toBeInViewport();
+        await expect(endGoal).toContainText('Jump and clip sharing unavailable: timing not verified.');
+        await expect(scoringPanel.getByRole('link', { name: 'Jump to action' })).toHaveCount(0);
+        await page.locator('[data-panel="plays"]').click();
+        await expectReplayTapTarget(play);
+    });
+}
