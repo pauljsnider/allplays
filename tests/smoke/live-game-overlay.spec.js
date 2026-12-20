@@ -3563,10 +3563,13 @@ for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
             window.__VERIFIED_KICKOFF_REPLY__ = { kickoffSec: 90, kickoffDurationSec: 690,
                 replayArchiveRevision: 'r:11111111-1111-1111-1111-111111111111' };
             window.__OVERLAY_REPLAY_MARKER__ = true;
-            if (canonical) window.__OVERLAY_ACTION_TEST_GAME__ = {
-                isPublicProjection: false, hasRecordedReplay: true, status: 'completed', liveStatus: 'completed',
-                replayArchiveRevision: 'r:11111111-1111-1111-1111-111111111111'
-            };
+            if (canonical) {
+                window.__RAW_REPLAY_USER__ = { uid: 'fixture-coach' };
+                window.__OVERLAY_ACTION_TEST_GAME__ = {
+                    isPublicProjection: false, hasRecordedReplay: true, status: 'completed', liveStatus: 'completed',
+                    replayArchiveRevision: 'r:11111111-1111-1111-1111-111111111111'
+                };
+            }
         }, size.width < size.height);
         await stubRealOverlayModules(page);
         await stubReplayPlayback(page, 'allowed');
