@@ -1562,5 +1562,37 @@ describe('preferPublicProjection fast path for anonymous public pages', () => {
       gameId: 'badge-game'
     });
   });
+
+  it('falls back to Firestore on callable transport errors without double-invoking the callable on permission-denied', async () => {
+    const transportError = Object.assign(new Error('internal'), { code: 'functions/internal' });
+    firebaseMocks.getPublicTeamProfile.mockRejectedValue(transportError);
+    firebaseMocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      id: 'public-1',
+      data: () => ({ name: 'Fallback Tigers', active: true })
+    });
+
+    const team = await getTeam('public-1', { preferPublicProjection: true });
+    expect(team).toEqual({ id: 'public-1', name: 'Fallback Tigers', active: true });
+    expect(firebaseMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.getDoc).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    firebaseMocks.getPublicGameProjection.mockRejectedValue(transportError);
+    firebaseMocks.getDoc.mockRejectedValue(Object.assign(new Error('denied'), { code: 'firestore/permission-denied' }));
+
+    await expect(getGame('team-1', 'g1', { preferPublicProjection: true })).rejects.toBe(transportError);
+    expect(firebaseMocks.getPublicGameProjection).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.getDoc).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not fall back to Firestore when the preferred callable rejects with a non-transport error', async () => {
+    const rateLimitError = Object.assign(new Error('rate limited'), { code: 'functions/resource-exhausted' });
+    firebaseMocks.getPublicTeamGamesProjection.mockRejectedValue(rateLimitError);
+
+    await expect(getGames('public-1', { preferPublicProjection: true })).rejects.toBe(rateLimitError);
+    expect(firebaseMocks.getDocs).not.toHaveBeenCalled();
+  });
 });
+
 

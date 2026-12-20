@@ -1134,6 +1134,20 @@ export async function getTeams(options = {}) {
     return filterTeamsByActive(teams, includeInactive);
 }
 
+function isPublicProjectionTransportFallbackError(error) {
+    const code = String(error?.code || '').toLowerCase();
+    return (
+        code === 'functions/internal'
+        || code === 'internal'
+        || code === 'functions/unavailable'
+        || code === 'unavailable'
+        || code === 'functions/unknown'
+        || code === 'unknown'
+        || code === 'functions/deadline-exceeded'
+        || code === 'deadline-exceeded'
+    );
+}
+
 export async function getTeam(teamId, options = {}) {
     const includeInactive = !!options.includeInactive;
     const readPublicProfile = async () => {
@@ -1150,8 +1164,16 @@ export async function getTeam(teamId, options = {}) {
             throw projectionError;
         }
     };
+    let preferredProjectionError = null;
     if (options?.preferPublicProjection === true) {
-        return readPublicProfile();
+        try {
+            return await readPublicProfile();
+        } catch (projectionError) {
+            if (!isPublicProjectionTransportFallbackError(projectionError)) {
+                throw projectionError;
+            }
+            preferredProjectionError = projectionError;
+        }
     }
     const docRef = doc(db, "teams", teamId);
     try {
@@ -1162,6 +1184,7 @@ export async function getTeam(teamId, options = {}) {
         return team;
     } catch (error) {
         if (!isPermissionDeniedError(error)) throw error;
+        if (preferredProjectionError) throw preferredProjectionError;
         return readPublicProfile();
     }
 }
@@ -4562,8 +4585,16 @@ export async function getGames(teamId, options = {}) {
     const requireCompleteSharedGames = options?.requireCompleteSharedGames === true;
     const tournamentGroups = normalizeTournamentStandingsGroups(options);
     const hasTournamentGroup = tournamentGroups.length > 0;
+    let preferredProjectionError = null;
     if (options?.preferPublicProjection === true && !hasTournamentGroup && !requireCompleteSharedGames) {
-        return getPublicGamesProjection(teamId, options);
+        try {
+            return await getPublicGamesProjection(teamId, options);
+        } catch (projectionError) {
+            if (!isPublicProjectionTransportFallbackError(projectionError)) {
+                throw projectionError;
+            }
+            preferredProjectionError = projectionError;
+        }
     }
     const gamesRef = getTeamGameCollectionRef(teamId);
     let teamGames = [];
@@ -4600,6 +4631,7 @@ export async function getGames(teamId, options = {}) {
     } catch (error) {
         if (requireCompleteSharedGames && isGameInventoryCacheOnlyError(error)) throw error;
         if (isPermissionDeniedError(error)) {
+            if (preferredProjectionError) throw preferredProjectionError;
             return getPublicGamesProjection(teamId, options);
         }
         // Tournament group equality queries use single fields and need no
@@ -4741,8 +4773,16 @@ export async function getAggregatedStatsDocumentForPlayer(teamId, gameId, player
 }
 
 export async function getGame(teamId, gameId, options = {}) {
+    let preferredProjectionError = null;
     if (options?.preferPublicProjection === true) {
-        return getPublicGameProjection(teamId, gameId);
+        try {
+            return await getPublicGameProjection(teamId, gameId);
+        } catch (projectionError) {
+            if (!isPublicProjectionTransportFallbackError(projectionError)) {
+                throw projectionError;
+            }
+            preferredProjectionError = projectionError;
+        }
     }
     const docRef = getGameDocRef(teamId, gameId);
     let docSnap;
@@ -4750,6 +4790,7 @@ export async function getGame(teamId, gameId, options = {}) {
         docSnap = await getDoc(docRef);
     } catch (error) {
         if (isPermissionDeniedError(error)) {
+            if (preferredProjectionError) throw preferredProjectionError;
             return getPublicGameProjection(teamId, gameId);
         }
         throw error;
