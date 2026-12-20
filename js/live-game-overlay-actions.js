@@ -1,4 +1,5 @@
 import { createReplayAlignment } from './replay-alignment.js?v=1';
+import { createTapReplayTiming } from './replay-tap-timing.js?v=1';
 
 const ACTION_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const REVISION = /^[a-f0-9]{64}$/;
@@ -60,8 +61,22 @@ export function buildReplayActionUrl(href, { teamId, gameId, action, actionRev, 
     return url.toString();
 }
 
-export function createOverlayReplayActions({ game, events, actionRev, activeVideoId, sourceKind = 'live' }) {
+function createTapTimingActions({ game, events, actionRev, activeVideoKey }) {
+    const timing = game?.replayTiming;
+    if (!actionRev || !activeVideoKey || timing?.videoKey !== activeVideoKey ||
+        !REVISION.test(timing?.revision || '')) return null;
+    const resolver = createTapReplayTiming({
+        events: events.filter(event => ACTION_ID.test(event.id || '')), timing
+    });
+    return { revision: timing.revision, actionRev, gameStartSec: resolver.gameStartSec,
+        resolveEvent: resolver.resolveEvent };
+}
+
+export function createOverlayReplayActions({ game, events, actionRev, activeVideoId, activeVideoKey,
+    sourceKind = 'live' }) {
     const evidence = game?.replayAlignment;
+    // Stream start + tracker tap times: one offset for the whole recording.
+    if (!evidence && game?.replayTiming) return createTapTimingActions({ game, events, actionRev, activeVideoKey });
     if (!actionRev || !activeVideoId || evidence?.eventListRevision !== actionRev ||
         (evidence?.sourceKind ?? 'live') !== sourceKind ||
         !REVISION.test(evidence?.revision || '') || evidence.recording?.videoId !== activeVideoId) return null;

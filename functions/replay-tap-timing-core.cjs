@@ -1,0 +1,81 @@
+'use strict';
+
+// Stores the one offset the replay page needs: when the YouTube live stream
+// started. Video position for any tracker tap = tap time - startedAtMs.
+// The game document only holds a hash of the video ID, never the ID itself.
+
+const crypto = require('crypto');
+
+const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
+const TIMING_SOURCE = 'youtube_live';
+
+function replayVideoKey(videoId) {
+  return crypto.createHash('sha256').update(`youtube:${videoId}`).digest('hex');
+}
+
+function parseIsoDurationSec(value) {
+  const match = typeof value === 'string' && value.match(/^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/);
+  if (!match || value === 'P' || value === 'PT') return null;
+  const [, d = 0, h = 0, m = 0, s = 0] = match;
+  const total = Number(d) * 86400 + Number(h) * 3600 + Number(m) * 60 + Number(s);
+  return total > 0 ? total : null;
+}
+
+/** Build stored timing from one YouTube videos.list item. */
+function buildReplayTiming(videoId, item) {
+  const videoKey = replayVideoKey(videoId);
+  const startedAtMs = Date.parse(item?.liveStreamingDetails?.actualStartTime || '');
+  const endedAtMs = Date.parse(item?.liveStreamingDetails?.actualEndTime || '');
+  const durationSec = parseIsoDurationSec(item?.contentDetails?.duration);
+  if (!Number.isFinite(startedAtMs) || !durationSec) {
+    // Not a finished live stream: there is no start time to align against.
+    return { videoKey, status: 'unavailable', source: TIMING_SOURCE };
+  }
+  const timing = {
+    videoKey,
+    status: 'ready',
+    source: TIMING_SOURCE,
+    startedAtMs,
+    durationSec,
+    ...(Number.isFinite(endedAtMs) ? { endedAtMs } : {})
+  };
+  timing.revision = crypto.createHash('sha256')
+    .update(JSON.stringify(['tap-v1', videoId, startedAtMs, timing.endedAtMs ?? null, durationSec]))
+    .digest('hex');
+  return timing;
+}
+
+async function fetchYouTubeReplayTiming(videoId, { apiKey, fetchImpl = globalThis.fetch } = {}) {
+  if (!YOUTUBE_VIDEO_ID.test(videoId || '') || !apiKey || typeof fetchImpl !== 'function') return null;
+  const url = new URL('https://www.googleapis.com/youtube/v3/videos');
+  url.search = new URLSearchParams({ part: 'liveStreamingDetails,contentDetails', id: videoId, key: apiKey });
+  const response = await fetchImpl(url.toString());
+  if (!response.ok) throw new Error(`YouTube metadata request failed (${response.status}).`);
+  const body = await response.json();
+  const item = Array.isArray(body?.items) ? body.items.find((entry) => entry?.id === videoId) : null;
+  return item ? buildReplayTiming(videoId, item) : { videoKey: replayVideoKey(videoId), status: 'unavailable', source: TIMING_SOURCE };
+}
+
+/** True when the stored timing already describes this video. */
+function isReplayTimingCurrent(stored, videoId) {
+  return Boolean(stored && typeof stored === 'object' && stored.videoKey === replayVideoKey(videoId) &&
+    ['ready', 'unavailable'].includes(stored.status));
+}
+
+/** Client-safe view: never includes the video ID. */
+function serializeReplayTiming(stored) {
+  if (!stored || stored.status !== 'ready') return null;
+  const { videoKey, revision, startedAtMs, endedAtMs, durationSec, source, status } = stored;
+  return { videoKey, revision, startedAtMs, durationSec, source, status,
+    ...(Number.isFinite(endedAtMs) ? { endedAtMs } : {}) };
+}
+
+module.exports = {
+  YOUTUBE_VIDEO_ID,
+  buildReplayTiming,
+  fetchYouTubeReplayTiming,
+  isReplayTimingCurrent,
+  parseIsoDurationSec,
+  replayVideoKey,
+  serializeReplayTiming
+};
