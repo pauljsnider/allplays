@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { auditReplayTimingEvidence } from '../../scripts/replay-timing-evidence-preflight.mjs';
 import { resolveHistoricalReplayAction } from '../../scripts/historical-replay-anchors.mjs';
 
 const videoId = 'PK1HyC37doc';
@@ -45,4 +46,25 @@ it('abstains for missing half, frozen clocks, kickoff, gaps and edited revisions
     expect(resolve({ ...target('H2', 2485), isGameStart: true }, h2).reason).toBe('phase_unavailable');
     expect(resolve(target('H2', 2751), h2, { phase: { ...phase('H2'), mediaEndSec: 3400 } }).reason).toBe('outside_verified_phase_coverage');
     expect(resolve(target('H2', 2485), h2, { revision: 'edited' }).reason).toBe('asset_not_verified');
+});
+
+it('abstains rather than clamping 3% drift or accepting caller certification', () => {
+    const excessDrift = convert('H1', [[100, 400], [200, 503]]);
+    expect(resolve(target('H1', 150), excessDrift).reason).toBe('phase_drift_excessive');
+    const callerClaim = { validated: true, method: 'held_out_same_tracker', errorSec: 0 };
+    const normal = convert('H1', [[100, 400], [200, 500]]).map(row => ({ ...row, uncertaintySec: 0 }));
+    expect(resolve(target('H1', 150), normal, { calibration: callerClaim }).status).toBe('search_window');
+    expect(resolve(target('H1', 150), normal, { calibration: callerClaim }).startSec).toBeNull();
+});
+
+it('produces a redacted preflight with independently held historical candidates but no playable link', () => {
+    const report = auditReplayTimingEvidence({
+        targets: [{ ...target('H1', 382), id: 'private-action', playerName: 'private-name' }],
+        historicalInputs: { game, revision, recording, anchors: h1, phases: [phase('H1')] }
+    });
+    expect(report.kickoff.reason).toBe('initial_epoch_not_proven');
+    expect(report.targets[0].historical.status).toBe('search_window');
+    expect(report.productionPlayable).toBe(false);
+    expect(JSON.stringify(report).includes('private')).toBe(false);
+    expect(JSON.stringify(report).includes(videoId)).toBe(false);
 });
