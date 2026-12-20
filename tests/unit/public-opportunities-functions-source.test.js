@@ -275,4 +275,19 @@ describe('public opportunity callable wiring', () => {
     expect(source).toMatch(/getPublicOpportunity[\s\S]*!context\.auth\?\.uid[\s\S]*Opportunity not found/);
     expect(source).toMatch(/getPublicOpportunity[\s\S]*canManageOpportunity\(caller, listing\)/);
   });
+
+  it('keeps hot public page read callables warm with minInstances: 1', () => {
+    expect(source).toMatch(/const publicReadCallableRuntime = \{\s*minInstances:\s*1,/);
+    for (const name of [
+      'getPublicTeamProfile',
+      'getPublicTeamGamesProjection',
+      'getPublicTeamCalendarProjection',
+      'getPublicGameProjection'
+    ]) {
+      expect(source).toMatch(
+        new RegExp(`exports\\.${name} = functions\\s*\\.runWith\\(publicReadCallableRuntime\\)\\s*\\.https\\.onCall`)
+      );
+    }
+  });
 });
+

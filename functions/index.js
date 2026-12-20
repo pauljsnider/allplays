@@ -21318,7 +21318,15 @@ exports.resetTeamStatConfigs = functions.https.onCall(statConfigManagementHandle
 
 exports.getDelegatedTeamContext = functions.https.onCall(delegatedTeamContextHandler);
 
-exports.getPublicTeamProfile = functions.https.onCall(async (data, context = {}) => {
+const publicReadCallableRuntime = {
+  minInstances: 1,
+  memory: '256MB',
+  timeoutSeconds: 30
+};
+
+exports.getPublicTeamProfile = functions
+  .runWith(publicReadCallableRuntime)
+  .https.onCall(async (data, context = {}) => {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-profile');
   let teamId;
   try {
@@ -21347,7 +21355,9 @@ exports.getPublicTeamProfile = functions.https.onCall(async (data, context = {})
   return { item };
 });
 
-exports.getPublicTeamGamesProjection = functions.https.onCall(async (data, context = {}) => {
+exports.getPublicTeamGamesProjection = functions
+  .runWith(publicReadCallableRuntime)
+  .https.onCall(async (data, context = {}) => {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-games');
   const teamId = normalizeTeamId(data?.teamId);
   if (!teamId) throwOpportunityError('invalid-argument', 'A valid teamId is required.');
@@ -21407,7 +21417,7 @@ async function getPublicTeamCalendarTrackingEvents(teamId) {
 }
 
 exports.getPublicTeamCalendarProjection = functions
-  .runWith({ timeoutSeconds: 30, memory: '256MB' })
+  .runWith(publicReadCallableRuntime)
   .https.onCall(async (data, context = {}) => {
     assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-calendar');
     const teamId = normalizeTeamId(data?.teamId);
@@ -21496,7 +21506,9 @@ exports.getPublicTeamCalendarProjection = functions
     };
   });
 
-exports.getPublicGameProjection = functions.https.onCall(async (data, context = {}) => {
+exports.getPublicGameProjection = functions
+  .runWith(publicReadCallableRuntime)
+  .https.onCall(async (data, context = {}) => {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-game');
   const teamId = normalizeTeamId(data?.teamId);
   const gameId = typeof data?.gameId === 'string' ? data.gameId.trim() : '';
