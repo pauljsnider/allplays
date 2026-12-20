@@ -46,7 +46,7 @@ export async function stubReplayPlayback(page, outcome) {
                 window.__PLAYBACK_COMPLETED__ = (window.__PLAYBACK_COMPLETED__ || 0) + 1;
                 if (outcome === 'private' || outcome === 'missing' || outcome === 'error') throw new Error(outcome);
                 return { data: outcome === 'allowed' ? {
-                    state: 'ready', available: true, replayVideo: {
+                    state: 'ready', available: true, ...(window.__VERIFIED_KICKOFF_REPLY__ || {}), replayVideo: {
                         provider: 'youtube', videoId: 'T3f9AjVhn9U', status: 'ready',
                         embedUrl: 'https://www.youtube.com/embed/T3f9AjVhn9U',
                         publicUrl: 'https://www.youtube.com/watch?v=T3f9AjVhn9U'
