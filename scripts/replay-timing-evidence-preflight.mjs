@@ -1,6 +1,11 @@
 import { createAutomaticReplayTimeline } from './automatic-replay-start.mjs';
 import { resolveHistoricalReplayAction } from './historical-replay-anchors.mjs';
 
+export function getPreflightFullReplaySeek(earliestSec, latestSec) {
+    return Number.isFinite(earliestSec) && Number.isFinite(latestSec) && earliestSec >= 0 &&
+        earliestSec <= latestSec && latestSec - earliestSec <= 15 ? earliestSec : null;
+}
+
 /**
  * A read-only evidence audit for one authorized recording. Accepts normalized
  * snapshots; no provider calls, media downloads, link fabrication or writes.
@@ -19,8 +24,8 @@ export function auditReplayTimingEvidence({ timingInputs, targets = [], historic
         });
         const holdout = holdouts.find(item => item.id === target.id && item.independentlyObserved === true);
         const given = holdout?.mediaRange;
-        const seek = candidate.predictedSec;
-        let fullReplayCheck = 'not_tested';
+        const seek = getPreflightFullReplaySeek(candidate.earliestSec, candidate.latestSec);
+        let fullReplayCheck = seek === null ? 'no_supported_lead_in' : 'not_tested';
         if (Array.isArray(given) && given.length === 2 && given.every(Number.isFinite) &&
             given[0] >= 0 && given[0] <= given[1] && Number.isFinite(seek)) {
             const earliestDelay = given[0] - seek;
@@ -31,7 +36,7 @@ export function auditReplayTimingEvidence({ timingInputs, targets = [], historic
             else fullReplayCheck = 'uncertainty_crosses_tolerance';
         }
         return {
-            fullReplayCheck, boundedClipCheck: 'not_tested',
+            fullReplayCheck, proposedFullReplaySeekSec: seek, boundedClipCheck: 'not_tested',
             // Omit original row IDs, player data, video IDs, and URLs.
             period: target.period, clockSec: target.clockSec,
             automatic: { status: automatic.status, reason: automatic.reason || null },
