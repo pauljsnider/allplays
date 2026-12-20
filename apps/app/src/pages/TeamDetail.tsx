@@ -44,7 +44,7 @@ import { usePremiumFeatureAccess } from '../lib/usePremiumFeatureAccess';
 import { useRefreshOnResume } from '../lib/useRefreshOnResume';
 import { loadInsightsTab } from './team-detail/insightsTabLoader';
 import { loadMoreTab } from './team-detail/moreTabLoader';
-import { loadRosterTab } from './team-detail/rosterTabLoader';
+import { getLoadedRosterTab, loadRosterTab } from './team-detail/rosterTabLoader';
 
 type TeamTab = 'overview' | 'schedule' | 'roster' | 'insights' | 'more';
 
@@ -138,7 +138,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   const [rosterTabRetryVersion, setRosterTabRetryVersion] = useState(0);
   const LazyRosterTab = useMemo(() => {
     void rosterTabRetryVersion;
-    return lazy(loadRosterTab);
+    return getLoadedRosterTab() ?? lazy(loadRosterTab);
   }, [rosterTabRetryVersion]);
   const [insightsTabRetryVersion, setInsightsTabRetryVersion] = useState(0);
   const LazyInsightsTab = useMemo(() => {

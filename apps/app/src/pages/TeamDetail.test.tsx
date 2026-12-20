@@ -68,6 +68,7 @@ const rosterAiImportMocks = vi.hoisted(() => ({
 }));
 
 const rosterTabLoaderMocks = vi.hoisted(() => ({
+  getLoadedRosterTab: () => undefined,
   loadRosterTab: vi.fn(() => import('./team-detail/RosterTab').then((module) => ({ default: module.RosterTab })))
 }));
 
