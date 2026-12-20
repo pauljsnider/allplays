@@ -1,17 +1,17 @@
 import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } from './stat-leaderboards.js?v=4';
-import { getLiveStatsEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
+import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { persistLiveAggregateSnapshot, persistLiveEpochWrites, resetLiveTrackerData } from './live-aggregate-persistence.js?v=4';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433217';
+import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433218';
 import { db } from './firebase.js?v=4433197';
-import { getUrlParams, escapeHtml } from './utils.js?v=443393';
-import { checkAuth } from './auth.js?v=4433222';
+import { getUrlParams, escapeHtml } from './utils.js?v=443394';
+import { checkAuth } from './auth.js?v=4433223';
 import { writeBatch, doc, setDoc, addDoc, onSnapshot, serverTimestamp, runTransaction } from './firebase.js?v=4433197';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
 import { isVoiceRecognitionSupported, normalizeGameNoteText, appendGameSummaryLine, buildGameNoteLogText } from './live-tracker-notes.js?v=1';
-import { canApplySubstitution, applySubstitution, canApplySubstitutionQueue, canApplyQueuedSubstitution } from './live-tracker-integrity.js?v=3';
+import { canApplySubstitution, applySubstitution, canApplySubstitutionQueue, canApplyQueuedSubstitution, availableSubstitutionPlayers, removeQueuedSwap, buildSubstitutionHint, buildSubstitutionConfirm, buildQueuedSwapLabel } from './live-tracker-integrity.js?v=5';
 import { hydrateOpponentStats } from './live-tracker-opponent-stats.js?v=1';
 import { restoreBadgeScoreboard, buildPersistedResumeClockState, buildResumeLineupElapsedMs, buildResumeLogFromLiveEvents, deriveResumeClockState } from './live-tracker-resume.js?v=9';
 import { restoreLiveLineup } from './live-tracker-lineup.js?v=1';
@@ -19,7 +19,7 @@ import { resolveFinalScore } from './live-tracker-email.js?v=2';
 import { buildLiveResetEvent } from './live-tracker-reset.js?v=1';
 import { advanceLiveChatUnreadState } from './live-tracker-chat-unread.js?v=2';
 import { buildVideoTimestampMetadata, hasConfiguredLiveStream } from './live-stream-utils.js?v=3';
-import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=65';
+import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=66';
 import { getDefaultLivePeriod, getSportPeriodLabels } from './live-sport-config.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { buildOpponentStatsSnapshotFromEntries } from './live-tracker-finish.js?v=8';
@@ -31,7 +31,8 @@ import {
   readPersistedLiveTrackerState,
   writePersistedLiveTrackerState
 } from './live-tracker-queue.js?v=1';
-import { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from './live-tracker-save-complete.js?v=7';
+import { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from './live-tracker-save-complete.js?v=8';
+import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
 
 let currentTeamId = null;
 let currentGameId = null;
@@ -61,6 +62,7 @@ let state = {
   period: getDefaultLivePeriod(),
   clock: 0,
   running: false,
+  clockStarted: false,
   lastTick: null,
   home: 0,
   away: 0,
@@ -169,6 +171,8 @@ function buildLocalTrackerStateSnapshot() {
       period: state.period,
       clock: state.clock,
       running: state.running,
+      clockStarted: state.clockStarted,
+      liveStatsEpoch: getLiveStatsEpoch(currentGame),
       home: state.home,
       away: state.away,
       starters: [...state.starters],
@@ -190,6 +194,7 @@ function buildLocalTrackerStateSnapshot() {
 
 function hasLocalTrackerStateToPersist() {
   return (
+    state.clockStarted ||
     state.clock > 0 ||
     state.home > 0 ||
     state.away > 0 ||
@@ -403,6 +408,7 @@ const els = {
   videoTimestampStatus: q('#video-timestamp-status'),
   onCourtCount: q('#on-court-count-mobile'),
   startStop: q('#start-stop'),
+  scoringLockedHint: q('#scoring-locked-hint'),
   undoMini: q('#undo-mini'),
   periodButtons: q('#period-buttons'),
   preTab: q('#pre-game-tab'),
@@ -785,8 +791,17 @@ function statPill(label, val) {
   return `<div class="bg-sand rounded-lg py-1">${label} <span class="font-display text-sm">${val}</span></div>`;
 }
 
+function updateScoringAvailability() {
+  els.scoringLockedHint?.classList.toggle('hidden', state.clockStarted);
+  for (const panel of [els.livePlayers, els.oppCards]) {
+    panel?.querySelectorAll('button.stat-btn').forEach(button => {
+      button.disabled = !state.clockStarted;
+    });
+  }
+}
+
 function statBtn(id, key, delta, label) {
-  return `<button class="stat-btn bg-slate text-white rounded-lg py-1" data-stat="${key}" data-delta="${delta}" data-player="${id}">${label}</button>`;
+  return `<button class="stat-btn bg-slate text-white rounded-lg py-1" data-stat="${key}" data-delta="${delta}" data-player="${id}"${state.clockStarted ? '' : ' disabled'}>${label}</button>`;
 }
 
 function renderBench(forceShow = false) {
@@ -1088,7 +1103,7 @@ function addSelectedOpponentRoster() {
 }
 
 function oppBtn(id, key, delta, label) {
-  return `<button class="stat-btn bg-red-600 text-white rounded-lg py-1" data-opp="${id}" data-opp-stat data-stat="${key}" data-delta="${delta}">${label}</button>`;
+  return `<button class="stat-btn bg-red-600 text-white rounded-lg py-1" data-opp="${id}" data-opp-stat data-stat="${key}" data-delta="${delta}"${state.clockStarted ? '' : ' disabled'}>${label}</button>`;
 }
 
 function renderFairness() {
@@ -1902,11 +1917,14 @@ async function generateAISummary() {
     context += `Date: ${currentGame.date ? new Date(currentGame.date.seconds * 1000).toLocaleDateString() : new Date().toLocaleDateString()}\n`;
     context += `Sport: ${currentTeam.sport || (currentConfig?.baseType || 'Basketball')}\n\n`;
 
+    const excludePlayingTime = isPlayingTimeExcluded({ team: currentTeam, game: currentGame });
+    const summaryColumns = filterPlayingTimeStatColumns(currentConfig?.columns || [], excludePlayingTime);
+
     context += `${currentTeam.name.toUpperCase()} PLAYERS:\n`;
     roster.forEach(player => {
       context += `#${player.num || '-'} ${player.name}: `;
       const stats = [];
-      (currentConfig?.columns || []).forEach(col => {
+      summaryColumns.forEach(col => {
         const key = col.toLowerCase();
         const val = state.stats[player.id]?.[key] || 0;
         stats.push(`${col}:${val}`);
@@ -1919,12 +1937,12 @@ async function generateAISummary() {
 
     context += `\nOPPONENT PLAYERS:\n`;
     state.opp.forEach(opp => {
-      const hasAny = (currentConfig?.columns || []).some(col => (opp.stats?.[col.toLowerCase()] || 0) > 0);
+      const hasAny = summaryColumns.some(col => (opp.stats?.[col.toLowerCase()] || 0) > 0);
       const hasFouls = (opp.stats?.fouls || 0) > 0;
       if (!opp.name && !hasAny && !hasFouls) return;
       context += `${opp.name || 'Opponent'}: `;
       const stats = [];
-      (currentConfig?.columns || []).forEach(col => {
+      summaryColumns.forEach(col => {
         const key = col.toLowerCase();
         const val = opp.stats?.[key] || 0;
         if (val > 0) stats.push(`${col}:${val}`);
@@ -1942,14 +1960,14 @@ async function generateAISummary() {
       });
     }
 
-    const prompt = `You are a sports reporter writing a match report for a youth sports game. 
+    const prompt = appendExcludePlayingTimeAiInstruction(`You are a sports reporter writing a match report for a youth sports game. 
 Write a comprehensive but concise game summary in paragraph form (2-5 paragraphs).
 Make it engaging and professional, as if it would appear in a sports publication. Focus on the narrative, not just listing stats.
 
 GAME DATA:
 ${context}
 
-Write the match report now:`;
+Write the match report now:`, excludePlayingTime);
 
     const firebaseApp = getApp();
     const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
@@ -2161,7 +2179,7 @@ async function startStop() {
     syncClockToGameDoc();
   } else {
     // If no local activity yet, check for existing tracked data and offer to clear
-    const hasLocalActivity = state.clock > 0 || state.home > 0 || state.away > 0 || (state.log && state.log.length > 0);
+    const hasLocalActivity = state.clockStarted || state.clock > 0 || state.home > 0 || state.away > 0 || state.log.length > 0;
     if (!hasLocalActivity && currentTeamId && currentGameId) {
       const eventsSnap = await getDocs(collection(db, `teams/${currentTeamId}/games/${currentGameId}/events`));
       if (eventsSnap.size > 0) {
@@ -2223,6 +2241,8 @@ async function startStop() {
     }));
     state.lastTick = performance.now();
     state.tick = setInterval(tick, 500);
+    state.clockStarted = true;
+    updateScoringAvailability();
   }
   persistLocalTrackerState();
 }
@@ -2343,11 +2363,7 @@ function applyPeriodButtons() {
 }
 
 function addStat(id, key, delta) {
-  // Prevent stat tracking before game starts
-  if (!state.running && state.clock === 0) {
-    alert('Please start the game timer before recording stats.');
-    return;
-  }
+  if (!state.clockStarted) return;
   const logText = `#${getNum(id)} ${key.toUpperCase()} +${delta}`;
   saveHistory(logText);
   state.stats[id][key] += delta;
@@ -2380,10 +2396,7 @@ function addStat(id, key, delta) {
 function addOppStat(id, key, delta) {
   const opp = state.opp.find(o => o.id === id);
   if (!opp) return;
-  if (!state.running && state.clock === 0) {
-    alert('Please start the game timer before recording stats.');
-    return;
-  }
+  if (!state.clockStarted) return;
   const logText = `Opp ${opp.name} ${key.toUpperCase()} +${delta}`;
   saveHistory(logText);
   opp.stats[key] += delta;
@@ -2471,7 +2484,37 @@ function attachEvents() {
   els.subOut.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-sub-out]');
     if (!btn) return;
-    state.pendingOut = btn.dataset.subOut;
+    const id = btn.dataset.subOut;
+    if (state.queueMode) {
+      // Bench-first (#5258): a bench player is already selected, so tapping
+      // an on-court player completes the pair.
+      if (state.pendingIn && !state.pendingOut) {
+        state.pendingOut = id;
+        if (!canApplyPendingSubstitution()) {
+          alert('That swap conflicts with the current queue. Choose a different player.');
+          state.pendingOut = null;
+          renderSubPlayers();
+          updateSubHint();
+          updateSubButton();
+          return;
+        }
+        state.subQueue.push({ out: state.pendingOut, in: state.pendingIn });
+        state.pendingOut = null;
+        state.pendingIn = null;
+        renderSubPlayers();
+        renderQueue();
+        updateSubHint();
+        updateSubButton();
+        return;
+      }
+      // Tapping the selected player again deselects him.
+      state.pendingOut = state.pendingOut === id ? null : id;
+      renderSubPlayers();
+      updateSubHint();
+      updateSubButton();
+      return;
+    }
+    state.pendingOut = id;
     renderSubPlayers();
     updateSubHint();
     updateSubButton();
@@ -2480,7 +2523,17 @@ function attachEvents() {
   els.subIn.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-sub-in]');
     if (!btn) return;
-    state.pendingIn = btn.dataset.subIn;
+    const id = btn.dataset.subIn;
+    if (state.queueMode && !state.pendingOut) {
+      // Bench-first (#5258): select (or deselect) the incoming player; the
+      // on-court player is picked next.
+      state.pendingIn = state.pendingIn === id ? null : id;
+      renderSubPlayers();
+      updateSubHint();
+      updateSubButton();
+      return;
+    }
+    state.pendingIn = id;
     if (!canApplyPendingSubstitution()) {
       if (state.queueMode && state.pendingOut && state.pendingIn) {
         alert('That swap conflicts with the current queue. Choose a different player.');
@@ -2537,6 +2590,18 @@ function attachEvents() {
     state.pendingIn = null;
     renderSubPlayers();
     renderQueue();
+    updateSubHint();
+    updateSubButton();
+  });
+
+  // Remove one queued swap (#5258); both players return to their lists.
+  els.queueList.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-queue-remove]');
+    if (!btn) return;
+    state.subQueue = removeQueuedSwap(state.subQueue, Number(btn.dataset.queueRemove));
+    renderSubPlayers();
+    renderQueue();
+    updateSubHint();
     updateSubButton();
   });
 
@@ -2754,19 +2819,12 @@ function setSubMode(mode) {
 }
 
 function updateSubHint() {
-  if (state.queueMode) {
-    if (!state.pendingOut) {
-      els.subHint.textContent = 'Tap player on court, then tap replacement';
-    } else {
-      els.subHint.textContent = 'Now tap bench player to complete swap';
-    }
-  } else {
-    if (!state.pendingOut) {
-      els.subHint.textContent = 'Tap player on court, then tap replacement';
-    } else {
-      els.subHint.textContent = 'Now tap bench player to swap in';
-    }
-  }
+  els.subHint.textContent = buildSubstitutionHint({
+    queueMode: state.queueMode,
+    pendingOut: state.pendingOut,
+    pendingIn: state.pendingIn,
+    pendingOutLabel: state.pendingOut ? `#${getNum(state.pendingOut)} ${playerName(state.pendingOut)}` : ''
+  });
 }
 
 function canApplyPendingSubstitution() {
@@ -2778,11 +2836,16 @@ function canApplyPendingSubstitution() {
 
 function updateSubButton() {
   const pendingValid = canApplyPendingSubstitution();
+  const confirm = buildSubstitutionConfirm({
+    queueMode: state.queueMode,
+    queueLength: state.subQueue.length,
+    pendingValid
+  });
+  els.subConfirm.disabled = confirm.disabled;
+  els.subConfirm.textContent = confirm.label;
+
   if (state.queueMode) {
     const hasQueue = state.subQueue.length > 0;
-    els.subConfirm.disabled = !hasQueue && !pendingValid;
-    els.subConfirm.textContent = hasQueue ? `Apply ${state.subQueue.length} Swap${state.subQueue.length > 1 ? 's' : ''}` : 'Make Swap';
-
     // Show "Save for Later" button if there's a queue
     if (hasQueue) {
       els.saveQueueLater.classList.remove('hidden');
@@ -2792,8 +2855,6 @@ function updateSubButton() {
       els.subConfirm.classList.add('w-full');
     }
   } else {
-    els.subConfirm.disabled = !pendingValid;
-    els.subConfirm.textContent = 'Make Swap';
     els.saveQueueLater.classList.add('hidden');
     els.subConfirm.classList.add('w-full');
   }
@@ -2817,27 +2878,27 @@ function openSubModal() {
 }
 
 function renderSubPlayers() {
+  // Queued players leave the pickable lists (#5258): the columns always show
+  // exactly who is still available to swap.
+  const available = state.queueMode
+    ? availableSubstitutionPlayers(state.onCourt, state.bench, state.subQueue)
+    : { onCourt: state.onCourt, bench: state.bench };
+
   // Render on-court players
-  els.subOut.innerHTML = state.onCourt.map(id => {
+  els.subOut.innerHTML = available.onCourt.map(id => {
     const selected = state.pendingOut === id;
-    const disabled = state.queueMode && state.subQueue.some(pair => pair.out === id);
-    const cls = disabled
-      ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
-      : selected ? 'bg-teal text-ink border-teal' : 'bg-white border-slate/10';
+    const cls = selected ? 'bg-teal text-ink border-teal' : 'bg-white border-slate/10';
     const p = roster.find(r => r.id === id);
-    return `<button class="w-full px-3 py-2 text-left border-2 rounded-lg font-medium ${cls} flex items-center gap-2" data-sub-out="${id}" ${disabled ? 'disabled aria-disabled="true"' : ''}>
+    return `<button class="w-full px-3 py-2 text-left border-2 rounded-lg font-medium ${cls} flex items-center gap-2" data-sub-out="${id}">
       ${avatarHtml(p, 'h-5 w-5', 'text-[9px]')}
       <span class="truncate">#${escapeHtml(p?.num || '')} ${escapeHtml(p?.name || '')}</span>
     </button>`;
   }).join('') || '<div class="text-xs text-slate-500 text-center py-2">No players on court</div>';
 
   // Render bench players
-  els.subIn.innerHTML = state.bench.map(id => {
+  els.subIn.innerHTML = available.bench.map(id => {
     const selected = state.pendingIn === id;
-    const queueConflict = state.queueMode && (state.pendingOut
-      ? !canApplyQueuedSubstitution(state.onCourt, state.bench, state.subQueue, state.pendingOut, id)
-      : state.subQueue.some(pair => pair.in === id));
-    const disabled = state.onCourt.includes(id) || queueConflict;
+    const disabled = state.onCourt.includes(id);
     const cls = disabled
       ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
       : selected ? 'bg-teal text-ink border-teal' : 'bg-white border-slate/10';
@@ -2951,8 +3012,11 @@ function renderQueue() {
   if (!state.subQueue.length) {
     els.queueList.innerHTML = '<span class="text-slate-500">Build your queue...</span>';
   } else {
-    els.queueList.innerHTML = state.subQueue.map(p => {
-      return `<span class="pill px-2 py-1 bg-teal text-ink font-semibold">#${getNum(p.out)} → #${getNum(p.in)}</span>`;
+    els.queueList.innerHTML = state.subQueue.map((p, index) => {
+      // Queue rows name both players (#5258): numbers alone are ambiguous
+      // when two players share one, and useless when one is missing.
+      const label = buildQueuedSwapLabel(p, (id) => roster.find(r => r.id === id) || null);
+      return `<span class="pill px-2 py-1 bg-teal text-ink font-semibold inline-flex items-center gap-1">${escapeHtml(label)}<button type="button" class="font-bold leading-none px-0.5" data-queue-remove="${index}" aria-label="Remove swap ${escapeHtml(label)}">×</button></span>`;
     }).join(' ');
   }
 
@@ -3089,6 +3153,7 @@ async function init() {
     state.period = getDefaultLivePeriod({ game, team, config: currentConfig });
     state.clock = 0;
     state.running = false;
+    state.clockStarted = false;
     state.lastTick = null;
     const scorePair = getTeamScorePair(game);
     state.home = scorePair.teamScore || 0;
@@ -3308,6 +3373,22 @@ async function init() {
       }));
     }
 
+    if (shouldResume) {
+      const saved = persistedLocalTrackerState?.state;
+      const currentEpoch = getLiveStatsEpoch(currentGame);
+      const savedClockStarted = (saved?.liveStatsEpoch ?? '') === currentEpoch &&
+        (saved?.clockStarted === true || saved?.running === true || Number(saved?.clock) > 0);
+      const persistedClockStarted = currentGame.liveClockRunning === true ||
+        Number(currentGame.liveClockMs ?? currentGame.gameClockMs ?? currentGame.clock) > 0;
+      // A zero-time pause is still a started game. A schedule status, lineup
+      // change, or period selected before tip-off is not evidence of a start.
+      const startedEvent = resumedLiveEvents.some(event =>
+        liveStatsMatchEpoch(event, currentGame) &&
+        (event.type === 'clock_start' || event.type === 'clock_pause' || Number(event.gameClockMs) > 0)
+      );
+      state.clockStarted = savedClockStarted || persistedClockStarted || startedEvent;
+    }
+
     if (shouldResume && state.log.length === 0 && resumedLiveEventLog.length > 0) {
       state.log = resumedLiveEventLog;
       state.scoreLogIsComplete = true;
@@ -3340,6 +3421,7 @@ async function init() {
     setTab('live');
     setPeriod(state.period);
     renderAll();
+    updateScoringAvailability();
     renderVideoTimestampStatus();
     renderQueue();
     attachEvents();

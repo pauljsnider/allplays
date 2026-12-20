@@ -337,6 +337,42 @@ export function calculateSeasonRecord(games, options = {}) {
     }, { wins: 0, losses: 0, ties: 0 });
 }
 
+export function inferSeasonLabelFromGame(game) {
+    if (typeof game?.seasonLabel === 'string' && game.seasonLabel.trim()) {
+        return game.seasonLabel.trim();
+    }
+    const d = toDate(game?.date || Date.now());
+    return Number.isNaN(d.getTime()) ? String(new Date().getFullYear()) : String(d.getUTCFullYear());
+}
+
+export function gameCountsTowardSeasonRecord(game) {
+    return game?.countsTowardSeasonRecord !== false;
+}
+
+export function isCompletedGame(game) {
+    if (!game || game.type === 'practice') return false;
+    const status = String(game.status || '').toLowerCase();
+    const liveStatus = String(game.liveStatus || '').toLowerCase();
+    if (status !== 'completed' && liveStatus !== 'completed') return false;
+    return typeof game.homeScore === 'number' && typeof game.awayScore === 'number';
+}
+
+export function getTeamScorePair(game) {
+    const orientation = String(game?.scoreOrientation || '').trim().toLowerCase();
+    const isSharedMirror = !!String(game?.sharedScheduleSourceTeamId || '').trim();
+    const hasLegacyTrackerPayload = game?.liveHasData === true
+        || Object.prototype.hasOwnProperty.call(game || {}, 'opponentStats');
+    const hasAppVenueTrackingMetadata = game?.liveStartedAt != null;
+    const useStoredScoreOrder = isSharedMirror
+        || orientation === 'team-opponent'
+        || (orientation !== 'venue' && hasLegacyTrackerPayload && !hasAppVenueTrackingMetadata)
+        || game?.isHome !== false;
+    return {
+        teamScore: useStoredScoreOrder ? game?.homeScore : game?.awayScore,
+        opponentScore: useStoredScoreOrder ? game?.awayScore : game?.homeScore
+    };
+}
+
 export function listSeasonLabels(games) {
     const labels = Array.from(new Set((Array.isArray(games) ? games : []).map((game) => String(toDate(game.date).getUTCFullYear()))));
     return labels.sort().reverse();

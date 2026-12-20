@@ -70,7 +70,7 @@ describe("Diamond scorebook CI contract", () => {
         "unit-tests",
         "Run Diamond scorebook acceptance gate",
       ),
-    ).toBe("npm run test:diamond:ci");
+    ).toBe("npm run test:diamond:pr");
 
     const integration = loadWorkflow(
       ".github/workflows/pr-integration.yml",
@@ -83,6 +83,36 @@ describe("Diamond scorebook CI contract", () => {
     ]);
     expect(integration.jobs["mobile-build"].name).toBe("mobile-build");
     expect(integration.jobs["preview-smoke"].name).toBe("preview-smoke");
+  });
+
+  it("runs root assertions once in PRs while retaining every distinct Diamond layer", () => {
+    expect(packageJson.scripts["test:diamond:pr"]).toBe(
+      "npm run check:diamond-engine && npm run test:diamond:functions && npm run test:diamond:app",
+    );
+    expect(packageJson.scripts["test:unit:ci"]).toBe(
+      "vitest run tests/unit --reporter=dot && npm run test:storage-rules:ci",
+    );
+    // The rules invocation is a distinct emulator-backed execution, including Diamond.
+    expect(packageJson.scripts["test:storage-rules:ci"]).toContain(
+      "tests/unit/diamond-scorebook-rules.test.js",
+    );
+
+    const { workflow } = loadWorkflow(".github/workflows/pr-fast.yml");
+    const job = workflow.jobs["unit-tests"];
+    const diamond = job.steps.find(
+      (step) => step.name === "Run Diamond scorebook acceptance gate",
+    );
+    const root = job.steps.find((step) => step.name === "Run unit tests");
+    expect(root.run).toBe("npm run test:unit:ci");
+    expect(root.if).toBe(diamond.if);
+    expect(root.if).toBe("${{ needs.change-impact.outputs.lane != 'spec-only' }}");
+    expect(job.steps.indexOf(root)).toBeGreaterThan(job.steps.indexOf(diamond));
+    for (const step of [diamond, root]) {
+      expect(step["continue-on-error"]).toBeUndefined();
+      expect(step.env).toBeUndefined();
+      expect(step["working-directory"]).toBeUndefined();
+    }
+    expect(job["continue-on-error"]).toBeUndefined();
   });
 
   it("reruns the same gate when production cannot reuse exact-head PR evidence", () => {

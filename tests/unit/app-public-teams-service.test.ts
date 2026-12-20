@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dbMocks = vi.hoisted(() => ({
     discoverPublicTeams: vi.fn(),
@@ -9,13 +9,32 @@ const dbMocks = vi.hoisted(() => ({
 
 vi.mock('../../apps/app/src/lib/adapters/legacyPublicTeamsDb', () => dbMocks);
 
-import { buildPublicTeamStandings, getPublicTeamDetail, getPublicTeamRecentResults, getPublicTeamStandings, getPublicTeamStandingsInputs, getPublicTeamsByLocation, getPublicTeamsPage, hydratePublicTeamRosterCounts } from '../../apps/app/src/lib/publicTeamsService';
+import { clearAppDataCache } from '../../apps/app/src/lib/appDataCache';
+import {
+    buildPublicTeamStandings,
+    getCachedPublicTeamsPage,
+    getPublicTeamDetail,
+    getPublicTeamRecentResults,
+    getPublicTeamStandings,
+    getPublicTeamStandingsInputs,
+    getPublicTeamsByLocation,
+    getPublicTeamsPage,
+    hydratePublicTeamRosterCounts,
+    invalidatePublicTeamsListingCache,
+    PUBLIC_TEAMS_LISTING_FRESH_TTL_MS,
+    PUBLIC_TEAMS_LISTING_MAX_STALE_MS
+} from '../../apps/app/src/lib/publicTeamsService';
 import { computeNativeStandings } from '../../js/native-standings.js';
 
 describe('publicTeamsService', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        clearAppDataCache();
         dbMocks.getPublicTeamRosterCount.mockResolvedValue({ count: 0, isCapped: false });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
     });
 
     it('hydrates public cards from bounded roster counts instead of the empty linked-player array', async () => {
@@ -801,5 +820,373 @@ describe('publicTeamsService', () => {
             label: 'Points table', rows: [], currentRow: null
         });
         expect(buildPublicTeamStandings('Austin Bats', { enabled: false, rankingMode: 'points', points: null, maxGoalDiff: null, tiebreakers: [], twoTeamTiebreakers: [], multiTeamTiebreakers: [] }, [])).toBeNull();
+    });
+
+    describe('public team listing cache', () => {
+        function createDeferred<T>() {
+            let resolve!: (value: T) => void;
+            let reject!: (reason?: unknown) => void;
+            const promise = new Promise<T>((res, rej) => {
+                resolve = res;
+                reject = rej;
+            });
+            return { promise, resolve, reject };
+        }
+
+        it('serves fresh cached pages with normalized search keys and coalesces identical in-flight requests', async () => {
+            const firstRequest = createDeferred<{ teams: any[]; nextCursor: string | null }>();
+            dbMocks.discoverPublicTeams.mockReturnValueOnce(firstRequest.promise);
+
+            const concurrentA = getPublicTeamsPage({ searchText: '  Austin   TX ', includeRosterCounts: false, pageSize: 24 });
+            const concurrentB = getPublicTeamsPage({ searchText: 'austin tx', includeRosterCounts: false, pageSize: 24 });
+
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(1);
+            firstRequest.resolve({
+                teams: [{ id: 'team-austin-1', name: 'Austin Bats', city: 'Austin', state: 'TX' }],
+                nextCursor: 'cursor-2'
+            });
+
+            const [resultA, resultB] = await Promise.all([concurrentA, concurrentB]);
+            expect(resultA.teams.map((t) => t.teamId)).toEqual(['team-austin-1']);
+            expect(resultB.teams.map((t) => t.teamId)).toEqual(['team-austin-1']);
+            expect(resultA).not.toBe(resultB);
+
+            const cachedPeek = getCachedPublicTeamsPage({ searchText: 'AUSTIN TX', includeRosterCounts: false, pageSize: 24 });
+            expect(cachedPeek?.teams.map((t) => t.teamId)).toEqual(['team-austin-1']);
+
+            const warmResult = await getPublicTeamsPage({ searchText: 'AUSTIN   tx', includeRosterCounts: false, pageSize: 24 });
+            expect(warmResult.teams.map((t) => t.teamId)).toEqual(['team-austin-1']);
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(1);
+        });
+
+        it('returns stale cached pages immediately, coalesces background revalidation, and fetches fresh once expired', async () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(new Date('2026-08-01T12:00:00Z'));
+
+            dbMocks.discoverPublicTeams.mockResolvedValueOnce({
+                teams: [{ id: 'team-v1', name: 'Austin Bats v1', city: 'Austin', state: 'TX' }],
+                nextCursor: 'cursor-v1'
+            });
+
+            const initial = await getPublicTeamsPage({ includeRosterCounts: false, staleWhileRevalidate: true });
+            expect(initial.teams[0].teamName).toBe('Austin Bats v1');
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(1);
+
+            // Advance past fresh TTL into stale-while-revalidate window.
+            vi.advanceTimersByTime(PUBLIC_TEAMS_LISTING_FRESH_TTL_MS + 1000);
+
+            const revalidation = createDeferred<{ teams: any[]; nextCursor: string | null }>();
+            dbMocks.discoverPublicTeams.mockReturnValueOnce(revalidation.promise);
+            const onRefreshA = vi.fn();
+            const onRefreshB = vi.fn();
+
+            const staleA = await getPublicTeamsPage({
+                includeRosterCounts: false,
+                staleWhileRevalidate: true,
+                onBackgroundRefresh: onRefreshA
+            });
+            const staleB = await getPublicTeamsPage({
+                includeRosterCounts: false,
+                staleWhileRevalidate: true,
+                onBackgroundRefresh: onRefreshB
+            });
+
+            expect(staleA.teams[0].teamName).toBe('Austin Bats v1');
+            expect(staleB.teams[0].teamName).toBe('Austin Bats v1');
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(2);
+            expect(onRefreshA).not.toHaveBeenCalled();
+            expect(onRefreshB).not.toHaveBeenCalled();
+
+            revalidation.resolve({
+                teams: [{ id: 'team-v2', name: 'Austin Bats v2', city: 'Austin', state: 'TX' }],
+                nextCursor: 'cursor-v2'
+            });
+            await vi.waitFor(() => {
+                expect(onRefreshA).toHaveBeenCalledTimes(1);
+                expect(onRefreshB).toHaveBeenCalledTimes(1);
+            });
+            expect(onRefreshA.mock.calls[0][0].teams[0].teamName).toBe('Austin Bats v2');
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false })?.teams[0].teamName).toBe('Austin Bats v2');
+
+            // Advance past fresh + max stale window (expired).
+            vi.advanceTimersByTime(PUBLIC_TEAMS_LISTING_FRESH_TTL_MS + PUBLIC_TEAMS_LISTING_MAX_STALE_MS + 1000);
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false })).toBeNull();
+
+            dbMocks.discoverPublicTeams.mockResolvedValueOnce({
+                teams: [{ id: 'team-v3', name: 'Austin Bats v3', city: 'Austin', state: 'TX' }],
+                nextCursor: null
+            });
+            const freshAfterExpiry = await getPublicTeamsPage({ includeRosterCounts: false, staleWhileRevalidate: true });
+            expect(freshAfterExpiry.teams[0].teamName).toBe('Austin Bats v3');
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(3);
+        });
+
+        it('isolates cache keys by search query, cursor, pageSize, includeRosterCounts, and viewer/visibility context', async () => {
+            dbMocks.discoverPublicTeams.mockImplementation(async ({ searchText, cursor, pageSize }: any) => ({
+                teams: [{ id: `team-${searchText || 'all'}-${cursor || 'p1'}-${pageSize}`, name: `${searchText || 'All'} Team` }],
+                nextCursor: null
+            }));
+
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: 'all', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: 'cursor-2', pageSize: 24, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 12, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: true, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: 'user-1' });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: 'user-2' });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: 'user-1', visibilityContext: 'custom' });
+
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(8);
+
+            // Repeat each exact variant -> all 8 should hit cache without new backend calls.
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: 'all', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: 'cursor-2', pageSize: 24, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 12, includeRosterCounts: false, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: true, viewerUserId: null });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: 'user-1' });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: 'user-2' });
+            await getPublicTeamsPage({ searchText: '', cursor: null, pageSize: 24, includeRosterCounts: false, viewerUserId: 'user-1', visibilityContext: 'custom' });
+
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(8);
+        });
+
+        it('clears cache on clearAppDataCache and invalidatePublicTeamsListingCache and ignores stale pre-invalidation in-flight results', async () => {
+            dbMocks.discoverPublicTeams.mockResolvedValueOnce({
+                teams: [{ id: 'team-1', name: 'Public Team 1' }],
+                nextCursor: null
+            });
+            await getPublicTeamsPage({ includeRosterCounts: false, viewerUserId: 'user-1' });
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false, viewerUserId: 'user-1' })).not.toBeNull();
+
+            // Sign-out / account change calls clearAppDataCache().
+            clearAppDataCache();
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false, viewerUserId: 'user-1' })).toBeNull();
+
+            // In-flight request started before visibility invalidation must not repopulate cache.
+            const inFlightBeforeMutation = createDeferred<{ teams: any[]; nextCursor: string | null }>();
+            dbMocks.discoverPublicTeams.mockReturnValueOnce(inFlightBeforeMutation.promise);
+            const pendingFetch = getPublicTeamsPage({ includeRosterCounts: false });
+            invalidatePublicTeamsListingCache();
+
+            inFlightBeforeMutation.resolve({
+                teams: [{ id: 'team-stale', name: 'Now Private Team' }],
+                nextCursor: null
+            });
+            await pendingFetch;
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false })).toBeNull();
+
+            // Next fetch runs fresh after invalidation.
+            dbMocks.discoverPublicTeams.mockResolvedValueOnce({
+                teams: [{ id: 'team-fresh', name: 'Fresh Public Team' }],
+                nextCursor: null
+            });
+            const fresh = await getPublicTeamsPage({ includeRosterCounts: false });
+            expect(fresh.teams[0].teamId).toBe('team-fresh');
+            expect(dbMocks.discoverPublicTeams).toHaveBeenCalledTimes(3);
+        });
+
+        it('never caches error responses for initial loads or failed background refreshes', async () => {
+            vi.useFakeTimers();
+            vi.setSystemTime(new Date('2026-08-01T12:00:00Z'));
+
+            dbMocks.discoverPublicTeams.mockRejectedValueOnce(new Error('Transient failure'));
+            await expect(getPublicTeamsPage({ includeRosterCounts: false })).rejects.toThrow('Transient failure');
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false })).toBeNull();
+
+            dbMocks.discoverPublicTeams.mockResolvedValueOnce({
+                teams: [{ id: 'team-recovered', name: 'Recovered Team' }],
+                nextCursor: null
+            });
+            const recovered = await getPublicTeamsPage({ includeRosterCounts: false });
+            expect(recovered.teams[0].teamId).toBe('team-recovered');
+
+            // Trigger stale background refresh that fails: cached entry stays usable, error is not cached.
+            vi.advanceTimersByTime(PUBLIC_TEAMS_LISTING_FRESH_TTL_MS + 1000);
+            dbMocks.discoverPublicTeams.mockRejectedValueOnce(new Error('Background failure'));
+            const onRefresh = vi.fn();
+            const onError = vi.fn();
+            const stale = await getPublicTeamsPage({
+                includeRosterCounts: false,
+                staleWhileRevalidate: true,
+                onBackgroundRefresh: onRefresh,
+                onBackgroundRefreshError: onError
+            });
+            expect(stale.teams[0].teamId).toBe('team-recovered');
+            await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+            expect(onRefresh).not.toHaveBeenCalled();
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false })?.teams[0].teamId).toBe('team-recovered');
+        });
+
+        it('never uses a cached public listing as authorization for getPublicTeamDetail', async () => {
+            dbMocks.discoverPublicTeams.mockResolvedValueOnce({
+                teams: [{ id: 'team-flipped-private', name: 'Flipped Team', isPublic: true }],
+                nextCursor: null
+            });
+            const page = await getPublicTeamsPage({ includeRosterCounts: false });
+            expect(page.teams[0].teamId).toBe('team-flipped-private');
+            expect(getCachedPublicTeamsPage({ includeRosterCounts: false })?.teams[0].teamId).toBe('team-flipped-private');
+
+            // Even while listed in cache, opening team detail must call authoritative getPublicTeamProfile and fail closed.
+            dbMocks.getPublicTeamProfile.mockResolvedValueOnce({
+                id: 'team-flipped-private',
+                name: 'Flipped Team',
+                isPublic: false,
+                active: true
+            });
+            await expect(getPublicTeamDetail('team-flipped-private')).rejects.toThrow('Public team not found.');
+            expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledWith('team-flipped-private');
+        });
+    });
+
+    it('reuses a preloaded public profile and shares one in-flight games projection across standings and recent results', async () => {
+        dbMocks.getPublicTeamProfile.mockResolvedValue({
+            id: 'team-public-1',
+            name: 'Austin Bats',
+            isPublic: true,
+            active: true,
+            standingsConfig: { enabled: true, rankingMode: 'points', points: { win: 3, tie: 1, loss: 0 } }
+        });
+        let resolveProjection!: (value: unknown) => void;
+        dbMocks.getPublicTeamGamesProjection.mockImplementation(() => new Promise((resolve) => {
+            resolveProjection = resolve;
+        }));
+
+        const profile = await getPublicTeamDetail('team-public-1');
+        const standingsPromise = getPublicTeamStandings('team-public-1', { team: profile });
+        const recentResultsPromise = getPublicTeamRecentResults('team-public-1');
+
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1);
+
+        resolveProjection({
+            team: { id: 'team-public-1', name: 'Austin Bats' },
+            games: [
+                {
+                    id: 'game-1',
+                    startsAt: '2026-08-06T18:00:00.000Z',
+                    opponent: 'Northside Owls',
+                    isHome: true,
+                    status: 'completed',
+                    teamScore: 4,
+                    opponentScore: 1
+                }
+            ]
+        });
+
+        const [standings, recentResults] = await Promise.all([standingsPromise, recentResultsPromise]);
+        expect(standings?.currentRow).toEqual(expect.objectContaining({ team: 'Austin Bats', points: 3 }));
+        expect(recentResults).toEqual([
+            {
+                id: 'game-1',
+                date: new Date('2026-08-06T18:00:00.000Z'),
+                opponent: 'Northside Owls',
+                teamScore: 4,
+                opponentScore: 1,
+                result: 'win'
+            }
+        ]);
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1);
+    });
+
+    it('skips profile refetch and games projection when preloaded profile has standings disabled or null', async () => {
+        const disabledProfile = {
+            id: 'team-public-1',
+            name: 'Austin Bats',
+            sport: 'Baseball',
+            description: null,
+            photoUrl: null,
+            city: 'Austin',
+            state: 'TX',
+            zip: '78701',
+            location: 'Austin, TX',
+            leagueUrl: null,
+            standingsConfig: {
+                enabled: false,
+                rankingMode: 'points' as const,
+                points: null,
+                maxGoalDiff: null,
+                tiebreakers: [],
+                twoTeamTiebreakers: [],
+                multiTeamTiebreakers: []
+            },
+            standings: null
+        };
+
+        await expect(getPublicTeamStandings('team-public-1', { team: disabledProfile })).resolves.toBeNull();
+        await expect(getPublicTeamStandings('team-public-1', { team: { ...disabledProfile, standingsConfig: null } })).resolves.toBeNull();
+        expect(dbMocks.getPublicTeamProfile).not.toHaveBeenCalled();
+        expect(dbMocks.getPublicTeamGamesProjection).not.toHaveBeenCalled();
+    });
+
+    it('falls back to getPublicTeamDetail when preloaded profile does not match the requested team', async () => {
+        dbMocks.getPublicTeamProfile.mockResolvedValue({
+            id: 'team-public-2',
+            name: 'Boston Sox',
+            isPublic: true,
+            active: true,
+            standingsConfig: { enabled: false, rankingMode: 'points' }
+        });
+
+        await expect(getPublicTeamStandings('team-public-2', {
+            team: {
+                id: 'team-public-1',
+                name: 'Austin Bats',
+                sport: null,
+                description: null,
+                photoUrl: null,
+                city: null,
+                state: null,
+                zip: null,
+                location: null,
+                leagueUrl: null,
+                standingsConfig: {
+                    enabled: true,
+                    rankingMode: 'points',
+                    points: null,
+                    maxGoalDiff: null,
+                    tiebreakers: [],
+                    twoTeamTiebreakers: [],
+                    multiTeamTiebreakers: []
+                },
+                standings: null
+            }
+        })).resolves.toBeNull();
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+        expect(dbMocks.getPublicTeamProfile).toHaveBeenCalledWith('team-public-2');
+        expect(dbMocks.getPublicTeamGamesProjection).not.toHaveBeenCalled();
+    });
+
+    it('clears in-flight games projection tracking after settlement so retries and new visits fetch fresh data', async () => {
+        dbMocks.getPublicTeamGamesProjection
+            .mockRejectedValueOnce(new Error('temporary projection outage'))
+            .mockResolvedValueOnce({
+                team: { id: 'team-public-1', name: 'Austin Bats' },
+                games: [
+                    {
+                        id: 'game-retry',
+                        startsAt: '2026-08-06T18:00:00.000Z',
+                        opponent: 'Metro Foxes',
+                        isHome: true,
+                        status: 'completed',
+                        teamScore: 3,
+                        opponentScore: 2
+                    }
+                ]
+            });
+
+        const failedParallel = Promise.allSettled([
+            getPublicTeamStandingsInputs('team-public-1'),
+            getPublicTeamRecentResults('team-public-1')
+        ]);
+        const [standingsFailure, recentFailure] = await failedParallel;
+        expect(standingsFailure.status).toBe('rejected');
+        expect(recentFailure.status).toBe('rejected');
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1);
+
+        const retried = await getPublicTeamRecentResults('team-public-1');
+        expect(retried.map((game) => game.id)).toEqual(['game-retry']);
+        expect(dbMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(2);
     });
 });

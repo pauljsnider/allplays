@@ -428,6 +428,8 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                     return [];
                 }
 
+                export async function updateTeamSettingsForApp() {}
+
                 export async function loadParentTeamDetailBootstrap(teamId, user, options) {
                     window.__teamBootstrapOptions = options;
                     return loadParentTeamDetail(teamId);
@@ -718,6 +720,10 @@ async function mockPublicTeamsBrowseModule(page, { slowSearch = false } = {}) {
                     }
                 ];
 
+                export function getCachedPublicTeamsPage() {
+                    return null;
+                }
+
                 export async function getPublicTeamsPage({ searchText, cursor = null } = {}) {
                     window.__publicTeamSearchCalls.push({ searchText, cursor });
                     if (searchText === 'atlanta' && cursor === null && window.__slowPublicTeamSearch) {
@@ -983,6 +989,29 @@ test.describe('mobile My Teams', () => {
         await expect(page.getByText('No teams available')).toHaveCount(0);
     });
 
+    test('reopens the roster without a loading flash and skips the calendar in settings', async ({ page, baseURL }) => {
+        await mockTeamsModules(page, { managedTeam: true });
+        await page.goto(appUrl(baseURL, '/teams/team-1?tab=roster'), { waitUntil: 'domcontentloaded' });
+        const rows = page.getByTestId('roster-player-row');
+        await expect(rows).toHaveCount(2, { timeout: 15000 });
+
+        await page.evaluate(() => { location.hash = '/teams/team-1/edit'; });
+        await expect(page.getByRole('heading', { name: 'Edit team' })).toBeVisible();
+        expect.soft(await page.evaluate(() => window.__teamBootstrapOptions?.includeOverviewSchedule)).toBe(false);
+
+        await page.evaluate(() => {
+            window.__teamRosterPlayerCount = 3;
+            window.__rosterFlash = false;
+            const observer = new MutationObserver(() => {
+                if (document.querySelector('[aria-label="Loading roster"]')) window.__rosterFlash = true;
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+            location.hash = '/teams/team-1?tab=roster';
+        });
+        await expect(rows).toHaveCount(3);
+        expect(await page.evaluate(() => window.__rosterFlash)).toBe(false);
+    });
+
     test('keeps team detail tabs reachable while managing a long mobile roster', async ({ page, baseURL }) => {
         const pageErrors = [];
         page.on('pageerror', error => pageErrors.push(error.message));
@@ -991,7 +1020,11 @@ test.describe('mobile My Teams', () => {
 
         await waitForTeamDetailRoute(page, 'Bears', { pageErrors });
         expect(pageErrors).toEqual([]);
-        expect(await page.evaluate(() => window.__teamBootstrapOptions)).toEqual({ includeOverviewSchedule: false });
+        // #5318 restores overview rows as a fallback when schedule sources lag.
+        expect(await page.evaluate(() => ({
+            enabled: window.__teamBootstrapOptions?.includeOverviewSchedule !== false,
+            deferred: typeof window.__teamBootstrapOptions?.onOverviewReady === 'function'
+        }))).toEqual({ enabled: true, deferred: true });
         const tabNav = page.getByTestId('team-detail-tab-nav');
         await expect(tabNav).toBeVisible();
         await expect(page.getByText('Add player').first()).toBeVisible();

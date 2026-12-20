@@ -68,6 +68,7 @@ import {
   where
 } from './adapters/legacyTeamDetail';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
+import { clearAppDataCache, publicTeamsListingCachePrefix } from './appDataCache';
 import {
   aggregateCoverageAwareSeasonStats,
   aggregateCoverageAwareTeamStats,
@@ -2032,6 +2033,7 @@ export async function updateTeamSettingsForApp(teamId: string, user: AuthUser | 
   }
 
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  clearAppDataCache(publicTeamsListingCachePrefix);
 }
 
 function normalizeDiamondCompatibleTeamSport(value: unknown) {
@@ -3158,7 +3160,16 @@ async function loadTeamDetailOverviewSchedule(teamId: string, teamName: string, 
   return withTimeout(loadTeamOverviewSchedule(teamId, teamName, user), 'Optional team calendar', optionalCalendarTimeoutMs);
 }
 
-export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUser | null, options: { includeOverviewSchedule?: boolean } = {}): Promise<TeamDetailModel> {
+type OverviewEvents = Pick<TeamDetailModel, 'upcomingEvents' | 'recentResults' | 'nextEvent'>;
+
+export async function loadParentTeamDetailBootstrap(
+  teamId: string,
+  user: AuthUser | null,
+  options: {
+    includeOverviewSchedule?: boolean;
+    onOverviewReady?: (base: TeamDetailModel, events: OverviewEvents) => void;
+  } = {}
+): Promise<TeamDetailModel> {
   const { team: loadedTeam, players: publicPlayers } = await loadTeamDetailBaseSnapshot(teamId, { includeGamesAndConfigs: false });
   const team = await recoverAuthoritativeManagedTeam(teamId, user, loadedTeam);
 
@@ -3168,22 +3179,12 @@ export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUs
 
   const accessUser = await hydrateTeamDetailAccessUser(user, teamId, players);
   const linkedPlayerIds = getLinkedPlayerIds(accessUser, teamId, players);
-  const overviewSchedule = options.includeOverviewSchedule === false ? null : await loadTeamDetailOverviewSchedule(teamId, cleanString(team?.name) || teamId, accessUser).catch((error) => {
-    logger.warn('Unable to merge imported calendar events into team overview.', {
-      operation: 'team-overview-schedule-load',
-      teamId,
-      error
-    });
-    return null;
-  });
-
-  return buildTeamDetailModel({
+  const model = buildTeamDetailModel({
     teamId,
     team,
     players,
     games: [],
     configs: [],
-    scheduleEvents: accessUser?.uid && overviewSchedule ? overviewSchedule : undefined,
     user: accessUser,
     linkedPlayerIds,
     seasonStatsByPlayerId: {},
@@ -3193,6 +3194,31 @@ export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUs
     includeStaffPermissions: false,
     includeInsights: false
   });
+  if (options.includeOverviewSchedule === false || !accessUser?.uid) return model;
+
+  const overview = loadTeamDetailOverviewSchedule(teamId, model.team.name, accessUser)
+    .then((rows): OverviewEvents | null => {
+      if (!rows) return null;
+      const { upcoming, recent } = normalizeEvents(mergeTeamScheduleSources([], rows));
+      return { upcomingEvents: upcoming, recentResults: recent, nextEvent: upcoming[0] || null };
+    })
+    .catch((error) => {
+      logger.warn('Unable to merge imported calendar events into team overview.', {
+        operation: 'team-overview-schedule-load',
+        teamId,
+        error
+      });
+      return null;
+    });
+
+  const { onOverviewReady } = options;
+  if (onOverviewReady) {
+    void overview.then((events) => {
+      if (events) onOverviewReady(model, events);
+    });
+    return model;
+  }
+  return { ...model, ...await overview };
 }
 
 export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): Promise<TeamDetailInsightsPayload> {
