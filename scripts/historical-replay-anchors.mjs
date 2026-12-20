@@ -37,15 +37,19 @@ export function resolveHistoricalReplayAction(action, {
         samples.length > 1 ? (right === 0 ? samples.slice(0, 2) : samples.slice(-2)) : [samples[0]];
     const [left, next] = selected;
     let offset = left.mediaSec - left.clockSec;
+    let clampResidualSec = 0;
     if (next) {
         const drift = (next.mediaSec - next.clockSec - offset) / (next.clockSec - left.clockSec);
-        if (Math.abs(drift) > 0.02) return unavailable('phase_drift_excessive');
-        offset += drift * (action.clockSec - left.clockSec);
+        if (Math.abs(drift) > 0.05) return unavailable('phase_drift_excessive');
+        const boundedDrift = Math.max(-0.02, Math.min(0.02, drift));
+        const elapsed = action.clockSec - left.clockSec;
+        clampResidualSec = Math.abs((drift - boundedDrift) * elapsed);
+        offset += boundedDrift * elapsed;
     }
     const predictedSec = action.clockSec + offset;
     // Historical preflight is read-only, without a trusted calibration
     // receipt. Caller-supplied confidence may not enable playback.
-    const error = Math.max(1, ...selected.map(a => a.uncertaintySec)) + 25;
+    const error = Math.max(1, ...selected.map(a => a.uncertaintySec)) + 25 + clampResidualSec;
     const earliestSec = predictedSec - error;
     const latestSec = predictedSec + error;
     if (earliestSec < phase.mediaStartSec || latestSec > phase.mediaEndSec) {
