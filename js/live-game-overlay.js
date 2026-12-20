@@ -1483,9 +1483,10 @@ function refreshReplayActionSelection() {
                 source.events.some(event => ['estimated', 'confirmed'].includes(next.resolveEvent(event.id).status)));
             // An empty array deliberately suppresses unmapped events after
             // evidence-based media playback is selected. Null is legacy.
-            session.mediaEventRows = qualified ? mapped : null;
+            const kickoffOnly = !qualified && Boolean(videoId) && session.kickoffOnlyVideoId === videoId;
+            session.mediaEventRows = qualified ? mapped : kickoffOnly ? [] : null;
             const mappedIds = new Set(mapped.map(row => row.event.id));
-            session.mediaScoreCoverage = !qualified ? null :
+            session.mediaScoreCoverage = kickoffOnly ? 'unavailable' : !qualified ? null :
                 !mapped.length ? 'unavailable' :
                 source.events.some(event => event.tone !== 'system' && !mappedIds.has(event.id)) ? 'partial' : 'complete';
         }
@@ -1898,6 +1899,7 @@ async function playReplay(stateTools) {
 function seekVerifiedReplayStart(startSec, stateTools) {
     if (uiState.archiveKickoffSec !== null && !Array.isArray(uiState.replaySession.mediaEventRows)) {
         // A verified kickoff is not a full map for later game-clock events.
+        uiState.replaySession.kickoffOnlyVideoId = uiState.activeReplayVideoId;
         uiState.replaySession.mediaEventRows = [];
         uiState.replaySession.mediaScoreCoverage = 'unavailable';
     }
