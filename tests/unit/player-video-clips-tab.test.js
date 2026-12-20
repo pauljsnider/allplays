@@ -8,13 +8,14 @@ function readPlayerPage() {
 }
 
 describe('player video clips tab', () => {
-    it('wires Video Clips into the existing player profile tab navigation', () => {
+    it('shows highlights before stats outside the tab menu', () => {
         const html = readPlayerPage();
 
-        expect(html).toContain('id="tab-clips"');
-        expect(html).toContain('Video Clips');
+        expect(html).not.toContain('id="tab-clips"');
+        expect(html.indexOf('id="player-header"')).toBeLessThan(html.indexOf('id="content-clips"'));
+        expect(html.indexOf('id="content-clips"')).toBeLessThan(html.indexOf('id="season-overview"'));
         expect(html).toContain('id="content-clips"');
-        expect(html).toContain("const tabs = ['games', 'season', 'events', 'clips'];");
+        expect(html).toContain("const tabs = ['games', 'season', 'events'];");
     });
 
     it('renders an empty state for clips without changing existing tab content', () => {

@@ -128,14 +128,13 @@ function getVisiblePlayerSections(data: ParentPlayerDetailData): Array<{ id: Pla
   });
 }
 
-type ReportPanelId = 'overview' | 'games' | 'season' | 'events' | 'clips';
+type ReportPanelId = 'overview' | 'games' | 'season' | 'events';
 
 const reportPanels: Array<{ id: ReportPanelId; label: string }> = [
   { id: 'overview', label: 'Overview' },
   { id: 'games', label: 'Game Stats' },
   { id: 'season', label: 'Season Averages' },
-  { id: 'events', label: 'Game Events' },
-  { id: 'clips', label: 'Video Clips' }
+  { id: 'events', label: 'Game Events' }
 ];
 
 const rsvpBadgeClasses: Record<RsvpResponse, string> = {
@@ -146,6 +145,7 @@ const rsvpBadgeClasses: Record<RsvpResponse, string> = {
 };
 
 function getPlayerSectionFromSearch(searchParams: URLSearchParams): PlayerSectionId {
+  if (searchParams.get('panel') === 'clips') return 'overview';
   const section = searchParams.get('section');
   return playerSections.some((item) => item.id === section) ? (section as PlayerSectionId) : 'overview';
 }
@@ -612,7 +612,7 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
         data.child.teamId === nextData.child.teamId &&
         data.child.playerId === nextData.child.playerId;
       const reloadStatsDetail =
-        activeSection === 'performance' &&
+        (nextData.access.isLinkedParent || nextData.access.isTeamStaff) &&
         (statsDetailState === 'loaded' || statsDetailState === 'error') &&
         !!data &&
         data.child.teamId === nextData.child.teamId &&
@@ -711,7 +711,8 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
   }, [activeSection, athleteProfileLoaded, athleteProfileLoading, data, loadAthleteProfile]);
 
   useEffect(() => {
-    if (activeSection !== 'performance' || !data || statsDetailState !== 'idle') return;
+    if (!data || statsDetailState !== 'idle' || (!data.access.isLinkedParent && !data.access.isTeamStaff)) return;
+    if (activeSection !== 'performance' && activeSection !== 'overview') return;
     void loadStatsDetail({
       nextTeamId: data.child.teamId,
       nextPlayerId: data.child.playerId
@@ -743,7 +744,7 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
       nextParams.delete('panel');
     } else {
       nextParams.set('section', sectionId);
-      if (sectionId !== 'performance') nextParams.delete('panel');
+      if (sectionId !== 'performance' || nextParams.get('panel') === 'clips') nextParams.delete('panel');
     }
     setSearchParams(nextParams, { replace: false });
     window.requestAnimationFrame(() => {
@@ -873,7 +874,33 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
 
       {error ? <Status tone="error" message={error.message} /> : null}
       {data.scheduleLoadError ? <ScheduleLoadNotice message={data.scheduleLoadError} /> : null}
-      {activeSection === 'overview' ? <OverviewSection data={data} showParentActions={isLinkedParent} /> : null}
+      {activeSection === 'overview' ? (
+        <div className="player-section-content min-w-0 space-y-3">
+          {visiblePlayerSections.some((section) => section.id === 'performance') && (
+            <PlayerVideos
+              data={data}
+              statsDetailError={statsDetailError}
+              openSaved={searchParams.get('panel') === 'clips'}
+              videoClipsLoading={videoClipsLoading}
+              videoClipsError={videoClipsError}
+              onVideoClipsOpen={() =>
+                loadVideoClips({
+                  nextTeamId: data.child.teamId,
+                  nextPlayerId: data.child.playerId
+                })
+              }
+              onRetryVideoClips={() =>
+                loadVideoClips({
+                  nextTeamId: data.child.teamId,
+                  nextPlayerId: data.child.playerId,
+                  force: true
+                })
+              }
+            />
+          )}
+          <OverviewSection data={data} showParentActions={isLinkedParent} />
+        </div>
+      ) : null}
       {activeSection === 'schedule' ? <PlayerScheduleSection events={data.events} /> : null}
       {activeSection === 'performance' ? (
         <ReportsSection
@@ -882,21 +909,6 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
           statsDetailError={statsDetailError}
           onRetryStatsDetail={() =>
             loadStatsDetail({
-              nextTeamId: data.child.teamId,
-              nextPlayerId: data.child.playerId,
-              force: true
-            })
-          }
-          videoClipsLoading={videoClipsLoading}
-          videoClipsError={videoClipsError}
-          onVideoClipsOpen={() =>
-            loadVideoClips({
-              nextTeamId: data.child.teamId,
-              nextPlayerId: data.child.playerId
-            })
-          }
-          onRetryVideoClips={() =>
-            loadVideoClips({
               nextTeamId: data.child.teamId,
               nextPlayerId: data.child.playerId,
               force: true
@@ -923,7 +935,7 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
 function OverviewSection({ data, showParentActions = true }: { data: ParentPlayerDetailData; showParentActions?: boolean }) {
   const nextAction = showParentActions ? getPlayerAction(data) : null;
   return (
-    <div className="player-section-content space-y-3">
+    <div className="space-y-3">
       {nextAction ? (
         <Link to={nextAction.to} className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${nextAction.className}`}>
           <span className="min-w-0">
@@ -950,7 +962,7 @@ function OverviewSection({ data, showParentActions = true }: { data: ParentPlaye
         <EmptyCard icon={CalendarDays} title="No upcoming events" detail="This player's schedule is clear." />
       )}
 
-      <section className="grid gap-3 sm:grid-cols-3">
+      <section className="grid gap-3 sm:grid-cols-2">
         <InfoCard icon={CalendarDays} title="Events" detail={`${data.events.length} total`} to={getPlayerSectionRoute('schedule')} />
         <InfoCard
           icon={BarChart3}
@@ -958,7 +970,6 @@ function OverviewSection({ data, showParentActions = true }: { data: ParentPlaye
           detail={`${data.statRows.length} recent games`}
           to={getPlayerSectionRoute('performance')}
         />
-        <InfoCard icon={ImagePlus} title="Clips" detail={`${data.clips.length} clips`} to={getPlayerSectionRoute('performance', 'clips')} />
       </section>
     </div>
   );
@@ -1007,10 +1018,6 @@ function ReportsSection({
   statsDetailState,
   statsDetailError,
   onRetryStatsDetail,
-  videoClipsLoading,
-  videoClipsError,
-  onVideoClipsOpen,
-  onRetryVideoClips,
   initialPanel,
   premiumAccess
 }: {
@@ -1018,10 +1025,6 @@ function ReportsSection({
   statsDetailState: PlayerStatsDetailLoadState;
   statsDetailError: AppServiceError | null;
   onRetryStatsDetail: () => void;
-  videoClipsLoading: boolean;
-  videoClipsError: AppServiceError | null;
-  onVideoClipsOpen: () => void;
-  onRetryVideoClips: () => void;
   initialPanel: ReportPanelId;
   premiumAccess: PremiumAccessResult;
 }) {
@@ -1034,12 +1037,6 @@ function ReportsSection({
   useEffect(() => {
     setActivePanel(initialPanel);
   }, [initialPanel]);
-
-  useEffect(() => {
-    if (activePanel === 'clips') {
-      onVideoClipsOpen();
-    }
-  }, [activePanel, onVideoClipsOpen]);
 
   const selectPanel = (panelId: ReportPanelId) => {
     setActivePanel(panelId);
@@ -1102,15 +1099,6 @@ function ReportsSection({
           {activePanel === 'season' ? <SeasonAveragesPanel rows={reportRows} statsDetail={statsDetail} /> : null}
           {activePanel === 'events' ? (
             <GameEventsPanel statsDetail={statsDetail} fallbackEvents={data.events} loading={statsDetailState === 'loading'} />
-          ) : null}
-          {activePanel === 'clips' ? (
-            <div className="space-y-6">
-              {statsDetail && <HighlightGallery games={statsDetail.gameEventRows} />}
-              <section>
-                <h3 className="mb-3 font-black text-gray-950">Saved Clips</h3>
-                <ClipsPanel clips={data.clips} loading={videoClipsLoading} error={videoClipsError} onRetry={onRetryVideoClips} />
-              </section>
-            </div>
           ) : null}
         </div>
       </section>
@@ -1884,6 +1872,50 @@ function GameEventTimelineChart({ rows }: { rows: ParentPlayerStatsDetailData['g
   );
 }
 
+function PlayerVideos({
+  data,
+  statsDetailError,
+  openSaved,
+  videoClipsLoading,
+  videoClipsError,
+  onVideoClipsOpen,
+  onRetryVideoClips
+}: {
+  data: ParentPlayerDetailData;
+  statsDetailError: AppServiceError | null;
+  openSaved: boolean;
+  videoClipsLoading: boolean;
+  videoClipsError: AppServiceError | null;
+  onVideoClipsOpen: () => void;
+  onRetryVideoClips: () => void;
+}) {
+  const [savedOpen, setSavedOpen] = useState(openSaved);
+  useEffect(() => {
+    if (savedOpen) onVideoClipsOpen();
+  }, [savedOpen, onVideoClipsOpen]);
+
+  return (
+    <section className="app-card min-w-0 p-4" aria-label="Player videos">
+      {data.statsDetail ? (
+        <HighlightGallery games={data.statsDetail.gameEventRows} />
+      ) : (
+        <p role="status" className="text-sm text-gray-600">
+          {statsDetailError ? 'Highlights could not load. Retry from Reports.' : 'Loading highlights…'}
+        </p>
+      )}
+      <button
+        type="button"
+        className="mt-3 flex min-h-11 w-full items-center justify-between border-t border-gray-200 pt-2 text-sm font-bold text-gray-800"
+        aria-expanded={savedOpen}
+        onClick={() => setSavedOpen(!savedOpen)}
+      >
+        Saved Clips <ChevronRight aria-hidden="true" className={`h-4 w-4 ${savedOpen ? 'rotate-90' : ''}`} />
+      </button>
+      {savedOpen && <ClipsPanel clips={data.clips} loading={videoClipsLoading} error={videoClipsError} onRetry={onRetryVideoClips} />}
+    </section>
+  );
+}
+
 function HighlightGallery({ games }: { games: ParentPlayerStatsDetailData['gameEventRows'] }) {
   const [result, setResult] = useState<{ games: typeof games; clips: HighlightPreview[] }>();
   const [expanded, setExpanded] = useState(false);
@@ -1899,7 +1931,19 @@ function HighlightGallery({ games }: { games: ParentPlayerStatsDetailData['gameE
   const clips = result?.games === games ? result.clips : undefined;
   return (
     <section aria-label="Scoring Highlights">
-      <h3 className="mb-3 font-black text-gray-950">Scoring Highlights</h3>
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <h2 className="text-lg font-black text-gray-950">Scoring Highlights</h2>
+        {clips && clips.length > 5 && (
+          <button
+            type="button"
+            className="text-primary-700 min-h-10 shrink-0 text-sm font-bold"
+            aria-expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? 'Show fewer' : `Show all ${clips.length}`}
+          </button>
+        )}
+      </div>
       {!clips ? (
         <p role="status" className="text-sm text-gray-600">
           Loading highlights…
@@ -1907,21 +1951,18 @@ function HighlightGallery({ games }: { games: ParentPlayerStatsDetailData['gameE
       ) : !clips.length ? (
         <p className="text-sm text-gray-600">No playable scoring highlights yet. Check Game Events for recorded plays.</p>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {clips.slice(0, expanded ? clips.length : 5).map((clip, index) => (
-            <HighlightCard key={clip.key} clip={clip} featured={index === 0} />
-          ))}
+        <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
+          <HighlightCard key={clips[0].key} clip={clips[0]} featured />
+          {clips.length > 1 && (
+            <div className={expanded ? 'grid gap-3' : 'flex snap-x gap-3 overflow-x-auto pb-1 lg:grid lg:pb-0'}>
+              {clips.slice(1, expanded ? clips.length : 5).map((clip) => (
+                <div key={clip.key} className={expanded ? '' : 'w-[85%] shrink-0 snap-start lg:w-full'}>
+                  <HighlightCard clip={clip} featured={false} />
+                </div>
+              ))}
+            </div>
+          )}
         </div>
-      )}
-      {clips && clips.length > 5 && (
-        <button
-          type="button"
-          className="text-primary-700 mt-2 min-h-11 text-sm font-bold"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? 'Show fewer highlights' : `Show all ${clips.length} highlights`}
-        </button>
       )}
     </section>
   );
@@ -1936,7 +1977,7 @@ function HighlightCard({ clip, featured }: { clip: HighlightPreview; featured: b
   }, [notice]);
   const label = `${clip.role} ${clip.gameLabel}`;
   return (
-    <article className={`relative overflow-hidden rounded-xl border border-gray-200 bg-white ${featured ? 'sm:col-span-2' : ''}`}>
+    <article className="relative min-w-0 self-start overflow-hidden rounded-xl border border-gray-200 bg-white">
       <a
         className={`focus-visible:ring-primary-600 focus-visible:ring-2 focus-visible:ring-inset ${featured ? 'block' : 'flex items-stretch'}`}
         href={clip.play}
