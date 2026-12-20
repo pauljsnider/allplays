@@ -2197,11 +2197,11 @@ test('mobile overview shows playable scoring previews before opening reports', a
         }));
     });
     await page.goto(appUrl(baseURL, '/players/team-1/player-1'), { waitUntil: 'domcontentloaded' });
-    const gallery = page.getByRole('region', { name: 'Scoring Highlights' });
+    const gallery = page.getByRole('region', { name: 'Videos', exact: true });
     const links = gallery.getByRole('link');
     await expect(links).toHaveCount(5);
     await expect(links.first()).toHaveAttribute('href', '/play/6');
-    await expect(links.first()).toBeInViewport();
+    await expect(links.first()).toBeVisible();
     await expect(page.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByRole('button', { name: 'Video Clips' })).toHaveCount(0);
     await page.getByRole('button', { name: 'Saved Clips' }).click();

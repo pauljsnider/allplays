@@ -170,14 +170,17 @@ export async function playerActions({ teamId, game, team, configs, playerId, fin
 // Reuse the action promises so the gallery never requests playback or timing again.
 export async function playerHighlightPreviews(games) {
     const candidates = games.flatMap(({ gameId, gameLabel, gameDate, events }) =>
-        events.filter(event => event.highlightRole && event.replay).map(async event => {
+        events.filter(event => event.replay).map(async event => {
             const links = await event.replay;
             if (!links) return null;
-            const role = event.highlightRole === 'Assist' ? 'Assist' :
-                event.type === 'goal' || /^goals?$/i.test(event.statKey) ? 'Goal' :
-                /^(pts|points)$/i.test(event.statKey) ? 'Basket' : 'Score';
+            const stat = String(event.statKey || event.stat || event.type || '').trim();
+            const defense = /^(blk|block)s?$/i.test(stat) ? 'Block' : /^(stl|steal)s?$/i.test(stat) ? 'Steal' : null;
+            const role = !event.highlightRole ? defense || (/^reb(ound)?s?$/i.test(stat) ? 'Rebound' : stat || 'Play') :
+                event.highlightRole === 'Assist' ? 'Assist' :
+                event.type === 'goal' || /^goals?$/i.test(stat) ? 'Goal' :
+                /^(pts|points)$/i.test(stat) ? 'Basket' : 'Score';
             return {
-                ...links, role, gameLabel, gameDate,
+                ...links, role, gameLabel, gameDate, preferred: Boolean(event.highlightRole || defense),
                 key: JSON.stringify([gameId, event.id]),
                 clock: [event.period, event.clock || event.gameTime].filter(Boolean).join(' '),
                 time: event.timestampMs || event.createdAtMs || event.timestamp?.toMillis?.() ||
@@ -185,6 +188,7 @@ export async function playerHighlightPreviews(games) {
             };
         })
     );
-    const playable = (await Promise.all(candidates)).filter(Boolean).sort((a, b) => b.time - a.time);
+    const playable = (await Promise.all(candidates)).filter(Boolean)
+        .sort((a, b) => Number(b.preferred) - Number(a.preferred) || b.time - a.time);
     return [...new Map(playable.map(item => [item.key, item])).values()];
 }

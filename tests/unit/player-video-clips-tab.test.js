@@ -7,13 +7,15 @@ function readPlayerPage() {
     return readFileSync(new URL('../../player.html', import.meta.url), 'utf8');
 }
 
-describe('player video clips tab', () => {
-    it('shows highlights before stats outside the tab menu', () => {
+describe('player videos', () => {
+    it('keeps the banner intact and places videos between analytics and the stats menu', () => {
         const html = readPlayerPage();
 
         expect(html).not.toContain('id="tab-clips"');
-        expect(html.indexOf('id="player-header"')).toBeLessThan(html.indexOf('id="content-clips"'));
-        expect(html.indexOf('id="content-clips"')).toBeLessThan(html.indexOf('id="season-overview"'));
+        const positions = ['player-header', 'season-overview', 'player-trend-chart-section', 'advanced-stats', 'content-clips', 'tab-games']
+            .map(id => html.indexOf(`id="${id}"`));
+        expect(positions).not.toContain(-1);
+        expect(positions).toEqual([...positions].sort((a, b) => a - b));
         expect(html).toContain('id="content-clips"');
         expect(html).toContain("const tabs = ['games', 'season', 'events'];");
     });
@@ -22,7 +24,7 @@ describe('player video clips tab', () => {
         const html = readPlayerPage();
 
         expect(html).toContain('No saved clips yet.');
-        expect(html).toContain('No playable scoring highlights yet. Check Game Events for recorded plays.');
+        expect(html).toContain('No playable videos yet. Check Game Events for tracked plays.');
         expect(html).toContain('id="content-games"');
         expect(html).toContain('id="content-season"');
         expect(html).toContain('id="content-events"');

@@ -876,6 +876,7 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
       {data.scheduleLoadError ? <ScheduleLoadNotice message={data.scheduleLoadError} /> : null}
       {activeSection === 'overview' ? (
         <div className="player-section-content min-w-0 space-y-3">
+          <OverviewSection data={data} showParentActions={isLinkedParent} />
           {visiblePlayerSections.some((section) => section.id === 'performance') && (
             <PlayerVideos
               data={data}
@@ -898,7 +899,6 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
               }
             />
           )}
-          <OverviewSection data={data} showParentActions={isLinkedParent} />
         </div>
       ) : null}
       {activeSection === 'schedule' ? <PlayerScheduleSection events={data.events} /> : null}
@@ -1930,9 +1930,9 @@ function HighlightGallery({ games }: { games: ParentPlayerStatsDetailData['gameE
   }, [games]);
   const clips = result?.games === games ? result.clips : undefined;
   return (
-    <section aria-label="Scoring Highlights">
+    <section aria-label="Videos">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <h2 className="text-lg font-black text-gray-950">Scoring Highlights</h2>
+        <h2 className="text-lg font-black text-gray-950">Videos</h2>
         {clips && clips.length > 5 && (
           <button
             type="button"
@@ -1949,7 +1949,7 @@ function HighlightGallery({ games }: { games: ParentPlayerStatsDetailData['gameE
           Loading highlights…
         </p>
       ) : !clips.length ? (
-        <p className="text-sm text-gray-600">No playable scoring highlights yet. Check Game Events for recorded plays.</p>
+        <p className="text-sm text-gray-600">No playable videos yet. Check Game Events for tracked plays.</p>
       ) : (
         <div className="grid min-w-0 grid-cols-1 gap-3 lg:grid-cols-2">
           <HighlightCard key={clips[0].key} clip={clips[0]} featured />

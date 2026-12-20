@@ -140,17 +140,20 @@ it('shares the bounded URL natively or copies the same link with confirmation', 
     }
 });
 
-it('orders playable scores across games and skips gaps, duplicate IDs and non-scoring events', async () => {
+it('prioritizes scoring and defense before other plays and skips gaps and duplicates', async () => {
     const replay = Promise.resolve({ play: 'play', share: 'share', poster: 'poster' });
     const goal = { id: 'goal', type: 'goal', timestampMs: 10, highlightRole: 'Scorer', replay };
     const previews = await playerHighlightPreviews([
         { gameId: 'one', events: [goal, goal, { ...goal, id: 'gap', replay: Promise.resolve(null) }] },
         { gameId: 'two', events: [
             { ...goal, timestampMs: 20, highlightRole: 'Assist' },
-            { ...goal, id: 'save', highlightRole: null },
+            { id: 'save', type: 'Save', timestampMs: 90, replay },
+            { id: 'block', statKey: 'BLK', timestampMs: 9, replay },
+            { id: 'steal', statKey: 'steals', timestampMs: 8, replay },
+            { id: 'board', statKey: 'REB', timestampMs: 80, replay },
             { ...goal, id: 'unrecorded', replay: undefined }
         ] }
     ]);
-    expect(previews.map(clip => clip.role)).toEqual(['Assist', 'Goal']);
+    expect(previews.map(clip => clip.role)).toEqual(['Assist', 'Goal', 'Block', 'Steal', 'Save', 'Rebound']);
     expect(previews[1]).toMatchObject({ play: 'play', share: 'share', poster: 'poster' });
 });
