@@ -863,6 +863,7 @@ function normalizeStoredReplayArchive(value) {
     ...(compactText(value.title, 120) ? { title: compactText(value.title, 120) } : {}),
     linkedBy: compactText(value.linkedBy, 128) || null,
     kickoffSec: normalizeReplayKickoff(value.kickoffSec),
+    kickoffDurationSec: normalizeReplayKickoff(value.kickoffDurationSec),
     revision,
     lastMutationId: compactText(value.lastMutationId, 128) || null,
     lastMutationHash: compactText(value.lastMutationHash, 128) || null
@@ -948,6 +949,7 @@ function normalizeReplayManagementInput(data = {}) {
     input.kickoffSec = normalizeReplayKickoff(data.kickoffSec);
     input.videoId = compactText(data.videoId, 32);
     const durationSec = normalizeReplayKickoff(data.durationSec);
+    input.kickoffDurationSec = durationSec;
     if (!input.expectedRevision || !isValidYouTubeVideoId(input.videoId) || input.kickoffSec === null ||
       durationSec === null || input.kickoffSec >= durationSec) {
       const error = new Error('Select the current replay and provide a verified kickoff within its video duration.');
@@ -978,7 +980,7 @@ function getReplayMutationHash(input = {}) {
   const payload = input.action === 'set'
     ? [input.action, input.teamId, input.gameId, input.replay?.videoId || '', input.title || '']
     : input.action === 'set-kickoff'
-      ? [input.action, input.teamId, input.gameId, input.videoId, input.kickoffSec]
+      ? [input.action, input.teamId, input.gameId, input.videoId, input.kickoffSec, input.kickoffDurationSec]
       : [input.action, input.teamId, input.gameId];
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
@@ -1297,7 +1299,8 @@ function serializeReplayManagementState(game = {}, archive = null) {
     hasRecordedReplay: state === 'ready',
     replayArchiveRevision: consistent ? normalized.revision : null,
     lastMutationId: consistent ? normalized.lastMutationId : null,
-    ...(replayVideo ? { replayVideo, kickoffSec: normalized.kickoffSec } : {})
+    ...(replayVideo ? { replayVideo } : {}),
+    ...(replayVideo && normalized.kickoffSec !== null ? { kickoffSec: normalized.kickoffSec } : {})
   };
 }
 
