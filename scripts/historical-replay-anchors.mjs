@@ -9,8 +9,7 @@ const finite = Number.isFinite;
  * Do not use a held-out event (or an alias at the same clock) as an anchor.
  */
 export function resolveHistoricalReplayAction(action, {
-    game, revision, recording, anchors = [], phase,
-    calibration
+    game, revision, recording, anchors = [], phase
 } = {}) {
     const source = resolveGameReplayPlaybackSource(game);
     if (source.state !== 'playable' || source.provider !== 'youtube' || !revision ||
@@ -40,26 +39,25 @@ export function resolveHistoricalReplayAction(action, {
     let offset = left.mediaSec - left.clockSec;
     if (next) {
         const drift = (next.mediaSec - next.clockSec - offset) / (next.clockSec - left.clockSec);
-        if (Math.abs(drift) > 0.05) return unavailable('phase_drift_excessive');
-        offset += Math.max(-0.02, Math.min(0.02, drift)) * (action.clockSec - left.clockSec);
+        if (Math.abs(drift) > 0.02) return unavailable('phase_drift_excessive');
+        offset += drift * (action.clockSec - left.clockSec);
     }
     const predictedSec = action.clockSec + offset;
-    const verifiedCalibration = calibration?.validated === true && calibration.method === 'held_out_same_tracker' &&
-        finite(calibration.errorSec) && calibration.errorSec >= 0;
-    const modelError = verifiedCalibration ? calibration.errorSec : 25;
-    const error = Math.max(1, ...selected.map(a => a.uncertaintySec)) + modelError;
+    // Historical preflight is read-only, without a trusted calibration
+    // receipt. Caller-supplied confidence may not enable playback.
+    const error = Math.max(1, ...selected.map(a => a.uncertaintySec)) + 25;
     const earliestSec = predictedSec - error;
     const latestSec = predictedSec + error;
     if (earliestSec < phase.mediaStartSec || latestSec > phase.mediaEndSec) {
         return unavailable('outside_verified_phase_coverage');
     }
-    const status = bracketed && verifiedCalibration && latestSec - earliestSec <= 5 ? 'estimated' : 'search_window';
+    const status = 'search_window';
     return {
         status, predictedSec, earliestSec, latestSec,
-        eventVideoSec: status === 'estimated' ? predictedSec : null,
+        eventVideoSec: null,
         method: bracketed ? 'phase_interpolation' : next ? 'phase_extrapolation' : 'single_phase_anchor',
         // Search results are not playable/bounded action links.
-        startSec: status === 'estimated' ? Math.max(phase.mediaStartSec, earliestSec - 8) : null,
-        endSec: status === 'estimated' ? Math.min(phase.mediaEndSec, latestSec + 7) : null
+        startSec: null,
+        endSec: null
     };
 }
