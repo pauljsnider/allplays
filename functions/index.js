@@ -6591,6 +6591,7 @@ exports.manageGameReplayArchive = functions.https.onCall(async (data, context = 
         }
         const kickoffUpdate = {
           kickoffSec: input.kickoffSec,
+          kickoffDurationSec: input.kickoffDurationSec,
           kickoffVerifiedBy: uid,
           kickoffVerifiedAt: timestamp,
           revision: proposedRevision,
@@ -6995,8 +6996,9 @@ exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}
       hasRecordedReplay: true,
       replayArchiveRevision: resolvedRevision,
       replayVideo,
-      ...(archive?.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
-        ? { kickoffSec: archive.kickoffSec } : {})
+      ...(archive && archive.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
+        && Number.isFinite(archive.kickoffDurationSec)
+        ? { kickoffSec: archive.kickoffSec, kickoffDurationSec: archive.kickoffDurationSec } : {})
     };
   }
   const paywallEnabled = isRecordedReplayPaywallEnabled(game, team);
@@ -7010,8 +7012,9 @@ exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}
       hasRecordedReplay: true,
       replayArchiveRevision: resolvedRevision,
       replayVideo,
-      ...(archive?.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
-        ? { kickoffSec: archive.kickoffSec } : {})
+      ...(archive && archive.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
+        && Number.isFinite(archive.kickoffDurationSec)
+        ? { kickoffSec: archive.kickoffSec, kickoffDurationSec: archive.kickoffDurationSec } : {})
     };
   }
   const premiumConfigSnap = await firestore.doc('platformConfig/premium').get().catch(() => {
@@ -7068,8 +7071,9 @@ exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}
     hasRecordedReplay: true,
     replayArchiveRevision: resolvedRevision,
     replayVideo,
-    ...(archive?.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
-      ? { kickoffSec: archive.kickoffSec } : {})
+    ...(archive && archive.videoId === replayVideo.videoId && Number.isFinite(archive.kickoffSec)
+        && Number.isFinite(archive.kickoffDurationSec)
+        ? { kickoffSec: archive.kickoffSec, kickoffDurationSec: archive.kickoffDurationSec } : {})
   };
 });
 
