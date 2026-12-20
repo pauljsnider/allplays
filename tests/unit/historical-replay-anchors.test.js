@@ -68,3 +68,17 @@ it('produces a redacted preflight with independently held historical candidates 
     expect(JSON.stringify(report).includes('private')).toBe(false);
     expect(JSON.stringify(report).includes(videoId)).toBe(false);
 });
+
+it('separates a usable early full replay seek, a late miss and a straddling uncertainty band', () => {
+    function check(mediaRange) {
+        const report = auditReplayTimingEvidence({
+            targets: [target('H1', 382)], historicalInputs: { game, revision, recording, anchors: h1, phases: [phase('H1')] },
+            holdouts: [{ id: 'holdout', independentlyObserved: true, mediaRange }]
+        });
+        expect(report.targets[0].boundedClipCheck).toBe('not_tested');
+        return report.targets[0].fullReplayCheck;
+    }
+    expect(check([711, 719])).toBe('within_15_seconds_before_action');
+    expect(check([700, 705])).toBe('seek_after_action');
+    expect(check([715, 725])).toBe('uncertainty_crosses_tolerance');
+});
