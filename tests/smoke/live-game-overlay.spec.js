@@ -20,6 +20,7 @@ async function stubYouTubeEmbed(page, { responseGate, duration = null } = {}) {
             status: 200,
             contentType: 'text/html',
             body: `<!doctype html><title>Overlay video fixture</title><body style="background:#05090d">
+                <button id="fixture-native-play" type="button">Native Play</button>
                 <script>
                     let currentTime = 0;
                     window.__setFixturePlaybackTime = (time, playerState) => {
@@ -29,6 +30,7 @@ async function stubYouTubeEmbed(page, { responseGate, duration = null } = {}) {
                             info: { currentTime, duration: ${JSON.stringify(duration)}, playerState }
                         }), '*');
                     };
+                    document.querySelector('#fixture-native-play').onclick = () => window.__setFixturePlaybackTime(currentTime, 1);
                     addEventListener('message', (event) => {
                         parent.postMessage({ source: 'overlay-youtube-fixture', payload: event.data }, '*');
                         try {
@@ -3567,7 +3569,11 @@ for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
         await stubYouTubeEmbed(page, { duration: 690 });
         await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
         await expect(page.locator('#overlay-video')).toHaveAttribute('src', /T3f9AjVhn9U/);
-        await page.locator('#replay-play').click();
+        if (size.width > size.height) {
+            await page.frameLocator('#overlay-video').getByRole('button', { name: 'Native Play' }).click();
+        } else {
+            await page.locator('#replay-play').click();
+        }
         await expect(page.locator('#replay-current')).toHaveText('1:30');
         await expect(page.locator('#game-clock')).toHaveText('0:00');
         await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
