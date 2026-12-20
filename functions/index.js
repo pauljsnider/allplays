@@ -6833,14 +6833,17 @@ exports.syncGameReplayTiming = functions.runWith({ secrets: ['YOUTUBE_DATA_API_K
     setReplayCallableNoStore(context);
     let teamId;
     let gameId;
+    // Organization/tournament replays use a synthetic shared_<path> id, as
+    // in getGameReplayPlayback; timing then lives on the shared game doc.
+    const sharedPath = decodePublicSharedGamePath(data?.gameId);
     try {
       teamId = normalizeReplayResourceId(data?.teamId, 'teamId');
-      gameId = normalizeReplayResourceId(data?.gameId, 'gameId');
+      gameId = sharedPath ? '' : normalizeReplayResourceId(data?.gameId, 'gameId');
     } catch (error) {
       throw toReplayArchiveHttpsError(error, 'invalid-argument');
     }
     assertReplayPlaybackRateLimit(context);
-    const gameRef = firestore.doc(`teams/${teamId}/games/${gameId}`);
+    const gameRef = firestore.doc(sharedPath || `teams/${teamId}/games/${gameId}`);
     const uid = String(context.auth?.uid || '').trim();
     const authUser = uid ? await loadEnabledReplayAuthUser(context) : null;
     const [teamSnap, gameSnap, archiveSnap, userSnap] = await Promise.all([
@@ -6852,10 +6855,14 @@ exports.syncGameReplayTiming = functions.runWith({ secrets: ['YOUTUBE_DATA_API_K
     if (!teamSnap.exists || !gameSnap.exists) throw new functions.https.HttpsError('not-found', 'Replay not found.');
     const team = { id: teamId, ...(teamSnap.data() || {}) };
     const rawGame = gameSnap.data() || {};
-    const game = { id: gameId, ...rawGame };
+    const game = sharedPath
+      ? projectSharedGameForPublicTeam({ id: gameSnap.id, ...rawGame, _sharedGamePath: gameRef.path, isSharedGame: true }, teamId)
+      : { id: gameId, ...rawGame };
+    if (!game) throw new functions.https.HttpsError('not-found', 'Replay not found.');
     const user = userSnap?.exists ? userSnap.data() || {} : {};
     const access = uid ? getReplayDelegatedAccess({ context, authUser, teamId, team, game, user }) : {};
-    const allowed = canProjectPublicGame(team, game) || access.full === true || canManageReplayArchive(access) ||
+    const allowed = canProjectPublicGame(team, game) || access.full === true ||
+      (!sharedPath && canManageReplayArchive(access)) ||
       Boolean(uid && hasCurrentTeamAccess({ team, user, userId: uid,
         email: String(authUser?.email || '').trim().toLowerCase() }));
     if (!allowed) throw new functions.https.HttpsError('permission-denied', 'You do not have access to this replay.');
