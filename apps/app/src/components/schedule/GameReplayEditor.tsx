@@ -4,6 +4,7 @@ import {
   linkGameYouTubeReplayForApp,
   removeGameReplayForApp
 } from '../../lib/scheduleService';
+import { isNativeRuntime } from '../../lib/nativeRuntime';
 import { openPublicUrl } from '../../lib/publicActions';
 import type { ParentScheduleEvent } from '../../lib/scheduleLogic';
 import type { AuthState } from '../../lib/types';
@@ -88,7 +89,9 @@ export function GameReplayEditor({
   const [editorOpen, setEditorOpen] = useState(false);
   const [replayUrl, setReplayUrl] = useState(incomingReplay?.publicUrl || '');
   const [replaceOtherReplayAcknowledged, setReplaceOtherReplayAcknowledged] = useState(false);
-  const [savingAction, setSavingAction] = useState<'link' | 'remove' | null>(null);
+  const [savingAction, setSavingAction] = useState<'link' | 'remove' | 'kickoff' | null>(null);
+  const [kickoffOffset, setKickoffOffset] = useState('');
+  const [kickoffDuration, setKickoffDuration] = useState('');
   const [notice, setNotice] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const disclosureButtonRef = useRef<HTMLButtonElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -124,6 +127,49 @@ export function GameReplayEditor({
   const hasArchiveReplay = hasReplayArchiveEvidence(rawReplayState)
     || (isCompletedGameForReplay(event) && hasReplayVideoSourceEvidence({ ...event, rawReplayState }));
   const hasOtherReplay = hasArchiveReplay && !replayVideo;
+
+  const saveKickoff = async (submitEvent: FormEvent<HTMLFormElement>) => {
+    submitEvent.preventDefault();
+    const uid = auth.user?.uid;
+    if (!uid || !canLinkOrReplace || savingAction) return;
+    const kickoffSec = Number(kickoffOffset);
+    const durationSec = Number(kickoffDuration);
+    const video = normalizeYouTubeReplayUrl(replayUrl);
+    if (!video || !kickoffOffset.trim() || !kickoffDuration.trim() || !Number.isFinite(kickoffSec) ||
+        !Number.isFinite(durationSec) || kickoffSec < 0 || kickoffSec >= durationSec) {
+      setNotice({ tone: 'error', message: 'Enter the current video URL and an observed start within its duration.' });
+      return;
+    }
+    setSavingAction('kickoff');
+    setNotice(null);
+    try {
+      const call = async (input: Record<string, unknown>): Promise<unknown> => {
+        if (isNativeRuntime()) {
+          const { callNativeFirebaseFunction } = await import('../../lib/nativeCallable');
+          return callNativeFirebaseFunction('manageGameReplayArchive', input, { errorLabel: 'Replay kickoff', expectedUid: uid });
+        }
+        const { auth: firebaseAuth, functions, httpsCallable } = await import('@legacy/firebase.js');
+        if (firebaseAuth.currentUser?.uid !== uid) throw new Error('Sign back in to update replay kickoff.');
+        const run = httpsCallable(functions, 'manageGameReplayArchive') as
+          (data: Record<string, unknown>) => Promise<{ data: unknown }>;
+        return (await run(input)).data;
+      };
+      const resource = { teamId: event.teamId, gameId: event.id };
+      const current = await call({ ...resource, action: 'read' }) as {
+        state?: string; replayArchiveRevision?: string; replayVideo?: { videoId?: string };
+      };
+      if (current.state !== 'ready' || !current.replayArchiveRevision || current.replayVideo?.videoId !== video.videoId) {
+        throw new Error('Kickoff can only be saved for the current verified replay archive.');
+      }
+      await call({ ...resource, action: 'set-kickoff', mutationId: crypto.randomUUID(),
+        expectedRevision: current.replayArchiveRevision, videoId: video.videoId, kickoffSec, durationSec });
+      setNotice({ tone: 'success', message: 'Verified game start saved.' });
+    } catch (error) {
+      setNotice({ tone: 'error', message: getErrorMessage(error, 'Could not confirm the verified game start.') });
+    } finally {
+      setSavingAction(null);
+    }
+  };
 
   const saveReplay = async (submitEvent: FormEvent<HTMLFormElement>) => {
     submitEvent.preventDefault();
@@ -354,6 +400,25 @@ export function GameReplayEditor({
                   Cancel
                 </button>
               </div>
+            </form>
+          ) : null}
+          {editorOpen && canLinkOrReplace ? (
+            <form className="mt-3 space-y-2 rounded-xl border border-gray-200 p-3" onSubmit={saveKickoff}>
+              <p className="text-sm font-bold">Verified game start</p>
+              <p className="text-xs text-gray-600">Use the current video URL above. Watch the video and record the first actual play, not warmups or a midgame resume.</p>
+              <label className="block text-xs font-semibold">
+                Start in video (seconds)
+                <input className="auth-input" type="number" min="0" step="0.1" required value={kickoffOffset}
+                  onChange={e => setKickoffOffset(e.target.value)} disabled={savingAction !== null} />
+              </label>
+              <label className="block text-xs font-semibold">
+                Video duration (seconds)
+                <input className="auth-input" type="number" min="0" step="0.1" required value={kickoffDuration}
+                  onChange={e => setKickoffDuration(e.target.value)} disabled={savingAction !== null} />
+              </label>
+              <button className="secondary-button min-h-10 px-3 text-sm" type="submit" disabled={savingAction !== null}>
+                {savingAction === 'kickoff' ? 'Saving start' : 'Save verified game start'}
+              </button>
             </form>
           ) : null}
         </div>
