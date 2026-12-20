@@ -289,6 +289,11 @@ describe('public pages banner and layout contracts', () => {
         expect(html.indexOf('renderTeamPerformanceGraphsSection(seasonFilterLabel);')).toBeLessThan(
             html.indexOf('const scheduleTask = (async () => {')
         );
+        const sponsorBlockStart = html.indexOf('const adSpaceSponsorsTask = (async () => {');
+        const sponsorBlockEnd = html.indexOf('const localAttractionsTask =', sponsorBlockStart);
+        const sponsorBlock = html.slice(sponsorBlockStart, sponsorBlockEnd);
+        expect(sponsorBlock).toContain('renderTournamentStandingsSection(tournamentStandings, team);');
+        expect(sponsorBlock).toContain('renderScheduleFromControls();');
     });
 
     it('renders player hero header before awaiting per-game stats on player.html and parallelizes legacy game reads on game.html', () => {

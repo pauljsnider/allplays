@@ -2746,9 +2746,11 @@
                 // Hydrate secondary async sections concurrently instead of serially
                 const teamAuthContext = captureTeamAuthContext();
 
+                let scheduleHydrated = false;
                 const scheduleTask = (async () => {
                     const scheduleRendered = await renderSchedule(team, dbGames, teamAuthContext);
                     if (!scheduleRendered || !isCurrentLoad()) return;
+                    scheduleHydrated = true;
                     const mergedNextGame = getNextGame(allScheduleEvents);
                     nextGameCountdown = mergedNextGame;
                     const nextGameBody = document.getElementById('season-overview-next-game-body');
@@ -2776,6 +2778,12 @@
                         if (!isCurrentLoad()) return;
                         console.error('Error loading sponsor ad placements:', error);
                         adSpaceSponsors = [];
+                    }
+                    if (adSpaceSponsors.length > 0) {
+                        renderTournamentStandingsSection(tournamentStandings, team);
+                        if (scheduleHydrated) {
+                            renderScheduleFromControls();
+                        }
                     }
                     maybeShowSponsorPromo(teamId, adSpaceSponsors);
                 })();
