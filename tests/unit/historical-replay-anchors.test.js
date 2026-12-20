@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { auditReplayTimingEvidence } from '../../scripts/replay-timing-evidence-preflight.mjs';
+import { auditReplayTimingEvidence, getPreflightFullReplaySeek } from '../../scripts/replay-timing-evidence-preflight.mjs';
 import { resolveHistoricalReplayAction } from '../../scripts/historical-replay-anchors.mjs';
 
 const videoId = 'PK1HyC37doc';
@@ -72,16 +72,15 @@ it('produces a redacted preflight with independently held historical candidates 
     expect(JSON.stringify(report).includes(videoId)).toBe(false);
 });
 
-it('separates a usable early full replay seek, a late miss and a straddling uncertainty band', () => {
-    function check(mediaRange) {
-        const report = auditReplayTimingEvidence({
-            targets: [target('H1', 382)], historicalInputs: { game, revision, recording, anchors: h1, phases: [phase('H1')] },
-            holdouts: [{ id: 'holdout', independentlyObserved: true, mediaRange }]
-        });
-        expect(report.targets[0].boundedClipCheck).toBe('not_tested');
-        return report.targets[0].fullReplayCheck;
-    }
-    expect(check([711, 719])).toBe('within_15_seconds_before_action');
-    expect(check([700, 705])).toBe('seek_after_action');
-    expect(check([715, 725])).toBe('uncertainty_crosses_tolerance');
+it('only chooses the earliest safe lead-in for a supported interval no wider than 15 seconds', () => {
+    expect(getPreflightFullReplaySeek(700, 715)).toBe(700);
+    expect(getPreflightFullReplaySeek(700, 715.01)).toBeNull();
+    expect(getPreflightFullReplaySeek(716, 715)).toBeNull();
+    const report = auditReplayTimingEvidence({
+        targets: [target('H1', 382)], historicalInputs: { game, revision, recording, anchors: h1, phases: [phase('H1')] },
+        holdouts: [{ id: 'holdout', independentlyObserved: true, mediaRange: [711, 719] }]
+    });
+    expect(report.targets[0].fullReplayCheck).toBe('no_supported_lead_in');
+    expect(report.targets[0].boundedClipCheck).toBe('not_tested');
+    expect(report.targets[0].proposedFullReplaySeekSec).toBeNull();
 });
