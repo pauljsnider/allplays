@@ -1588,7 +1588,7 @@ describe('TeamDetail', () => {
 
     expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
     const { onOverviewReady } = teamDetailServiceMocks.loadParentTeamDetailBootstrap.mock.calls[0][2];
-    const event = createTeamDetailEvent({ title: 'Fallback practice', date: new Date(Date.now() + 86400000) });
+    const event = createTeamDetailEvent({ id: 'fallback-practice', title: 'Fallback practice', date: new Date(Date.now() + 86400000) });
     act(() => onOverviewReady(base, { upcomingEvents: [event], recentResults: [], nextEvent: event }));
     expect(await screen.findByText('Fallback practice')).toBeTruthy();
     await act(async () => schedule.resolve({ children: [], events: [], isPartial: false }));
