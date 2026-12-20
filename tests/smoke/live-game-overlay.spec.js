@@ -3569,7 +3569,9 @@ for (const { label, clock, media, width, height } of referenceReplayScenarios) {
     });
 }
 
-test('stream-start timing places tracked taps in the replay with one offset (#5546)', async ({ page, baseURL }) => {
+for (const realPlayer of [false, true]) {
+test(realPlayer ? 'production overlay with real YouTube playback (#5570)' :
+    'stream-start timing places tracked taps in the replay with one offset (#5546)', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const videoId = 'PK1HyC37doc';
     const startedAtMs = 1797690000000;
@@ -3606,14 +3608,63 @@ test('stream-start timing places tracked taps in the replay with one offset (#55
                 window.finishSync = (state = 'ready') => resolve({ data: { state, replayTiming: ${JSON.stringify(replayTiming)} } });
             });`
     }));
-    await stubYouTubeEmbed(page, { duration: 600 });
-    await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`);
+    if (realPlayer) {
+        test.setTimeout(75000);
+        await page.addInitScript(() => {
+            window.samples = [];
+            window.invalidNotice = false;
+            new MutationObserver(() => {
+                if (/unavailable/i.test(document.querySelector('#replay-action-notice')?.textContent || '')) {
+                    window.invalidNotice = true;
+                }
+            }).observe(document, { childList: true, subtree: true, characterData: true });
+            addEventListener('message', event => {
+                if (event.origin !== 'https://www.youtube.com' ||
+                    event.source !== document.querySelector('#overlay-video')?.contentWindow) return;
+                let data;
+                try { data = JSON.parse(event.data); } catch { return; }
+                if (data.event === 'infoDelivery' && data.info?.playerState === 1 &&
+                    Number.isFinite(data.info.currentTime)) window.samples.push(data.info.currentTime);
+            });
+        });
+        page.on('response', response => {
+            const url = new URL(response.url());
+            if (url.hostname === 'i.ytimg.com' || url.pathname.startsWith('/embed/') ||
+                url.pathname === '/videoplayback') console.log('Media response', url.hostname, response.status());
+        });
+    } else await stubYouTubeEmbed(page, { duration: 600 });
+    const host = realPlayer ? 'https://allplays.ai' : baseURL;
+    await page.goto(`${host}/live-game-overlay.html?teamId=team-1&gameId=game-1&replay=true`, { waitUntil: 'domcontentloaded' });
     const scoring = page.locator('#replay-highlights-list');
     await showPlaysPanel(page, scoring);
     await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
     const poster = page.locator('#replay-poster');
     await expect(poster).toHaveAttribute('src', `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`);
     await expect(poster).toBeVisible();
+    if (realPlayer) {
+        await expect.poll(() => poster.evaluate(img => img.naturalWidth), { timeout: 12000 }).toBeGreaterThan(120);
+        console.log('Real poster loaded');
+        await scoring.getByRole('link', { name: 'Jump to action' }).click();
+        await page.waitForFunction(() => !!window.finishSync);
+        await expect(page.locator('#replay-action-notice')).toContainText('Loading');
+        await page.evaluate(() => window.finishSync());
+        await expect(page.locator('#replay-current')).toHaveText('2:05');
+        expect(await page.evaluate(() => window.invalidNotice)).toBe(false);
+        console.log('Loading and seek passed');
+        try {
+            await expect.poll(() => page.evaluate(() => window.samples.some(t => t >= 124 && t <= 128) &&
+                window.samples.at(-1) >= 126 && window.samples.at(-1) - window.samples[0] >= 1),
+                { timeout: 25000 }).toBe(true);
+        } finally {
+            console.log('YouTube playback samples', await page.evaluate(() => window.samples.slice(-6)));
+            const frame = page.frames().find(f => f.url().startsWith('https://www.youtube.com/embed/'));
+            if (frame) console.log('Player message', (await frame.locator('body').innerText({ timeout: 2000 }).catch(() => '')).slice(0,150));
+        }
+        await expect(poster).toBeHidden();
+        await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+        expect(await page.evaluate(() => window.invalidNotice)).toBe(false);
+        return;
+    }
     // Kickoff tap at 100s, 5s lead-in.
     await page.getByRole('button', { name: 'Play replay', exact: true }).click();
     await expect(page.locator('#replay-current')).toHaveText('1:35');
@@ -3641,3 +3692,4 @@ test('stream-start timing places tracked taps in the replay with one offset (#55
     await expect(page.locator('#replay-clip-label')).toContainText('unavailable');
     await expect(page.locator('#replay-play')).toBeDisabled();
 });
+}
