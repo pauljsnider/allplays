@@ -52,6 +52,11 @@ import {
     filterPlayingTimeStatEntries,
     isPlayingTimeExcluded
 } from './playing-time-visibility.js?v=1';
+import {
+    clearViewState, DEFAULT_VIEW_STATE, getVideoReplaySpeed, loadViewState, saveViewState
+} from './live-game-overlay-view.js?v=1';
+import { createDockIdleController } from './live-game-overlay-dock.js?v=1';
+import { rosterPlayerHref, scoreboardTeamHrefs, setLinkedText } from './live-game-overlay-links.js?v=1';
 
 const elements = {
     body: document.body,
@@ -163,7 +168,15 @@ const elements = {
     connectionMessage: document.querySelector('#connection-message'),
     actionToast: document.querySelector('#action-toast'),
     reactionsOverlay: document.querySelector('#reactions-overlay'),
-    screenReaderUpdate: document.querySelector('#screen-reader-update')
+    screenReaderUpdate: document.querySelector('#screen-reader-update'),
+    overlayDock: document.querySelector('#overlay-dock'),
+    dockCollapse: document.querySelector('#dock-collapse'),
+    dockPill: document.querySelector('#dock-pill'),
+    dockPillScore: document.querySelector('#dock-pill-score'),
+    dockPositionMenu: document.querySelector('#dock-position-menu'),
+    dockPositionLabel: document.querySelector('#dock-position-label'),
+    dockAutoHideMenu: document.querySelector('#dock-autohide-menu'),
+    resetViewMenu: document.querySelector('#reset-view-menu')
 };
 
 const uiState = {
@@ -202,6 +215,7 @@ const uiState = {
     replayActionRenderKey: null,
     replayActionInitialized: false,
     replayActionSelected: null,
+    keepMuteForAction: false,
     replayInitialPlay: true,
     activeReplayVideoId: null,
     replayPlaying: false,
@@ -216,6 +230,12 @@ const uiState = {
     videoOrigin: '',
     videoMuted: true,
     scoreboardHidden: false,
+    dockPosition: DEFAULT_VIEW_STATE.dockPosition,
+    dockCollapsed: DEFAULT_VIEW_STATE.dockCollapsed,
+    dockAutoHide: DEFAULT_VIEW_STATE.autoHide,
+    speedMenuOpen: false,
+    viewStateReady: false,
+    lastSavedView: '',
     videoRequestId: 0,
     replayPlaybackAvailable: false,
     optionalTeamStatus: 'pending',
@@ -246,6 +266,7 @@ const uiState = {
 const playAnnouncer = createPlayAnnouncer();
 let actionToastTimer = null;
 let connectionIssueSequence = 0;
+let dockIdle = null;
 
 const mentionState = {
     active: false,
@@ -353,6 +374,7 @@ function closeGameActionsMenu({ restoreFocus = false } = {}) {
     elements.gameActionsMenu.hidden = true;
     elements.gameActionsToggle.setAttribute('aria-expanded', 'false');
     if (restoreFocus) elements.gameActionsToggle.focus();
+    dockIdle?.evaluate();
 }
 
 function toggleGameActionsMenu() {
@@ -525,6 +547,8 @@ function updateScoreboardVisibility() {
     elements.scoreboardToggle.title = hidden ? 'Show scoreboard' : 'Hide scoreboard';
     elements.scoreboardMenuToggle.setAttribute('aria-checked', String(hidden));
     elements.scoreboardMenuLabel.textContent = hidden ? 'Show scoreboard' : 'Hide scoreboard';
+    renderDockPill();
+    persistViewState();
 }
 
 function toggleScoreboardVisibility({ closeMenu = false } = {}) {
@@ -610,12 +634,14 @@ function renderScoreboard() {
         ? Math.max(0, Number(Array.isArray(uiState.replaySession?.mediaEventRows) ?
             state.gameClockMs : uiState.replayElapsedMs) || 0)
         : uiState.isDemo ? state.gameClockMs : getDisplayedLiveClockMs();
-    elements.homeName.textContent = state.homeName;
-    elements.awayName.textContent = state.awayName;
+    const teamHrefs = uiState.isDemo ? { home: null, away: null } : scoreboardTeamHrefs(uiState.teamId, state.game);
+    setLinkedText(elements.homeName, state.homeName, teamHrefs.home);
+    setLinkedText(elements.awayName, state.awayName, teamHrefs.away);
     renderTeamPhoto(elements.homeTeamPhoto, state.homePhoto, `${state.homeName} team photo`);
     renderTeamPhoto(elements.awayTeamPhoto, state.awayPhoto, `${state.awayName} team photo`);
     elements.homeScore.textContent = String(state.homeScore);
     elements.awayScore.textContent = String(state.awayScore);
+    renderDockPill();
     elements.period.textContent = state.period;
     elements.gameClock.textContent = formatOverlayClock(displayedClockMs);
     elements.gameClock.dateTime = `PT${Math.floor(displayedClockMs / 60000)}M${Math.floor((displayedClockMs % 60000) / 1000)}S`;
@@ -626,6 +652,10 @@ function renderScoreboard() {
     if (uiState.previousAwayScore !== null && uiState.previousAwayScore !== state.awayScore) flashScore(elements.awayScore);
     uiState.previousHomeScore = state.homeScore;
     uiState.previousAwayScore = state.awayScore;
+}
+
+function trackedPlayerHref(playerId) {
+    return uiState.isDemo ? null : rosterPlayerHref(uiState.teamId, playerId, uiState.game?.playerMap);
 }
 
 function renderEventCard(event, isNew = false) {
@@ -653,7 +683,11 @@ function renderEventCard(event, isNew = false) {
     const playerLabel = [event.playerNumber ? `#${event.playerNumber}` : '', event.playerName || event.opponentPlayerName || '']
         .filter(Boolean)
         .join(' ');
-    if (playerLabel) item.appendChild(createTextElement('p', 'event-player', playerLabel));
+    if (playerLabel) {
+        const player = createTextElement('p', 'event-player', '');
+        setLinkedText(player, playerLabel, event.isOpponent ? null : trackedPlayerHref(event.playerId));
+        item.appendChild(player);
+    }
     if (uiState.isReplay && uiState.replayActionSource) addReplayActionControls(item, event);
     return item;
 }
@@ -687,6 +721,13 @@ function addReplayActionControls(item, event) {
     const controls = createTextElement('div', 'replay-action-buttons', '');
     const jump = createTextElement('a', 'replay-action-button', 'Jump to action');
     jump.href = playUrl;
+    jump.addEventListener('click', (click) => {
+        // New-tab and other modified clicks belong to the browser.
+        if (click.defaultPrevented || click.button !== 0 || click.metaKey || click.ctrlKey ||
+            click.shiftKey || click.altKey) return;
+        // When this cannot finish in place, the link navigates as usual.
+        if (jumpToActionInPlace(jump, event.id)) click.preventDefault();
+    });
     controls.appendChild(jump);
     const share = createTextElement('button', 'replay-action-button', 'Share clip');
     share.type = 'button';
@@ -700,6 +741,55 @@ function addReplayActionControls(item, event) {
     };
     controls.appendChild(share);
     item.appendChild(controls);
+}
+
+function jumpToActionInPlace(link, eventId) {
+    const href = link.href;
+    const listId = link.closest('ol')?.id;
+    const scroller = link.closest('.panel-scroll');
+    const scrollTop = scroller?.scrollTop;
+    try {
+        const url = new URL(href);
+        const params = parseOverlayParams(url.search, url.hash);
+        const request = readReplayActionRequest(params);
+        if (!request || request.invalid || request.mode !== 'play' || !uiState.isReplay || !uiState.replaySession ||
+            !uiState.replayStateTools || uiState.replayHistoryStatus !== 'ready' || !(uiState.videoDurationMs > 0) ||
+            !uiState.activeReplayVideoId || href !== replayActionUrl(eventId, 'play')) return false;
+
+        const videoWasPlaying = uiState.replayPlaying && uiState.replaySpeed <= 2;
+        // A scan hides the video, so show the action at normal speed.
+        uiState.replaySpeed = getVideoReplaySpeed(uiState.replaySpeed);
+        // Treat late reports of the old position as stale.
+        rememberMediaSeek(uiState.replayElapsedMs);
+        pauseReplay({ syncMedia: false });
+        uiState.clipParams = params;
+        uiState.replayActionRequest = request;
+        uiState.replayActionInitialized = false;
+        uiState.replayActionSelected = null;
+        uiState.replayInitialPlay = false;
+        uiState.replayClip = { status: 'none' };
+        uiState.clipInitialized = false;
+        // The viewer just clicked, so playback does not need to start muted.
+        uiState.keepMuteForAction = true;
+        refreshReplayClip();
+        if (uiState.replayActionSelected !== request.id) return false;
+        // Media that never stopped may not report "playing" again.
+        if (videoWasPlaying) resumeReplayFromMedia(uiState.replayStateTools);
+        window.history.replaceState(null, '', href);
+        renderEvents();
+        persistViewState();
+        if (scroller) scroller.scrollTop = scrollTop;
+        const card = [...document.querySelectorAll(`#${listId} > [data-event-id]`)]
+            .find((item) => item.dataset.eventId === eventId);
+        card?.querySelector('a.replay-action-button')?.focus({ preventScroll: true });
+        elements.screenReaderUpdate.textContent = `Jumped to ${formatOverlayClock(uiState.replayElapsedMs)}.`;
+        return true;
+    } catch (error) {
+        console.warn('Could not jump in place; opening the action link instead:', error);
+        return false;
+    } finally {
+        uiState.keepMuteForAction = false;
+    }
 }
 
 function renderReplayActionLists() {
@@ -805,12 +895,14 @@ function getStatSummary(stats = {}, { excludePlayingTime = false } = {}) {
     return { label: key.replaceAll('_', ' ').toUpperCase(), value: String(value) };
 }
 
-function renderPlayerRow(player, { excludePlayingTime = false } = {}) {
+function renderPlayerRow(player, { excludePlayingTime = false, linkPlayers = false } = {}) {
     const item = document.createElement('li');
     item.className = 'player-row';
     item.appendChild(createTextElement('span', 'player-number', player.number || player.name.charAt(0)));
     const identity = document.createElement('div');
-    identity.appendChild(createTextElement('strong', '', player.name));
+    const name = createTextElement('strong', '', '');
+    setLinkedText(name, player.name, linkPlayers ? trackedPlayerHref(player.id) : null);
+    identity.appendChild(name);
     identity.appendChild(createTextElement('small', '', player.position || 'Available'));
     item.appendChild(identity);
     const stat = getStatSummary(player.stats, { excludePlayingTime });
@@ -833,7 +925,7 @@ function renderLineupList(container, players, emptyText, options = {}) {
 function renderLineup() {
     const state = uiState.game;
     if (!state) return;
-    const options = { excludePlayingTime: shouldExcludePlayingTime(state) };
+    const options = { excludePlayingTime: shouldExcludePlayingTime(state), linkPlayers: true };
     renderLineupList(elements.onFieldList, getOverlayLineup(state, 'onCourt'), 'No on-field lineup has been posted yet.', options);
     renderLineupList(elements.benchList, getOverlayLineup(state, 'bench'), 'No bench lineup has been posted yet.', options);
 }
@@ -848,7 +940,7 @@ function renderLeaders() {
         .sort((left, right) => right.total - left.total || left.player.name.localeCompare(right.player.name))
         .slice(0, 6)
         .map(({ player }) => player);
-    renderLineupList(elements.leaderList, leaders, 'Player leaders will appear as live stats arrive.', { excludePlayingTime });
+    renderLineupList(elements.leaderList, leaders, 'Player leaders will appear as live stats arrive.', { excludePlayingTime, linkPlayers: true });
 }
 
 function renderOpponentStats() {
@@ -1590,9 +1682,11 @@ function startReplayAction() {
     // Navigation can finish resolving the action before the iframe loads.
     // Keep the play intent until YouTube confirms it, including on slow loads.
     uiState.pendingActionPlay = true;
-    uiState.videoMuted = true;
-    updateMuteControl();
-    sendYouTubeCommand('mute');
+    if (!uiState.keepMuteForAction) {
+        uiState.videoMuted = true;
+        updateMuteControl();
+        sendYouTubeCommand('mute');
+    }
     void playReplay(uiState.replayStateTools);
 }
 
@@ -1657,6 +1751,7 @@ function setReplayControlState() {
         elements.replayScanSpeed.textContent = scanLabel;
     }
     elements.replayScanStatus.hidden = !isScanning;
+    dockIdle?.evaluate();
 }
 
 function sendYouTubeCommand(command, args = []) {
@@ -2021,6 +2116,7 @@ function bindReplayControls(stateTools) {
                 );
             }
             uiState.replaySpeed = speed;
+            persistViewState();
             syncReplayMedia({
                 seek: uiState.replayPlaying && previousSpeed > 2 && speed <= 2
             });
@@ -2292,6 +2388,146 @@ function renderPanelVisibility() {
     if (uiState.activeInsight === 'chat' && !elements.insightsPanel.hidden) {
         elements.chatList.scrollTop = elements.chatList.scrollHeight;
     }
+    renderDock();
+    persistViewState();
+}
+
+function persistViewState() {
+    if (!uiState.viewStateReady) return;
+    const view = {
+        v: DEFAULT_VIEW_STATE.v,
+        panels: uiState.desktopPanels,
+        mobilePanel: uiState.activeMobilePanel,
+        insight: uiState.activeInsight,
+        focus: elements.body.dataset.focus === 'true',
+        scoreboardHidden: uiState.scoreboardHidden,
+        speed: uiState.replaySpeed,
+        dockPosition: uiState.dockPosition,
+        dockCollapsed: uiState.dockCollapsed,
+        autoHide: uiState.dockAutoHide
+    };
+    const serialized = JSON.stringify(view);
+    if (serialized === uiState.lastSavedView) return;
+    uiState.lastSavedView = serialized;
+    saveViewState(view);
+}
+
+function applyViewState(view) {
+    uiState.desktopPanels = { ...view.panels };
+    uiState.activeMobilePanel = view.mobilePanel;
+    uiState.scoreboardHidden = view.scoreboardHidden;
+    uiState.dockPosition = view.dockPosition;
+    uiState.dockCollapsed = view.dockCollapsed;
+    uiState.dockAutoHide = view.autoHide;
+    // Narrow layouts have no focus button, so never restore a mode that the
+    // viewer could not leave by touch.
+    const canFocus = !usesLandscapeLayout() && !window.matchMedia('(max-width: 900px)').matches;
+    setFocusMode(view.focus && canFocus);
+    updateScoreboardVisibility();
+    selectInsight(view.insight);
+}
+
+function initializeViewState(params) {
+    // Demos stay the same on every visit and never change real preferences.
+    if (params.demo === '1' || params.demo === 'true') return;
+    const view = loadViewState();
+    applyViewState(view);
+    // Links to a clip or action keep opening at normal speed.
+    const opensMoment = params.clipStart !== undefined || params.clipEnd !== undefined || params.action !== undefined;
+    if (params.replay === 'true' && !opensMoment) uiState.replaySpeed = getVideoReplaySpeed(view.speed);
+    uiState.viewStateReady = true;
+}
+
+function resetView() {
+    const restoreSaving = uiState.viewStateReady;
+    uiState.viewStateReady = false;
+    applyViewState(DEFAULT_VIEW_STATE);
+    if (uiState.isReplay && uiState.replaySpeed !== DEFAULT_VIEW_STATE.speed) {
+        elements.replaySpeeds.find((button) => Number(button.dataset.replaySpeed) === DEFAULT_VIEW_STATE.speed)?.click();
+    }
+    if (restoreSaving) clearViewState();
+    uiState.lastSavedView = '';
+    uiState.viewStateReady = restoreSaving;
+    closeGameActionsMenu({ restoreFocus: true });
+    showActionToast('View reset.');
+    elements.screenReaderUpdate.textContent = 'View reset.';
+}
+
+function usesReplayDock() {
+    return uiState.isReplay && !usesLandscapeLayout();
+}
+
+function measureDock() {
+    const height = usesReplayDock() ? Math.ceil(elements.overlayDock.getBoundingClientRect().height) : 0;
+    if (height > 0) elements.body.style.setProperty('--dock-height', `${height}px`);
+}
+
+function renderDockPill() {
+    if (!elements.dockPillScore) return;
+    const state = uiState.game;
+    const text = uiState.scoreboardHidden || !state ? 'Controls' : `${state.homeScore} – ${state.awayScore}`;
+    if (elements.dockPillScore.textContent !== text) elements.dockPillScore.textContent = text;
+}
+
+function renderDock() {
+    const active = usesReplayDock();
+    elements.body.dataset.dockPosition = uiState.dockPosition;
+    elements.body.dataset.dockCollapsed = String(uiState.dockCollapsed);
+    elements.dockPositionMenu.hidden = !active;
+    elements.dockAutoHideMenu.hidden = !active;
+    elements.dockPositionLabel.textContent = uiState.dockPosition === 'top' ? 'Move controls to bottom' : 'Move controls to top';
+    elements.dockAutoHideMenu.setAttribute('aria-checked', String(!uiState.dockAutoHide));
+    measureDock();
+    dockIdle?.evaluate();
+}
+
+function setDockCollapsed(collapsed) {
+    uiState.dockCollapsed = collapsed;
+    renderDock();
+    persistViewState();
+    (collapsed ? elements.dockPill : elements.dockCollapse).focus();
+}
+
+function initializeDock() {
+    elements.dockCollapse.addEventListener('click', () => setDockCollapsed(true));
+    elements.dockPill.addEventListener('click', () => setDockCollapsed(false));
+    elements.dockPositionMenu.addEventListener('click', () => {
+        uiState.dockPosition = uiState.dockPosition === 'top' ? 'bottom' : 'top';
+        closeGameActionsMenu({ restoreFocus: true });
+        renderDock();
+        persistViewState();
+    });
+    elements.dockAutoHideMenu.addEventListener('click', () => {
+        uiState.dockAutoHide = !uiState.dockAutoHide;
+        closeGameActionsMenu({ restoreFocus: true });
+        renderDock();
+        persistViewState();
+    });
+    elements.resetViewMenu.addEventListener('click', resetView);
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const controller = createDockIdleController({
+        isBlocked: () => !usesReplayDock() || !uiState.replayPlaying || !uiState.dockAutoHide || uiState.dockCollapsed ||
+            uiState.speedMenuOpen || reducedMotion.matches || !elements.gameActionsMenu.hidden ||
+            !elements.replayAccessGate.hidden || Boolean(elements.overlayDock.querySelector(':focus-visible')),
+        onIdleChange: (idle) => { elements.body.dataset.dockIdle = String(idle); }
+    });
+    // Capture input before the page acts on it, including Tab into a faded dock.
+    ['pointermove', 'pointerdown', 'touchstart', 'keydown', 'focusin'].forEach((type) => {
+        window.addEventListener(type, () => controller.activity(), { capture: true, passive: true });
+    });
+    // A native speed list stays open without sending more input to the page.
+    window.addEventListener('pointerdown', (event) => {
+        uiState.speedMenuOpen = event.target === elements.landscapeSpeed;
+    }, { capture: true, passive: true });
+    ['change', 'blur', 'keydown'].forEach((type) => {
+        elements.landscapeSpeed.addEventListener(type, () => {
+            uiState.speedMenuOpen = false;
+            controller.evaluate();
+        });
+    });
+    if (typeof ResizeObserver === 'function') new ResizeObserver(measureDock).observe(elements.overlayDock);
+    dockIdle = controller;
 }
 
 function selectInsight(name) {
@@ -2328,7 +2564,11 @@ function togglePanel(panel) {
 
 function toggleFocusMode() {
     if (usesLandscapeLayout()) return;
-    const enabled = elements.body.dataset.focus !== 'true';
+    setFocusMode(elements.body.dataset.focus !== 'true');
+    persistViewState();
+}
+
+function setFocusMode(enabled) {
     elements.body.dataset.focus = String(enabled);
     elements.focusToggle.setAttribute('aria-pressed', String(enabled));
     elements.focusToggle.setAttribute('aria-label', enabled ? 'Exit video focus mode' : 'Enter video focus mode');
@@ -3013,6 +3253,13 @@ async function init() {
     if (!savedClip) uiState.replayActionRequest = readReplayActionRequest(params);
     if (savedClip || uiState.replayActionRequest) params.replay = 'true';
     elements.replayAllActions.addEventListener('toggle', renderReplayActionLists);
+    initializeViewState(params);
+    try {
+        initializeDock();
+    } catch (error) {
+        // Without the idle controller the dock simply stays visible.
+        console.warn('Replay dock extras could not start:', error);
+    }
     if (params.demo === '1' || params.demo === 'true') await startDemoMode(params);
     else await startRealMode(params);
     startDisplayClock();
