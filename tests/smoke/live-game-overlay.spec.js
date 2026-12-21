@@ -3319,6 +3319,9 @@ test('revision-bound finalized replay actions seek actual start, share a bounded
     await expect(scoring.getByRole('link', { name: 'Jump to action' })).toBeVisible();
     for (const size of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
         await page.setViewportSize(size);
+        // Wait for the resize handler before reading the previous desktop panel's pressed state.
+        await expect(page.locator('body')).toHaveAttribute('data-panel-layout', 'compact');
+        await expect(page.locator('body')).toHaveAttribute('data-landscape', String(size.width > size.height));
         await showPlaysPanel(page, scoring);
         const mobileJump = scoring.getByRole('link', { name: 'Jump to action' });
         const mobileShare = scoring.getByRole('button', { name: 'Share clip' });

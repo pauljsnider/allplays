@@ -249,6 +249,7 @@
                 "apps/app/src/pages/team-detail/moreTabLoader.ts",
                 "apps/app/src/pages/team-detail/RosterTab.tsx",
                 "apps/app/src/pages/team-detail/rosterTabLoader.ts",
+                "apps/app/src/pages/team-detail/TeamVideos.tsx",
                 "apps/app/src/pages/TeamSettings.tsx",
                 "apps/app/src/pages/Teams.tsx"
             ],

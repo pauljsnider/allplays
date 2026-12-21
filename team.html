@@ -352,7 +352,8 @@
 
     <script type="module">
         import { boundedMap } from './js/bounded-map.js?v=1';
-        import { getTeam, getPlayers, getGames, getPublicTeamCalendarEvents, getConfigs, getTrackedCalendarEventUids, getUnreadChatCounts, getUserProfile, getAllUsers, saveTeamAvailabilityPreferences, grantScorekeeperAccess, revokeScorekeeperAccess, grantStreamScoreAccess, revokeStreamScoreAccess, getRsvps, getMyRsvps, getRsvpSummaries, submitRsvp, getMyRsvp, getLocalAttractionSponsors, getAdSpaceSponsors, postChatMessage, getPublicTrackingItems, getPlayerTrackingStatuses } from './js/db.js?v=4433218';
+        import * as teamDatabase from './js/db.js?v=4433218';
+        const { getTeam, getPlayers, getGames, getPublicTeamCalendarEvents, getConfigs, getTrackedCalendarEventUids, getUnreadChatCounts, getUserProfile, getAllUsers, saveTeamAvailabilityPreferences, grantScorekeeperAccess, revokeScorekeeperAccess, grantStreamScoreAccess, revokeStreamScoreAccess, getRsvps, getMyRsvps, getRsvpSummaries, submitRsvp, getMyRsvp, getLocalAttractionSponsors, getAdSpaceSponsors, postChatMessage, getPublicTrackingItems, getPlayerTrackingStatuses } = teamDatabase;
         import { normalizeExternalWebsiteUrl, selectRotatingSponsor } from './js/local-attractions.js?v=2';
         import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, formatTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, isTrackedCalendarEvent, expandRecurrence, escapeHtml, shareOrCopy } from './js/utils.js?v=443394';
         import { buildGameReportShareUrl, buildGameWatchShareUrl } from './js/game-share-links.js?v=2';
@@ -2743,9 +2744,9 @@
                     async function load() {
                         if (!isCurrentLoad() || !body.isConnected) return;
                         try {
-                            const [{ teamScorePreviews }, { renderVideoCards }, database, { inferSeasonLabelFromGame }] = await Promise.all([
+                            const [{ teamScorePreviews }, { renderVideoCards }, { inferSeasonLabelFromGame }] = await Promise.all([
                                 import('./js/player-replay.js?v=5'), import('./js/video-gallery.js?v=1'),
-                                import('./js/db.js?v=4433218'), import('./js/season-record.js')
+                                import('./js/season-record.js')
                             ]);
                             await ensureInitialConfigLoaded();
                             if (!isCurrentLoad() || !body.isConnected) return;
@@ -2753,7 +2754,7 @@
                                 const games = dbGames.filter(game => !isDiamondV2Game(game) && inferSeasonLabelFromGame(game) === season);
                                 seasonClips.set(season, teamScorePreviews({
                                     teamId, team, games, configs, href: location.href, isCurrent: isCurrentLoad
-                                }, { database }));
+                                }, { database: teamDatabase }));
                             }
                             const clips = await seasonClips.get(season);
                             if (!isCurrentLoad() || !body.isConnected) return;
