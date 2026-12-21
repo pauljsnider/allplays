@@ -1,3 +1,4 @@
+import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
 import { discoverPublicTeams, getPublicTeamGamesProjection, getPublicTeamProfile, getPublicTeamRosterCount, type PublicTeamProjectedGame, type PublicTeamRosterCount } from './adapters/legacyPublicTeamsDb';
 import {
     clearAppDataCache,
@@ -147,6 +148,7 @@ export type PublicTeamProfile = {
     sport: string | null;
     description: string | null;
     photoUrl: string | null;
+    bannerUrl?: string | null;
     city: string | null;
     state: string | null;
     zip: string | null;
@@ -820,6 +822,7 @@ export async function getPublicTeamDetail(teamId: string): Promise<PublicTeamPro
         sport: team.sport ? String(team.sport) : null,
         description: team.description ? String(team.description) : null,
         photoUrl: team.photoUrl ? String(team.photoUrl) : null,
+        bannerUrl: getTeamBannerUrl(team.bannerUrl),
         city: team.city ? String(team.city) : null,
         state: team.state ? String(team.state) : null,
         zip: team.zip ? String(team.zip) : null,

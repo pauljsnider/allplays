@@ -19,6 +19,7 @@
     <title>Team Details - ALL PLAYS</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="css/styles.css">
+    <link rel="stylesheet" href="css/team-banner.css?v=1">
     <script>
         tailwind.config = {
             theme: {
@@ -381,6 +382,7 @@
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
         import { renderAvatarMarkup, renderTeamPerformanceGraphs } from './js/public-page-ux.js?v=4';
+        import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         renderFooter(document.getElementById('footer-container'));
 
@@ -2507,7 +2509,7 @@
                 document.getElementById('team-header').innerHTML = `
                     <div class="flex flex-col md:flex-row items-start md:items-center gap-5 md:gap-6">
                         ${team.photoUrl
-                        ? `<img decoding="async" src="${escapeHtml(team.photoUrl)}" alt="${escapeHtml(team.name)}" class="w-20 h-20 md:w-28 md:h-28 rounded-2xl object-cover ring-4 ring-white shadow-lg flex-shrink-0">`
+                        ? `<img decoding="async" src="${escapeHtml(team.photoUrl)}" alt="${escapeHtml(team.name)}" class="ap-team-logo w-20 h-20 md:w-28 md:h-28 rounded-2xl object-cover ring-4 ring-white shadow-lg flex-shrink-0">`
                         : `<div class="w-20 h-20 md:w-28 md:h-28 rounded-2xl bg-gradient-to-br from-primary-600 to-primary-800 flex items-center justify-center ring-4 ring-white shadow-lg flex-shrink-0">
                                 <span class="text-3xl md:text-5xl font-extrabold text-white">${escapeHtml((team.name || 'T').charAt(0).toUpperCase())}</span>
                             </div>`
@@ -2546,6 +2548,7 @@
                         </div>
                     </div>
                 `;
+                prependTeamBanner(document.getElementById('team-header'), team);
 
                 // Render Roster immediately using already-loaded players
                 const rosterBody = document.getElementById('roster-list');

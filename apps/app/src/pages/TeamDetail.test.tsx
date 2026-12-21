@@ -2680,6 +2680,22 @@ describe('TeamDetail', () => {
     expect(await screen.findByText('AI chat destination')).toBeTruthy();
   });
 
+  it('shows the group banner and a separate logo on the signed-in team page', async () => {
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({
+      ...model,
+      team: { ...model.team, photoUrl: 'https://example.test/logo.png', bannerUrl: 'https://example.test/group.jpg' }
+    });
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(await screen.findByAltText('Bears team banner')).toHaveAttribute('src', 'https://example.test/group.jpg');
+    expect(screen.getByAltText('Bears logo')).toHaveAttribute('src', 'https://example.test/logo.png');
+  });
+
   it('uses descriptive alt text for team and roster photos', async () => {
     teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({
       ...model,

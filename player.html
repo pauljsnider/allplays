@@ -32,6 +32,7 @@
     <title>Player Details - ALL PLAYS</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="css/styles.css">
+    <link rel="stylesheet" href="css/team-banner.css?v=1">
     <script>
         tailwind.config = {
             theme: {
@@ -286,6 +287,7 @@
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
         import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=4';
+        import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;
         let currentPlayer = null; // Store for modal access
@@ -1158,6 +1160,7 @@
                         ${rosterProfileFieldsHtml}
                     </div>
                 `;
+                prependTeamBanner(document.getElementById('player-header'), team);
                 configurePublicPlayerShare({ team, player, teamId, playerId, gameId });
 
                 // Build per-game stats across all games

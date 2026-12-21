@@ -1,3 +1,4 @@
+import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
 import {
   addTeamAdminEmail,
   applyRosterCsvImportOperations,
@@ -465,6 +466,7 @@ export type TeamDetailModel = {
     name: string;
     sport: string;
     photoUrl: string | null;
+    bannerUrl?: string | null;
     description: string;
     zip: string;
     isPublic: boolean;
@@ -3758,6 +3760,7 @@ export function buildTeamDetailModel({
       name: cleanString(team?.name) || 'Team',
       sport: cleanString(team?.sport) || 'Sport not set',
       photoUrl: getFirstUrl(team?.photoUrl, team?.teamPhotoUrl, team?.logoUrl, team?.imageUrl),
+      bannerUrl: getTeamBannerUrl(team?.bannerUrl),
       description: cleanString(team?.description),
       zip: cleanString(team?.zip),
       isPublic: team?.isPublic !== false,
