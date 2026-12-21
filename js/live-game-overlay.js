@@ -234,6 +234,7 @@ const uiState = {
     dockCollapsed: DEFAULT_VIEW_STATE.dockCollapsed,
     dockAutoHide: DEFAULT_VIEW_STATE.autoHide,
     speedMenuOpen: false,
+    preferredSpeed: DEFAULT_VIEW_STATE.speed,
     viewStateReady: false,
     lastSavedView: '',
     videoRequestId: 0,
@@ -2116,6 +2117,7 @@ function bindReplayControls(stateTools) {
                 );
             }
             uiState.replaySpeed = speed;
+            uiState.preferredSpeed = speed;
             persistViewState();
             syncReplayMedia({
                 seek: uiState.replayPlaying && previousSpeed > 2 && speed <= 2
@@ -2401,7 +2403,7 @@ function persistViewState() {
         insight: uiState.activeInsight,
         focus: elements.body.dataset.focus === 'true',
         scoreboardHidden: uiState.scoreboardHidden,
-        speed: uiState.replaySpeed,
+        speed: uiState.preferredSpeed,
         dockPosition: uiState.dockPosition,
         dockCollapsed: uiState.dockCollapsed,
         autoHide: uiState.dockAutoHide
@@ -2419,6 +2421,8 @@ function applyViewState(view) {
     uiState.dockPosition = view.dockPosition;
     uiState.dockCollapsed = view.dockCollapsed;
     uiState.dockAutoHide = view.autoHide;
+    // Live games and clip links play at 1x without changing the saved choice.
+    uiState.preferredSpeed = view.speed;
     // Narrow layouts have no focus button, so never restore a mode that the
     // viewer could not leave by touch.
     const canFocus = !usesLandscapeLayout() && !window.matchMedia('(max-width: 900px)').matches;

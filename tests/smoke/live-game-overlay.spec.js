@@ -3801,6 +3801,16 @@ test('the saved view returns after a reload and can be reset', async ({ page, ba
     expect(Object.keys(await page.evaluate(() => JSON.parse(localStorage.getItem('allplays.overlayView.v1')))).sort()).toEqual([
         'autoHide', 'dockCollapsed', 'dockPosition', 'focus', 'insight', 'mobilePanel', 'panels', 'scoreboardHidden', 'speed', 'v'
     ]);
+    // A clip opens at 1x, and changing its panels keeps the saved 2x choice.
+    const replayUrl = page.url();
+    await page.goto(`${replayUrl}&clipStart=2000&clipEnd=9000`);
+    await expect(page.locator('#replay-clip-label')).toContainText('Highlight');
+    expect((await readView(page)).speed).toBe('1');
+    await page.keyboard.press('i');
+    await page.keyboard.press('i');
+    await page.goto(replayUrl);
+    await expect(page.locator('#replay-highlights-list')).toContainText('Tracked team equalizes');
+    expect(await readView(page)).toEqual(saved);
 
     await page.locator('#game-actions-toggle').click();
     await page.getByRole('menuitem', { name: 'Reset view' }).click();
