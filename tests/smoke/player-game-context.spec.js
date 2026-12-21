@@ -840,6 +840,24 @@ test('normal player page does not synthesize a current game card without partici
     await expect(page.locator('#game-stats')).not.toContainText('Current');
 });
 
+test('public player page shows the team banner above the individual player photo', async ({ page, baseURL }) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const scenario = createScenario();
+    scenario.team.bannerUrl = new URL('/img/ai-soccer.jpg', baseURL).href;
+    scenario.players[0].photoUrl = new URL('/img/logo_small.png', baseURL).href;
+    await installMocks(page, scenario);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${baseURL}/player.html#teamId=team-1&playerId=p1`, { waitUntil: 'load' });
+    expect(errors).toEqual([]);
+    const header = page.locator('#player-header');
+    await expect(header.getByAltText('Comets team banner')).toHaveAttribute('src', scenario.team.bannerUrl);
+    await expect(header.getByAltText('Ava Cole')).toHaveAttribute('src', scenario.players[0].photoUrl);
+    await page.evaluate(() => window.__emitPlayerAuth(null));
+    await expect(header.getByAltText('Comets team banner')).toBeVisible();
+    expect(errors).toEqual([]);
+});
+
 test('public player page shares the clean preview URL after the server approves it', async ({ page, baseURL }) => {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));

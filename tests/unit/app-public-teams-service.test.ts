@@ -471,6 +471,8 @@ describe('publicTeamsService', () => {
             sport: 'Baseball',
             description: 'Community baseball team.',
             photoUrl: 'https://example.com/team.png',
+            bannerUrl: 'https://example.com/squad.jpg',
+            bannerPath: 'private/cleanup-path',
             city: 'Austin',
             state: 'TX',
             zip: '78701',
@@ -495,6 +497,7 @@ describe('publicTeamsService', () => {
             sport: 'Baseball',
             description: 'Community baseball team.',
             photoUrl: 'https://example.com/team.png',
+            bannerUrl: 'https://example.com/squad.jpg',
             city: 'Austin',
             state: 'TX',
             zip: '78701',
@@ -529,6 +532,7 @@ describe('publicTeamsService', () => {
                 isPublic: true,
                 active: true,
                 leagueUrl: 'https://user:secret@league.example.test/standings',
+                bannerUrl: 'javascript:alert(1)',
                 standingsConfig: {
                     enabled: true,
                     rankingMode: 'unexpected',
@@ -542,6 +546,7 @@ describe('publicTeamsService', () => {
         await expect(getPublicTeamDetail('team-private-1')).rejects.toThrow('Public team not found.');
         await expect(getPublicTeamDetail('team-public-1')).resolves.toEqual(expect.objectContaining({
             leagueUrl: null,
+            bannerUrl: null,
             standingsConfig: {
                 enabled: true,
                 rankingMode: 'points',

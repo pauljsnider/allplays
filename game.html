@@ -19,6 +19,7 @@
     <title>Match Report - ALL PLAYS</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="css/styles.css">
+    <link rel="stylesheet" href="css/team-banner.css?v=1">
     <script>
         tailwind.config = {
             theme: {
@@ -489,6 +490,7 @@
         import { GAME_REPLAY_ARCHIVE_FIELDS, GAME_REPLAY_CLEAR_FIELDS, buildYouTubeReplayVideo, fingerprintGameReplayArchiveState, getGameReplayArchiveState, getGameReplayLifecycle, hasGameReplayArchiveEvidence, normalizeYouTubeReplayUrl } from './js/game-replay-video.js?v=3';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
         import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=4';
+        import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;
         let canManageStatSheet = false;
@@ -550,6 +552,7 @@
                 exportButton.textContent = 'Export stats CSV';
             }
 
+            document.querySelector('#game-header .ap-team-banner')?.remove();
             ['team-nav-banner', 'game-visuals-section', 'game-log-filters', 'stats-header-row', 'stats-body', 'team-stats-body', 'team-insights-body',
                 'player-insights-body', 'published-diamond-ai-recap', 'game-log',
                 'playing-time-meta', 'playing-time-body', 'stats-editor-status',
@@ -2509,7 +2512,7 @@ Write the match report now:`, excludePlayingTime);
                     </div>
                     <h1 class="text-3xl md:text-4xl lg:text-5xl font-bold mb-6 md:mb-8 text-gray-900">
                         <span class="inline-flex items-center gap-2">
-                            ${resolvedTeam.photoUrl ? `<img decoding="async" src="${escapeHtml(resolvedTeam.photoUrl)}" alt="" class="w-10 h-10 rounded-full object-cover border border-gray-200">` : ''}
+                            ${resolvedTeam.photoUrl ? `<img decoding="async" src="${escapeHtml(resolvedTeam.photoUrl)}" alt="" class="ap-team-logo w-10 h-10 rounded-full object-cover border border-gray-200">` : ''}
                             ${escapeHtml(resolvedTeam.name)}
                         </span>
                         <span class="text-gray-400 mx-2 md:mx-3">vs</span>
@@ -2566,6 +2569,7 @@ Write the match report now:`, excludePlayingTime);
                         </div>
                     ` : ''}
                 `;
+                prependTeamBanner(document.getElementById('game-header'), resolvedTeam);
 
                 const replayPreviewImage = document.querySelector('[data-replay-preview-thumbnail]');
                 replayPreviewImage?.addEventListener('error', () => replayPreviewImage.remove(), { once: true });

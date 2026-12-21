@@ -3563,6 +3563,22 @@ describe('canManageTeamAdmins adminEmails parity with legacy js/team-access.js',
   });
 });
 
+describe('buildTeamDetailModel banner', () => {
+  it.each([
+    ['https://example.test/team.jpg', 'https://example.test/team.jpg'],
+    ['javascript:alert(1)', null],
+    [undefined, null]
+  ])('keeps the logo independent of %s', (bannerUrl, expected) => {
+    const { team } = buildTeamDetailModel({
+      teamId: 'team-1',
+      team: { id: 'team-1', name: 'Bears', photoUrl: 'https://example.test/logo.png', bannerUrl, bannerPath: 'private' }
+    });
+    expect(team.photoUrl).toBe('https://example.test/logo.png');
+    expect(team.bannerUrl).toBe(expected);
+    expect(team).not.toHaveProperty('bannerPath');
+  });
+});
+
 describe('buildTeamDetailModel registration provider', () => {
   beforeEach(() => {
     vi.clearAllMocks();

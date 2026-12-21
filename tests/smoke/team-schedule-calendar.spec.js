@@ -639,6 +639,31 @@ document.head.appendChild(smokeStyles);
     }));
 }
 
+test('team banner preserves the full photo and falls back to the logo alone on a failed load', async ({ page, baseURL }) => {
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(error.message));
+    const bannerUrl = new URL('/img/ai-soccer.jpg', baseURL).href;
+    const photoUrl = new URL('/img/logo_small.png', baseURL).href;
+    await mockTeamPageModules(page, {
+        team: { name: 'Comets', sport: 'Soccer', isPublic: true, bannerUrl, photoUrl },
+        games: [], trackedUids: [], calendarEvents: []
+    });
+    await page.goto(buildUrl(baseURL, '/team.html#teamId=team-a'), { waitUntil: 'load' });
+    expect(pageErrors).toEqual([]);
+    const header = page.locator('#team-header');
+    const banner = header.getByRole('img', { name: 'Comets team banner' });
+    const logo = header.getByRole('img', { name: 'Comets', exact: true });
+    await expect(banner).toHaveAttribute('src', bannerUrl);
+    await expect(banner).toHaveCSS('object-fit', 'contain');
+    await expect(logo).toHaveAttribute('src', photoUrl);
+    await expect(logo).toHaveCSS('object-fit', 'contain');
+    await page.route(bannerUrl, route => route.abort());
+    await page.reload({ waitUntil: 'load' });
+    await expect(logo).toBeVisible();
+    await expect(header.locator('.ap-team-banner')).toHaveCount(0);
+    expect(pageErrors).toEqual([]);
+});
+
 test('team Diamond config mismatch retries twice per load and exposes a reload-safe retry action', async ({ page, baseURL }) => {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
