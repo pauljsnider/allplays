@@ -116,7 +116,7 @@ function hasRecording(game) {
         (game.hasRecordedReplay !== false && resolveGameReplayPlaybackSource(game).state === 'playable');
 }
 
-async function prepareReplay({ teamId, game, team, configs, finalized }, deps) {
+async function prepareReplay({ teamId, game, team, configs, finalized, liveEvents }, deps) {
     const gameId = game.id;
     const ids = { teamId, gameId };
     const config = stateTools.resolveLiveStatConfig({ configs, game, team }) || game.statConfig || team?.statConfig;
@@ -125,7 +125,7 @@ async function prepareReplay({ teamId, game, team, configs, finalized }, deps) {
     let persisted = finalized;
     if (video) {
         const database = deps.database;
-        const raw = await database.getLiveEvents(teamId, gameId).catch(() => []);
+        const raw = liveEvents ?? await database.getLiveEvents(teamId, gameId).catch(() => []);
         const epoch = filterOverlayReplayStreams({ replayEvents: raw, fallbackResetAt: game.liveResetAt });
         const session = buildReplaySessionState({ ...ids, game, replayEvents: epoch.replayEvents });
         const state = createOverlayState({ team: team || {}, game: { ...game, liveResetAt: null } });
@@ -210,9 +210,12 @@ export async function teamScorePreviews({ teamId, team, games, configs, href, is
         [game.status, game.liveStatus].some(status => ['completed', 'final'].includes(status)) &&
         !game.replayAlignment && hasRecording(game)).map(game => [game.id, game])).values()];
     async function loadScores(game) {
-        const finalized = await deps.database.getGameEvents(teamId, game.id, { limit: 200 });
+        const [finalized, liveEvents] = await Promise.all([
+            deps.database.getGameEvents(teamId, game.id, { limit: 200 }),
+            deps.database.getLiveEvents(teamId, game.id)
+        ]);
         if (!isCurrent()) return;
-        const { source, ids, counts, config } = await prepareReplay({ teamId, game, team, configs, finalized }, deps);
+        const { source, ids, counts, config } = await prepareReplay({ teamId, game, team, configs, finalized, liveEvents }, deps);
         if (source.truncated || !isCurrent()) return;
         const active = source.sourceKind === 'live' ? activeLiveEvents(source.events, finalized) : source.events;
         const scores = active.filter(event => counts.get(event.id) === 1 &&

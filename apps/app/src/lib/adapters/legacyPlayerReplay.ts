@@ -1,4 +1,4 @@
-import { playerActions as loadActions, playerHighlightPreviews, sharePlayerClip as shareClip } from '@legacy/player-replay.js';
+import { playerActions as loadActions, playerHighlightPreviews, teamScorePreviews, sharePlayerClip as shareClip } from '@legacy/player-replay.js';
 
 export function playerActions(input: {
   teamId: string;
@@ -34,4 +34,15 @@ export type HighlightPreview = {
 
 export function getHighlightPreviews(games: unknown[]): Promise<HighlightPreview[]> {
   return playerHighlightPreviews(games);
+}
+
+export async function getTeamScorePreviews(input: {
+  teamId: string;
+  team: unknown;
+  games: unknown[];
+  configs: unknown[];
+  isCurrent: () => boolean;
+}): Promise<HighlightPreview[]> {
+  const database = await import('@legacy/db.js');
+  return teamScorePreviews({ ...input, href: 'https://allplays.ai/' }, { database });
 }

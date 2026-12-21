@@ -190,6 +190,7 @@
 
                 <!-- Season Performance Graphs (Data-driven from completed schedule games) -->
                 <section id="team-performance-graphs" class="hidden"></section>
+                <section id="team-videos" aria-label="Team scoring highlights" class="hidden min-w-0 rounded-2xl border border-gray-200 bg-white p-4 md:p-6 ap-card-shadow"></section>
 
                 <section id="tournament-standings-section" class="hidden">
                     <div class="flex items-center gap-3 mb-4">
@@ -257,7 +258,7 @@
                     <div
                         class="relative bg-gradient-to-br from-primary-50 via-white to-primary-50 rounded-2xl ap-card-shadow border border-primary-200 overflow-hidden">
                         <!-- Premium Badge -->
-                        <div class="absolute top-4 right-4 z-10">
+                        <div class="px-4 pt-4 md:absolute md:top-4 md:right-4 md:z-10 md:p-0">
                             <span
                                 class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold bg-gradient-to-r from-amber-400 to-amber-500 text-white shadow-lg">
                                 <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
@@ -269,10 +270,10 @@
                             </span>
                         </div>
 
-                        <div class="p-6 md:p-8">
-                            <div class="flex items-center gap-3 mb-6">
-                                <div class="h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
-                                <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Team Analytics & Insights</h2>
+                        <div class="p-4 md:p-8">
+                            <div class="flex items-center gap-3 mb-6 md:pr-28">
+                                <div class="hidden md:block h-1 w-12 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
+                                <h2 class="text-xl md:text-3xl font-bold text-gray-900">Team Analytics & Insights</h2>
                             </div>
 
                             <div id="team-advanced-stats" class="space-y-6">
@@ -502,7 +503,9 @@
             }
         }
 
+        let videoObserver;
         function resetTeamAuthBoundState() {
+            videoObserver?.disconnect();
             currentUser = null;
             currentTeamAccessInfo = { hasAccess: false, accessLevel: null };
             currentTeam = null;
@@ -536,6 +539,7 @@
                 'scoreboard-widget-tools',
                 'season-overview',
                 'team-performance-graphs',
+                'team-videos',
                 'team-scorekeeper-section',
                 'availability-settings-section',
                 'team-staff-permissions-section',
@@ -556,6 +560,7 @@
             if (breadcrumbName) breadcrumbName.textContent = 'Team';
             [
                 'team-performance-graphs',
+                'team-videos',
                 'scoreboard-widget-tools',
                 'team-scorekeeper-section',
                 'availability-settings-section',
@@ -2722,7 +2727,55 @@
                     graphsSection.innerHTML = graphsHtml;
                     graphsSection.classList.toggle('hidden', !graphsHtml);
                 };
+                const seasonClips = new Map();
+                function renderSeasonVideos(season) {
+                    const section = document.getElementById('team-videos');
+                    if (!section) return;
+                    videoObserver?.disconnect();
+                    section.classList.remove('hidden');
+                    section.innerHTML = `
+                        <div class="mb-3 flex items-center justify-between gap-2">
+                            <h2 class="text-xl md:text-2xl font-bold text-gray-900">Videos</h2>
+                        </div>
+                        <div role="status" class="text-sm text-gray-600">Loading scoring highlights…</div>`;
+                    const heading = section.firstElementChild;
+                    const body = section.lastElementChild;
+                    async function load() {
+                        if (!isCurrentLoad() || !body.isConnected) return;
+                        try {
+                            const [{ teamScorePreviews }, { renderVideoCards }, database, { inferSeasonLabelFromGame }] = await Promise.all([
+                                import('./js/player-replay.js?v=5'), import('./js/video-gallery.js?v=1'),
+                                import('./js/db.js?v=4433218'), import('./js/season-record.js')
+                            ]);
+                            await ensureInitialConfigLoaded();
+                            if (!isCurrentLoad() || !body.isConnected) return;
+                            if (!seasonClips.has(season)) {
+                                const games = dbGames.filter(game => !isDiamondV2Game(game) && inferSeasonLabelFromGame(game) === season);
+                                seasonClips.set(season, teamScorePreviews({
+                                    teamId, team, games, configs, href: location.href, isCurrent: isCurrentLoad
+                                }, { database }));
+                            }
+                            const clips = await seasonClips.get(season);
+                            if (!isCurrentLoad() || !body.isConnected) return;
+                            if (clips.length) renderVideoCards(body, heading, clips);
+                            else body.textContent = 'No playable scoring highlights this season.';
+                        } catch {
+                            if (!isCurrentLoad() || !body.isConnected) return;
+                            seasonClips.delete(season);
+                            body.innerHTML = 'Could not load scoring highlights. <button type="button" class="font-bold text-primary-700">Retry</button>';
+                            body.querySelector('button').onclick = () => renderSeasonVideos(season);
+                        }
+                    }
+                    if (!window.IntersectionObserver) return void load();
+                    videoObserver = new IntersectionObserver(([entry], observer) => {
+                        if (!entry.isIntersecting) return;
+                        observer.disconnect();
+                        void load();
+                    }, { rootMargin: '300px' });
+                    videoObserver.observe(section);
+                }
                 renderTeamPerformanceGraphsSection(seasonFilterLabel);
+                renderSeasonVideos(seasonFilterLabel);
 
                 const seasonFilterEl = document.getElementById('season-record-filter');
                 if (seasonFilterEl) {
@@ -2730,6 +2783,7 @@
                         seasonFilterLabel = seasonFilterEl.value;
                         updateSeasonRecordCard(dbGames, seasonFilterLabel);
                         renderTeamPerformanceGraphsSection(seasonFilterLabel);
+                        renderSeasonVideos(seasonFilterLabel);
                         try {
                             const updatedLeaderboardSnapshot = await buildLeaderboardSnapshotForSeason(seasonFilterLabel);
                             if (!isCurrentLoad()) return;

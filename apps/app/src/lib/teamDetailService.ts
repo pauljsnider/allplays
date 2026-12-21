@@ -706,6 +706,13 @@ async function loadTeamDetailBaseSnapshot(
   return snapshot;
 }
 
+export async function loadTeamScorePreviews(teamId: string, isCurrent: () => boolean) {
+  const { team, games, configs } = await loadTeamDetailBaseSnapshot(teamId);
+  if (!isCurrent()) return [];
+  const { getTeamScorePreviews } = await import('./adapters/legacyPlayerReplay');
+  return getTeamScorePreviews({ teamId, team, games: games.filter(game => !isDiamondV2Game(game)), configs, isCurrent });
+}
+
 function getFirestoreBaseUrl() {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(getProjectId())}/databases/(default)/documents`;
 }

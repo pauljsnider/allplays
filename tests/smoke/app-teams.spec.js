@@ -430,6 +430,7 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
 
                 export async function updateTeamSettingsForApp() {}
 
+                export async function loadTeamScorePreviews() { return window.__teamScores || []; }
                 export async function loadParentTeamDetailBootstrap(teamId, user, options) {
                     window.__teamBootstrapOptions = options;
                     return loadParentTeamDetail(teamId);
