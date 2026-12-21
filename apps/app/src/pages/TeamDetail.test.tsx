@@ -24,6 +24,7 @@ const teamDetailServiceMocks = vi.hoisted(() => ({
   grantVideographerAccessForApp: vi.fn(),
   inviteTeamAdminForApp: vi.fn(),
   loadParentTeamDetail: vi.fn(),
+  loadTeamScorePreviews: async () => [],
   loadParentTeamDetailBootstrap: vi.fn(),
   loadRosterFieldDefinitionsForApp: vi.fn(),
   loadRosterImportContextForApp: vi.fn(),

@@ -382,6 +382,7 @@ async function mockSearchModules(page) {
                     return [];
                 }
 
+                export async function loadTeamScorePreviews() { return window.__teamScores || []; }
                 export async function loadParentTeamDetailBootstrap(teamId) {
                     return loadParentTeamDetail(teamId);
                 }

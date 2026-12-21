@@ -45,6 +45,7 @@ import { useRefreshOnResume } from '../lib/useRefreshOnResume';
 import { loadInsightsTab } from './team-detail/insightsTabLoader';
 import { loadMoreTab } from './team-detail/moreTabLoader';
 import { getLoadedRosterTab, loadRosterTab } from './team-detail/rosterTabLoader';
+import TeamVideos from './team-detail/TeamVideos';
 
 type TeamTab = 'overview' | 'schedule' | 'roster' | 'insights' | 'more';
 
@@ -790,6 +791,9 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
           schedulePartial={authoritativeSchedulePartial}
         />
       ) : null}
+      {model.team.id === teamId && (
+        <TeamVideos key={JSON.stringify([authUserId, teamId, reloadVersion])} teamId={teamId} active={activeTab === 'overview'} />
+      )}
       {activeTab === 'schedule' ? (
         <ScheduleTab
           model={model}

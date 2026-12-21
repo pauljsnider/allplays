@@ -70,6 +70,8 @@ export async function getPlayers() {
     return [];
 }
 
+export async function getLiveEvents() { return []; }
+export async function getGameEvents() { return window.__teamEvents || []; }
 export async function getGames() {
     return clone(games);
 }
@@ -250,7 +252,7 @@ export function escapeHtml(value) {
     return String(value ?? '');
 }
 
-export async function shareOrCopy() {}
+export async function shareOrCopy(input) { window.__lastShare = input; return { status: 'copied' }; }
 `;
 }
 
@@ -389,6 +391,18 @@ export function httpsCallable(_functions, name) {
     return async (data) => {
         window.__privateCalendarCallableCalls ||= [];
         window.__privateCalendarCallableCalls.push({ name, data });
+        if (name === 'getGameReplayPlayback') {
+            return { data: { state: 'ready', available: true,
+                replayVideo: { provider: 'youtube', videoId: 'T3f9AjVhn9U', status: 'ready' } } };
+        }
+        if (name === 'syncGameReplayTiming') {
+            await new Promise(resolve => window.finishTiming = resolve);
+            const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('youtube:T3f9AjVhn9U'));
+            return { data: { state: 'ready', replayTiming: {
+                status: 'ready', startedAtMs: 1772400000000, durationSec: 3600, revision: 'a'.repeat(64),
+                videoKey: Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2, '0')).join('')
+            } } };
+        }
         if (name === 'getPrivateTeamCalendarFeedToken' && deferPrivateCalendarToken) {
             window.__pendingPrivateCalendarTokens ||= [];
             return new Promise((resolve) => {
@@ -1154,4 +1168,40 @@ test('team schedule keeps tracked duplicates and cancelled items out of the wron
     await page.locator('#schedule-view-calendar').click();
     await expect(page.locator('#schedule-calendar-grid')).toContainText('vs Storm');
     await expect(page.locator('#schedule-calendar-grid')).not.toContainText('Duplicate FC');
+});
+
+test('team videos show playable scores for the selected season and clear on season change', async ({ page, baseURL }) => {
+    const game = { type: 'game', status: 'completed', opponent: 'Rivals FC', homeScore: 6, awayScore: 1 };
+    await mockTeamPageModules(page, {
+        team: { name: 'Comets', sport: 'Soccer' }, trackedUids: [], calendarEvents: [],
+        games: [
+            { ...game, id: 'latest', date: '2026-03-01T16:00:00Z', hasRecordedReplay: true },
+            { ...game, id: 'older', date: '2025-03-01T16:00:00Z', hasRecordedReplay: false }
+        ]
+    });
+    await page.addInitScript(() => {
+        window.__teamEvents = Array.from({ length: 7 }, (_, i) => ({
+            id: 'score-' + i, type: 'goal', statKey: 'goals', isOpponent: i === 6, value: 1,
+            period: 'H2', gameTime: '4' + i + ':04', timestamp: 1772400100000 + i * 60000
+        }));
+    });
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-soccer.jpg' }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(buildUrl(baseURL, '/team.html#teamId=team-a'), { waitUntil: 'domcontentloaded' });
+    const gallery = page.locator('#team-videos');
+    await gallery.scrollIntoViewIfNeeded();
+    await page.waitForFunction(() => !!window.finishTiming);
+    await expect(gallery).toContainText('Loading scoring highlights');
+    await page.evaluate(() => window.finishTiming());
+    const links = gallery.getByRole('link');
+    await expect(links).toHaveCount(5);
+    await expect(links.first()).toHaveAttribute('href', /action=score-5&actionMode=play/);
+    await gallery.getByRole('button', { name: 'Show all 6' }).click();
+    await expect(links).toHaveCount(6);
+    await gallery.getByRole('button', { name: 'Share clip' }).first().click();
+    expect(await page.evaluate(() => window.__lastShare.url)).toContain('action=score-5&actionMode=clip');
+    await page.locator('#season-record-filter').selectOption('2025');
+    await gallery.scrollIntoViewIfNeeded();
+    await expect(gallery).toContainText('No playable scoring highlights');
+    await expect(links).toHaveCount(0);
 });

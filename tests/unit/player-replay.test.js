@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { playerActions, playerHighlightPreviews, sharePlayerClip } from '../../js/player-replay.js';
+import { playerActions, playerHighlightPreviews, teamScorePreviews, sharePlayerClip } from '../../js/player-replay.js';
 import { replayVideoKey } from '../../js/replay-tap-timing.js';
 import { createOverlayReplayActions, readReplayActionRequest, resolveReplayActionRequest } from '../../js/live-game-overlay-actions.js';
 import { loadReplayActionSource } from '../../js/replay-action-source.js';
@@ -156,4 +156,46 @@ it('prioritizes scoring and defense before other plays and skips gaps and duplic
     ]);
     expect(previews.map(clip => clip.role)).toEqual(['Assist', 'Goal', 'Block', 'Steal', 'Save', 'Rebound']);
     expect(previews[1]).toMatchObject({ play: 'play', share: 'share', poster: 'poster' });
+});
+
+describe('team scoring gallery', () => {
+    it('resolves a team timeline once, including unassigned scores but excluding opponent and non-score events', async () => {
+        const { input, deps } = await fixture();
+        const game = { ...input.game, date: new Date(startedAtMs), status: 'completed', opponent: 'Owls' };
+        const events = [
+            ...finalized,
+            { ...goal, id: 'team', playerId: null, timestamp: startedAtMs + 90000 },
+            { ...goal, id: 'opponent', isOpponent: true, timestamp: startedAtMs + 120000 },
+            { ...goal, id: 'wrong', teamId: 'away', timestamp: startedAtMs + 150000 }
+        ];
+        deps.database.getGameEvents = vi.fn(async () => events);
+        const clips = await teamScorePreviews({ ...input, games: [game, game,
+            { ...game, id: 'practice', type: 'practice' }, { ...game, id: 'future', status: 'scheduled' },
+            { ...game, id: 'missing', hasRecordedReplay: false }
+        ] }, deps);
+        expect(clips.map(clip => new URL(clip.play).searchParams.get('action'))).toEqual(['second', 'first', 'team', 'other']);
+        expect(deps.database.getGameEvents).toHaveBeenCalledTimes(1);
+        expect(deps.authorize).toHaveBeenCalledTimes(1);
+        expect(deps.sync).not.toHaveBeenCalled();
+        expect(clips[0].play).toContain('actionMode=play');
+        expect(clips[0].share).toContain('actionMode=clip');
+        expect(clips[0].share).toContain('actionRev=');
+        expect(clips[0].share).toContain('replayRev=');
+    });
+
+    it('uses the authoritative live scores, drops undone baskets and skips recordings with gaps', async () => {
+        const { input, deps, timing } = await fixture();
+        const game = { ...input.game, status: 'completed' };
+        const score = { type: 'stat', playerId: 'p', statKey: 'pts', isOpponent: false, value: 2 };
+        deps.database.getLiveEvents = async () => [
+            { ...score, id: 'removed', createdAt: startedAtMs + 30000 },
+            { ...score, id: 'undo', value: -2, description: 'UNDO basket', createdAt: startedAtMs + 31000 },
+            { ...score, id: 'kept', createdAt: startedAtMs + 60000 }
+        ];
+        const clips = await teamScorePreviews({ ...input, games: [game] }, deps);
+        expect(clips).toHaveLength(1);
+        expect(clips[0].play).toContain('action=kept');
+        timing.endedAtMs = startedAtMs + 3700000;
+        expect(await teamScorePreviews({ ...input, games: [game] }, deps)).toEqual([]);
+    });
 });

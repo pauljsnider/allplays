@@ -48,6 +48,7 @@ const scheduleServiceMocks = vi.hoisted(() => ({
 vi.mock('../../apps/app/src/lib/teamDetailService.ts', () => ({
     addRosterPlayerForApp: teamDetailMocks.addRosterPlayerForApp,
     loadParentTeamDetail: teamDetailMocks.loadParentTeamDetail,
+    loadTeamScorePreviews: async () => [],
     loadParentTeamDetailBootstrap: teamDetailMocks.loadParentTeamDetailBootstrap,
     loadRosterFieldDefinitionsForApp: teamDetailMocks.loadRosterFieldDefinitionsForApp,
     loadTeamDetailInsights: teamDetailMocks.loadTeamDetailInsights,

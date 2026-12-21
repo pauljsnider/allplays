@@ -111,18 +111,21 @@ function playerHistory(source, finalized, playerId) {
     return live.concat(extras);
 }
 
-// Each page load keeps one promise per game, shared across all actions and highlights.
-export async function playerActions({ teamId, game, team, configs, playerId, finalized, href }, deps = {}) {
+function hasRecording(game) {
+    return game.hasRecordedReplay === true ||
+        (game.hasRecordedReplay !== false && resolveGameReplayPlaybackSource(game).state === 'playable');
+}
+
+async function prepareReplay({ teamId, game, team, configs, finalized, liveEvents }, deps) {
     const gameId = game.id;
     const ids = { teamId, gameId };
     const config = stateTools.resolveLiveStatConfig({ configs, game, team }) || game.statConfig || team?.statConfig;
-    const video = game.hasRecordedReplay === true ||
-        (game.hasRecordedReplay !== false && resolveGameReplayPlaybackSource(game).state === 'playable');
+    const video = hasRecording(game);
     let source = { events: finalized, sourceKind: 'finalized' };
     let persisted = finalized;
     if (video) {
         const database = deps.database;
-        const raw = await database.getLiveEvents(teamId, gameId).catch(() => []);
+        const raw = liveEvents ?? await database.getLiveEvents(teamId, gameId).catch(() => []);
         const epoch = filterOverlayReplayStreams({ replayEvents: raw, fallbackResetAt: game.liveResetAt });
         const session = buildReplaySessionState({ ...ids, game, replayEvents: epoch.replayEvents });
         const state = createOverlayState({ team: team || {}, game: { ...game, liveResetAt: null } });
@@ -140,6 +143,12 @@ export async function playerActions({ teamId, game, team, configs, playerId, fin
     for (const { id } of persisted) {
         if (typeof id === 'string' && id) counts.set(id, (counts.get(id) || 0) + 1);
     }
+    return { source, ids, config, video, counts };
+}
+
+// Each page load keeps one promise per game, shared across all actions and highlights.
+export async function playerActions({ teamId, game, team, configs, playerId, finalized, href }, deps = {}) {
+    const { source, ids, config, video, counts } = await prepareReplay({ teamId, game, team, configs, finalized }, deps);
     const fallbackRows = new Set(source.sourceKind === 'live' ? finalized : []);
     const seen = new Set();
     let resolution;
@@ -191,4 +200,46 @@ export async function playerHighlightPreviews(games) {
     const playable = (await Promise.all(candidates)).filter(Boolean)
         .sort((a, b) => Number(b.preferred) - Number(a.preferred) || b.time - a.time);
     return [...new Map(playable.map(item => [item.key, item])).values()];
+}
+
+// Use the overlay's complete source for revision binding. Filter only the display rows,
+// so an assist, a copied finish log or a second roster entry cannot duplicate a score.
+export async function teamScorePreviews({ teamId, team, games, configs, href, isCurrent = () => true }, deps) {
+    const results = [];
+    const recorded = [...new Map(games.filter(game => game.id && game.type !== 'practice' &&
+        [game.status, game.liveStatus].some(status => ['completed', 'final'].includes(status)) &&
+        !game.replayAlignment && hasRecording(game)).map(game => [game.id, game])).values()];
+    async function loadScores(game) {
+        const [finalized, liveEvents] = await Promise.all([
+            deps.database.getGameEvents(teamId, game.id, { limit: 200 }),
+            deps.database.getLiveEvents(teamId, game.id)
+        ]);
+        if (!isCurrent()) return;
+        const { source, ids, counts, config } = await prepareReplay({ teamId, game, team, configs, finalized, liveEvents }, deps);
+        if (source.truncated || !isCurrent()) return;
+        const active = source.sourceKind === 'live' ? activeLiveEvents(source.events, finalized) : source.events;
+        const scores = active.filter(event => counts.get(event.id) === 1 &&
+            (!event.teamId || event.teamId === teamId) && isTrackedReplayScore(event, teamId, config, source));
+        if (!scores.length) return;
+        const actions = await resolveGame(source, ids, deps);
+        if (!actions || !isCurrent()) return;
+        const date = game.date?.toDate?.() || new Date(game.date);
+        results.push({
+            gameId: game.id,
+            gameLabel: `vs. ${game.opponent || 'Opponent'}`,
+            gameDate: Number.isFinite(date.getTime()) ? date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : '',
+            events: scores.map(event => ({
+                ...event, highlightRole: 'Scorer', replay: links(actions, ids, event.id, href),
+                gameTime: event.gameTime || (Number.isFinite(event.gameClockMs) ? formatOverlayClock(event.gameClockMs) : '')
+            }))
+        });
+    }
+    // Bound concurrent Firestore pagination and first-view timing calls.
+    let failed = 0;
+    for (let i = 0; i < recorded.length && isCurrent(); i += 3) {
+        const batch = await Promise.allSettled(recorded.slice(i, i + 3).map(loadScores));
+        failed += batch.filter(row => row.status === 'rejected').length;
+    }
+    if (failed && failed === recorded.length) throw new Error('Unable to load team highlights');
+    return playerHighlightPreviews(results);
 }
