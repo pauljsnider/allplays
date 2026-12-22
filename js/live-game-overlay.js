@@ -2301,10 +2301,23 @@ function showReplayAccessGate({ state = 'checking' } = {}) {
     refreshReplayClip();
 }
 
-function showEmbedVideo(sourceUrl, publicUrl = '', { controllableReplay = false, publicLabel = 'Open video ↗' } = {}) {
-    const effectiveSourceUrl = controllableReplay
+function getEffectiveEmbedUrl(sourceUrl, controllableReplay) {
+    return controllableReplay
         ? getControllableReplayEmbedUrl(sourceUrl, window.location.origin)
         : getControllableYouTubeEmbedUrl(sourceUrl, window.location.origin);
+}
+
+function isVideoOnScreen({ mode, sourceUrl }, controllableReplay) {
+    if (!sourceUrl) return false;
+    if (mode === 'recorded') {
+        return !elements.recordedVideo.hidden && elements.recordedVideo.getAttribute('src') === sourceUrl;
+    }
+    return mode === 'embed' && !elements.iframe.hidden &&
+        elements.iframe.getAttribute('src') === getEffectiveEmbedUrl(sourceUrl, controllableReplay);
+}
+
+function showEmbedVideo(sourceUrl, publicUrl = '', { controllableReplay = false, publicLabel = 'Open video ↗' } = {}) {
+    const effectiveSourceUrl = getEffectiveEmbedUrl(sourceUrl, controllableReplay);
     if (!elements.iframe.hidden && elements.iframe.getAttribute('src') === effectiveSourceUrl) {
         setProviderLink(publicUrl, publicLabel);
         return;
@@ -2964,7 +2977,10 @@ async function startRealMode(params) {
                 }
                 uiState.replayPlaybackAvailable = options.isRecordedReplay === true && options.hasVideo === true;
                 configureGameActions();
-                uiState.videoDurationMs = Number.isFinite(options.durationMs) ? options.durationMs : 0;
+                // A player reports its length once, so keep it while the same
+                // recording stays on screen through a repeated access check.
+                if (Number.isFinite(options.durationMs)) uiState.videoDurationMs = options.durationMs;
+                else if (!isVideoOnScreen(options, isReplay)) uiState.videoDurationMs = 0;
                 if (!usesSanitizedPublicProjection && options.isRecordedReplay === true && options.sourceUrl) {
                     const gameGateOverride = getRecordedReplayGameGateOverride(playbackGame);
                     if (typeof gameGateOverride !== 'boolean' && uiState.optionalTeamStatus === 'pending') {

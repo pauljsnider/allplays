@@ -3743,6 +3743,49 @@ for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, {
     });
 }
 
+test('jump to action stays in place after the periodic replay access check', async ({ page, baseURL }) => {
+    const errors = collectPageErrors(page);
+    // Production checks access every 15 seconds and gets the same recording
+    // back without a length, which YouTube reports only once.
+    await page.route('**/js/game-replay-playback.js*', route => route.fulfill({
+        contentType: 'text/javascript',
+        body: `
+            export const observeReplayPlaybackAuth = async () => () => {};
+            export function createReplayPlaybackRevalidator({ refresh }) {
+                window.__recheckReplay = refresh;
+                return { refresh, invalidateAndRefresh: refresh };
+            }
+            export const resolveAuthorizedReplayPlayback = async () => ({
+                mode: 'embed', sourceUrl: 'https://www.youtube.com/embed/PK1HyC37doc', isRecordedReplay: true,
+                isPublicProjectionVideo: true, hasVideo: true, durationMs: null
+            });`
+    }));
+    const scoring = await openJumpableReplay(page, baseURL, {
+        game: {
+            isPublicProjection: true, hasRecordedReplay: true,
+            replayVideo: { provider: 'youtube', status: 'ready', videoId: 'PK1HyC37doc' }
+        }
+    });
+    await (await (await page.locator('#overlay-video').elementHandle()).contentFrame()).waitForLoadState('load');
+    await page.locator('#replay-play').click();
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+    await showPlaysPanel(page, scoring);
+    const jump = scoring.getByRole('link', { name: 'Jump to action' });
+    await jump.click();
+    await expect(page.locator('#replay-current')).toHaveText('2:12');
+    // Playback has started, so no further length report is on its way.
+    await expect(page.locator('#replay-play')).toHaveAttribute('data-replay-action', 'pause');
+    expect(await page.evaluate(async () => {
+        window.__sameDocument = true;
+        return window.__recheckReplay();
+    })).toBe(true);
+
+    await jump.click();
+    await expect(page.locator('#replay-current')).toHaveText(/^2:1[23]$/);
+    expect(await page.evaluate(() => window.__sameDocument)).toBe(true);
+    expect(errors).toEqual([]);
+});
+
 test('jumping during a scan or from a clip shows the action as normal video', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const scoring = await openJumpableReplay(page, baseURL, { suffix: '&clipStart=2000&clipEnd=9000' });
