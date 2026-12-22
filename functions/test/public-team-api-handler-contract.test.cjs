@@ -8,6 +8,7 @@ const {
   isPublicProjectionItemAfterCursor,
   serializePublicGame
 } = require('../public-team-api-core.cjs');
+const { createBatchedDocumentReader } = require('../public-read-efficiency-core.cjs');
 
 const source = readFileSync(join(__dirname, '..', 'index.js'), 'utf8');
 const firestoreIndexes = JSON.parse(readFileSync(join(__dirname, '..', '..', 'firestore.indexes.json'), 'utf8'));
@@ -30,6 +31,7 @@ function loadPublicTeamDataAccess(firestore) {
     'isPublicProjectionItemAfterCursor',
     'serializePublicGame',
     'loadServerReplayProjection',
+    'createBatchedDocumentReader',
     implementation
   )(
     firestore,
@@ -37,7 +39,8 @@ function loadPublicTeamDataAccess(firestore) {
     normalizeTeamId,
     isPublicProjectionItemAfterCursor,
     serializePublicGame,
-    async (game) => game
+    async (game) => game,
+    createBatchedDocumentReader
   );
 }
 
@@ -442,40 +445,6 @@ test('public game projections load opponent stat keys from authoritative tracker
 
   assert.deepEqual(new Set(keysByGame.get('game-1')), new Set(['pts', 'custom_wins']));
   assert.equal(keysByGame.has('game-without-config'), false);
-});
-
-test('batches and deduplicates document reads made in the same turn', async () => {
-  const start = source.indexOf('function createBatchedDocumentReader');
-  const end = source.indexOf('async function getPublicTeamGames', start);
-  const calls = [];
-  const readDocument = new Function('firestore', `${source.slice(start, end)}\nreturn createBatchedDocumentReader();`)({
-    doc: (path) => path,
-    async getAll(...paths) {
-      calls.push(paths);
-      return paths.map((path) => ({ path }));
-    }
-  });
-  const first = await Promise.all(['control', 'receipt-1', 'control', 'receipt-2'].map(readDocument));
-  assert.deepEqual(first.map(({ path }) => path), ['control', 'receipt-1', 'control', 'receipt-2']);
-  assert.equal((await readDocument('archive')).path, 'archive');
-  assert.deepEqual(calls, [['control', 'receipt-1', 'receipt-2'], ['archive']]);
-});
-
-test('caches public games briefly, bounded, without caching failures', async () => {
-  const start = source.indexOf('const PUBLIC_TEAM_GAMES_CACHE_TTL_MS');
-  const end = source.indexOf('exports.getPublicTeamGamesProjection', start);
-  const { load, cache } = new Function(
-    `${source.slice(start, end)}\nreturn { load: loadCachedPublicTeamGames, cache: publicTeamGamesCache };`
-  )();
-  let loads = 0;
-  const next = async () => ++loads;
-  assert.equal(await load('a', next, 0), 1);
-  assert.equal(await load('a', next, 59_999), 1);
-  assert.equal(await load('a', next, 60_000), 2);
-  await assert.rejects(load('b', async () => { throw new Error('unavailable'); }, 0));
-  assert.equal(await load('b', next, 0), 3);
-  for (let index = 0; index < 80; index += 1) await load(`k${index}`, next, 0);
-  assert.equal(cache.size, 50);
 });
 
 test('checks that the team is still public before using cached games', () => {

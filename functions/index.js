@@ -283,6 +283,10 @@ const {
   resolvePublicRegistrationGuardianEmail
 } = require('./public-registration-abuse-core.cjs');
 const { createPublicCalendarFeedHandler } = require('./public-calendar-feed-handler.cjs');
+const {
+  createBatchedDocumentReader,
+  createExpiringLoader
+} = require('./public-read-efficiency-core.cjs');
 const publicTeamApiCore = require('./public-team-api-core.cjs');
 const {
   buildPublicGamesResponse,
@@ -9579,30 +9583,6 @@ async function getPublicTeamPlayers(teamId) {
   return players;
 }
 
-// Projecting a season otherwise costs three single-document RPCs per recorded
-// game, two of them for the same control documents. Requests made in the same
-// turn share one deduplicated getAll. Create one reader per request so its
-// results never outlive that request.
-function createBatchedDocumentReader() {
-  const reads = new Map();
-  let batch = null;
-  return (path) => {
-    if (reads.has(path)) return reads.get(path);
-    if (!batch) {
-      const currentBatch = { paths: [] };
-      currentBatch.snapshots = Promise.resolve().then(() => {
-        batch = null;
-        return firestore.getAll(...currentBatch.paths.map((entry) => firestore.doc(entry)));
-      });
-      batch = currentBatch;
-    }
-    const index = batch.paths.push(path) - 1;
-    const read = batch.snapshots.then((snapshots) => snapshots[index]);
-    reads.set(path, read);
-    return read;
-  };
-}
-
 async function getPublicTeamGames(teamId, range, cursor = null) {
   const games = [];
   const batchSize = Math.min(range.limit + 1, 500);
@@ -9673,7 +9653,7 @@ async function getPublicTeamGames(teamId, range, cursor = null) {
       }
     });
   });
-  const readDocument = createBatchedDocumentReader();
+  const readDocument = createBatchedDocumentReader(firestore);
   return Promise.all([...games, ...sharedGamesByPath.values()].map(({ game, documentPath }) => {
     return loadServerReplayProjection(game, documentPath, { readDocument });
   }));
@@ -21386,26 +21366,9 @@ exports.getPublicTeamProfile = functions
 });
 
 // Matches the browser max-age of the public team HTTP API for the same data.
-const PUBLIC_TEAM_GAMES_CACHE_TTL_MS = 60 * 1000;
-const PUBLIC_TEAM_GAMES_CACHE_MAX_ENTRIES = 50;
-const publicTeamGamesCache = new Map();
-
-// Only for already-public projections. Callers must check that the team is
-// still public on every request before reading from this cache.
-function loadCachedPublicTeamGames(key, load, now = Date.now()) {
-  const cached = publicTeamGamesCache.get(key);
-  if (cached && cached.expiresAt > now) return cached.value;
-  publicTeamGamesCache.delete(key);
-  while (publicTeamGamesCache.size >= PUBLIC_TEAM_GAMES_CACHE_MAX_ENTRIES) {
-    publicTeamGamesCache.delete(publicTeamGamesCache.keys().next().value);
-  }
-  const entry = { value: load(), expiresAt: now + PUBLIC_TEAM_GAMES_CACHE_TTL_MS };
-  publicTeamGamesCache.set(key, entry);
-  entry.value.catch(() => {
-    if (publicTeamGamesCache.get(key) === entry) publicTeamGamesCache.delete(key);
-  });
-  return entry.value;
-}
+// Only for already-public projections: check that the team is still public on
+// every request before reading from this cache.
+const loadCachedPublicTeamGames = createExpiringLoader({ ttlMs: 60 * 1000, maxEntries: 50 });
 
 exports.getPublicTeamGamesProjection = functions
   .runWith(publicReadCallableRuntime)
