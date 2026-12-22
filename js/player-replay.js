@@ -3,10 +3,10 @@ import { resolveGameReplayPlaybackSource } from './game-replay-video.js?v=3';
 import { buildReplayActionUrl, createOverlayReplayActions, isTrackedReplayScore } from './live-game-overlay-actions.js?v=5';
 import { createOverlayState, filterOverlayReplayStreams, formatOverlayClock, reconcileOverlayLiveEvents } from './live-game-overlay-model.js?v=34';
 import { buildReplaySessionState } from './live-game-replay.js?v=3';
-import * as stateTools from './live-game-state.js?v=66';
+import * as stateTools from './live-game-state.js?v=67';
 import { loadReplayActionSource } from './replay-action-source.js?v=1';
 import { replayVideoKey, syncReplayTiming } from './replay-tap-timing.js?v=1';
-import { shareOrCopy } from './utils.js?v=443394';
+import { shareOrCopy } from './utils.js?v=443395';
 
 export async function sharePlayerClip(url) {
     const { status } = await shareOrCopy({ title: 'Game clip', url, clipboardText: url });
@@ -111,6 +111,11 @@ function playerHistory(source, finalized, playerId) {
     return live.concat(extras);
 }
 
+// Matches the Firestore rule that allows unbounded live event reads.
+function isCompletedGame(game) {
+    return [game.status, game.liveStatus].some(status => ['completed', 'final'].includes(status));
+}
+
 function hasRecording(game) {
     return game.hasRecordedReplay === true ||
         (game.hasRecordedReplay !== false && resolveGameReplayPlaybackSource(game).state === 'playable');
@@ -125,7 +130,7 @@ async function prepareReplay({ teamId, game, team, configs, finalized, liveEvent
     let persisted = finalized;
     if (video) {
         const database = deps.database;
-        const raw = liveEvents ?? await database.getLiveEvents(teamId, gameId).catch(() => []);
+        const raw = liveEvents ?? await database.getLiveEvents(teamId, gameId, { completed: isCompletedGame(game) }).catch(() => []);
         const epoch = filterOverlayReplayStreams({ replayEvents: raw, fallbackResetAt: game.liveResetAt });
         const session = buildReplaySessionState({ ...ids, game, replayEvents: epoch.replayEvents });
         const state = createOverlayState({ team: team || {}, game: { ...game, liveResetAt: null } });
@@ -207,12 +212,12 @@ export async function playerHighlightPreviews(games) {
 export async function teamScorePreviews({ teamId, team, games, configs, href, isCurrent = () => true }, deps) {
     const results = [];
     const recorded = [...new Map(games.filter(game => game.id && game.type !== 'practice' &&
-        [game.status, game.liveStatus].some(status => ['completed', 'final'].includes(status)) &&
+        isCompletedGame(game) &&
         !game.replayAlignment && hasRecording(game)).map(game => [game.id, game])).values()];
     async function loadScores(game) {
         const [finalized, liveEvents] = await Promise.all([
             deps.database.getGameEvents(teamId, game.id, { limit: 200 }),
-            deps.database.getLiveEvents(teamId, game.id)
+            deps.database.getLiveEvents(teamId, game.id, { completed: isCompletedGame(game) })
         ]);
         if (!isCurrent()) return;
         const { source, ids, counts, config } = await prepareReplay({ teamId, game, team, configs, finalized, liveEvents }, deps);

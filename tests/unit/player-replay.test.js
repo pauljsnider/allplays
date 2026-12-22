@@ -116,6 +116,12 @@ describe('player replay', () => {
         const rows = await playerActions(input, deps);
         expect(await Promise.all(rows.map(row => row.replay))).toEqual([null, null, null]);
     });
+    it.each([['completed', true], ['live', false]])('asks for the full history only when the game is %s', async (status, completed) => {
+        const { input, deps } = await fixture();
+        deps.database.getLiveEvents = vi.fn(async () => []);
+        await playerActions({ ...input, game: { ...input.game, status, liveStatus: status } }, deps);
+        expect(deps.database.getLiveEvents).toHaveBeenCalledWith('t', input.game.id, { completed });
+    });
     it('renders no controls without a video', async () => {
         const { input, deps } = await fixture();
         input.game = { id: 'g' };

@@ -9,9 +9,9 @@ export function playerActions(input: {
   finalized: Record<string, unknown>[];
 }): Promise<Record<string, unknown>[]> {
   const database = {
-    async getLiveEvents(teamId: string, gameId: string) {
+    async getLiveEvents(teamId: string, gameId: string, options?: { completed?: boolean }) {
       const { getLiveEvents } = await import('@legacy/db.js');
-      return getLiveEvents(teamId, gameId);
+      return getLiveEvents(teamId, gameId, options);
     }
   };
   return loadActions({ ...input, href: 'https://allplays.ai/' }, { database });

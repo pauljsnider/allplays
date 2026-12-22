@@ -1,5 +1,5 @@
-import { escapeHtml } from './utils.js?v=443394';
-import { sharePlayerClip } from './player-replay.js?v=5';
+import { escapeHtml } from './utils.js?v=443395';
+import { sharePlayerClip } from './player-replay.js?v=6';
 
 export function renderVideoCards(container, heading, clips) {
     container.removeAttribute('role');

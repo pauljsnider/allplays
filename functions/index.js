@@ -283,6 +283,10 @@ const {
   resolvePublicRegistrationGuardianEmail
 } = require('./public-registration-abuse-core.cjs');
 const { createPublicCalendarFeedHandler } = require('./public-calendar-feed-handler.cjs');
+const {
+  createBatchedDocumentReader,
+  createExpiringLoader
+} = require('./public-read-efficiency-core.cjs');
 const publicTeamApiCore = require('./public-team-api-core.cjs');
 const {
   buildPublicGamesResponse,
@@ -9453,7 +9457,8 @@ function getReplayCompatibilityProjectionBinding(documentPath) {
 }
 
 async function loadReplayCompatibilityServerProjection(game = {}, documentPath = '', {
-  requireReceipt = false
+  requireReceipt = false,
+  readDocument = (path) => firestore.doc(path).get()
 } = {}) {
   const binding = getReplayCompatibilityProjectionBinding(documentPath);
   if (!binding) return null;
@@ -9462,10 +9467,10 @@ async function loadReplayCompatibilityServerProjection(game = {}, documentPath =
   let receiptSnap = null;
   try {
     [migrationControlSnap, boundaryControlSnap, receiptSnap] = await Promise.all([
-      firestore.doc(REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH).get(),
-      firestore.doc(ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH).get(),
+      readDocument(REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH),
+      readDocument(ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH),
       binding.kind === 'team-game'
-        ? firestore.doc(getReplayCompatibilityReceiptPath(documentPath)).get()
+        ? readDocument(getReplayCompatibilityReceiptPath(documentPath))
         : Promise.resolve(null)
     ]);
   } catch (error) {
@@ -9509,14 +9514,17 @@ async function loadReplayCompatibilityServerProjection(game = {}, documentPath =
   return { game: projected, compatibilityState };
 }
 
-async function loadServerReplayProjection(game = {}, documentPath = '') {
+async function loadServerReplayProjection(game = {}, documentPath = '', {
+  readDocument = (path) => firestore.doc(path).get()
+} = {}) {
   const hasMarker = hasReplayArchiveMarker(game);
   if (!hasMarker) {
     const rawCompatibilityState = getReplayCompatibilityState(game);
     if (['ready', 'removed'].includes(rawCompatibilityState.state)) {
       const compatibilityProjection = await loadReplayCompatibilityServerProjection(
         game,
-        documentPath
+        documentPath,
+        { readDocument }
       );
       if (compatibilityProjection) return compatibilityProjection.game;
       throw new functions.https.HttpsError(
@@ -9532,7 +9540,7 @@ async function loadServerReplayProjection(game = {}, documentPath = '') {
   }
   let archiveSnap;
   try {
-    archiveSnap = await firestore.doc(`${documentPath}/privateReplay/archive`).get();
+    archiveSnap = await readDocument(`${documentPath}/privateReplay/archive`);
   } catch (error) {
     throw new functions.https.HttpsError('unavailable', 'Replay archive status is temporarily unavailable.', {
       reason: error?.code || 'archive-read-failed'
@@ -9543,7 +9551,7 @@ async function loadServerReplayProjection(game = {}, documentPath = '') {
     const compatibilityProjection = await loadReplayCompatibilityServerProjection(
       game,
       documentPath,
-      { requireReceipt: true }
+      { requireReceipt: true, readDocument }
     );
     if (compatibilityProjection) return compatibilityProjection.game;
   }
@@ -9645,8 +9653,9 @@ async function getPublicTeamGames(teamId, range, cursor = null) {
       }
     });
   });
+  const readDocument = createBatchedDocumentReader(firestore);
   return Promise.all([...games, ...sharedGamesByPath.values()].map(({ game, documentPath }) => {
-    return loadServerReplayProjection(game, documentPath);
+    return loadServerReplayProjection(game, documentPath, { readDocument });
   }));
 }
 
@@ -21356,6 +21365,11 @@ exports.getPublicTeamProfile = functions
   return { item };
 });
 
+// Matches the browser max-age of the public team HTTP API for the same data.
+// Only for already-public projections: check that the team is still public on
+// every request before reading from this cache.
+const loadCachedPublicTeamGames = createExpiringLoader({ ttlMs: 60 * 1000, maxEntries: 50 });
+
 exports.getPublicTeamGamesProjection = functions
   .runWith(publicReadCallableRuntime)
   .https.onCall(async (data, context = {}) => {
@@ -21372,8 +21386,14 @@ exports.getPublicTeamGamesProjection = functions
   if (cursor?.error) throwOpportunityError('invalid-argument', cursor.error);
   const team = await getStrictPublicTeam(teamId);
   if (!team) throwOpportunityError('not-found', 'Public team not found.');
-  const games = await getPublicTeamGames(teamId, range, cursor);
-  const opponentStatKeysByGameId = await getPublicOpponentStatKeysByGameId(teamId, games);
+  const cacheKey = JSON.stringify([teamId, range.from, range.to, range.limit, data?.cursor || null]);
+  const { games, opponentStatKeysByGameId } = await loadCachedPublicTeamGames(cacheKey, async () => {
+    const loadedGames = await getPublicTeamGames(teamId, range, cursor);
+    return {
+      games: loadedGames,
+      opponentStatKeysByGameId: await getPublicOpponentStatKeysByGameId(teamId, loadedGames)
+    };
+  });
   return buildPublicGamesResponse({
     teamId,
     team,

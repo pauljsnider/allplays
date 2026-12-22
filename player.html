@@ -30,6 +30,11 @@
     <meta name="twitter:image" content="https://allplays.ai/img/logo_large.png">
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Player Details - ALL PLAYS</title>
+    <link rel="preconnect" href="https://www.google.com">
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+    <link rel="modulepreload" href="./js/firebase.js?v=4433197">
+    <link rel="modulepreload" href="./js/vendor/firebase-auth.js">
+    <link rel="modulepreload" href="./js/vendor/firebase-firestore.js">
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="css/styles.css">
     <link rel="stylesheet" href="css/team-banner.css?v=1">
@@ -56,6 +61,9 @@
 </head>
 
 <body class="bg-white text-gray-900 antialiased">
+    <!-- Start App Check while the page modules load: reads wait on its first token.
+         Keep this inside body. reCAPTCHA setup fails when document.body is missing. -->
+    <script type="module" async src="./js/firebase.js?v=4433197"></script>
     <div id="header-container"></div>
 
     <main>
@@ -266,19 +274,19 @@
     </div>
 
     <script type="module">
-        import { playerActions, playerHighlightPreviews, sharePlayerClip } from './js/player-replay.js?v=5';
-        import { renderVideoCards } from './js/video-gallery.js?v=1';
-        import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433218';
+        import { playerActions, playerHighlightPreviews, sharePlayerClip } from './js/player-replay.js?v=6';
+        import { renderVideoCards } from './js/video-gallery.js?v=2';
+        import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433219';
         import { collectRosterProfileValues, getRosterProfileValues, normalizeRosterFieldDefinitions, renderRosterProfileFields, validateRosterProfileValues } from './js/roster-profile-fields.js?v=2';
         import { generatePlayerGameInsights } from './js/post-game-insights.js?v=3';
         import { filterPlayingTimeStatEntries, isPlayingTimeExcluded, isPlayingTimeStatKey } from './js/playing-time-visibility.js?v=1';
         import { hasPlayerProfileParticipation, collectPlayerVideoClips } from './js/player-profile-stats.js?v=4';
         import { buildPlayerLeaderboardSnapshot, selectAnalyticsConfig, summarizePlayerTopStats } from './js/stat-leaderboards.js?v=4';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443394';
-        import { checkAuth } from './js/auth.js?v=4433223';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443395';
+        import { checkAuth } from './js/auth.js?v=4433224';
         import { collection, functions, getDocs, doc, getDoc, httpsCallable, query, orderBy } from "./js/firebase.js?v=4433197";
         import { db } from './js/firebase.js?v=4433197';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443369';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443370';
         import { hasFullTeamAccess } from './js/team-access.js?v=44338';
         import { getVisibleRosterFieldValues } from './js/roster-field-privacy.js';
         import { readAccountPremiumEntitlement, renderPremiumGateState } from './js/premium-entitlements.js?v=10';
@@ -286,7 +294,7 @@
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=4';
+        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=5';
         import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;
@@ -1252,19 +1260,26 @@
                     };
                 });
 
-                await Promise.all(preparedGameLoadResults.map(async (result) => {
+                // Replay links need every live event of each recorded game. Start
+                // that work now, but render the stats without waiting for it.
+                const playerActionsReady = Promise.all(preparedGameLoadResults.map(async (result) => {
                     if (result.diamondGame || !result.playerGameStats) return;
                     const { game } = result;
-                    const actions = await playerActions({
-                        teamId, game, team, configs, playerId, finalized: result.events, href: location.href
-                    }, { database: { getLiveEvents } });
+                    let actions;
+                    try {
+                        actions = await playerActions({
+                            teamId, game, team, configs, playerId, finalized: result.events, href: location.href
+                        }, { database: { getLiveEvents } });
+                    } catch (error) {
+                        console.warn('Player replay links unavailable for game:', game.id, error);
+                        actions = result.events.filter((event) => event.playerId === playerId);
+                    }
                     result.events = actions.map(event => ({
                         ...event, gameId: game.id, opponent: game.opponent || 'Opponent'
                     }));
                 }));
-                if (!isCurrentLoad()) return;
 
-                preparedGameLoadResults.forEach(({ game, diamondGame, statDocuments, playerGameStats, statsByPlayerId, events, eventsLoadStatus }) => {
+                preparedGameLoadResults.forEach(({ game, diamondGame, statDocuments, playerGameStats, statsByPlayerId, eventsLoadStatus }) => {
                     if (diamondGame) {
                         diamondGames.push({ game, documents: statDocuments });
                     }
@@ -1292,7 +1307,6 @@
                         perGameStats.push(playerGameStats);
                     }
 
-                    allEvents.push(...events);
                     if (diamondGame && eventsLoadStatus !== 'complete') eventsLoadIncomplete = true;
                 });
 
@@ -1458,31 +1472,6 @@
                         });
                     };
                     renderTrendChart('');
-                }
-
-                if (gameId && selectedGame) {
-                    const selectedStats = perGameStats.find((entry) => entry.gameId === selectedGameId) || null;
-                    const selectedGameLoad = preparedGameLoadResults.find((entry) => entry.gameId === selectedGameId);
-                    const gameTeamStats = selectedGameLoad?.diamondGame
-                        ? (selectedGameLoad.completeStatsByPlayerId || {})
-                        : (selectedGameLoad?.statsByPlayerId || {});
-                    const selectedEvents = allEvents
-                        .filter((event) => event.gameId === selectedGameId)
-                        .map((event) => ({
-                            ...event,
-                            clock: event.clock || event.gameTime || ''
-                        }));
-                    renderPlayerGameInsights(selectedGame, generatePlayerGameInsights({
-                        player,
-                        game: selectedGame,
-                        playerStats: selectedStats?.completeStats || selectedStats?.stats || {},
-                        playerTimeMs: excludePlayingTime ? 0 : (selectedStats?.timeMs || 0),
-                        gameTeamStats,
-                        events: selectedEvents,
-                        excludePlayingTime
-                    }));
-                } else {
-                    renderPlayerGameInsights(null, []);
                 }
 
                 const gameStatsForDisplay = [...perGameStats];
@@ -1750,7 +1739,6 @@
                 }
                 }
 
-                void renderHighlightGallery(preparedGameLoadResults, isCurrentLoad);
                 renderPlayerVideoClips(collectPlayerVideoClips(games, { teamId, playerId }));
 
                 // Render per-game stats
@@ -1888,6 +1876,39 @@
                             <p class="text-gray-500">No season statistics available</p>
                         </div>
                     `;
+                }
+
+                // Everything below needs play-by-play. The stats above are already
+                // usable, so do not hold the edit button for replay links.
+                updateEditButton();
+                await playerActionsReady;
+                if (!isCurrentLoad()) return;
+                preparedGameLoadResults.forEach(({ events }) => allEvents.push(...events));
+                void renderHighlightGallery(preparedGameLoadResults, isCurrentLoad);
+
+                if (gameId && selectedGame) {
+                    const selectedStats = perGameStats.find((entry) => entry.gameId === selectedGameId) || null;
+                    const selectedGameLoad = preparedGameLoadResults.find((entry) => entry.gameId === selectedGameId);
+                    const gameTeamStats = selectedGameLoad?.diamondGame
+                        ? (selectedGameLoad.completeStatsByPlayerId || {})
+                        : (selectedGameLoad?.statsByPlayerId || {});
+                    const selectedEvents = allEvents
+                        .filter((event) => event.gameId === selectedGameId)
+                        .map((event) => ({
+                            ...event,
+                            clock: event.clock || event.gameTime || ''
+                        }));
+                    renderPlayerGameInsights(selectedGame, generatePlayerGameInsights({
+                        player,
+                        game: selectedGame,
+                        playerStats: selectedStats?.completeStats || selectedStats?.stats || {},
+                        playerTimeMs: excludePlayingTime ? 0 : (selectedStats?.timeMs || 0),
+                        gameTeamStats,
+                        events: selectedEvents,
+                        excludePlayingTime
+                    }));
+                } else {
+                    renderPlayerGameInsights(null, []);
                 }
 
                 // Render events across all games
