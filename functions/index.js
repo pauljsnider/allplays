@@ -9453,7 +9453,8 @@ function getReplayCompatibilityProjectionBinding(documentPath) {
 }
 
 async function loadReplayCompatibilityServerProjection(game = {}, documentPath = '', {
-  requireReceipt = false
+  requireReceipt = false,
+  readDocument = (path) => firestore.doc(path).get()
 } = {}) {
   const binding = getReplayCompatibilityProjectionBinding(documentPath);
   if (!binding) return null;
@@ -9462,10 +9463,10 @@ async function loadReplayCompatibilityServerProjection(game = {}, documentPath =
   let receiptSnap = null;
   try {
     [migrationControlSnap, boundaryControlSnap, receiptSnap] = await Promise.all([
-      firestore.doc(REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH).get(),
-      firestore.doc(ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH).get(),
+      readDocument(REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH),
+      readDocument(ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH),
       binding.kind === 'team-game'
-        ? firestore.doc(getReplayCompatibilityReceiptPath(documentPath)).get()
+        ? readDocument(getReplayCompatibilityReceiptPath(documentPath))
         : Promise.resolve(null)
     ]);
   } catch (error) {
@@ -9509,14 +9510,17 @@ async function loadReplayCompatibilityServerProjection(game = {}, documentPath =
   return { game: projected, compatibilityState };
 }
 
-async function loadServerReplayProjection(game = {}, documentPath = '') {
+async function loadServerReplayProjection(game = {}, documentPath = '', {
+  readDocument = (path) => firestore.doc(path).get()
+} = {}) {
   const hasMarker = hasReplayArchiveMarker(game);
   if (!hasMarker) {
     const rawCompatibilityState = getReplayCompatibilityState(game);
     if (['ready', 'removed'].includes(rawCompatibilityState.state)) {
       const compatibilityProjection = await loadReplayCompatibilityServerProjection(
         game,
-        documentPath
+        documentPath,
+        { readDocument }
       );
       if (compatibilityProjection) return compatibilityProjection.game;
       throw new functions.https.HttpsError(
@@ -9532,7 +9536,7 @@ async function loadServerReplayProjection(game = {}, documentPath = '') {
   }
   let archiveSnap;
   try {
-    archiveSnap = await firestore.doc(`${documentPath}/privateReplay/archive`).get();
+    archiveSnap = await readDocument(`${documentPath}/privateReplay/archive`);
   } catch (error) {
     throw new functions.https.HttpsError('unavailable', 'Replay archive status is temporarily unavailable.', {
       reason: error?.code || 'archive-read-failed'
@@ -9543,7 +9547,7 @@ async function loadServerReplayProjection(game = {}, documentPath = '') {
     const compatibilityProjection = await loadReplayCompatibilityServerProjection(
       game,
       documentPath,
-      { requireReceipt: true }
+      { requireReceipt: true, readDocument }
     );
     if (compatibilityProjection) return compatibilityProjection.game;
   }
@@ -9573,6 +9577,30 @@ async function getPublicTeamPlayers(teamId) {
   const players = [];
   playersSnap.forEach((docSnap) => players.push({ id: docSnap.id, ...(docSnap.data() || {}) }));
   return players;
+}
+
+// Projecting a season otherwise costs three single-document RPCs per recorded
+// game, two of them for the same control documents. Requests made in the same
+// turn share one deduplicated getAll. Create one reader per request so its
+// results never outlive that request.
+function createBatchedDocumentReader() {
+  const reads = new Map();
+  let batch = null;
+  return (path) => {
+    if (reads.has(path)) return reads.get(path);
+    if (!batch) {
+      const currentBatch = { paths: [] };
+      currentBatch.snapshots = Promise.resolve().then(() => {
+        batch = null;
+        return firestore.getAll(...currentBatch.paths.map((entry) => firestore.doc(entry)));
+      });
+      batch = currentBatch;
+    }
+    const index = batch.paths.push(path) - 1;
+    const read = batch.snapshots.then((snapshots) => snapshots[index]);
+    reads.set(path, read);
+    return read;
+  };
 }
 
 async function getPublicTeamGames(teamId, range, cursor = null) {
@@ -9645,8 +9673,9 @@ async function getPublicTeamGames(teamId, range, cursor = null) {
       }
     });
   });
+  const readDocument = createBatchedDocumentReader();
   return Promise.all([...games, ...sharedGamesByPath.values()].map(({ game, documentPath }) => {
-    return loadServerReplayProjection(game, documentPath);
+    return loadServerReplayProjection(game, documentPath, { readDocument });
   }));
 }
 
@@ -21356,6 +21385,28 @@ exports.getPublicTeamProfile = functions
   return { item };
 });
 
+// Matches the browser max-age of the public team HTTP API for the same data.
+const PUBLIC_TEAM_GAMES_CACHE_TTL_MS = 60 * 1000;
+const PUBLIC_TEAM_GAMES_CACHE_MAX_ENTRIES = 50;
+const publicTeamGamesCache = new Map();
+
+// Only for already-public projections. Callers must check that the team is
+// still public on every request before reading from this cache.
+function loadCachedPublicTeamGames(key, load, now = Date.now()) {
+  const cached = publicTeamGamesCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.value;
+  publicTeamGamesCache.delete(key);
+  while (publicTeamGamesCache.size >= PUBLIC_TEAM_GAMES_CACHE_MAX_ENTRIES) {
+    publicTeamGamesCache.delete(publicTeamGamesCache.keys().next().value);
+  }
+  const entry = { value: load(), expiresAt: now + PUBLIC_TEAM_GAMES_CACHE_TTL_MS };
+  publicTeamGamesCache.set(key, entry);
+  entry.value.catch(() => {
+    if (publicTeamGamesCache.get(key) === entry) publicTeamGamesCache.delete(key);
+  });
+  return entry.value;
+}
+
 exports.getPublicTeamGamesProjection = functions
   .runWith(publicReadCallableRuntime)
   .https.onCall(async (data, context = {}) => {
@@ -21372,8 +21423,14 @@ exports.getPublicTeamGamesProjection = functions
   if (cursor?.error) throwOpportunityError('invalid-argument', cursor.error);
   const team = await getStrictPublicTeam(teamId);
   if (!team) throwOpportunityError('not-found', 'Public team not found.');
-  const games = await getPublicTeamGames(teamId, range, cursor);
-  const opponentStatKeysByGameId = await getPublicOpponentStatKeysByGameId(teamId, games);
+  const cacheKey = JSON.stringify([teamId, range.from, range.to, range.limit, data?.cursor || null]);
+  const { games, opponentStatKeysByGameId } = await loadCachedPublicTeamGames(cacheKey, async () => {
+    const loadedGames = await getPublicTeamGames(teamId, range, cursor);
+    return {
+      games: loadedGames,
+      opponentStatKeysByGameId: await getPublicOpponentStatKeysByGameId(teamId, loadedGames)
+    };
+  });
   return buildPublicGamesResponse({
     teamId,
     team,
