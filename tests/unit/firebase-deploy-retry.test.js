@@ -105,4 +105,58 @@ describe('production Firebase deployment retry behavior', () => {
         expect(result.delays).toEqual([]);
         expect(result.stderr).toContain('non-transient error; not retrying');
     });
+
+    it('allows targeted --force only for reviewed allowlists including warm_public_read_function_targets', () => {
+        const warmTargets = deployScript.match(/^warm_public_read_function_targets="([^"]+)"$/m)?.[1];
+        expect(warmTargets).toBe(
+            'functions:getPublicTeamProfile,functions:getPublicTeamGamesProjection,functions:getPublicTeamCalendarProjection,functions:getPublicGameProjection'
+        );
+
+        const directory = mkdtempSync(join(tmpdir(), 'firebase-deploy-allowlist-'));
+        directories.push(directory);
+        const allowResult = spawnSync('/bin/bash', ['-c', `
+set -euo pipefail
+${pattern}
+${retryFunction}
+firebase_config="$RUNNER_TEMP/firebase.json"
+firebase_cli="$RUNNER_TEMP/firebase.js"
+retry_enabled_inventory_producer_target=functions:indexCertificateLegacySignaturesOnDefaultsWrite
+retry_enabled_cleanup_compatibility_target=functions:cleanupCertificateSignature
+retry_enabled_function_targets=functions:otherReviewedFunction
+warm_public_read_function_targets="${warmTargets}"
+node() { printf '%s\\n' "$*" >> "$RUNNER_TEMP/arguments"; }
+sleep() { :; }
+retry_firebase_deploy "$warm_public_read_function_targets" warm-public-read-functions 3 15 true
+`], {
+            env: { ...process.env, RUNNER_TEMP: directory, FIREBASE_PRODUCTION_BUNDLE: directory },
+            encoding: 'utf8',
+            timeout: 10000
+        });
+        expect(allowResult.status, allowResult.stdout + allowResult.stderr).toBe(0);
+        const args = readFileSync(join(directory, 'arguments'), 'utf8');
+        expect(args).toContain(`--only ${warmTargets}`);
+        expect(args).toContain('--non-interactive --force');
+
+        const refuseResult = spawnSync('/bin/bash', ['-c', `
+set -euo pipefail
+${pattern}
+${retryFunction}
+firebase_config="$RUNNER_TEMP/firebase.json"
+firebase_cli="$RUNNER_TEMP/firebase.js"
+retry_enabled_inventory_producer_target=functions:indexCertificateLegacySignaturesOnDefaultsWrite
+retry_enabled_cleanup_compatibility_target=functions:cleanupCertificateSignature
+retry_enabled_function_targets=functions:otherReviewedFunction
+warm_public_read_function_targets="${warmTargets}"
+node() { return 0; }
+sleep() { :; }
+retry_firebase_deploy "hosting,functions" application 3 15 true
+`], {
+            env: { ...process.env, RUNNER_TEMP: directory, FIREBASE_PRODUCTION_BUNDLE: directory },
+            encoding: 'utf8',
+            timeout: 10000
+        });
+        expect(refuseResult.status).toBe(1);
+        expect(refuseResult.stderr).toContain('Refusing --force outside the reviewed retry-enabled function allowlist.');
+    });
 });
+
