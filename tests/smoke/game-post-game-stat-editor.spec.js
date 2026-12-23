@@ -1065,6 +1065,8 @@ async function installLiveGameReplayMocks(page, scenario) {
       body,
     });
 
+  // live-game.html starts Firebase itself; every consumer here is mocked.
+  await page.route(/\/js\/firebase\.js(?:\?.*)?$/, fulfillModule("export {};"));
   await page.route(/\/js\/db\.js\?v=\d+$/, fulfillModule(dbModule));
   await page.route(/\/js\/utils\.js\?v=\d+$/, fulfillModule(utilsModule));
   await page.route(/\/js\/auth\.js\?v=\d+$/, fulfillModule(authModule));

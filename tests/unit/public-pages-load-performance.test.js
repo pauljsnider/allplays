@@ -17,9 +17,11 @@ describe('public page load performance', () => {
         expect(read(`${page}.html`)).toContain(`<link rel="modulepreload" href="./js/${firebaseVersion}">`);
     });
 
-    it('preloads only module versions the pages go on to import', () => {
-        const database = read('js/live-game-overlay.js').match(/import\('\.\/(db\.js\?v=\d+)'\)/)[1];
-        expect(read('live-game-overlay.html')).toContain(`<link rel="modulepreload" href="./js/${database}">`);
+    it('does not fetch the overlay data module before the game link is validated', () => {
+        expect(read('live-game-overlay.html')).not.toMatch(/<link[^>]+db\.js/);
+    });
+
+    it('preloads the auth version the homepage goes on to import', () => {
         const index = read('index.html');
         const auth = index.match(/import\('\.\/js\/(auth\.js\?v=\d+)'\)/)[1];
         expect(index).toContain(`<link rel="modulepreload" href="./js/${auth}">`);
