@@ -11,6 +11,21 @@ export function showHomepageLoadFailure(document, message = 'Live game informati
     });
 }
 
+// Lets the page render public content before the auth module graph arrives. A
+// failed auth load leaves the signed-out header in place.
+export function createDeferredAuth(authModule, logger = console) {
+    let resolveRedirectUrl = () => 'dashboard.html';
+    return {
+        checkAuth(callback) {
+            return authModule.then(({ checkAuth, getRedirectUrl }) => {
+                resolveRedirectUrl = getRedirectUrl;
+                checkAuth(callback);
+            }).catch((error) => logger.error('Failed to load homepage sign-in state:', error));
+        },
+        getRedirectUrl: (user) => resolveRedirectUrl(user)
+    };
+}
+
 export async function bootHomepage({ document, loadDependencies, initOptions, logger = console }) {
     try {
         const { checkAuth, getRedirectUrl, getPublicHomepageGames, initHomepage } = await loadDependencies();

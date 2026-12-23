@@ -309,7 +309,7 @@ describe('legacyScheduleDb live-event reads', () => {
 
         await expect(getLiveEvents('team-1', 'game-1')).resolves.toHaveLength(27);
 
-        expect(legacyGetLiveEvents).toHaveBeenCalledWith('team-1', 'game-1');
+        expect(legacyGetLiveEvents).toHaveBeenCalledWith('team-1', 'game-1', { completed: true });
         expect(limit).not.toHaveBeenCalled();
         expect(getDocs).not.toHaveBeenCalled();
     });

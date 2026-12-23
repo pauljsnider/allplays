@@ -10068,11 +10068,13 @@ function buildPublicHomepageStatsheetReplayCandidateQuery(collectionName, now = 
     .limit(PUBLIC_HOMEPAGE_MAX_CANDIDATES_PER_QUERY + 1);
 }
 
-async function getPublicHomepageCandidateDocuments(collectionName, category, now) {
-  const snapshot = await buildPublicHomepageCandidateQuery(collectionName, category, now).get();
-  const statsheetSnapshot = category === 'replays'
-    ? await buildPublicHomepageStatsheetReplayCandidateQuery(collectionName, now).get()
-    : null;
+async function getPublicHomepageCandidateDocuments(collectionName, category, now, readDocument) {
+  const [snapshot, statsheetSnapshot] = await Promise.all([
+    buildPublicHomepageCandidateQuery(collectionName, category, now).get(),
+    category === 'replays'
+      ? buildPublicHomepageStatsheetReplayCandidateQuery(collectionName, now).get()
+      : null
+  ]);
   const candidateDocs = [...snapshot.docs, ...(statsheetSnapshot?.docs || [])];
   const uniqueDocs = [...new Map(candidateDocs.map((docSnap) => [
     String(docSnap.ref?.path || `${collectionName}/${docSnap.id}`),
@@ -10101,7 +10103,7 @@ async function getPublicHomepageCandidateDocuments(collectionName, category, now
       _sharedGamePath: collectionName === 'sharedGames' ? docSnap.ref.path : null,
       _teamId: collectionName === 'games' ? docSnap.ref?.parent?.parent?.id || '' : '',
       isSharedGame: collectionName === 'sharedGames'
-    }, docSnap.ref?.path || '');
+    }, docSnap.ref?.path || '', { readDocument });
     return projected;
   }));
   return {
@@ -10121,6 +10123,70 @@ function getPublicHomepageTeamIds(game = {}) {
   ]);
 }
 
+async function loadPublicHomepageGames() {
+  const now = new Date();
+  const readDocument = createBatchedDocumentReader(firestore);
+  const categories = ['live', 'upcoming', 'replays'];
+  const queryResults = await Promise.all(categories.flatMap((category) => [
+    getPublicHomepageCandidateDocuments('games', category, now, readDocument),
+    getPublicHomepageCandidateDocuments('sharedGames', category, now, readDocument)
+  ]));
+  const teamCache = new Map();
+  const getTeam = (teamId) => {
+    if (!teamCache.has(teamId)) {
+      const team = getStrictPublicTeam(teamId);
+      team.catch(() => undefined);
+      teamCache.set(teamId, team);
+    }
+    return teamCache.get(teamId);
+  };
+  // Serialization awaits one team at a time and always reads a candidate's
+  // first team, so start those reads together. This adds no extra reads.
+  const firstTeamIds = queryResults.flatMap(({ candidates }) => (
+    candidates.map((candidate) => getPublicHomepageTeamIds(candidate).teamIds[0])
+  ));
+  [...new Set(firstTeamIds.filter(Boolean))]
+    .slice(0, PUBLIC_HOMEPAGE_MAX_UNIQUE_TEAM_LOOKUPS)
+    .forEach(getTeam);
+  const teamLookupBudget = {
+    seenTeamIds: new Set(),
+    maxUniqueTeamLookups: PUBLIC_HOMEPAGE_MAX_UNIQUE_TEAM_LOOKUPS
+  };
+  const serializedResults = await Promise.all(categories.map((category, index) => (
+    serializePublicHomepageCandidates({
+      candidates: [
+        ...queryResults[index * 2].candidates,
+        ...queryResults[index * 2 + 1].candidates
+      ],
+      category,
+      getTeamIds: getPublicHomepageTeamIds,
+      teamLookupBudget,
+      getTeam,
+      onTeamError({ teamId, error }) {
+        functions.logger.warn('Skipping a public homepage team that could not be resolved.', {
+          teamId,
+          error: error?.message || String(error)
+        });
+      }
+    })
+  )));
+  const partialCategories = categories.filter((category, index) => (
+    queryResults[index * 2].truncated
+    || queryResults[index * 2 + 1].truncated
+    || serializedResults[index].partial
+  ));
+  return buildPublicHomepageGamesResponse({
+    live: serializedResults[0].games,
+    upcoming: serializedResults[1].games,
+    replays: serializedResults[2].games,
+    partialCategories,
+    now
+  });
+}
+
+// Half the browser max-age, so live scores stay reasonably fresh.
+const loadCachedPublicHomepageGames = createExpiringLoader({ ttlMs: 30 * 1000, maxEntries: 1 });
+
 exports.publicHomepageGamesV1 = functions
   .runWith(fetchCalendarRuntime)
   .https
@@ -10129,52 +10195,7 @@ exports.publicHomepageGamesV1 = functions
     if (request.complete) return;
 
     try {
-      const now = new Date();
-      const categories = ['live', 'upcoming', 'replays'];
-      const queryResults = await Promise.all(categories.flatMap((category) => [
-        getPublicHomepageCandidateDocuments('games', category, now),
-        getPublicHomepageCandidateDocuments('sharedGames', category, now)
-      ]));
-      const teamCache = new Map();
-      const teamLookupBudget = {
-        seenTeamIds: new Set(),
-        maxUniqueTeamLookups: PUBLIC_HOMEPAGE_MAX_UNIQUE_TEAM_LOOKUPS
-      };
-      const serializedResults = await Promise.all(categories.map((category, index) => (
-        serializePublicHomepageCandidates({
-          candidates: [
-            ...queryResults[index * 2].candidates,
-            ...queryResults[index * 2 + 1].candidates
-          ],
-          category,
-          getTeamIds: getPublicHomepageTeamIds,
-          teamLookupBudget,
-          getTeam(teamId) {
-            if (!teamCache.has(teamId)) {
-              teamCache.set(teamId, getStrictPublicTeam(teamId));
-            }
-            return teamCache.get(teamId);
-          },
-          onTeamError({ teamId, error }) {
-            functions.logger.warn('Skipping a public homepage team that could not be resolved.', {
-              teamId,
-              error: error?.message || String(error)
-            });
-          }
-        })
-      )));
-      const partialCategories = categories.filter((category, index) => (
-        queryResults[index * 2].truncated
-        || queryResults[index * 2 + 1].truncated
-        || serializedResults[index].partial
-      ));
-      const body = buildPublicHomepageGamesResponse({
-        live: serializedResults[0].games,
-        upcoming: serializedResults[1].games,
-        replays: serializedResults[2].games,
-        partialCategories,
-        now
-      });
+      const body = await loadCachedPublicHomepageGames('homepage', loadPublicHomepageGames);
       sendPublicTeamApiSuccess(req, res, body);
     } catch (error) {
       functions.logger.error('Failed to build public homepage games response.', {

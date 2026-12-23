@@ -23,6 +23,13 @@
   <meta name="twitter:title" content="ALL PLAYS — Talk to it. It runs the season.">
   <meta name="twitter:image" content="https://allplays.ai/img/logo_large.png">
 
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="https://us-central1-game-flow-c6311.cloudfunctions.net/publicHomepageGamesV1">
+  <link rel="preconnect" href="https://www.google.com">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="modulepreload" href="./js/firebase.js?v=4433197">
+  <link rel="modulepreload" href="./js/vendor/firebase-auth.js">
+  <link rel="modulepreload" href="./js/vendor/firebase-firestore.js">
+  <link rel="modulepreload" href="./js/auth.js?v=4433224">
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="css/styles.css">
   <!-- MOCKUP NOTE: static content only. Uses the existing ALL PLAYS indigo brand + logo. -->
@@ -470,7 +477,7 @@
             </div>
             <p class="mt-3 text-sm text-gray-700">What a team goal to take the lead! ⚽ Great buildup from the Wildcats.</p>
             <div class="relative mt-3 aspect-video overflow-hidden rounded-xl bg-gray-900">
-              <img src="img/ai-soccer.jpg" alt="Youth soccer highlight" class="absolute inset-0 h-full w-full object-cover">
+              <img loading="lazy" decoding="async" src="img/ai-soccer.jpg" alt="Youth soccer highlight" class="absolute inset-0 h-full w-full object-cover">
               <div class="absolute inset-0 bg-black/25"></div>
               <div class="absolute inset-0 flex items-center justify-center">
                 <div class="flex h-12 w-12 items-center justify-center rounded-full bg-white/20 ring-1 ring-white/40 backdrop-blur"><svg class="ml-0.5 h-6 w-6 text-white" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div>
@@ -692,14 +699,15 @@
     // Render the real site header immediately (Firebase-free), then boot the live homepage on the
     // deployed site. Firebase is disabled on localhost, so live data + auth-aware nav only run in prod.
     import { renderHeader, formatDate, formatTime } from './js/utils.js?v=443395';
-    import { bootHomepage } from './js/homepage-boot.js?v=1';
+    import { bootHomepage, createDeferredAuth } from './js/homepage-boot.js?v=2';
     renderHeader(document.getElementById('header-container'), null);
     bootHomepage({
       document,
       initOptions: { renderHeader, formatDate, formatTime },
       loadDependencies: async () => {
-        const [{ checkAuth, getRedirectUrl }, { getPublicHomepageGames }, { initHomepage }] = await Promise.all([
-          import('./js/auth.js?v=4433224'),
+        // Public games need no sign-in code, so auth loads alongside them instead of first.
+        const { checkAuth, getRedirectUrl } = createDeferredAuth(import('./js/auth.js?v=4433224'));
+        const [{ getPublicHomepageGames }, { initHomepage }] = await Promise.all([
           import('./js/public-homepage-games.js?v=2'),
           import('./js/homepage.js?v=6')
         ]);

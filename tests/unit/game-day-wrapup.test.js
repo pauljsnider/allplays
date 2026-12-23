@@ -225,7 +225,7 @@ describe('game-day wrap-up page wiring', () => {
     expect(source).toContain('broadcastLiveEvent, subscribeLiveEvents, getLiveEvents, subscribeAggregatedStats,');
     expect(source).toContain("if (state.mode === 'gameday') {");
     expect(source).toContain('subscribeLiveEvents(state.teamId, state.gameId');
-    expect(source).toContain('state.completedLiveEvents = await getLiveEvents(state.teamId, state.gameId);');
+    expect(source).toContain('state.completedLiveEvents = await getLiveEvents(state.teamId, state.gameId, { completed: true });');
     expect(source).toContain('completedLiveEventsLoaded');
     expect(source).toContain("if (state.mode !== 'gameday') return;");
     expect(source).toContain('state.liveEvents = state.boundedLiveEvents;');

@@ -2758,7 +2758,7 @@ async function startReplay() {
       throw new Error('Diamond replay interaction identity is unavailable.');
     }
     [replayEvents, replayChat, replayReactions] = await Promise.all([
-      getLiveEvents(state.teamId, state.gameId),
+      getLiveEvents(state.teamId, state.gameId, { completed: hasCompletedReplayLifecycle(state.game) }),
       instanceId === null
         ? getLiveChatHistory(state.teamId, state.gameId)
         : getDiamondLiveChatHistory(state.teamId, state.gameId, instanceId),

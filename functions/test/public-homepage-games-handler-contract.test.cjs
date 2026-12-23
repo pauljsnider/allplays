@@ -41,3 +41,19 @@ test('homepage endpoint fails closed for unsupported methods and query failures'
   assert.match(handler, /sendPublicTeamApiError\(res, 500, 'unavailable'/);
   assert.doesNotMatch(handler, /res\.status\(200\).*error/s);
 });
+
+test('homepage reads are batched, started together, and briefly cached', () => {
+  const start = source.indexOf('async function getPublicHomepageCandidateDocuments');
+  const end = source.indexOf('exports.publicTeamRosterV1', start);
+  const handler = source.slice(start, end);
+
+  assert.match(handler, /const \[snapshot, statsheetSnapshot\] = await Promise\.all\(\[/);
+  assert.match(handler, /const readDocument = createBatchedDocumentReader\(firestore\)/);
+  assert.match(handler, /\.slice\(0, PUBLIC_HOMEPAGE_MAX_UNIQUE_TEAM_LOOKUPS\)\s*\.forEach\(getTeam\)/);
+  assert.match(handler, /createExpiringLoader\(\{ ttlMs: 30 \* 1000, maxEntries: 1 \}\)/);
+  assert.ok(
+    handler.indexOf('beginPublicHomepageGamesRequest(req, res)')
+      < handler.indexOf("await loadCachedPublicHomepageGames('homepage'"),
+    'rate limiting must run before the cache'
+  );
+});

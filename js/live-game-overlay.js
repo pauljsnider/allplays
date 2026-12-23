@@ -2164,7 +2164,9 @@ async function loadReplaySnapshot(database, stateTools, teamId, gameId) {
     elements.replayControls.hidden = false;
     setConnectionMessage('Loading replay timeline…', 'info');
     const [eventsResult, chatResult, reactionsResult] = await Promise.all([
-        loadWithBoundedRetry(() => database.getLiveEvents(teamId, gameId)),
+        loadWithBoundedRetry(() => database.getLiveEvents(teamId, gameId, {
+            completed: hasCompletedReplayLifecycle(uiState.game.game)
+        })),
         loadWithBoundedRetry(() => database.getLiveChatHistory(teamId, gameId)),
         typeof database.getLiveReactions === 'function'
             ? loadWithBoundedRetry(() => database.getLiveReactions(teamId, gameId))

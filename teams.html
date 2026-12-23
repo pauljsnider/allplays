@@ -30,6 +30,11 @@
   <meta name="twitter:title" content="Browse Teams - ALL PLAYS">
   <meta name="twitter:image" content="https://allplays.ai/img/logo_large.png">
 
+  <link rel="preconnect" href="https://www.google.com">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="modulepreload" href="./js/firebase.js?v=4433197">
+  <link rel="modulepreload" href="./js/vendor/firebase-auth.js">
+  <link rel="modulepreload" href="./js/vendor/firebase-firestore.js">
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="css/styles.css">
   <script>
@@ -55,6 +60,9 @@
 </head>
 
 <body class="bg-white text-gray-900 antialiased">
+  <!-- Start App Check while the page modules load: reads wait on its first token.
+       Keep this inside body. reCAPTCHA setup fails when document.body is missing. -->
+  <script type="module" async src="./js/firebase.js?v=4433197"></script>
   <div id="header-container"></div>
 
   <main>

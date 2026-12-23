@@ -1281,7 +1281,7 @@
             if (state.completedLiveEventsLoaded || state.completedLiveEventsLoadInFlight) return;
             state.completedLiveEventsLoadInFlight = true;
             try {
-                state.completedLiveEvents = await getLiveEvents(state.teamId, state.gameId);
+                state.completedLiveEvents = await getLiveEvents(state.teamId, state.gameId, { completed: true });
                 state.completedLiveEventsLoaded = true;
                 if (state.mode === 'wrapup') {
                     state.liveEvents = state.completedLiveEvents;

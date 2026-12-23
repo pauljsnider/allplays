@@ -395,7 +395,7 @@ export async function getLiveEvents(teamId: string, gameId: string, options: { f
     const status = [game?.status, game?.liveStatus]
         .map((value) => String(value || '').trim().toLowerCase());
     const isCompletedGame = status.some((value) => value === 'completed' || value === 'final');
-    if (isCompletedGame) return await Promise.resolve(legacyGetLiveEvents(teamId, gameId));
+    if (isCompletedGame) return await Promise.resolve(legacyGetLiveEvents(teamId, gameId, { completed: true }));
 
     const eventsRef = legacyFirebaseCollection(
         legacyFirebaseDb,

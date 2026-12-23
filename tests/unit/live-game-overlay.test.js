@@ -156,7 +156,7 @@ describe('live game overlay page', () => {
         expect(retainedEvents.map((event) => event.id)).toEqual(
             events.slice(5, 25).map((event) => event.id)
         );
-        expect(currentLiveGameSource).toContain('getLiveEvents(state.teamId, state.gameId)');
+        expect(currentLiveGameSource).toContain('getLiveEvents(state.teamId, state.gameId, {');
     });
 
     it('ships as a separate no-index broadcast canvas with accessible overlay regions', () => {
@@ -208,7 +208,7 @@ describe('live game overlay page', () => {
         expect(html).toContain('id="away-team-photo"');
         expect(html).toContain('data-score-hidden="false"');
         expect(html).toMatch(/\.panel-tab\s*\{[^}]*min-width:\s*44px;/);
-        expect(html).toContain('js/live-game-overlay.js?v=93');
+        expect(html).toContain('js/live-game-overlay.js?v=94');
     });
 
     it('does not present placeholder score or waiting copy as the loaded game state', () => {

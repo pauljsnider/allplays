@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { bootHomepage, showHomepageLoadFailure } from '../../js/homepage-boot.js';
+import { bootHomepage, createDeferredAuth, showHomepageLoadFailure } from '../../js/homepage-boot.js';
 
 function createDocument() {
     const containers = new Map([
@@ -93,5 +93,40 @@ describe('homepage boot failure state', () => {
 
         expect(live.innerHTML).toBe('<a>Rockets vs Hawks</a>');
         expect(document.containers.get('past-games-list').innerHTML).toContain('data-homepage-load-error');
+    });
+});
+
+describe('deferred homepage auth', () => {
+    it('hands the callback to auth and resolves redirects once the module arrives', async () => {
+        const callback = vi.fn();
+        const user = { uid: 'user-1' };
+        const auth = createDeferredAuth(Promise.resolve({
+            checkAuth: (onUser) => onUser(user),
+            getRedirectUrl: ({ uid }) => `/home/${uid}`
+        }));
+
+        expect(auth.getRedirectUrl(user)).toBe('dashboard.html');
+        await auth.checkAuth(callback);
+
+        expect(callback).toHaveBeenCalledWith(user);
+        expect(auth.getRedirectUrl(user)).toBe('/home/user-1');
+    });
+
+    it('still renders public games when sign-in code never loads', async () => {
+        const document = createDocument();
+        const logger = { error: vi.fn() };
+        const error = new Error('Firebase unavailable');
+        const { checkAuth, getRedirectUrl } = createDeferredAuth(Promise.reject(error), logger);
+        const initHomepage = vi.fn(async (options) => { options.checkAuth(vi.fn()); });
+
+        await expect(bootHomepage({
+            document,
+            loadDependencies: async () => ({ checkAuth, getRedirectUrl, getPublicHomepageGames: vi.fn(), initHomepage }),
+            initOptions: {},
+            logger
+        })).resolves.toBe(true);
+        await vi.waitFor(() => expect(logger.error).toHaveBeenCalledWith('Failed to load homepage sign-in state:', error));
+
+        expect(document.containers.get('live-games-list').innerHTML).toBe('');
     });
 });

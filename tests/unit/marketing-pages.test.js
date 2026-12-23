@@ -22,7 +22,7 @@ describe('marketing pages integration', () => {
             expect(html).toContain('id="header-container"');
             expect(html).toContain('id="hero-cta"');
             expect(html).toContain("renderHeader(document.getElementById('header-container'), null)");
-            expect(html).toContain("import { bootHomepage } from './js/homepage-boot.js?v=1'");
+            expect(html).toContain("import { bootHomepage, createDeferredAuth } from './js/homepage-boot.js?v=2'");
             expect(html).toContain('./js/homepage.js?v=6');
             expect(html).toContain('./js/public-homepage-games.js?v=2');
             // auth.js must be imported dynamically (not statically at the top of the module) so the header

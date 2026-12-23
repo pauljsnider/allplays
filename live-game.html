@@ -30,6 +30,11 @@
   <meta name="twitter:description" content="Follow the game live on ALL PLAYS.">
   <meta name="twitter:image" content="https://allplays.ai/img/logo_large.png">
   <link rel="icon" type="image/png" href="img/logo_small.png">
+  <link rel="preconnect" href="https://www.google.com">
+  <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+  <link rel="modulepreload" href="./js/firebase.js?v=4433197">
+  <link rel="modulepreload" href="./js/vendor/firebase-auth.js">
+  <link rel="modulepreload" href="./js/vendor/firebase-firestore.js">
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
@@ -203,6 +208,9 @@
 </head>
 
 <body class="bg-ink text-sand min-h-screen font-body">
+  <!-- Start App Check while the page modules load: reads wait on its first token.
+       Keep this inside body. reCAPTCHA setup fails when document.body is missing. -->
+  <script type="module" async src="./js/firebase.js?v=4433197"></script>
   <div id="header-container"></div>
 
   <!-- SCOREBOARD HEADER -->
@@ -614,6 +622,6 @@
 
   <div id="footer-container"></div>
 
-    <script type="module" src="js/live-game.js?v=443386"></script>
+    <script type="module" src="js/live-game.js?v=443387"></script>
 </body>
 </html>
