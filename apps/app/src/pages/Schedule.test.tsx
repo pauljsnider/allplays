@@ -1599,7 +1599,7 @@ describe('Schedule', () => {
     expect(within(teamFilter).getByRole('option', { name: 'Family Falcons' })).toBeTruthy();
     expect(within(teamFilter).getByRole('option', { name: 'Staff Sharks' })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Calendar', exact: true }));
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
     fireEvent.click(await screen.findByRole('button', { name: 'June 2100 2, 1 event' }));
     const staffDay = screen.getByRole('dialog');
     expect(within(staffDay).getByText('vs. Staff-only opponent')).toBeTruthy();
