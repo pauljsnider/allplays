@@ -6,6 +6,10 @@ const teamFeeCoreSource = readFileSync(new URL('../../functions/team-fees-core.c
 const teamFeesPageSource = readFileSync(new URL('../../apps/app/src/pages/TeamFees.tsx', import.meta.url), 'utf8');
 const teamFeesServiceSource = readFileSync(new URL('../../apps/app/src/lib/teamFeesService.ts', import.meta.url), 'utf8');
 const agentGuidance = readFileSync(new URL('../../AGENTS.md', import.meta.url), 'utf8');
+const providerMutationsSkill = readFileSync(
+    new URL('../../.agents/skills/allplays-provider-mutations/SKILL.md', import.meta.url),
+    'utf8'
+);
 
 function exportBlock(name, nextName) {
     const start = functionsSource.indexOf(`exports.${name} =`);
@@ -55,7 +59,8 @@ describe('Stripe Checkout durability contract', () => {
         expect(teamFeesPageSource).toContain('buildTeamFeeFamilyPaymentUrl');
         expect(teamFeesServiceSource).toContain("appendAppRouteParams('/parent-tools/fees'");
         expect(teamFeesServiceSource).toContain("buildAppUrl('/auth', { next: nextRoute }");
-        expect(agentGuidance).toContain('must never create a payer-bound provider session and then copy/share that URL');
+        expect(agentGuidance).toContain('`allplays-provider-mutations`');
+        expect(providerMutationsSkill).toContain('must never create a payer-bound provider session and then copy/share that URL');
     });
 
     it('reserves team-fee creation before Stripe and compensates persistence failure', () => {
