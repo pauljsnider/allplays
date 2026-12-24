@@ -670,6 +670,19 @@ describe('Home', () => {
     expect(screen.queryByRole('link', { name: 'Multi RSVP for Player 3' })).toBeNull();
   });
 
+  it('shows the admin role only once on a team card without players or an upcoming event', async () => {
+    const home = buildLargeHomeModel();
+    home.teams[0] = { ...home.teams[0], role: 'Admin', players: [], nextEvent: null, eventCount: 1 };
+    homeServiceMocks.loadParentHomeSummaryBootstrap.mockResolvedValueOnce({ home, schedule: [] });
+    homeServiceMocks.loadParentHomeWithSecondaryData.mockResolvedValueOnce(home);
+
+    renderHome(signedInAuth, '/home?section=teams');
+
+    const card = await screen.findByRole('link', { name: 'Open Bears team page' });
+    expect(within(card).getAllByText(/Admin/)).toHaveLength(1);
+    expect(within(card).getByText('1 event')).toBeTruthy();
+  });
+
   it('shows team-scoped Multi RSVP only for teams with at least two due responses', async () => {
     const scopedHome = buildLargeHomeModel();
     scopedHome.players[0].rsvpNeeded = 1;

@@ -11,6 +11,7 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const defaultRootDir = path.resolve(scriptDir, '..');
 
 const excludedDirectories = new Set([
+    '.agents',
     '.amazonq',
     '.claude',
     '.firebase',
