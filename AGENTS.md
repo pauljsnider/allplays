@@ -195,8 +195,8 @@ Treat “ready for review” as the maintainer handoff event.
 Landing latency starts at the latest ready exact head, not when an early draft
 was opened.
 
-1. Add `external-claim` to both the issue and PR before an outside human, Codex,
-   Claude, or Q session starts writing.
+1. Add `external-claim` to the issue and PR before an external contributor or
+   agent starts writing. The same rule applies to every coding client.
 2. Keep the PR draft and keep `external-claim` while commits or review fixes are
    still being produced.
 3. Before handoff, make the worktree clean, run focused validation, finish the
@@ -230,7 +230,7 @@ head when Q is part of the landing policy.
 - PR bodies need a change/why summary, tests actually run, affected pages or
   routes, manual steps, and screenshots/clips for visible UI changes.
 - Report draft age separately from landing age; do not describe draft
-  development time as merge-controller latency.
+  development time as landing latency.
 - Never commit service-account keys, private API keys, Stripe/Resend secrets,
   OAuth encryption keys, signing certificates, provisioning profiles, or
   keystores. Public Firebase client config is expected.

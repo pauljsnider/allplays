@@ -28,7 +28,22 @@ describe('shared skill portability', () => {
             expect(metadata.compatibility.length).toBeLessThanOrEqual(500);
         }
         expect(body).not.toContain('{baseDir}');
-        expect(raw).not.toMatch(/paulbot|openclaw|\/Users\/|~\/\.ssh|BEGIN .*PRIVATE KEY/i);
+    });
+
+    it('keeps operator instructions and host-specific access outside public guidance', () => {
+        const files = ['AGENTS.md', 'CLAUDE.md', 'docs/agent-skills-architecture.md',
+            ...readdirSync('.agents', { recursive: true }).filter(file => file.endsWith('.md')).map(file => path.join('.agents', file))];
+        for (const file of files) {
+            expect(readFileSync(file, 'utf8'), file).not.toMatch(/paulbot|openclaw|\/Users\/|~\/\.ssh|BEGIN .*PRIVATE KEY/i);
+        }
+    });
+
+    it('preserves access and identity checks when personal workflows are unavailable', () => {
+        const read = slug => readFileSync(path.join(skills, 'allplays-' + slug, 'SKILL.md'), 'utf8');
+        expect(read('mcp-tools')).toMatch(/first-name ambiguity[\s\S]*absenceConfirmed/);
+        expect(read('functions-backend')).toMatch(/ownerId takes precedence[\s\S]*reciprocal grants/);
+        expect(read('cross-surface-change')).toContain('Never cache partial nonempty data as complete');
+        expect(read('code-review')).toContain('Review does not authorize');
     });
 
     it.each(Object.entries(checklists))('links the %s checklists from their canonical skill', (name, files) => {

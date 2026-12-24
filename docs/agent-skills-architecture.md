@@ -40,6 +40,20 @@ ALL PLAYS separates agent context into four layers so always-on instructions sta
 - **Muse Code note:** Because Muse Code scans both `.agents/skills/` and `.claude/skills/`, symlinks ensure both paths resolve to the exact same canonical file without content drift. If a local Muse Code setup lists duplicate entries, disable `.claude/skills` auto-discovery in your local Muse config rather than modifying repository files.
 - **Amazon Q legacy note:** `.amazonq/rules/allplays.md` remains intact for historical/CI compatibility, while `allplays-code-review` makes the same exact-head `[ACTIONABLE:P0-P3]` / `[NO-ACTION]` review rubric available to all four active coding agents.
 
+### Public and private boundaries
+
+Keep the shared workflow independent of any installed operator or service.
+Store private account mappings, delivery procedures, schedules, device access
+and provisioning details outside the application repository. A project skill
+can describe checks for an authorized maintainer. It cannot grant that role.
+
+For each supported client, start at the same revision in a clean worktree.
+Resolve a review request to `allplays-code-review` and a release investigation
+to `allplays-ci-and-deploy`. Compare the selected files with the canonical
+files, including when a client shows two paths. Check that a nested Functions
+task selects the Functions rules. Outside this repository, confirm these
+engineering workflows are absent from the personal skill catalog.
+
 ## 3. Canonical Skill Catalog
 
 Every skill listed here MUST exist under `.agents/skills/<name>/SKILL.md`, be symlinked under `.claude/skills/<name>`, and remain listed in root `AGENTS.md`.
@@ -67,7 +81,7 @@ Every `.agents/skills/<name>/SKILL.md` MUST conform to the open Agent Skills spe
   - `name` *(required)*: `1–64` chars, lowercase ASCII letters, digits, and single hyphens (`^[a-z0-9]+(?:-[a-z0-9]+)*$`), identical to the parent directory name.
   - `description` *(required)*: Use a single line of 20–160 characters for the shared catalog, within the 1,024-character format limit. Front-load what the skill does and explicit trigger conditions ("Use when...") so truncated startup catalogs still match reliably.
   - `compatibility` / `metadata` *(optional)*: standard `agentskills.io` keys only.
-- **OpenClaw compatibility:** Keep descriptions short for command discovery. Shared skills use relative links instead of runtime-specific `{baseDir}` substitutions.
+- **Portable discovery:** Keep descriptions short for command discovery. Shared skills use relative links instead of runtime-specific `{baseDir}` substitutions.
 - **Reserved and colliding names are forbidden:** Never name a skill `synced`, `ship`, `ship-local`, `steward`, `verify`, `plan`, `debug`, `review`, `doctor`, `simplify`, or include `claude` or `anthropic` in the name. Prefix ALL PLAYS skills with `allplays-`.
 - **Portable body rules:**
   - Keep each `SKILL.md` concise (**≤ 500 lines**, target 80–250 lines). Move deep tables or examples into `references/` one level deep and link them directly from `SKILL.md`.
