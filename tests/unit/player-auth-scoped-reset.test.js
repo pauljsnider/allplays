@@ -34,7 +34,7 @@ describe('player page auth-scoped reset', () => {
 
     it('keeps visible loading placeholders for the season and clips tabs', () => {
         expect(html).toMatch(/<div id="season-stats">\s*<div[^>]*>Loading season stats\.\.\.<\/div>/);
-        expect(html).toMatch(/<div id="content-clips"[^>]*>\s*<div[^>]*>[\s\S]*?No video clips yet/);
+        expect(html).toMatch(/<div id="content-clips"[^>]*>[\s\S]*?Loading highlights…/);
         for (const id of ['season-stats', 'content-clips', 'game-stats', 'player-events']) {
             expect(html).toContain(`'${id}'`);
         }

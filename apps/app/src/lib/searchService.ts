@@ -13,6 +13,7 @@ import {
   query,
   where
 } from './adapters/legacySearchDb';
+import { clearAppDataCache, publicTeamsListingCachePrefix } from './appDataCache';
 import { loadParentSearchTeamsSummary } from './homeService';
 import { getPublicTeamsPage } from './publicTeamsService';
 import type { AuthState, AuthUser, UserRole } from './types';
@@ -649,6 +650,7 @@ export function resetAppSearchCache() {
   cachedTeamsPromiseUserKey = '';
   playerSearchCache.clear();
   publicTeamSearchCache.clear();
+  clearAppDataCache(publicTeamsListingCachePrefix);
 }
 
 async function getCachedPublicTeamSearchResults(queryText: string, user: AuthUser | null): Promise<AppSearchTeam[]> {

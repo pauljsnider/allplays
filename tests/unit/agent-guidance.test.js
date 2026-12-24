@@ -61,7 +61,8 @@ describe('agent guidance', () => {
         expect(agents).toContain('must not');
         expect(agents).toContain('restore the label or reclaim remediation');
         expect(agents).toContain('explicit operator-requested ownership transfer');
-        expect(Buffer.byteLength(agents)).toBeLessThan(32 * 1024);
+        expect(Buffer.byteLength(agents)).toBeLessThanOrEqual(14 * 1024);
+        expect(agents.trimEnd().endsWith('<!-- END OF AGENTS.md -->')).toBe(true);
         expect(existsSync('CODEX.md')).toBe(false);
     });
 
