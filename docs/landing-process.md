@@ -11,9 +11,22 @@ serializing the expensive final integration step.
    machine or agent session outside PaulBot.
 2. Keep the label while commits and review fixes are still being pushed.
 3. Remove `external-claim` only when the head is ready to freeze and land.
-4. PaulBot then applies `paulbot-automerge`, updates at most one landing branch
-   against `master`, completes the current-head review, waits for required
-   checks, and merges it.
+4. PaulBot then fixes what blocks the pull request, answers and closes every
+   review comment, and merges it once the required checks and a Codex review of
+   the exact head have finished. It merges one at a time, after the previous
+   release is healthy.
+
+PaulBot is a small set of agents (Prep, Sous Chef and Lander) that push and merge
+as `allplays-paulbot`. If you are running as one of them, you do the landing work
+below; the hands-off rules are for every other session.
+
+PaulBot also takes a draft that has no `external-claim` label and no push for three
+days, finishes it, and marks it ready.
+
+The required `owner-only` status fails for any pull request that was not opened by
+the repository owner or the PaulBot App from a branch in this repository. It is
+posted when `pr-fast` starts, and checked again when `pr-fast` ends. PaulBot
+never merges a change to `.github/workflows/`; the owner does.
 
 Do not push additional commits after handing a pull request to the landing
 worker. Before handoff, the current producer may restore `external-claim` when
@@ -44,8 +57,8 @@ The stable aggregate contexts `mobile-build` and `preview-smoke` preserve
 branch-protection signals across path-filtered jobs. When `external-claim` is
 removed, PaulBot consumes the existing results for the frozen exact head. If an
 applicable current-head check is missing or canceled, the controller narrowly
-wakes or reruns that check. `paulbot-review-gate` and the PaulBot mutation gate
-prevent a claimed PR from entering automated landing.
+wakes or reruns that check. A pull request with `external-claim` or `do-not-merge`
+never enters automated landing.
 
 ## Pull request sizing
 

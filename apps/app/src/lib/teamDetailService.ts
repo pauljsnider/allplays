@@ -1,3 +1,4 @@
+import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
 import {
   addTeamAdminEmail,
   applyRosterCsvImportOperations,
@@ -68,6 +69,7 @@ import {
   where
 } from './adapters/legacyTeamDetail';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
+import { clearAppDataCache, publicTeamsListingCachePrefix } from './appDataCache';
 import {
   aggregateCoverageAwareSeasonStats,
   aggregateCoverageAwareTeamStats,
@@ -464,6 +466,7 @@ export type TeamDetailModel = {
     name: string;
     sport: string;
     photoUrl: string | null;
+    bannerUrl?: string | null;
     description: string;
     zip: string;
     isPublic: boolean;
@@ -705,6 +708,13 @@ async function loadTeamDetailBaseSnapshot(
   return snapshot;
 }
 
+export async function loadTeamScorePreviews(teamId: string, isCurrent: () => boolean) {
+  const { team, games, configs } = await loadTeamDetailBaseSnapshot(teamId);
+  if (!isCurrent()) return [];
+  const { getTeamScorePreviews } = await import('./adapters/legacyPlayerReplay');
+  return getTeamScorePreviews({ teamId, team, games: games.filter(game => !isDiamondV2Game(game)), configs, isCurrent });
+}
+
 function getFirestoreBaseUrl() {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(getProjectId())}/databases/(default)/documents`;
 }
@@ -899,6 +909,31 @@ async function loadTeamDocument(teamId: string) {
     () => Promise.resolve(getTeam(teamId, { includeInactive: true })),
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}`)
   );
+}
+
+/**
+ * Returns the watchable URL for a team's configured live stream (YouTube or
+ * Twitch), or null when no stream is configured. Reads only the team
+ * document, reusing the team-detail base-snapshot cache when the team page
+ * already loaded it, so the game detail page can surface the stream without
+ * loading the full team detail model (#5248). Failures resolve to null so a
+ * stream read can never block the event page.
+ */
+export async function loadTeamStreamUrl(teamId: string): Promise<string | null> {
+  const normalizedTeamId = cleanString(teamId);
+  if (!normalizedTeamId) return null;
+  try {
+    const cachedTeam = teamDetailBaseSnapshotCache.get(normalizedTeamId)?.team;
+    const team = cachedTeam || (await loadTeamDocument(normalizedTeamId));
+    return getStreamUrl(team);
+  } catch (error) {
+    logger.warn('Unable to load team stream URL.', {
+      operation: 'team-stream-url-load',
+      teamId: normalizedTeamId,
+      error
+    });
+    return null;
+  }
 }
 
 async function recoverAuthoritativeManagedTeam(teamId: string, user: AuthUser | null, team: Record<string, any> | null) {
@@ -2032,6 +2067,7 @@ export async function updateTeamSettingsForApp(teamId: string, user: AuthUser | 
   }
 
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  clearAppDataCache(publicTeamsListingCachePrefix);
 }
 
 function normalizeDiamondCompatibleTeamSport(value: unknown) {
@@ -3158,7 +3194,16 @@ async function loadTeamDetailOverviewSchedule(teamId: string, teamName: string, 
   return withTimeout(loadTeamOverviewSchedule(teamId, teamName, user), 'Optional team calendar', optionalCalendarTimeoutMs);
 }
 
-export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUser | null, options: { includeOverviewSchedule?: boolean } = {}): Promise<TeamDetailModel> {
+type OverviewEvents = Pick<TeamDetailModel, 'upcomingEvents' | 'recentResults' | 'nextEvent'>;
+
+export async function loadParentTeamDetailBootstrap(
+  teamId: string,
+  user: AuthUser | null,
+  options: {
+    includeOverviewSchedule?: boolean;
+    onOverviewReady?: (base: TeamDetailModel, events: OverviewEvents) => void;
+  } = {}
+): Promise<TeamDetailModel> {
   const { team: loadedTeam, players: publicPlayers } = await loadTeamDetailBaseSnapshot(teamId, { includeGamesAndConfigs: false });
   const team = await recoverAuthoritativeManagedTeam(teamId, user, loadedTeam);
 
@@ -3168,22 +3213,12 @@ export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUs
 
   const accessUser = await hydrateTeamDetailAccessUser(user, teamId, players);
   const linkedPlayerIds = getLinkedPlayerIds(accessUser, teamId, players);
-  const overviewSchedule = options.includeOverviewSchedule === false ? null : await loadTeamDetailOverviewSchedule(teamId, cleanString(team?.name) || teamId, accessUser).catch((error) => {
-    logger.warn('Unable to merge imported calendar events into team overview.', {
-      operation: 'team-overview-schedule-load',
-      teamId,
-      error
-    });
-    return null;
-  });
-
-  return buildTeamDetailModel({
+  const model = buildTeamDetailModel({
     teamId,
     team,
     players,
     games: [],
     configs: [],
-    scheduleEvents: accessUser?.uid && overviewSchedule ? overviewSchedule : undefined,
     user: accessUser,
     linkedPlayerIds,
     seasonStatsByPlayerId: {},
@@ -3193,6 +3228,31 @@ export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUs
     includeStaffPermissions: false,
     includeInsights: false
   });
+  if (options.includeOverviewSchedule === false || !accessUser?.uid) return model;
+
+  const overview = loadTeamDetailOverviewSchedule(teamId, model.team.name, accessUser)
+    .then((rows): OverviewEvents | null => {
+      if (!rows) return null;
+      const { upcoming, recent } = normalizeEvents(mergeTeamScheduleSources([], rows));
+      return { upcomingEvents: upcoming, recentResults: recent, nextEvent: upcoming[0] || null };
+    })
+    .catch((error) => {
+      logger.warn('Unable to merge imported calendar events into team overview.', {
+        operation: 'team-overview-schedule-load',
+        teamId,
+        error
+      });
+      return null;
+    });
+
+  const { onOverviewReady } = options;
+  if (onOverviewReady) {
+    void overview.then((events) => {
+      if (events) onOverviewReady(model, events);
+    });
+    return model;
+  }
+  return { ...model, ...await overview };
 }
 
 export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): Promise<TeamDetailInsightsPayload> {
@@ -3725,6 +3785,7 @@ export function buildTeamDetailModel({
       name: cleanString(team?.name) || 'Team',
       sport: cleanString(team?.sport) || 'Sport not set',
       photoUrl: getFirstUrl(team?.photoUrl, team?.teamPhotoUrl, team?.logoUrl, team?.imageUrl),
+      bannerUrl: getTeamBannerUrl(team?.bannerUrl),
       description: cleanString(team?.description),
       zip: cleanString(team?.zip),
       isPublic: team?.isPublic !== false,

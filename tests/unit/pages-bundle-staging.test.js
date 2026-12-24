@@ -198,8 +198,16 @@ describe('pages bundle staging', () => {
         writeFile(path.join(rootDir, 'apps', 'app', 'dist', 'assets', 'help-AbC123.html'), hashedAssetHtml);
         writeFile(path.join(rootDir, 'tests', 'unit', 'example.test.js'), 'test');
         writeFile(path.join(rootDir, 'tests', 'manual', 'local-adapter.js'), 'local only');
+        writeFile(path.join(rootDir, '.amazonq', 'rules', 'demo.md'), 'private');
+        writeFile(path.join(rootDir, '.agents', 'memory', 'local.md'), 'private');
+        writeFile(path.join(rootDir, '.agents', 'skills', 'demo', 'SKILL.md'), '---\nname: demo\ndescription: Demo.\n---\n');
+        writeFile(path.join(rootDir, '.claude', 'skills', 'demo', 'SKILL.md'), '---\nname: demo\ndescription: Demo.\n---\n');
 
         const result = stagePagesBundle(destinationDir, { rootDir });
+
+        expect(fs.existsSync(path.join(destinationDir, '.amazonq'))).toBe(false);
+        expect(fs.existsSync(path.join(destinationDir, '.agents'))).toBe(false);
+        expect(fs.existsSync(path.join(destinationDir, '.claude'))).toBe(false);
 
         expect(fs.existsSync(result.rootIndexPath)).toBe(true);
         expect(fs.existsSync(result.appIndexPath)).toBe(true);
@@ -344,7 +352,7 @@ describe('pages bundle staging', () => {
             .map((match) => match[1]);
 
         expect(dbModuleKeys).toHaveLength(40);
-        expect(new Set(dbModuleKeys)).toEqual(new Set(['4433217']));
+        expect(new Set(dbModuleKeys)).toEqual(new Set(['4433219']));
         expect(fs.readFileSync(path.join(destinationDir, 'team.html'), 'utf8')).toContain(
             'getPublicTeamCalendarEvents, getConfigs'
         );
