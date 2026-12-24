@@ -102,6 +102,7 @@ import {
 } from './tournamentScheduleStandings';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument, saveProfileDocument } from './profileService';
 import {
+  handleParentPlayerReadError,
   mergeParentOfLinks,
   mergeParentScopeStrings,
   parseParentPlayerKey,
@@ -1108,9 +1109,8 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}) {
     }
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`) as Error & { status?: number };
-      error.status = response.status;
-      throw error;
+      const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`);
+      throw Object.assign(error, { status: response.status, firestoreStatus: payload?.error?.status });
     }
     return payload;
   };
@@ -3280,11 +3280,14 @@ async function loadPlayers(teamId: string) {
   );
 }
 
-async function loadPlayer(teamId: string, playerId: string): Promise<Record<string, unknown> | null> {
+async function loadPlayer({ teamId, playerId, profileBacked }: ParentScopeLink): Promise<Record<string, unknown> | null> {
   return readWithNativeFallback(
     `player ${teamId}/${playerId}`,
     async () => {
-      const snapshot = await getDoc(doc(db, 'teams', teamId, 'players', playerId));
+      // Resolve a definitive denial before the native REST fallback can mask it.
+      const snapshot = await getDoc(doc(db, 'teams', teamId, 'players', playerId))
+        .catch((error: unknown) => handleParentPlayerReadError(error, profileBacked));
+      if (snapshot === null) return null;
       const player = verifiedParentDocument(snapshot, playerId);
       return player && { ...player, id: playerId };
     },
@@ -3534,7 +3537,9 @@ async function resolveParentScheduleChildren(
     if (rawTeam && !isTeamActive(rawTeam as Record<string, any>)) return [];
 
     const linkedPlayers = await mapWithConcurrency(teamLinks, parentSchedulePlayerConcurrency, async (link) => {
-      const player = await loadPlayer(teamId, link.playerId).catch((error) => {
+      const player = await loadPlayer(link).catch((error) => {
+        // The REST fallback can also deny the exact read after an SDK transport failure.
+        if (!link.profileBacked && error?.status === 403 && error?.firestoreStatus === 'PERMISSION_DENIED') return null;
         isPartial = true;
         logScheduleWarning('Unable to validate parent-linked player.', 'parent-player-scope-load', error, {
           teamId,

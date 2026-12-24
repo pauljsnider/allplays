@@ -849,6 +849,67 @@ describe('parent schedule child scope', () => {
     ]);
   });
 
+  it.each([false, true])('keeps only the private sibling in complete scope when event refresh fails (native: %s)', async (native) => {
+    const user = { ...parentUser, parentPlayerKeys: ['team-1::removed', 'team-1::kept'] };
+    const profile = { displayName: 'Parent', parentTeamIds: ['team-1'], parentPlayerKeys: ['team-1::kept'] };
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false });
+    vi.mocked(getTeam).mockResolvedValue({ id: 'team-1', name: 'Bears', isPublic: false });
+    vi.mocked(getDoc).mockImplementation(async (ref: { path: string }) => {
+      if (ref.path.endsWith('/removed')) throw Object.assign(new Error('Access denied'), { code: 'permission-denied' });
+      return playerSnapshot('kept', { name: 'Sam', active: true });
+    });
+    vi.mocked(getGames).mockRejectedValueOnce(new Error('Event refresh failed'));
+    capacitorCoreMock.isNativePlatform.mockReturnValue(native);
+    try {
+      const scope = await loadParentScheduleScope(user);
+      expect(scope.isPartial).toBe(false);
+      expect(scope.children.map((child) => child.playerId)).toEqual(['kept']);
+      await expect(loadParentSchedule(user, {
+        parentScope: scope, hydrateDetails: false, expandStaffPlayers: false
+      })).rejects.toMatchObject({ name: 'AppServiceError' });
+      expect(getGames).toHaveBeenCalled();
+      expect(loadProfileDocument).toHaveBeenCalledTimes(1);
+    } finally {
+      capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+    }
+  });
+
+  it('accepts a definitive REST denial only for a snapshot-only player', async () => {
+    const user = { ...parentUser, parentPlayerKeys: ['team-1::removed'] };
+    vi.mocked(getTeam).mockResolvedValue({ id: 'team-1', name: 'Bears' });
+    vi.mocked(getDoc).mockRejectedValue({ code: 'unavailable' });
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('test-token');
+    const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      new Response(JSON.stringify({ error: { status: 'PERMISSION_DENIED' } }), { status: 403 }));
+    try {
+      await expect(loadParentScheduleChildren(user, { profile: { parentOf: [] } })).resolves.toEqual([]);
+      await expect(loadParentScheduleChildren(user, { profile: { parentPlayerKeys: user.parentPlayerKeys } }))
+        .rejects.toThrow(/try again/i);
+      expect(request).toHaveBeenCalledTimes(3);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it.each([
+    { profileBacked: true, code: 'permission-denied' },
+    { profileBacked: false, code: 'unavailable' }
+  ])('preserves partial scope for an uncertain sibling read: %o', async ({ profileBacked, code }) => {
+    const user = { ...parentUser, parentPlayerKeys: ['team-1::one', 'team-1::two'] };
+    const profile = { displayName: 'Parent', parentPlayerKeys: profileBacked ? user.parentPlayerKeys : ['team-1::two'] };
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false });
+    vi.mocked(getTeam).mockResolvedValue({ id: 'team-1', name: 'Bears' });
+    vi.mocked(getDoc).mockImplementation(async (ref: { path: string }) => {
+      if (ref.path.endsWith('/one')) throw Object.assign(new Error('Read failed'), { code });
+      return playerSnapshot('two', { active: true });
+    });
+    const scope = await loadParentScheduleScope(user);
+    expect(scope.isPartial).toBe(true);
+    expect(scope.children.map((child) => child.playerId)).toEqual(['two']);
+  });
+
   it('validates snapshot-only parentPlayerKeys links against live membership (#5252)', async () => {
     const mixedUser = {
       uid: 'parent-1',

@@ -684,6 +684,26 @@ describe('React app parent tools service', () => {
         vi.useRealTimers();
     });
 
+    it('loads fees and certificates for the private sibling after unlinking a player (#5252)', async () => {
+        const current = { teamId: 'team-1', playerId: 'player-2', playerName: 'Sam' };
+        const stale = { uid: 'parent-1', parentOf: [{ teamId: 'team-1', playerId: 'player-1' }, current] };
+        dbMocks.getUserProfile.mockResolvedValue({
+            parentOf: [current], parentTeamIds: ['team-1'], parentPlayerKeys: ['team-1::player-2']
+        });
+        firebaseMocks.getDoc.mockImplementation(async ({ id }) => {
+            if (id === 'player-1') throw Object.assign(new Error('Denied'), { code: 'permission-denied' });
+            return { id, exists: () => true, data: () => ({ active: true }) };
+        });
+        dbMocks.listParentTeamFeeRecipients.mockResolvedValue([]);
+
+        await loadParentFeesForApp(stale);
+        await loadParentCertificates(stale);
+
+        expect(dbMocks.listParentTeamFeeRecipients).toHaveBeenCalledWith(stale.uid, [expect.objectContaining(current)]);
+        expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledTimes(1);
+        expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledWith('team-1', 'player-2', { status: 'published', limit: 25 });
+    });
+
     it('applies current parent scope across fees, shares, certificates, registrations, and media (#5252)', async () => {
         const staleUser = {
             uid: 'parent-1',

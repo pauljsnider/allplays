@@ -685,6 +685,35 @@ describe('hydrateParentAccessUser', () => {
         expect(hydrated?.parentTeamIds).toEqual(['team-1']);
     });
 
+    it.each(['permission-denied', 'firestore/permission-denied'])('keeps the private sibling when a revoked player read returns %s', async (code) => {
+        const sibling = { teamId: link.teamId, playerId: 'player-2' };
+        const current = { parentOf: [sibling], parentTeamIds: [link.teamId], parentPlayerKeys: ['team-1::player-2'] };
+        dbMocks.getUserProfile.mockResolvedValue(current);
+        playerReads.mockImplementation(async (path: string) => {
+            if (path.endsWith('/player-1')) throw Object.assign(new Error('Access denied'), { code });
+            return snapshot({ active: true });
+        });
+
+        const result = await hydrateParentAccessUser({
+            ...user, parentOf: [link, sibling], parentPlayerKeys: [key, 'team-1::player-2']
+        });
+
+        expect(result).toMatchObject(current);
+        expect(profileReads).toHaveBeenCalledTimes(1);
+        expect(playerReads).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+        { profileBacked: true, code: 'permission-denied' },
+        { profileBacked: false, code: 'unavailable' }
+    ])('retries an unconfirmed player read: %o', async ({ profileBacked, code }) => {
+        dbMocks.getUserProfile.mockResolvedValue(profileBacked ? canonical : { parentOf: [] });
+        playerReads.mockRejectedValueOnce({ code });
+        expect((await hydrateParentAccessUser({ ...user, parentOf: [link] }))?.parentOf).toEqual([link]);
+        expect(profileReads).toHaveBeenCalledTimes(2);
+        expect(playerReads).toHaveBeenCalledTimes(2);
+    });
+
     it('hydrates a team + key without parentOf from the exact active document', async () => {
         dbMocks.getUserProfile.mockResolvedValue(canonical);
         dbMocks.getParentTeams.mockResolvedValue([{ id: 'team-1', name: 'Rockets' }]);

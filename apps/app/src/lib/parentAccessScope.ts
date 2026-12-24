@@ -15,6 +15,15 @@ export async function withParentAccessRetry<T>(read: () => Promise<T>): Promise<
   }
 }
 
+// A private player can become unreadable after unlinking. If the fresh
+// profile also omits that player, the sign-in snapshot proves nothing.
+// Never turn a transient failure or a profile-backed denial into absence.
+export function handleParentPlayerReadError(error: unknown, profileBacked: boolean): null {
+  const code = (error as { code?: string })?.code;
+  if (!profileBacked && (code === 'permission-denied' || code === 'firestore/permission-denied')) return null;
+  throw error;
+}
+
 export function isActiveParentPlayer(player: unknown): boolean {
   if (!player || typeof player !== 'object' || Array.isArray(player)) return false;
   const record = player as Record<string, unknown>;

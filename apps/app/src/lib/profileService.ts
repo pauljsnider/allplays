@@ -26,6 +26,7 @@ import { raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
 import {
   getParentLinkKey,
   getParentScopeLinkKeys,
+  handleParentPlayerReadError,
   isActiveParentPlayer,
   mergeParentAccessUser,
   mergeParentOfLinks,
@@ -648,9 +649,10 @@ async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
   const parentOf: Array<Record<string, unknown>> = [];
   for (let i = 0; i < candidates.length; i += nativeBatchTeamLookupSize) {
     const batch = candidates.slice(i, i + nativeBatchTeamLookupSize);
-    const players = await withTimeout(Promise.all(batch.map(({ teamId, playerId }) =>
-      teams.has(teamId) ? readParentPlayer(teamId, playerId) : null
-    )), 'Parent player verification');
+    const players = await withTimeout(Promise.all(batch.map(({ teamId, playerId, key }) => {
+      if (!teams.has(teamId)) return null;
+      return readParentPlayer(teamId, playerId).catch((error) => handleParentPlayerReadError(error, profileKeys.has(key)));
+    })), 'Parent player verification');
     batch.forEach(({ teamId, playerId, key }, index) => {
       const team = teams.get(teamId);
       const player = players[index];
