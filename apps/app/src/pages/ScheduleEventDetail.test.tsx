@@ -2273,7 +2273,7 @@ describe('ScheduleEventDetail assignments', () => {
     consoleWarn.mockRestore();
   });
 
-  it('keeps the empty Tasks tab visible for team admins before assignments exist', async () => {
+  it('keeps the empty Assignments tab visible for team admins before assignments exist', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
         isDbGame: false,
@@ -2287,7 +2287,7 @@ describe('ScheduleEventDetail assignments', () => {
     renderScheduleEventDetailWithLocation();
 
     await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Assignments' }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('button', { name: 'Assignments' })[0].textContent).toBe('Assignments');
     });
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Assignments' })[0]);
