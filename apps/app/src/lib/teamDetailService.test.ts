@@ -1559,10 +1559,12 @@ describe('team detail bootstrap loading', () => {
   });
 
   it('returns the verified parent roster while the optional overview is pending (#5533, #5252)', async () => {
-    vi.mocked(loadProfileDocument).mockResolvedValue({
+    const profile = {
+      displayName: 'Parent',
       parentOf: [{ teamId: 'team-1', playerId: 'player-1' }],
       parentTeamIds: ['team-1']
-    });
+    };
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
     let finish!: (events: unknown[]) => void;
     scheduleServiceMocks.loadTeamOverviewSchedule.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
     const onOverviewReady = vi.fn();
