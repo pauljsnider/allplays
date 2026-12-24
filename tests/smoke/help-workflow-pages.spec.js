@@ -44,6 +44,25 @@ test.describe('help topic and workflow pages', () => {
         });
     }
 
+    for (const file of ['help-account.html', 'help-game-operations.html']) {
+        test(`${file} returns to the same team Help context`, async ({ page, baseURL }) => {
+            const params = new URLSearchParams({ context: 'team', teamId: 'team-123', role: 'coach' });
+            await assertPageBootsWithoutFatalErrors(page, {
+                baseURL,
+                path: `/${file}?${params}`,
+                titlePatterns: [/Help/i],
+                skipDefaultForbiddenTexts: true,
+                requiredSelectors: ['main']
+            });
+
+            await page.getByRole('link', { name: /Back to Help Portal/ }).click();
+            await expect(page).toHaveURL((url) =>
+                url.pathname.endsWith('/help.html') &&
+                [...params].every(([key, value]) => url.searchParams.get(key) === value));
+            await expect(page.locator('#help-role')).toHaveValue('Coach');
+        });
+    }
+
     test('help-watch-chat exposes context-aware watch and chat deep links', async ({ page, baseURL }) => {
         await assertPageBootsWithoutFatalErrors(page, {
             baseURL,

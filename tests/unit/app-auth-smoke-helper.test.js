@@ -113,4 +113,23 @@ describe('assertAuthenticatedAppRoute fixture-link budget', () => {
         // fixture-link poll gets its own 60s budget.
         expect(mockState.pollTimeouts).toContain(60_000);
     });
+
+    it('fails fast when a requested Home section query parameter is stripped back to /home', async () => {
+        const startedAt = Date.now();
+        const page = {
+            url: () => 'https://allplays.ai/app/#/home',
+            locator: () => ({ innerText: async () => '', evaluateAll: async () => false }),
+            getByRole: () => ({ first: () => ({}) })
+        };
+
+        const assertion = assertAuthenticatedAppRoute(page, '/home?section=players', {
+            heading: 'Your day',
+            requiredHref: '/players/team-v1/player-v1',
+            deadline: startedAt + 1_000
+        });
+        const rejection = expect(assertion).rejects.toThrow(/Expected authenticated route #\/home\?section=players to stay active/);
+        await vi.advanceTimersByTimeAsync(1_100);
+        await rejection;
+        expect(mockState.pollTimeouts).not.toContain(60_000);
+    });
 });

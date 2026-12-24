@@ -73,7 +73,7 @@ export function TeamSettings({ auth }: { auth: AuthState }) {
     activeLoadIdRef.current = loadId;
 
     return runPrimaryLoad(
-      () => loadParentTeamDetailBootstrap(teamId, auth.user),
+      () => loadParentTeamDetailBootstrap(teamId, auth.user, { includeOverviewSchedule: false }),
       {
         errorMessage: 'Unable to load team settings.',
         rethrow: false,

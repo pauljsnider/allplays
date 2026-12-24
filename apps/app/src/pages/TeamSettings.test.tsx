@@ -433,6 +433,9 @@ describe('TeamSettings', () => {
 
     expect(await screen.findByRole('heading', { name: 'Edit team' })).toBeTruthy();
     expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledTimes(1);
+    expect(teamDetailServiceMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user, {
+      includeOverviewSchedule: false
+    });
     expect(teamDetailServiceMocks.loadParentTeamDetail).not.toHaveBeenCalled();
   });
 });

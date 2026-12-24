@@ -266,3 +266,20 @@ describe('appDataCache replay lifecycle fidelity', () => {
     expect(window.localStorage.getItem(storageKey)).toBeNull();
   });
 });
+
+describe('appDataCache clear listeners', () => {
+  it('notifies subscribers on global and prefix clears until unsubscribed', async () => {
+    const cacheModule = await import('./appDataCache');
+    const listener = vi.fn();
+    const unsubscribe = cacheModule.subscribeAppDataCacheClear(listener);
+
+    cacheModule.clearAppDataCache(cacheModule.publicTeamsListingCachePrefix);
+    cacheModule.clearAppDataCache();
+    unsubscribe();
+    cacheModule.clearAppDataCache();
+
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenNthCalledWith(1, cacheModule.publicTeamsListingCachePrefix);
+    expect(listener).toHaveBeenNthCalledWith(2, '');
+  });
+});
