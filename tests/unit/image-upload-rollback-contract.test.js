@@ -22,15 +22,23 @@ describe('legacy image upload rollback contracts', () => {
         const newTeamUploadIndex = source.indexOf('teamId: newTeamId', createIndex);
 
         expect(source).toContain('const uploadedPhoto = await uploadTeamPhoto(pendingTeamPhotoFile, {');
+        expect(source).toContain('const uploadedBanner = await uploadTeamPhoto(pendingTeamBannerFile, {');
+        const bannerValidationIndex = source.indexOf('validateProfilePhotoFile(pendingTeamBannerFile, { maxBytes: 5 * 1024 * 1024 })', submitIndex);
         expect(validationIndex).toBeGreaterThan(submitIndex);
+        expect(bannerValidationIndex).toBeGreaterThan(submitIndex);
         expect(createIndex).toBeGreaterThan(0);
         expect(createIndex).toBeGreaterThan(validationIndex);
+        expect(createIndex).toBeGreaterThan(bannerValidationIndex);
         expect(newTeamUploadIndex).toBeGreaterThan(createIndex);
         expect(source).not.toContain("teamId: currentTeamId || ''");
         expect(source).toContain('photoPath: uploadedPhoto.path');
+        expect(source).toContain('bannerPath: uploadedBanner.path');
         expect(source).toContain('teamPhotoPersisted = true;');
+        expect(source).toContain('teamBannerPersisted = true;');
         expect(source).toContain('if (newlyUploadedTeamPhotoPath && !teamPhotoPersisted && definitiveNonCommit)');
         expect(source).toContain('await deleteLegacyImageUpload(newlyUploadedTeamPhotoPath).catch(() => undefined);');
+        expect(source).toContain('if (newlyUploadedTeamBannerPath && !teamBannerPersisted && definitiveBannerNonCommit)');
+        expect(source).toContain('await deleteLegacyImageUpload(newlyUploadedTeamBannerPath).catch(() => undefined);');
         expect(source).toContain('The team save may have completed, so the uploaded photo was preserved.');
     });
 
