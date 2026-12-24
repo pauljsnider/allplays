@@ -21,3 +21,22 @@ for (const width of [320, 390, 1280]) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     });
 }
+
+test('signed-in visitors can follow the comparison link to platform options', async ({ page }) => {
+    await page.route('**/js/auth.js?v=*', (route) => route.fulfill({
+        contentType: 'application/javascript',
+        body: 'export function checkAuth(callback) { callback({ uid: "platform-test" }); }'
+    }));
+    await page.route((url) => url.pathname === '/app/', (route) => route.fulfill({ body: 'React app' }));
+
+    await page.goto('/compare.html');
+    await expect(page.locator('#nav-profile-desktop')).toBeVisible();
+    await page.getByRole('link', { name: 'Explore platform options' }).click();
+    await expect(page.locator('#nav-profile-desktop')).toBeVisible();
+    await expect(page).toHaveURL(/\/app\.html#platforms$/);
+    await expect(page.locator('#platforms').getByRole('heading', { name: 'Roku' })).toBeVisible();
+
+    // A regular app entry (including a React deep link) still forwards signed-in users.
+    await page.goto('/app.html?source=marketing#/profile');
+    await expect(page).toHaveURL(/\/app\/\?source=marketing#\/profile$/);
+});

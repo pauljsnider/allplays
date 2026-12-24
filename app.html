@@ -319,11 +319,12 @@
     import { renderHeader } from './js/utils.js?v=443393';
     renderHeader(document.getElementById('header-container'), null);
     import('./js/auth.js?v=4433222').then(({ checkAuth }) => checkAuth((user) => {
-      if (user) {
+      // Marketing links target this section, not a route in the app's hash router.
+      if (user && window.location.hash !== '#platforms') {
         window.location.replace('/app/' + window.location.search + window.location.hash);
         return;
       }
-      renderHeader(document.getElementById('header-container'), null);
+      renderHeader(document.getElementById('header-container'), user);
     })).catch(() => { /* Firebase unavailable locally; header already rendered */ });
   </script>
 </body>
