@@ -638,6 +638,30 @@ describe('updateTeamSettingsForApp', () => {
     );
   });
 
+  it('invalidates cached public team listings after team settings and visibility updates succeed', async () => {
+    const { publicTeamsListingCachePrefix, subscribeAppDataCacheClear } = await import('./appDataCache');
+    const clearedPrefixes: string[] = [];
+    const unsubscribe = subscribeAppDataCacheClear((prefix) => clearedPrefixes.push(prefix));
+    try {
+      dbMocks.getTeam.mockResolvedValue({
+        id: 'team-1',
+        ownerId: 'owner-1',
+        sport: 'Basketball',
+        isPublic: true
+      });
+
+      await updateTeamSettingsForApp('team-1', { uid: 'owner-1' } as any, {
+        name: 'Bears Private',
+        sport: 'Basketball',
+        isPublic: false
+      });
+
+      expect(clearedPrefixes).toContain(publicTeamsListingCachePrefix);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it('uses native Storage and an authenticated REST commit for a team photo', async () => {
     nativeRuntimeState.isNative = true;
     nativeStorageMocks.uploadNativeTeamPhotoFile.mockResolvedValue({
@@ -1525,6 +1549,20 @@ describe('team detail bootstrap loading', () => {
     expect(dbMocks.getPlayersWithPrivateRosterContacts).toHaveBeenCalledTimes(uid === 'owner-1' ? 1 : 0);
     expect(dbMocks.getGames).not.toHaveBeenCalled();
     expect(dbMocks.getConfigs).not.toHaveBeenCalled();
+  });
+
+  it('returns the authorized roster while the optional overview is pending (#5533)', async () => {
+    let finish!: (events: unknown[]) => void;
+    scheduleServiceMocks.loadTeamOverviewSchedule.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const onOverviewReady = vi.fn();
+    const model = await loadParentTeamDetailBootstrap('team-1', { uid: 'parent-1' } as any, { onOverviewReady });
+    await vi.waitFor(() => expect(scheduleServiceMocks.loadTeamOverviewSchedule).toHaveBeenCalled());
+    expect(model.players).toHaveLength(1);
+    expect(onOverviewReady).not.toHaveBeenCalled();
+    finish([]);
+    await vi.waitFor(() => expect(onOverviewReady).toHaveBeenCalledWith(model, {
+      upcomingEvents: [], recentResults: [], nextEvent: null
+    }));
   });
 
   it('uses the bounded overview schedule during bootstrap without hydrating games', async () => {
@@ -3522,6 +3560,22 @@ describe('canManageTeamAdmins adminEmails parity with legacy js/team-access.js',
     );
     expect(firebaseMocks.httpsCallable).not.toHaveBeenCalled();
     expect(dbMocks.updateTeam).not.toHaveBeenCalled();
+  });
+});
+
+describe('buildTeamDetailModel banner', () => {
+  it.each([
+    ['https://example.test/team.jpg', 'https://example.test/team.jpg'],
+    ['javascript:alert(1)', null],
+    [undefined, null]
+  ])('keeps the logo independent of %s', (bannerUrl, expected) => {
+    const { team } = buildTeamDetailModel({
+      teamId: 'team-1',
+      team: { id: 'team-1', name: 'Bears', photoUrl: 'https://example.test/logo.png', bannerUrl, bannerPath: 'private' }
+    });
+    expect(team.photoUrl).toBe('https://example.test/logo.png');
+    expect(team.bannerUrl).toBe(expected);
+    expect(team).not.toHaveProperty('bannerPath');
   });
 });
 
