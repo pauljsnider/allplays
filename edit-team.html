@@ -190,7 +190,7 @@
                 <details id="advanced-team-setup" class="rounded-lg border border-slate-200 bg-slate-50 p-4">
                     <summary class="cursor-pointer select-none text-sm font-semibold text-slate-900 hover:text-indigo-700">
                         Advanced team setup
-                        <span class="ml-2 font-normal text-slate-500">Colors, standings, streaming, access, registration, photo, and default assignments</span>
+                        <span class="ml-2 font-normal text-slate-500">Colors, standings, streaming, access, registration, logo, team photo / banner, and default assignments</span>
                     </summary>
                     <div class="mt-4 space-y-6">
 
@@ -585,13 +585,25 @@
                 </div>
 
                 <div>
-                    <label class="block text-sm font-medium text-gray-700">Team Photo</label>
+                    <label for="photo-upload" class="block text-sm font-medium text-gray-700">Team Logo</label>
                     <div class="mt-1 flex items-center space-x-4">
                         <div id="photo-preview"
-                            class="w-16 h-16 rounded-full bg-gray-200 flex items-center justify-center text-gray-500 overflow-hidden">
+                            class="w-16 h-16 rounded-full bg-gray-200 flex items-center justify-center text-gray-500 overflow-hidden shrink-0">
                             <span class="text-xs">No Img</span>
                         </div>
                         <input type="file" id="photo-upload" accept="image/*"
+                            class="text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100">
+                    </div>
+                </div>
+
+                <div>
+                    <label for="banner-upload" class="block text-sm font-medium text-gray-700">Team Photo / Banner</label>
+                    <div class="mt-1 flex items-center space-x-4">
+                        <div id="banner-preview"
+                            class="w-28 h-16 rounded-lg bg-gray-200 flex items-center justify-center text-gray-500 overflow-hidden shrink-0">
+                            <span class="text-xs">No Img</span>
+                        </div>
+                        <input type="file" id="banner-upload" accept="image/*"
                             class="text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100">
                     </div>
                 </div>
@@ -622,13 +634,13 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { createTeam, updateTeam, getTeam, getUserProfile, getUserTeamsWithAccess, getPlayers, getPlayerPrivateProfile, copySelectedPlayersForTeamRollover, uploadTeamPhoto, deleteLegacyImageUpload, addConfig, getUnreadChatCount, inviteAdmin, addTeamAdminEmail, getTeamAccessCodes, getConfigs, getGames, updateGame, getRegistrationSources, syncRegistrationProvider } from './js/db.js?v=4433218';
+        import { createTeam, updateTeam, getTeam, getUserProfile, getUserTeamsWithAccess, getPlayers, getPlayerPrivateProfile, copySelectedPlayersForTeamRollover, uploadTeamPhoto, deleteLegacyImageUpload, addConfig, getUnreadChatCount, inviteAdmin, addTeamAdminEmail, getTeamAccessCodes, getConfigs, getGames, updateGame, getRegistrationSources, syncRegistrationProvider } from './js/db.js?v=4433220';
         import { validateProfilePhotoFile } from './js/profile-photo-paths.js?v=3';
         import { getDefaultDiamondStatConfigForSport, getDefaultStatConfigForSport } from './js/stat-config-presets.js?v=4';
         import { buildTeamSportConfigMigrationPlan } from './js/team-stat-config-migration.js?v=4';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443394';
-        import { checkAuth, sendInviteEmail } from './js/auth.js?v=4433223';
-        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443369';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443396';
+        import { checkAuth, sendInviteEmail } from './js/auth.js?v=4433225';
+        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443371';
         import { normalizeYouTubeEmbedUrl } from './js/live-stream-utils.js?v=2';
         import { hasFullTeamAccess, normalizeAdminEmailList, normalizeStreamVolunteerEmailList, normalizeTeamPermissions } from './js/team-access.js?v=44338';
         import { processPendingAdminInvites, buildAdminInviteFollowUp, inviteExistingTeamAdmin, loadPendingAdminInviteEmails, loadPendingAdminInvites, resendPendingAdminInvite } from './js/edit-team-admin-invites.js?v=7';
@@ -651,6 +663,8 @@
         let currentTeamId = initialTeamId || null;
         let currentPhotoUrl = null;
         let currentPhotoPath = '';
+        let currentBannerUrl = null;
+        let currentBannerPath = '';
         let currentUserProfile = null;
         let adminEmails = [];
         let loadedAdminEmails = [];
@@ -1763,6 +1777,14 @@
                     currentPhotoPath = String(team.photoPath || '').trim();
                     document.getElementById('photo-preview').innerHTML = `<img loading="lazy" decoding="async" src="${escapeHtml(team.photoUrl)}" class="w-full h-full object-cover">`;
                 }
+                if (team.bannerUrl) {
+                    currentBannerUrl = team.bannerUrl;
+                    currentBannerPath = String(team.bannerPath || '').trim();
+                    const bannerPreview = document.getElementById('banner-preview');
+                    if (bannerPreview) {
+                        bannerPreview.innerHTML = `<img loading="lazy" decoding="async" src="${escapeHtml(team.bannerUrl)}" class="w-full h-full object-cover">`;
+                    }
+                }
 
                 updateTeamManagementActions(initialTeamId, { created: isInitialCreatedState });
 
@@ -1860,7 +1882,7 @@
             }
         });
 
-        // Handle photo preview when file is selected
+        // Handle logo preview when file is selected
         document.getElementById('photo-upload').addEventListener('change', (e) => {
             const file = e.target.files[0];
             if (file) {
@@ -1877,6 +1899,30 @@
                 reader.onload = (e) => {
                     document.getElementById('photo-preview').innerHTML =
                         `<img loading="lazy" decoding="async" src="${e.target.result}" class="w-full h-full object-cover">`;
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        // Handle team photo / banner preview when file is selected
+        document.getElementById('banner-upload')?.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                try {
+                    validateProfilePhotoFile(file, { maxBytes: 5 * 1024 * 1024 });
+                } catch (error) {
+                    alert(error.message);
+                    e.target.value = '';
+                    return;
+                }
+
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    const bannerPreview = document.getElementById('banner-preview');
+                    if (bannerPreview) {
+                        bannerPreview.innerHTML =
+                            `<img loading="lazy" decoding="async" src="${event.target.result}" class="w-full h-full object-cover">`;
+                    }
                 };
                 reader.readAsDataURL(file);
             }
@@ -2132,6 +2178,11 @@
             let teamPhotoWriteAttempted = false;
             const previousTeamPhotoUrl = currentPhotoUrl;
             const previousTeamPhotoPath = currentPhotoPath;
+            let newlyUploadedTeamBannerPath = '';
+            let teamBannerPersisted = false;
+            let teamBannerWriteAttempted = false;
+            const previousTeamBannerUrl = currentBannerUrl;
+            const previousTeamBannerPath = currentBannerPath;
 
             try {
                 const createMode = currentTeamId ? 'manual' : getSelectedCreateMode();
@@ -2175,26 +2226,66 @@
                         return;
                     }
                 }
+                const bannerInput = document.getElementById('banner-upload');
+                const pendingTeamBannerFile = bannerInput && bannerInput.files.length > 0 ? bannerInput.files[0] : null;
+                if (pendingTeamBannerFile) {
+                    try {
+                        validateProfilePhotoFile(pendingTeamBannerFile, { maxBytes: 5 * 1024 * 1024 });
+                    } catch (error) {
+                        alert(error.message);
+                        btn.disabled = false;
+                        btn.textContent = 'Save Team';
+                        return;
+                    }
+                }
                 // Existing teams already have an authorization boundary, so a
                 // replacement can be uploaded before the document update. New
                 // teams are created first and upload only to their final path.
                 if (pendingTeamPhotoFile && currentTeamId) {
                     try {
-                        btn.textContent = 'Uploading photo...';
+                        btn.textContent = 'Uploading logo...';
                         const uploadedPhoto = await uploadTeamPhoto(pendingTeamPhotoFile, {
                             returnUpload: true,
                             teamId: currentTeamId
                         });
                         if (!uploadedPhoto?.url || !uploadedPhoto?.path) {
-                            throw new Error('Team photo upload did not return its owned Storage path.');
+                            throw new Error('Team logo upload did not return its owned Storage path.');
                         }
                         currentPhotoUrl = uploadedPhoto.url;
                         currentPhotoPath = uploadedPhoto.path;
                         newlyUploadedTeamPhotoPath = uploadedPhoto.path;
                         btn.textContent = 'Saving...';
                     } catch (uploadError) {
-                        console.error('Photo upload failed:', uploadError);
-                        alert('Failed to upload photo. Please check your Firebase Storage rules and try again.\n\nError: ' + uploadError.message);
+                        console.error('Logo upload failed:', uploadError);
+                        alert('Failed to upload logo. Please check your Firebase Storage rules and try again.\n\nError: ' + uploadError.message);
+                        btn.disabled = false;
+                        btn.textContent = 'Save Team';
+                        return;
+                    }
+                }
+                if (pendingTeamBannerFile && currentTeamId) {
+                    try {
+                        btn.textContent = 'Uploading banner...';
+                        const uploadedBanner = await uploadTeamPhoto(pendingTeamBannerFile, {
+                            returnUpload: true,
+                            teamId: currentTeamId
+                        });
+                        if (!uploadedBanner?.url || !uploadedBanner?.path) {
+                            throw new Error('Team photo / banner upload did not return its owned Storage path.');
+                        }
+                        currentBannerUrl = uploadedBanner.url;
+                        currentBannerPath = uploadedBanner.path;
+                        newlyUploadedTeamBannerPath = uploadedBanner.path;
+                        btn.textContent = 'Saving...';
+                    } catch (uploadError) {
+                        if (newlyUploadedTeamPhotoPath) {
+                            await deleteLegacyImageUpload(newlyUploadedTeamPhotoPath).catch(() => undefined);
+                            newlyUploadedTeamPhotoPath = '';
+                            currentPhotoUrl = previousTeamPhotoUrl;
+                            currentPhotoPath = previousTeamPhotoPath;
+                        }
+                        console.error('Banner upload failed:', uploadError);
+                        alert('Failed to upload team photo / banner. Please check your Firebase Storage rules and try again.\n\nError: ' + uploadError.message);
                         btn.disabled = false;
                         btn.textContent = 'Save Team';
                         return;
@@ -2259,6 +2350,8 @@
                     },
                     photoUrl: currentPhotoUrl,
                     photoPath: currentPhotoPath || null,
+                    bannerUrl: currentBannerUrl,
+                    bannerPath: currentBannerPath || null,
                     isPublic: document.getElementById('isPublic').checked,
                     excludePlayingTime: document.getElementById('excludePlayingTime').checked,
                     teamPassConfig: {
@@ -2328,28 +2421,51 @@
                     }
 
                     teamPhotoWriteAttempted = Boolean(newlyUploadedTeamPhotoPath);
+                    teamBannerWriteAttempted = Boolean(newlyUploadedTeamBannerPath);
                     try {
                         await updateTeam(currentTeamId, teamData);
                         teamPhotoPersisted = true;
+                        teamBannerPersisted = true;
                     } catch (saveError) {
-                        const persistenceState = newlyUploadedTeamPhotoPath && !isDefinitiveFirestoreWriteFailure(saveError)
-                            ? await getTeamPhotoPersistenceState(currentTeamId, newlyUploadedTeamPhotoPath)
-                            : 'not-committed';
-                        if (persistenceState === 'committed') {
+                        const hasNewUploads = Boolean(newlyUploadedTeamPhotoPath || newlyUploadedTeamBannerPath);
+                        const persistenceStates = hasNewUploads && !isDefinitiveFirestoreWriteFailure(saveError)
+                            ? await getTeamMediaPersistenceStates(currentTeamId, {
+                                expectedPhotoPath: newlyUploadedTeamPhotoPath,
+                                expectedBannerPath: newlyUploadedTeamBannerPath
+                            })
+                            : {
+                                photoState: newlyUploadedTeamPhotoPath ? 'not-committed' : 'none',
+                                bannerState: newlyUploadedTeamBannerPath ? 'not-committed' : 'none'
+                            };
+                        const photoCommitted = !newlyUploadedTeamPhotoPath || persistenceStates.photoState === 'committed';
+                        const bannerCommitted = !newlyUploadedTeamBannerPath || persistenceStates.bannerState === 'committed';
+                        if (hasNewUploads && photoCommitted && bannerCommitted) {
                             teamPhotoPersisted = true;
+                            teamBannerPersisted = true;
                         } else {
-                            if (persistenceState === 'not-committed' && newlyUploadedTeamPhotoPath) {
+                            if (persistenceStates.photoState === 'not-committed' && newlyUploadedTeamPhotoPath) {
                                 await deleteLegacyImageUpload(newlyUploadedTeamPhotoPath).catch(() => undefined);
                                 newlyUploadedTeamPhotoPath = '';
                                 currentPhotoUrl = previousTeamPhotoUrl;
                                 currentPhotoPath = previousTeamPhotoPath;
+                            }
+                            if (persistenceStates.bannerState === 'not-committed' && newlyUploadedTeamBannerPath) {
+                                await deleteLegacyImageUpload(newlyUploadedTeamBannerPath).catch(() => undefined);
+                                newlyUploadedTeamBannerPath = '';
+                                currentBannerUrl = previousTeamBannerUrl;
+                                currentBannerPath = previousTeamBannerPath;
                             }
                             throw saveError;
                         }
                     }
                     if (newlyUploadedTeamPhotoPath && previousTeamPhotoPath && previousTeamPhotoPath !== newlyUploadedTeamPhotoPath) {
                         await deleteLegacyImageUpload(previousTeamPhotoPath).catch((cleanupError) => {
-                            console.warn('Failed to remove the replaced team photo:', cleanupError);
+                            console.warn('Failed to remove the replaced team logo:', cleanupError);
+                        });
+                    }
+                    if (newlyUploadedTeamBannerPath && previousTeamBannerPath && previousTeamBannerPath !== newlyUploadedTeamBannerPath) {
+                        await deleteLegacyImageUpload(previousTeamBannerPath).catch((cleanupError) => {
+                            console.warn('Failed to remove the replaced team photo / banner:', cleanupError);
                         });
                     }
                     currentTeamSport = teamData.sport;
@@ -2384,53 +2500,106 @@
                     console.log('Created team with ID:', newTeamId);
                     console.log('Team sport:', teamData.sport);
 
-                    if (pendingTeamPhotoFile) {
+                    if (pendingTeamPhotoFile || pendingTeamBannerFile) {
                         try {
-                            btn.textContent = 'Uploading photo...';
-                            const uploadedPhoto = await uploadTeamPhoto(pendingTeamPhotoFile, {
-                                returnUpload: true,
-                                teamId: newTeamId
-                            });
-                            if (!uploadedPhoto?.url || !uploadedPhoto?.path) {
-                                throw new Error('Team photo upload did not return its owned Storage path.');
+                            const mediaUpdate = {};
+                            if (pendingTeamPhotoFile) {
+                                btn.textContent = 'Uploading logo...';
+                                const uploadedPhoto = await uploadTeamPhoto(pendingTeamPhotoFile, {
+                                    returnUpload: true,
+                                    teamId: newTeamId
+                                });
+                                if (!uploadedPhoto?.url || !uploadedPhoto?.path) {
+                                    throw new Error('Team logo upload did not return its owned Storage path.');
+                                }
+                                newlyUploadedTeamPhotoPath = uploadedPhoto.path;
+                                currentPhotoUrl = uploadedPhoto.url;
+                                currentPhotoPath = uploadedPhoto.path;
+                                Object.assign(mediaUpdate, {
+                                    photoUrl: uploadedPhoto.url,
+                                    photoPath: uploadedPhoto.path
+                                });
                             }
-                            newlyUploadedTeamPhotoPath = uploadedPhoto.path;
-                            currentPhotoUrl = uploadedPhoto.url;
-                            currentPhotoPath = uploadedPhoto.path;
-                            teamPhotoWriteAttempted = true;
-                            await updateTeam(newTeamId, {
-                                photoUrl: uploadedPhoto.url,
-                                photoPath: uploadedPhoto.path
-                            });
+                            if (pendingTeamBannerFile) {
+                                btn.textContent = 'Uploading banner...';
+                                const uploadedBanner = await uploadTeamPhoto(pendingTeamBannerFile, {
+                                    returnUpload: true,
+                                    teamId: newTeamId
+                                });
+                                if (!uploadedBanner?.url || !uploadedBanner?.path) {
+                                    throw new Error('Team photo / banner upload did not return its owned Storage path.');
+                                }
+                                newlyUploadedTeamBannerPath = uploadedBanner.path;
+                                currentBannerUrl = uploadedBanner.url;
+                                currentBannerPath = uploadedBanner.path;
+                                Object.assign(mediaUpdate, {
+                                    bannerUrl: uploadedBanner.url,
+                                    bannerPath: uploadedBanner.path
+                                });
+                            }
+                            teamPhotoWriteAttempted = Boolean(newlyUploadedTeamPhotoPath);
+                            teamBannerWriteAttempted = Boolean(newlyUploadedTeamBannerPath);
+                            await updateTeam(newTeamId, mediaUpdate);
                             teamPhotoPersisted = true;
+                            teamBannerPersisted = true;
                             btn.textContent = 'Saving...';
                         } catch (photoError) {
-                            const definitiveNonCommit = !teamPhotoWriteAttempted || isDefinitiveFirestoreWriteFailure(photoError);
-                            const persistenceState = newlyUploadedTeamPhotoPath && !definitiveNonCommit
-                                ? await getTeamPhotoPersistenceState(newTeamId, newlyUploadedTeamPhotoPath)
-                                : 'not-committed';
-                            if (persistenceState === 'committed') {
+                            const definitivePhotoNonCommit = !teamPhotoWriteAttempted || isDefinitiveFirestoreWriteFailure(photoError);
+                            const definitiveBannerNonCommit = !teamBannerWriteAttempted || isDefinitiveFirestoreWriteFailure(photoError);
+                            const shouldCheckPhoto = Boolean(newlyUploadedTeamPhotoPath && !definitivePhotoNonCommit);
+                            const shouldCheckBanner = Boolean(newlyUploadedTeamBannerPath && !definitiveBannerNonCommit);
+                            const persistenceStates = shouldCheckPhoto || shouldCheckBanner
+                                ? await getTeamMediaPersistenceStates(newTeamId, {
+                                    expectedPhotoPath: shouldCheckPhoto ? newlyUploadedTeamPhotoPath : '',
+                                    expectedBannerPath: shouldCheckBanner ? newlyUploadedTeamBannerPath : ''
+                                })
+                                : {
+                                    photoState: newlyUploadedTeamPhotoPath ? 'not-committed' : 'none',
+                                    bannerState: newlyUploadedTeamBannerPath ? 'not-committed' : 'none'
+                                };
+                            const photoState = newlyUploadedTeamPhotoPath
+                                ? (shouldCheckPhoto ? persistenceStates.photoState : 'not-committed')
+                                : 'none';
+                            const bannerState = newlyUploadedTeamBannerPath
+                                ? (shouldCheckBanner ? persistenceStates.bannerState : 'not-committed')
+                                : 'none';
+                            const allCommitted = (!newlyUploadedTeamPhotoPath || photoState === 'committed')
+                                && (!newlyUploadedTeamBannerPath || bannerState === 'committed');
+                            const anyUnknown = photoState === 'unknown' || bannerState === 'unknown';
+
+                            if (allCommitted && (newlyUploadedTeamPhotoPath || newlyUploadedTeamBannerPath)) {
                                 teamPhotoPersisted = true;
+                                teamBannerPersisted = true;
                                 btn.textContent = 'Saving...';
-                                console.warn('Team photo save response was ambiguous, but the uploaded path is authoritative.', photoError);
-                            } else if (newlyUploadedTeamPhotoPath && persistenceState === 'not-committed') {
-                                await deleteLegacyImageUpload(newlyUploadedTeamPhotoPath).catch(() => undefined);
-                                newlyUploadedTeamPhotoPath = '';
-                                currentPhotoUrl = null;
-                                currentPhotoPath = '';
-                                teamPhotoPersisted = true;
-                                btn.textContent = 'Saving...';
-                                console.error('Team was created, but its photo was not saved:', photoError);
-                                alert(`Team created, but its photo could not be saved. Open the team and try the photo again.\n\nError: ${photoError.message}`);
+                                console.warn('Team media save response was ambiguous, but the uploaded path is authoritative.', photoError);
                             } else {
+                                if (newlyUploadedTeamPhotoPath && photoState === 'not-committed') {
+                                    await deleteLegacyImageUpload(newlyUploadedTeamPhotoPath).catch(() => undefined);
+                                    newlyUploadedTeamPhotoPath = '';
+                                    currentPhotoUrl = null;
+                                    currentPhotoPath = '';
+                                }
+                                if (newlyUploadedTeamBannerPath && bannerState === 'not-committed') {
+                                    await deleteLegacyImageUpload(newlyUploadedTeamBannerPath).catch(() => undefined);
+                                    newlyUploadedTeamBannerPath = '';
+                                    currentBannerUrl = null;
+                                    currentBannerPath = '';
+                                }
                                 teamPhotoPersisted = true;
+                                teamBannerPersisted = true;
                                 btn.textContent = 'Saving...';
-                                console.error('Team was created, but its photo save did not complete cleanly:', photoError);
-                                alert(`Team created. The photo save state could not be confirmed, so its uploaded file was preserved. Open the team to confirm before trying again.\n\nError: ${photoError.message}`);
+                                if (anyUnknown) {
+                                    console.error('Team was created, but its photo save did not complete cleanly:', photoError);
+                                    alert(`Team created. The photo save state could not be confirmed, so its uploaded file was preserved. Open the team to confirm before trying again.\n\nError: ${photoError.message}`);
+                                } else {
+                                    console.error('Team was created, but its photo was not saved:', photoError);
+                                    alert(`Team created, but its photo could not be saved. Open the team and try the photo again.\n\nError: ${photoError.message}`);
+                                }
                             }
                         }
                     } else {
                         teamPhotoPersisted = true;
+                        teamBannerPersisted = true;
                     }
 
                     // Auto-create standard config based on sport
@@ -2517,11 +2686,21 @@
                 window.location.href = 'dashboard.html';
             } catch (error) {
                 const definitiveNonCommit = !teamPhotoWriteAttempted || isDefinitiveFirestoreWriteFailure(error);
+                const definitiveBannerNonCommit = !teamBannerWriteAttempted || isDefinitiveFirestoreWriteFailure(error);
                 if (newlyUploadedTeamPhotoPath && !teamPhotoPersisted && definitiveNonCommit) {
                     await deleteLegacyImageUpload(newlyUploadedTeamPhotoPath).catch(() => undefined);
+                    currentPhotoUrl = previousTeamPhotoUrl;
+                    currentPhotoPath = previousTeamPhotoPath;
                 }
+                if (newlyUploadedTeamBannerPath && !teamBannerPersisted && definitiveBannerNonCommit) {
+                    await deleteLegacyImageUpload(newlyUploadedTeamBannerPath).catch(() => undefined);
+                    currentBannerUrl = previousTeamBannerUrl;
+                    currentBannerPath = previousTeamBannerPath;
+                }
+                const preservedUncertainUpload = (!definitiveNonCommit && newlyUploadedTeamPhotoPath)
+                    || (!definitiveBannerNonCommit && newlyUploadedTeamBannerPath);
                 console.error(error);
-                alert(!definitiveNonCommit && newlyUploadedTeamPhotoPath
+                alert(preservedUncertainUpload
                     ? `The team save may have completed, so the uploaded photo was preserved. Reload the team before trying again.\n\nError: ${error.message}`
                     : 'Error saving team: ' + error.message);
                 btn.disabled = false;
@@ -2549,16 +2728,29 @@
             ]).has(code);
         }
 
-        async function getTeamPhotoPersistenceState(teamId, expectedPhotoPath) {
-            if (!teamId || !expectedPhotoPath) return 'not-committed';
+        async function getTeamMediaPersistenceStates(teamId, { expectedPhotoPath = '', expectedBannerPath = '' } = {}) {
+            if (!teamId || (!expectedPhotoPath && !expectedBannerPath)) {
+                return {
+                    photoState: expectedPhotoPath ? 'not-committed' : 'none',
+                    bannerState: expectedBannerPath ? 'not-committed' : 'none'
+                };
+            }
             try {
                 const savedTeam = await getTeam(teamId, { includeInactive: true });
-                return String(savedTeam?.photoPath || '').trim() === expectedPhotoPath
-                    ? 'committed'
-                    : 'not-committed';
+                return {
+                    photoState: expectedPhotoPath
+                        ? (String(savedTeam?.photoPath || '').trim() === expectedPhotoPath ? 'committed' : 'not-committed')
+                        : 'none',
+                    bannerState: expectedBannerPath
+                        ? (String(savedTeam?.bannerPath || '').trim() === expectedBannerPath ? 'committed' : 'not-committed')
+                        : 'none'
+                };
             } catch (readError) {
-                console.warn('Could not confirm the authoritative team photo path after an ambiguous save.', readError);
-                return 'unknown';
+                console.warn('Could not confirm the authoritative team media paths after an ambiguous save.', readError);
+                return {
+                    photoState: expectedPhotoPath ? 'unknown' : 'none',
+                    bannerState: expectedBannerPath ? 'unknown' : 'none'
+                };
             }
         }
     </script>

@@ -1,6 +1,61 @@
+import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
 import { discoverPublicTeams, getPublicTeamGamesProjection, getPublicTeamProfile, getPublicTeamRosterCount, type PublicTeamProjectedGame, type PublicTeamRosterCount } from './adapters/legacyPublicTeamsDb';
+import {
+    clearAppDataCache,
+    getAppDataCacheInvalidationToken,
+    publicTeamsListingCachePrefix,
+    subscribeAppDataCacheClear
+} from './appDataCache';
 import { type ParentHomeTeam } from './homeLogic';
 import { computeNativeStandings } from './adapters/legacyNativeStandings';
+
+export const PUBLIC_TEAMS_LISTING_FRESH_TTL_MS = 30 * 1000;
+export const PUBLIC_TEAMS_LISTING_MAX_STALE_MS = 5 * 60 * 1000;
+const PUBLIC_TEAMS_LISTING_MAX_ENTRIES = 50;
+const DEFAULT_PUBLIC_TEAMS_PAGE_SIZE = 24;
+const MAX_PUBLIC_TEAMS_PAGE_SIZE = 100;
+
+type PublicTeamsListingCacheEntry = {
+    value: PublicTeamsPage;
+    freshUntil: number;
+    staleUntil: number;
+};
+
+type PublicTeamsListingInFlightEntry = {
+    promise: Promise<PublicTeamsPage>;
+    invalidationToken: string;
+    onRefreshCallbacks: Set<(page: PublicTeamsPage) => void>;
+    onRefreshErrorCallbacks: Set<(error: unknown) => void>;
+};
+
+const publicTeamsListingCache = new Map<string, PublicTeamsListingCacheEntry>();
+const publicTeamsListingInFlight = new Map<string, PublicTeamsListingInFlightEntry>();
+const publicTeamsKeyLoadGeneration = new Map<string, number>();
+const publicTeamsKeyCommittedGeneration = new Map<string, number>();
+let publicTeamsLocalInvalidationVersion = 0;
+
+function clearPublicTeamsListingCacheInternal(): void {
+    publicTeamsLocalInvalidationVersion += 1;
+    publicTeamsListingCache.clear();
+    publicTeamsListingInFlight.clear();
+    publicTeamsKeyLoadGeneration.clear();
+    publicTeamsKeyCommittedGeneration.clear();
+}
+
+subscribeAppDataCacheClear?.((prefix) => {
+    if (
+        !prefix
+        || publicTeamsListingCachePrefix.startsWith(prefix)
+        || prefix.startsWith(publicTeamsListingCachePrefix)
+    ) {
+        clearPublicTeamsListingCacheInternal();
+    }
+});
+
+export function invalidatePublicTeamsListingCache(): void {
+    clearPublicTeamsListingCacheInternal();
+    clearAppDataCache?.(publicTeamsListingCachePrefix);
+}
 
 const PUBLIC_ROSTER_COUNT_CONCURRENCY = 6;
 let activePublicRosterCountRequests = 0;
@@ -73,12 +128,18 @@ export type PublicTeamsPage = {
     nextCursor: unknown | null;
 };
 
-type PublicTeamsPageOptions = {
+export type PublicTeamsPageOptions = {
     searchText?: string;
     locationFilter?: string;
     cursor?: unknown | null;
     pageSize?: number;
     includeRosterCounts?: boolean;
+    viewerUserId?: string | null;
+    visibilityContext?: string | null;
+    staleWhileRevalidate?: boolean;
+    forceRefresh?: boolean;
+    onBackgroundRefresh?: (page: PublicTeamsPage) => void;
+    onBackgroundRefreshError?: (error: unknown) => void;
 };
 
 export type PublicTeamProfile = {
@@ -87,6 +148,7 @@ export type PublicTeamProfile = {
     sport: string | null;
     description: string | null;
     photoUrl: string | null;
+    bannerUrl?: string | null;
     city: string | null;
     state: string | null;
     zip: string | null;
@@ -399,8 +461,152 @@ function matchesPublicTeamSearch(team: { name?: string | null; city?: string | n
     return searchTokens.every((token) => combinedFields.includes(token));
 }
 
-export async function getPublicTeamsPage({ searchText, locationFilter, cursor = null, pageSize = 24, includeRosterCounts = true }: PublicTeamsPageOptions = {}): Promise<PublicTeamsPage> {
-    const normalizedSearchText = String(searchText ?? locationFilter ?? '').trim();
+function normalizePublicTeamsCacheSearchKey(value: string | null | undefined): string {
+    return String(value || '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .slice(0, 120);
+}
+
+function normalizePublicTeamsCachePageSize(value: unknown): number {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return DEFAULT_PUBLIC_TEAMS_PAGE_SIZE;
+    return Math.min(Math.max(Math.floor(parsed), 1), MAX_PUBLIC_TEAMS_PAGE_SIZE);
+}
+
+function normalizePublicTeamsVisibilityKey(options: Pick<PublicTeamsPageOptions, 'viewerUserId' | 'visibilityContext'>): string {
+    const normalizedViewerUid = String(options.viewerUserId ?? '').trim();
+    const explicitVisibility = String(options.visibilityContext ?? '').trim();
+    const accountKey = normalizedViewerUid ? `user:${normalizedViewerUid}` : 'anonymous';
+    return explicitVisibility ? `${accountKey}|${explicitVisibility}` : accountKey;
+}
+
+function serializeCanonicalJsonValue(value: unknown, seen: WeakSet<object>): string | null {
+    if (value === null) return 'null';
+    if (typeof value === 'string') return JSON.stringify(value);
+    if (typeof value === 'boolean') return String(value);
+    if (typeof value === 'number') return Number.isFinite(value) ? String(value) : null;
+    if (typeof value !== 'object') return null;
+    if (seen.has(value)) return null;
+
+    if (Array.isArray(value)) {
+        seen.add(value);
+        const items: string[] = [];
+        for (const item of value) {
+            const serialized = serializeCanonicalJsonValue(item, seen);
+            if (serialized === null) return null;
+            items.push(serialized);
+        }
+        seen.delete(value);
+        return `[${items.join(',')}]`;
+    }
+
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) {
+        return null;
+    }
+
+    seen.add(value);
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    const entries: string[] = [];
+    for (const key of keys) {
+        if (record[key] === undefined) continue;
+        const serialized = serializeCanonicalJsonValue(record[key], seen);
+        if (serialized === null) return null;
+        entries.push(`${JSON.stringify(key)}:${serialized}`);
+    }
+    seen.delete(value);
+    return `{${entries.join(',')}}`;
+}
+
+function serializePublicTeamsCursorKey(cursor: unknown): string | null {
+    if (cursor === null || cursor === undefined || cursor === '') return 'null';
+    if (typeof cursor === 'string') return `s:${JSON.stringify(cursor)}`;
+    if (typeof cursor === 'boolean') return `b:${String(cursor)}`;
+    if (typeof cursor === 'number') return Number.isFinite(cursor) ? `n:${String(cursor)}` : null;
+    const serializedObject = serializeCanonicalJsonValue(cursor, new WeakSet());
+    return serializedObject === null ? null : `o:${serializedObject}`;
+}
+
+function getPublicTeamsCacheInvalidationToken(): string {
+    const appToken = getAppDataCacheInvalidationToken?.(publicTeamsListingCachePrefix) ?? '0:0';
+    return `${appToken}:${publicTeamsLocalInvalidationVersion}`;
+}
+
+function buildPublicTeamsListingCacheKey(
+    options: Pick<PublicTeamsPageOptions, 'searchText' | 'locationFilter' | 'cursor' | 'pageSize' | 'includeRosterCounts' | 'viewerUserId' | 'visibilityContext'>,
+    invalidationToken: string
+): string | null {
+    const cursorKey = serializePublicTeamsCursorKey(options.cursor);
+    if (cursorKey === null) return null;
+    const normalizedSearchKey = normalizePublicTeamsCacheSearchKey(options.searchText ?? options.locationFilter);
+    const normalizedPageSize = normalizePublicTeamsCachePageSize(options.pageSize);
+    const visibilityKey = normalizePublicTeamsVisibilityKey(options);
+    return JSON.stringify({
+        v: invalidationToken,
+        ctx: visibilityKey,
+        q: normalizedSearchKey,
+        c: cursorKey,
+        p: normalizedPageSize,
+        r: options.includeRosterCounts === false ? 0 : 1
+    });
+}
+
+function clonePublicTeamsPage(page: PublicTeamsPage): PublicTeamsPage {
+    return {
+        teams: page.teams.map((team) => ({
+            ...team,
+            players: Array.isArray(team.players) ? [...team.players] : []
+        })),
+        nextCursor: page.nextCursor
+    };
+}
+
+function readPublicTeamsListingCacheEntry(cacheKey: string, now: number): PublicTeamsListingCacheEntry | undefined {
+    const entry = publicTeamsListingCache.get(cacheKey);
+    if (!entry) return undefined;
+    if (entry.staleUntil <= now) {
+        publicTeamsListingCache.delete(cacheKey);
+        return undefined;
+    }
+    publicTeamsListingCache.delete(cacheKey);
+    publicTeamsListingCache.set(cacheKey, entry);
+    return entry;
+}
+
+function writePublicTeamsListingCacheEntry(cacheKey: string, page: PublicTeamsPage, now: number): void {
+    const freshUntil = now + PUBLIC_TEAMS_LISTING_FRESH_TTL_MS;
+    const staleUntil = freshUntil + PUBLIC_TEAMS_LISTING_MAX_STALE_MS;
+    publicTeamsListingCache.delete(cacheKey);
+    publicTeamsListingCache.set(cacheKey, {
+        value: clonePublicTeamsPage(page),
+        freshUntil,
+        staleUntil
+    });
+    while (publicTeamsListingCache.size > PUBLIC_TEAMS_LISTING_MAX_ENTRIES) {
+        const oldestKey = publicTeamsListingCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        publicTeamsListingCache.delete(oldestKey);
+        if (!publicTeamsListingInFlight.has(oldestKey)) {
+            publicTeamsKeyLoadGeneration.delete(oldestKey);
+            publicTeamsKeyCommittedGeneration.delete(oldestKey);
+        }
+    }
+}
+
+async function fetchUncachedPublicTeamsPage({
+    normalizedSearchText,
+    cursor,
+    pageSize,
+    includeRosterCounts
+}: {
+    normalizedSearchText: string;
+    cursor: unknown | null;
+    pageSize: number;
+    includeRosterCounts: boolean;
+}): Promise<PublicTeamsPage> {
     const result = await discoverPublicTeams({
         searchText: normalizedSearchText,
         cursor,
@@ -417,6 +623,184 @@ export async function getPublicTeamsPage({ searchText, locationFilter, cursor = 
         teams,
         nextCursor: result.nextCursor || null
     };
+}
+
+function startPublicTeamsListingRequest({
+    cacheKey,
+    invalidationToken,
+    normalizedSearchText,
+    cursor,
+    pageSize,
+    includeRosterCounts,
+    onBackgroundRefresh,
+    onBackgroundRefreshError
+}: {
+    cacheKey: string;
+    invalidationToken: string;
+    normalizedSearchText: string;
+    cursor: unknown | null;
+    pageSize: number;
+    includeRosterCounts: boolean;
+    onBackgroundRefresh?: (page: PublicTeamsPage) => void;
+    onBackgroundRefreshError?: (error: unknown) => void;
+}): PublicTeamsListingInFlightEntry {
+    const onRefreshCallbacks = new Set<(page: PublicTeamsPage) => void>();
+    const onRefreshErrorCallbacks = new Set<(error: unknown) => void>();
+    if (onBackgroundRefresh) onRefreshCallbacks.add(onBackgroundRefresh);
+    if (onBackgroundRefreshError) onRefreshErrorCallbacks.add(onBackgroundRefreshError);
+
+    const inFlightEntry: PublicTeamsListingInFlightEntry = {
+        promise: Promise.resolve({ teams: [], nextCursor: null }),
+        invalidationToken,
+        onRefreshCallbacks,
+        onRefreshErrorCallbacks
+    };
+
+    const loadGeneration = (publicTeamsKeyLoadGeneration.get(cacheKey) ?? 0) + 1;
+    publicTeamsKeyLoadGeneration.set(cacheKey, loadGeneration);
+
+    inFlightEntry.promise = fetchUncachedPublicTeamsPage({
+        normalizedSearchText,
+        cursor,
+        pageSize,
+        includeRosterCounts
+    }).then((page) => {
+        if (publicTeamsListingInFlight.get(cacheKey) === inFlightEntry) {
+            publicTeamsListingInFlight.delete(cacheKey);
+        }
+        if (
+            invalidationToken === getPublicTeamsCacheInvalidationToken()
+            && loadGeneration >= (publicTeamsKeyCommittedGeneration.get(cacheKey) ?? 0)
+        ) {
+            publicTeamsKeyCommittedGeneration.set(cacheKey, loadGeneration);
+            writePublicTeamsListingCacheEntry(cacheKey, page, Date.now());
+            onRefreshCallbacks.forEach((callback) => {
+                try {
+                    callback(clonePublicTeamsPage(page));
+                } catch {
+                    // Ignore subscriber errors during background fanout.
+                }
+            });
+        }
+        return page;
+    }).catch((error) => {
+        if (publicTeamsListingInFlight.get(cacheKey) === inFlightEntry) {
+            publicTeamsListingInFlight.delete(cacheKey);
+        }
+        if (invalidationToken === getPublicTeamsCacheInvalidationToken()) {
+            onRefreshErrorCallbacks.forEach((callback) => {
+                try {
+                    callback(error);
+                } catch {
+                    // Ignore subscriber error callbacks.
+                }
+            });
+        }
+        throw error;
+    });
+
+    publicTeamsListingInFlight.set(cacheKey, inFlightEntry);
+    return inFlightEntry;
+}
+
+export function getCachedPublicTeamsPage({
+    searchText,
+    locationFilter,
+    cursor = null,
+    pageSize = DEFAULT_PUBLIC_TEAMS_PAGE_SIZE,
+    includeRosterCounts = true,
+    viewerUserId = null,
+    visibilityContext = null
+}: Pick<PublicTeamsPageOptions, 'searchText' | 'locationFilter' | 'cursor' | 'pageSize' | 'includeRosterCounts' | 'viewerUserId' | 'visibilityContext'> = {}): PublicTeamsPage | null {
+    const invalidationToken = getPublicTeamsCacheInvalidationToken();
+    const cacheKey = buildPublicTeamsListingCacheKey({
+        searchText,
+        locationFilter,
+        cursor,
+        pageSize,
+        includeRosterCounts,
+        viewerUserId,
+        visibilityContext
+    }, invalidationToken);
+    if (!cacheKey) return null;
+    const entry = readPublicTeamsListingCacheEntry(cacheKey, Date.now());
+    return entry ? clonePublicTeamsPage(entry.value) : null;
+}
+
+export async function getPublicTeamsPage({
+    searchText,
+    locationFilter,
+    cursor = null,
+    pageSize = DEFAULT_PUBLIC_TEAMS_PAGE_SIZE,
+    includeRosterCounts = true,
+    viewerUserId = null,
+    visibilityContext = null,
+    staleWhileRevalidate = false,
+    forceRefresh = false,
+    onBackgroundRefresh,
+    onBackgroundRefreshError
+}: PublicTeamsPageOptions = {}): Promise<PublicTeamsPage> {
+    const normalizedSearchText = String(searchText ?? locationFilter ?? '').trim();
+    const invalidationToken = getPublicTeamsCacheInvalidationToken();
+    const cacheKey = buildPublicTeamsListingCacheKey({
+        searchText: normalizedSearchText,
+        cursor,
+        pageSize,
+        includeRosterCounts,
+        viewerUserId,
+        visibilityContext
+    }, invalidationToken);
+
+    if (!cacheKey) {
+        return fetchUncachedPublicTeamsPage({
+            normalizedSearchText,
+            cursor,
+            pageSize,
+            includeRosterCounts
+        });
+    }
+
+    const now = Date.now();
+    const existing = readPublicTeamsListingCacheEntry(cacheKey, now);
+    const inFlight = publicTeamsListingInFlight.get(cacheKey);
+
+    if (!forceRefresh && existing && existing.freshUntil > now) {
+        return clonePublicTeamsPage(existing.value);
+    }
+
+    if (!forceRefresh && staleWhileRevalidate && existing && existing.staleUntil > now) {
+        if (inFlight && inFlight.invalidationToken === invalidationToken) {
+            if (onBackgroundRefresh) inFlight.onRefreshCallbacks.add(onBackgroundRefresh);
+            if (onBackgroundRefreshError) inFlight.onRefreshErrorCallbacks.add(onBackgroundRefreshError);
+        } else {
+            const refreshEntry = startPublicTeamsListingRequest({
+                cacheKey,
+                invalidationToken,
+                normalizedSearchText,
+                cursor,
+                pageSize,
+                includeRosterCounts,
+                onBackgroundRefresh,
+                onBackgroundRefreshError
+            });
+            refreshEntry.promise.catch(() => undefined);
+        }
+        return clonePublicTeamsPage(existing.value);
+    }
+
+    if (!forceRefresh && inFlight && inFlight.invalidationToken === invalidationToken) {
+        return inFlight.promise.then(clonePublicTeamsPage);
+    }
+
+    const requestEntry = startPublicTeamsListingRequest({
+        cacheKey,
+        invalidationToken,
+        normalizedSearchText,
+        cursor,
+        pageSize,
+        includeRosterCounts
+    });
+    return requestEntry.promise.then(clonePublicTeamsPage);
 }
 
 export async function getPublicTeamsByLocation(locationFilter?: string): Promise<ParentHomeTeam[]> {
@@ -438,6 +822,7 @@ export async function getPublicTeamDetail(teamId: string): Promise<PublicTeamPro
         sport: team.sport ? String(team.sport) : null,
         description: team.description ? String(team.description) : null,
         photoUrl: team.photoUrl ? String(team.photoUrl) : null,
+        bannerUrl: getTeamBannerUrl(team.bannerUrl),
         city: team.city ? String(team.city) : null,
         state: team.state ? String(team.state) : null,
         zip: team.zip ? String(team.zip) : null,

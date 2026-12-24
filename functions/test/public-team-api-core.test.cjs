@@ -1349,3 +1349,27 @@ test('location and team id sanitizers reject unsafe values', () => {
   assert.equal(normalizeTeamId('team_123-ABC'), 'team_123-ABC');
   assert.equal(normalizeTeamId('../team'), '');
 });
+
+test('public team profile exposes validated bannerUrl without leaking bannerPath', () => {
+  const profile = serializePublicTeamProfile('team-banner', {
+    name: 'Current',
+    isPublic: true,
+    active: true,
+    bannerUrl: 'https://images.example.test/banner.jpg',
+    bannerPath: 'profile-photos/teams/team-banner/team/banner.jpg'
+  });
+
+  assert.equal(profile.bannerUrl, 'https://images.example.test/banner.jpg');
+  assert.equal('bannerPath' in profile, false);
+
+  const unsafeProfile = serializePublicTeamProfile('team-unsafe-banner', {
+    name: 'Current',
+    isPublic: true,
+    active: true,
+    bannerUrl: 'javascript:alert(1)',
+    bannerPath: 'profile-photos/teams/team-unsafe-banner/team/banner.jpg'
+  });
+
+  assert.equal('bannerUrl' in unsafeProfile, false);
+  assert.equal('bannerPath' in unsafeProfile, false);
+});

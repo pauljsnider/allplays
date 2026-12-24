@@ -1,6 +1,6 @@
 ---
 name: allplays-functions-backend
-description: Backend engineering workflow for Firebase Functions in functions/index.js and extracted *-core.cjs modules. Use when adding or modifying callables, HTTP endpoints, Firestore/Auth triggers, scheduled jobs, email/notification pipelines, or Diamond scorebook Functions logic.
+description: Use when editing Firebase Functions, callables, HTTP endpoints, Firestore or Auth triggers, notifications, scheduled jobs or Diamond scoring logic.
 ---
 
 # ALL PLAYS Firebase Functions Backend
