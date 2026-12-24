@@ -33,7 +33,10 @@ describe('Schedule lazy-load guards', () => {
         expect(refreshSource).toContain('const cacheKey = getParentScheduleSummaryCacheKey(auth.user.uid);');
         expect(refreshSource).toContain('const cached = getCachedAppData(cacheKey);');
         expect(refreshSource).toContain('return runScheduleRead(');
-        expect(refreshSource).toContain('() => loadCachedAppData(');
+        expect(refreshSource).toMatch(/const readSummary = .*=> loadCachedAppData\(/);
+        expect(refreshSource).toContain('...parentScheduleCacheOptions(requestedUserId, scope)');
+        expect(refreshSource).toContain('if (!cached && !hasPendingParentSchedule(requestedUserId)) return readSummary();');
+        expect(refreshSource).toMatch(/const scope = await parentScopePromise;[\s\S]*invalidateChangedParentScheduleScope\(requestedUserId, scope\)[\s\S]*return readSummary\(scope\);/);
         expect(refreshSource).toContain('const parentScope = await parentScopePromise;');
         expect(refreshSource).toContain('return loadParentSchedule(auth.user, {');
         expect(refreshSource).toContain('...(parentScope && parentScope.isPartial !== true ? { parentScope } : {})');
