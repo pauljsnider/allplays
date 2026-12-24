@@ -2287,7 +2287,7 @@ describe('ScheduleEventDetail assignments', () => {
     renderScheduleEventDetailWithLocation();
 
     await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Assignments' }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('button', { name: 'Assignments' })[0].textContent).toBe('Assignments');
     });
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Assignments' })[0]);
