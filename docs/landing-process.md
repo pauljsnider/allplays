@@ -24,7 +24,8 @@ PaulBot also takes a draft that has no `external-claim` label and no push for th
 days, finishes it, and marks it ready.
 
 The required `owner-only` status fails for any pull request that was not opened by
-the repository owner or the PaulBot App from a branch in this repository. PaulBot
+the repository owner or the PaulBot App from a branch in this repository. It is
+posted when `pr-fast` starts, and checked again when `pr-fast` ends. PaulBot
 never merges a change to `.github/workflows/`; the owner does.
 
 Do not push additional commits after handing a pull request to the landing
