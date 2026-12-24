@@ -1286,7 +1286,7 @@ describe('React app messages integration', () => {
         expect(container.textContent).toContain('Thunder');
     });
 
-    it('keeps the current desktop thread selected while filtering the inbox', async () => {
+    it('switches the desktop thread when search filters out the selected team', async () => {
         layoutMocks.isDesktopWeb = true;
         chatMocks.loadChatInbox.mockResolvedValueOnce({
             teams: [
@@ -1316,6 +1316,17 @@ describe('React app messages integration', () => {
         expect(container.querySelector('.messages-list-pane')).toBeTruthy();
         expect(container.querySelector('.chat-window-embedded')).toBeTruthy();
         expect(chatMocks.loadChatTeamContext).toHaveBeenCalledWith('team-1', auth.user);
+        chatMocks.loadChatTeamContext.mockResolvedValueOnce({
+            team: { id: 'team-2', name: 'Thunder', sport: 'Soccer' },
+            profile: { fullName: 'Pat Parent', photoUrl: '' },
+            canModerate: false
+        });
+        const subscribeToBears = chatMocks.subscribeToTeamChatMessages.getMockImplementation();
+        chatMocks.subscribeToTeamChatMessages.mockImplementation((teamId, conversationId, onMessages, onError) => {
+            if (teamId === 'team-1') return subscribeToBears(teamId, conversationId, onMessages, onError);
+            onMessages([chatMessage({ id: 'thunder-message', text: 'Thunder practice moved.' })], { id: 'cursor' });
+            return { unsubscribe: vi.fn() };
+        });
         const initialContextLoadCount = chatMocks.loadChatTeamContext.mock.calls.length;
         const initialSubscriptionCount = chatMocks.subscribeToTeamChatMessages.mock.calls.length;
         expect(container.textContent).toContain('Bring both jerseys.');
@@ -1325,13 +1336,17 @@ describe('React app messages integration', () => {
         const visibleInboxRows = Array.from(container.querySelectorAll('.message-row')).map((row) => row.textContent);
         expect(visibleInboxRows).toHaveLength(1);
         expect(visibleInboxRows[0]).toContain('Thunder');
-        expect(container.textContent).toContain('Bring both jerseys.');
-        expect(chatMocks.loadChatTeamContext).toHaveBeenCalledTimes(initialContextLoadCount);
-        expect(chatMocks.subscribeToTeamChatMessages).toHaveBeenCalledTimes(initialSubscriptionCount);
-        expect(chatMocks.loadChatTeamContext).not.toHaveBeenCalledWith('team-2', auth.user);
+        const chatPane = container.querySelector('.messages-chat-pane');
+        expect(chatPane.textContent).toContain('Thunder practice moved.');
+        expect(chatPane.textContent).not.toContain('Bring both jerseys.');
+        expect(chatMocks.loadChatTeamContext).toHaveBeenCalledTimes(initialContextLoadCount + 1);
+        expect(chatMocks.loadChatTeamContext).toHaveBeenLastCalledWith('team-2', auth.user);
+        const newSubscriptions = chatMocks.subscribeToTeamChatMessages.mock.calls.slice(initialSubscriptionCount);
+        expect(newSubscriptions.length).toBeGreaterThan(0);
+        expect(newSubscriptions.every(([teamId]) => teamId === 'team-2')).toBe(true);
     });
 
-    it('does not reload the desktop thread when typing in the search box', async () => {
+    it('does not reload the desktop thread when the selected team still matches search', async () => {
         layoutMocks.isDesktopWeb = true;
         chatMocks.loadChatInbox.mockResolvedValueOnce({
             teams: [
@@ -1363,20 +1378,49 @@ describe('React app messages integration', () => {
         expect(container.textContent).toContain('Bring both jerseys.');
         const callCountAfterLoad = chatMocks.loadChatTeamContext.mock.calls.length;
 
-        // Type in the search box so that only Thunder matches — team-1 is filtered out.
+        // Keep Bears in the filtered list and exclude Thunder.
         const search = container.querySelector('input[placeholder="Search conversations"]');
-        await setFieldValue(search, 'soccer');
+        await setFieldValue(search, 'basketball');
 
-        // The inbox list should now show only Thunder (Bears filtered out of the inbox pane).
+        // The inbox should show only Bears.
         const listPane = container.querySelector('.messages-list-pane');
-        expect(listPane.textContent).toContain('Thunder');
-        expect(listPane.textContent).not.toContain('Bears');
+        expect(listPane.textContent).toContain('Bears');
+        expect(listPane.textContent).not.toContain('Thunder');
 
         // The chat window must NOT have reloaded — loadChatTeamContext call count is unchanged.
         expect(chatMocks.loadChatTeamContext.mock.calls.length).toBe(callCountAfterLoad);
 
         // The original Bears thread must still be visible in the chat pane.
         expect(container.querySelector('.messages-chat-pane').textContent).toContain('Bring both jerseys.');
+    });
+
+    it.each(['/messages/team-1', '/messages'])('preserves text and attachments when search hides the chat at %s', async (route) => {
+        layoutMocks.isDesktopWeb = true;
+        const { container } = await renderMessages(route);
+        const pane = container.querySelector('.messages-chat-pane');
+        const composer = pane.querySelector('textarea');
+        await setFieldValue(composer, 'Unsent practice update');
+
+        const fileInput = pane.querySelector('input[type="file"]');
+        const video = new File(['clip'], 'warmups.mp4', { type: 'video/mp4' });
+        Object.defineProperty(fileInput, 'files', { configurable: true, value: [video] });
+        await act(async () => {
+            fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        });
+        expect(pane.textContent).toContain('1 attachment ready');
+
+        const search = container.querySelector('input[placeholder="Search conversations"]');
+        await setFieldValue(search, 'volleyball');
+
+        expect(pane.querySelector('[role="status"]').textContent).toContain('No open chat matches "volleyball"');
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+
+        await click(pane, 'Clear search');
+        expect(search.value).toBe('');
+        expect(pane.querySelector('textarea').value).toBe('Unsent practice update');
+        expect(pane.textContent).toContain('1 attachment ready');
+        expect(chatMocks.loadChatTeamContext).toHaveBeenCalledTimes(1);
+        expect(chatMocks.subscribeToTeamChatMessages).toHaveBeenCalledTimes(1);
     });
 
     it('resets the desktop selection when refresh removes the active inbox team', async () => {

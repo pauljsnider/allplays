@@ -306,22 +306,31 @@ export function Messages({ auth }: { auth: AuthState }) {
                 embedded
                 onReplied={(updated) => setInquiries((current) => current.map((item) => item.id === updated.id ? updated : item))}
               />
-            ) : activeTeamId && searchHidesActiveTeam ? (
-              <SearchHiddenChatSelection query={query} onClearSearch={() => setQuery('')} />
             ) : activeTeamId ? (
-              <Suspense fallback={<MessagesPageSkeleton embedded />}>
-                <LazyChatWindow
-                  auth={auth}
-                  teamId={activeTeamId}
-                  inboxTeam={teams.find((team) => team.id === activeTeamId)}
-                  preferredConversationId={teamId === activeTeamId ? preferredConversationId : ''}
-                  initialRecipient={teamId === activeTeamId ? initialRecipient : null}
-                  onInboxMuteChange={(nextConversationId, nextIsMuted) => {
-                    setTeams((current) => updateInboxTeamMuteState(current, activeTeamId, nextConversationId, nextIsMuted));
-                  }}
-                  embedded
-                />
-              </Suspense>
+              <>
+                {/* Hiding the thread must not discard its composer draft or previews. */}
+                <div
+                  hidden={searchHidesActiveTeam}
+                  className={searchHidesActiveTeam ? 'hidden' : 'flex w-full min-w-0 [&>*]:w-full'}
+                >
+                  <Suspense fallback={<MessagesPageSkeleton embedded />}>
+                    <LazyChatWindow
+                      auth={auth}
+                      teamId={activeTeamId}
+                      inboxTeam={teams.find((team) => team.id === activeTeamId)}
+                      preferredConversationId={teamId === activeTeamId ? preferredConversationId : ''}
+                      initialRecipient={teamId === activeTeamId ? initialRecipient : null}
+                      onInboxMuteChange={(nextConversationId, nextIsMuted) => {
+                        setTeams((current) => updateInboxTeamMuteState(current, activeTeamId, nextConversationId, nextIsMuted));
+                      }}
+                      embedded
+                    />
+                  </Suspense>
+                </div>
+                {searchHidesActiveTeam ? (
+                  <SearchHiddenChatSelection query={query} onClearSearch={() => setQuery('')} />
+                ) : null}
+              </>
             ) : (
               <EmptyChatSelection />
             )}

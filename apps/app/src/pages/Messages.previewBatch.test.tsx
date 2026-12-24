@@ -212,11 +212,12 @@ describe('Messages deferred inbox preview batching', () => {
     fireEvent.change(screen.getByPlaceholderText('Search conversations'), { target: { value: 'QA' } });
 
     expect(await screen.findByText('No open chat matches "QA"')).toBeInTheDocument();
-    expect(screen.queryByTestId('chat-window-team')).toBeNull();
+    expect(screen.getByTestId('chat-window-team')).not.toBeVisible();
 
     const clearButtons = screen.getAllByRole('button', { name: 'Clear search' });
     fireEvent.click(clearButtons[clearButtons.length - 1]);
-    expect(await screen.findByTestId('chat-window-team')).toHaveTextContent('team-first');
+    expect(screen.getByTestId('chat-window-team')).toBeVisible();
+    expect(screen.getByTestId('chat-window-team')).toHaveTextContent('team-first');
   });
 
   it('renders placeholder inbox rows, then hydrates a burst of deferred previews through the batch flush', async () => {
