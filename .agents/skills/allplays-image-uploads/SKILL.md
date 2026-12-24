@@ -1,6 +1,6 @@
 ---
 name: allplays-image-uploads
-description: Cross-surface image and file upload safety contract across legacy web, React web, iOS, Android, and certificate signers. Use when touching file inputs, camera capture, uploadBytes/resumable Storage uploads, imageStorage, js/firebase-images.js, nativeStorageUpload.ts, profile/team/player photos, certificate assets, or Storage cleanup tombstones.
+description: Use when changing web or native image uploads, file inputs, cameras, Storage paths, certificate signers, cleanup workers or retirement tombstones.
 ---
 
 # ALL PLAYS Image Upload & Shared Asset Retirement
@@ -61,5 +61,7 @@ npm run test:storage-rules:ci
 
 ## References
 
+- [Signer Defaults, Tombstones & Shared Image Retirement](references/tombstone-retirement.md)
+- [Image Upload Invariants & Rollback Mechanics](references/upload-invariants.md)
 - [Integrations & Storage Stores](../../../docs/codebase/INTEGRATIONS.md)
 - [Testing & CI Flow](../../../docs/codebase/TESTING.md)

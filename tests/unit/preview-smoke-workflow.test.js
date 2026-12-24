@@ -58,6 +58,9 @@ describe('preview-smoke CI workflow', () => {
         expect(shouldRun(['docs/testing.md', 'functions/index.js'])).toBe(false);
         expect(shouldRun(['spec/league-platform/README.md'])).toBe(false);
         expect(shouldRun([
+            'AGENTS.md',
+            'functions/AGENTS.md',
+            '.agents/skills/allplays-rules-rollout/references/rollout-checklist.md',
             '.agents/skills/allplays-rules-rollout/SKILL.md',
             '.agents/rules/react-app.md',
             '.claude/skills/allplays-rules-rollout',

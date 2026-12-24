@@ -1,0 +1,70 @@
+name: owner-only
+
+# Posts the required `owner-only` status. It passes only when the pull request was
+# opened by the repository owner or the owner's PaulBot App, from a branch in this repo.
+#
+# pull_request_target runs this file from master, so a pull request can't change its
+# own result. It never checks out or runs pull request code. Keep it that way.
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: owner-only-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  owner-only:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+      statuses: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      # Account ids can't be reused by someone else. Names can.
+      ALLOWED_AUTHOR_IDS: "211066188 309595148"
+    steps:
+      - name: Post the owner-only status
+        run: |
+          set -euo pipefail
+          allowed() { [[ " $ALLOWED_AUTHOR_IDS " == *" $1 "* && "$2" == "$REPO" ]]; }
+
+          # Pull requests that share a head commit also share its status. Without this,
+          # someone could block the owner's pull request by opening a copy of it.
+          owner_has_pull_for() {
+            local author head_repo
+            while IFS=$'\t' read -r author head_repo; do
+              if allowed "$author" "$head_repo"; then return 0; fi
+            done < <(gh api "repos/$REPO/commits/$1/pulls?per_page=100" --jq \
+              ".[] | select(.state == \"open\" and .head.sha == \"$1\") | [.user.id, (.head.repo.full_name // \"deleted\")] | @tsv" || true)
+            return 1
+          }
+
+          fields='[.number, .head.sha, .user.id, (.head.repo.full_name // "deleted")] | @tsv'
+          if [ -n "$PR_NUMBER" ]; then
+            gh api "repos/$REPO/pulls/$PR_NUMBER" --jq "$fields" > pulls.tsv
+          else
+            gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" --jq ".[] | $fields" > pulls.tsv
+          fi
+          while IFS=$'\t' read -r number sha author head_repo; do
+            state=failure
+            description="Not opened by the owner from this repository"
+            if allowed "$author" "$head_repo" || owner_has_pull_for "$sha"; then
+              state=success
+              description="Opened by the owner from this repository"
+            fi
+            gh api --silent "repos/$REPO/statuses/$sha" \
+              -f state="$state" -f context=owner-only -f description="$description"
+            echo "#$number $state"
+          done < pulls.tsv
