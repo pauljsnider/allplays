@@ -1,6 +1,6 @@
 ---
 name: allplays-pr-handoff
-description: Exact-head external-claim ownership, PR sizing, evidence reporting, and PaulBot landing handoff workflow for ALL PLAYS. Use when opening a PR, preparing a branch for review, updating PR descriptions, managing external-claim labels, or checking whether pushing or remediating is allowed.
+description: Use when preparing an ALL PLAYS PR, updating its scope or evidence, managing external-claim, or deciding who can push or remediate after handoff.
 ---
 
 # ALL PLAYS PR Handoff & PaulBot Ownership

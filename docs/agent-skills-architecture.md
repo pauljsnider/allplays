@@ -11,7 +11,7 @@ ALL PLAYS separates agent context into four layers so always-on instructions sta
 | **1. Always-On Rules** | `AGENTS.md`, nested `*/AGENTS.md`, `CLAUDE.md` shims, `.agents/rules/*.md` | Loaded automatically at session start or directory entry | Universal facts, commands, source boundaries, PaulBot handoff, skill index | Root `AGENTS.md` ≤ 14 KiB; root + deepest nested ≤ 20 KiB (Codex hard cap is 32 KiB) |
 | **2. On-Demand Skills** | `.agents/skills/<name>/SKILL.md` (canonical) + `.claude/skills/<name>` (symlink bridge) | Progressive disclosure: `name` + `description` at startup; full `SKILL.md` body only on match/invocation | Repeatable multi-step procedures, high-risk safety checklists, domain workflows | Each `SKILL.md` ≤ 500 lines; combined startup metadata < 5,000 chars |
 | **3. Deep References** | `docs/codebase/*.md`, `docs/*-runbook.md`, `docs/landing-process.md`, optional skill `references/` | Read on demand when linked from a skill or task | Architecture evidence, CI topology, runbooks, threat models | Unbounded; never copy-pasted into `AGENTS.md` |
-| **4. Automated Enforcement** | `tests/unit/agent-guidance.test.js`, `tests/unit/agent-skills.test.js`, domain contract tests | Runs in `pr-fast.yml` (`unit-tests`) on every code/agent PR | Verifies frontmatter spec, symlinks, byte budgets, link integrity, and safety invariants | Fast deterministic Node/Vitest checks |
+| **4. Automated Enforcement** | `tests/unit/agent-guidance.test.js`, `tests/unit/agent-skills.test.js`, `tests/unit/agent-skills-contract.test.js`, domain contract tests | Runs in `pr-fast.yml` (`unit-tests`) on every code/agent PR | Verifies frontmatter spec, symlinks, byte budgets, link integrity, and safety invariants | Fast deterministic Node/Vitest checks |
 
 ### Decision Tree: Where Does New Guidance Belong?
 
@@ -65,8 +65,9 @@ Every `.agents/skills/<name>/SKILL.md` MUST conform to the open Agent Skills spe
 
 - **YAML frontmatter (portable fields only):**
   - `name` *(required)*: `1–64` chars, lowercase ASCII letters, digits, and single hyphens (`^[a-z0-9]+(?:-[a-z0-9]+)*$`), identical to the parent directory name.
-  - `description` *(required)*: `20–1024` chars. Front-load what the skill does and explicit trigger conditions ("Use when...") so truncated startup catalogs still match reliably.
+  - `description` *(required)*: Use a single line of 20–160 characters for the shared catalog, within the 1,024-character format limit. Front-load what the skill does and explicit trigger conditions ("Use when...") so truncated startup catalogs still match reliably.
   - `compatibility` / `metadata` *(optional)*: standard `agentskills.io` keys only.
+- **OpenClaw compatibility:** Keep descriptions short for command discovery. Shared skills use relative links instead of runtime-specific `{baseDir}` substitutions.
 - **Reserved and colliding names are forbidden:** Never name a skill `synced`, `ship`, `ship-local`, `steward`, `verify`, `plan`, `debug`, `review`, `doctor`, `simplify`, or include `claude` or `anthropic` in the name. Prefix ALL PLAYS skills with `allplays-`.
 - **Portable body rules:**
   - Keep each `SKILL.md` concise (**≤ 500 lines**, target 80–250 lines). Move deep tables or examples into `references/` one level deep and link them directly from `SKILL.md`.

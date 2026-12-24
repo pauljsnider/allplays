@@ -1,6 +1,6 @@
 ---
 name: allplays-mobile-capacitor
-description: Native iOS and Android workflow for Capacitor shells, plugins, App Check, deep links, privacy manifests, and store releases. Use when editing ios/, android/, capacitor.config.json, native adapters in apps/app/src/lib/native*, push/auth/camera plugins, store asset scripts, or mobile-build.yml.
+description: Use when changing iOS or Android Capacitor shells, plugins, native adapters, App Check, auth links, privacy, mobile builds or store releases.
 ---
 
 # ALL PLAYS Mobile & Capacitor Native Workflow
