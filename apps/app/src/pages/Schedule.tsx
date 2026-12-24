@@ -668,6 +668,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
             return loadParentSchedule(auth.user, {
               hydrateDetails: false,
               expandStaffPlayers: false,
+              force,
               ...(parentScope && parentScope.isPartial !== true && parentScope.staffTeamsPartial !== true ? { parentScope } : {}),
               onPartial: (partialResult) => {
                 if (activeUserIdRef.current !== requestedUserId) return;

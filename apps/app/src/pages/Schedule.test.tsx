@@ -474,6 +474,45 @@ describe('Schedule', () => {
     }));
   });
 
+  it('bypasses the last complete scope when an explicit refresh discovers an additional team in a partial scope', async () => {
+    const cachedSchedule = buildScopedScheduleResult('team-1', 'Bears', 1);
+    const newTeamSchedule = buildScopedScheduleResult('team-2', 'Vipers', 2);
+    newTeamSchedule.events[0].opponent = 'Vipers opponent';
+    const cachedScope = {
+      profile: {},
+      children: cachedSchedule.children,
+      staffTeams: [],
+      isPartial: false
+    };
+    const partialScope = {
+      ...cachedScope,
+      children: [...cachedScope.children, ...newTeamSchedule.children],
+      isPartial: true
+    };
+    scheduleServiceMocks.loadParentScheduleScope
+      .mockResolvedValueOnce(cachedScope)
+      .mockResolvedValueOnce(partialScope);
+    scheduleServiceMocks.loadParentSchedule
+      .mockResolvedValueOnce(cachedSchedule)
+      .mockImplementationOnce(async (_user, options) => {
+        // Model the schedule service's cached scope fallback when scope is omitted.
+        return options.force && !options.parentScope
+          ? { children: partialScope.children, events: [...cachedSchedule.events, ...newTeamSchedule.events] }
+          : cachedSchedule;
+      });
+
+    renderSchedule();
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh schedule' }));
+
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: true });
+    const refreshOptions = scheduleServiceMocks.loadParentSchedule.mock.calls[1][1];
+    expect(refreshOptions.force).toBe(true);
+    expect(refreshOptions).not.toHaveProperty('parentScope');
+    expect((await screen.findAllByText(/Vipers opponent/)).length).toBeGreaterThan(0);
+  });
+
   it('progressively applies RSVP hydration after the fast schedule shell loads', async () => {
     const hydratedEvent = buildScheduleEvent(1);
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
