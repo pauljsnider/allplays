@@ -1210,6 +1210,8 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamStreamUrl() { return null; }
+
                 export async function inviteTeamAdminForApp() {
                     return { status: 'sent', email: 'coach@example.com' };
                 }
