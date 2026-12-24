@@ -192,6 +192,7 @@ evidence for a newer one.
 ## External Ownership and PaulBot Handoff
 
 PaulBot is the landing controller; coding sessions are producers.
+PaulBot's own agents follow `docs/landing-process.md`, not the hands-off rules.
 Treat “ready for review” as the controller handoff event.
 Landing latency starts at the latest ready exact head, not when an early draft
 was opened.

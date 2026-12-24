@@ -5,7 +5,7 @@ description: Use when preparing an ALL PLAYS PR, updating its scope or evidence,
 
 # ALL PLAYS PR Handoff & PaulBot Ownership
 
-PaulBot is the automated landing controller; coding agents and humans are producers. Treat "ready for review" as the exact-head controller handoff event.
+PaulBot is the automated landing controller; coding agents and humans are producers. Treat "ready for review" as the exact-head controller handoff event. The PaulBot agents (Prep, Sous Chef and Lander) push and merge as `allplays-paulbot`; the hands-off rules below are for every other session.
 
 ## When to Use
 
