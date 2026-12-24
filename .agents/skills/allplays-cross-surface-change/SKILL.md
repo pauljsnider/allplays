@@ -1,6 +1,6 @@
 ---
 name: allplays-cross-surface-change
-description: Safe cross-surface workflow for changing shared data contracts, exports, or UI flows spanning legacy static HTML/js/db.js and the React/Capacitor app (apps/app/src/lib/adapters and scheduleService.ts). Use when editing js/db.js, root *.html pages, apps/app/src/lib/adapters/*, @legacy Vite imports, DOM IDs, cache-bust query strings, or HTML escaping.
+description: Use when changing shared legacy and React data contracts, HTML, JS exports, adapters, DOM IDs, cache keys, escaping or cross-surface UI flows.
 ---
 
 # ALL PLAYS Cross-Surface Legacy & React Changes

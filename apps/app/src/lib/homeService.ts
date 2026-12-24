@@ -247,6 +247,7 @@ export async function loadParentTeamsSummaryBootstrap(
           if (model.teams.length > 0) options.onPartial?.(model);
         };
         const nativeContext = createParentHomeNativeLoadContext(user.uid);
+        // Chat discovery includes parent-only teams; schedule discovers staff separately.
         const [chatInboxResult, scheduleScope] = await Promise.all([
           loadChatInbox(user, {
             includeLastMessages: false,
@@ -268,8 +269,7 @@ export async function loadParentTeamsSummaryBootstrap(
           loadParentScheduleScope(user, {
             force: options.force === true,
             ...(nativeContext ? {
-              nativeProfileLoader: nativeContext.loadProfile,
-              nativeStaffTeamsLoader: nativeContext.loadManagedTeams
+              nativeProfileLoader: nativeContext.loadProfile
             } : {})
           })
             .then((scheduleScope) => {
@@ -483,8 +483,7 @@ export async function loadParentScheduleSummary(
       previewParentChildren: options.previewParentChildren,
       ...(options.scheduleScope ? { parentScope: options.scheduleScope } : {}),
       ...(options.nativeContext ? {
-        nativeProfileLoader: options.nativeContext.loadProfile,
-        nativeStaffTeamsLoader: options.nativeContext.loadManagedTeams
+        nativeProfileLoader: options.nativeContext.loadProfile
       } : {}),
       ...(previewState
         ? { onPartial: (schedule: ParentScheduleLoadResult) => {

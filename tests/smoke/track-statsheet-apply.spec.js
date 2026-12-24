@@ -199,6 +199,10 @@ async function installModuleMocks(page) {
             return store.config ? [clone(store.config)] : [];
         }
 
+        export async function getLiveEvents() {
+            return [];
+        }
+
         export async function getGames() {
             const store = loadStore();
             return [clone(store.game)];

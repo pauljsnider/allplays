@@ -6532,19 +6532,20 @@ describe('partial parent schedule team failures (#3021)', () => {
     }
   });
 
-  it('previews native parent children while the shared native staff loader is pending and reconciles staff', async () => {
+  it('previews native parent children while staff discovery is pending and reconciles staff', async () => {
     (globalThis as any).window.location.protocol = 'capacitor:';
     const nativeProfileLoader = vi.fn(async () => ({ parentOf: parentUser.parentOf }));
     let finishStaff!: (value: any) => void;
-    const nativeStaffTeamsLoader = vi.fn(() => new Promise<any>((resolve) => { finishStaff = resolve; }));
+    capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+    vi.mocked(getStaffTeams).mockReturnValueOnce(new Promise((resolve) => { finishStaff = resolve; }) as any);
     vi.mocked(getGames).mockResolvedValue([] as any);
     const onPartial = vi.fn();
     const pending = loadParentSchedule(parentUser, {
       hydrateDetails: false, expandStaffPlayers: false, previewParentChildren: true,
-      nativeProfileLoader, nativeStaffTeamsLoader, onPartial
+      nativeProfileLoader, onPartial
     });
     try {
-      await vi.waitFor(() => expect(nativeStaffTeamsLoader).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(getStaffTeams).toHaveBeenCalledTimes(1));
       expect(nativeProfileLoader).toHaveBeenCalledTimes(1);
       expect(loadProfileDocument).not.toHaveBeenCalled();
       expect(onPartial.mock.calls[0][0]).toMatchObject({ children: [expect.objectContaining({ playerId: 'p1' }), expect.objectContaining({ playerId: 'p2' })], staffTeams: [], isPartial: true });
@@ -6553,8 +6554,27 @@ describe('partial parent schedule team failures (#3021)', () => {
       const result = await pending;
       expect(result.staffTeams).toEqual([{ teamId: 'native-staff', teamName: 'Native Staff' }]);
       expect(result.isPartial).toBe(false);
-      expect(getStaffTeams).not.toHaveBeenCalled();
     }
+  });
+
+  it('caches native parent links without promoting them to staff scope', async () => {
+    (globalThis as any).window.location.protocol = 'capacitor:';
+    capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+    const nativeProfileLoader = vi.fn(async () => ({ parentOf: parentUser.parentOf }));
+    vi.mocked(getStaffTeams).mockResolvedValueOnce({ teams: [], isPartial: false } as any);
+    const scope = await loadParentScheduleScope(parentUser, { force: true, nativeProfileLoader });
+
+    expect(scope).toMatchObject({
+      children: [
+        expect.objectContaining({ teamId: 'team-1', playerId: 'p1', isLinkedParentChild: true }),
+        expect.objectContaining({ teamId: 'team-2', playerId: 'p2', isLinkedParentChild: true })
+      ],
+      staffTeams: [],
+      staffTeamsPartial: false,
+      isPartial: false
+    });
+    await expect(loadParentScheduleScope(parentUser)).resolves.toBe(scope);
+    expect(getStaffTeams).toHaveBeenCalledTimes(1);
   });
 
   it('keeps every preview and the final result incomplete when both staff discovery transports fail', async () => {

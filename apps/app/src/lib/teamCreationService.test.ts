@@ -4,7 +4,9 @@ import {
   clearAppDataCache,
   getParentScheduleScopeCacheKey,
   getTeamsSummaryBootstrapCacheKey,
-  loadCachedAppData
+  loadCachedAppData,
+  publicTeamsListingCachePrefix,
+  subscribeAppDataCacheClear
 } from './appDataCache';
 
 const legacyMocks = vi.hoisted(() => ({
@@ -113,6 +115,17 @@ describe('createTeamForApp', () => {
     expect(reloadOtherTeams).not.toHaveBeenCalled();
     expect(reloadCreatorScope).toHaveBeenCalledTimes(1);
     expect(reloadOtherScope).not.toHaveBeenCalled();
+  });
+
+  it('invalidates cached public team listings after creating a team', async () => {
+    const clearedPrefixes: string[] = [];
+    const unsubscribe = subscribeAppDataCacheClear((prefix) => clearedPrefixes.push(prefix));
+    try {
+      await createTeamForApp(user, { name: 'Austin Bats', sport: 'Baseball', isPublic: true });
+      expect(clearedPrefixes).toContain(publicTeamsListingCachePrefix);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('returns a non-blocking warning when the stat config write fails after team creation', async () => {

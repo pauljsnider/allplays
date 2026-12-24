@@ -6,9 +6,11 @@ import {
   getStatConfigPresetOptions
 } from './adapters/legacyTeamCreation';
 import {
+  clearAppDataCache,
   getParentScheduleScopeCacheKey,
   getTeamsSummaryBootstrapCacheKey,
-  invalidateCachedAppData
+  invalidateCachedAppData,
+  publicTeamsListingCachePrefix
 } from './appDataCache';
 import {
   configureDiamondTeam,
@@ -125,6 +127,7 @@ export async function createTeamForApp(user: AuthUser | null, input: CreateTeamF
 
   invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
   invalidateCachedAppData(getParentScheduleScopeCacheKey(user.uid));
+  clearAppDataCache(publicTeamsListingCachePrefix);
 
   let defaultStatConfigCreated = false;
   let defaultStatConfigError: string | null = null;

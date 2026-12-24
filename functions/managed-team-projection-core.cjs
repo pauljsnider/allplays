@@ -78,6 +78,8 @@ const MANAGED_TEAM_DOCUMENT_FIELDS = Object.freeze([
   'opportunityAvailability',
   'photoUrl',
   'photoPath',
+  'bannerUrl',
+  'bannerPath',
   'teamPhotoUrl',
   'logoUrl',
   'teamLogoUrl',

@@ -305,7 +305,7 @@ describe('homeService Teams bootstrap reuse', () => {
         expect(scheduleServiceMocks.loadParentSchedule).not.toHaveBeenCalled();
     });
 
-    it('shares one native profile and managed-team projection across Home schedule and chat', async () => {
+    it('shares the native profile but keeps chat team discovery separate from Home schedule', async () => {
         nativeRuntimeMocks.isNativeRuntime.mockReturnValue(true);
         const profile = { parentOf: [], coachOf: ['team-owned'] };
         const managedTeams = [{
@@ -320,12 +320,8 @@ describe('homeService Teams bootstrap reuse', () => {
             isPartial: false
         });
         scheduleServiceMocks.loadParentSchedule.mockImplementation(async (_authUser, options) => {
-            const [sharedProfile, sharedTeams] = await Promise.all([
-                options.nativeProfileLoader(),
-                options.nativeStaffTeamsLoader()
-            ]);
-            expect(sharedProfile).toBe(profile);
-            expect(sharedTeams.teams).toBe(managedTeams);
+            expect(await options.nativeProfileLoader()).toBe(profile);
+            expect(options).not.toHaveProperty('nativeStaffTeamsLoader');
             return {
                 children: [],
                 events: [],
@@ -962,11 +958,11 @@ describe('homeService Teams bootstrap reuse', () => {
         }
     });
 
-    it('shares one native profile and managed-team projection across My Teams chat and schedule scope', async () => {
+    it('shares the native profile but keeps parent-only chat teams out of My Teams staff discovery', async () => {
         nativeRuntimeMocks.isNativeRuntime.mockReturnValue(true);
-        const profile = { parentOf: [], coachOf: ['team-owned'] };
+        const profile = { parentOf: [{ teamId: 'team-parent', playerId: 'p1' }], coachOf: [] };
         const managedTeams = [{
-            id: 'team-owned',
+            id: 'team-parent',
             name: 'Vipers',
             chatAccessVerified: true,
             conversations: [{ id: 'team' }]
@@ -984,21 +980,17 @@ describe('homeService Teams bootstrap reuse', () => {
             expect(sharedProfile).toBe(profile);
             expect(sharedTeams.teams).toBe(managedTeams);
             return {
-                teams: [{ id: 'team-owned', name: 'Vipers', role: 'Coach', unreadCount: 0 }],
+                teams: [{ id: 'team-parent', name: 'Vipers', role: 'Parent', unreadCount: 0 }],
                 isPartial: false
             };
         });
         scheduleServiceMocks.loadParentScheduleScope.mockImplementation(async (_authUser, options) => {
-            const [sharedProfile, sharedTeams] = await Promise.all([
-                options.nativeProfileLoader(),
-                options.nativeStaffTeamsLoader()
-            ]);
-            expect(sharedProfile).toBe(profile);
-            expect(sharedTeams.teams).toBe(managedTeams);
+            expect(await options.nativeProfileLoader()).toBe(profile);
+            expect(options).not.toHaveProperty('nativeStaffTeamsLoader');
             return {
                 profile,
-                children: [],
-                staffTeams: [{ teamId: 'team-owned', teamName: 'Vipers' }],
+                children: [{ teamId: 'team-parent', teamName: 'Vipers', playerId: 'p1', playerName: 'Kid' }],
+                staffTeams: [],
                 staffTeamsPartial: false,
                 isPartial: false
             };
