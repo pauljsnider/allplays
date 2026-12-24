@@ -3,7 +3,7 @@
 # Claude Code Adapter
 
 `AGENTS.md` is the canonical repository contract. Follow it in full, including
-the exact-head `external-claim`/PaulBot handoff and the CI trust boundaries.
+the exact-head `external-claim`/maintainer handoff and the CI trust boundaries.
 
 - Subdirectory contracts live in `apps/app/AGENTS.md`, `functions/AGENTS.md`,
   and `services/chatgpt-mcp/AGENTS.md` (each paired with a `@AGENTS.md`
@@ -21,4 +21,4 @@ the exact-head `external-claim`/PaulBot handoff and the CI trust boundaries.
   unless the user explicitly assigns that ownership and the canonical handoff
   steps have been satisfied.
 - Before reporting completion, state the exact validation run and distinguish
-  local producer completion from PaulBot landing completion.
+  local producer completion from maintainer landing completion.

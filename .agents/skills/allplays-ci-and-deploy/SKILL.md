@@ -24,7 +24,7 @@ The GitHub Actions graph is a security boundary, not workflow ceremony. Preserve
    - Never use `pull_request_target`, add OIDC/secrets to PR-code jobs, execute downloaded artifact code inside a privileged job, or allow ordinary PR pushes/labels to deploy Firebase previews.
    - `pr-preview.yml` requires an explicit dispatch for a ready same-repository PR and exact current head SHA after `pr-integration` passes.
 3. **Production deploy serialization & fail-closed order (`deploy-prod.yml`):**
-   - Verifies exact-head reusable PR validation (or fallback checks), builds a commit-bound artifact, validates the handoff before OIDC, deploys changed rules/indexes first (fail-closed), deploys Hosting/Functions, publishes GitHub Pages behind Firebase, and records the complete exact-SHA release marker only when all enabled components succeed.
+   - Requires fresh production tests and regression checks, builds a commit-bound artifact, validates the handoff before OIDC, deploys changed rules/indexes first (fail-closed), deploys Hosting/Functions, publishes GitHub Pages behind Firebase, and records the complete exact-SHA release marker only when all enabled components succeed.
 4. **Action pinning & least privilege:**
    - Every third-party `uses:` action MUST be pinned to a full 40-char commit SHA (never mutable tags).
    - Keep `persist-credentials: false` on checkouts and minimal job `permissions:`.
@@ -53,6 +53,10 @@ npx vitest run \
   tests/unit/pages-deploy-artifact.test.js \
   --reporter=verbose
 ```
+
+## Additional checks
+
+Reproduce the first failure at the current SHA. Separate deterministic failures from infrastructure errors and retry only with new evidence. Treat a failed or incomplete production release as undeployed. Diagnose partial activation before retrying and never use a dependent merge to trigger recovery.
 
 ## References
 

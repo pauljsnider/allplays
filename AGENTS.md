@@ -32,7 +32,7 @@ Read the relevant reference before a broad change:
 - `docs/codebase/INTEGRATIONS.md`: Firebase, Stripe, Resend, MCP, native, and CI.
 - `docs/codebase/TESTING.md`: local test matrix and the complete CI/deploy graph.
 - `docs/codebase/CONCERNS.md`: fragile areas and known architecture risks.
-- `docs/landing-process.md`: external ownership and PaulBot landing handoff.
+- `docs/landing-process.md`: external ownership and maintainer landing handoff.
 - `docs/agent-skills-architecture.md`: cross-agent skills system and authoring SOP.
 
 ## Source Ownership
@@ -171,8 +171,7 @@ heads skip heavy jobs. Ownership labels do not restart CI.
 5. `app-github-pages.yml` is manual validation only. Pages publication is
    serialized inside `deploy-prod.yml` behind the exact-SHA Firebase release.
 
-After merge, `deploy-prod.yml` verifies reusable exact-head PR validation or
-runs fallback checks, builds a commit-bound artifact, and obtains production
+After merge, `deploy-prod.yml` runs fresh tests and regression checks, builds a commit-bound artifact, and obtains production
 credentials only in the protected deploy job. Changed rules/indexes precede
 application components and fail closed. Firebase and Pages must succeed before
 the complete exact-SHA release marker is recorded.
@@ -189,10 +188,10 @@ Canceled runs on an obsolete SHA are expected. Always bind review, checks, and
 remediation to the current PR head. A green result for an older commit is not
 evidence for a newer one.
 
-## External Ownership and PaulBot Handoff
+## External Ownership and Maintainer Handoff
 
-PaulBot is the landing controller; coding sessions are producers.
-Treat “ready for review” as the controller handoff event.
+A designated maintainer owns landing. Coding sessions need explicit delegation.
+Treat “ready for review” as the maintainer handoff event.
 Landing latency starts at the latest ready exact head, not when an early draft
 was opened.
 
@@ -204,22 +203,22 @@ was opened.
    PR title/body/evidence, push the final commit, and verify the exact remote
    head SHA.
 4. Mark ready and remove `external-claim` only when that exact head is frozen.
-   This is the controller handoff and the start of landing latency.
+   This is the maintainer handoff and the start of landing latency.
 5. After handoff, do not push, amend, force-push, rebase, merge, toggle
-   auto-merge, or launch a competing remediation session. PaulBot owns review,
+   auto-merge, or launch a competing remediation session. The maintainer owns review,
    branch update, required checks, and merge.
 6. Before handoff, the current producer may restore `external-claim` when code
    must change, then make a new commit, rerun focused validation, and perform a
    new exact-head handoff. After handoff, an external coding session must not
-   restore the label or reclaim remediation merely because PaulBot found an
+   restore the label or reclaim remediation merely because the maintainer found an
    issue. Only an explicit operator-requested ownership transfer may return the
-   PR to an external producer; otherwise PaulBot remains the sole writer.
+   PR to an external producer; otherwise the maintainer remains the sole writer.
 
-`external-claim` is controller ownership metadata, not a CI trigger. PR
+`external-claim` is ownership metadata, not a CI trigger. PR
 workflows run on code-head lifecycle events and must not restart or cancel for
-label churn. At handoff PaulBot consumes the frozen exact head's existing
+label churn. At handoff the maintainer consumes the frozen exact head's existing
 results; if applicable current-head checks are missing or canceled, the
-controller narrowly wakes or reruns them.
+maintainer investigates or reruns them.
 
 Amazon Q review is also commit-specific. A subsequent push does not
 automatically repeat Q's GitHub review; request `/q review` on the new frozen
@@ -262,7 +261,7 @@ linked checklists. See `docs/agent-skills-architecture.md` for the full catalog.
 - `allplays-mcp-tools` — ChatGPT tools and OAuth
 - `allplays-verify-change` — test selection and builds
 - `allplays-ci-and-deploy` — Actions, preview and release
-- `allplays-pr-handoff` — `external-claim` and PaulBot handoff
+- `allplays-pr-handoff` — `external-claim` and maintainer handoff
 - `allplays-code-review` — exact-head review
 
 <!-- END OF AGENTS.md -->

@@ -45,7 +45,7 @@ describe('fast PR closeout workflow contracts', () => {
     });
 
     it('defines ready-for-review as an exact-head producer handoff', () => {
-        expect(agents).toContain('Treat “ready for review” as the controller handoff event.');
+        expect(agents).toContain('Treat “ready for review” as the maintainer handoff event.');
         expect(agents).toContain('Landing latency starts at the');
         expect(agents).toContain('latest ready exact head');
     });

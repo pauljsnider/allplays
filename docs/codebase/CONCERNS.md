@@ -11,7 +11,7 @@ a production incident. Churn observations use repository history available on
 | High | Legacy/React/native contract drift | `js/`, `apps/app/src/lib/adapters/`, parallel services | A field or policy works on one surface and fails on another | Search and test every producer/consumer before changing a contract |
 | High | Very large authorization/data/backend files | `firestore.rules` ~4.1k lines, `js/db.js` ~9.9k, `functions/index.js` ~14.8k | Wide blast radius and slow review | Extract tested helpers incrementally; avoid unrelated edits |
 | High | Privileged CI depends on exact trust boundaries | Preview pair and `deploy-prod.yml` | A careless workflow simplification can execute untrusted input with cloud access | Preserve permissions, pinned actions, artifact validation, exact SHA, and OIDC ordering |
-| High | Landing behavior spans repo policy and external PaulBot controller | `docs/landing-process.md`, workflow triggers | Label/check state can stall if controller and docs diverge | Make controller observations explicit and validate exact-head transitions |
+| High | Landing behavior spans repo policy and the designated maintainer | `docs/landing-process.md`, workflow triggers | Label/check state can stall if controller and docs diverge | Make controller observations explicit and validate exact-head transitions |
 | Medium | Configuration inventory is fragmented | No `.env.example`; config spread across README, runbooks, functions, workflows | Missed variables and unsafe local/production assumptions | Add an integration-owned config inventory without secret values |
 | Medium | No numeric repository-wide coverage gate | Test configs and package scripts | Green suites can miss an unlisted contract path | Use risk-based regressions and maintain the feature coverage map |
 
@@ -76,8 +76,8 @@ The repository owner delegated these decisions on 2026-07-25:
 2. The unreferenced Angular/alternate-Functions prototype is removed rather
    than maintained as a second apparent implementation.
 3. npm and `package-lock.json` are the only package-manager contract.
-4. `external-claim` remains controller ownership metadata. Label changes do not
-   trigger CI; PaulBot consumes or narrowly restores applicable checks for the
+4. `external-claim` remains ownership metadata. Label changes do not
+   trigger CI; the maintainer consumes or narrowly restores applicable checks for the
    frozen exact head.
 
 ## 7) Intent-vs-Reality Divergences
@@ -85,9 +85,9 @@ The repository owner delegated these decisions on 2026-07-25:
 - Older agent instructions placed React helper tests in root `tests/unit`, but
   the active app has a large co-located `apps/app/src/**/*.test.ts(x)` suite and
   CI runs it separately. `AGENTS.md` now reflects the implementation.
-- Landing ownership is controller state while CI is repository state. This is
+- Landing ownership is assigned by the maintainer while CI is repository state. This is
   intentional: PR workflows observe code-head events, not label churn, and
-  PaulBot binds handoff decisions to the exact head SHA.
+  the maintainer binds handoff decisions to the exact head SHA.
 
 ## 8) Evidence
 

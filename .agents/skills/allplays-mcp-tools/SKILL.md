@@ -43,6 +43,10 @@ npx vitest run \
   --reporter=verbose
 ```
 
+## Additional checks
+
+For private schedule queries, resolve exact current-question team and player targets before loading. Fall back to launcher scope only for omitted targets. Check first-name ambiguity across active and unavailable players. Filter before limiting. Require completion, truncation and absenceConfirmed evidence, including external calendar failures. In tests/unit/app-private-ai-service.test.js and tests/unit/chatgpt-mcp-core.test.js cover full stored names, planner omissions, unrelated earlier events and partial empty reads.
+
 ## References
 
 - [MCP Instructions](../../../services/chatgpt-mcp/AGENTS.md)

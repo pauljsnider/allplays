@@ -1,27 +1,20 @@
 # ALL PLAYS landing process
 
-ALL PLAYS supports concurrent work by humans, Codex sessions, and PaulBot while
-serializing the expensive final integration step.
-
 ## Ownership
 
-`external-claim` is controller ownership metadata.
+`external-claim` is ownership metadata. Record one designated maintainer
+and the current head SHA at handoff. If ownership is unclear, stop before
+writing. No agent gains merge or remediation permission from a label.
 
-1. Add `external-claim` to an issue and its pull request before working from a
-   machine or agent session outside PaulBot.
-2. Keep the label while commits and review fixes are still being pushed.
-3. Remove `external-claim` only when the head is ready to freeze and land.
-4. PaulBot then applies `paulbot-automerge`, updates at most one landing branch
-   against `master`, completes the current-head review, waits for required
-   checks, and merges it.
-
-Do not push additional commits after handing a pull request to the landing
-worker. Before handoff, the current producer may restore `external-claim` when
-more development is necessary. After handoff, a Codex, Claude, Q, or human
-coding session must not restore the label or reclaim remediation in response to
-a PaulBot finding. Only an explicit operator-requested ownership transfer may
-return the pull request to an external producer; otherwise PaulBot remains the
-sole writer through review, remediation, checks, and merge.
+1. Claim the issue and PR before external work. Keep the PR in draft while editing.
+2. Verify a clean tree, focused tests, complete scope and evidence, and the exact
+   pushed head. Mark ready and remove the claim only with authorization.
+3. The producer must not restore the label or reclaim remediation without an
+   explicit operator-requested ownership transfer. Never amend or force-push
+   a handed-off head. Make a new commit and repeat validation after a transfer.
+4. The designated maintainer checks open reviews, current required checks and
+   branch protection before an authorized merge. Record the merge SHA and verify
+   deployment, its release marker and post-deploy smoke separately.
 
 ## CI stages
 
@@ -41,11 +34,8 @@ sole writer through review, remediation, checks, and merge.
   `app-github-pages.yml` is manual validation only.
 
 The stable aggregate contexts `mobile-build` and `preview-smoke` preserve
-branch-protection signals across path-filtered jobs. When `external-claim` is
-removed, PaulBot consumes the existing results for the frozen exact head. If an
-applicable current-head check is missing or canceled, the controller narrowly
-wakes or reruns that check. `paulbot-review-gate` and the PaulBot mutation gate
-prevent a claimed PR from entering automated landing.
+branch-protection signals across path-filtered jobs. Investigate missing or
+canceled checks on the exact head before rerunning only the affected jobs.
 
 ## Pull request sizing
 

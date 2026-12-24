@@ -138,9 +138,7 @@ describe("Diamond scorebook CI contract", () => {
         "Run Diamond scorebook acceptance gate",
       ),
     ).toBe("npm run test:diamond:ci");
-    expect(production.jobs["unit-tests"].if).toContain(
-      "reuse_pr_validation != 'true'",
-    );
+    expect(production.jobs["unit-tests"].if).toBeUndefined();
   });
 
   it("wires one default-dark Diamond UI variable through every web and Capacitor artifact", () => {

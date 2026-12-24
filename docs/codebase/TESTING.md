@@ -162,7 +162,7 @@ serialized behind the exact-SHA Firebase release.
 
 - Outside writers keep `external-claim` while developing and freeze the final
   exact SHA before ready-state handoff.
-- PaulBot owns post-handoff current-head review, at most one landing-branch
+- The maintainer owns post-handoff current-head review, at most one landing-branch
   update, required checks, and merge.
 - Obsolete-SHA checks may be canceled by workflow concurrency. This is normal;
   a canceled old run is not a current-head failure.
@@ -170,16 +170,16 @@ serialized behind the exact-SHA Firebase release.
   newer SHA.
 - Amazon Q GitHub review does not automatically repeat after a push. Request
   `/q review` if the changed frozen head requires Q review.
-- `external-claim` is controller metadata; applicable workflows deliberately
+- `external-claim` is ownership metadata; applicable workflows deliberately
   do not listen for label changes. Handoff consumes the frozen head's existing
-  results. If a current-head check is missing or canceled, confirm PaulBot
+  results. If a current-head check is missing or canceled, confirm the maintainer
   narrowly woke or reran that check before waiting.
 
 ## 7) Post-Merge and Production CI
 
 `deploy-prod.yml` runs on `master` push or manual dispatch:
 
-1. Exact-head successful PR validation is verified for reuse, or root/rules/Functions tests and focused regression smoke run as a fallback.
+1. Root, rules, Functions and regression checks run on the production commit. A specification-only push also requires a successful previous release matching its base.
 2. A credential-free job builds the app and exact-commit deploy handoff.
 3. It detects rules, indexes, Storage, and backfill changes.
 4. The protected deploy job validates the handoff before OIDC.

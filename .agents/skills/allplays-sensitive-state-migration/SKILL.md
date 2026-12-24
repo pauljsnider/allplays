@@ -39,6 +39,10 @@ npx vitest run \
   --reporter=verbose
 ```
 
+## Additional checks
+
+Test each alias as the sole historical field, including nested arrays, and prove detection, private copy and scrub independently. Deploy compatible producers and webhook consumers before backfill and block publication on incomplete migration.
+
 ## References
 
 - [Sensitive-State Relocation, Backfill & Scrub Checklist](references/backfill-and-scrub-checklist.md)

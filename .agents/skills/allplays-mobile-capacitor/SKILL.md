@@ -44,6 +44,10 @@ node scripts/verify-native-web-auth-iam.mjs
 npm run store:play:validate
 ```
 
+## Additional checks
+
+Verify native redirects, image return values and provider links against shared web contracts. Confirm binary version, supported installed callers and release checks before handing off signing. Keep operator credentials and account-specific publishing procedures outside this repository.
+
 ## References
 
 - [React/Capacitor App Instructions](../../../apps/app/AGENTS.md)

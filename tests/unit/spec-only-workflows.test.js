@@ -38,10 +38,12 @@ describe('spec-only workflow routing', () => {
         expect(integrationSource).toContain('Spec-only integration jobs were not intentionally skipped');
     });
 
-    it('records a typed no-op release only after reusable exact-head validation', () => {
+    it('records a typed no-op release only after fresh validation of the push', () => {
         const noop = deploy.jobs['release-noop-marker'];
         expect(noop.needs).toEqual(['validation-source', 'production-validation-gate']);
-        expect(noop.if).toContain("reuse_pr_validation == 'true'");
+        expect(noop.if).toContain("needs.production-validation-gate.result == 'success'");
+        expect(deploySource).toContain('--base-sha "$BASE_SHA"');
+        expect(deploySource).toContain('git merge-base --is-ancestor "$BASE_SHA" "$GITHUB_SHA"');
         expect(noop.if).toContain("change_impact == 'spec-only'");
         expect(deploySource).toContain('environment:"production-artifact"');
         expect(deploySource).toContain('release_kind:"no-op"');

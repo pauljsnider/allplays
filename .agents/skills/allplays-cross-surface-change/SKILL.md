@@ -47,6 +47,10 @@ npm --prefix apps/app run test:ci
 npm run app:build
 ```
 
+## Additional checks
+
+Trace producers, adapters and consumers before sequencing changes. Ship cache keys with their semantic changes. Test popup, redirect fallback and completion, email, native and verification handoffs with the same validated next destination. For partial reads, retry bounded empty results, preserve the last complete state and surface retryable errors. Never cache partial nonempty data as complete. Cover recovery, repeated failure, true emptiness and later expansion in dashboard-team-load tests.
+
 ## References
 
 - [Architecture](../../../docs/codebase/ARCHITECTURE.md)

@@ -40,7 +40,7 @@ describe('agent guidance', () => {
         expect(existsSync('firebase/functions/src')).toBe(false);
         expect(existsSync('firebase/firebase.json')).toBe(false);
         expect(existsSync('apps/app/pnpm-lock.yaml')).toBe(false);
-        expect(landing).toContain('controller ownership metadata');
+        expect(landing).toContain('ownership metadata');
         expect(landing).toContain('does not launch, cancel, or replace CI');
         expect(landing).toContain('must not restore the label or reclaim remediation');
         expect(landing).toContain('explicit operator-requested ownership transfer');
@@ -53,7 +53,8 @@ describe('agent guidance', () => {
 
         expect(claude).toMatch(/^@AGENTS\.md/m);
         expect(agents).toContain('external-claim');
-        expect(agents).toContain('PaulBot');
+        expect(agents).toContain('A designated maintainer owns landing');
+        expect(agents + claude).not.toMatch(/paulbot/i);
         expect(agents).toContain('deploy-preview-trusted.yml');
         expect(agents).toContain('deploy-prod.yml');
         expect(agents).toContain('mobile-build');
@@ -74,7 +75,7 @@ describe('agent guidance', () => {
         expect(rules).toContain('[ACTIONABLE:P0]');
         expect(rules).toContain('[NO-ACTION]');
         expect(rules).toContain('review-only by default');
-        expect(rules).toContain('PaulBot is the sole landing writer');
+        expect(rules).toContain('the designated maintainer is the sole landing writer');
     });
 
     it('provides all seven evidence-backed codebase references', () => {

@@ -38,6 +38,7 @@ describe('production release provenance', () => {
         expect(selectNoopReleaseBaseline({
             repository: 'pauljsnider/allplays',
             currentRunId: 200,
+            baseSha: releaseSha,
             workflowRuns: { workflow_runs: [{
                 id: 199,
                 status: 'completed',
@@ -60,10 +61,20 @@ describe('production release provenance', () => {
         })).toEqual({ deploymentId: 9, artifactSha });
     });
 
+    it.each([undefined, 'd'.repeat(40)])('rejects a missing or different push base %s', (baseSha) => {
+        expect(() => selectNoopReleaseBaseline({
+            currentRunId: 200, baseSha,
+            workflowRuns: { workflow_runs: [{ id: 199, status: 'completed', conclusion: 'success', head_sha: releaseSha }] },
+            artifactDeployments: [artifactDeployment(9, artifactSha)],
+            statusesByDeployment: { 9: [{ state: 'success' }] }
+        })).toThrow('classified push base');
+    });
+
     it('blocks a no-op after the latest prior production run failed', () => {
         expect(() => selectNoopReleaseBaseline({
             repository: 'pauljsnider/allplays',
             currentRunId: 200,
+            baseSha: releaseSha,
             workflowRuns: { workflow_runs: [{
                 id: 199,
                 status: 'completed',

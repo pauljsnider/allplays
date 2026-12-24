@@ -85,7 +85,7 @@ it must not become an application-data bypass.
 | Sanitized structured logging | `apps/app/src/lib/logger.ts` | Preserve diagnostic context without tokens or PII |
 | Stable aggregate CI job | `mobile-build.yml`, `preview-smoke.yml` | Give branch protection one context despite path-filtered subjobs |
 | Build-then-trust handoff | preview and production workflow pairs | Keep PR code credential-free and bind deployment to verified input |
-| Exact-head controller handoff | `docs/landing-process.md`, `AGENTS.md` | Prevent concurrent producer/remediator/merger writes |
+| Exact-head maintainer handoff | `docs/landing-process.md`, `AGENTS.md` | Prevent concurrent producer/remediator/merger writes |
 
 ## 5) Deployment and Trust Flow
 
@@ -122,8 +122,8 @@ inside the credentialed job.
 - Rules, runtime config, staging scripts, and deploy workflows form one security
   system; changing any one without its consumers can cause either outages or
   privilege regressions.
-- Landing ownership is external controller state. It intentionally does not
-  alter CI triggers, so correctness depends on PaulBot honoring the claim and
+- Landing ownership is maintainer responsibility. It intentionally does not
+  alter CI triggers, so correctness depends on the maintainer honoring the claim and
   binding every decision to the frozen exact SHA.
 
 ## 7) Evidence

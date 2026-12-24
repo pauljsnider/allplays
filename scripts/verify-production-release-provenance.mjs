@@ -40,6 +40,7 @@ export function selectLatestSuccessfulArtifact(deployments, statusesByDeployment
 export function selectNoopReleaseBaseline({
     repository,
     currentRunId,
+    baseSha,
     workflowRuns,
     releaseDeployments,
     artifactDeployments,
@@ -54,6 +55,9 @@ export function selectNoopReleaseBaseline({
         throw new Error('The latest prior production run did not complete successfully.');
     }
 
+    if (priorRun.head_sha !== baseSha) {
+        throw new Error('The latest production run does not match the classified push base.');
+    }
     const expectedLogUrl = `https://github.com/${repository}/actions/runs/${priorRun.id}`;
     const priorRelease = (Array.isArray(releaseDeployments) ? releaseDeployments : []).find((deployment) => {
         const payload = deployment?.payload;
@@ -159,6 +163,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     } else if (args.mode === 'noop-baseline') {
         result = selectNoopReleaseBaseline({
             repository: args.repository,
+            baseSha: args['base-sha'],
             currentRunId: Number(args['current-run-id']),
             workflowRuns: readJson(args['workflow-runs']),
             releaseDeployments: readJson(args['release-deployments']),

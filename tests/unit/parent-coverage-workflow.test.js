@@ -33,7 +33,7 @@ describe('parent coverage workflow trust boundary', () => {
         const validation = workflow.jobs['run-contract'].steps.find(
             (step) => step.name === 'Validate immutable request'
         ).run;
-        expect(validation).toContain('^paulbot/parent-coverage-census-[0-9]{8}$');
+        expect(validation).toContain('^maintenance/parent-coverage-census-[0-9]{8}$');
         expect(validation).toContain('[[ "$ref_sha" == "$CONTRACT_SHA" ]]');
         expect(validation).toContain("[[ \"$(jq -r '.parents | length' <<<\"$commit_json\")\" == \"1\" ]]");
         expect(validation).toContain("[[ \"$(jq -r '.files | length' <<<\"$commit_json\")\" == \"1\" ]]");

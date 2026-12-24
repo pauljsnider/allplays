@@ -35,7 +35,7 @@ ALL PLAYS has no repository-wide numeric coverage threshold; green runs do not p
 2. **Run focused tests first** during iteration, then run the full applicable suite(s) before final commit.
 3. **Prefer fast `readFileSync` contract tests** for static HTML structure checks when a browser is unnecessary; use `assertPageBootsWithoutFatalErrors` and `tests/smoke/page-registry.js` for public legacy pages.
 4. **Check curated coverage map** when adding or moving shipped HTML pages, React routes, or exported Functions (`npm run test:coverage-map`).
-5. **Report exact commands and results** in the PR body and distinguish local producer validation from PaulBot landing completion.
+5. **Report exact commands and results** in the PR body and distinguish local producer validation from maintainer landing completion.
 
 ## Core Verification Commands
 
@@ -59,6 +59,10 @@ npm run test:smoke:team-fallback
 npm run test:invitations:browser
 npm run test:coverage-map
 ```
+
+## Additional checks
+
+Choose focused regressions for each changed boundary before broader tests. Exercise partial and uncertain outcomes, stale identity, retry and failure-stage reporting. Run React tests through the app configuration. Check browser stubs against named exports, collect page errors before UI assertions and match module URLs independently of cache versions.
 
 ## References
 

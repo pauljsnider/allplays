@@ -8,7 +8,7 @@ ALL PLAYS separates agent context into four layers so always-on instructions sta
 
 | Layer | Location | Loading Mode | Purpose | Size Budget |
 | --- | --- | --- | --- | --- |
-| **1. Always-On Rules** | `AGENTS.md`, nested `*/AGENTS.md`, `CLAUDE.md` shims, `.agents/rules/*.md` | Loaded automatically at session start or directory entry | Universal facts, commands, source boundaries, PaulBot handoff, skill index | Root `AGENTS.md` ≤ 14 KiB; root + deepest nested ≤ 20 KiB (Codex hard cap is 32 KiB) |
+| **1. Always-On Rules** | `AGENTS.md`, nested `*/AGENTS.md`, `CLAUDE.md` shims, `.agents/rules/*.md` | Loaded automatically at session start or directory entry | Universal facts, commands, source boundaries, maintainer handoff, skill index | Root `AGENTS.md` ≤ 14 KiB; root + deepest nested ≤ 20 KiB (Codex hard cap is 32 KiB) |
 | **2. On-Demand Skills** | `.agents/skills/<name>/SKILL.md` (canonical) + `.claude/skills/<name>` (symlink bridge) | Progressive disclosure: `name` + `description` at startup; full `SKILL.md` body only on match/invocation | Repeatable multi-step procedures, high-risk safety checklists, domain workflows | Each `SKILL.md` ≤ 500 lines; combined startup metadata < 5,000 chars |
 | **3. Deep References** | `docs/codebase/*.md`, `docs/*-runbook.md`, `docs/landing-process.md`, optional skill `references/` | Read on demand when linked from a skill or task | Architecture evidence, CI topology, runbooks, threat models | Unbounded; never copy-pasted into `AGENTS.md` |
 | **4. Automated Enforcement** | `tests/unit/agent-guidance.test.js`, `tests/unit/agent-skills.test.js`, `tests/unit/agent-skills-contract.test.js`, domain contract tests | Runs in `pr-fast.yml` (`unit-tests`) on every code/agent PR | Verifies frontmatter spec, symlinks, byte budgets, link integrity, and safety invariants | Fast deterministic Node/Vitest checks |
@@ -16,7 +16,7 @@ ALL PLAYS separates agent context into four layers so always-on instructions sta
 ### Decision Tree: Where Does New Guidance Belong?
 
 1. **Must never be violated, even if an agent forgets?** Add a deterministic Vitest contract, Firebase Emulator rule test, or CI guard. Markdown guides behavior; tests enforce it.
-2. **Universal repository fact true for >70% of tasks** (runtime, package manager, core commands, PaulBot handoff)? Put a concise rule in root `AGENTS.md`.
+2. **Universal repository fact true for >70% of tasks** (runtime, package manager, core commands, maintainer handoff)? Put a concise rule in root `AGENTS.md`.
 3. **Sub-package convention** (`apps/app/`, `functions/`, `services/chatgpt-mcp/`)? Put it in that directory's `AGENTS.md` (with a thin `CLAUDE.md` `@AGENTS.md` shim and an Antigravity `.agents/rules/*.md` glob pointer).
 4. **Specialized workflow, migration checklist, or post-mortem regression playbook** (rules rollouts, image uploads, Stripe mutations, sensitive-state backfills, CI/deploy edits)? Put it in the owning `.agents/skills/<name>/SKILL.md` (never append another wall of prose to root `AGENTS.md`).
 5. **Long factual inventory or runbook?** Put it in `docs/` (or `references/` inside a skill) and link to it from the skill.
@@ -56,8 +56,8 @@ Every skill listed here MUST exist under `.agents/skills/<name>/SKILL.md`, be sy
 | `allplays-mcp-tools` | Runtime Surfaces | `services/chatgpt-mcp/` read tools and 46 app-confirmed write-review-request tools, `writeCatalog.json` dual-copy parity, user-credentialed Firestore REST, isolated OAuth grant store | `tests/unit/chatgpt-mcp-*.test.js`, `services/chatgpt-mcp/WRITE_WORKFLOWS.md` |
 | `allplays-verify-change` | Verification & Ops | Change-to-Test Matrix execution: focused Vitest, emulator rules, Playwright smoke, `test:invitations:browser`, app build/bundle size, coverage map | `docs/codebase/TESTING.md`, `npm run test:coverage-map` |
 | `allplays-ci-and-deploy` | Verification & Ops | `.github/workflows/` and `scripts/` edits: untrusted vs. trusted preview OIDC boundary, SHA-pinned actions, `deploy-prod.yml` exact-SHA provenance, CI failure triage | `tests/unit/pr-ci-consolidation.test.js`, `tests/unit/preview-smoke-workflow.test.js`, `tests/unit/pr-fast-closeout-workflow.test.js` |
-| `allplays-pr-handoff` | Verification & Ops | Exact-head `external-claim` lifecycle, PR sizing (<500 lines / <20 files), PR evidence template, freezing head for PaulBot handoff, post-handoff hands-off discipline | `docs/landing-process.md`, `tests/unit/agent-guidance.test.js` |
-| `allplays-code-review` | Verification & Ops | Cross-agent exact-head code review using `[ACTIONABLE:P0-P3]` / `[NO-ACTION]` findings, PaulBot-safe review-only discipline, and high-risk area checklist | `.amazonq/rules/allplays.md`, `docs/codebase/CONCERNS.md` |
+| `allplays-pr-handoff` | Verification & Ops | Exact-head `external-claim` lifecycle, PR sizing (<500 lines / <20 files), PR evidence template, freezing head for maintainer handoff, post-handoff hands-off discipline | `docs/landing-process.md`, `tests/unit/agent-guidance.test.js` |
+| `allplays-code-review` | Verification & Ops | Cross-agent exact-head code review using `[ACTIONABLE:P0-P3]` / `[NO-ACTION]` findings, portable review-only discipline, and high-risk area checklist | `.amazonq/rules/allplays.md`, `docs/codebase/CONCERNS.md` |
 
 ## 4. Skill Authoring Standard (`agentskills.io`)
 

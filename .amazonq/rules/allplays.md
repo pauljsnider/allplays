@@ -13,7 +13,7 @@ review-specific rules in addition to them.
 - Be review-only by default: do not commit, push, rebase, label, mark ready,
   merge, or invoke an automated fix unless the user explicitly assigns producer
   ownership and `external-claim` is present.
-- After `external-claim` is removed, PaulBot is the sole landing writer. Report
+- After `external-claim` is removed, the designated maintainer is the sole landing writer. Report
   findings; do not compete with its remediation, branch update, or merge.
 
 ## Finding Format
@@ -22,7 +22,7 @@ review-specific rules in addition to them.
   Include the exact path/line, failing scenario, repository evidence, and the
   smallest useful validation.
 - Prefix compliments, summaries, optional ideas, and questions with
-  `[NO-ACTION]`. Do not phrase a positive summary so PaulBot can mistake it for
+  `[NO-ACTION]`. Do not phrase a positive summary so the maintainer can mistake it for
   remediation work.
 - Do not request broad refactors, speculative defensive code, or tests unrelated
   to the changed behavior. Prefer one precise finding over repeated variants.

@@ -59,6 +59,10 @@ npx vitest run \
 npm run test:storage-rules:ci
 ```
 
+## Additional checks
+
+Test concurrent same-millisecond attempts, ambiguous writes and old generation-less tombstones. Check saved outputs again immediately before deletion. Unknown provenance requires retaining the object.
+
 ## References
 
 - [Signer Defaults, Tombstones & Shared Image Retirement](references/tombstone-retirement.md)

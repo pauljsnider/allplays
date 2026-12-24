@@ -28,6 +28,7 @@ describe('shared skill portability', () => {
             expect(metadata.compatibility.length).toBeLessThanOrEqual(500);
         }
         expect(body).not.toContain('{baseDir}');
+        expect(raw).not.toMatch(/paulbot|openclaw|\/Users\/|~\/\.ssh|BEGIN .*PRIVATE KEY/i);
     });
 
     it.each(Object.entries(checklists))('links the %s checklists from their canonical skill', (name, files) => {

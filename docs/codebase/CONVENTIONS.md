@@ -87,7 +87,7 @@ lint can reveal pre-existing issues beyond the changed files.
 - Commit messages are short, imperative, and sentence-case.
 - Prefer fewer than 500 changed lines and 20 files per PR.
 - Keep `external-claim` while code or review fixes are being pushed.
-- The ready exact head is a freeze/handoff to PaulBot. Reclaim before any later
+- The ready exact head is a freeze/handoff to the maintainer. Require an explicit ownership transfer before any later
   commit and never amend or force-push a handed-off SHA.
 
 ## 7) Evidence

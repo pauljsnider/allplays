@@ -3,14 +3,14 @@ name: allplays-pr-handoff
 description: Use when preparing an ALL PLAYS PR, updating its scope or evidence, managing external-claim, or deciding who can push or remediate after handoff.
 ---
 
-# ALL PLAYS PR Handoff & PaulBot Ownership
+# ALL PLAYS PR Handoff & Landing Ownership
 
-PaulBot is the automated landing controller; coding agents and humans are producers. Treat "ready for review" as the exact-head controller handoff event.
+A designated maintainer owns landing; coding agents and humans are producers. Treat "ready for review" as the exact-head maintainer handoff event.
 
 ## When to Use
 
 - Opening or updating a pull request in `pauljsnider/allplays`.
-- Preparing a frozen commit head for handoff to PaulBot.
+- Preparing a frozen commit head for handoff to the maintainer.
 - Deciding whether a coding session is allowed to push commits, edit labels, or remediate a finding on an existing PR.
 
 ## Hard Invariants
@@ -21,8 +21,8 @@ PaulBot is the automated landing controller; coding agents and humans are produc
    - Run the required local validation for the changed surfaces (load `allplays-verify-change`).
    - Complete the PR title, body, and evidence (change/why summary, exact tests run, affected pages/routes, manual steps, and screenshots/clips for visible UI changes).
    - Push the final commit and verify the exact remote head SHA.
-3. **Hands-off after handoff:** Once marked ready and `external-claim` is removed, **do not** push, amend, force-push, rebase, merge, toggle auto-merge, or launch a competing remediation session. PaulBot is the sole writer for review, branch update, required checks, and merge.
-4. **No unilateral reclaim after handoff:** Before handoff, the current producer may restore `external-claim` when more edits are needed. **After handoff**, an external coding session must not restore `external-claim` or reclaim remediation merely because PaulBot found an issue; only an explicit operator-requested ownership transfer may return the PR to an external producer.
+3. **Hands-off after handoff:** Once marked ready and `external-claim` is removed, **do not** push, amend, force-push, rebase, merge, toggle auto-merge, or launch a competing remediation session. The maintainer is the sole writer for review, branch update, required checks, and merge.
+4. **No unilateral reclaim after handoff:** Before handoff, the current producer may restore `external-claim` when more edits are needed. **After handoff**, an external coding session must not restore `external-claim` or reclaim remediation merely because the maintainer found an issue; only an explicit operator-requested ownership transfer may return the PR to an external producer.
 5. **PR sizing & commits:**
    - Use short, imperative, sentence-case commit messages. Never amend a handed-off head.
    - Prefer PRs below **500 changed lines** and **20 changed files**; split larger features into independently testable slices or explain explicitly why a slice cannot be split.
@@ -39,7 +39,11 @@ PaulBot is the automated landing controller; coding agents and humans are produc
    - **Validation Run** (exact commands + pass/fail results)
    - **Manual Verification / Screenshots** (if UI-visible)
 4. Push branch and confirm remote SHA matches `git rev-parse HEAD`.
-5. Only when authorized to hand off: mark PR ready and remove `external-claim`. Distinguish local producer completion from PaulBot landing completion when reporting back to the user.
+5. Only when authorized to hand off: mark PR ready and remove `external-claim`. Distinguish local producer completion from maintainer landing completion when reporting back to the user.
+
+## Additional checks
+
+Review the complete merge-base diff, including earlier commits. Recheck the remote head before resolving a thread or merging. When blocked, record current owner, base and head, failing stage, tests and next safe action. Stop on unexpected head changes. Confirm the merge SHA, successful deploy-prod run, matching release marker and successful post-deploy-smoke before reporting production success.
 
 ## References
 

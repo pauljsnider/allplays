@@ -48,6 +48,10 @@ npx vitest run \
 npm run test:functions:security-boundaries
 ```
 
+## Additional checks
+
+Test cross-principal contention on shared entitlements, exact request replay across signing-key rotation, and false persistence results. Reconcile uncertain commits before compensation. Keep payer-bound checkout behind authenticated resolution and share only non-bearer deep links.
+
 ## References
 
 - [Provider-Backed Mutation & Idempotency Checklist](references/checkout-idempotency-checklist.md)

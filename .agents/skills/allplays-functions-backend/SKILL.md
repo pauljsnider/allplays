@@ -44,6 +44,10 @@ npm run test:functions:team-email
 npm run test:diamond:ci
 ```
 
+## Additional checks
+
+A canonical ownerId takes precedence over email aliases. Reject conflicting legacy aliases and stale profile fallbacks when the authoritative Auth email is absent. Commit reciprocal grants and stable UID bindings together in one server transaction. Validate UID type before coercion, preserve supported punctuation, and test response loss, rollback and later Auth email changes.
+
 ## References
 
 - [Functions Instructions](../../../functions/AGENTS.md)

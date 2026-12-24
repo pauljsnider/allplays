@@ -46,6 +46,10 @@ npm run test:storage-rules:ci
 npm run ci:firebase-rules
 ```
 
+## Additional checks
+
+Test both same-commit retries and expired history. Compare run IDs and rebuild historical variants only with their original complete pipeline. Preserve an established final boundary when the native gate is unset.
+
 ## References
 
 - [Rules-to-Callable Compatibility Rollout Checklist](references/rollout-checklist.md)
