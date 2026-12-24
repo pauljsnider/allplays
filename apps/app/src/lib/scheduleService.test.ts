@@ -6114,6 +6114,7 @@ describe('partial parent schedule team failures (#3021)', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    capacitorCoreMock.isNativePlatform.mockReturnValue(false);
     (globalThis as any).window = { location: { protocol: 'https:' }, setTimeout, clearTimeout } as any;
     vi.mocked(loadProfileDocument).mockResolvedValue({
       parentOf: parentUser.parentOf
