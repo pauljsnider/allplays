@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
       statuses: read
@@ -49,9 +50,9 @@ jobs:
 
           pr_json=""
           for attempt in 1 2 3; do
-            if pr_json="$(gh api --method GET \
+            if pr_json="$(gh api --method GET --paginate --slurp \
               -H 'Accept: application/vnd.github+json' \
-              "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" 2>/dev/null)"; then
+              "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls?per_page=100" 2>/dev/null | jq '[.[][]]')"; then
               break
             fi
             pr_json=""
@@ -136,31 +137,98 @@ jobs:
               "repos/${GITHUB_REPOSITORY}/git/commits/${GITHUB_SHA}" ||
             ! fetch_json "$evidence_dir/head-commit.json" \
               "repos/${GITHUB_REPOSITORY}/git/commits/${head_sha}" ||
-            ! fetch_json "$evidence_dir/pr-fast-runs.json" \
-              "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-fast.yml/runs" \
-              -f head_sha="$head_sha" -f event=pull_request -f status=success -F per_page=20 ||
-            ! fetch_json "$evidence_dir/pr-integration-runs.json" \
-              "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-integration.yml/runs" \
-              -f head_sha="$head_sha" -f event=pull_request -f status=success -F per_page=20 ||
-            ! fetch_json "$evidence_dir/statuses.json" \
-              "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/statuses"; then
+            ! fetch_json "$evidence_dir/pr-fast-runs-pages.json" --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-fast.yml/runs?head_sha=${head_sha}&event=pull_request&per_page=100" ||
+            ! fetch_json "$evidence_dir/pr-integration-runs-pages.json" --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/actions/workflows/pr-integration.yml/runs?head_sha=${head_sha}&event=pull_request&per_page=100" ||
+            ! fetch_json "$evidence_dir/check-runs-pages.json" --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/check-runs?filter=all&per_page=100" ||
+            ! fetch_json "$evidence_dir/statuses-pages.json" --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/statuses?per_page=100"; then
             echo "::warning::Could not load complete exact-head evidence; running production validation."
             exit 0
           fi
 
+          for workflow in pr-fast pr-integration; do
+            if ! jq -S '{total_count: .[0].total_count, workflow_runs: ([.[].workflow_runs[]] | sort_by(.id))}' \
+                "$evidence_dir/${workflow}-runs-pages.json" > "$evidence_dir/${workflow}-runs.json"; then
+              echo "::warning::Malformed workflow history; running production validation."
+              exit 0
+            fi
+          done
+          if ! jq -S '[.[][]] | sort_by(.id)' "$evidence_dir/statuses-pages.json" > "$evidence_dir/statuses.json"; then
+            echo "::warning::Malformed status history; running production validation."
+            exit 0
+          fi
+
+          if ! jq -S '{total_count: .[0].total_count, check_runs: ([.[].check_runs[]] | sort_by(.id))}' \
+              "$evidence_dir/check-runs-pages.json" > "$evidence_dir/check-runs.json"; then
+            echo "::warning::Malformed check history; running production validation."
+            exit 0
+          fi
+
           printf '{}\n' > "$evidence_dir/run-jobs.json"
-          while IFS= read -r run_id; do
-            if [[ ! "$run_id" =~ ^[0-9]+$ ]] ||
-              ! fetch_json "$evidence_dir/run-${run_id}-jobs.json" \
-                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs" -f filter=latest -F per_page=100; then
+          while IFS=$'\t' read -r run_id run_attempt; do
+            if [[ ! "$run_id" =~ ^[1-9][0-9]*$ || ! "$run_attempt" =~ ^[1-9][0-9]*$ ]] ||
+              ! fetch_json "$evidence_dir/run-${run_id}-jobs-pages.json" --paginate --slurp \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/attempts/${run_attempt}/jobs?per_page=100" ||
+              ! jq '{total_count: .[0].total_count, jobs: [.[].jobs[]]}' \
+                "$evidence_dir/run-${run_id}-jobs-pages.json" > "$evidence_dir/run-${run_id}-jobs.json" ||
+              ! fetch_json "$evidence_dir/run-${run_id}-current.json" \
+                "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}"; then
               echo "::warning::Could not load required-job evidence; running production validation."
               exit 0
             fi
             jq --arg run_id "$run_id" --slurpfile jobs "$evidence_dir/run-${run_id}-jobs.json" \
-              '. + {($run_id): $jobs[0]}' "$evidence_dir/run-jobs.json" > "$evidence_dir/run-jobs.next.json"
+              --slurpfile current "$evidence_dir/run-${run_id}-current.json" \
+              '. + {($run_id): ($jobs[0] + {current_run: $current[0]})}' \
+              "$evidence_dir/run-jobs.json" > "$evidence_dir/run-jobs.next.json"
             mv "$evidence_dir/run-jobs.next.json" "$evidence_dir/run-jobs.json"
-          done < <(jq -r '.workflow_runs[]?.id' \
+          done < <(jq -r '.workflow_runs[]? | [.id, .run_attempt] | @tsv' \
             "$evidence_dir/pr-fast-runs.json" "$evidence_dir/pr-integration-runs.json" | sort -u)
+
+          printf '{}\n' > "$evidence_dir/check-suites.json"
+          while IFS= read -r suite_id; do
+            if [[ ! "$suite_id" =~ ^[1-9][0-9]*$ ]] ||
+              ! fetch_json "$evidence_dir/suite-${suite_id}.json" \
+                "repos/${GITHUB_REPOSITORY}/check-suites/${suite_id}"; then
+              echo "::warning::Check issuer evidence unavailable; running production validation."
+              exit 0
+            fi
+            jq --arg suite_id "$suite_id" --slurpfile suite "$evidence_dir/suite-${suite_id}.json" \
+              '. + {($suite_id): $suite[0]}' "$evidence_dir/check-suites.json" > "$evidence_dir/check-suites.next.json"
+            mv "$evidence_dir/check-suites.next.json" "$evidence_dir/check-suites.json"
+          done < <(jq -r '.check_runs[]? | select(.name == "paulbot-review-gate" or .app.id == 15368) | .check_suite.id' \
+            "$evidence_dir/check-runs.json" | sort -u)
+
+          # A new run can appear while jobs are loading, not only a same-ID retry.
+          for workflow in pr-fast pr-integration; do
+            if ! fetch_json "$evidence_dir/${workflow}-runs-final-pages.json" --paginate --slurp \
+                "repos/${GITHUB_REPOSITORY}/actions/workflows/${workflow}.yml/runs?head_sha=${head_sha}&event=pull_request&per_page=100" ||
+              ! jq -S '{total_count: .[0].total_count, workflow_runs: ([.[].workflow_runs[]] | sort_by(.id))}' \
+                "$evidence_dir/${workflow}-runs-final-pages.json" > "$evidence_dir/${workflow}-runs-final.json" ||
+              ! cmp -s "$evidence_dir/${workflow}-runs.json" "$evidence_dir/${workflow}-runs-final.json"; then
+              echo "::warning::Workflow history changed during collection; running production validation."
+              exit 0
+            fi
+          done
+
+          if ! fetch_json "$evidence_dir/check-runs-final-pages.json" --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/check-runs?filter=all&per_page=100" ||
+            ! jq -S '{total_count: .[0].total_count, check_runs: ([.[].check_runs[]] | sort_by(.id))}' \
+              "$evidence_dir/check-runs-final-pages.json" > "$evidence_dir/check-runs-final.json" ||
+            ! cmp -s "$evidence_dir/check-runs.json" "$evidence_dir/check-runs-final.json"; then
+            echo "::warning::Check history changed or unreadable; running production validation."
+            exit 0
+          fi
+
+          if ! fetch_json "$evidence_dir/statuses-final-pages.json" --paginate --slurp \
+              "repos/${GITHUB_REPOSITORY}/commits/${head_sha}/statuses?per_page=100" ||
+            ! jq -S '[.[][]] | sort_by(.id)' "$evidence_dir/statuses-final-pages.json" > "$evidence_dir/statuses-final.json" ||
+            ! cmp -s "$evidence_dir/statuses.json" "$evidence_dir/statuses-final.json"; then
+            echo "::warning::Legacy gate history changed or unreadable; running production validation."
+            exit 0
+          fi
 
           verification="$(node scripts/verify-production-validation-reuse.mjs \
             --repository "$GITHUB_REPOSITORY" \
@@ -173,7 +241,9 @@ jobs:
             --pr-fast-runs "$evidence_dir/pr-fast-runs.json" \
             --pr-integration-runs "$evidence_dir/pr-integration-runs.json" \
             --run-jobs "$evidence_dir/run-jobs.json" \
-            --statuses "$evidence_dir/statuses.json")"
+            --statuses "$evidence_dir/statuses.json" \
+            --check-runs "$evidence_dir/check-runs.json" \
+            --check-suites "$evidence_dir/check-suites.json")"
           if [[ "$(jq -r '.reusable' <<< "$verification")" != "true" ]]; then
             echo "Production validation will run: $(jq -r '.reason' <<< "$verification")"
             exit 0
@@ -1950,7 +2020,7 @@ jobs:
             local max_attempts="${3:-3}"
             local base_delay_seconds="${4:-15}"
             local acknowledge_failure_policy="${5:-false}"
-            local attempt deploy_config deploy_log deploy_status retry_delay_seconds retry_jitter_seconds
+            local attempt deploy_config deploy_incomplete deploy_log deploy_status retry_delay_seconds retry_jitter_seconds
             deploy_config="$firebase_config"
             if [[ "$deploy_targets" == "firestore:indexes" ]]; then
               # firebase-tools 14.25 prepares every Firestore rules path present
@@ -1990,15 +2060,27 @@ jobs:
               deploy_status="${PIPESTATUS[0]}"
               set -e
 
+              # firebase-tools can exit 0 part-way through a deploy after a burst
+              # of function-update quota errors, before Hosting is released. Its
+              # final summary is the only proof that every target finished.
+              deploy_incomplete=false
+              if (( deploy_status == 0 )) && ! grep -Fq 'Deploy complete!' "$deploy_log"; then
+                echo "Firebase ${deploy_label} deploy exited before completing." >&2
+                deploy_incomplete=true
+                deploy_status=1
+              fi
+
               if (( deploy_status == 0 )); then
                 firebase_deploy_log="$deploy_log"
                 firebase_deploy_status="$deploy_status"
                 return 0
               fi
 
-              if ! grep -Eiq "$transient_pattern" "$deploy_log"; then
-                echo "Firebase ${deploy_label} deploy failed with a non-transient error; not retrying." >&2
-                return "$deploy_status"
+              if [[ "$deploy_incomplete" != "true" ]]; then
+                if ! grep -Eiq "$transient_pattern" "$deploy_log"; then
+                  echo "Firebase ${deploy_label} deploy failed with a non-transient error; not retrying." >&2
+                  return "$deploy_status"
+                fi
               fi
 
               if (( attempt == max_attempts )); then
@@ -2007,6 +2089,10 @@ jobs:
               fi
 
               retry_delay_seconds=$((base_delay_seconds * (2 ** (attempt - 1))))
+              # The function-update quota refills per minute.
+              if (( retry_delay_seconds < 60 )) && grep -Fiq 'Quota Exceeded' "$deploy_log"; then
+                retry_delay_seconds=60
+              fi
               retry_jitter_seconds=$((RANDOM % 16))
               retry_delay_seconds=$((retry_delay_seconds + retry_jitter_seconds))
               if (( retry_delay_seconds > 120 )); then

@@ -3386,7 +3386,7 @@ describe('loadParentPlayerDetail custom roster fields', () => {
       'player-1'
     );
 
-    expect(legacyPlayerDbMocks.getGameEvents).toHaveBeenCalledWith('team-1', 'legacy-game-1', { limit: 100 });
+    expect(legacyPlayerDbMocks.getGameEvents).toHaveBeenCalledWith('team-1', 'legacy-game-1', { limit: 200 });
     expect(gameReportMocks.loadGameReportPlays).not.toHaveBeenCalled();
     expect(detail.gameEventsLoadStatus).toBe('not-requested');
     expect(detail.gameEventRows[0]?.events[0]).toEqual(expect.objectContaining({ id: 'legacy-event-1' }));
