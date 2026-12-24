@@ -226,7 +226,19 @@ export async function assertAuthenticatedAppRoute(page, route, options = {}) {
         if (timeout <= 0) throw new Error('Authenticated route readiness exceeded its 25-second budget');
         return timeout;
     };
-    await expect.poll(() => new URL(page.url()).hash.split('?')[0], { timeout: remaining() }).toBe(`#${route.split('?')[0]}`);
+    const [expectedRoutePath, expectedRouteQuery = ''] = route.split('?');
+    const expectedQueryParams = expectedRouteQuery ? [...new URLSearchParams(expectedRouteQuery).entries()] : [];
+    await expect.poll(() => {
+        const hash = new URL(page.url()).hash;
+        const [actualPath, actualQuery = ''] = hash.split('?');
+        if (actualPath !== `#${expectedRoutePath}`) return false;
+        if (!expectedQueryParams.length) return true;
+        const actualParams = new URLSearchParams(actualQuery);
+        return expectedQueryParams.every(([key, value]) => actualParams.get(key) === value);
+    }, {
+        timeout: remaining(),
+        message: `Expected authenticated route #${route} to stay active`
+    }).toBe(true);
     await expect(page.locator('main')).toBeVisible({ timeout: remaining() });
     if (heading) {
         await expect(page.getByRole('heading', { name: heading }).first()).toBeVisible({ timeout: remaining() });

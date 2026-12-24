@@ -84,10 +84,27 @@ describe('team schedule filtering', () => {
         vi.useRealTimers();
     });
 
-    it('defaults the team page schedule to all upcoming events while keeping recent results manual', () => {
+    it('defaults the team page schedule to the last 3 completed games plus upcoming events', () => {
         const source = readFileSync(new URL('../../team.html', import.meta.url), 'utf8');
         const getFilteredScheduleEvents = loadGetFilteredScheduleEvents();
+        const oldestCompleted = {
+            id: 'g1',
+            type: 'db',
+            isPractice: false,
+            status: 'completed',
+            date: hoursFromNow(-120),
+            opponent: 'Fourth Oldest'
+        };
+        const thirdCompleted = {
+            id: 'g2',
+            type: 'db',
+            isPractice: false,
+            status: 'completed',
+            date: hoursFromNow(-72),
+            opponent: 'Third Recent'
+        };
         const completedGame = {
+            id: 'g3',
             type: 'db',
             isPractice: false,
             status: 'completed',
@@ -95,6 +112,7 @@ describe('team schedule filtering', () => {
             opponent: 'Past Win'
         };
         const justFinishedGame = {
+            id: 'g4',
             type: 'db',
             isPractice: false,
             status: 'completed',
@@ -103,6 +121,7 @@ describe('team schedule filtering', () => {
             opponent: 'Just Finished'
         };
         const laterGame = {
+            id: 'g5',
             type: 'db',
             isPractice: false,
             status: 'scheduled',
@@ -111,6 +130,7 @@ describe('team schedule filtering', () => {
             opponent: 'Future Game'
         };
         const nextPractice = {
+            id: 'p1',
             type: 'db',
             isPractice: true,
             status: 'scheduled',
@@ -119,23 +139,36 @@ describe('team schedule filtering', () => {
             opponent: 'Practice'
         };
 
-        const initialEvents = getFilteredScheduleEvents({
+        const allEvents = [oldestCompleted, thirdCompleted, completedGame, justFinishedGame, laterGame, nextPractice];
+        const defaultEvents = getFilteredScheduleEvents({
+            showPractices: true,
+            scheduleViewFilter: 'recent-and-upcoming',
+            allScheduleEvents: allEvents
+        });
+        const allUpcomingEvents = getFilteredScheduleEvents({
             showPractices: true,
             scheduleViewFilter: 'all-upcoming',
-            allScheduleEvents: [completedGame, justFinishedGame, laterGame, nextPractice]
+            allScheduleEvents: allEvents
         });
         const recentResults = getFilteredScheduleEvents({
             showPractices: true,
             scheduleViewFilter: 'recent-results',
-            allScheduleEvents: [completedGame, justFinishedGame, laterGame, nextPractice]
+            allScheduleEvents: allEvents
         });
 
-        expect(source).toContain("let scheduleViewFilter = 'all-upcoming';");
-        expect(source).toContain("setScheduleFilter('all-upcoming');");
-        expect(source).toContain("scheduleViewFilter = next || 'all-upcoming';");
-        expect(source.indexOf('id="schedule-filter-all-upcoming"')).toBeLessThan(source.indexOf('id="schedule-filter-recent-results"'));
-        expect(initialEvents.map((event) => event.opponent)).toEqual(['Practice', 'Future Game']);
-        expect(recentResults.map((event) => event.opponent)).toEqual(['Just Finished', 'Past Win']);
+        expect(source).toContain("let scheduleViewFilter = 'recent-and-upcoming';");
+        expect(source).toContain("setScheduleFilter('recent-and-upcoming');");
+        expect(source).toContain("scheduleViewFilter = next || 'recent-and-upcoming';");
+        expect(source.indexOf('id="schedule-filter-recent-and-upcoming"')).toBeLessThan(source.indexOf('id="schedule-filter-all-upcoming"'));
+        expect(defaultEvents.map((event) => event.opponent)).toEqual([
+            'Just Finished',
+            'Past Win',
+            'Third Recent',
+            'Practice',
+            'Future Game'
+        ]);
+        expect(allUpcomingEvents.map((event) => event.opponent)).toEqual(['Practice', 'Future Game']);
+        expect(recentResults.map((event) => event.opponent)).toEqual(['Just Finished', 'Past Win', 'Third Recent', 'Fourth Oldest']);
     });
 
     it('forces practice visibility for the upcoming-practices filter even when the checkbox is off', () => {
