@@ -2,6 +2,7 @@
 .claude/*
 !.claude/skills/
 !.claude/skills/**
+.agents/memory/
 
 # Dependencies
 node_modules

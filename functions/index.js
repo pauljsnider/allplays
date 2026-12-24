@@ -283,6 +283,10 @@ const {
   resolvePublicRegistrationGuardianEmail
 } = require('./public-registration-abuse-core.cjs');
 const { createPublicCalendarFeedHandler } = require('./public-calendar-feed-handler.cjs');
+const {
+  createBatchedDocumentReader,
+  createExpiringLoader
+} = require('./public-read-efficiency-core.cjs');
 const publicTeamApiCore = require('./public-team-api-core.cjs');
 const {
   buildPublicGamesResponse,
@@ -590,6 +594,11 @@ const {
   resolveReplaySeasonId,
   serializeReplayManagementState
 } = require('./replay-private-archive-core.cjs');
+const {
+  fetchYouTubeReplayTiming,
+  isReplayTimingCurrent,
+  serializeReplayTiming
+} = require('./replay-tap-timing-core.cjs');
 const {
   AUTOMATED_GAME_COPY_MARKER_FIELDS,
   buildStructuredReplayClipIdentityReport,
@@ -6820,6 +6829,72 @@ function assertReplayPlaybackRateLimit(context = {}) {
   }
 }
 
+// Stream start time for one-offset replay timing (#5546). The replay page
+// calls this when a game has no timing for its current video; the first view
+// fills it from YouTube live metadata and later views reuse the stored value.
+exports.syncGameReplayTiming = functions.runWith({ secrets: ['YOUTUBE_DATA_API_KEY'], maxInstances: 5 })
+  .https.onCall(async (data, context = {}) => {
+    setReplayCallableNoStore(context);
+    let teamId;
+    let gameId;
+    // Organization/tournament replays use a synthetic shared_<path> id, as
+    // in getGameReplayPlayback; timing then lives on the shared game doc.
+    const sharedPath = decodePublicSharedGamePath(data?.gameId);
+    try {
+      teamId = normalizeReplayResourceId(data?.teamId, 'teamId');
+      gameId = sharedPath ? '' : normalizeReplayResourceId(data?.gameId, 'gameId');
+    } catch (error) {
+      throw toReplayArchiveHttpsError(error, 'invalid-argument');
+    }
+    assertReplayPlaybackRateLimit(context);
+    const gameRef = firestore.doc(sharedPath || `teams/${teamId}/games/${gameId}`);
+    const uid = String(context.auth?.uid || '').trim();
+    const authUser = uid ? await loadEnabledReplayAuthUser(context) : null;
+    const [teamSnap, gameSnap, archiveSnap, userSnap] = await Promise.all([
+      firestore.doc(`teams/${teamId}`).get(),
+      gameRef.get(),
+      firestore.doc(`${gameRef.path}/privateReplay/archive`).get(),
+      uid ? firestore.doc(`users/${uid}`).get() : Promise.resolve(null)
+    ]);
+    if (!teamSnap.exists || !gameSnap.exists) throw new functions.https.HttpsError('not-found', 'Replay not found.');
+    const team = { id: teamId, ...(teamSnap.data() || {}) };
+    const rawGame = gameSnap.data() || {};
+    const game = sharedPath
+      ? projectSharedGameForPublicTeam({ id: gameSnap.id, ...rawGame, _sharedGamePath: gameRef.path, isSharedGame: true }, teamId)
+      : { id: gameId, ...rawGame };
+    if (!game) throw new functions.https.HttpsError('not-found', 'Replay not found.');
+    const user = userSnap?.exists ? userSnap.data() || {} : {};
+    const access = uid ? getReplayDelegatedAccess({ context, authUser, teamId, team, game, user }) : {};
+    const allowed = canProjectPublicGame(team, game) || access.full === true ||
+      (!sharedPath && canManageReplayArchive(access)) ||
+      Boolean(uid && hasCurrentTeamAccess({ team, user, userId: uid,
+        email: String(authUser?.email || '').trim().toLowerCase() }));
+    if (!allowed) throw new functions.https.HttpsError('permission-denied', 'You do not have access to this replay.');
+
+    const archive = archiveSnap.exists ? normalizeStoredReplayArchive(archiveSnap.data() || {}) : null;
+    const videoId = archive?.state === 'ready' ? archive.videoId
+      : (() => {
+          const state = getReplayCompatibilityState(rawGame);
+          return state.state === 'ready' ? state.replayVideo?.videoId : null;
+        })();
+    if (!videoId) return { state: 'none' };
+    if (isReplayTimingCurrent(rawGame.replayTiming, videoId)) {
+      return { state: 'ready', replayTiming: serializeReplayTiming(rawGame.replayTiming) };
+    }
+    let timing;
+    try {
+      timing = await fetchYouTubeReplayTiming(videoId, { apiKey: process.env.YOUTUBE_DATA_API_KEY });
+    } catch (error) {
+      console.warn('Replay timing lookup failed:', error?.message || 'unknown');
+      return { state: 'unavailable' };
+    }
+    if (!timing) return { state: 'unavailable' };
+    // Replace the whole map: a merge would keep the previous video's
+    // revision and offsets next to a new pending/unavailable status.
+    await gameRef.update({ replayTiming: timing });
+    return { state: 'ready', replayTiming: serializeReplayTiming(timing) };
+  });
+
 exports.getGameReplayPlayback = functions.https.onCall(async (data, context = {}) => {
   setReplayCallableNoStore(context);
   let input;
@@ -9382,7 +9457,8 @@ function getReplayCompatibilityProjectionBinding(documentPath) {
 }
 
 async function loadReplayCompatibilityServerProjection(game = {}, documentPath = '', {
-  requireReceipt = false
+  requireReceipt = false,
+  readDocument = (path) => firestore.doc(path).get()
 } = {}) {
   const binding = getReplayCompatibilityProjectionBinding(documentPath);
   if (!binding) return null;
@@ -9391,10 +9467,10 @@ async function loadReplayCompatibilityServerProjection(game = {}, documentPath =
   let receiptSnap = null;
   try {
     [migrationControlSnap, boundaryControlSnap, receiptSnap] = await Promise.all([
-      firestore.doc(REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH).get(),
-      firestore.doc(ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH).get(),
+      readDocument(REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH),
+      readDocument(ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH),
       binding.kind === 'team-game'
-        ? firestore.doc(getReplayCompatibilityReceiptPath(documentPath)).get()
+        ? readDocument(getReplayCompatibilityReceiptPath(documentPath))
         : Promise.resolve(null)
     ]);
   } catch (error) {
@@ -9438,14 +9514,17 @@ async function loadReplayCompatibilityServerProjection(game = {}, documentPath =
   return { game: projected, compatibilityState };
 }
 
-async function loadServerReplayProjection(game = {}, documentPath = '') {
+async function loadServerReplayProjection(game = {}, documentPath = '', {
+  readDocument = (path) => firestore.doc(path).get()
+} = {}) {
   const hasMarker = hasReplayArchiveMarker(game);
   if (!hasMarker) {
     const rawCompatibilityState = getReplayCompatibilityState(game);
     if (['ready', 'removed'].includes(rawCompatibilityState.state)) {
       const compatibilityProjection = await loadReplayCompatibilityServerProjection(
         game,
-        documentPath
+        documentPath,
+        { readDocument }
       );
       if (compatibilityProjection) return compatibilityProjection.game;
       throw new functions.https.HttpsError(
@@ -9461,7 +9540,7 @@ async function loadServerReplayProjection(game = {}, documentPath = '') {
   }
   let archiveSnap;
   try {
-    archiveSnap = await firestore.doc(`${documentPath}/privateReplay/archive`).get();
+    archiveSnap = await readDocument(`${documentPath}/privateReplay/archive`);
   } catch (error) {
     throw new functions.https.HttpsError('unavailable', 'Replay archive status is temporarily unavailable.', {
       reason: error?.code || 'archive-read-failed'
@@ -9472,7 +9551,7 @@ async function loadServerReplayProjection(game = {}, documentPath = '') {
     const compatibilityProjection = await loadReplayCompatibilityServerProjection(
       game,
       documentPath,
-      { requireReceipt: true }
+      { requireReceipt: true, readDocument }
     );
     if (compatibilityProjection) return compatibilityProjection.game;
   }
@@ -9574,8 +9653,9 @@ async function getPublicTeamGames(teamId, range, cursor = null) {
       }
     });
   });
+  const readDocument = createBatchedDocumentReader(firestore);
   return Promise.all([...games, ...sharedGamesByPath.values()].map(({ game, documentPath }) => {
-    return loadServerReplayProjection(game, documentPath);
+    return loadServerReplayProjection(game, documentPath, { readDocument });
   }));
 }
 
@@ -21247,7 +21327,16 @@ exports.resetTeamStatConfigs = functions.https.onCall(statConfigManagementHandle
 
 exports.getDelegatedTeamContext = functions.https.onCall(delegatedTeamContextHandler);
 
-exports.getPublicTeamProfile = functions.https.onCall(async (data, context = {}) => {
+// No minimum instances: a minimum-bill increase needs `firebase deploy --force`,
+// which the production workflow deliberately refuses for the full fleet.
+const publicReadCallableRuntime = {
+  memory: '256MB',
+  timeoutSeconds: 30
+};
+
+exports.getPublicTeamProfile = functions
+  .runWith(publicReadCallableRuntime)
+  .https.onCall(async (data, context = {}) => {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-profile');
   let teamId;
   try {
@@ -21276,7 +21365,14 @@ exports.getPublicTeamProfile = functions.https.onCall(async (data, context = {})
   return { item };
 });
 
-exports.getPublicTeamGamesProjection = functions.https.onCall(async (data, context = {}) => {
+// Matches the browser max-age of the public team HTTP API for the same data.
+// Only for already-public projections: check that the team is still public on
+// every request before reading from this cache.
+const loadCachedPublicTeamGames = createExpiringLoader({ ttlMs: 60 * 1000, maxEntries: 50 });
+
+exports.getPublicTeamGamesProjection = functions
+  .runWith(publicReadCallableRuntime)
+  .https.onCall(async (data, context = {}) => {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-games');
   const teamId = normalizeTeamId(data?.teamId);
   if (!teamId) throwOpportunityError('invalid-argument', 'A valid teamId is required.');
@@ -21290,8 +21386,14 @@ exports.getPublicTeamGamesProjection = functions.https.onCall(async (data, conte
   if (cursor?.error) throwOpportunityError('invalid-argument', cursor.error);
   const team = await getStrictPublicTeam(teamId);
   if (!team) throwOpportunityError('not-found', 'Public team not found.');
-  const games = await getPublicTeamGames(teamId, range, cursor);
-  const opponentStatKeysByGameId = await getPublicOpponentStatKeysByGameId(teamId, games);
+  const cacheKey = JSON.stringify([teamId, range.from, range.to, range.limit, data?.cursor || null]);
+  const { games, opponentStatKeysByGameId } = await loadCachedPublicTeamGames(cacheKey, async () => {
+    const loadedGames = await getPublicTeamGames(teamId, range, cursor);
+    return {
+      games: loadedGames,
+      opponentStatKeysByGameId: await getPublicOpponentStatKeysByGameId(teamId, loadedGames)
+    };
+  });
   return buildPublicGamesResponse({
     teamId,
     team,
@@ -21336,7 +21438,7 @@ async function getPublicTeamCalendarTrackingEvents(teamId) {
 }
 
 exports.getPublicTeamCalendarProjection = functions
-  .runWith({ timeoutSeconds: 30, memory: '256MB' })
+  .runWith(publicReadCallableRuntime)
   .https.onCall(async (data, context = {}) => {
     assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-calendar');
     const teamId = normalizeTeamId(data?.teamId);
@@ -21425,7 +21527,9 @@ exports.getPublicTeamCalendarProjection = functions
     };
   });
 
-exports.getPublicGameProjection = functions.https.onCall(async (data, context = {}) => {
+exports.getPublicGameProjection = functions
+  .runWith(publicReadCallableRuntime)
+  .https.onCall(async (data, context = {}) => {
   assertOpportunityRateLimit(checkPublicOpportunityBrowseRateLimit, context, 'team-game');
   const teamId = normalizeTeamId(data?.teamId);
   const gameId = typeof data?.gameId === 'string' ? data.gameId.trim() : '';

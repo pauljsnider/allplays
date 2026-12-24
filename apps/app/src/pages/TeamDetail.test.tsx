@@ -25,6 +25,7 @@ const teamDetailServiceMocks = vi.hoisted(() => ({
   grantVideographerAccessForApp: vi.fn(),
   inviteTeamAdminForApp: vi.fn(),
   loadParentTeamDetail: vi.fn(),
+  loadTeamScorePreviews: async () => [],
   loadParentTeamDetailBootstrap: vi.fn(),
   loadRosterFieldDefinitionsForApp: vi.fn(),
   loadRosterImportContextForApp: vi.fn(),
@@ -70,6 +71,7 @@ const rosterAiImportMocks = vi.hoisted(() => ({
 }));
 
 const rosterTabLoaderMocks = vi.hoisted(() => ({
+  getLoadedRosterTab: () => undefined,
   loadRosterTab: vi.fn(() => import('./team-detail/RosterTab').then((module) => ({ default: module.RosterTab })))
 }));
 
@@ -1576,6 +1578,29 @@ describe('TeamDetail', () => {
     });
   });
 
+  it('renders before the overview arrives and keeps the complete schedule authoritative (#5533)', async () => {
+    const base = { ...model, upcomingEvents: [], recentResults: [], nextEvent: null };
+    const schedule = createDeferred<ParentScheduleLoadResult>();
+    const calendar = createDeferred<{ upcomingEvents: TeamDetailEvent[]; recentResults: TeamDetailEvent[]; nextEvent: TeamDetailEvent | null }>();
+    teamDetailServiceMocks.loadTeamDetailOverviewSchedule.mockReturnValue(calendar.promise);
+    teamDetailServiceMocks.loadParentTeamDetailBootstrap.mockResolvedValue(base);
+    scheduleServiceMocks.loadParentSchedule.mockReturnValue(schedule.promise);
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=schedule']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    const event = createTeamDetailEvent({ id: 'fallback-practice', title: 'Fallback practice', date: new Date(Date.now() + 86400000) });
+    await act(async () => calendar.resolve({ upcomingEvents: [event], recentResults: [], nextEvent: event }));
+    expect(await screen.findByText('Fallback practice')).toBeTruthy();
+    await act(async () => schedule.resolve({ children: [], events: [], isPartial: false }));
+    expect(screen.queryByText('Fallback practice')).toBeNull();
+  });
+
   it('shows the bootstrap overview events on the schedule tab while the targeted load is still pending (#5318)', async () => {
     const modelEvent = createTeamDetailEvent({
       id: 'game-next',
@@ -3075,6 +3100,22 @@ describe('TeamDetail', () => {
 
     fireEvent.click(launchLink);
     expect(await screen.findByText('AI chat destination')).toBeTruthy();
+  });
+
+  it('shows the group banner and a separate logo on the signed-in team page', async () => {
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({
+      ...model,
+      team: { ...model.team, photoUrl: 'https://example.test/logo.png', bannerUrl: 'https://example.test/group.jpg' }
+    });
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(await screen.findByAltText('Bears team banner')).toHaveAttribute('src', 'https://example.test/group.jpg');
+    expect(screen.getByAltText('Bears logo')).toHaveAttribute('src', 'https://example.test/logo.png');
   });
 
   it('uses descriptive alt text for team and roster photos', async () => {

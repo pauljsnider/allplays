@@ -1,6 +1,6 @@
 ---
 name: allplays-mcp-tools
-description: Engineering contract for the services/chatgpt-mcp Node 22 OAuth/MCP service, user-credentialed reads, and app-confirmed write-review workflows. Use when editing services/chatgpt-mcp/, MCP tool schemas, writeCatalog.json, OAuth grant storage, or private AI write-review bridges in apps/app/.
+description: Use when editing ChatGPT MCP tools, OAuth grants, user-authorized Firestore reads, writeCatalog.json or the app’s write-review bridge.
 ---
 
 # ALL PLAYS ChatGPT MCP Service & Write-Review Bridge

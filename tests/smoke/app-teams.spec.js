@@ -297,6 +297,8 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamStreamUrl() { return null; }
+
                 export async function inviteTeamAdminForApp() {
                     return { status: 'sent', email: 'coach@example.com' };
                 }
@@ -428,6 +430,9 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                     return [];
                 }
 
+                export async function updateTeamSettingsForApp() {}
+
+                export async function loadTeamScorePreviews() { return window.__teamScores || []; }
                 export async function loadParentTeamDetailBootstrap(teamId, user, options) {
                     window.__teamBootstrapOptions = options;
                     return loadParentTeamDetail(teamId);
@@ -495,6 +500,7 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                             name: 'Bears',
                             sport: 'Basketball',
                             photoUrl: 'https://img.example.test/bears.png',
+                            bannerUrl: window.__teamsScenario === 'banner' ? 'https://img.example.test/squad.jpg' : null,
                             description: 'Parent-facing team page',
                             zip: '66210',
                             isPublic: true,
@@ -751,6 +757,7 @@ async function mockPublicTeamsBrowseModule(page, { slowSearch = false } = {}) {
                         sport: 'Soccer',
                         description: 'Community soccer team.',
                         photoUrl: null,
+                        bannerUrl: 'https://img.example.test/squad.jpg',
                         city: 'Atlanta',
                         state: 'GA',
                         zip: '30303',
@@ -926,8 +933,10 @@ test.describe('mobile My Teams', () => {
         });
         await mockTeamsModules(page, { scenario: 'empty' });
         await mockPublicTeamsBrowseModule(page, { slowSearch: true });
+        await page.route('https://img.example.test/squad.jpg', route => route.fulfill({ path: 'img/ai-soccer.jpg' }));
         await page.goto(appUrl(baseURL, '/teams/browse'), { waitUntil: 'domcontentloaded' });
 
+        expect(pageErrors).toEqual([]);
         await expect(page.getByRole('heading', { name: 'Discover Public Teams' })).toBeVisible();
         const searchInput = page.getByPlaceholder('Search by team, city, state, or zip');
         await searchInput.fill('atlanta');
@@ -961,6 +970,7 @@ test.describe('mobile My Teams', () => {
             await expect(page.getByRole('heading', { name: 'Atlanta Fire' })).toBeVisible({ timeout: 500 });
         }).toPass({ timeout: 5000 });
         await expect.poll(() => page.evaluate(() => window.__publicTeamStandingsCalls)).toEqual(['search-atl-1']);
+        await expect(page.getByAltText('Atlanta Fire team banner')).toBeVisible();
         await expect(page.getByRole('heading', { name: 'Standings', exact: true })).toBeVisible();
         await expect(page.getByText('Standings are currently unavailable', { exact: true })).toBeVisible();
         await expect(page.getByRole('heading', { name: 'Recent results' })).toBeVisible();
@@ -989,6 +999,29 @@ test.describe('mobile My Teams', () => {
         await expect(page.getByRole('button', { name: 'Retry team load' })).toBeVisible();
         await expect(page.getByText(/^Loading teams$/)).toHaveCount(0);
         await expect(page.getByText('No teams available')).toHaveCount(0);
+    });
+
+    test('reopens the roster without a loading flash and skips the calendar in settings', async ({ page, baseURL }) => {
+        await mockTeamsModules(page, { managedTeam: true });
+        await page.goto(appUrl(baseURL, '/teams/team-1?tab=roster'), { waitUntil: 'domcontentloaded' });
+        const rows = page.getByTestId('roster-player-row');
+        await expect(rows).toHaveCount(2, { timeout: 15000 });
+
+        await page.evaluate(() => { location.hash = '/teams/team-1/edit'; });
+        await expect(page.getByRole('heading', { name: 'Edit team' })).toBeVisible();
+        expect.soft(await page.evaluate(() => window.__teamBootstrapOptions?.includeOverviewSchedule)).toBe(false);
+
+        await page.evaluate(() => {
+            window.__teamRosterPlayerCount = 3;
+            window.__rosterFlash = false;
+            const observer = new MutationObserver(() => {
+                if (document.querySelector('[aria-label="Loading roster"]')) window.__rosterFlash = true;
+            });
+            observer.observe(document.body, { childList: true, subtree: true });
+            location.hash = '/teams/team-1?tab=roster';
+        });
+        await expect(rows).toHaveCount(3);
+        expect(await page.evaluate(() => window.__rosterFlash)).toBe(false);
     });
 
     test('keeps team detail tabs reachable while managing a long mobile roster', async ({ page, baseURL }) => {
@@ -1090,10 +1123,14 @@ test.describe('mobile My Teams', () => {
                 pageErrors.push(error.message);
             }
         });
-        await mockTeamsModules(page);
+        await mockTeamsModules(page, { scenario: 'banner' });
+        await page.route('https://img.example.test/squad.jpg', route => route.fulfill({ path: 'img/ai-soccer.jpg' }));
+        await page.route('https://img.example.test/bears.png', route => route.fulfill({ path: 'img/logo_small.png' }));
         await page.goto(appUrl(baseURL, '/teams/team-1'), { waitUntil: 'domcontentloaded' });
 
         await waitForTeamDetailRoute(page, 'Bears', { pageErrors });
+        await expect(page.getByAltText('Bears team banner')).toHaveCSS('object-fit', 'contain');
+        await expect(page.getByAltText('Bears logo')).toBeVisible();
         await expect(page.getByText('4-2').first()).toBeVisible();
         await expect(page.getByText('Parent actions')).toBeVisible();
         await expect(page.locator('a[href="#/schedule?teamId=team-1&filter=availability"]')).toBeVisible();

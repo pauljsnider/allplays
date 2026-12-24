@@ -284,6 +284,8 @@ async function mockSearchModules(page) {
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamStreamUrl() { return null; }
+
                 export async function inviteTeamAdminForApp() {
                     return { status: 'sent', email: 'coach@example.com' };
                 }
@@ -382,6 +384,7 @@ async function mockSearchModules(page) {
                     return [];
                 }
 
+                export async function loadTeamScorePreviews() { return window.__teamScores || []; }
                 export async function loadParentTeamDetailBootstrap(teamId) {
                     return loadParentTeamDetail(teamId);
                 }
