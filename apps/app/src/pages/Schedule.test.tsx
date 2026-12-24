@@ -1540,7 +1540,7 @@ describe('Schedule', () => {
     expect(publicActionMocks.exportCalendarIcsFile.mock.calls[0][1]).not.toContain('Family-only practice');
   });
 
-  it('includes teams the user coaches in the family agenda (#5316)', async () => {
+  it('includes coached teams in the family agenda without personal RSVP prompts (#5316)', async () => {
     shellLayoutMocks.isDesktopWeb = true;
     const familyEvent = buildPracticePacketEvent(1, {
       teamId: 'team-family',
@@ -1548,6 +1548,7 @@ describe('Schedule', () => {
       childId: 'player-family',
       childName: 'Avery',
       title: 'Family-only practice',
+      isDbGame: true,
       isLinkedParentChild: true,
       isTeamStaff: false
     });
@@ -1586,9 +1587,28 @@ describe('Schedule', () => {
     expect((await screen.findAllByText('Family-only practice')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('vs. Staff-only opponent')).length).toBeGreaterThan(0);
 
+    const rsvpMetric = screen.getByRole('button', { name: 'Show rsvp needed' });
+    expect(within(rsvpMetric).getByText('1')).toBeTruthy();
+    expect(screen.getByText('RSVP needed for Avery')).toBeTruthy();
+    expect(screen.queryByText('RSVP needed for Staff Sharks')).toBeNull();
+    const staffCard = screen.getAllByText('vs. Staff-only opponent').map((title) => title.closest('article')).find(Boolean);
+    expect(staffCard).toBeTruthy();
+    expect(staffCard?.textContent).not.toMatch(/RSVP needed|Availability needed|Set availability/i);
+
     const teamFilter = await screen.findByLabelText('Team');
     expect(within(teamFilter).getByRole('option', { name: 'Family Falcons' })).toBeTruthy();
     expect(within(teamFilter).getByRole('option', { name: 'Staff Sharks' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar', exact: true }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 2, 1 event' }));
+    const staffDay = screen.getByRole('dialog');
+    expect(within(staffDay).getByText('vs. Staff-only opponent')).toBeTruthy();
+    expect(within(staffDay).queryByText('RSVP needed')).toBeNull();
+    fireEvent.click(within(staffDay).getByRole('button', { name: 'Close calendar events' }));
+
+    fireEvent.click(rsvpMetric);
+    expect(screen.getAllByText('Family-only practice').length).toBeGreaterThan(0);
+    expect(screen.queryByText('vs. Staff-only opponent')).toBeNull();
   });
 
   it('exports family, team, and player schedules with native-aware result and failure states', async () => {
@@ -3033,8 +3053,8 @@ describe('Schedule', () => {
   it('keeps list pagination props in sync with the parent schedule view', () => {
     const source = readFileSync(resolveAppSourcePath('src/pages/Schedule.tsx'), 'utf8');
 
-    expect(source).toContain('function ScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore }');
-    expect(source).toContain('function CompactScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore }');
+    expect(source).toContain('function ScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore, scope }');
+    expect(source).toContain('function CompactScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore, scope }');
     expect(source).toContain("{loadingMore ? 'Loading more…' : `Show ${Math.min(pageSize, remainingCount || pageSize)} more`}");
   });
 
