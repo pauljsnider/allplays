@@ -1479,7 +1479,7 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
   return (
     <section className={`space-y-3 ${canUseLegacyScoring && !isDesktopWeb ? 'mobile-live-score-tray-offset' : ''}`}>
       {showNonAdminPracticePacketFirst ? <PracticePacketSection auth={auth} event={event} childEvents={childEvents} /> : null}
-      {showAdminPracticeTimeline ? <PracticeTimelineSection auth={auth} event={event} /> : null}
+      {showAdminPracticeTimeline ? <PracticeTimelineSection key={`${event.teamId}/${event.id}`} auth={auth} event={event} /> : null}
       {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <GameScheduleEditPanel auth={auth} event={event} /> : null}
       {!isPractice ? <GameReplayEditor auth={auth} event={event} onReplayVideoUpdated={onReplayVideoUpdated} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <PracticeScheduleEditPanel auth={auth} event={event} /> : null}
@@ -3764,12 +3764,9 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
   const [newDrillDescription, setNewDrillDescription] = useState('');
   const [creatingDrill, setCreatingDrill] = useState(false);
   const canManageTimeline = Boolean(auth.user && event.isDbGame && event.isTeamAdmin && !event.isCancelled);
+  const timelineEditsDisabled = !canManageTimeline || loading || Boolean(timelineLoadError) || saving || creatingDrill;
   const totalMinutes = timelineModule ? timelineModule.getPracticeTimelineTotalMinutes(blocks) : blocks.reduce((sum, block) => sum + (Number(block.duration) || 0), 0);
   const activeBlock = blocks[activeDrillIndex] || null;
-
-  useEffect(() => {
-    void loadPracticeTimelineServiceModule().then(setTimelineModule);
-  }, []);
 
   const refreshTimeline = useCallback(async () => {
     if (!auth.user || !event.isTeamAdmin) {
@@ -3783,8 +3780,9 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
     setStatus(null);
     setTimelineLoadError(null);
     try {
-      const { loadPracticeTimelineModel } = await loadPracticeTimelineServiceModule();
-      const model = await loadPracticeTimelineModel(event.teamId, event.id, auth.user);
+      const service = await loadPracticeTimelineServiceModule();
+      const model = await service.loadPracticeTimelineModel(event.teamId, event.id, auth.user);
+      setTimelineModule(service);
       setSessionId(model.sessionId);
       setBlocks(model.blocks);
       setDrillOptions(model.drillOptions);
@@ -3832,17 +3830,22 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
     }
   };
 
-  const addDrill = async (optionOverride?: PracticeTimelineDrillOption) => {
-    const option = optionOverride || drillOptions.find((candidate) => candidate.id === selectedDrillId) || drillOptions[0];
-    if (!option) return;
-    const { createPracticeTimelineBlockFromOption } = await loadPracticeTimelineServiceModule();
+  const appendDrill = async (option: PracticeTimelineDrillOption) => {
+    if (!timelineModule) return;
+    const { createPracticeTimelineBlockFromOption } = timelineModule;
     const nextBlocks = [...blocks, createPracticeTimelineBlockFromOption(option, blocks.length)];
     setActiveDrillIndex(nextBlocks.length - 1);
     await persistTimeline(nextBlocks, `${option.title} added to the practice timeline.`);
   };
 
+  const addDrill = async () => {
+    if (timelineEditsDisabled) return;
+    const option = drillOptions.find((candidate) => candidate.id === selectedDrillId) || drillOptions[0];
+    if (option) await appendDrill(option);
+  };
+
   const createAndAddDrill = async () => {
-    if (!auth.user || creatingDrill) return;
+    if (!auth.user || timelineEditsDisabled || !timelineModule) return;
     const title = newDrillTitle.trim();
     if (!title) {
       setStatus({ tone: 'error', message: 'Enter a drill name.' });
@@ -3851,8 +3854,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
     setCreatingDrill(true);
     setStatus(null);
     try {
-      const { createTeamDrillForApp } = await loadPracticeTimelineServiceModule();
-      const option = await createTeamDrillForApp({
+      const option = await timelineModule.createTeamDrillForApp({
         teamId: event.teamId,
         user: auth.user,
         title,
@@ -3866,7 +3868,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
       setNewDrillTitle('');
       setNewDrillDescription('');
       setShowCreateDrill(false);
-      await addDrill(option);
+      await appendDrill(option);
     } catch (error: any) {
       setStatus({ tone: 'error', message: error?.message || 'Unable to create the drill.' });
     } finally {
@@ -3881,6 +3883,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
   };
 
   const commitBlock = async (index: number, updater: (block: PracticeTimelineBlock) => PracticeTimelineBlock, successMessage: string) => {
+    if (timelineEditsDisabled) return;
     const nextBlocks = blocks.map((block, currentIndex) => (
       currentIndex === index ? { ...updater(block), order: currentIndex } : block
     ));
@@ -3905,7 +3908,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
   };
 
   const saveLiveNote = async () => {
-    if (!auth.user || !activeBlock || !liveNote.trim()) return;
+    if (!auth.user || timelineEditsDisabled || !activeBlock || !liveNote.trim()) return;
     setSaving(true);
     setStatus(null);
     try {
@@ -3956,7 +3959,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
             {timelineLoadError ? (
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700" role="alert">
                 <span>{timelineLoadError}</span>
-                <button type="button" className="secondary-button !min-h-9 px-3 text-xs" onClick={() => void refreshTimeline()} disabled={loading}>
+                <button type="button" className="secondary-button !min-h-9 px-3 text-xs" onClick={() => void refreshTimeline()} disabled={loading || saving || creatingDrill}>
                   Retry loading drills
                 </button>
               </div>
@@ -3968,7 +3971,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                   className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
                   value={selectedDrillId}
                   onChange={(changeEvent) => setSelectedDrillId(changeEvent.target.value)}
-                  disabled={saving || loading || !drillOptions.length}
+                  disabled={timelineEditsDisabled || !drillOptions.length}
                 >
                   {drillOptions.length ? drillOptions.map((option) => (
                     <option key={option.id} value={option.id}>{option.title} · {option.duration} min</option>
@@ -3979,7 +3982,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                 type="button"
                 className="primary-button min-h-11 px-4 text-sm disabled:opacity-60"
                 onClick={() => void addDrill()}
-                disabled={saving || loading || !drillOptions.length}
+                disabled={timelineEditsDisabled || !drillOptions.length}
               >
                 {saving ? 'Saving drill' : 'Add drill'}
               </button>
@@ -3988,7 +3991,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
               <p className="mt-2 text-xs font-semibold text-gray-600">No {teamSport} drills in the library yet — create one for this team below.</p>
             ) : null}
             <div className="mt-2">
-              <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => setShowCreateDrill((current) => !current)} disabled={saving || loading || creatingDrill}>
+              <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => setShowCreateDrill((current) => !current)} disabled={timelineEditsDisabled}>
                 {showCreateDrill ? 'Close new drill form' : 'Create a new drill'}
               </button>
               {showCreateDrill ? (
@@ -4000,6 +4003,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                       value={newDrillTitle}
                       onChange={(changeEvent) => setNewDrillTitle(changeEvent.target.value)}
                       placeholder="e.g. Three-man weave"
+                      disabled={timelineEditsDisabled}
                       aria-label="New drill name"
                     />
                   </label>
@@ -4010,6 +4014,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                         className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
                         value={newDrillType}
                         onChange={(changeEvent) => setNewDrillType(changeEvent.target.value)}
+                        disabled={timelineEditsDisabled}
                         aria-label="New drill type"
                       >
                         {(timelineModule?.PRACTICE_TIMELINE_DRILL_TYPES ?? ['Technical']).map((type) => (
@@ -4025,6 +4030,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                         className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
                         value={newDrillDuration}
                         onChange={(changeEvent) => setNewDrillDuration(changeEvent.target.value)}
+                        disabled={timelineEditsDisabled}
                         aria-label="New drill duration in minutes"
                       />
                     </label>
@@ -4036,6 +4042,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                       value={newDrillDescription}
                       onChange={(changeEvent) => setNewDrillDescription(changeEvent.target.value)}
                       placeholder="What should players practice?"
+                      disabled={timelineEditsDisabled}
                       aria-label="New drill description"
                     />
                   </label>
@@ -4043,7 +4050,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                     type="button"
                     className="primary-button min-h-11 px-4 text-sm disabled:opacity-60"
                     onClick={() => void createAndAddDrill()}
-                    disabled={saving || loading || creatingDrill || !newDrillTitle.trim()}
+                    disabled={timelineEditsDisabled || !newDrillTitle.trim()}
                   >
                     {creatingDrill ? 'Creating drill…' : 'Create and add drill'}
                   </button>
@@ -4079,15 +4086,15 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                           value={block.duration}
                           onChange={(changeEvent) => updateBlock(index, (current) => ({ ...current, duration: Math.max(1, Number.parseInt(changeEvent.target.value, 10) || 1) }))}
                           onBlur={(blurEvent) => { void commitBlock(index, (current) => ({ ...current, duration: Math.max(1, Number.parseInt(blurEvent.target.value, 10) || 1) }), 'Practice duration updated.'); }}
-                          disabled={!canManageTimeline || saving}
+                          disabled={timelineEditsDisabled}
                           aria-label={`Minutes for ${block.drillTitle}`}
                         />
                       </label>
                       {canManageTimeline ? (
                         <>
-                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, -1); }} disabled={saving || index === 0}>Up</button>
-                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, 1); }} disabled={saving || index === blocks.length - 1}>Down</button>
-                          <button type="button" className="ghost-button min-h-9 px-3 text-xs text-rose-700" onClick={() => { void removeBlock(index); }} disabled={saving}>Remove</button>
+                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, -1); }} disabled={timelineEditsDisabled || index === 0}>Up</button>
+                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, 1); }} disabled={timelineEditsDisabled || index === blocks.length - 1}>Down</button>
+                          <button type="button" className="ghost-button min-h-9 px-3 text-xs text-rose-700" onClick={() => { void removeBlock(index); }} disabled={timelineEditsDisabled}>Remove</button>
                         </>
                       ) : null}
                     </div>
@@ -4099,7 +4106,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                       value={block.notes}
                       onChange={(changeEvent) => updateBlock(index, (current) => ({ ...current, notes: changeEvent.target.value }))}
                       onBlur={(blurEvent) => { if (canManageTimeline) void commitBlock(index, (current) => ({ ...current, notes: blurEvent.target.value }), 'Practice notes updated.'); }}
-                      disabled={!canManageTimeline || saving}
+                      disabled={timelineEditsDisabled}
                     />
                   </label>
                   {block.notesLog.length ? (
@@ -4118,7 +4125,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
               );
             })}
           </div>
-        ) : !loading ? (
+        ) : !loading && !timelineLoadError ? (
           <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm font-semibold text-gray-500">
             No practice timeline yet. Add drills above to build this practice plan.
           </div>
@@ -4144,12 +4151,12 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                 value={liveNote}
                 onChange={(changeEvent) => setLiveNote(changeEvent.target.value)}
                 placeholder="Capture what changed at the field."
-                disabled={!canManageTimeline || saving}
+                disabled={timelineEditsDisabled}
               />
             </label>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-gray-500">Saved to the same practice session the web command center reads.</div>
-              <button type="button" className="primary-button min-h-11 px-4 text-sm" onClick={saveLiveNote} disabled={!canManageTimeline || saving || !liveNote.trim()}>
+              <button type="button" className="primary-button min-h-11 px-4 text-sm" onClick={saveLiveNote} disabled={timelineEditsDisabled || !liveNote.trim()}>
                 {saving ? 'Saving note' : 'Save live note'}
               </button>
             </div>

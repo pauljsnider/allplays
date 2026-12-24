@@ -225,6 +225,8 @@ const scheduleHubMocks = vi.hoisted(() => ({
 }));
 vi.mock('../lib/scheduleHub', () => scheduleHubMocks);
 const practiceTimelineServiceMocks = vi.hoisted(() => ({
+  PRACTICE_TIMELINE_DRILL_TYPES: ['Technical'],
+  createTeamDrillForApp: vi.fn(),
   loadPracticeTimelineModel: vi.fn(),
   savePracticeTimelineForApp: vi.fn(),
   appendPracticeTimelineLiveNoteForApp: vi.fn(),
@@ -5621,6 +5623,86 @@ describe('ScheduleEventDetail practice timeline', () => {
     await waitFor(() => {
       expect(screen.getByText('Shorten the water break', { exact: false })).toBeTruthy();
     });
+  });
+
+  async function openPracticeTimeline() {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({
+        id: 'practice-1',
+        type: 'practice',
+        title: 'Thursday Practice',
+        isTeamStaff: true,
+        isTeamAdmin: true,
+        practiceSessionId: 'session-1'
+      })],
+      children: []
+    });
+    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue(null);
+    renderScheduleEventDetail();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'More' }))[0]);
+  }
+
+  const newDrill = {
+    id: 'drill-new', title: 'Three-man weave', type: 'Technical',
+    duration: 10, description: '', source: 'team'
+  };
+
+  it('requires a successful timeline load before creating and appending a drill', async () => {
+    practiceTimelineServiceMocks.loadPracticeTimelineModel.mockRejectedValueOnce(new Error('Drill library unavailable'));
+    practiceTimelineServiceMocks.createTeamDrillForApp.mockResolvedValueOnce(newDrill);
+    await openPracticeTimeline();
+
+    expect(await screen.findByText('Drill library unavailable')).toBeVisible();
+    expect(screen.queryByText(/No practice timeline yet/)).not.toBeInTheDocument();
+    const openForm = screen.getByRole('button', { name: 'Create a new drill' });
+    expect(openForm).toBeDisabled();
+    fireEvent.click(openForm);
+    expect(practiceTimelineServiceMocks.createTeamDrillForApp).not.toHaveBeenCalled();
+    expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading drills' }));
+    await waitFor(() => expect(openForm).toBeEnabled());
+    fireEvent.click(openForm);
+    fireEvent.change(screen.getByLabelText('New drill name'), { target: { value: newDrill.title } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create and add drill' }));
+    expect(await screen.findByText('Three-man weave added to the practice timeline.')).toBeVisible();
+    expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'session-1',
+      blocks: [
+        expect.objectContaining({ drillTitle: 'Warm-up' }),
+        expect.objectContaining({ drillTitle: newDrill.title })
+      ]
+    }));
+  });
+
+  it('locks timeline mutations until inline drill creation and append both finish', async () => {
+    let finishCreation!: (value: typeof newDrill) => void;
+    let finishSave!: (value: string) => void;
+    practiceTimelineServiceMocks.createTeamDrillForApp.mockReturnValueOnce(new Promise((resolve) => { finishCreation = resolve; }));
+    practiceTimelineServiceMocks.savePracticeTimelineForApp.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
+    await openPracticeTimeline();
+    await screen.findByText('1 drill · 10 min planned');
+    fireEvent.change(screen.getByLabelText('Live note'), { target: { value: 'Keep it moving' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create a new drill' }));
+    fireEvent.change(screen.getByLabelText('New drill name'), { target: { value: newDrill.title } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create and add drill' }));
+    await waitFor(() => expect(practiceTimelineServiceMocks.createTeamDrillForApp).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByRole('button', { name: 'Add drill' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled();
+    expect(screen.getByLabelText('Minutes for Warm-up')).toBeDisabled();
+    expect(screen.getByLabelText('Coach notes')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save live note' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).not.toHaveBeenCalled();
+
+    finishCreation(newDrill);
+    await waitFor(() => expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled();
+    finishSave('session-1');
+    expect(await screen.findByText('Three-man weave added to the practice timeline.')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: 'Remove' })[0]).toBeEnabled();
   });
 
   it('preserves UTC midnight packet due dates as calendar dates in the date input', async () => {
