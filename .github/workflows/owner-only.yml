@@ -38,6 +38,19 @@ jobs:
       - name: Post the owner-only status
         run: |
           set -euo pipefail
+          allowed() { [[ " $ALLOWED_AUTHOR_IDS " == *" $1 "* && "$2" == "$REPO" ]]; }
+
+          # Pull requests that share a head commit also share its status. Without this,
+          # someone could block the owner's pull request by opening a copy of it.
+          owner_has_pull_for() {
+            local author head_repo
+            while IFS=$'\t' read -r author head_repo; do
+              if allowed "$author" "$head_repo"; then return 0; fi
+            done < <(gh api "repos/$REPO/commits/$1/pulls?per_page=100" --jq \
+              ".[] | select(.state == \"open\" and .head.sha == \"$1\") | [.user.id, (.head.repo.full_name // \"deleted\")] | @tsv" || true)
+            return 1
+          }
+
           fields='[.number, .head.sha, .user.id, (.head.repo.full_name // "deleted")] | @tsv'
           if [ -n "$PR_NUMBER" ]; then
             gh api "repos/$REPO/pulls/$PR_NUMBER" --jq "$fields" > pulls.tsv
@@ -47,7 +60,7 @@ jobs:
           while IFS=$'\t' read -r number sha author head_repo; do
             state=failure
             description="Not opened by the owner from this repository"
-            if [[ " $ALLOWED_AUTHOR_IDS " == *" $author "* && "$head_repo" == "$REPO" ]]; then
+            if allowed "$author" "$head_repo" || owner_has_pull_for "$sha"; then
               state=success
               description="Opened by the owner from this repository"
             fi
