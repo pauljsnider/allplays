@@ -288,35 +288,37 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
       const task = await tx.get(ref(teamId, 'tasks', taskId(id(input.assignmentId), playerId)));
       return { tasks: task.exists && !task.data().withdrawn ? [task.data()] : [], cursors: { tasks: null } };
     }
+    const matchesRecipient = (task) => task?.teamId === teamId && task.playerId === playerId;
     const requestedCursor = input.cursors?.tasks;
-    if (typeof requestedCursor === 'string' && requestedCursor) {
-      const cursorSnap = await tx.get(ref(teamId, 'tasks', id(requestedCursor)));
-      if (cursorSnap.exists) {
-        const cursorData = cursorSnap.data() || {};
-        if (cursorData.teamId !== teamId || cursorData.playerId !== playerId) {
-          fail('permission-denied', 'This packet cursor does not match the authorized player.');
-        }
-      }
+    if (requestedCursor != null) {
+      const cursor = await tx.get(ref(teamId, 'tasks', id(requestedCursor)));
+      if (!matchesRecipient(cursor.data())) fail('permission-denied', 'This packet cursor does not match the authorized player.');
     }
-    const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('playerId', '==', playerId));
-    const candidateTasks = tasks.docs
-      .map((d) => d.data())
-      .filter((taskData) => taskData && taskData.withdrawn !== true && taskData.teamId === teamId && taskData.playerId === playerId);
-    const uniqueAssignmentIds = [...new Set(candidateTasks.map((t) => t.assignmentId).filter((a) => typeof a === 'string' && a))];
-    const assignmentSnaps = await Promise.all(
-      uniqueAssignmentIds.map((assignmentId) => tx.get(ref(teamId, 'assignments', id(assignmentId))))
-    );
-    const assignmentById = new Map(uniqueAssignmentIds.map((assignmentId, idx) => [assignmentId, assignmentSnaps[idx]]));
-    const authorizedTasks = candidateTasks.filter((taskData) => {
-      if (!taskData.assignmentId) return true;
-      const assignmentSnap = assignmentById.get(taskData.assignmentId);
-      if (!assignmentSnap || !assignmentSnap.exists) return true;
-      const assignment = assignmentSnap.data() || {};
-      if (assignment.archived === true) return false;
-      if (Array.isArray(assignment.playerIds) && !assignment.playerIds.includes(playerId)) return false;
-      return true;
-    });
-    return { tasks: authorizedTasks, cursors: { tasks: tasks.cursor } };
+    // Scope before limiting so the next cursor also belongs to the authorized pair.
+    const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)
+      .where('playerId', '==', playerId).where('teamId', '==', teamId));
+    const visible = await Promise.all(tasks.docs.map(async (doc) => {
+      const task = doc.data();
+      if (!matchesRecipient(task) || task.withdrawn !== false) return null;
+      const { assignmentId, version } = task;
+      if (typeof assignmentId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(assignmentId)
+          || doc.id !== taskId(assignmentId, playerId)) return null;
+      const parent = ref(teamId, 'assignments', assignmentId);
+      const assignment = (await tx.get(parent)).data();
+      if (assignment?.archived || (assignment && assignment.assignmentId !== assignmentId)) return null;
+
+      // Standalone legacy tasks predate versioned assignments. Honor any recorded audience.
+      if (version === undefined && task.schemaVersion === undefined && assignment?.publishedVersion === undefined) {
+        return !assignment || (Array.isArray(assignment.playerIds) && assignment.playerIds.includes(playerId)) ? task : null;
+      }
+      // saveDraft edits playerIds in place. Only publish changes the live audience.
+      if (!Number.isSafeInteger(version) || version < 1 || assignment?.publishedVersion !== version) return null;
+      const publication = (await tx.get(db.doc(`${parent.path}/versions/${version}`))).data();
+      if (publication?.assignmentId !== assignmentId || publication.version !== version
+          || !Array.isArray(publication.playerIds) || !publication.playerIds.includes(playerId)) return null;
+      return task;
+    }));
+    return { tasks: visible.filter(Boolean), cursors: { tasks: tasks.cursor } };
     }, { readOnly: true });
   }
   return { command, query };

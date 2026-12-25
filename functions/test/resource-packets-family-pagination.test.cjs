@@ -172,3 +172,45 @@ test('rejects sibling-player, cross-household, and cross-team paginated family r
   const emptyUnknown = await service.query({ view: 'family', teamId: 'team-a', playerId: 'player-1', assignmentId: 'does-not-exist' }, ctx('parent-a'));
   assert.deepEqual(emptyUnknown, { tasks: [], cursors: { tasks: null } });
 });
+
+const familyQuery = { view: 'family', teamId: 'team-a', playerId: 'player-1' };
+
+test('uses the current published audience, not draft edits, and excludes invalid publications', async () => {
+  const docs = {};
+  for (const key of ['live', 'draft-only', 'old', 'withdrawn', 'archived', 'missing-parent', 'missing-version']) {
+    const assignment = `${ROOT}/team-a/assignments/${key}`;
+    docs[`${ROOT}/team-a/tasks/${taskId(key, 'player-1')}`] = {
+      teamId: 'team-a', playerId: 'player-1', assignmentId: key, version: 1, withdrawn: key === 'withdrawn'
+    };
+    if (key !== 'missing-parent') docs[assignment] = {
+      assignmentId: key, publishedVersion: key === 'old' ? 2 : 1, archived: key === 'archived',
+      playerIds: [key === 'live' ? 'player-2' : 'player-1']
+    };
+    if (key !== 'missing-version') docs[`${assignment}/versions/1`] = {
+      assignmentId: key, version: 1, playerIds: [key === 'draft-only' ? 'player-2' : 'player-1']
+    };
+  }
+  const { service, ctx } = createHarness(docs);
+  const page = await service.query(familyQuery, ctx('parent-a'));
+  assert.deepEqual(page.tasks.map((task) => task.assignmentId), ['live']);
+});
+
+test('continues an exact-player page across a foreign team row and rejects foreign or unknown cursors', async () => {
+  const docs = {};
+  const keys = Array.from({ length: 102 }, (_, i) => 'packet-' + i)
+    .sort((a, b) => taskId(a, 'player-1').localeCompare(taskId(b, 'player-1')));
+  for (const key of keys) {
+    docs[`${ROOT}/team-a/tasks/${taskId(key, 'player-1')}`] = {
+      teamId: key === keys[99] ? 'team-b' : 'team-a', playerId: 'player-1', assignmentId: key, withdrawn: false
+    };
+  }
+  const { service, ctx } = createHarness(docs);
+  const first = await service.query(familyQuery, ctx('parent-a'));
+  assert.equal(first.cursors.tasks, taskId(keys[100], 'player-1'));
+  const last = await service.query({ ...familyQuery, cursors: first.cursors }, ctx('parent-a'));
+  assert.equal(last.cursors.tasks, null);
+  assert.deepEqual([...first.tasks, ...last.tasks].map((t) => t.assignmentId), keys.filter((key) => key !== keys[99]));
+  for (const tasks of [taskId(keys[99], 'player-1'), taskId('unknown', 'player-1')]) {
+    await assert.rejects(service.query({ ...familyQuery, cursors: { tasks } }, ctx('parent-a')), { code: 'permission-denied' });
+  }
+});
