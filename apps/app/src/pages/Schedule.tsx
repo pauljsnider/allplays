@@ -362,9 +362,11 @@ export function Schedule({ auth }: { auth: AuthState }) {
 
   const hydrateScheduleRsvpsInBackground = (
     result: { children: ParentScheduleChild[]; events: ParentScheduleEvent[] },
-    initialHydration = false,
-    visibleGroupLimit = upcomingListPageSize,
-    fullScope = false
+    {
+      groupLimit = upcomingListPageSize,
+      fullScope = false,
+      candidateScope
+    }: { groupLimit?: number; fullScope?: boolean; candidateScope?: ParentScheduleEvent[] } = {}
   ) => {
     const user = auth.user;
     if (!user) {
@@ -378,7 +380,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     }
     const hydrationScopeVersion = rsvpHydrationScopeVersionRef.current;
     const hydrationRequestScopeKey = `${hydrationScopeKey}::${hydrationScopeVersion}`;
-    const scopedEvents = filterParentScheduleEvents(result.events, {
+    const scopedEvents = candidateScope ?? filterParentScheduleEvents(result.events, {
       filter: 'upcoming-all',
       playerId: selectedPlayerId,
       teamId: selectedTeamId,
@@ -386,7 +388,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     });
     const candidateEvents = getInitialBulkRsvpCandidates(
       scopedEvents,
-      fullScope ? maxBulkRsvpEvents : (initialHydration ? upcomingListPageSize : visibleGroupLimit)
+      fullScope ? maxBulkRsvpEvents : groupLimit
     );
     const rsvpEvents = candidateEvents.filter((event) => {
       if (
@@ -731,7 +733,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
           setLoadedScheduleUserId(auth.user?.uid || null);
           setScheduleLoadError(null);
           applyScheduleResult(authoritativeResult);
-          hydrateScheduleRsvpsInBackground(authoritativeResult, true);
+          hydrateScheduleRsvpsInBackground(authoritativeResult);
           completeParentCoreWorkflowTimer('schedule', {
             targetPage: 'schedule',
             teamId: selectedTeamId || '',
@@ -839,7 +841,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     hydrateScheduleRsvpsInBackground({
       children: childrenRef.current,
       events: eventsRef.current
-    }, false, upcomingListPageSize);
+    });
     // The hydration helper intentionally reads the latest refs and owns its
     // stale-request guard. Filter changes are the only trigger needed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -903,6 +905,18 @@ export function Schedule({ auth }: { auth: AuthState }) {
       { filter, playerId: activeSelectedPlayerId, teamId: selectedTeamId, timeRange }
     )
   ), [activeSelectedPlayerId, filter, scheduleScope, scopedEvents, selectedTeamId, timeRange]);
+  const hasFilteredRsvpView = filter === 'upcoming-games' || filter === 'upcoming-practices' || filter === 'availability';
+  useEffect(() => {
+    if (!hasFilteredRsvpView || !hasLoadedSchedule || scheduleReadLoading) return;
+    void hydrateScheduleRsvpsInBackground({
+      children: childrenRef.current,
+      events: eventsRef.current
+    }, { candidateScope: visibleEvents });
+    // Recheck on view scope changes, not on hydration progress. The helper
+    // deduplicates requests by event key and keeps bulk review separate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasFilteredRsvpView, hasLoadedSchedule, scheduleReadLoading, filter, scheduleScope, activeSelectedPlayerId, selectedTeamId, timeRange]);
+
   const allBulkRsvpCandidates = useMemo(() => getBulkRsvpCandidates(filterParentScheduleEvents(scopedEvents, {
     filter: 'upcoming-all',
     playerId: activeSelectedPlayerId,
@@ -930,7 +944,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     void hydrateScheduleRsvpsInBackground({
       children: childrenRef.current,
       events: eventsRef.current
-    }, false, maxBulkRsvpEvents, true).then((hydrated) => {
+    }, { fullScope: true }).then((hydrated) => {
       const currentScope = bulkRsvpScopeRef.current;
       if (
         scheduleRefreshVersionRef.current !== requestedScheduleGeneration
@@ -1062,7 +1076,10 @@ export function Schedule({ auth }: { auth: AuthState }) {
       hydrateScheduleRsvpsInBackground({
         children: childrenRef.current,
         events: eventsRef.current
-      }, false, nextVisibleCount);
+      }, {
+        groupLimit: nextVisibleCount,
+        candidateScope: hasFilteredRsvpView ? visibleEvents : undefined
+      });
       return;
     }
     if (filter !== 'past-all' || !pastHistoryHasMore || loadingPastHistory) {
@@ -1080,7 +1097,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
       hydrateScheduleRsvpsInBackground({
         children: childrenRef.current,
         events: eventsRef.current
-      }, false, nextVisibleCount);
+      }, { groupLimit: nextVisibleCount });
       return;
     }
     if (filter !== 'past-all' || !pastHistoryHasMore || loadingPastHistory) {

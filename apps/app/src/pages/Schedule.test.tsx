@@ -496,6 +496,51 @@ describe('Schedule', () => {
     );
   });
 
+  it('hydrates a newly visible game beyond the initial RSVP window when filtered to Games', async () => {
+    const game = buildScheduleEvent(11, { myRsvpNoteHydrated: false });
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
+      children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
+      events: [
+        ...Array.from({ length: 10 }, (_, index) => buildPracticePacketEvent(index + 1, {
+          isDbGame: true,
+          myRsvp: 'going'
+        })),
+        game
+      ]
+    });
+    let finishGameRead!: () => void;
+    scheduleServiceMocks.hydrateParentScheduleRsvps.mockImplementation(async (schedule: any) => {
+      if (!schedule.events.some((event: ParentScheduleEvent) => event.eventKey === game.eventKey)) {
+        return schedule;
+      }
+      return new Promise((resolve) => {
+        finishGameRead = () => resolve({
+          ...schedule,
+          events: [{ ...game, myRsvpNoteHydrated: true }]
+        });
+      });
+    });
+
+    renderSchedule();
+    expect(await screen.findByText('11 events · 0 RSVP needed in this view · 10 packets')).toBeTruthy();
+    expect(scheduleServiceMocks.hydrateParentScheduleRsvps).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show games' }));
+
+    expect(await screen.findByText('1 event · … RSVP needed in this view · 0 packets')).toBeTruthy();
+    expect(screen.queryByText('Set availability')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Show \d+ more/ })).toBeNull();
+    expect(scheduleServiceMocks.hydrateParentScheduleRsvps).toHaveBeenLastCalledWith(
+      expect.objectContaining({ events: [game] }),
+      auth.user,
+      expect.anything()
+    );
+
+    act(() => finishGameRead());
+    expect(await screen.findByText('1 event · 1 RSVP needed in this view · 0 packets')).toBeTruthy();
+    expect(screen.getAllByText('Set availability').length).toBeGreaterThan(0);
+  });
+
   it('hydrates offscreen bulk RSVP groups before opening review', async () => {
     const schedule = {
       children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
