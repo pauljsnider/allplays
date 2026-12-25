@@ -50,6 +50,7 @@ function event(overrides = {}) {
         isDbGame: overrides.isDbGame !== false,
         isCancelled: overrides.isCancelled === true,
         myRsvp: overrides.myRsvp || 'not_responded',
+        myRsvpNoteHydrated: true,
         assignments: overrides.assignments || [],
         ...overrides
     };
