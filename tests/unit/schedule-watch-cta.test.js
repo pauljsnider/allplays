@@ -229,6 +229,6 @@ describe('schedule watch CTA resolver', () => {
         expect(editSchedulePage).toContain('const hasReplayPlayback = hasReplayLifecycle');
         expect(editSchedulePage).toContain('${hasReplayPlayback ? `<a href="live-game-overlay.html');
         expect(gamePage).toContain("from './js/game-replay-video.js?v=3';");
-        expect(gamePage).toContain("from './js/live-game-video.js?v=443321';");
+        expect(gamePage).toContain("from './js/live-game-video.js?v=443322';");
     });
 });

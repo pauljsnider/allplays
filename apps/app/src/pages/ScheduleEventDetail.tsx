@@ -131,7 +131,7 @@ function getEventDetailSections(event?: ParentScheduleEvent | null): Array<{ id:
   }
 
   if (isActiveTrackedScheduleEvent(event) || hasAssignmentsPosted(event) || canManageEventAssignments(event)) {
-    sections.push({ id: 'assignments', label: 'Assignments', shortLabel: 'Tasks' });
+    sections.push({ id: 'assignments', label: 'Assignments' });
   }
 
   sections.push({ id: 'game', label: eventLabel });
@@ -632,8 +632,8 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const rsvpCapability = getScheduleEventRsvpCapability(selectedEvent);
   const rsvpPresentation = rsvpCapability === 'calendar_only'
     ? { label: 'Calendar only', className: 'border-gray-200 bg-gray-100 text-gray-700' }
-    : rsvpCapability === 'locked'
-      ? { label: 'Availability closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
+    : rsvpCapability === 'locked' || rsvpCapability === 'ended'
+      ? { label: rsvpCapability === 'ended' ? 'Event ended' : 'Availability closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
       : rsvpCapability === 'cancelled'
         ? { label: 'Cancelled', className: 'border-rose-200 bg-rose-50 text-rose-700' }
         : rsvpCapability === 'untracked'
@@ -898,9 +898,7 @@ function AvailabilitySection({ event, rsvp, availabilityNote, onAvailabilityNote
     setIndividualMode(savedNotesDiffer);
     setSharedNoteExplicitlyChosen(!savedNotesDiffer);
   }, [event.id, event.teamId, savedNotesDiffer]);
-  const familyRsvpAvailable = event.isLinkedParentChild === true && matchingChildEvents.length > 1 && matchingChildEvents.every((childEvent) => (
-    childEvent.isDbGame && !childEvent.isCancelled && !childEvent.availabilityLocked
-  ));
+  const familyRsvpAvailable = event.isLinkedParentChild === true && matchingChildEvents.length > 1 && matchingChildEvents.every((childEvent) => canSubmitScheduleEventRsvp(childEvent));
   const useFamilyRsvp = familyRsvpAvailable && !individualMode;
   const familyResponses = new Set(matchingChildEvents.map((childEvent) => normalizeRsvpResponse(childEvent.myRsvp)));
   const visibleRsvp = useFamilyRsvp && familyResponses.size === 1
@@ -926,8 +924,8 @@ function AvailabilitySection({ event, rsvp, availabilityNote, onAvailabilityNote
   const isCalendarOnly = rsvpCapability === 'calendar_only';
   const availabilityPresentation = rsvpCapability === 'calendar_only'
     ? { label: 'Calendar only', className: 'border-gray-200 bg-gray-100 text-gray-700' }
-    : rsvpCapability === 'locked'
-      ? { label: 'Closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
+    : rsvpCapability === 'locked' || rsvpCapability === 'ended'
+      ? { label: rsvpCapability === 'ended' ? 'Event ended' : 'Closed', className: 'border-gray-200 bg-gray-100 text-gray-700' }
       : rsvpCapability === 'cancelled'
         ? { label: 'Cancelled', className: 'border-rose-200 bg-rose-50 text-rose-700' }
         : rsvpCapability === 'untracked'

@@ -923,6 +923,17 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
           data={data}
           auth={auth}
           onChanged={refreshPlayer}
+          onRosterSaved={(payload) => {
+            if (!payload) return;
+            // Apply the committed values to both the header and the next save's
+            // comparison baseline before starting the slower detail refresh.
+            setData((current) =>
+              current?.child.teamId === data.child.teamId && current.child.playerId === data.child.playerId
+                ? { ...current, player: { ...current.player, ...payload } }
+                : current
+            );
+            void refreshPlayer();
+          }}
           athleteProfileLoaded={athleteProfileLoaded}
           athleteProfileLoading={athleteProfileLoading}
           athleteProfileError={athleteProfileError}
@@ -934,6 +945,18 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
 
 function OverviewSection({ data, showParentActions = true }: { data: ParentPlayerDetailData; showParentActions?: boolean }) {
   const nextAction = showParentActions ? getPlayerAction(data) : null;
+  // Show the next few upcoming events, not just the single next one: a
+  // practice at 6:00 PM used to hide the game at 6:30 PM entirely (#5319).
+  const upcomingEvents = useMemo(
+    () =>
+      data.events
+        .filter((event) => !event.isCancelled && event.date.getTime() >= startOfDay(new Date()).getTime())
+        .slice()
+        .sort((a, b) => a.date.getTime() - b.date.getTime())
+        .slice(0, 3),
+    [data.events]
+  );
+  const liveStatCount = data.statRows.filter((row) => row.isLive).length;
   return (
     <div className="space-y-3">
       {nextAction ? (
@@ -956,8 +979,12 @@ function OverviewSection({ data, showParentActions = true }: { data: ParentPlaye
         </div>
       )}
 
-      {data.nextEvent ? (
-        <PlayerEventCard event={data.nextEvent} featured />
+      {upcomingEvents.length ? (
+        <div className="space-y-3">
+          {upcomingEvents.map((event, index) => (
+            <PlayerEventCard key={event.eventKey} event={event} featured={index === 0} />
+          ))}
+        </div>
       ) : (
         <EmptyCard icon={CalendarDays} title="No upcoming events" detail="This player's schedule is clear." />
       )}
@@ -967,7 +994,7 @@ function OverviewSection({ data, showParentActions = true }: { data: ParentPlaye
         <InfoCard
           icon={BarChart3}
           title="Reports"
-          detail={`${data.statRows.length} recent games`}
+          detail={liveStatCount ? `${data.statRows.length} recent games · ${liveStatCount} live` : `${data.statRows.length} recent games`}
           to={getPlayerSectionRoute('performance')}
         />
       </section>
@@ -2043,6 +2070,7 @@ function PlayerProfileSection({
   data,
   auth,
   onChanged,
+  onRosterSaved,
   athleteProfileLoaded,
   athleteProfileLoading,
   athleteProfileError
@@ -2050,6 +2078,7 @@ function PlayerProfileSection({
   data: ParentPlayerDetailData;
   auth: AuthState;
   onChanged: () => Promise<void>;
+  onRosterSaved: (payload: StaffRosterSavePayload) => void;
   athleteProfileLoaded: boolean;
   athleteProfileLoading: boolean;
   athleteProfileError: AppServiceError | null;
@@ -2119,7 +2148,7 @@ function PlayerProfileSection({
 
       {activePanel === 'edit' ? (
         <>
-          <StaffRosterDetailsCard data={data} auth={auth} onChanged={onChanged} />
+          <StaffRosterDetailsCard data={data} auth={auth} onSaved={onRosterSaved} />
           {isLinkedParent ? <EditablePlayerProfileCard data={data} auth={auth} onChanged={onChanged} /> : null}
           {customRosterFields.length ? <CustomRosterFieldsCard data={data} auth={auth} onChanged={onChanged} /> : null}
         </>
@@ -2290,18 +2319,23 @@ function FamilyContactsCard({ data }: { data: ParentPlayerDetailData }) {
   );
 }
 
+type StaffRosterSavePayload = Awaited<ReturnType<typeof saveStaffPlayerRosterDetails>>['payload'];
+
 function StaffRosterDetailsCard({
   data,
   auth,
-  onChanged
+  onSaved
 }: {
   data: ParentPlayerDetailData;
   auth: AuthState;
-  onChanged: () => Promise<void>;
+  onSaved: (payload: StaffRosterSavePayload) => void;
 }) {
   const canEditRosterDetails = data.access.canEditRosterDetails;
-  const [name, setName] = useState(data.player.name || data.child.playerName || '');
-  const [number, setNumber] = useState(String(data.player.number || ''));
+  const savedName = data.player.name || data.child.playerName || '';
+  const savedNumber = String(data.player.number || '');
+  const savedPhotoUrl = String(data.player.photoUrl || '');
+  const [name, setName] = useState(savedName);
+  const [number, setNumber] = useState(savedNumber);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [removePhoto, setRemovePhoto] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -2309,16 +2343,16 @@ function StaffRosterDetailsCard({
   const previewUrl = useMemo(() => {
     if (photoFile) return URL.createObjectURL(photoFile);
     if (removePhoto) return '';
-    return String(data.player.photoUrl || '');
-  }, [data.player.photoUrl, photoFile, removePhoto]);
+    return savedPhotoUrl;
+  }, [savedPhotoUrl, photoFile, removePhoto]);
 
+  // A refresh can update fallback fields without changing the saved form values.
   useEffect(() => {
-    setName(data.player.name || data.child.playerName || '');
-    setNumber(String(data.player.number || ''));
+    setName(savedName);
+    setNumber(savedNumber);
     setPhotoFile(null);
     setRemovePhoto(false);
-    setStatus(null);
-  }, [data.child.playerName, data.player.name, data.player.number, data.player.photoUrl]);
+  }, [savedName, savedNumber, savedPhotoUrl]);
 
   useEffect(() => {
     return () => {
@@ -2332,10 +2366,11 @@ function StaffRosterDetailsCard({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving) return;
     setSaving(true);
     setStatus(null);
     try {
-      await saveStaffPlayerRosterDetails({
+      const { payload } = await saveStaffPlayerRosterDetails({
         user: auth.user,
         teamId: data.child.teamId,
         playerId: data.child.playerId,
@@ -2345,10 +2380,10 @@ function StaffRosterDetailsCard({
         photoFile,
         removePhoto
       });
+      onSaved(payload);
       setPhotoFile(null);
       setRemovePhoto(false);
       setStatus({ tone: 'success', message: 'Roster details saved.' });
-      await onChanged();
     } catch (error: any) {
       setStatus({ tone: 'error', message: error?.message || 'Unable to save roster details.' });
     } finally {
@@ -4175,6 +4210,9 @@ function PlayerEventCard({ event, featured = false }: { event: ParentScheduleEve
             >
               {event.type}
             </span>
+            {String(event.liveStatus || '').toLowerCase() === 'live' || String(event.status || '').toLowerCase() === 'live' ? (
+              <span className="flex-none rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-700 uppercase">Live</span>
+            ) : null}
           </div>
           <h3 className="mt-1 truncate text-base font-black text-gray-950">{getScheduleTitle(event)}</h3>
           <div className="mt-0.5 truncate text-xs font-semibold text-gray-500">
@@ -4226,7 +4264,10 @@ function StatRow({ row }: { row: ParentPlayerStatRow }) {
       <div className="flex items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="truncate text-sm font-black text-gray-950">{getScheduleTitle(row.event)}</div>
-          <div className="mt-0.5 truncate text-xs font-semibold text-gray-500">{formatEventDateLabel(row.event.date)}</div>
+          <div className="mt-0.5 truncate text-xs font-semibold text-gray-500">
+            {formatEventDateLabel(row.event.date)}
+            {row.isLive ? ' · Live now' : ''}
+          </div>
           {diamond ? (
             <div className="mt-0.5 text-[10px] font-bold text-sky-700">
               {row.statVisibility === 'manager-internal' ? 'Manager-internal' : 'Public'} Diamond stats rev{' '}

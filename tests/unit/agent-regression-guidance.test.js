@@ -30,6 +30,14 @@ const pathAwareUploadMocks = [
 ].map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'));
 
 describe('agent regression guidance', () => {
+    it('requires verification beyond focused tests and mocks', () => {
+        const skill = readFileSync(new URL('../../.agents/skills/allplays-verify-change/SKILL.md', import.meta.url), 'utf8');
+        expect(skill).toContain('through adapters to the final saved data');
+        expect(skill).toContain('a fully populated valid list saves at the limit and fails with one extra item');
+        expect(skill).toContain('Use the emulator when rules enforce the limit');
+        expect(skill).toContain("each new regression's name in the normal suite output");
+    });
+
     it('binds sensitive-state migrations to every reader sanitizer container', () => {
         expect(rootAgents).toContain('`allplays-sensitive-state-migration`');
         expect(sensitiveMigrationSkill).toContain("reader's sanitizer/private-field constants");
