@@ -41,6 +41,10 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+The public live overlay treats displayed times of six hours or more as
+unavailable without changing clock anchors or shared clock calculations.
+The ceiling only affects the live scoreboard, not completed games, demo, or replay.
+
 Firebase Auth, Firestore, and scheduled Functions provide event-driven
 background work for notifications, email, cleanup, and synchronization. No
 independent application message queue or worker service was found.
