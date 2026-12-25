@@ -1313,6 +1313,37 @@ describe('Schedule', () => {
     expect(screen.queryByRole('dialog', { name: 'Respond to multiple events' })).toBeNull();
   });
 
+  it.each([false, true])('removes a revoked sibling after a failed refresh even with team staff access %s', async (staff) => {
+    const children = [
+      { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' },
+      { playerId: 'player-2', playerName: 'Sam', teamId: 'team-1', teamName: 'Bears' }
+    ];
+    const staffTeams = staff ? [{ teamId: 'team-1', teamName: 'Bears' }] : [];
+    scheduleServiceMocks.loadParentScheduleScope
+      .mockResolvedValueOnce({ children, staffTeams, profile: {}, isPartial: false })
+      .mockResolvedValueOnce({ children: [children[1]], staffTeams, profile: {}, isPartial: false });
+    scheduleServiceMocks.loadParentSchedule
+      .mockResolvedValueOnce({
+        children, staffTeams,
+        events: [
+          buildScheduleEvent(1, { opponent: 'Former', isTeamStaff: staff }),
+          buildScheduleEvent(2, {
+            eventKey: 'team-1::event-2::player-2', childId: 'player-2', childName: 'Sam',
+            opponent: 'Current', isTeamStaff: staff
+          })
+        ]
+      })
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    renderSchedule('/schedule?scope=family');
+    expect((await screen.findAllByText('vs. Former')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh schedule' }));
+    expect(await screen.findByText('Unable to refresh schedule while offline. Showing the last loaded schedule.')).toBeTruthy();
+    expect(screen.getAllByText('vs. Current').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('vs. Former')).toHaveLength(0);
+    expect(screen.queryByRole('option', { name: 'Pat' })).toBeNull();
+  });
+
   it('keeps team and player filters after an empty schedule refresh fails', async () => {
     scheduleServiceMocks.loadParentSchedule
       .mockResolvedValueOnce({

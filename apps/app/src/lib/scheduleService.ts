@@ -1,3 +1,4 @@
+import { readParentTeam, verifiedParentDocument } from './adapters/parentAccessDb';
 import { liveStatsMetadata, readLiveStats, liveStatsMatchEpoch, privatePlayerStatIds } from './adapters/legacyLiveAggregateStats';
 import { CapacitorHttp } from '@capacitor/core';
 
@@ -100,6 +101,14 @@ import {
   type TournamentScheduleGroupQuery
 } from './tournamentScheduleStandings';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument, saveProfileDocument } from './profileService';
+import {
+  handleParentPlayerReadError,
+  mergeParentOfLinks,
+  mergeParentScopeStrings,
+  parseParentPlayerKey,
+  playerListsParent,
+  profileHasParentScope
+} from './parentAccessScope';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
 import { callNativeFirebaseFunction } from './nativeCallable';
 import { startUxTimer } from './uxTiming';
@@ -440,6 +449,9 @@ type ParentScopeLink = ParentScheduleChild & {
   playerNumber?: string;
   playerPhotoUrl?: string | null;
   hasMetadata: boolean;
+  /** True when the link is present in the fresh Firestore profile. */
+  profileBacked: boolean;
+  hasCanonicalKey: boolean;
 };
 
 export type ParentScheduleStaffTeam = {
@@ -1098,9 +1110,8 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}) {
     }
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`) as Error & { status?: number };
-      error.status = response.status;
-      throw error;
+      const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`);
+      throw Object.assign(error, { status: response.status, firestoreStatus: payload?.error?.status });
     }
     return payload;
   };
@@ -3270,13 +3281,16 @@ async function loadPlayers(teamId: string) {
   );
 }
 
-async function loadPlayer(teamId: string, playerId: string) {
+async function loadPlayer({ teamId, playerId, hasCanonicalKey }: ParentScopeLink): Promise<Record<string, unknown> | null> {
   return readWithNativeFallback(
     `player ${teamId}/${playerId}`,
     async () => {
-      const snapshot = await getDoc(doc(db, 'teams', teamId, 'players', playerId));
-      if (!snapshot.exists()) return null;
-      return { id: snapshot.id || playerId, ...(snapshot.data() || {}) };
+      // Resolve a definitive denial before the native REST fallback can mask it.
+      const snapshot = await getDoc(doc(db, 'teams', teamId, 'players', playerId))
+        .catch((error: unknown) => handleParentPlayerReadError(error, hasCanonicalKey));
+      if (snapshot === null) return null;
+      const player = verifiedParentDocument(snapshot, playerId);
+      return player && { ...player, id: playerId };
     },
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}/players/${encodeURIComponent(playerId)}`)
   );
@@ -3400,24 +3414,32 @@ function getUserArray(user: AuthUser, key: keyof AuthUser | 'parentTeamIds' | 'p
   return Array.isArray(value) ? value : [];
 }
 
-function parseParentPlayerKey(value: unknown) {
-  const raw = compactString(value);
-  const separatorIndex = raw.indexOf('::');
-  if (separatorIndex <= 0 || separatorIndex >= raw.length - 2) return null;
-  const teamId = compactString(raw.slice(0, separatorIndex));
-  const playerId = compactString(raw.slice(separatorIndex + 2));
-  if (!teamId || !playerId) return null;
-  return { teamId, playerId };
-}
-
 function collectParentScopeLinks(user: AuthUser, profile: Record<string, unknown>): ParentScopeLink[] {
   const linksByKey = new Map<string, ParentScopeLink>();
 
-  const addLink = (link: ParentScopeLink) => {
+  // Keys backed by the fresh Firestore profile. A link is "snapshot-only"
+  // when it comes from the in-memory auth user (hydrated once at sign-in)
+  // but is absent here; the profile may have lost it after sign-in, so a
+  // snapshot-only link is not proof of membership on its own (#5252).
+  const profileBackedKeys = new Set<string>();
+  getProfileArray(profile, 'parentOf').forEach((entry: any) => {
+    const teamId = compactString(entry?.teamId);
+    const playerId = compactString(entry?.playerId || entry?.childId);
+    if (teamId && playerId) profileBackedKeys.add(`${teamId}::${playerId}`);
+  });
+  const canonicalKeys = new Set<string>();
+  getProfileArray(profile, 'parentPlayerKeys').forEach((key) => {
+    const parsed = parseParentPlayerKey(key);
+    if (parsed) canonicalKeys.add(`${parsed.teamId}::${parsed.playerId}`);
+  });
+
+  const addLink = (link: Omit<ParentScopeLink, 'profileBacked' | 'hasCanonicalKey'>) => {
     const key = `${link.teamId}::${link.playerId}`;
+    const hasCanonicalKey = canonicalKeys.has(key);
+    const profileBacked = hasCanonicalKey || profileBackedKeys.has(key);
     const existing = linksByKey.get(key);
     if (!existing) {
-      linksByKey.set(key, link);
+      linksByKey.set(key, { ...link, profileBacked, hasCanonicalKey });
       return;
     }
     linksByKey.set(key, {
@@ -3426,7 +3448,8 @@ function collectParentScopeLinks(user: AuthUser, profile: Record<string, unknown
       playerName: existing.playerName === 'Player' ? link.playerName : existing.playerName,
       playerNumber: existing.playerNumber || link.playerNumber,
       playerPhotoUrl: existing.playerPhotoUrl || link.playerPhotoUrl,
-      hasMetadata: existing.hasMetadata || link.hasMetadata
+      hasMetadata: existing.hasMetadata || link.hasMetadata,
+      profileBacked: existing.profileBacked || profileBacked
     });
   };
 
@@ -3451,9 +3474,19 @@ function collectParentScopeLinks(user: AuthUser, profile: Record<string, unknown
 
   const profileParentOf = getProfileArray(profile, 'parentOf');
   const profileParentPlayerKeys = getProfileArray(profile, 'parentPlayerKeys');
-  const hasProfileScope = profileParentOf.length > 0 || profileParentPlayerKeys.length > 0;
-  const parentOf = hasProfileScope ? profileParentOf : getUserArray(user, 'parentOf');
-  const parentPlayerKeys = profileParentPlayerKeys.length > 0 ? profileParentPlayerKeys : getUserArray(user, 'parentPlayerKeys');
+  // Union the Firestore profile and the in-memory auth user instead of
+  // letting one source win (#5246, regression of #2525). Either store can
+  // hold a link the other lacks: the profile may have a parent link created
+  // after sign-in (web-app invite auto-link), while the auth user may carry
+  // a link the stored profile has not been repaired to include yet. Links
+  // are still validated against the live team/player records downstream,
+  // and snapshot-only links additionally need live parent membership on the
+  // player document when the profile carries a parent-scope record, so
+  // unioning cannot resurrect a revoked link (#5252). When the profile
+  // carries no parent-scope fields at all it has not hydrated yet and the
+  // snapshot is the only evidence available.
+  const parentOf = mergeParentOfLinks(getUserArray(user, 'parentOf'), profileParentOf);
+  const parentPlayerKeys = mergeParentScopeStrings(getUserArray(user, 'parentPlayerKeys'), profileParentPlayerKeys);
 
   parentOf.forEach(addParentOfEntry);
   parentPlayerKeys
@@ -3486,6 +3519,8 @@ async function resolveParentScheduleChildren(
   const links = collectParentScopeLinks(user, profile)
     .filter((link) => !targetTeamId || link.teamId === targetTeamId);
   if (!links.length) return { children: [], isPartial: false };
+  // Whether the loaded profile is a live parent-scope record (#5252).
+  const profileAuthoritative = profileHasParentScope(profile);
 
   const linksByTeam = new Map<string, ParentScopeLink[]>();
   let isPartial = false;
@@ -3495,7 +3530,7 @@ async function resolveParentScheduleChildren(
   });
 
   const batches = await mapWithConcurrency([...linksByTeam.entries()], parentScheduleTeamConcurrency, async ([teamId, teamLinks]) => {
-    const rawTeam = await loadRawTeam(teamId).catch((error) => {
+    const rawTeam = await loadRawTeam(teamId, true).catch((error) => {
       isPartial = true;
       logScheduleWarning('Unable to validate parent-linked team.', 'parent-team-scope-load', error, { teamId });
       return undefined;
@@ -3505,7 +3540,9 @@ async function resolveParentScheduleChildren(
     if (rawTeam && !isTeamActive(rawTeam as Record<string, any>)) return [];
 
     const linkedPlayers = await mapWithConcurrency(teamLinks, parentSchedulePlayerConcurrency, async (link) => {
-      const player = await loadPlayer(teamId, link.playerId).catch((error) => {
+      const player = await loadPlayer(link).catch((error) => {
+        // The REST fallback can also deny the exact read after an SDK transport failure.
+        if (!link.hasCanonicalKey && error?.status === 403 && error?.firestoreStatus === 'PERMISSION_DENIED') return null;
         isPartial = true;
         logScheduleWarning('Unable to validate parent-linked player.', 'parent-player-scope-load', error, {
           teamId,
@@ -3528,6 +3565,17 @@ async function resolveParentScheduleChildren(
       .map((link) => {
         const player = playersById.get(link.playerId) || null;
         if (!player || !isActiveRosterPlayer(player)) return null;
+        // A snapshot-only link (in the sign-in snapshot but absent from the
+        // fresh profile) may be a revoked link the auth user still carries:
+        // the profile lost it when the parent was unlinked, but the stale
+        // snapshot kept it. When the profile carries a parent-scope record
+        // it is live evidence, so only the live player document can still
+        // prove that membership — require it here (#5252). When the profile
+        // carries no parent-scope fields at all it has not hydrated yet,
+        // so the snapshot is the only evidence available
+        // and is trusted as before. Profile-backed links are already proven
+        // by the fresh profile read above.
+        if (!link.profileBacked && profileAuthoritative && !playerListsParent(player, user.uid)) return null;
         return {
           teamId: link.teamId,
           teamName: teamName || link.teamName,
@@ -3542,11 +3590,21 @@ async function resolveParentScheduleChildren(
   return { children: batches.flat(), isPartial };
 }
 
+function incompleteParentScheduleAccess() {
+  return new Error('Unable to confirm linked players. Please try again.');
+}
+
 export async function loadParentScheduleChildren(user: AuthUser | null, options: { profile?: Record<string, unknown> } = {}): Promise<ParentScheduleChild[]> {
   if (!user?.uid) return [];
-  const profile = options.profile || await loadProfileDocument(user.uid).catch(() => ({}));
-  const result = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
-  return result.children;
+  // A plain array cannot carry partial-read evidence. Recheck the complete
+  // scope once and never present an incomplete result as the whole family.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const profile = options.profile ?? await loadProfileDocument(user.uid, { verifyParentAccess: true }).catch(() => null);
+    if (!profile) continue;
+    const result = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
+    if (!result.isPartial) return result.children;
+  }
+  throw incompleteParentScheduleAccess();
 }
 
 export async function loadParentScheduleScope(user: AuthUser | null): Promise<ParentScheduleScope> {
@@ -3557,16 +3615,22 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
       staffTeams: []
     };
   }
-  let profileLoadPartial = false;
+  return loadParentScheduleScopeAttempt(user, true);
+}
+
+async function loadParentScheduleScopeAttempt(user: AuthUser, retry: boolean): Promise<ParentScheduleScope> {
   const [profile, initialStaffTeamResult] = await Promise.all([
-    loadProfileDocument(user.uid).catch(() => {
-      profileLoadPartial = true;
-      return {};
-    }),
+    loadProfileDocument(user.uid, { verifyParentAccess: true }).catch(() => null),
     loadStaffTeams(user).catch(() => {
       return { teams: [], isPartial: true, verifiedByHttp: false, httpAttempted: true };
     })
   ]);
+  // A rejected read cannot establish that this is a legacy profile with
+  // no scope fields. That fallback could restore a revoked sign-in link.
+  if (!profile) {
+    if (retry) return loadParentScheduleScopeAttempt(user, false);
+    throw incompleteParentScheduleAccess();
+  }
   let staffTeamResult = initialStaffTeamResult;
   const declaredCoachTeamIds = [
     ...(Array.isArray(user.coachOf) ? user.coachOf : []),
@@ -3632,8 +3696,11 @@ export async function loadParentScheduleScope(user: AuthUser | null): Promise<Pa
       staffTeamResult = { ...staffTeamResult, isPartial: true };
     }
   }
-  let isPartial = profileLoadPartial || staffTeamResult.isPartial;
+  let isPartial = staffTeamResult.isPartial;
   const childResult = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
+  if (retry && childResult.isPartial && !childResult.children.length) {
+    return loadParentScheduleScopeAttempt(user, false);
+  }
   if (childResult.isPartial) isPartial = true;
   return {
     profile: profile as Record<string, unknown>,
@@ -3748,10 +3815,10 @@ async function loadTournamentScheduleStandingsGames(
   return mergeScheduleStandingsGames(scheduleGames, [standingsGames]);
 }
 
-async function loadRawTeam(teamId: string) {
+async function loadRawTeam(teamId: string, verifyParentAccess = false) {
   return readWithNativeFallback(
     `team ${teamId}`,
-    () => Promise.resolve(getTeam(teamId)),
+    () => verifyParentAccess ? readParentTeam(teamId) : Promise.resolve(getTeam(teamId)),
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}`)
   );
 }
@@ -5414,7 +5481,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
   const expandStaffPlayers = options.expandStaffPlayers === true;
 
   try {
-    const profile = await loadProfileDocument(user.uid);
+    const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children, byTeam, staffTeams, delegatedTeamContexts } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       expandStaffPlayers,
       targetTeamId: requestedTeamId,
@@ -5502,7 +5569,7 @@ export async function loadParentPlayerSchedule(user: AuthUser | null, options: P
   const hydrateDetails = options.hydrateDetails !== false;
 
   try {
-    const profile = await loadProfileDocument(user.uid);
+    const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children } = await resolveParentScheduleChildren(user, profile as Record<string, unknown>);
     let child = (requestedTeamId && requestedPlayerId)
       ? children.find((entry) => entry.teamId === requestedTeamId && entry.playerId === requestedPlayerId)
@@ -5595,7 +5662,7 @@ export async function resolveParentGameRoute(user: AuthUser | null, gameId: stri
   }
 
   try {
-    const profile = await loadProfileDocument(user.uid);
+    const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children, byTeam, staffTeams } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       expandStaffPlayers,
       targetTeamId: requestedTeamId || undefined,
@@ -5651,7 +5718,7 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
       ? options.parentScope!.profile
       : options.nativeProfileLoader
         ? await options.nativeProfileLoader()
-        : await loadProfileDocument(user.uid);
+        : await loadProfileDocument(user.uid, { verifyParentAccess: true });
     const { children, byTeam, staffTeams, isParentScopePartial, targetAccessVerified } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       ...options,
       expandStaffPlayers,

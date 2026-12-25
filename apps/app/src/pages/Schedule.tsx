@@ -139,13 +139,23 @@ function applyAuthoritativeScheduleScope(
   children: ParentScheduleChild[],
   staffTeams: ParentScheduleStaffTeam[]
 ) {
-  const accessibleTeamIds = new Set([
-    ...children.map((child) => child.teamId),
-    ...staffTeams.map((team) => team.teamId)
-  ]);
+  // A retained sibling or a staff role can keep a team accessible after
+  // one child's link was revoked. A family row still needs that exact link.
+  const linkedPlayers = new Map<string, Set<string>>();
+  for (const child of children) {
+    const players = linkedPlayers.get(child.teamId) ?? new Set<string>();
+    players.add(child.playerId);
+    linkedPlayers.set(child.teamId, players);
+  }
   const staffTeamIds = new Set(staffTeams.map((team) => team.teamId));
   return events
-    .filter((event) => accessibleTeamIds.has(event.teamId))
+    .filter((event) => {
+      if (event.isLinkedParentChild === false) return staffTeamIds.has(event.teamId);
+      const players = linkedPlayers.get(event.teamId);
+      // Legacy team-wide rows have neither a child ID nor a linkage flag.
+      if (event.isLinkedParentChild == null && !event.childId) return !!players || staffTeamIds.has(event.teamId);
+      return players?.has(event.childId);
+    })
     .map((event) => {
       const isTeamStaff = staffTeamIds.has(event.teamId);
       return event.isTeamStaff === isTeamStaff ? event : { ...event, isTeamStaff };

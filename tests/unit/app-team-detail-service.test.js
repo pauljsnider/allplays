@@ -48,6 +48,11 @@ vi.mock('../../js/db.js', () => ({
     uploadTeamPhoto: vi.fn()
 }));
 
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', () => ({
+    readParentTeam: (id) => getTeam(id, { includeInactive: true }),
+    readParentRoster: (id) => getPlayers(id, { includeInactive: true })
+}));
+
 vi.mock('../../js/firebase.js', () => ({
     collection: vi.fn((db, name) => ({ db, name })),
     db: {},
@@ -105,6 +110,7 @@ import { loadProfileDocument } from '../../apps/app/src/lib/profileService.ts';
 beforeEach(() => {
     __resetTeamDetailBaseSnapshotCacheForTests();
     vi.clearAllMocks();
+    loadProfileDocument.mockResolvedValue({});
     getPlayersWithPrivateRosterContacts.mockImplementation((teamId, options = {}) => (
         Array.isArray(options.players) ? options.players : getPlayers(teamId, options)
     ));
@@ -1353,7 +1359,7 @@ describe('React app team detail model', () => {
             parentPlayerKeys: []
         });
 
-        expect(loadProfileDocument).toHaveBeenCalledWith('parent-1');
+        expect(loadProfileDocument).toHaveBeenCalledWith('parent-1', { verifyParentAccess: true });
         expect(model.linkedPlayers.map((player) => player.id)).toEqual(['player-2']);
     });
 
@@ -1737,6 +1743,7 @@ describe('React app team detail model', () => {
         });
 
         const user = { uid: 'coach-1', email: 'coach@example.com', displayName: 'Coach', roles: ['coach'], parentOf: [{ teamId: 'team-1', playerId: 'player-1' }] };
+        loadProfileDocument.mockResolvedValue({ parentOf: user.parentOf });
         await loadParentTeamDetail('team-1', user, { includeDeferredData: false });
         const insights = await loadTeamDetailInsights('team-1', user);
         const staffPermissions = await loadTeamStaffPermissions('team-1', user);
@@ -1915,6 +1922,7 @@ describe('React app team detail model', () => {
         getAdSpaceSponsors.mockResolvedValue([{ id: 'ad-1', name: 'Pizza Place', description: 'After game', imageUrl: null, websiteUrl: 'https://pizza.example.test' }]);
 
         const insightUser = { uid: 'parent-1', email: 'parent@example.com', displayName: 'Parent', roles: ['parent'], parentOf: [{ teamId: 'team-1', playerId: 'player-1' }] };
+        loadProfileDocument.mockResolvedValue({ parentOf: insightUser.parentOf });
         const [insights, cachedInsights] = await Promise.all([
             loadTeamDetailInsights('team-1', insightUser),
             loadTeamDetailInsights('team-1', insightUser)
