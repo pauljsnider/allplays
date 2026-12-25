@@ -29,6 +29,18 @@ const capacitorHttpMocks = vi.hoisted(() => ({
     post: vi.fn()
 }));
 
+const playerReads = vi.hoisted(() => vi.fn());
+const profileReads = vi.hoisted(() => vi.fn());
+const teamReads = vi.hoisted(() => vi.fn());
+vi.mock('../../../../js/firebase.js', () => ({
+    db: {},
+    doc: (_db: unknown, ...segments: string[]) => segments.join('/'),
+    getDoc: (path: string) => {
+        if (path.startsWith('users/')) return profileReads(path.split('/')[1]);
+        if (path.includes('/players/')) return playerReads(path);
+        return teamReads(path.split('/')[1]);
+    }
+}));
 vi.mock('../../../../js/db.js', () => dbMocks);
 vi.mock('../../../../js/notification-preferences.js', () => ({
     normalizeTeamNotificationPreferences: vi.fn((preferences) => ({
@@ -62,9 +74,24 @@ vi.mock('../../../../js/team-visibility.js', () => ({
     isTeamActive: vi.fn((team) => team?.isActive !== false)
 }));
 
+const addPendingFamilyMember = vi.hoisted(() => vi.fn());
+vi.mock('./adapters/legacyParentTools', async () => ({
+    ...await import('@legacy/parent-dashboard-fees.js'),
+    db: {},
+    doc: (_db: unknown, ...segments: string[]) => segments.join('/'),
+    getDoc: (path: string) => playerReads(path),
+    readFamilyMembers: async () => [],
+    addPendingFamilyMember
+}));
+vi.mock('./adapters/legacyPlayerDb', () => ({ getPlayerPrivateProfile: async () => null }));
+vi.mock('./adapters/legacyHomeFees', () => ({ listParentTeamFeeRecipients: vi.fn() }));
+
+import { createParentHouseholdMemberInvite, loadParentHouseholdInviteModel } from './parentHouseholdService';
+import { Capacitor } from '@capacitor/core';
+import { loadParentFeesForApp } from './parentFeesService';
 import { normalizeProfilePhoto } from './profilePhotoService';
 import { getNativeAuthIdToken } from './authService';
-import { createProfileAccessCode, loadManagedTeamsFromNativeCallable, loadNotificationTeams, loadParentTeams, loadProfileAccessCodesPage, loadProfileDocument, requestAccountMerge } from './profileService';
+import { createProfileAccessCode, hydrateParentAccessUser, loadManagedTeamsFromNativeCallable, loadNotificationTeams, loadParentTeams, loadProfileAccessCodesPage, loadProfileDocument, requestAccountMerge } from './profileService';
 
 describe('createProfileAccessCode', () => {
     beforeEach(() => {
@@ -575,5 +602,352 @@ describe('loadProfileAccessCodesPage', () => {
             codes: [],
             nextCursor: null
         });
+    });
+});
+
+describe('hydrateParentAccessUser', () => {
+    const user = { uid: 'parent-1', roles: [], email: '', displayName: '' };
+    const link = { teamId: 'team-1', playerId: 'player-1' };
+    const key = 'team-1::player-1';
+    const canonical = { parentTeamIds: ['team-1'], parentPlayerKeys: [key] };
+    const snapshot = (data: Record<string, unknown> | null) => ({
+        exists: () => data !== null,
+        data: () => data
+    });
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        vi.unstubAllGlobals();
+        dbMocks.getParentTeams.mockImplementation(async (_uid, { parentOf }) =>
+            parentOf.map(({ teamId }: { teamId: string }) => ({ id: teamId })));
+        profileReads.mockReset().mockImplementation(async (uid) => snapshot(await dbMocks.getUserProfile(uid)));
+        teamReads.mockReset().mockImplementation(async (teamId) => {
+            const [team] = await dbMocks.getParentTeams(user.uid, { parentOf: [{ teamId }] });
+            return snapshot(team ?? null);
+        });
+        playerReads.mockReset().mockResolvedValue(snapshot({ parents: [{ userId: user.uid }] }));
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+    });
+
+    describe('native verification when the Firestore SDK is unavailable', () => {
+        const teamPath = 'teams/team-1';
+        const playerPath = teamPath + '/players/player-1';
+        const document = (path: string, fields: Record<string, unknown>) => ({
+            ok: true, status: 200,
+            json: async () => ({ name: 'projects/demo-project/databases/(default)/documents/' + path, fields })
+        });
+        const denied = { ok: false, status: 403, json: async () => ({ error: { status: 'PERMISSION_DENIED' } }) };
+        const responses = new Map<string, unknown>();
+
+        beforeEach(() => {
+            vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+            vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+            for (const read of [profileReads, teamReads, playerReads]) read.mockRejectedValue(new Error('SDK offline'));
+            responses.clear();
+            responses.set('users/parent-1', document('users/parent-1', {
+                parentTeamIds: { arrayValue: { values: [{ stringValue: link.teamId }] } },
+                parentPlayerKeys: { arrayValue: { values: [{ stringValue: key }] } }
+            }));
+            responses.set(teamPath, document(teamPath, { name: { stringValue: 'Bears' } }));
+            responses.set(playerPath, document(playerPath, { name: { stringValue: 'Pat' } }));
+            vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+                expect(init.headers).toMatchObject({ Authorization: 'Bearer native-token' });
+                return responses.get(url.split('/documents/')[1]);
+            }));
+        });
+
+        afterEach(() => { vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false); });
+
+        it('verifies the profile, team and player over authenticated HTTP', async () => {
+            await expect(hydrateParentAccessUser(user)).resolves.toMatchObject({
+                parentOf: [{ ...link, teamName: 'Bears', playerName: 'Pat' }]
+            });
+            expect(fetch).toHaveBeenCalledTimes(3);
+            expect(playerReads).toHaveBeenCalledWith(playerPath);
+        });
+
+        it('loads server-authorized native fees without attempting roster verification', async () => {
+            responses.set(playerPath, denied);
+            capacitorHttpMocks.post.mockResolvedValueOnce({
+                status: 200, data: { result: { items: [{ teamId: link.teamId, recipientId: 'fee-1' }] } }
+            });
+            await expect(loadParentFeesForApp(user)).resolves.toMatchObject([{ recipientId: 'fee-1' }]);
+            expect(fetch).not.toHaveBeenCalled();
+            expect(playerReads).not.toHaveBeenCalled();
+            expect(capacitorHttpMocks.post).toHaveBeenCalledWith(expect.objectContaining({
+                url: expect.stringContaining('/listParentTeamFeeRecipients')
+            }));
+        });
+
+        it('keeps only the verified sibling when REST denies a revoked snapshot link', async () => {
+            responses.set(teamPath + '/players/revoked', denied);
+            const result = await hydrateParentAccessUser({ ...user, parentOf: [{ ...link, playerId: 'revoked' }] });
+            expect(result?.parentOf).toEqual([{ ...link, teamName: 'Bears', playerName: 'Pat' }]);
+        });
+
+        it('does not treat an unrelated HTTP 403 as proof of revocation', async () => {
+            responses.set(teamPath + '/players/unknown', { ok: false, status: 403, json: async () => ({}) });
+            await expect(hydrateParentAccessUser({ ...user, parentOf: [{ ...link, playerId: 'unknown' }] })).rejects.toThrow(/retry/i);
+        });
+
+        it('does not restore a snapshot-only child from a readable public document', async () => {
+            const path = teamPath + '/players/public';
+            responses.set(path, document(path, { active: { booleanValue: true } }));
+            const result = await hydrateParentAccessUser({ ...user, parentOf: [{ ...link, playerId: 'public' }] });
+            expect(result?.parentOf).toEqual([{ ...link, teamName: 'Bears', playerName: 'Pat' }]);
+        });
+
+        it.each([denied, document('teams/other/players/player-1', { active: { booleanValue: true } })])(
+            'rejects denied or mismatched evidence for a profile-backed child (%#)', async (response) => {
+                responses.set(playerPath, response);
+                await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+                expect(playerReads).toHaveBeenCalledTimes(2);
+                expect(capacitorHttpMocks.post).not.toHaveBeenCalled();
+            }
+        );
+    });
+
+    it.each([{ fromCache: true }, { hasPendingWrites: true }])('rejects unconfirmed profile access %o', async (metadata) => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        profileReads.mockResolvedValue({ ...snapshot(canonical), metadata });
+        vi.mocked(getNativeAuthIdToken).mockRejectedValue(new Error('offline'));
+        await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+        expect(profileReads).toHaveBeenCalledTimes(2);
+        expect(playerReads).not.toHaveBeenCalled();
+    });
+
+    it('rejects a cached team even if a linked player is active', async () => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        teamReads.mockResolvedValue({ ...snapshot({ active: true }), metadata: { fromCache: true } });
+        await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+        expect(teamReads).toHaveBeenCalledTimes(2);
+        expect(playerReads).not.toHaveBeenCalled();
+    });
+
+    it('merges a profile parent link created after sign-in into the auth user (#5246)', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({
+            parentOf: [{ teamId: 'team-2', teamName: 'Hawks', playerId: 'player-2', playerName: 'Will Player' }],
+            parentTeamIds: ['team-2'],
+            parentPlayerKeys: ['team-2::player-2']
+        });
+
+        const hydrated = await hydrateParentAccessUser({
+            uid: 'parent-1',
+            parentOf: [{ teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Madison Player' }],
+            parentTeamIds: ['team-1'],
+            parentPlayerKeys: ['team-1::player-1']
+        } as any);
+
+        expect(dbMocks.getUserProfile).toHaveBeenCalledWith('parent-1');
+        expect(hydrated?.parentOf).toEqual([
+            { teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Madison Player' },
+            { teamId: 'team-2', teamName: 'Hawks', playerId: 'player-2', playerName: 'Will Player' }
+        ]);
+        expect(hydrated?.parentTeamIds).toEqual(['team-1', 'team-2']);
+        expect(hydrated?.parentPlayerKeys).toEqual(['team-1::player-1', 'team-2::player-2']);
+    });
+
+    it('drops a revoked snapshot link while retaining another live child on the same team (#5252)', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({
+            parentOf: [{ teamId: 'team-1', playerId: 'player-2', playerName: 'Still Linked' }],
+            parentTeamIds: ['team-1'],
+            parentPlayerKeys: ['team-1::player-2']
+        });
+        playerReads.mockResolvedValueOnce(snapshot({ parents: [{ userId: 'other-parent' }] }));
+
+        const hydrated = await hydrateParentAccessUser({
+            uid: 'parent-1',
+            parentOf: [
+                { teamId: 'team-1', playerId: 'player-1', playerName: 'Revoked' },
+                { teamId: 'team-1', playerId: 'player-2', playerName: 'Still Linked' }
+            ],
+            parentTeamIds: ['team-1'],
+            parentPlayerKeys: ['team-1::player-1', 'team-1::player-2']
+        } as any);
+
+        expect(playerReads).toHaveBeenCalledWith('teams/team-1/players/player-1');
+        expect(playerReads).toHaveBeenCalledWith('teams/team-1/players/player-2');
+        expect(hydrated?.parentOf).toEqual([
+            { teamId: 'team-1', playerId: 'player-2', playerName: 'Still Linked' }
+        ]);
+        expect(hydrated?.parentPlayerKeys).toEqual(['team-1::player-2']);
+        expect(hydrated?.parentTeamIds).toEqual(['team-1']);
+    });
+
+    it.each(['permission-denied', 'firestore/permission-denied'])('keeps the private sibling when a revoked player read returns %s', async (code) => {
+        const sibling = { teamId: link.teamId, playerId: 'player-2' };
+        const current = { parentOf: [sibling], parentTeamIds: [link.teamId], parentPlayerKeys: ['team-1::player-2'] };
+        dbMocks.getUserProfile.mockResolvedValue(current);
+        playerReads.mockImplementation(async (path: string) => {
+            if (path.endsWith('/player-1')) throw Object.assign(new Error('Access denied'), { code });
+            return snapshot({ active: true });
+        });
+
+        const result = await hydrateParentAccessUser({
+            ...user, parentOf: [link, sibling], parentPlayerKeys: [key, 'team-1::player-2']
+        });
+
+        expect(result).toMatchObject(current);
+        expect(profileReads).toHaveBeenCalledTimes(1);
+        expect(playerReads).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets Household invite the canonical sibling but not the denied legacy link', async () => {
+        const sibling = { teamId: link.teamId, playerId: 'player-2' };
+        dbMocks.getUserProfile.mockResolvedValue({
+            parentOf: [link, sibling],
+            parentTeamIds: [link.teamId],
+            parentPlayerKeys: ['team-1::player-2']
+        });
+        teamReads.mockResolvedValue(snapshot({ name: 'Bears', isPublic: true }));
+        playerReads.mockImplementation(async (path: string) => {
+            if (path.endsWith('/player-1')) throw Object.assign(new Error('Access denied'), { code: 'permission-denied' });
+            return snapshot({ name: 'Sam', active: true });
+        });
+        addPendingFamilyMember.mockResolvedValue({ code: 'HOUSE123' });
+
+        const model = await loadParentHouseholdInviteModel(user);
+        expect(model.linkedPlayers).toMatchObject([{ ...sibling, playerName: 'Sam' }]);
+        expect(profileReads).toHaveBeenCalledTimes(1);
+
+        const invite = { email: 'caregiver@example.com', relation: 'Caregiver' };
+        await expect(createParentHouseholdMemberInvite(user, { ...invite, playerKey: key }))
+            .rejects.toThrow('Choose a linked player to share.');
+        expect(addPendingFamilyMember).not.toHaveBeenCalled();
+        await expect(createParentHouseholdMemberInvite(user, { ...invite, playerKey: 'team-1::player-2' }))
+            .resolves.toMatchObject({ code: 'HOUSE123' });
+        expect(addPendingFamilyMember).toHaveBeenCalledExactlyOnceWith(
+            user.uid, expect.objectContaining(sibling), { existingMembers: [] }
+        );
+    });
+
+    it.each([
+        { profileBacked: true, code: 'permission-denied' },
+        { profileBacked: false, code: 'unavailable' }
+    ])('retries an unconfirmed player read: %o', async ({ profileBacked, code }) => {
+        dbMocks.getUserProfile.mockResolvedValue(profileBacked ? canonical : { parentOf: [] });
+        playerReads.mockRejectedValueOnce({ code });
+        expect((await hydrateParentAccessUser({ ...user, parentOf: [link] }))?.parentOf).toEqual([link]);
+        expect(profileReads).toHaveBeenCalledTimes(2);
+        expect(playerReads).toHaveBeenCalledTimes(2);
+    });
+
+    it('hydrates a team + key without parentOf from the exact active document', async () => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        dbMocks.getParentTeams.mockResolvedValue([{ id: 'team-1', name: 'Rockets' }]);
+        playerReads.mockResolvedValue(snapshot({ name: 'Player A', number: 0 }));
+        expect((await hydrateParentAccessUser(user))?.parentOf).toEqual([
+            { ...link, teamName: 'Rockets', playerName: 'Player A', playerNumber: '0' }
+        ]);
+        expect(playerReads).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps a valid legacy parentOf, but does not trust a stale snapshot on an empty profile', async () => {
+        playerReads.mockResolvedValue(snapshot({ name: 'Player A' }));
+        dbMocks.getUserProfile.mockResolvedValue({ parentOf: [link] });
+        expect((await hydrateParentAccessUser(user))?.parentOf).toMatchObject([link]);
+        dbMocks.getUserProfile.mockResolvedValue({});
+        expect((await hydrateParentAccessUser({ ...user, parentOf: [link] }))?.parentOf).toEqual([]);
+    });
+
+    it('preserves distinct team-only and player-only rights without inventing a child', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ parentPlayerKeys: [key], parentTeamIds: ['team-2'] });
+        const result = await hydrateParentAccessUser({ ...user, parentOf: [link] });
+        expect(result).toMatchObject({ parentPlayerKeys: [key], parentTeamIds: ['team-2'], parentOf: [] });
+        expect(playerReads).not.toHaveBeenCalled();
+    });
+
+    it('drops confirmed missing teams before looking up players', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ ...canonical, parentOf: [link] });
+        dbMocks.getParentTeams.mockResolvedValue([]);
+        expect(await hydrateParentAccessUser(user)).toMatchObject({ parentOf: [], parentTeamIds: [], parentPlayerKeys: [] });
+        expect(playerReads).not.toHaveBeenCalled();
+    });
+
+    it('rejects unverified path segments before reading a roster or team', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ parentOf: [{ ...link, playerId: 'id/sub/other' }] });
+        await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+        expect(dbMocks.getParentTeams).not.toHaveBeenCalled();
+        expect(playerReads).not.toHaveBeenCalled();
+    });
+
+    it('does not resolve an unreadable team as absence', async () => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        dbMocks.getParentTeams.mockRejectedValue(new Error('permission denied'));
+        await expect(hydrateParentAccessUser(user)).rejects.toMatchObject({ name: 'AppServiceError', type: 'unknown' });
+        expect(dbMocks.getParentTeams).toHaveBeenCalledTimes(2);
+        expect(playerReads).not.toHaveBeenCalled();
+    });
+
+    it('drops confirmed missing players without retrying', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ ...canonical, parentOf: [link] });
+        playerReads.mockResolvedValue(snapshot(null));
+        expect(await hydrateParentAccessUser(user)).toMatchObject({ parentOf: [], parentTeamIds: [], parentPlayerKeys: [] });
+        expect(playerReads).toHaveBeenCalledTimes(1);
+    });
+
+    it('retains only the canonical player right for an inactive child', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ ...canonical, parentOf: [link] });
+        playerReads.mockResolvedValue(snapshot({ active: false, parents: [{ userId: user.uid }] }));
+        expect(await hydrateParentAccessUser(user)).toMatchObject({ parentOf: [], parentTeamIds: [], parentPlayerKeys: [key] });
+        dbMocks.getUserProfile.mockResolvedValue({ parentOf: [] });
+        expect(await hydrateParentAccessUser({ ...user, parentOf: [link] })).toMatchObject({ parentOf: [], parentTeamIds: [] });
+    });
+
+    it('retries the complete load and respects intervening revocation after a transient failure', async () => {
+        dbMocks.getUserProfile.mockResolvedValueOnce(canonical).mockResolvedValue({ parentOf: [] });
+        playerReads.mockRejectedValueOnce(new Error('offline'));
+        expect(await hydrateParentAccessUser(user)).toMatchObject({ parentOf: [], parentTeamIds: [] });
+        expect(dbMocks.getUserProfile).toHaveBeenCalledTimes(2);
+        expect(playerReads).toHaveBeenCalledTimes(1);
+    });
+
+    it('recovers the complete link after the first team read fails', async () => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        dbMocks.getParentTeams.mockRejectedValueOnce(new Error('offline'));
+        expect((await hydrateParentAccessUser(user))?.parentOf).toMatchObject([link]);
+        expect(dbMocks.getUserProfile).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects a repeated partial result even if another child is known, then expands without force', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ ...canonical, parentPlayerKeys: [key, 'team-1::player-2'] });
+        playerReads.mockImplementation(async (path: string) => {
+            if (path.endsWith('/player-2')) throw new Error('unavailable');
+            return snapshot({ name: 'A' });
+        });
+        await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+        expect(dbMocks.getUserProfile).toHaveBeenCalledTimes(2);
+        playerReads.mockResolvedValue(snapshot({ name: 'B' }));
+        expect((await hydrateParentAccessUser(user))?.parentOf).toHaveLength(2);
+    });
+
+    it('distinguishes an unreadable snapshot from a verified revocation or confirmed absence', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ parentOf: [], parentTeamIds: [], parentPlayerKeys: [] });
+        playerReads.mockRejectedValue(new Error('permission denied'));
+        await expect(hydrateParentAccessUser({ ...user, parentOf: [link] })).rejects.toThrow(/retry/i);
+        expect(playerReads).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects cached evidence instead of treating it as live absence', async () => {
+        dbMocks.getUserProfile.mockResolvedValue(canonical);
+        playerReads.mockResolvedValue({ ...snapshot(null), metadata: { fromCache: true } });
+        await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
+    });
+
+    it('does not return stale sign-in claims after repeated profile failures', async () => {
+        dbMocks.getUserProfile.mockRejectedValue(new Error('profile read failed'));
+        vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('offline')));
+        await expect(hydrateParentAccessUser({ ...user, parentOf: [link] })).rejects.toThrow(/retry/i);
+        expect(dbMocks.getUserProfile).toHaveBeenCalledTimes(2);
+    });
+
+    it('returns null users unchanged without reading a profile', async () => {
+        await expect(hydrateParentAccessUser(null)).resolves.toBeNull();
+        expect(dbMocks.getUserProfile).not.toHaveBeenCalled();
     });
 });

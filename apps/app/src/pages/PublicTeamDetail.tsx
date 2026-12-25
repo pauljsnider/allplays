@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Loader2, MapPin, ShieldCheck, Users } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { Status } from '../components/TeamSummaryPrimitives';
+import { TeamBanner } from '../components/TeamBanner';
 import { formatShortDate } from '../lib/datetime';
 import { getPublicTeamDetail, getPublicTeamRecentResults, getPublicTeamStandings, type PublicTeamProfile, type PublicTeamRecentResult, type PublicTeamStandings } from '../lib/publicTeamsService';
 import type { AuthState } from '../lib/types';
@@ -32,10 +33,14 @@ export function PublicTeamDetail({ authUser }: { authUser: AuthState['user'] }) 
         if (!active) return;
         setTeam(item);
         setLoading(false);
-        void getPublicTeamStandings(teamId).then(
-          (loadedStandings) => { if (active) setStandings(loadedStandings); },
-          () => { if (active) setStandingsError(true); }
-        );
+        if (item.standingsConfig === null || item.standingsConfig?.enabled === false) {
+          setStandings(null);
+        } else {
+          void getPublicTeamStandings(teamId, { team: item }).then(
+            (loadedStandings) => { if (active) setStandings(loadedStandings); },
+            () => { if (active) setStandingsError(true); }
+          );
+        }
         void getPublicTeamRecentResults(teamId).then(
           (results) => { if (active) setRecentResults(results); },
           () => { if (active) setRecentResultsError(true); }
@@ -89,10 +94,18 @@ export function PublicTeamDetail({ authUser }: { authUser: AuthState['user'] }) 
         {!authUser ? <Link to="/auth" className="primary-button w-full justify-center !min-h-11 text-sm sm:w-auto">Sign in</Link> : null}
       </div>
       <section className="app-card overflow-hidden">
+        <TeamBanner src={team.bannerUrl} name={team.name} />
         <div className="bg-gradient-to-br from-primary-700 to-primary-950 p-6 text-white sm:p-8">
           <div className="flex items-start gap-4">
             <div className="flex h-16 w-16 flex-none items-center justify-center overflow-hidden rounded-2xl bg-white/15 ring-1 ring-white/20">
-              {team.photoUrl ? <img src={team.photoUrl} alt="" decoding="async" className="h-full w-full object-cover" /> : <Users className="h-8 w-8" aria-hidden="true" />}
+              {team.photoUrl ? (
+                <img
+                  src={team.photoUrl}
+                  alt=""
+                  decoding="async"
+                  className={team.bannerUrl ? 'h-full w-full bg-white object-contain p-1' : 'h-full w-full object-cover'}
+                />
+              ) : <Users className="h-8 w-8" aria-hidden="true" />}
             </div>
             <div className="min-w-0"><div className="text-xs font-black uppercase tracking-[0.08em] text-primary-100">Public team</div><h1 className="mt-1 text-3xl font-black">{team.name}</h1><div className="mt-2 flex flex-wrap gap-3 text-sm font-bold text-primary-50">{team.sport ? <span>{team.sport}</span> : null}{team.location ? <span className="inline-flex items-center gap-1"><MapPin className="h-4 w-4" />{team.location}</span> : null}</div></div>
           </div>
