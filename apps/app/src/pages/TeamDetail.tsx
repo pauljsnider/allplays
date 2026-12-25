@@ -110,6 +110,12 @@ function scheduleTeamTabScrollPositionReset() {
 
 export function TeamDetail({ auth }: { auth: AuthState }) {
   const { teamId = '' } = useParams();
+  // Never render data held by a previous team or signed-in account.
+  return <TeamDetailSession key={JSON.stringify([teamId, auth.user?.uid])} auth={auth} />;
+}
+
+function TeamDetailSession({ auth }: { auth: AuthState }) {
+  const { teamId = '' } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const authUserId = auth.user?.uid || '';
