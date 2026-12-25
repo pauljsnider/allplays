@@ -163,6 +163,8 @@ export type ParentScheduleEvent = {
   childId: string;
   childName: string;
   isLinkedParentChild?: boolean;
+  /** True when this row stands in for a whole staff team, not one player (#5322). */
+  isStaffTeamScope?: boolean;
   isDbGame: boolean;
   isCancelled: boolean;
   status?: string | null;
@@ -279,7 +281,7 @@ export type ParentScheduleEvent = {
 export type CalendarScheduleEntry = ParentScheduleEvent & {
   childIds: string[];
   childNames: string[];
-  childRsvps: Array<{ childId: string; childName: string; myRsvp: RsvpResponse }>;
+  childRsvps: Array<Pick<ParentScheduleEvent, 'childId' | 'childName' | 'myRsvpNoteHydrated' | 'isLinkedParentChild'> & { myRsvp: RsvpResponse }>;
 };
 
 export type ParentScheduleTeamOption = {
@@ -494,8 +496,18 @@ export function canSubmitScheduleEventRsvp(event: Pick<ParentScheduleEvent, 'isD
   return getScheduleEventRsvpCapability(event) === 'editable';
 }
 
-export function isScheduleEventAvailabilityNeeded(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType' | 'myRsvp'>) {
-  return canSubmitScheduleEventRsvp(event) && normalizeRsvpResponse(event.myRsvp) === 'not_responded';
+/**
+ * The single RSVP-needed definition shared by the Schedule header count, the
+ * bulk-RSVP launcher, and Home: a response is only "needed" once the private
+ * note has actually been read and no response exists. Before hydration the
+ * stored default is `not_responded`, which must not be counted as a real
+ * missing response — counting it is what made the three on-screen numbers
+ * disagree. Each caller labels its own scope; the gate is the same.
+ */
+export function isScheduleEventAvailabilityNeeded(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType' | 'myRsvp' | 'myRsvpNoteHydrated'>) {
+  return canSubmitScheduleEventRsvp(event)
+    && normalizeRsvpResponse(event.myRsvp) === 'not_responded'
+    && event.myRsvpNoteHydrated === true;
 }
 
 function compactString(value: unknown) {
@@ -1424,7 +1436,9 @@ export function getCalendarScheduleEntries(events: ParentScheduleEvent[]): Calen
       entry.childRsvps.push({
         childId: event.childId,
         childName: event.childName,
-        myRsvp: normalizeRsvpResponse(event.myRsvp)
+        myRsvp: normalizeRsvpResponse(event.myRsvp),
+        myRsvpNoteHydrated: event.myRsvpNoteHydrated,
+        isLinkedParentChild: event.isLinkedParentChild
       });
     }
     entry.openAssignmentCount = getEventOpenAssignmentCount(entry);
@@ -1500,7 +1514,9 @@ export function getWindowedCalendarScheduleEntries(events: ParentScheduleEvent[]
       entry.childRsvps.push({
         childId: event.childId,
         childName: event.childName,
-        myRsvp: normalizeRsvpResponse(event.myRsvp)
+        myRsvp: normalizeRsvpResponse(event.myRsvp),
+        myRsvpNoteHydrated: event.myRsvpNoteHydrated,
+        isLinkedParentChild: event.isLinkedParentChild
       });
     }
     entry.openAssignmentCount = getEventOpenAssignmentCount(entry);
@@ -1545,11 +1561,11 @@ export function buildScheduleIcs(events: ParentScheduleEvent[], now = new Date()
       ? event.endDate
       : new Date(event.date.getTime() + 60 * 60 * 1000);
     const summary = event.type === 'practice'
-      ? `${event.childName} - ${event.title || 'Practice'}`
-      : `${event.childName} vs ${event.opponent || 'TBD'}`;
+      ? `${event.isStaffTeamScope ? event.teamName : event.childName} - ${event.title || 'Practice'}`
+      : `${event.isStaffTeamScope ? event.teamName : event.childName} vs ${event.opponent || 'TBD'}`;
     const uid = `${event.teamId}-${event.id || eventKey}-${event.date.getTime()}@allplays`;
     const description = [
-      `For ${event.childName}`,
+      `For ${event.isStaffTeamScope ? event.teamName : event.childName}`,
       event.teamName ? `Team: ${event.teamName}` : '',
       event.myRsvp ? `Availability: ${normalizeRsvpResponse(event.myRsvp)}` : '',
       event.arrivalTime ? `Arrival: ${formatEventTimeLabel(event.arrivalTime)}` : '',
@@ -1576,7 +1592,9 @@ export function buildScheduleIcs(events: ParentScheduleEvent[], now = new Date()
 
 export function buildScheduleAgendaText(events: ParentScheduleEvent[]) {
   return getCalendarScheduleEntries(events).map((event) => {
-    const childLabel = event.childNames.length ? `For ${event.childNames.join(', ')}` : `For ${event.childName}`;
+    const childLabel = event.isStaffTeamScope
+      ? `For ${event.teamName}`
+      : event.childNames.length ? `For ${event.childNames.join(', ')}` : `For ${event.childName}`;
     return [
       `${formatEventDateLabel(event.date)} ${formatEventTimeLabel(event.date)}`,
       getScheduleTitle(event),

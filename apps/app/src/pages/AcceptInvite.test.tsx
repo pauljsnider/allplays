@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { HashRouter, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createInviteProcessor } from '@legacy/accept-invite-flow.js';
 import { AcceptInvite } from './AcceptInvite';
 import type { AuthState } from '../lib/types';
 
@@ -12,7 +13,8 @@ const authServiceMocks = vi.hoisted(() => ({
   mapLegacyRedirectToAppRoute: vi.fn(() => '/home'),
   readPendingInvite: vi.fn(() => ({ code: '', type: '' })),
   redeemInviteForUser: vi.fn(),
-  rememberPendingInvite: vi.fn()
+  rememberPendingInvite: vi.fn(),
+  resendVerificationEmail: vi.fn(async () => undefined)
 }));
 
 const inviteRedemptionMocks = vi.hoisted(() => ({
@@ -84,6 +86,7 @@ function renderAcceptInviteHashRoute() {
 describe('AcceptInvite', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    authServiceMocks.readPendingInvite.mockReturnValue({ code: '', type: '' });
     inviteRedemptionMocks.redeemSignedInInvite.mockResolvedValue({
       code: 'ABCDEFGH',
       redirectPath: '/home',
@@ -169,5 +172,104 @@ describe('AcceptInvite', () => {
 
     expect(screen.getByText('Reset route')).toBeTruthy();
     expect(screen.queryByText('Home route')).toBeNull();
+  });
+  it('queues a verification email when redemption requires verification (#5202)', async () => {
+    inviteRedemptionMocks.redeemSignedInInvite.mockRejectedValue(
+      Object.assign(new Error('Verify your email.'), {
+        details: { reason: 'email-verification-required', inviteType: 'parent' }
+      })
+    );
+    renderAcceptInvite('/accept-invite?code=ABCDEFGH&type=parent&next=%2Fteams');
+
+    expect(await screen.findByText('Verify route')).toBeTruthy();
+    expect(authServiceMocks.resendVerificationEmail).toHaveBeenCalledTimes(1);
+    expect(authServiceMocks.resendVerificationEmail).toHaveBeenCalledWith('/teams');
+  });
+
+  it('still reaches the verification screen when the verification email cannot be queued (#5202)', async () => {
+    authServiceMocks.resendVerificationEmail.mockRejectedValueOnce(new Error('cooldown'));
+    inviteRedemptionMocks.redeemSignedInInvite.mockRejectedValue(
+      Object.assign(new Error('Verify your email.'), {
+        details: { reason: 'email-verification-required', inviteType: 'parent' }
+      })
+    );
+    renderAcceptInvite();
+
+    expect(await screen.findByText('Verify route')).toBeTruthy();
+  });
+
+  it.each(['Code has expired', 'Code already used', 'This invite was sent to other@example.com. Sign in with that email to accept it.'])(
+    'clears the pending invite after a terminal failure: %s (#5204)',
+    async (message) => {
+      authServiceMocks.readPendingInvite.mockReturnValue({ code: ' abcdefgh ', type: 'parent' });
+      inviteRedemptionMocks.redeemSignedInInvite.mockRejectedValue(new Error(message));
+      renderAcceptInvite();
+
+      expect(await screen.findByText(message)).toBeTruthy();
+      expect(authServiceMocks.clearPendingInvite).toHaveBeenCalledTimes(1);
+      expect(authServiceMocks.resendVerificationEmail).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['VALID123', 'EXPIRE12'])('preserves a different pending invite when an expired link fails (initially saved: %s)', async (initialCode) => {
+    authServiceMocks.readPendingInvite.mockReturnValue({ code: initialCode, type: 'parent' });
+    let rejectRedemption!: (error: Error) => void;
+    inviteRedemptionMocks.redeemSignedInInvite.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectRedemption = reject;
+      })
+    );
+    renderAcceptInvite('/accept-invite?code=EXPIRE12&type=parent');
+    expect(inviteRedemptionMocks.redeemSignedInInvite).toHaveBeenCalledWith(expect.objectContaining({ code: 'EXPIRE12' }));
+
+    authServiceMocks.readPendingInvite.mockReturnValue({ code: 'VALID123', type: 'parent' });
+    rejectRedemption(new Error('Code has expired'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Code has expired');
+    expect(authServiceMocks.clearPendingInvite).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['functions/internal', 'Internal error', 'We could not accept this household invite. Please try again or ask the coach to send a new invite.', 'ABCDEFGH'],
+    ['functions/failed-precondition', 'Household invite has expired.', 'This invite is invalid, expired, revoked, or has already been used.', null]
+  ])('handles pending household invite storage after %s', async (code, message, displayMessage, expectedCode) => {
+    const pendingCodeKey = 'allplays-app-pending-invite-code';
+    window.localStorage.setItem(pendingCodeKey, 'ABCDEFGH');
+    authServiceMocks.readPendingInvite.mockImplementation(() => ({
+      code: window.localStorage.getItem(pendingCodeKey) || '',
+      type: 'household'
+    }));
+    authServiceMocks.clearPendingInvite.mockImplementation(() => window.localStorage.removeItem(pendingCodeKey));
+    const redeemHouseholdInvite = vi.fn().mockRejectedValue(Object.assign(new Error(message), { code }));
+    const processInvite = createInviteProcessor({
+      validateAccessCode: vi.fn().mockResolvedValue({ valid: true, type: 'household_invite' }),
+      redeemHouseholdInvite
+    });
+    inviteRedemptionMocks.redeemSignedInInvite.mockImplementation(({ userId, code: inviteCode, email }) =>
+      processInvite(userId, inviteCode, email)
+    );
+
+    try {
+      renderAcceptInvite('/accept-invite');
+      expect(await screen.findByRole('alert')).toHaveTextContent(displayMessage);
+      expect(redeemHouseholdInvite).toHaveBeenCalledWith('user-1', 'ABCDEFGH');
+      expect(window.localStorage.getItem(pendingCodeKey)).toBe(expectedCode);
+    } finally {
+      window.localStorage.removeItem(pendingCodeKey);
+      authServiceMocks.readPendingInvite.mockReset();
+      authServiceMocks.clearPendingInvite.mockReset();
+    }
+  });
+
+  it.each([
+    Object.assign(new Error('Service unavailable'), { code: 'functions/unavailable' }),
+    Object.assign(new Error('Too many access-code validation attempts.'), { code: 'functions/resource-exhausted' }),
+    new Error('A network error occurred.')
+  ])('keeps the pending invite after a retryable failure (#5204)', async (error) => {
+    inviteRedemptionMocks.redeemSignedInInvite.mockRejectedValue(error);
+    renderAcceptInvite();
+
+    expect(await screen.findByText(error.message)).toBeTruthy();
+    expect(authServiceMocks.clearPendingInvite).not.toHaveBeenCalled();
   });
 });

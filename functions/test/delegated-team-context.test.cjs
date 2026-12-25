@@ -398,3 +398,21 @@ test('serializer never spreads canonical fields or unrelated permission members'
   });
   assertNoProhibitedFields(result);
 });
+
+test('delegated team context projects excludePlayingTime only when enabled on the team', () => {
+  const enabled = serializeDelegatedTeamContext(
+    'team-1',
+    { ...productionTeam(), excludePlayingTime: true },
+    'scorekeeper-1',
+    { full: false, scorekeeping: true, videography: false, streaming: false, media: false, modes: {} }
+  );
+  const disabled = serializeDelegatedTeamContext(
+    'team-1',
+    { ...productionTeam(), excludePlayingTime: false },
+    'scorekeeper-1',
+    { full: false, scorekeeping: true, videography: false, streaming: false, media: false, modes: {} }
+  );
+
+  assert.equal(enabled.excludePlayingTime, true);
+  assert.equal(Object.hasOwn(disabled, 'excludePlayingTime'), false);
+});
