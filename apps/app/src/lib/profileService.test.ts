@@ -74,6 +74,11 @@ vi.mock('../../../../js/team-visibility.js', () => ({
     isTeamActive: vi.fn((team) => team?.isActive !== false)
 }));
 
+vi.mock('./adapters/legacyParentTools', () => import('@legacy/parent-dashboard-fees.js'));
+vi.mock('./adapters/legacyHomeFees', () => ({ listParentTeamFeeRecipients: vi.fn() }));
+
+import { Capacitor } from '@capacitor/core';
+import { loadParentFeesForApp } from './parentFeesService';
 import { normalizeProfilePhoto } from './profilePhotoService';
 import { getNativeAuthIdToken } from './authService';
 import { createProfileAccessCode, hydrateParentAccessUser, loadManagedTeamsFromNativeCallable, loadNotificationTeams, loadParentTeams, loadProfileAccessCodesPage, loadProfileDocument, requestAccountMerge } from './profileService';
@@ -616,6 +621,75 @@ describe('hydrateParentAccessUser', () => {
     afterEach(() => {
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    describe('native verification when the Firestore SDK is unavailable', () => {
+        const teamPath = 'teams/team-1';
+        const playerPath = teamPath + '/players/player-1';
+        const document = (path: string, fields: Record<string, unknown>) => ({
+            ok: true, status: 200,
+            json: async () => ({ name: 'projects/demo-project/databases/(default)/documents/' + path, fields })
+        });
+        const denied = { ok: false, status: 403, json: async () => ({ error: { status: 'PERMISSION_DENIED' } }) };
+        const responses = new Map<string, unknown>();
+
+        beforeEach(() => {
+            vi.mocked(Capacitor.isNativePlatform).mockReturnValue(true);
+            vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+            for (const read of [profileReads, teamReads, playerReads]) read.mockRejectedValue(new Error('SDK offline'));
+            responses.clear();
+            responses.set('users/parent-1', document('users/parent-1', {
+                parentTeamIds: { arrayValue: { values: [{ stringValue: link.teamId }] } },
+                parentPlayerKeys: { arrayValue: { values: [{ stringValue: key }] } }
+            }));
+            responses.set(teamPath, document(teamPath, { name: { stringValue: 'Bears' } }));
+            responses.set(playerPath, document(playerPath, { name: { stringValue: 'Pat' } }));
+            vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+                expect(init.headers).toMatchObject({ Authorization: 'Bearer native-token' });
+                return responses.get(url.split('/documents/')[1]);
+            }));
+        });
+
+        afterEach(() => { vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false); });
+
+        it('verifies the profile, team and player over authenticated HTTP before loading native fees', async () => {
+            capacitorHttpMocks.post.mockResolvedValueOnce({
+                status: 200, data: { result: { items: [{ teamId: link.teamId, recipientId: 'fee-1' }] } }
+            });
+            await expect(loadParentFeesForApp(user)).resolves.toMatchObject([{ recipientId: 'fee-1' }]);
+            expect(fetch).toHaveBeenCalledTimes(3);
+            expect(playerReads).toHaveBeenCalledWith(playerPath);
+            expect(capacitorHttpMocks.post).toHaveBeenCalledWith(expect.objectContaining({
+                url: expect.stringContaining('/listParentTeamFeeRecipients')
+            }));
+        });
+
+        it('keeps only the verified sibling when REST denies a revoked snapshot link', async () => {
+            responses.set(teamPath + '/players/revoked', denied);
+            const result = await hydrateParentAccessUser({ ...user, parentOf: [{ ...link, playerId: 'revoked' }] });
+            expect(result?.parentOf).toEqual([{ ...link, teamName: 'Bears', playerName: 'Pat' }]);
+        });
+
+        it('does not treat an unrelated HTTP 403 as proof of revocation', async () => {
+            responses.set(teamPath + '/players/unknown', { ok: false, status: 403, json: async () => ({}) });
+            await expect(hydrateParentAccessUser({ ...user, parentOf: [{ ...link, playerId: 'unknown' }] })).rejects.toThrow(/retry/i);
+        });
+
+        it('does not restore a snapshot-only child from a readable public document', async () => {
+            const path = teamPath + '/players/public';
+            responses.set(path, document(path, { active: { booleanValue: true } }));
+            const result = await hydrateParentAccessUser({ ...user, parentOf: [{ ...link, playerId: 'public' }] });
+            expect(result?.parentOf).toEqual([{ ...link, teamName: 'Bears', playerName: 'Pat' }]);
+        });
+
+        it.each([denied, document('teams/other/players/player-1', { active: { booleanValue: true } })])(
+            'rejects denied or mismatched evidence for a profile-backed child (%#)', async (response) => {
+                responses.set(playerPath, response);
+                await expect(loadParentFeesForApp(user)).rejects.toThrow(/retry/i);
+                expect(playerReads).toHaveBeenCalledTimes(2);
+                expect(capacitorHttpMocks.post).not.toHaveBeenCalled();
+            }
+        );
     });
 
     it.each([{ fromCache: true }, { hasPendingWrites: true }])('rejects unconfirmed profile access %o', async (metadata) => {

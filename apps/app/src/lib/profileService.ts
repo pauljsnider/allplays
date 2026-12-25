@@ -19,6 +19,7 @@ import { CapacitorHttp } from '@capacitor/core';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
 import { createLogger } from './logger';
 import { getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
+import { isNativeRuntime } from './nativeRuntime';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
 import { captureHandledAppError, createAppTimer } from './telemetry';
 import { getFriendInviteTargetError } from './friendInviteCapabilities';
@@ -193,11 +194,14 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}) {
     if (!response.ok) {
       const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`) as Error & { status?: number };
       error.status = response.status;
+      if (response.status === 403 && payload?.error?.status === 'PERMISSION_DENIED') {
+        Object.assign(error, { code: 'permission-denied' });
+      }
       throw error;
     }
     return payload;
   };
-  return shouldDedupNativeRestRequest(path, init)
+  return init.cache !== 'no-store' && shouldDedupNativeRestRequest(path, init)
     ? loadDedupedNativeRestRequest(getNativeRestDedupKey(url, init), runRequest)
     : runRequest();
 }
@@ -581,7 +585,7 @@ export async function loadProfileDocument(userId: string, options: { verifyParen
   try {
     const result = await raceFirstSuccessfulRead({
       primary: () => options.verifyParentAccess ? readParentProfile(userId) : Promise.resolve(getUserProfile(userId)),
-      fallback: () => nativeLoadProfileDocument(userId),
+      fallback: () => options.verifyParentAccess ? nativeParentDocument(['users', userId]) : nativeLoadProfileDocument(userId),
       label: 'Profile load',
       fallbackDelayMs: restReadHedgeDelayMs,
       primaryTimeoutMs: primaryDataTimeoutMs
@@ -608,6 +612,37 @@ export async function saveProfileDocument(userId: string, profile: ProfileDocume
     logProfileWarning('Falling back to REST profile save.', 'profile-save', error, { userId });
     await nativeSaveProfileDocument(userId, profile);
   }
+}
+
+// Authorization needs the exact server document, not a display projection
+// that can treat malformed responses as absence or trust a stored id field.
+async function nativeParentDocument(path: string[]): Promise<Record<string, unknown> | null> {
+  if (path.some(part => !part || part === '.' || part === '..' || part.includes('/'))) {
+    throw new Error('Invalid linked document path.');
+  }
+  try {
+    const document = await nativeFirestoreRequest('/' + path.map(encodeURIComponent).join('/'), { cache: 'no-store' });
+    const expected = `projects/${getProjectId()}/databases/(default)/documents/${path.join('/')}`;
+    if (document?.name !== expected || !document.fields || typeof document.fields !== 'object' || Array.isArray(document.fields)) {
+      throw new Error('Invalid parent access document.');
+    }
+    return { ...decodeFirestoreFields(document.fields), id: path[path.length - 1] };
+  } catch (error) {
+    if ((error as { status?: number })?.status === 404) return null;
+    throw error;
+  }
+}
+
+async function readParentDocument(path: string[], primary: () => Promise<Record<string, unknown> | null>) {
+  if (!isNativeRuntime()) return primary();
+  const result = await raceFirstSuccessfulRead({
+    primary,
+    fallback: () => nativeParentDocument(path),
+    label: 'Parent access verification',
+    fallbackDelayMs: restReadHedgeDelayMs,
+    primaryTimeoutMs: primaryDataTimeoutMs
+  });
+  return result.value;
 }
 
 // No consumer of this API carries a completeness bit. Return a complete
@@ -638,10 +673,12 @@ async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
   const teams = new Map<string, Record<string, unknown>>();
   for (let i = 0; i < requested.length; i += nativeBatchTeamLookupSize) {
     const ids = requested.slice(i, i + nativeBatchTeamLookupSize);
-    const batch = await withTimeout(Promise.all(ids.map(readParentTeam)), 'Parent team verification');
-    for (const team of batch) {
-      if (team && isTeamActive(team)) teams.set(team.id, team);
-    }
+    const batch = await withTimeout(Promise.all(ids.map(id =>
+      readParentDocument(['teams', id], () => readParentTeam(id))
+    )), 'Parent team verification');
+    batch.forEach((team, index) => {
+      if (team && isTeamActive(team)) teams.set(ids[index], team);
+    });
   }
 
   const validatedSnapshotLinkKeys = new Set<string>();
@@ -651,7 +688,11 @@ async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
     const batch = candidates.slice(i, i + nativeBatchTeamLookupSize);
     const players = await withTimeout(Promise.all(batch.map(({ teamId, playerId, key }) => {
       if (!teams.has(teamId)) return null;
-      return readParentPlayer(teamId, playerId).catch((error) => handleParentPlayerReadError(error, profileKeys.has(key)));
+      const onDenied = (error: unknown) => handleParentPlayerReadError(error, profileKeys.has(key));
+      // A definitive SDK denial for a snapshot-only player needs no fallback.
+      return readParentDocument(['teams', teamId, 'players', playerId], () =>
+        readParentPlayer(teamId, playerId).catch(onDenied)
+      ).catch(onDenied);
     })), 'Parent player verification');
     batch.forEach(({ teamId, playerId, key }, index) => {
       const team = teams.get(teamId);
