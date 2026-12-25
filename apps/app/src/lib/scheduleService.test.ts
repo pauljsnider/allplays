@@ -2481,11 +2481,11 @@ describe('scheduled practice writes', () => {
     expect(typeof payload.fields.updatedAt.timestampValue).toBe('string');
   });
 
-  it('loads the recurring series master when editing a single occurrence as a series', async () => {
+  it.each(['Weekly Practice', 'Practice'])('keeps the stored series title %s editable without baking in the original date', async (title) => {
     vi.mocked(getGame).mockResolvedValue({
       id: 'practice-master',
       type: 'practice',
-      title: 'Weekly Practice',
+      title,
       date: new Date('2026-06-17T18:00:00.000Z'),
       end: new Date('2026-06-17T19:30:00.000Z'),
       location: 'Field 2',
@@ -2501,7 +2501,7 @@ describe('scheduled practice writes', () => {
       eventId: 'practice-master',
       seriesId: 'series-1',
       input: {
-        title: 'Weekly Practice',
+        title,
         location: 'Field 2',
         notes: 'Master note',
         recurrence: {
