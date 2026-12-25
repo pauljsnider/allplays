@@ -179,16 +179,16 @@ describe('React app parent schedule logic', () => {
     it('groups calendar entries by team, event, date, and type while preserving child RSVP rows', () => {
         const date = new Date('2026-05-21T18:00:00Z');
         const grouped = getCalendarScheduleEntries([
-            event({ id: 'game-1', childId: 'player-1', childName: 'Pat', myRsvp: 'going', date }),
-            event({ id: 'game-1', childId: 'player-2', childName: 'Sam', myRsvp: 'maybe', date }),
+            event({ id: 'game-1', childId: 'player-1', childName: 'Pat', myRsvp: 'going', myRsvpNoteHydrated: true, isLinkedParentChild: true, date }),
+            event({ id: 'game-1', childId: 'player-2', childName: 'Sam', myRsvp: 'maybe', myRsvpNoteHydrated: false, isLinkedParentChild: true, date }),
             event({ id: 'practice-1', type: 'practice', childId: 'player-1', childName: 'Pat', date })
         ]);
 
         expect(grouped).toHaveLength(2);
         expect(grouped[0].childNames).toEqual(['Pat', 'Sam']);
         expect(grouped[0].childRsvps).toEqual([
-            { childId: 'player-1', childName: 'Pat', myRsvp: 'going' },
-            { childId: 'player-2', childName: 'Sam', myRsvp: 'maybe' }
+            { childId: 'player-1', childName: 'Pat', myRsvp: 'going', myRsvpNoteHydrated: true, isLinkedParentChild: true },
+            { childId: 'player-2', childName: 'Sam', myRsvp: 'maybe', myRsvpNoteHydrated: false, isLinkedParentChild: true }
         ]);
     });
 
