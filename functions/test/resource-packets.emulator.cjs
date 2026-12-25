@@ -212,6 +212,39 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     assert.equal(snapshot.updatedBy, undefined);
     assert.equal(JSON.stringify(snapshot).includes('admin'), false);
   });
+  await t.test('editing a draft audience preserves live staff tasks and delivery history until republish', async () => {
+    const assignmentId = 'audience-switch';
+    const draft = { action: 'saveDraft', assignmentId, title: 'Practice', resourceIds: ['resource-1'] };
+    const publish = { action: 'publish', assignmentId, confirm: true, notify: true };
+    await command('staff', { ...draft, expectedRevision: 0, playerIds: ['child-a'] });
+    await command('staff', { ...publish, expectedRevision: 1 });
+    await command('staff', { ...draft, expectedRevision: 2, playerIds: ['child-b'] });
+    const staff = (scope) => call('staff', { teamId: 'team-a', view: 'staff', ...scope }, 'query');
+    const matches = (row) => row.assignmentId === assignmentId;
+    const all = await staff({});
+    assert.deepEqual(all.assignments.filter(matches).map(a => a.playerIds), [['child-b']]);
+    assert.deepEqual(all.tasks.filter(matches).map(t => t.playerId), ['child-a']);
+    assert.deepEqual(all.deliveries.filter(matches).map(d => d.version), [1]);
+    for (const scope of [{ playerId: 'child-a' }, { assignmentId, playerIds: ['child-a'] }]) {
+      const live = await staff(scope);
+      assert.deepEqual(live.assignments.filter(matches), []);
+      assert.deepEqual(live.players.map(p => p.id), ['child-a']);
+      assert.deepEqual(live.tasks.filter(matches).map(t => t.version), [1]);
+      assert.deepEqual(live.deliveries.filter(matches).map(d => d.version), [1]);
+    }
+    const next = await staff({ assignmentId, playerId: 'child-b' });
+    assert.deepEqual(next.assignments.map(a => a.playerIds), [['child-b']]);
+    assert.deepEqual(next.tasks, []);
+    assert.deepEqual(next.deliveries, []);
+    await command('staff', { ...publish, expectedRevision: 3 });
+    const history = await staff({ assignmentId, playerId: 'child-a' });
+    assert.deepEqual(history.tasks, []);
+    assert.deepEqual(history.assignments, []);
+    assert.deepEqual(history.deliveries.map(d => d.version), [1]);
+    const current = await staff({ assignmentId, playerId: 'child-b' });
+    assert.deepEqual(current.tasks.map(t => t.version), [2]);
+    assert.deepEqual(current.deliveries.map(d => d.version), [2]);
+  });
   await t.test('staff history paginates instead of disabling the entire page', async () => {
     const batch = db.batch();
     for (let i = 0; i < 101; i++) batch.set(db.doc(`${ROOT}/team-a/resources/page-${String(i).padStart(3, '0')}`), { resourceId: `page-${i}`, version: 1, title: 'Synthetic paginated resource' });

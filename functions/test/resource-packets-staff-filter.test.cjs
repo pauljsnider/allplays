@@ -245,3 +245,51 @@ test('requesting several roster members does not include a player without a matc
   const roster = await service.query({ ...input, cursors: { assignments: null, tasks: null, deliveries: null } }, ctx);
   assert.deepEqual(roster.players, result.players);
 });
+
+test('staff verifies versioned tasks and deliveries independently of the editable audience', async () => {
+  const base = `${ROOT}/team-a`;
+  const assignment = `${base}/assignments/a1`;
+  const { service, ctx } = buildFixture({
+    [assignment]: { assignmentId: 'a1', publishedVersion: 2, playerIds: ['p3'] },
+    [`${assignment}/versions/1`]: { assignmentId: 'a1', version: 1, playerIds: ['p2'] },
+    [`${assignment}/versions/2`]: { assignmentId: 'a1', version: 2, playerIds: ['p1', 'p-inactive'] },
+    [`${base}/tasks/${taskId('a1', 'p1')}`]: { teamId: 'team-a', assignmentId: 'a1', version: 2, playerId: 'p1', withdrawn: false },
+    [`${base}/tasks/${taskId('a1', 'p2')}`]: { teamId: 'team-a', assignmentId: 'a1', version: 1, playerId: 'p2', withdrawn: false },
+    [`${base}/tasks/${taskId('a1', 'p3')}`]: { teamId: 'team-a', assignmentId: 'a1', version: 2, playerId: 'p3', withdrawn: false },
+    [`${base}/outbox/del-a1`]: { assignmentId: 'a1', playerIds: ['p2'], version: 1 },
+    [`${base}/outbox/new`]: { assignmentId: 'a1', playerIds: ['p1'], version: 2 },
+    [`${base}/outbox/wrong`]: { assignmentId: 'a1', playerIds: ['p3'], version: 2 },
+    [`${base}/outbox/inactive`]: { assignmentId: 'a1', playerIds: ['p-inactive'], version: 2 }
+  });
+  const input = { teamId: 'team-a', view: 'staff', assignmentId: 'a1' };
+  const packet = await service.query(input, ctx);
+  assert.deepEqual(packet.assignments.map(a => a.playerIds), [['p3']]);
+  assert.deepEqual(packet.tasks.map(t => t.playerId), ['p1']);
+  assert.deepEqual(packet.deliveries.map(d => d.version), [1, 2]);
+  assert.deepEqual(packet.players.map(p => p.id), ['p1', 'p2', 'p3']);
+  const live = await service.query({ ...input, playerId: 'p1', cursors: { assignments: null, players: null } }, ctx);
+  assert.deepEqual(live.tasks.map(t => t.playerId), ['p1']);
+  assert.deepEqual(live.deliveries.map(d => d.version), [2]);
+  const history = await service.query({ ...input, playerId: 'p2',
+    cursors: { assignments: null, tasks: null, deliveries: null } }, ctx);
+  assert.deepEqual(history.players.map(p => p.id), ['p2']);
+  assert.deepEqual(history.deliveries, []);
+  const roster = await service.query({ teamId: 'team-a', view: 'staff', playerId: 'p1',
+    cursors: { assignments: null, tasks: null, deliveries: null } }, ctx);
+  assert.deepEqual(roster.players.map(p => p.id), ['p1']);
+});
+
+test('missing or mismatched publications cannot fall back to draft recipients', async () => {
+  const assignment = `${ROOT}/team-a/assignments/a1`;
+  const published = { assignmentId: 'a1', version: 1, playerIds: ['p1'] };
+  for (const publication of [undefined, { ...published, assignmentId: 'a2' }, { ...published, teamId: 'team-b' },
+    { ...published, version: 2 }, { ...published, playerIds: ['p2'] }]) {
+    const { service, ctx } = buildFixture({
+      [assignment]: { assignmentId: 'a1', publishedVersion: 1, playerIds: ['p1'] },
+      ...(publication && { [`${assignment}/versions/1`]: publication })
+    });
+    const result = await service.query({ teamId: 'team-a', view: 'staff', assignmentId: 'a1', playerId: 'p1' }, ctx);
+    assert.deepEqual(result.tasks, []);
+    assert.deepEqual(result.deliveries, []);
+  }
+});
