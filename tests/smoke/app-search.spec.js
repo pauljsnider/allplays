@@ -272,7 +272,7 @@ async function mockSearchModules(page) {
                         teams: matchedTeams,
                         help: helpResults,
                         players: matchedPlayers,
-                        flat: [...matchedActions, ...matchedTeams, ...helpResults, ...matchedPlayers]
+                        flat: [...matchedActions, ...matchedTeams, ...matchedPlayers, ...helpResults]
                     };
                 }
             `

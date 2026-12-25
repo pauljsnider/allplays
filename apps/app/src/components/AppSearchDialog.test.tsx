@@ -78,7 +78,7 @@ vi.mock('../lib/searchService', () => ({
       teams: teamItems,
       help: helpResults,
       players,
-      flat: [...actionItems, ...teamItems, ...helpResults, ...players],
+      flat: [...actionItems, ...teamItems, ...players, ...helpResults],
     };
   },
   getImmediateAppTeamSearchResults: getImmediateAppTeamSearchResultsMock,
