@@ -545,8 +545,8 @@ describe('AccessTool manual public team discovery', () => {
 
         const view = renderTool('');
 
-        const cancelButton = await view.findByRole('button', { name: 'Cancel request for Pat Star' });
-        expect(view.queryByRole('button', { name: 'Cancel request for Sam Wing' })).toBeNull();
+        const cancelButton = await view.findByRole('button', { name: /^Cancel request$/ });
+        expect(cancelButton).toHaveAccessibleDescription('Pat Star Bears - Parent');
 
         fireEvent.click(cancelButton);
 

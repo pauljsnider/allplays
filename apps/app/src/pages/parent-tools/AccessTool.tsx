@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, KeyRound, Loader2, RefreshCw, Search, Shield, Users } from 'lucide-react';
 import { redeemSignedInInvite } from '../../lib/inviteRedemption';
@@ -520,6 +520,10 @@ function AccessRequestCard({
     disabled: boolean;
     onCancel: (request: ParentAccessRequest) => void;
 }) {
+    const contextId = useId();
+    const playerNameId = `${contextId}-player`;
+    const teamRelationId = `${contextId}-team-relation`;
+    const requestContextIds = `${playerNameId} ${teamRelationId}`;
     const status = String(request.status || 'pending').toLowerCase();
     const canCancel = status === 'pending' && Boolean(request.teamId && request.id);
     const statusClass = status === 'approved'
@@ -528,11 +532,11 @@ function AccessRequestCard({
             ? 'bg-rose-50 text-rose-700'
             : 'bg-amber-50 text-amber-700';
     return (
-        <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+        <article aria-labelledby={requestContextIds} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
             <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                    <div className="truncate text-sm font-black text-gray-950">{request.playerName}</div>
-                    <div className="mt-0.5 truncate text-xs font-semibold text-gray-500">{request.teamName} - {request.relation}</div>
+                    <div id={playerNameId} className="truncate text-sm font-black text-gray-950">{request.playerName}</div>
+                    <div id={teamRelationId} className="mt-0.5 truncate text-xs font-semibold text-gray-500">{request.teamName} - {request.relation}</div>
                 </div>
                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${statusClass}`}>{request.status}</span>
             </div>
@@ -544,13 +548,13 @@ function AccessRequestCard({
                         className="ghost-button !min-h-9 text-xs text-rose-700"
                         onClick={() => onCancel(request)}
                         disabled={disabled}
-                        aria-label={`Cancel request for ${request.playerName}`}
+                        aria-describedby={requestContextIds}
                     >
                         {cancelling ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
                         {cancelling ? 'Cancelling...' : 'Cancel request'}
                     </button>
                 </div>
             ) : null}
-        </div>
+        </article>
     );
 }
