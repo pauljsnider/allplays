@@ -852,9 +852,9 @@ describe('React app TeamDetail page', () => {
         await flush();
 
         expect(scheduleServiceMocks.loadPreview).not.toHaveBeenCalled();
-        expect(Array.from(container.querySelectorAll('button')).filter((candidate) => candidate.textContent.includes('Review reminder')).length).toBe(2);
+        expect(Array.from(container.querySelectorAll('button')).filter((candidate) => candidate.textContent.includes('Review RSVP reminder')).length).toBe(2);
 
-        await clickButton(container, 'Review reminder');
+        await clickButton(container, 'Review RSVP reminder');
 
         expect(container.textContent).toContain('Staff RSVP reminder');
         expect(container.textContent).toContain('3 no-response players');
