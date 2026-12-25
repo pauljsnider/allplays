@@ -26,19 +26,35 @@ describe('PublicTeamDetail', () => {
     publicTeamMocks.getPublicTeamStandings.mockResolvedValue(null);
   });
 
-  it('keeps the public profile usable while standings are loading', async () => {
+  it('keeps the team logo and title when the separate banner fails to load', async () => {
     publicTeamMocks.getPublicTeamDetail.mockResolvedValue({
+      id: 'team-1', name: 'Austin Bats', photoUrl: 'https://example.test/logo.png', bannerUrl: 'https://example.test/group.jpg'
+    });
+    render(<MemoryRouter initialEntries={['/teams/team-1/public']}><Routes><Route path="/teams/:teamId/public" element={<PublicTeamDetail authUser={null} />} /></Routes></MemoryRouter>);
+
+    const banner = await screen.findByRole('img', { name: 'Austin Bats team banner' });
+    expect(banner).toHaveAttribute('src', 'https://example.test/group.jpg');
+    fireEvent.error(banner);
+    expect(document.querySelectorAll('img')).toHaveLength(1);
+    expect(document.querySelector('img')).toHaveAttribute('src', 'https://example.test/logo.png');
+    expect(screen.getByRole('heading', { name: 'Austin Bats' })).toBeVisible();
+  });
+
+  it('keeps the public profile usable while standings are loading', async () => {
+    const profile = {
       id: 'team-1', name: 'Austin Bats', sport: 'Baseball', description: null, photoUrl: null,
       city: 'Austin', state: 'TX', zip: '78701', location: 'Austin, TX'
-    });
+    };
+    publicTeamMocks.getPublicTeamDetail.mockResolvedValue(profile);
     publicTeamMocks.getPublicTeamStandings.mockImplementation(() => new Promise(() => {}));
 
     render(<MemoryRouter initialEntries={['/teams/team-1/public']}><Routes><Route path="/teams/:teamId/public" element={<PublicTeamDetail authUser={null} />} /></Routes></MemoryRouter>);
 
     expect(await screen.findByRole('heading', { name: 'Austin Bats' })).toBeTruthy();
     expect(screen.getByText('Loading standings')).toBeTruthy();
+    expect(screen.queryByAltText('Austin Bats team banner')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Recent results' })).toBeTruthy();
-    expect(publicTeamMocks.getPublicTeamStandings).toHaveBeenCalledWith('team-1');
+    expect(publicTeamMocks.getPublicTeamStandings).toHaveBeenCalledWith('team-1', { team: profile });
   });
 
   it('renders an allow-listed public team profile without private collections', async () => {
@@ -98,10 +114,12 @@ describe('PublicTeamDetail', () => {
       { rank: 1, team: 'Austin Bats', w: 8, l: 1, t: 0, points: 16 },
       { rank: 2, team: 'Northside Owls', w: 7, l: 2, t: 0, points: 14 }
     ];
-    publicTeamMocks.getPublicTeamDetail.mockResolvedValue({
+    const profile = {
       id: 'team-1', name: 'Austin Bats', sport: 'Baseball', description: null, photoUrl: null,
-      city: 'Austin', state: 'TX', zip: '78701', location: 'Austin, TX'
-    });
+      city: 'Austin', state: 'TX', zip: '78701', location: 'Austin, TX',
+      standingsConfig: { enabled: true, rankingMode: 'points', points: null, maxGoalDiff: null, tiebreakers: [], twoTeamTiebreakers: [], multiTeamTiebreakers: [] }
+    };
+    publicTeamMocks.getPublicTeamDetail.mockResolvedValue(profile);
     publicTeamMocks.getPublicTeamStandings.mockResolvedValue({ label: 'Points table', rows: standingsRows, currentRow: standingsRows[0] });
 
     render(<MemoryRouter initialEntries={['/teams/team-1/public']}><Routes><Route path="/teams/:teamId/public" element={<PublicTeamDetail authUser={null} />} /></Routes></MemoryRouter>);
@@ -116,7 +134,7 @@ describe('PublicTeamDetail', () => {
     expect(screen.getByText('8-1')).toBeTruthy();
     expect(screen.getByText('16')).toBeTruthy();
     expect(screen.getAllByText('Austin Bats').find((element) => element.closest('tr')?.getAttribute('aria-current') === 'true')).toBeTruthy();
-    expect(publicTeamMocks.getPublicTeamStandings).toHaveBeenCalledWith('team-1');
+    expect(publicTeamMocks.getPublicTeamStandings).toHaveBeenCalledWith('team-1', { team: profile });
   });
 
   it('renders the configured win-percentage metric', async () => {
@@ -150,6 +168,24 @@ describe('PublicTeamDetail', () => {
     const leagueLink = screen.getByRole('link', { name: 'View league standings' });
     expect(leagueLink.getAttribute('href')).toBe('https://league.example.test/standings');
     expect(leagueLink.getAttribute('target')).toBe('_blank');
+    expect(publicTeamMocks.getPublicTeamStandings).not.toHaveBeenCalled();
+    expect(publicTeamMocks.getPublicTeamRecentResults).toHaveBeenCalledTimes(1);
+    expect(publicTeamMocks.getPublicTeamRecentResults).toHaveBeenCalledWith('team-1');
+  });
+
+  it('skips standings reads when standingsConfig is null while still loading recent results', async () => {
+    publicTeamMocks.getPublicTeamDetail.mockResolvedValue({
+      id: 'team-1', name: 'Austin Bats', sport: 'Baseball', description: null, photoUrl: null,
+      city: 'Austin', state: 'TX', zip: '78701', location: 'Austin, TX', leagueUrl: null,
+      standingsConfig: null, standings: null
+    });
+
+    render(<MemoryRouter initialEntries={['/teams/team-1/public']}><Routes><Route path="/teams/:teamId/public" element={<PublicTeamDetail authUser={null} />} /></Routes></MemoryRouter>);
+
+    expect(await screen.findByText('Standings are currently unavailable')).toBeTruthy();
+    expect(await screen.findByText('No recent results')).toBeTruthy();
+    expect(publicTeamMocks.getPublicTeamStandings).not.toHaveBeenCalled();
+    expect(publicTeamMocks.getPublicTeamRecentResults).toHaveBeenCalledTimes(1);
   });
 
   it('omits the league link when standings are unavailable and no league is configured', async () => {
@@ -277,5 +313,93 @@ describe('PublicTeamDetail', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Next team' }));
     expect(await screen.findByText('Public team not found.')).toBeTruthy();
     expect(screen.queryByRole('heading', { name: 'Austin Bats' })).toBeNull();
+    expect(publicTeamMocks.getPublicTeamStandings).not.toHaveBeenCalledWith('missing', expect.anything());
+    expect(publicTeamMocks.getPublicTeamRecentResults).not.toHaveBeenCalledWith('missing');
+  });
+
+  it('discards stale standings and recent results responses when switching teams quickly', async () => {
+    let resolveTeamAStandings!: (value: any) => void;
+    let resolveTeamAResults!: (value: any) => void;
+    const teamAProfile = {
+      id: 'team-a',
+      name: 'Austin Bats',
+      sport: 'Baseball',
+      description: 'Team A',
+      photoUrl: null,
+      city: 'Austin',
+      state: 'TX',
+      zip: '78701',
+      location: 'Austin, TX',
+      leagueUrl: null,
+      standingsConfig: { enabled: true, rankingMode: 'points', points: null, maxGoalDiff: null, tiebreakers: [], twoTeamTiebreakers: [], multiTeamTiebreakers: [] },
+      standings: null
+    };
+    const teamBProfile = {
+      id: 'team-b',
+      name: 'Boston Sox',
+      sport: 'Baseball',
+      description: 'Team B',
+      photoUrl: null,
+      city: 'Boston',
+      state: 'MA',
+      zip: '02108',
+      location: 'Boston, MA',
+      leagueUrl: null,
+      standingsConfig: { enabled: true, rankingMode: 'points', points: null, maxGoalDiff: null, tiebreakers: [], twoTeamTiebreakers: [], multiTeamTiebreakers: [] },
+      standings: null
+    };
+    publicTeamMocks.getPublicTeamDetail.mockImplementation((id: string) =>
+      Promise.resolve(id === 'team-a' ? teamAProfile : teamBProfile)
+    );
+    publicTeamMocks.getPublicTeamStandings.mockImplementation((id: string) => {
+      if (id === 'team-a') {
+        return new Promise((resolve) => {
+          resolveTeamAStandings = resolve;
+        });
+      }
+      return Promise.resolve({
+        label: 'Points table',
+        rows: [{ rank: 1, team: 'Boston Sox', record: '5-0', points: 15 }],
+        currentRow: { rank: 1, team: 'Boston Sox', record: '5-0', points: 15 }
+      });
+    });
+    publicTeamMocks.getPublicTeamRecentResults.mockImplementation((id: string) => {
+      if (id === 'team-a') {
+        return new Promise((resolve) => {
+          resolveTeamAResults = resolve;
+        });
+      }
+      return Promise.resolve([
+        { id: 'game-b', date: new Date('2026-08-06T18:00:00.000Z'), opponent: 'Harbor Hawks', teamScore: 6, opponentScore: 2, result: 'win' }
+      ]);
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-a/public']}>
+        <Link to="/teams/team-b/public">Switch to Team B</Link>
+        <Routes><Route path="/teams/:teamId/public" element={<PublicTeamDetail authUser={null} />} /></Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Austin Bats' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('link', { name: 'Switch to Team B' }));
+
+    expect(await screen.findByRole('heading', { name: 'Boston Sox' })).toBeTruthy();
+    expect(await screen.findByText('Harbor Hawks')).toBeTruthy();
+    expect(screen.getByText('5-0')).toBeTruthy();
+
+    resolveTeamAStandings({
+      label: 'Points table',
+      rows: [{ rank: 1, team: 'Stale Austin Row', record: '9-0', points: 27 }],
+      currentRow: { rank: 1, team: 'Stale Austin Row', record: '9-0', points: 27 }
+    });
+    resolveTeamAResults([
+      { id: 'game-a', date: new Date('2026-08-01T18:00:00.000Z'), opponent: 'Stale Owls', teamScore: 1, opponentScore: 0, result: 'win' }
+    ]);
+
+    await waitFor(() => expect(screen.getByText('Harbor Hawks')).toBeTruthy());
+    expect(screen.queryByText('Stale Austin Row')).toBeNull();
+    expect(screen.queryByText('Stale Owls')).toBeNull();
+    expect(screen.getByText('5-0')).toBeTruthy();
   });
 });

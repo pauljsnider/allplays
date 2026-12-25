@@ -181,7 +181,8 @@ export function generatePlayerGameInsights({
     playerStats = {},
     playerTimeMs = 0,
     gameTeamStats = {},
-    events = []
+    events = [],
+    excludePlayingTime = false
 }) {
     if (!player?.id || !isCompletedGame(game)) return [];
 
@@ -222,7 +223,7 @@ export function generatePlayerGameInsights({
         });
     }
 
-    if (playerTimeMs > 0) {
+    if (!excludePlayingTime && game?.excludePlayingTime !== true && playerTimeMs > 0) {
         insights.push({
             title: 'Workload',
             body: `${player.name} logged ${formatMinutes(playerTimeMs)} minutes, which points to a steady rotation role in this game.`,
@@ -271,7 +272,8 @@ export function generateGameInsights({
     players = [],
     statsMap = {},
     timeMap = {},
-    events = []
+    events = [],
+    excludePlayingTime = false
 }) {
     if (!isCompletedGame(game)) {
         return {
@@ -281,6 +283,9 @@ export function generateGameInsights({
         };
     }
 
+    const shouldExcludePlayingTime = excludePlayingTime === true
+        || team?.excludePlayingTime === true
+        || game?.excludePlayingTime === true;
     const playerLookup = buildPlayerLookup(players);
     const playerStatsEntries = Object.entries(statsMap);
     const totalPoints = playerStatsEntries.reduce((sum, [, stats]) => sum + getPointsValue(stats), 0);
@@ -305,7 +310,7 @@ export function generateGameInsights({
         }
     }
 
-    if (Object.keys(timeMap).length) {
+    if (!shouldExcludePlayingTime && Object.keys(timeMap).length) {
         const rotation = players
             .map((player) => ({
                 ...player,
@@ -355,9 +360,10 @@ export function generateGameInsights({
             player,
             game,
             playerStats: statsMap[player.id] || {},
-            playerTimeMs: timeMap[player.id] || 0,
+            playerTimeMs: shouldExcludePlayingTime ? 0 : (timeMap[player.id] || 0),
             gameTeamStats: statsMap,
-            events: events.filter((event) => event?.playerId === player.id)
+            events: events.filter((event) => event?.playerId === player.id),
+            excludePlayingTime: shouldExcludePlayingTime
         });
         if (playerInsights.length) {
             playerInsightsById[player.id] = playerInsights;

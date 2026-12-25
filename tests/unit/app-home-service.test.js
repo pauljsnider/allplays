@@ -107,6 +107,7 @@ function event(overrides = {}) {
         isDbGame: overrides.isDbGame !== false,
         isCancelled: false,
         myRsvp: overrides.myRsvp || 'not_responded',
+        myRsvpNoteHydrated: false,
         assignments: overrides.assignments || [],
         ...overrides
     };
@@ -209,7 +210,7 @@ describe('React app Home service', () => {
         expect(home.metrics).toEqual(expect.objectContaining({
             players: 1,
             teams: 2,
-            rsvpNeeded: 1,
+            rsvpNeeded: 0,
             unreadMessages: 5
         }));
         expect(home.fees).toEqual([
@@ -219,7 +220,8 @@ describe('React app Home service', () => {
                 balanceDueCents: 2500
             })
         ]);
-        expect(home.actionItems.map((item) => item.kind)).toEqual(expect.arrayContaining(['rsvp', 'fee', 'message']));
+        expect(home.actionItems.map((item) => item.kind)).toEqual(expect.arrayContaining(['fee', 'message']));
+        expect(home.actionItems.map((item) => item.kind)).not.toContain('rsvp');
     });
 
     it('throws a typed network error when Home secondary data fails to load', async () => {
@@ -507,7 +509,7 @@ describe('React app Home service', () => {
         expect(home.metrics).toEqual(expect.objectContaining({
             players: 1,
             teams: 1,
-            rsvpNeeded: 1,
+            rsvpNeeded: 0,
             unreadMessages: 0
         }));
         expect(home.fees).toEqual([]);
@@ -560,7 +562,7 @@ describe('React app Home service', () => {
     });
 
     it('reuses one base schedule load across summary and secondary Home refresh', async () => {
-        scheduleMocks.loadParentSchedule.mockImplementation((_, options = {}) => Promise.resolve({
+        scheduleMocks.loadParentSchedule.mockResolvedValueOnce({
             children: [
                 {
                     teamId: 'team-1',
@@ -573,6 +575,10 @@ describe('React app Home service', () => {
                 assignments: [{ role: 'Snacks', claimable: true }],
                 myRsvp: 'not_responded'
             })]
+        });
+        scheduleMocks.hydrateParentScheduleDetails.mockImplementationOnce(async (schedule) => ({
+            ...schedule,
+            events: schedule.events.map((event) => ({ ...event, myRsvpNoteHydrated: true }))
         }));
         const { loadParentHomeSummaryBootstrap, loadParentHomeWithSecondaryData } = await import('../../apps/app/src/lib/homeService.ts');
 
@@ -591,7 +597,8 @@ describe('React app Home service', () => {
             children: [expect.objectContaining({ teamId: 'team-1', playerId: 'player-1' })],
             events: [expect.objectContaining({ id: 'game-1' })]
         }), user);
-        expect(summary.home.actionItems.map((item) => item.kind)).toEqual(expect.arrayContaining(['rsvp', 'assignment']));
+        expect(summary.home.actionItems.map((item) => item.kind)).toEqual(['assignment']);
+        expect(summary.home.metrics.rsvpNeeded).toBe(0);
         expect(detailed.actionItems.map((item) => item.kind)).toEqual(expect.arrayContaining(['rsvp', 'assignment']));
         expect(detailed.metrics.rsvpNeeded).toBe(1);
     });
