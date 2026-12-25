@@ -1326,7 +1326,7 @@ test('@visual app schedule loads agenda filters, player select, calendar, export
     await page.goto(url, { waitUntil: 'domcontentloaded' });
 
     await waitForScheduleRoute(page, page.getByRole('heading', { name: 'Games, practices, RSVP' }));
-    await expect(page.locator('.schedule-header').getByText('RSVP Needed', { exact: true })).toBeVisible();
+    await expect(page.locator('.schedule-header').getByText('RSVP · this view', { exact: true })).toBeVisible();
     await expect(page.getByText('Family agenda')).toBeVisible();
     await expect(page.getByText('Parent queue')).toBeVisible();
     await expect(page.getByText('Next up')).toBeVisible();
@@ -2384,7 +2384,7 @@ test('app schedule keeps filters compact on phone', async ({ page, baseURL }) =>
     await expect(page.getByText('Home packet: 2 drills · 20 min')).toHaveCount(0);
     await expect(page.getByText('vs. Falcons')).not.toBeVisible();
 
-    await expect(page.locator('.schedule-header').getByText('1 event · 1 RSVP · 1 packets')).toBeVisible();
+    await expect(page.locator('.schedule-header').getByText('1 event · 1 RSVP needed in this view · 1 packets')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
 
