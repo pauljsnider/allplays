@@ -4,7 +4,7 @@ import { ChevronRight, LinkIcon, Loader2, MessageCircle, Save, Sparkles, UserPlu
 import { AvatarImage } from '../../components/AvatarImage';
 import { resendVerificationEmail } from '../../lib/authService';
 import { buildPrivateAiLaunchPath } from '../../lib/privateAiLaunch';
-import { addRosterPlayerForApp, archiveTeamTrackingItemForApp, createRosterParentInviteForApp, deactivateRosterPlayerForApp, isParentInviteEmailVerificationError, loadRosterFieldDefinitionsForApp, reactivateRosterPlayerForApp, saveTeamTrackingItemForApp, setPlayerTrackingStatusForApp, type CreateRosterParentInviteForAppResult, type TeamDetailModel, type TeamDetailPlayer, type TeamRosterFieldDefinition, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../../lib/teamDetailService';
+import { addRosterPlayerForApp, archiveTeamTrackingItemForApp, createRosterParentInviteForApp, deactivateRosterPlayerForApp, loadRosterFieldDefinitionsForApp, reactivateRosterPlayerForApp, saveTeamTrackingItemForApp, setPlayerTrackingStatusForApp, type CreateRosterParentInviteForAppResult, type TeamDetailModel, type TeamDetailPlayer, type TeamRosterFieldDefinition, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../../lib/teamDetailService';
 import type { AuthState } from '../../lib/types';
 import { InviteResultCard } from '../parent-tools/shared';
 
@@ -611,7 +611,8 @@ function PlayerRow({
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [inviteResult, setInviteResult] = useState<CreateRosterParentInviteForAppResult | null>(null);
   const [inviteStatus, setInviteStatus] = useState<{ success: boolean; message: string } | null>(null);
-  const [inviteVerificationRequired, setInviteVerificationRequired] = useState(false);
+  const [serverRequiresVerification, setServerRequiresVerification] = useState(false);
+  const rosterPath = `/teams/${encodeURIComponent(teamId)}?tab=roster`;
   const [resendingVerification, setResendingVerification] = useState(false);
   const [resendVerificationStatus, setResendVerificationStatus] = useState<string | null>(null);
   const [parentEmail, setParentEmail] = useState('');
@@ -627,10 +628,10 @@ function PlayerRow({
       : 'bg-gray-100 text-gray-700';
 
   async function createInvite() {
-    if (creatingInvite) return;
+    if (creatingInvite || authUser?.emailVerified === false) return;
     setCreatingInvite(true);
     setInviteStatus(null);
-    setInviteVerificationRequired(false);
+    setServerRequiresVerification(false);
     setResendVerificationStatus(null);
     try {
       const normalizedEmail = parentEmail.trim();
@@ -646,7 +647,10 @@ function PlayerRow({
       });
       await onInviteCreated();
     } catch (error: any) {
-      if (isParentInviteEmailVerificationError(error)) setInviteVerificationRequired(true);
+      if (error?.code === 'parent-invite-verification-required') {
+        setServerRequiresVerification(true);
+        return;
+      }
       setInviteStatus({ success: false, message: error?.message || 'Unable to create a parent invite.' });
     } finally {
       setCreatingInvite(false);
@@ -658,8 +662,8 @@ function PlayerRow({
     setResendingVerification(true);
     setResendVerificationStatus(null);
     try {
-      await resendVerificationEmail('/verify-pending');
-      setResendVerificationStatus('Verification email sent. Check your inbox, then try creating the invite again.');
+      await resendVerificationEmail(rosterPath);
+      setResendVerificationStatus('Verification email queued. Check your inbox, then open email verification to continue.');
     } catch (error: any) {
       setResendVerificationStatus(error?.message || 'Unable to resend the verification email.');
     } finally {
@@ -761,9 +765,9 @@ function PlayerRow({
                   <option value="Other">Other</option>
                 </select>
               </label>
-              <div className="text-[11px] font-semibold text-gray-500 sm:col-span-2">Enter an email to send the invite, or leave it blank for a shareable link and code. Emailed invites need a verified email address.</div>
+              <div className="text-[11px] font-semibold text-gray-500 sm:col-span-2">All parent invites require your email to be verified. Enter a parent’s email to send an invite, or leave it blank for a shareable link and code.</div>
               </div>
-              <button type="button" className="primary-button !min-h-11 w-full text-xs sm:w-auto" disabled={creatingInvite} onClick={createInvite}>
+              <button type="button" className="primary-button !min-h-11 w-full text-xs sm:w-auto" disabled={creatingInvite || authUser?.emailVerified === false} onClick={createInvite}>
                 {creatingInvite ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <LinkIcon className="h-3.5 w-3.5" aria-hidden="true" />}
                 {creatingInvite ? 'Creating invite...' : 'Create invite'}
               </button>
@@ -780,11 +784,11 @@ function PlayerRow({
                 />
               ) : null}
               {inviteStatus ? <div className={`text-xs font-black ${inviteStatus.success ? 'text-emerald-700' : 'text-rose-700'}`} role="status">{inviteStatus.message}</div> : null}
-              {inviteVerificationRequired ? (
+              {authUser?.emailVerified === false || serverRequiresVerification ? (
                 <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
-                  <p className="text-xs font-semibold text-gray-700">Verify your email to send invites by email, or leave the email blank to create a shareable link and code instead.</p>
+                  <p className="text-xs font-semibold text-gray-700" role="status">Verify your account email before creating an invite. Already verified? Open email verification to refresh your status.</p>
                   <div className="flex flex-wrap gap-2">
-                    <Link className="secondary-button !min-h-9 px-3 text-xs" to="/verify-pending">Go to email verification</Link>
+                    <Link className="secondary-button !min-h-9 px-3 text-xs" to={`/verify-pending?next=${encodeURIComponent(rosterPath)}`}>Go to email verification</Link>
                     <button type="button" className="secondary-button !min-h-9 px-3 text-xs" onClick={() => void resendInviteVerificationEmail()} disabled={resendingVerification}>
                       {resendingVerification ? 'Sending…' : 'Resend verification email'}
                     </button>

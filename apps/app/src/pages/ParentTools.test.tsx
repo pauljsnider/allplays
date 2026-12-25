@@ -7,7 +7,7 @@ import { getHorizontalScrollTarget, getParentToolAuthInvalidation, ParentTools, 
 import { CalendarTool } from './parent-tools/CalendarTool';
 import type { AuthState } from '../lib/types';
 import { APP_BACK_DISMISS_EVENT, getNativeBackTarget } from '../lib/nativeBackButton';
-import { copyPublicText, openPublicUrl, sharePublicUrl } from '../lib/publicActions';
+import { copyPublicText, exportCalendarIcsFile, openPublicUrl, sharePublicUrl } from '../lib/publicActions';
 
 const parentToolsServiceMocks = vi.hoisted(() => ({
     buildParentScheduleIcs: vi.fn(),
@@ -100,6 +100,7 @@ vi.mock('../lib/parentToolsAccessService', () => parentToolsAccessServiceMocks);
 vi.mock('../lib/inviteRedemption', () => inviteRedemptionMocks);
 vi.mock('../lib/publicActions', () => ({
     copyPublicText: vi.fn(),
+    exportCalendarIcsFile: vi.fn(),
     openPublicUrl: vi.fn(),
     sharePublicUrl: vi.fn()
 }));
@@ -748,6 +749,30 @@ describe('ParentTools access', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
         await waitFor(() => expect(parentToolsServiceMocks.loadParentCalendarTools).toHaveBeenNthCalledWith(3, linkedAuth.user, { force: true }));
+    });
+
+    it('retries a failed calendar export without reloading the schedule', async () => {
+        parentToolsServiceMocks.loadParentCalendarTools.mockResolvedValue({
+            events: [{ id: 'event-1', teamId: 'team-1', type: 'game', date: new Date('2100-06-01T18:00:00Z') }],
+            teams: [{ teamId: 'team-1', teamName: 'Bears', eventCount: 1 }]
+        });
+        const contents = 'BEGIN:VCALENDAR\r\nEND:VCALENDAR';
+        parentToolsServiceMocks.buildParentScheduleIcs.mockReturnValue(contents);
+        vi.mocked(exportCalendarIcsFile)
+            .mockRejectedValueOnce(new Error('Calendar download interrupted.'))
+            .mockResolvedValueOnce('downloaded');
+
+        renderParentTools(['/parent-tools/calendar'], false, linkedAuth);
+
+        await screen.findByText('Bears');
+        fireEvent.click(screen.getByRole('button', { name: 'Download .ics' }));
+        expect(await screen.findByText('Calendar download interrupted.')).toBeTruthy();
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+        await waitFor(() => expect(exportCalendarIcsFile).toHaveBeenCalledTimes(2));
+        expect(exportCalendarIcsFile).toHaveBeenLastCalledWith('all-plays-family-schedule.ics', contents);
+        expect(parentToolsServiceMocks.loadParentCalendarTools).toHaveBeenCalledTimes(1);
+        expect(await screen.findByText('Calendar download started.')).toBeTruthy();
     });
 
     it('prioritizes live calendar subscriptions and preserves each feed action', async () => {

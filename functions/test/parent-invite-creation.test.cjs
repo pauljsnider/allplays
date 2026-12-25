@@ -184,28 +184,23 @@ function inviteInput(overrides = {}) {
   };
 }
 
-test('permits an unverified manager to create a blank-email shareable-link invite (#5324)', async () => {
-  const harness = createHarness();
+for (const [role, uid, email, team] of [
+  ['owner', 'owner-1', 'owner@example.com', { ownerId: 'owner-1' }],
+  ['team admin', 'unrelated-1', 'admin@example.com', { adminEmails: ['admin@example.com'] }],
+  ['legacy owner', 'unrelated-1', 'owner@example.com', { ownerEmail: 'owner@example.com' }]
+]) {
+  test(`rejects a shareable invite from an unverified ${role} without writes`, async () => {
+    const harness = createHarness({ initialDocs: { 'teams/team-1': team } });
 
-  const result = await harness.handler(inviteInput({ email: '' }), {
-    auth: { uid: 'owner-1', token: { email: 'owner@example.com', email_verified: false } }
+    await assert.rejects(
+      harness.handler(inviteInput({ email: '' }), {
+        auth: { uid, token: { email, email_verified: false } }
+      }),
+      (error) => error.code === 'failed-precondition'
+    );
+    assert.deepEqual(harness.writes, []);
   });
-
-  assert.equal(result.created, true);
-  assert.equal(result.email, null);
-  assert.equal(getDocsWithPrefix(harness.docs, 'accessCodes/').length, 1);
-});
-
-test('permits an unverified team admin to create a blank-email shareable-link invite (#5324)', async () => {
-  const harness = createHarness();
-
-  const result = await harness.handler(inviteInput({ email: '', playerId: 'player-2' }), {
-    auth: { uid: 'admin-1', token: { email: 'admin@example.com', email_verified: false } }
-  });
-
-  assert.equal(result.created, true);
-  assert.equal(result.email, null);
-});
+}
 
 test('rejects unverified managers without persisting invite, limiter, or mail state', async () => {
   const harness = createHarness();
