@@ -20,6 +20,20 @@ describe('team auth-scoped state reset', () => {
         expect(callback.indexOf('currentUser = user;')).toBeLessThan(callback.indexOf('loadTeam({ generation'));
     });
 
+    it('keeps loading feedback after auth reset and gates the header on the current profile', () => {
+        const reset = sourceBetween('function resetTeamAuthBoundState() {', '\n        window.setScheduleFilter');
+        expect(reset.indexOf('Loading team…')).toBeGreaterThan(reset.indexOf("container.innerHTML = ''"));
+        const load = sourceBetween('async function loadTeam(', 'async function getAllEvents(');
+        const profile = load.indexOf('const team = await profileRead;');
+        const header = load.indexOf("prependTeamBanner(document.getElementById('team-header'), team)");
+        expect(profile).toBeGreaterThanOrEqual(0);
+        expect(header).toBeGreaterThan(profile);
+        expect(load.slice(profile, header)).toContain('if (!isCurrentLoad()) return;');
+        expect(load.slice(profile, header)).toContain('if (!team)');
+        expect(load.indexOf('const dbGames = await gamesRead;')).toBeGreaterThan(header);
+        expect(load.indexOf('renderAvailabilitySettings(team);')).toBeGreaterThan(load.indexOf('currentTeamAccessInfo = accessInfo;'));
+    });
+
     it('zeros private globals, closes both modals, clears private containers, and disables controls', () => {
         const reset = sourceBetween('function resetTeamAuthBoundState() {', '\n        window.setScheduleFilter');
 

@@ -63,16 +63,19 @@ function clone(value) {
 }
 
 export async function getTeam(teamId) {
+    if (window.__teamProfileRead) return window.__teamProfileRead();
     return { ...clone(team), id: teamId };
 }
 
 export async function getPlayers() {
+    if (window.__teamRosterRead) return window.__teamRosterRead();
     return [];
 }
 
 export async function getLiveEvents() { return []; }
 export async function getGameEvents() { return window.__teamEvents || []; }
 export async function getGames() {
+    if (window.__teamGamesRead) return window.__teamGamesRead();
     return clone(games);
 }
 
@@ -105,6 +108,7 @@ export async function postChatMessage() {
 }
 
 export async function getUserProfile() {
+    if (window.__teamUserRead) return window.__teamUserRead();
     return null;
 }
 
@@ -638,6 +642,80 @@ document.head.appendChild(smokeStyles);
         body: TEAM_STAFF_PERMISSIONS_STUB
     }));
 }
+
+test('team header and roster render while games are pending', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => {
+        window.__teamGamesRead = () => new Promise(resolve => { window.releaseGames = () => resolve([]); });
+    });
+    await mockTeamPageModules(page, {
+        team: { name: 'Comets', photoUrl: '/img/logo_small.png', bannerUrl: new URL('/img/ai-soccer.jpg', baseURL).href },
+        games: [], trackedUids: [], calendarEvents: []
+    });
+    await page.goto(buildUrl(baseURL, '/team.html#teamId=team-a'));
+    await expect(page.locator('#team-header h1')).toHaveText('Comets');
+    await expect(page.locator('.ap-team-logo')).toBeVisible();
+    await expect(page.locator('.ap-team-banner')).toBeVisible();
+    await expect(page.locator('#roster-list')).toContainText('No players added yet');
+    await expect(page.locator('#schedule-list')).toContainText('Loading schedule');
+    await page.evaluate(() => window.releaseGames());
+    await expect(page.locator('#season-record-value')).toBeVisible();
+});
+
+test('team schedule renders while roster is pending and survives a roster error', async ({ page, baseURL }) => {
+    await page.addInitScript(() => {
+        window.__teamRosterRead = () => new Promise((_, reject) => {
+            window.failRoster = () => reject(new Error('offline'));
+        });
+    });
+    await mockTeamPageModules(page, {
+        team: { name: 'Comets' }, games: [], trackedUids: [], calendarEvents: []
+    });
+    await page.goto(buildUrl(baseURL, '/team.html#teamId=team-a'));
+    await expect(page.locator('#schedule-list')).toContainText('No recent or upcoming games');
+    await expect(page.locator('#roster-list')).toContainText('Loading roster');
+    await page.evaluate(() => window.failRoster());
+    await expect(page.locator('#roster-list')).toContainText('Unable to load roster');
+    await expect(page.locator('#team-header h1')).toHaveText('Comets');
+});
+
+test('team loading survives sign-out and discards the previous account reads', async ({ page, baseURL }) => {
+    await page.addInitScript(() => {
+        window.__teamProfileRead = () => new Promise(resolve => {
+            window.releaseProfile = () => resolve({ name: 'Comets' });
+        });
+        window.__teamUserRead = () => new Promise(resolve => {
+            window.releaseUser = () => resolve({ isAdmin: true });
+        });
+        window.__teamRosterRead = () => new Promise(resolve => {
+            window.releaseRoster = () => resolve([{ id: 'old-player', name: 'Private roster' }]);
+        });
+        window.__teamGamesRead = () => new Promise(resolve => {
+            window.releaseGames = () => resolve([{ id: 'old-game', opponent: 'Private game', date: '2099-01-01' }]);
+        });
+    });
+    await mockTeamPageModules(page, {
+        team: { name: 'Public team' }, games: [], trackedUids: [], calendarEvents: [], authenticatedManager: true
+    });
+    await page.goto(buildUrl(baseURL, '/team.html#teamId=team-a'));
+    await expect(page.locator('#team-header')).toContainText('Loading team');
+    await page.evaluate(() => window.releaseProfile());
+    await expect(page.locator('#team-header h1')).toHaveText('Comets');
+    await expect(page.locator('#availability-settings-section')).toBeHidden();
+    await page.evaluate(() => {
+        window.__teamProfileRead = null;
+        window.__teamRosterRead = null;
+        window.__teamGamesRead = async () => { throw new Error('offline'); };
+        window.__emitTeamAuth(null);
+        window.releaseUser();
+        window.releaseRoster();
+        window.releaseGames();
+    });
+    await expect(page.locator('#team-header h1')).toHaveText('Public team');
+    await expect(page.locator('#schedule-list')).toContainText('Unable to load schedule');
+    await expect(page.locator('#roster-list')).toContainText('No players added yet');
+    await expect(page.locator('#availability-settings-section')).toBeHidden();
+});
 
 test('team banner preserves the full photo and falls back to the logo alone on a failed load', async ({ page, baseURL }) => {
     const pageErrors = [];

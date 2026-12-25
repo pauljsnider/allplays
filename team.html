@@ -69,6 +69,7 @@
 
                 <!-- Team Header -->
                 <div id="team-header" class="mb-7">
+                    <p role="status" class="text-gray-600">Loading team…</p>
                     <div class="animate-pulse flex flex-col md:flex-row items-center gap-6">
                         <div class="w-24 h-24 bg-white/80 rounded-2xl border border-gray-200"></div>
                         <div class="flex-grow space-y-3 w-full text-center md:text-left">
@@ -173,7 +174,7 @@
                                 <button id="schedule-calendar-next" class="px-3 py-1.5 rounded-lg bg-white border border-gray-200 text-gray-600 hover:bg-gray-50 text-sm font-medium">Next &rarr;</button>
                             </div>
                             <div id="schedule-list" class="p-4 space-y-4">
-                                <!-- Games will be displayed here -->
+                                <p role="status" class="text-gray-600">Loading schedule…</p>
                             </div>
                             <div id="schedule-calendar-grid" class="hidden"></div>
                         </div>
@@ -191,7 +192,7 @@
                                 <span class="text-xs font-medium text-gray-500">Tap a player</span>
                             </div>
                             <div id="roster-list" class="divide-y divide-gray-100">
-                                <!-- Players -->
+                                <p role="status" class="p-5 text-gray-600">Loading roster…</p>
                             </div>
                         </div>
                     </section>
@@ -502,15 +503,19 @@
             });
             const showPracticesControl = document.getElementById('show-practices');
             if (showPracticesControl) showPracticesControl.disabled = !enabled;
-            const syncButton = document.getElementById('sync-calendar');
-            if (syncButton) {
-                syncButton.disabled = !(enabled && canSync);
-                syncButton.classList.toggle('hidden', !(enabled && canSync));
-            }
+            setCalendarSyncEnabled(enabled && canSync);
             const publicFeedButton = document.getElementById('public-games-feed');
             if (publicFeedButton) {
                 publicFeedButton.disabled = !enabled;
                 if (!enabled) publicFeedButton.hidden = true;
+            }
+        }
+
+        function setCalendarSyncEnabled(enabled) {
+            const syncButton = document.getElementById('sync-calendar');
+            if (syncButton) {
+                syncButton.disabled = !enabled;
+                syncButton.classList.toggle('hidden', !enabled);
             }
         }
 
@@ -567,6 +572,8 @@
                 const container = document.getElementById(id);
                 if (container) container.innerHTML = '';
             });
+            document.getElementById('team-header').innerHTML = '<p role="status" class="text-gray-600">Loading team…</p>';
+            document.getElementById('schedule-list').classList.remove('hidden');
             const breadcrumbName = document.getElementById('team-breadcrumb-name');
             if (breadcrumbName) breadcrumbName.textContent = 'Team';
             [
@@ -2057,6 +2064,73 @@
             loadTeam({ generation, expectedUid: user?.uid || '' });
         });
 
+        function renderRoster(players) {
+            // Render Roster immediately using already-loaded players
+            const rosterBody = document.getElementById('roster-list');
+            if (rosterBody) {
+                if (players.length === 0) {
+                    rosterBody.innerHTML = `
+                        <div class="p-6 text-center text-gray-500">
+                            <svg class="w-12 h-12 text-gray-300 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656-.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path>
+                            </svg>
+                            <p class="text-sm">No players added yet</p>
+                        </div>
+                    `;
+                } else {
+                    rosterBody.innerHTML = players.map(p => {
+                        const href = latestGameId ? `player.html#teamId=${currentTeamId}&gameId=${latestGameId}&playerId=${p.id}` : `player.html#teamId=${currentTeamId}&playerId=${p.id}`;
+                        const rosterFields = getVisibleRosterFieldValues(currentTeam, p, getRosterFieldAccess(p));
+                        const rosterFieldsHtml = rosterFields.length > 0 ? `
+                            <div class="mt-1 flex flex-wrap gap-1.5">
+                                ${rosterFields.map(({ field, value }) => `
+                                    <span class="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600">
+                                        <span class="font-semibold">${escapeHtml(field.label)}:</span>
+                                        <span>${escapeHtml(String(value))}</span>
+                                    </span>
+                                `).join('')}
+                            </div>
+                        ` : '';
+                        const numberValue = String(p.number ?? '').trim();
+                        const hasNumber = Boolean(numberValue && numberValue !== '-');
+                        const avatarHtml = renderAvatarMarkup({
+                            photoUrl: p.photoUrl,
+                            name: p.name,
+                            sizeClass: 'h-10 w-10',
+                            roundedClass: 'rounded-full',
+                            fallbackClass: 'bg-primary-100 text-primary-700',
+                            textSizeClass: 'text-xs',
+                            ringClass: 'border border-gray-200'
+                        });
+                        return `
+                    <div class="px-5 py-3.5 hover:bg-primary-50/70 transition group">
+                        <a href="${href}" class="flex items-center justify-between gap-3 text-gray-900 group-hover:text-primary-700 transition">
+                            <div class="flex items-center gap-3 min-w-0">
+                                ${avatarHtml}
+                                <div class="min-w-0">
+                                    <div class="flex items-center gap-2">
+                                        <span class="font-semibold text-gray-900 group-hover:text-primary-700 truncate">${escapeHtml(p.name)}</span>
+                                        ${hasNumber ? `<span class="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs font-semibold text-gray-600 group-hover:bg-primary-100 group-hover:text-primary-700">#${escapeHtml(numberValue)}</span>` : ''}
+                                    </div>
+                                    ${p.position ? `<div class="text-xs text-gray-500 mt-0.5 truncate">${escapeHtml(p.position)}</div>` : ''}
+                                </div>
+                            </div>
+                            <span class="text-xs font-semibold text-gray-400 group-hover:text-primary-600 flex-shrink-0" aria-hidden="true">&rarr;</span>
+                        </a>
+                        ${rosterFieldsHtml}
+                    </div>
+                        `;
+                    }).join('');
+                }
+            }
+        }
+
+        function showTeamLoadError(message) {
+            document.getElementById('team-header').textContent = message;
+            document.getElementById('roster-list').textContent = '';
+            document.getElementById('schedule-list').textContent = '';
+        }
+
         async function loadTeam({ generation = teamLoadGeneration, expectedUid = currentUser?.uid || '' } = {}) {
             const isCurrentLoad = () => generation === teamLoadGeneration && (currentUser?.uid || '') === expectedUid;
             const { teamId } = getUrlParams();
@@ -2066,19 +2140,6 @@
             }
 
             try {
-                const preferPublicProjection = !currentUser;
-                const [team, players, dbGames] = await Promise.all([
-                    getTeam(teamId, { preferPublicProjection }),
-                    getPlayers(teamId),
-                    getGames(teamId, { preferPublicProjection })
-                ]);
-                if (!isCurrentLoad()) return;
-                const completedGames = dbGames.filter(g => g.status === 'completed');
-                const initialConfigLoadPromise = (completedGames.some(isDiamondV2Game)
-                    ? loadRawDiamondStatConfigs(teamId).then(({ configs }) => ({ configs, error: null }))
-                    : getConfigs(teamId).then((configs) => ({ configs, error: null })))
-                    .catch((error) => ({ configs: null, error }));
-                currentTeamId = teamId;
                 const aggregatedStatDocumentsByGameId = new Map();
                 async function loadAggregatedStatDocumentsForGame(game) {
                     const gameId = game?.id || game?.gameId;
@@ -2128,6 +2189,8 @@
                     initialConfigHydrated = true;
                 }
                 async function buildLeaderboardSnapshotForSeason(selectedSeason) {
+                    const players = await rosterTask;
+                    if (!isCurrentLoad() || !players) return null;
                     await ensureInitialConfigLoaded();
                     if (!isCurrentLoad()) return null;
                     const leaderboardContext = captureTeamAuthContext();
@@ -2414,27 +2477,71 @@
                     };
                 }
 
-                teamGames = dbGames;
-                currentPlayers = players;
-                gamesById = {};
-                dbGames.forEach((game) => {
-                    const id = game.id || game.gameId;
-                    if (id) gamesById[id] = game;
-                    if (game.gameId) gamesById[game.gameId] = game;
-                });
-                const sortedGames = [...dbGames].sort((a, b) => {
-                    const aDate = a.date.toDate ? a.date.toDate() : new Date(a.date);
-                    const bDate = b.date.toDate ? b.date.toDate() : new Date(b.date);
-                    return bDate - aDate;
-                });
-                latestGameId = sortedGames[0]?.id || null;
-
+                const preferPublicProjection = !currentUser;
+                // Start all reads together, but only publish results for the authorized team.
+                const profileRead = getTeam(teamId, { preferPublicProjection });
+                const rosterRead = getPlayers(teamId).catch(() => null);
+                const gamesRead = getGames(teamId, { preferPublicProjection }).catch(() => null);
+                const team = await profileRead;
+                if (!isCurrentLoad()) return;
                 if (!team) {
-                    document.querySelector('main').innerHTML = '<div class="text-center py-12 text-red-500">Team not found</div>';
+                    showTeamLoadError('Team not found');
                     return;
                 }
-
+                currentTeamId = teamId;
                 currentTeam = team;
+
+                // Update Breadcrumb
+                const breadcrumbNameEl = document.getElementById('team-breadcrumb-name');
+                if (breadcrumbNameEl) breadcrumbNameEl.textContent = team.name || 'Team';
+
+                // Render Header inside Hero Banner
+                document.getElementById('team-header').innerHTML = `
+                    <div class="flex flex-col md:flex-row items-start md:items-center gap-5 md:gap-6">
+                        ${team.photoUrl
+                        ? `<img decoding="async" src="${escapeHtml(team.photoUrl)}" alt="${escapeHtml(team.name)}" class="ap-team-logo w-20 h-20 md:w-28 md:h-28 rounded-2xl object-cover ring-4 ring-white shadow-lg flex-shrink-0">`
+                        : `<div class="w-20 h-20 md:w-28 md:h-28 rounded-2xl bg-gradient-to-br from-primary-600 to-primary-800 flex items-center justify-center ring-4 ring-white shadow-lg flex-shrink-0">
+                                <span class="text-3xl md:text-5xl font-extrabold text-white">${escapeHtml((team.name || 'T').charAt(0).toUpperCase())}</span>
+                            </div>`
+                    }
+                        <div class="flex-grow min-w-0">
+                            <div class="flex flex-wrap items-center gap-2.5 mb-2">
+                                <span class="ap-eyebrow text-xs font-bold text-primary-600">Team Page</span>
+                                <span class="text-gray-300" aria-hidden="true">·</span>
+                                <span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-primary-100 text-primary-800">
+                                    ${escapeHtml(team.sport || 'Sport not set')}
+                                </span>
+                                ${team.zip
+                        ? `<a class="inline-flex items-center gap-1 text-xs font-medium text-gray-600 hover:text-primary-600 transition" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(team.zip)}">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                                        </svg>
+                                        ${escapeHtml(team.zip)}
+                                    </a>`
+                        : ''
+                    }
+                                ${team.leagueUrl
+                        ? `<a class="inline-flex items-center gap-1 text-xs font-semibold text-primary-700 hover:text-primary-800 transition" target="_blank" rel="noopener noreferrer" href="${escapeHtml(team.leagueUrl)}">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 000 5.656m-3.656-9.192l-3.536 3.536a4 4 0 000 5.656 4 4 0 005.656 0l1.414-1.414m-3.536-3.536l1.414-1.414a4 4 0 015.656 0 4 4 0 010 5.656l-3.536 3.536"></path>
+                                        </svg>
+                                        League Page
+                                    </a>`
+                        : ''
+                    }
+                                ${streamLinkHtml(team)}
+                            </div>
+                            <h1 class="text-3xl md:text-4xl lg:text-5xl font-extrabold tracking-tight text-gray-900 mb-2">${escapeHtml(team.name)}</h1>
+                            ${team.description ? `<p class="text-gray-600 leading-relaxed max-w-3xl">${escapeHtml(team.description)}</p>` : ''}
+                            ${registrationProviderHtml(team, teamId)}
+                        </div>
+                    </div>
+                `;
+                prependTeamBanner(document.getElementById('team-header'), team);
+                document.getElementById('roster-list').innerHTML = '<p role="status" class="p-5 text-gray-600">Loading roster…</p>';
+                document.getElementById('schedule-list').innerHTML = '<p role="status" class="text-gray-600">Loading schedule…</p>';
+
 
                 // Render team navigation banner if user has access
                 if (currentUser) {
@@ -2487,18 +2594,67 @@
                     currentTeamAccessInfo = { hasAccess: false, accessLevel: null };
                 }
 
-                const pendingAdminInvites = canManageTeamAvailability() ? await loadPendingAdminInvites(teamId) : [];
-                if (!isCurrentLoad()) return;
-                renderScorekeeperGrantControls(team, players);
+                setCalendarSyncEnabled(currentTeamAccessInfo.hasAccess === true);
+                const teamAuthContext = captureTeamAuthContext();
+
+                let rosterSize = '—';
+                const rosterTask = rosterRead.then((players) => {
+                    if (!isCurrentLoad()) return;
+                    if (!players) {
+                        document.getElementById('roster-list').textContent = 'Unable to load roster.';
+                        return;
+                    }
+                    rosterSize = players.length;
+                    currentPlayers = players;
+                    renderRoster(players);
+                    renderScorekeeperGrantControls(team, players);
+                    document.getElementById('team-roster-size')?.replaceChildren(String(rosterSize));
+                    document.getElementById('team-roster-label')?.replaceChildren(rosterSize === 1 ? 'Active player' : 'Active players');
+                    return players;
+                });
                 renderAvailabilitySettings(team);
-                renderStaffPermissionsSection(team, pendingAdminInvites);
-                renderTeamPassCard(document.getElementById('team-pass-container'), {
+                // A pending pass read can only update this generation's card.
+                const passCard = document.createElement('div');
+                document.getElementById('team-pass-container').replaceChildren(passCard);
+                renderTeamPassCard(passCard, {
                     user: currentUser,
                     team: { ...team, id: teamId }
                 });
                 renderScoreboardWidgetTools();
-                setTeamPageControlsEnabled(true, { canSync: currentTeamAccessInfo.hasAccess === true });
+                const staffTask = (async () => {
+                    const pendingAdminInvites = canManageTeamAvailability() ? await loadPendingAdminInvites(teamId) : [];
+                    if (isCurrentLoad()) renderStaffPermissionsSection(team, pendingAdminInvites);
+                })();
 
+                const dbGames = await gamesRead;
+                if (!isCurrentLoad()) return;
+                if (!dbGames) {
+                    document.getElementById('schedule-list').textContent = 'Unable to load schedule.';
+                    await Promise.all([rosterTask, staffTask]);
+                    return;
+                }
+                teamGames = dbGames;
+                gamesById = {};
+                dbGames.forEach((game) => {
+                    const id = game.id || game.gameId;
+                    if (id) gamesById[id] = game;
+                    if (game.gameId) gamesById[game.gameId] = game;
+                });
+                const sortedGames = [...dbGames].sort((a, b) => {
+                    const aDate = a.date.toDate ? a.date.toDate() : new Date(a.date);
+                    const bDate = b.date.toDate ? b.date.toDate() : new Date(b.date);
+                    return bDate - aDate;
+                });
+                latestGameId = sortedGames[0]?.id || null;
+
+                // A roster that arrived first used team-only player links.
+                if (latestGameId && currentPlayers.length) renderRoster(currentPlayers);
+
+                const completedGames = dbGames.filter(g => g.status === 'completed');
+                const initialConfigLoadPromise = (completedGames.some(isDiamondV2Game)
+                    ? loadRawDiamondStatConfigs(teamId).then(({ configs }) => ({ configs, error: null }))
+                    : getConfigs(teamId).then((configs) => ({ configs, error: null })))
+                    .catch((error) => ({ configs: null, error }));
                 const seasonLabels = listSeasonLabels(dbGames);
                 if (!seasonLabels.length) {
                     seasonLabels.push(String(new Date().getFullYear()));
@@ -2508,114 +2664,6 @@
                     seasonFilterLabel = seasonLabels.includes(currentYearLabel) ? currentYearLabel : seasonLabels[0];
                 }
                 const seasonMeta = getSeasonRecordMeta(dbGames, seasonFilterLabel);
-
-                // Update Breadcrumb
-                const breadcrumbNameEl = document.getElementById('team-breadcrumb-name');
-                if (breadcrumbNameEl) breadcrumbNameEl.textContent = team.name || 'Team';
-
-                // Render Header inside Hero Banner
-                document.getElementById('team-header').innerHTML = `
-                    <div class="flex flex-col md:flex-row items-start md:items-center gap-5 md:gap-6">
-                        ${team.photoUrl
-                        ? `<img decoding="async" src="${escapeHtml(team.photoUrl)}" alt="${escapeHtml(team.name)}" class="ap-team-logo w-20 h-20 md:w-28 md:h-28 rounded-2xl object-cover ring-4 ring-white shadow-lg flex-shrink-0">`
-                        : `<div class="w-20 h-20 md:w-28 md:h-28 rounded-2xl bg-gradient-to-br from-primary-600 to-primary-800 flex items-center justify-center ring-4 ring-white shadow-lg flex-shrink-0">
-                                <span class="text-3xl md:text-5xl font-extrabold text-white">${escapeHtml((team.name || 'T').charAt(0).toUpperCase())}</span>
-                            </div>`
-                    }
-                        <div class="flex-grow min-w-0">
-                            <div class="flex flex-wrap items-center gap-2.5 mb-2">
-                                <span class="ap-eyebrow text-xs font-bold text-primary-600">Team Page</span>
-                                <span class="text-gray-300" aria-hidden="true">·</span>
-                                <span class="inline-flex items-center px-3 py-0.5 rounded-full text-xs font-semibold bg-primary-100 text-primary-800">
-                                    ${escapeHtml(team.sport || 'Sport not set')}
-                                </span>
-                                ${team.zip
-                        ? `<a class="inline-flex items-center gap-1 text-xs font-medium text-gray-600 hover:text-primary-600 transition" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(team.zip)}">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
-                                        </svg>
-                                        ${escapeHtml(team.zip)}
-                                    </a>`
-                        : ''
-                    }
-                                ${team.leagueUrl
-                        ? `<a class="inline-flex items-center gap-1 text-xs font-semibold text-primary-700 hover:text-primary-800 transition" target="_blank" rel="noopener noreferrer" href="${escapeHtml(team.leagueUrl)}">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 000 5.656m-3.656-9.192l-3.536 3.536a4 4 0 000 5.656 4 4 0 005.656 0l1.414-1.414m-3.536-3.536l1.414-1.414a4 4 0 015.656 0 4 4 0 010 5.656l-3.536 3.536"></path>
-                                        </svg>
-                                        League Page
-                                    </a>`
-                        : ''
-                    }
-                                ${streamLinkHtml(team)}
-                            </div>
-                            <h1 class="text-3xl md:text-4xl lg:text-5xl font-extrabold tracking-tight text-gray-900 mb-2">${escapeHtml(team.name)}</h1>
-                            ${team.description ? `<p class="text-gray-600 leading-relaxed max-w-3xl">${escapeHtml(team.description)}</p>` : ''}
-                            ${registrationProviderHtml(team, teamId)}
-                        </div>
-                    </div>
-                `;
-                prependTeamBanner(document.getElementById('team-header'), team);
-
-                // Render Roster immediately using already-loaded players
-                const rosterBody = document.getElementById('roster-list');
-                if (rosterBody) {
-                    if (players.length === 0) {
-                        rosterBody.innerHTML = `
-                            <div class="p-6 text-center text-gray-500">
-                                <svg class="w-12 h-12 text-gray-300 mx-auto mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656-.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path>
-                                </svg>
-                                <p class="text-sm">No players added yet</p>
-                            </div>
-                        `;
-                    } else {
-                        rosterBody.innerHTML = players.map(p => {
-                            const href = latestGameId ? `player.html#teamId=${currentTeamId}&gameId=${latestGameId}&playerId=${p.id}` : `player.html#teamId=${currentTeamId}&playerId=${p.id}`;
-                            const rosterFields = getVisibleRosterFieldValues(currentTeam, p, getRosterFieldAccess(p));
-                            const rosterFieldsHtml = rosterFields.length > 0 ? `
-                                <div class="mt-1 flex flex-wrap gap-1.5">
-                                    ${rosterFields.map(({ field, value }) => `
-                                        <span class="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2 py-0.5 text-[11px] text-gray-600">
-                                            <span class="font-semibold">${escapeHtml(field.label)}:</span>
-                                            <span>${escapeHtml(String(value))}</span>
-                                        </span>
-                                    `).join('')}
-                                </div>
-                            ` : '';
-                            const numberValue = String(p.number ?? '').trim();
-                            const hasNumber = Boolean(numberValue && numberValue !== '-');
-                            const avatarHtml = renderAvatarMarkup({
-                                photoUrl: p.photoUrl,
-                                name: p.name,
-                                sizeClass: 'h-10 w-10',
-                                roundedClass: 'rounded-full',
-                                fallbackClass: 'bg-primary-100 text-primary-700',
-                                textSizeClass: 'text-xs',
-                                ringClass: 'border border-gray-200'
-                            });
-                            return `
-                        <div class="px-5 py-3.5 hover:bg-primary-50/70 transition group">
-                            <a href="${href}" class="flex items-center justify-between gap-3 text-gray-900 group-hover:text-primary-700 transition">
-                                <div class="flex items-center gap-3 min-w-0">
-                                    ${avatarHtml}
-                                    <div class="min-w-0">
-                                        <div class="flex items-center gap-2">
-                                            <span class="font-semibold text-gray-900 group-hover:text-primary-700 truncate">${escapeHtml(p.name)}</span>
-                                            ${hasNumber ? `<span class="inline-flex items-center rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs font-semibold text-gray-600 group-hover:bg-primary-100 group-hover:text-primary-700">#${escapeHtml(numberValue)}</span>` : ''}
-                                        </div>
-                                        ${p.position ? `<div class="text-xs text-gray-500 mt-0.5 truncate">${escapeHtml(p.position)}</div>` : ''}
-                                    </div>
-                                </div>
-                                <span class="text-xs font-semibold text-gray-400 group-hover:text-primary-600 flex-shrink-0" aria-hidden="true">&rarr;</span>
-                            </a>
-                            ${rosterFieldsHtml}
-                        </div>
-                            `;
-                        }).join('');
-                    }
-                }
 
                 // Render Season Overview Cards immediately from already-loaded DB data
                 const totalGames = seasonMeta.totalGames;
@@ -2698,8 +2746,8 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656-.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path>
                             </svg>
                         </div>
-                        <div class="text-3xl font-extrabold text-gray-900">${players.length}</div>
-                        <p class="text-xs text-gray-500 mt-2">Active player${players.length === 1 ? '' : 's'}</p>
+                        <div id="team-roster-size" class="text-3xl font-extrabold text-gray-900">${rosterSize}</div>
+                        <p id="team-roster-label" class="text-xs text-gray-500 mt-2">Active player${rosterSize === 1 ? '' : 's'}</p>
                     </div>
 
                     <!-- League Standings -->
@@ -2811,13 +2859,17 @@
                 renderTournamentStandingsSection(tournamentStandings, team);
 
                 // Hydrate secondary async sections concurrently instead of serially
-                const teamAuthContext = captureTeamAuthContext();
-
                 let scheduleHydrated = false;
                 const scheduleTask = (async () => {
-                    const scheduleRendered = await renderSchedule(team, dbGames, teamAuthContext);
+                    const scheduleRendered = await renderSchedule(team, dbGames, teamAuthContext).catch((error) => {
+                        if (!isCurrentLoad()) return false;
+                        console.error(error);
+                        document.getElementById('schedule-list').textContent = 'Unable to load schedule.';
+                        return false;
+                    });
                     if (!scheduleRendered || !isCurrentLoad()) return;
                     scheduleHydrated = true;
+                    setTeamPageControlsEnabled(true, { canSync: currentTeamAccessInfo.hasAccess === true });
                     const mergedNextGame = getNextGame(allScheduleEvents);
                     nextGameCountdown = mergedNextGame;
                     const nextGameBody = document.getElementById('season-overview-next-game-body');
@@ -2839,8 +2891,9 @@
 
                 const adSpaceSponsorsTask = (async () => {
                     try {
-                        adSpaceSponsors = await getAdSpaceSponsors(teamId);
+                        const sponsors = await getAdSpaceSponsors(teamId);
                         if (!isCurrentLoad()) return;
+                        adSpaceSponsors = sponsors;
                     } catch (error) {
                         if (!isCurrentLoad()) return;
                         console.error('Error loading sponsor ad placements:', error);
@@ -2867,9 +2920,8 @@
                     }
                 })();
 
-                const playingTimeTask = renderPlayingTimeInsights(teamId, team, players, dbGames, isCurrentLoad);
-
-                const advancedStatsTask = (async () => {
+                const advancedStatsTask = rosterTask.then(async (players) => {
+                if (!isCurrentLoad() || !players) return;
                 // Render Team Advanced Stats
                 const teamAdvancedStatsDiv = document.getElementById('team-advanced-stats');
                 const teamPremiumEntitlement = await readTeamPremiumEntitlement({
@@ -3041,23 +3093,30 @@
                 if (!isCurrentLoad()) return;
                 updateConfiguredTeamLeaderboardSection(leaderboardSnapshot, teamId);
                 }
-                })();
+                });
 
-                const playerTrackingTask = renderPlayerTrackingSection(teamId, players, teamAuthContext);
+                const playerTask = rosterTask.then(async (players) => {
+                    if (!isCurrentLoad() || !players) return;
+                    await Promise.all([
+                        renderPlayingTimeInsights(teamId, team, players, dbGames, isCurrentLoad),
+                        renderPlayerTrackingSection(teamId, players, teamAuthContext)
+                    ]);
+                });
 
                 await Promise.all([
+                    staffTask,
                     scheduleTask,
                     standingsTask,
                     adSpaceSponsorsTask,
                     localAttractionsTask,
-                    playingTimeTask,
                     advancedStatsTask,
-                    playerTrackingTask
+                    playerTask
                 ]);
 
             } catch (error) {
                 if (!isCurrentLoad()) return;
                 console.error(error);
+                if (!currentTeam) showTeamLoadError('Unable to load team.');
                 if (error?.code === 'allplays/diamond-stat-config-unavailable') renderDiamondConfigRetryState();
             }
         }
