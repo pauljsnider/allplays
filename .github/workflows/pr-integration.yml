@@ -109,12 +109,22 @@ jobs:
           IMPACT_LANE: ${{ needs.change-impact.outputs.lane }}
           PREVIEW_RESULT: ${{ needs.preview-integration.result }}
           REGRESSION_RESULT: ${{ needs.regression-integration.result }}
+          PREVIEW_CHANGES_RESULT: ${{ needs.preview-integration.outputs.changes-result }}
+          PREVIEW_WEB: ${{ needs.preview-integration.outputs.web }}
+          PREVIEW_RUN_RESULT: ${{ needs.preview-integration.outputs.run-result }}
+          PREVIEW_HEAD_SHA: ${{ needs.preview-integration.outputs.head-sha }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IS_ELIGIBLE_EVENT: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
           set -euo pipefail
           if [ "$IMPACT_RESULT" != "success" ]; then
             echo "Change impact classification did not succeed ($IMPACT_RESULT)." >&2
             exit 1
           fi
+          case "$IMPACT_LANE" in
+            full|spec-only) ;;
+            *) echo "Change impact selection is unknown ($IMPACT_LANE)." >&2; exit 1 ;;
+          esac
           if [ "$IMPACT_LANE" = "spec-only" ]; then
             if [ "$REGRESSION_RESULT" != "skipped" ] || [ "$PREVIEW_RESULT" != "skipped" ]; then
               echo "Spec-only integration jobs were not intentionally skipped (regression=$REGRESSION_RESULT preview=$PREVIEW_RESULT)." >&2
@@ -131,4 +141,33 @@ jobs:
             echo "Preview smoke integration did not succeed ($PREVIEW_RESULT)." >&2
             exit 1
           fi
-          echo "Integration checks succeeded with fail-closed stable contexts."
+          if [[ ! "$EXPECTED_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || [ "$PREVIEW_HEAD_SHA" != "$EXPECTED_HEAD_SHA" ]; then
+            echo "Preview evidence is not bound to the expected PR head." >&2
+            exit 1
+          fi
+          if [ "$PREVIEW_CHANGES_RESULT" != "success" ]; then
+            echo "Preview change detection did not succeed ($PREVIEW_CHANGES_RESULT)." >&2
+            exit 1
+          fi
+          if [ "$IS_ELIGIBLE_EVENT" = "false" ]; then
+            if [ "$PREVIEW_WEB" != "false" ] || [ "$PREVIEW_RUN_RESULT" != "skipped" ]; then
+              echo "Fork preview work was not explicitly excluded." >&2
+              exit 1
+            fi
+            echo "Regression checks succeeded; fork preview smoke is not applicable."
+            exit 0
+          fi
+          if [ "$IS_ELIGIBLE_EVENT" != "true" ]; then
+            echo "Preview eligibility is unknown." >&2
+            exit 1
+          fi
+          if [ "$PREVIEW_WEB" = "false" ] && [ "$PREVIEW_RUN_RESULT" = "skipped" ]; then
+            echo "Regression checks succeeded; no preview-relevant changes."
+            exit 0
+          fi
+          if [ "$PREVIEW_WEB" = "true" ] && [ "$PREVIEW_RUN_RESULT" = "success" ]; then
+            echo "Integration checks succeeded with fail-closed stable contexts."
+            exit 0
+          fi
+          echo "Preview result is inconsistent with selection (web=$PREVIEW_WEB result=$PREVIEW_RUN_RESULT)." >&2
+          exit 1

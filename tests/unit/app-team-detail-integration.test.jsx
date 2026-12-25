@@ -48,6 +48,7 @@ const scheduleServiceMocks = vi.hoisted(() => ({
 vi.mock('../../apps/app/src/lib/teamDetailService.ts', () => ({
     addRosterPlayerForApp: teamDetailMocks.addRosterPlayerForApp,
     loadParentTeamDetail: teamDetailMocks.loadParentTeamDetail,
+    loadTeamScorePreviews: async () => [],
     loadParentTeamDetailBootstrap: teamDetailMocks.loadParentTeamDetailBootstrap,
     loadRosterFieldDefinitionsForApp: teamDetailMocks.loadRosterFieldDefinitionsForApp,
     loadTeamDetailInsights: teamDetailMocks.loadTeamDetailInsights,
@@ -384,7 +385,7 @@ describe('React app TeamDetail page', () => {
         const { container } = await renderTeamDetail();
 
         expect(teamDetailMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledTimes(1);
-        expect(teamDetailMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user, { includeOverviewSchedule: false });
+        expect(teamDetailMocks.loadParentTeamDetailBootstrap).toHaveBeenCalledWith('team-1', auth.user, { onOverviewReady: expect.any(Function) });
         expect(teamDetailMocks.loadParentTeamDetail).not.toHaveBeenCalled();
         expect(teamDetailMocks.loadTeamDetailInsights).not.toHaveBeenCalled();
         expect(container.textContent).toContain('Bears');
@@ -851,9 +852,9 @@ describe('React app TeamDetail page', () => {
         await flush();
 
         expect(scheduleServiceMocks.loadPreview).not.toHaveBeenCalled();
-        expect(Array.from(container.querySelectorAll('button')).filter((candidate) => candidate.textContent.includes('Review reminder')).length).toBe(2);
+        expect(Array.from(container.querySelectorAll('button')).filter((candidate) => candidate.textContent.includes('Review RSVP reminder')).length).toBe(2);
 
-        await clickButton(container, 'Review reminder');
+        await clickButton(container, 'Review RSVP reminder');
 
         expect(container.textContent).toContain('Staff RSVP reminder');
         expect(container.textContent).toContain('3 no-response players');

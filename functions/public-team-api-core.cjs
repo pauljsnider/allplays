@@ -432,10 +432,13 @@ function serializePublicTeamProfile(teamId, team = {}) {
     ? legacyTournament
     : null;
   const twitchChannel = compactText(team?.twitchChannel, 25);
+  const bannerUrl = publicHttpUrl(team?.bannerUrl);
   return {
     ...discovery,
     active: true,
+    ...(bannerUrl ? { bannerUrl } : {}),
     ...(isRecordedReplayPaywallEnabled({}, team) ? { recordedReplayPaywallEnabled: true } : {}),
+    ...(team?.excludePlayingTime === true ? { excludePlayingTime: true } : {}),
     leagueUrl: publicHttpUrl(team?.leagueUrl),
     twitchChannel: /^[A-Za-z0-9_]{1,25}$/.test(twitchChannel) ? twitchChannel : null,
     streamEmbedUrl: publicHttpUrl(team?.streamEmbedUrl),
@@ -986,6 +989,9 @@ function serializePublicGame(game = {}, options = {}) {
     ...(completeDiamondIdentity || {}),
     ...(completeDiamondIdentity && options.diamondPublicTeamStats
       ? { diamondPublicTeamStats: options.diamondPublicTeamStats }
+      : {}),
+    ...(options.team?.excludePlayingTime === true || game?.excludePlayingTime === true
+      ? { excludePlayingTime: true }
       : {}),
     ...(isSharedGame ? { isSharedGame: true } : {})
   };

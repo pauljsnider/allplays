@@ -68,7 +68,7 @@ export function Teams({ auth }: { auth: AuthState }) {
   const refreshing = !loading && (teamSummaryLoading || teamEnrichmentLoading);
   const error = teamSummaryError || teamEnrichmentError || '';
 
-  const loadTeams = async ({ showLoading = false, force }: { showLoading?: boolean; force?: boolean } = {}) => {
+  const loadTeams = async ({ showLoading = false }: { showLoading?: boolean } = {}) => {
     const user = auth.user;
     if (!user) return;
     const loadId = activeLoadIdRef.current + 1;
@@ -80,10 +80,6 @@ export function Teams({ auth }: { auth: AuthState }) {
     clearTeamSummaryError();
     clearTeamEnrichmentError();
     setTeamsLoadError(null);
-    // Foreground returns pass force: false for a cheap cache revalidation.
-    // Pull-to-refresh calls loadTeams() with no force, which still forces a
-    // fresh load, as before.
-    const forceLoad = force ?? !showLoading;
 
     let teamSummaryBootstrap: Awaited<ReturnType<typeof loadParentTeamsSummaryBootstrap>> | null = null;
     let hasStreamedTeams = false;
@@ -97,7 +93,7 @@ export function Teams({ auth }: { auth: AuthState }) {
     const fastHome = await runTeamSummaryLoad(
       async () => {
         teamSummaryBootstrap = await loadParentTeamsSummaryBootstrap(user, {
-          force: forceLoad,
+          force: !showLoading,
           onPartial: (partialHome) => applyTeamSummary(partialHome, true)
         });
         return teamSummaryBootstrap.home;
@@ -124,7 +120,7 @@ export function Teams({ auth }: { auth: AuthState }) {
     const hasFastTeams = fastHome.teams.length > 0;
     await runTeamEnrichmentLoad(
       () => loadParentHomeSummary(user, {
-        force: forceLoad,
+        force: !showLoading,
         scheduleScope: teamSummaryBootstrap?.scheduleScope
       }),
       {
@@ -166,9 +162,7 @@ export function Teams({ auth }: { auth: AuthState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 
-  // Foreground returns revalidate from cache instead of forcing a full
-  // reload: the hook already waits for the 5-minute staleness window.
-  useRefreshOnResume(() => loadTeams({ force: false }), { enabled: Boolean(auth.user?.uid) });
+  useRefreshOnResume(() => loadTeams(), { enabled: Boolean(auth.user?.uid) });
 
   const showBlockingErrorState = !loading && !hasLoadedTeamSummary && !hasLoadedTeamDetails && Boolean(teamsLoadError);
 
@@ -176,12 +170,13 @@ export function Teams({ auth }: { auth: AuthState }) {
 
   useEffect(() => {
     // My Teams is a chooser, even when a partial/fast load temporarily contains
-    // only one team. Only explicit workflow links may skip the chooser.
-    if (loading || selectedTeamId || !hasLoadedTeamSummary || !requestedWorkflow) return;
+    // only one team. Only explicit workflow links may skip the chooser, and only
+    // once the completed enrichment load has confirmed the team list.
+    if (loading || selectedTeamId || !hasLoadedTeamDetails || !requestedWorkflow) return;
     if (shouldOpenSingleTeamDirectly(home.teams)) {
       navigate(getSingleTeamDestination(home.teams[0].teamId, requestedWorkflow), { replace: true });
     }
-  }, [hasLoadedTeamSummary, home.teams, loading, navigate, requestedWorkflow, selectedTeamId]);
+  }, [hasLoadedTeamDetails, home.teams, loading, navigate, requestedWorkflow, selectedTeamId]);
 
   useEffect(() => {
     if (loading || !hasLoadedTeamSummary) return;
@@ -367,8 +362,8 @@ function TeamLauncher({ teams, selectedTeamId, requestedWorkflow = '', variant =
           <div className="text-sm font-black text-gray-950">{isRail ? 'Teams' : 'Choose a team'}</div>
           <div className="mt-0.5 text-xs font-semibold text-gray-500">Choose a team to open its page and tools.</div>
         </div>
-        <span className="inline-flex h-7 flex-none items-center rounded-full bg-gray-100 px-2.5 text-[11px] font-black text-gray-700">
-          {teams.length} team{teams.length === 1 ? '' : 's'}
+        <span className="inline-flex h-7 flex-none items-center rounded-full bg-gray-100 px-2.5 text-[11px] font-black text-gray-700" aria-live="polite">
+          {formatLauncherTeamCount(visibleTeams.length, teams.length, query)}
         </span>
       </div>
       <label className="mt-3 block px-1">
@@ -497,6 +492,14 @@ function getTeamNextEventSummary(team: ParentHomeTeam) {
   if (!event?.date) return '';
   const label = event.title || (event.type === 'practice' ? 'Practice' : event.opponent ? `vs. ${event.opponent}` : 'Next event');
   return `${formatShortEventDate(event.date)} · ${label}`;
+}
+
+export function formatLauncherTeamCount(visibleCount: number, totalCount: number, query: string) {
+  const noun = (count: number) => `team${count === 1 ? '' : 's'}`;
+  if (String(query || '').trim() && visibleCount !== totalCount) {
+    return `${visibleCount} of ${totalCount} ${noun(totalCount)}`;
+  }
+  return `${totalCount} ${noun(totalCount)}`;
 }
 
 function filterTeams(teams: ParentHomeTeam[], query: string) {

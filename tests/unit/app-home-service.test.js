@@ -474,7 +474,7 @@ describe('React app Home service', () => {
         expect(scheduleMocks.loadParentScheduleScope).toHaveBeenCalledWith(expect.objectContaining({
             uid: 'user-1',
             parentOf: []
-        }));
+        }), { force: true });
         expect(home.players).toEqual([
             expect.objectContaining({
                 teamId: 'team-1',
@@ -499,6 +499,7 @@ describe('React app Home service', () => {
             hydrateDetails: false,
             expandStaffPlayers: false,
             previewParentChildren: true,
+            forceStaffDiscovery: true,
             onPartial: expect.any(Function)
         });
         expect(chatMocks.loadChatInbox).not.toHaveBeenCalled();
@@ -584,6 +585,7 @@ describe('React app Home service', () => {
             hydrateDetails: false,
             expandStaffPlayers: false,
             previewParentChildren: true,
+            forceStaffDiscovery: true,
             onPartial: expect.any(Function)
         });
         expect(scheduleMocks.hydrateParentScheduleDetails).toHaveBeenCalledTimes(1);

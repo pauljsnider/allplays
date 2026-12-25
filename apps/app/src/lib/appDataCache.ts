@@ -15,7 +15,17 @@ let cacheInvalidationVersion = 0;
 const cacheKeyInvalidationVersions = new Map<string, number>();
 const cacheKeyLoadGenerations = new Map<string, number>();
 const cacheKeyCommittedGenerations = new Map<string, number>();
+const cacheClearListeners = new Set<(prefix: string) => void>();
 const logger = createLogger('app-data-cache');
+
+export const publicTeamsListingCachePrefix = 'public-teams-listing:';
+
+export function subscribeAppDataCacheClear(listener: (prefix: string) => void): () => void {
+  cacheClearListeners.add(listener);
+  return () => {
+    cacheClearListeners.delete(listener);
+  };
+}
 
 type LoadCachedAppDataOptions<T> = {
   ttlMs?: number;
@@ -54,10 +64,6 @@ export function getParentHomeSecondaryCacheKey(userId: string) {
 
 export function getTeamsSummaryBootstrapCacheKey(userId: string) {
   return `teams-summary-bootstrap:${userId}`;
-}
-
-export function getParentScheduleScopeCacheKey(userId: string) {
-  return `parent-schedule-scope:${userId}`;
 }
 
 export function getCachedAppData<T>(key: string, { maxStaleMs = defaultMaxStaleMs }: { maxStaleMs?: number } = {}): T | null {
@@ -144,6 +150,13 @@ export function clearAppDataCache(prefix = '') {
   });
 
   removeStoredCacheEntries(prefix);
+  cacheClearListeners.forEach((listener) => {
+    try {
+      listener(prefix);
+    } catch (error) {
+      logger.warn('App data cache clear listener failed.', { error });
+    }
+  });
 }
 
 export function invalidateCachedAppData(key: string) {

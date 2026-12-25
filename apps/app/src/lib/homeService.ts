@@ -29,7 +29,7 @@ import type { AuthUser } from './types';
 const homeSummaryTtlMs = 45 * 1000;
 const homeSecondaryTtlMs = 30 * 1000;
 const homeMaxStaleMs = 5 * 60 * 1000;
-const teamsSummaryTtlMs = 5 * 60 * 1000;
+const teamsSummaryTtlMs = 30 * 1000;
 const logger = createLogger('home');
 
 type ParentSchedulePreviewState = {
@@ -258,7 +258,7 @@ export async function loadParentTeamsSummaryBootstrap(
               chatInbox: { teams: [] },
               error: toAppServiceError(error, 'Unable to load team chat.')
             })),
-          loadParentScheduleScope(user)
+          loadParentScheduleScope(user, { force: options.force })
             .then((scheduleScope) => {
               availableScheduleScope = scheduleScope;
               emitAvailableTeams();
@@ -466,6 +466,7 @@ export async function loadParentScheduleSummary(
       hydrateDetails: false,
       expandStaffPlayers: false,
       previewParentChildren: options.previewParentChildren,
+      ...(options.previewParentChildren ? { forceStaffDiscovery: force } : {}),
       ...(options.scheduleScope ? { parentScope: options.scheduleScope } : {}),
       ...(options.nativeContext ? {
         nativeProfileLoader: options.nativeContext.loadProfile,

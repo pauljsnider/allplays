@@ -35,7 +35,7 @@ describe('issue 2026 team drills picker source contract', () => {
         expect(scheduleEventDetailSource).toContain('setSelectedDrillId((current) => current || model.drillOptions[0]?.id || \'\');');
         expect(scheduleEventDetailSource).toContain('const option = drillOptions.find((candidate) => candidate.id === selectedDrillId) || drillOptions[0];');
         expect(scheduleEventDetailSource).toContain('createPracticeTimelineBlockFromOption(option, blocks.length)');
-        expect(scheduleEventDetailSource).toContain('No drills available');
+        expect(scheduleEventDetailSource).toContain("timelineLoadError ? 'Drills could not load' : `No ${teamSport} drills yet`");
     });
 
     it('keeps focused tests for the library and picker workflows', () => {

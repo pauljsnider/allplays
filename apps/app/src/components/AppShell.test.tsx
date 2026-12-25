@@ -364,7 +364,7 @@ describe('AppShell', () => {
     expect(familyLink.className).toContain('bg-primary-50');
   });
 
-  it('routes the desktop My Teams nav directly to the team page when the user has one team', async () => {
+  it('keeps the desktop My Teams nav on the team list when the user has one team', async () => {
     const oneTeamAuth: AuthState = {
       ...signedInAuth,
       user: signedInAuth.user ? { ...signedInAuth.user, parentTeamIds: ['team-1'] } : null,
@@ -374,19 +374,19 @@ describe('AppShell', () => {
       <MemoryRouter initialEntries={['/home']}>
         <Routes>
           <Route path="/home" element={<AppShell auth={oneTeamAuth}><div>Home</div></AppShell>} />
-          <Route path="/teams/:teamId" element={<AppShell auth={oneTeamAuth}><div>Team detail</div></AppShell>} />
+          <Route path="/teams" element={<AppShell auth={oneTeamAuth}><div>Team list</div></AppShell>} />
         </Routes>
       </MemoryRouter>
     );
 
     const primaryNav = screen.getByRole('navigation', { name: 'Primary navigation' });
     const teamsLink = within(primaryNav).getByRole('link', { name: 'My Teams' });
-    expect(teamsLink.getAttribute('href')).toBe('/teams/team-1');
+    expect(teamsLink.getAttribute('href')).toBe('/teams');
 
     fireEvent.click(teamsLink);
 
     await waitFor(() => {
-      expect(screen.getByText('Team detail')).toBeTruthy();
+      expect(screen.getByText('Team list')).toBeTruthy();
     });
   });
 
@@ -488,7 +488,7 @@ describe('AppShell', () => {
     );
   });
 
-  it('routes the mobile My Teams nav directly to the team page when the user has one team', () => {
+  it('keeps the mobile My Teams nav on the team list when the user has one team', () => {
     useShellLayoutMock.mockReturnValue({ isDesktopWeb: false });
     const oneTeamAuth: AuthState = {
       ...signedInAuth,
@@ -507,7 +507,7 @@ describe('AppShell', () => {
     );
 
     const primaryNav = screen.getByRole('navigation', { name: 'Primary navigation' });
-    expect(within(primaryNav).getByRole('link', { name: 'My Teams' }).getAttribute('href')).toBe('/teams/team-1');
+    expect(within(primaryNav).getByRole('link', { name: 'My Teams' }).getAttribute('href')).toBe('/teams');
   });
 
   it('marks More current for a nested destination and dismisses it with native back', () => {
@@ -737,17 +737,26 @@ describe('AppShell', () => {
     expect(updateAppIconBadgeMock).not.toHaveBeenCalled();
   });
 
-  it('shows a loading identity instead of Public visitor while auth is still bootstrapping', async () => {
-    render(
+  it.each([true, false])('waits for auth before showing visitor actions (desktop: %s)', (isDesktopWeb) => {
+    useShellLayoutMock.mockReturnValue({ isDesktopWeb });
+    const shell = (loading: boolean) => (
       <MemoryRouter initialEntries={['/home']}>
-        <Routes>
-          <Route path="/home" element={<AppShell auth={{ ...auth, loading: true }}><div>Home</div></AppShell>} />
-        </Routes>
+        <AppShell auth={{ ...auth, loading, roles: [], isParent: false }}>
+          <div>Home</div>
+        </AppShell>
       </MemoryRouter>
     );
+    const { rerender } = render(shell(true));
 
-    expect(await screen.findByText('Loading…')).toBeTruthy();
+    if (isDesktopWeb) expect(screen.getByText('Loading…')).toBeTruthy();
     expect(screen.queryByText('Public visitor')).toBeNull();
+    expect(screen.queryAllByText(/^sign in$/i)).toHaveLength(0);
+    expect(screen.queryByText('Create account')).toBeNull();
+
+    rerender(shell(false));
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Sign In/i })).toBeTruthy();
+    if (isDesktopWeb) expect(screen.getByText('Public visitor')).toBeTruthy();
   });
 
   it('clears the native app badge after sign-out', async () => {
