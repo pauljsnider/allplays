@@ -1,4 +1,4 @@
-import { escapeHtml, getUrlParams, renderFooter, renderHeader } from './utils.js?v=443395';
+import { escapeHtml, getUrlParams, renderFooter, renderHeader } from './utils.js?v=443396';
 
 const VISIBILITY_VALUES = ['private', 'public'];
 const STATUS_VALUES = ['active', 'archived'];
@@ -204,8 +204,8 @@ async function initTrackingItemsAdminPage() {
     renderFooter(document.getElementById('footer-container'));
 
     const [dbModule, authModule, firebaseModule] = await Promise.all([
-        import('./db.js?v=4433219'),
-        import('./auth.js?v=4433224'),
+        import('./db.js?v=4433220'),
+        import('./auth.js?v=4433225'),
         import('./firebase.js?v=4433197')
     ]);
     const { getTeam, getUserProfile, canModerateChat } = dbModule;
