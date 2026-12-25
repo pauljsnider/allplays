@@ -578,6 +578,22 @@ describe('Teams launcher navigation', () => {
     expect((await screen.findByTestId('team-hub')).textContent).toBe('Team hub: team-fast');
   });
 
+  it('reports the filtered team count next to the filter instead of the unfiltered total (#5417)', async () => {
+    renderTeamsWithNav();
+
+    await screen.findByRole('link', { name: 'Open Fast Falcons' });
+    expect(screen.getByText('2 teams')).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText('Search teams or players'), { target: { value: 'Falcons' } });
+
+    expect(screen.queryByRole('link', { name: 'Open Slow Sharks' })).toBeNull();
+    expect(screen.getByText('1 of 2 teams')).toBeTruthy();
+    expect(screen.queryByText('2 teams')).toBeNull();
+
+    fireEvent.change(screen.getByPlaceholderText('Search teams or players'), { target: { value: '' } });
+    expect(screen.getByText('2 teams')).toBeTruthy();
+  });
+
   it('keeps team stats informational on launcher rows', async () => {
     renderTeamsWithNav();
 
