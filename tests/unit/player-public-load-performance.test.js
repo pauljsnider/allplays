@@ -10,6 +10,29 @@ describe('player public page load performance', () => {
         expect(source).not.toContain('for (const game of games) {');
     });
 
+    it('renders season stats and the edit button before waiting for replay links', () => {
+        const wait = source.indexOf('await playerActionsReady;');
+        expect(wait).toBeGreaterThan(source.indexOf('const playerActionsReady = Promise.all('));
+        expect(source.indexOf("document.getElementById('season-stats')")).toBeLessThan(wait);
+        expect(source.lastIndexOf('updateEditButton();', wait)).toBeGreaterThan(source.indexOf('const playerActionsReady'));
+        expect(source.indexOf('void renderHighlightGallery(')).toBeGreaterThan(wait);
+        expect(source.indexOf('renderPlayerGameInsights(selectedGame')).toBeGreaterThan(wait);
+    });
+
+    it.each(['team', 'player', 'game'])('starts App Check early on %s.html with the module version the page imports', (page) => {
+        const html = readFileSync(new URL(`../../${page}.html`, import.meta.url), 'utf8');
+        const early = html.match(/<script type="module" async src="\.\/js\/(firebase\.js\?v=\d+)"><\/script>/)?.[1];
+        const imported = [...html.matchAll(/from ["']\.\/js\/(firebase\.js\?v=\d+)["']/g)].map((match) => match[1]);
+        expect(early).toBeTruthy();
+        expect(new Set(imported)).toEqual(new Set([early]));
+        // reCAPTCHA setup appends to document.body, so running this from head
+        // intermittently disables App Check and blocks every read.
+        const script = html.indexOf(`src="./js/${early}"`);
+        expect(script).toBeGreaterThan(html.indexOf('<body'));
+        expect(script).toBeLessThan(html.indexOf('<main'));
+        expect(html).toContain(`<link rel="modulepreload" href="./js/${early}">`);
+    });
+
     it('reuses the initial game stats snapshot for selected-game insights', () => {
         expect(source).toContain('const selectedGameLoad = preparedGameLoadResults.find((entry) => entry.gameId === selectedGameId);');
         expect(source).toContain('const gameTeamStats = selectedGameLoad?.diamondGame');

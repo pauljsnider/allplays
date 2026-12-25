@@ -184,6 +184,24 @@ function inviteInput(overrides = {}) {
   };
 }
 
+for (const [role, uid, email, team] of [
+  ['owner', 'owner-1', 'owner@example.com', { ownerId: 'owner-1' }],
+  ['team admin', 'unrelated-1', 'admin@example.com', { adminEmails: ['admin@example.com'] }],
+  ['legacy owner', 'unrelated-1', 'owner@example.com', { ownerEmail: 'owner@example.com' }]
+]) {
+  test(`rejects a shareable invite from an unverified ${role} without writes`, async () => {
+    const harness = createHarness({ initialDocs: { 'teams/team-1': team } });
+
+    await assert.rejects(
+      harness.handler(inviteInput({ email: '' }), {
+        auth: { uid, token: { email, email_verified: false } }
+      }),
+      (error) => error.code === 'failed-precondition'
+    );
+    assert.deepEqual(harness.writes, []);
+  });
+}
+
 test('rejects unverified managers without persisting invite, limiter, or mail state', async () => {
   const harness = createHarness();
 
