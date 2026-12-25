@@ -436,7 +436,6 @@ function GameScheduleEditPanel({ auth, event, onEventRefresh }: { auth: AuthStat
 
   useEffect(() => {
     setForm(buildGameFormFromEvent(eventRef.current));
-    setStatus(null);
   }, [formResetKey]);
 
   useEffect(() => {
@@ -457,6 +456,7 @@ function GameScheduleEditPanel({ auth, event, onEventRefresh }: { auth: AuthStat
 
   const updateField = (field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => {
     setForm((current) => ({ ...current, [field]: value }));
+    setStatus(null);
   };
 
   const saveGame = async (submitEvent: FormEvent<HTMLFormElement>) => {
@@ -1493,7 +1493,9 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
     <section className={`space-y-3 ${canUseLegacyScoring && !isDesktopWeb ? 'mobile-live-score-tray-offset' : ''}`}>
       {showNonAdminPracticePacketFirst ? <PracticePacketSection auth={auth} event={event} childEvents={childEvents} /> : null}
       {showAdminPracticeTimeline ? <PracticeTimelineSection key={`${event.teamId}/${event.id}`} auth={auth} event={event} /> : null}
-      {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <GameScheduleEditPanel auth={auth} event={event} onEventRefresh={onEventRefresh} /> : null}
+      {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? (
+        <GameScheduleEditPanel key={`${event.teamId}/${event.id}`} auth={auth} event={event} onEventRefresh={onEventRefresh} />
+      ) : null}
       {!isPractice ? <GameReplayEditor auth={auth} event={event} onReplayVideoUpdated={onReplayVideoUpdated} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <PracticeScheduleEditPanel auth={auth} event={event} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <StaffPracticePacketEditor auth={auth} event={event} childEvents={childEvents} /> : null}

@@ -3229,6 +3229,35 @@ describe('ScheduleEventDetail assignments', () => {
     });
   });
 
+  it('keeps the game save confirmation after the header and form refresh', async () => {
+    const game = buildEvent({ isTeamAdmin: true });
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [game], children: [] });
+    scheduleHubMocks.buildGameHubDestinations.mockReturnValue([]);
+
+    renderScheduleEventDetailWithRouteControls();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit game' }));
+    const summary = within(screen.getByRole('heading', { level: 1 }).closest('section')!);
+    expect(summary.getByText('Main Gym', { selector: 'span.truncate' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'Aux Gym' } });
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [{ ...game, location: 'Aux Gym', notes: 'Use the side entrance' }],
+      children: []
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save game' }));
+
+    await waitFor(() => {
+      expect(summary.getByText('Aux Gym', { selector: 'span.truncate' })).toBeInTheDocument();
+      expect(screen.getByLabelText('Notes')).toHaveValue('Use the side entrance');
+      expect(screen.getByRole('button', { name: 'Save game' })).toBeEnabled();
+    });
+    expect(screen.getByText('Game schedule was updated.')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'West Gym' } });
+    expect(screen.queryByText('Game schedule was updated.')).not.toBeInTheDocument();
+  });
+
   it('locks Diamond schedule identity fields while saving unrelated edits', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
