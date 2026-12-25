@@ -293,7 +293,7 @@ describe('React app search service', () => {
         });
     });
 
-    it('adds limited help results for meaningful queries without changing app result ordering', async () => {
+    it('adds limited help results for meaningful queries after teams and players', async () => {
         helpMocks.searchHelpKnowledge.mockReturnValue([{
             id: 'account-password-reset',
             title: 'Reset a password',
@@ -349,7 +349,7 @@ describe('React app search service', () => {
             roles: ['parent', 'coach'],
             snippet: 'Use password reset when a parent or coach cannot sign in.'
         }]);
-        expect(results.flat.map((item) => item.kind)).toEqual(['team', 'help', 'player']);
+        expect(results.flat.map((item) => item.kind)).toEqual(['team', 'player', 'help']);
     });
 
     it('builds already-known app-access teams from auth without loading Firestore', () => {

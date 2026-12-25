@@ -6,12 +6,17 @@ import type { ComponentProps } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { PublicTeamSearch } from '../../apps/app/src/components/PublicTeamSearch';
-import { getPublicTeamsPage, hydratePublicTeamRosterCounts } from '../../apps/app/src/lib/publicTeamsService';
+import {
+    PublicTeamSearch,
+    formatPublicTeamGroupHeading,
+    formatPublicTeamResultsSummary,
+} from '../../apps/app/src/components/PublicTeamSearch';
+import { getCachedPublicTeamsPage, getPublicTeamsPage, hydratePublicTeamRosterCounts } from '../../apps/app/src/lib/publicTeamsService';
 import { ParentHomeTeam } from '../../apps/app/src/lib/homeLogic';
 
 vi.mock('../../apps/app/src/lib/publicTeamsService', () => ({
-    getPublicTeamsPage: vi.fn() as MockInstance<(args?: { searchText?: string; cursor?: unknown | null; pageSize?: number; includeRosterCounts?: boolean }) => Promise<{ teams: ParentHomeTeam[]; nextCursor: unknown | null }>>,
+    getCachedPublicTeamsPage: vi.fn() as MockInstance<(args?: { searchText?: string; cursor?: unknown | null; pageSize?: number; includeRosterCounts?: boolean; viewerUserId?: string | null }) => { teams: ParentHomeTeam[]; nextCursor: unknown | null } | null>,
+    getPublicTeamsPage: vi.fn() as MockInstance<(args?: { searchText?: string; cursor?: unknown | null; pageSize?: number; includeRosterCounts?: boolean; viewerUserId?: string | null; staleWhileRevalidate?: boolean; onBackgroundRefresh?: (page: { teams: ParentHomeTeam[]; nextCursor: unknown | null }) => void }) => Promise<{ teams: ParentHomeTeam[]; nextCursor: unknown | null }>>,
     hydratePublicTeamRosterCounts: vi.fn() as MockInstance<(teams: ParentHomeTeam[], options?: { signal?: AbortSignal }) => Promise<ParentHomeTeam[]>>,
 }));
 
@@ -79,6 +84,7 @@ describe('PublicTeamSearch', () => {
 
     beforeEach(() => {
         vi.clearAllMocks();
+        (getCachedPublicTeamsPage as import('vitest').Mock).mockReturnValue(null);
         (getPublicTeamsPage as import('vitest').Mock).mockResolvedValue({ teams: mockTeams, nextCursor: null });
         (hydratePublicTeamRosterCounts as import('vitest').Mock).mockImplementation(async (teams: ParentHomeTeam[]) => teams);
     });
@@ -101,12 +107,13 @@ describe('PublicTeamSearch', () => {
         expect(getPublicTeamsPage).not.toHaveBeenCalled();
         fireEvent.click(screen.getByRole('button', { name: /Browse all public teams/i }));
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith({
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith(expect.objectContaining({
             searchText: undefined,
             cursor: null,
             includeRosterCounts: false,
-            pageSize: 12
-        }));
+            pageSize: 12,
+            staleWhileRevalidate: true
+        })));
         expect(await screen.findByText('Atlanta United')).toBeTruthy();
         expect(hydratePublicTeamRosterCounts).not.toHaveBeenCalled();
         expect(screen.queryByText(/^(Loading roster count|Roster count unavailable|\d+ players?)$/i)).toBeNull();
@@ -134,6 +141,34 @@ describe('PublicTeamSearch', () => {
         expect(screen.queryByText('Atlanta United')).toBeNull();
     });
 
+    it('does not label a team-name search as a ZIP search (#5418)', async () => {
+        (getPublicTeamsPage as import('vitest').Mock).mockResolvedValueOnce({
+            teams: [{ ...mockTeams[0], teamName: 'QA Test Team', location: '66210' }],
+            nextCursor: null,
+        });
+        renderSearch({ showRosterCounts: false });
+
+        fireEvent.change(screen.getByPlaceholderText('Search by team, city, state, or zip'), { target: { value: 'QA Test' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
+
+        expect(await screen.findByText('1 team matching "QA Test"')).toBeTruthy();
+        expect(screen.getByRole('heading', { name: 'Teams based in ZIP 66210' })).toBeTruthy();
+        expect(screen.queryByRole('heading', { name: 'ZIP: 66210' })).toBeNull();
+    });
+
+    it('formats group headings as where the team is based', () => {
+        expect(formatPublicTeamGroupHeading('66210')).toBe('Teams based in ZIP 66210');
+        expect(formatPublicTeamGroupHeading('chicago')).toBe('Teams based in Chicago, IL');
+        expect(formatPublicTeamGroupHeading('')).toBe('Location not listed');
+        expect(formatPublicTeamGroupHeading(null)).toBe('Location not listed');
+    });
+
+    it('summarizes results by the search text, or as a browse when there is none', () => {
+        expect(formatPublicTeamResultsSummary(1, 'QA Test')).toBe('1 team matching "QA Test"');
+        expect(formatPublicTeamResultsSummary(3, '  ')).toBe('3 public teams');
+        expect(formatPublicTeamResultsSummary(2, null)).toBe('2 public teams');
+    });
+
     it('filters teams by search text when search is submitted', async () => {
         (getPublicTeamsPage as import('vitest').Mock).mockResolvedValueOnce({ teams: [mockTeams[0]], nextCursor: null });
         renderSearch();
@@ -142,7 +177,7 @@ describe('PublicTeamSearch', () => {
         fireEvent.change(searchInput, { target: { value: 'atlanta' } });
         fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith({ searchText: 'atlanta', cursor: null, includeRosterCounts: false }));
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith(expect.objectContaining({ searchText: 'atlanta', cursor: null, includeRosterCounts: false, staleWhileRevalidate: true })));
         expect(screen.getByText('Atlanta United')).toBeTruthy();
         expect(screen.queryByText('New York Knicks')).toBeNull();
         expect(screen.getByRole('button', { name: 'Clear public team search' })).toBeTruthy();
@@ -210,7 +245,7 @@ describe('PublicTeamSearch', () => {
 
         fireEvent.click(screen.getByRole('button', { name: /Browse all public teams/i }));
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith({ searchText: undefined, cursor: null, includeRosterCounts: false }));
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith(expect.objectContaining({ searchText: undefined, cursor: null, includeRosterCounts: false, staleWhileRevalidate: true })));
         expect(screen.getByText('Atlanta United')).toBeTruthy();
         expect(screen.queryByText('New York Knicks')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: /Load more teams/i }));
@@ -247,7 +282,7 @@ describe('PublicTeamSearch', () => {
         fireEvent.change(searchInput, { target: { value: 'atlanta' } });
         fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith({ searchText: 'atlanta', cursor: null, includeRosterCounts: false }));
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith(expect.objectContaining({ searchText: 'atlanta', cursor: null, includeRosterCounts: false, staleWhileRevalidate: true })));
         expect(screen.getByText('Atlanta Fire')).toBeTruthy();
         expect(screen.getByRole('button', { name: /Load more teams/i })).toBeTruthy();
 
@@ -320,7 +355,7 @@ describe('PublicTeamSearch', () => {
         await waitFor(() => expect(screen.getByText(/No public teams found/i)).toBeTruthy());
         fireEvent.click(screen.getByRole('button', { name: /Browse all public teams/i }));
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(2, { searchText: undefined, cursor: null, includeRosterCounts: false }));
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(2, expect.objectContaining({ searchText: undefined, cursor: null, includeRosterCounts: false, staleWhileRevalidate: true })));
         expect(screen.getByText('Atlanta United')).toBeTruthy();
         expect(screen.getByText('New York Knicks')).toBeTruthy();
         expect(screen.queryByText(/No public teams found/i)).toBeNull();
@@ -352,11 +387,12 @@ describe('PublicTeamSearch', () => {
         expect(teamCard).toBeTruthy();
         expect(within(teamCard as HTMLElement).getByText('Loading roster count')).toBeTruthy();
         expect(within(teamCard as HTMLElement).queryByText('Roster count unavailable')).toBeNull();
-        expect(getPublicTeamsPage).toHaveBeenCalledWith({
+        expect(getPublicTeamsPage).toHaveBeenCalledWith(expect.objectContaining({
             searchText: undefined,
             cursor: null,
-            includeRosterCounts: false
-        });
+            includeRosterCounts: false,
+            staleWhileRevalidate: true
+        }));
 
         rosterHydration.resolve([{
             ...mockTeams[0],
@@ -621,7 +657,7 @@ describe('PublicTeamSearch', () => {
 
         renderSearch({ autoBrowseOnMount: true }, '/teams/browse');
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(1, { searchText: undefined, cursor: null, includeRosterCounts: false }));
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(1, expect.objectContaining({ searchText: undefined, cursor: null, includeRosterCounts: false, staleWhileRevalidate: true })));
 
         expect(screen.getByRole('button', { name: 'Search public teams' })).toBeTruthy();
 
@@ -629,7 +665,7 @@ describe('PublicTeamSearch', () => {
         fireEvent.change(searchInput, { target: { value: 'atlanta' } });
         fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(2, { searchText: 'atlanta', cursor: null, includeRosterCounts: false }));
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(2, expect.objectContaining({ searchText: 'atlanta', cursor: null, includeRosterCounts: false, staleWhileRevalidate: true })));
         expect(screen.getByText('Searching public teams for "atlanta".')).toBeTruthy();
         expect(screen.queryByText('Browsing teams across all regions.')).toBeNull();
 
@@ -676,7 +712,86 @@ describe('PublicTeamSearch', () => {
     it('can auto-browse on mount for the dedicated discovery route', async () => {
         renderSearch({ autoBrowseOnMount: true }, '/teams/browse');
 
-        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith({ searchText: undefined, cursor: null, includeRosterCounts: false }));
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenCalledWith(expect.objectContaining({ searchText: undefined, cursor: null, includeRosterCounts: false, staleWhileRevalidate: true })));
         expect(screen.getByText('Atlanta United')).toBeTruthy();
+    });
+
+    it('renders cached cards immediately on mount and applies background revalidation without clobbering newer searches or clear', async () => {
+        const cachedBrowsePage = { teams: [mockTeams[0]], nextCursor: 'cursor-1' };
+        let capturedBackgroundRefresh: ((page: { teams: ParentHomeTeam[]; nextCursor: unknown | null }) => void) | undefined;
+        (getCachedPublicTeamsPage as import('vitest').Mock).mockImplementation((opts?: { searchText?: string }) => (
+            !opts?.searchText ? cachedBrowsePage : null
+        ));
+        (getPublicTeamsPage as import('vitest').Mock).mockImplementation((opts?: { searchText?: string; onBackgroundRefresh?: (page: { teams: ParentHomeTeam[]; nextCursor: unknown | null }) => void }) => {
+            if (!opts?.searchText) {
+                capturedBackgroundRefresh = opts?.onBackgroundRefresh;
+                return Promise.resolve(cachedBrowsePage);
+            }
+            return Promise.resolve({ teams: [mockTeams[1]], nextCursor: null });
+        });
+
+        renderSearch({ autoBrowseOnMount: true }, '/teams/browse');
+
+        // Cached card is immediately visible without a loading wait.
+        expect(screen.getByText('Atlanta United')).toBeTruthy();
+        expect(screen.queryByText('Loading public teams')).toBeNull();
+        await waitFor(() => expect(capturedBackgroundRefresh).toBeTypeOf('function'));
+
+        // Background revalidation updates cards while still on the same browse view.
+        const refreshedTeam: ParentHomeTeam = {
+            ...mockTeams[0],
+            teamId: 'team-atl-updated',
+            teamName: 'Atlanta United Refreshed'
+        };
+        capturedBackgroundRefresh?.({ teams: [refreshedTeam], nextCursor: null });
+        expect(await screen.findByText('Atlanta United Refreshed')).toBeTruthy();
+
+        // Start a newer search, then fire a late background refresh from the earlier browse request: it must be ignored.
+        fireEvent.change(screen.getByPlaceholderText('Search by team, city, state, or zip'), { target: { value: 'new york' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
+        expect(await screen.findByText('New York Knicks')).toBeTruthy();
+
+        capturedBackgroundRefresh?.({ teams: [mockTeams[0]], nextCursor: null });
+        await waitFor(() => expect(screen.getByText('New York Knicks')).toBeTruthy());
+        expect(screen.queryByText('Atlanta United')).toBeNull();
+
+        // Clearing search must also ignore any subsequent late background refresh.
+        fireEvent.click(screen.getByRole('button', { name: 'Clear public team search' }));
+        expect(screen.getByText('Search for public teams near you')).toBeTruthy();
+        capturedBackgroundRefresh?.({ teams: [mockTeams[0]], nextCursor: null });
+        expect(screen.queryByText('Atlanta United')).toBeNull();
+    });
+
+    it('re-fetches with the updated viewerUserId when the signed-in account changes', async () => {
+        (getPublicTeamsPage as import('vitest').Mock)
+            .mockResolvedValueOnce({ teams: [mockTeams[0]], nextCursor: null })
+            .mockResolvedValueOnce({ teams: [mockTeams[1]], nextCursor: null });
+
+        const { rerender } = render(
+            <MemoryRouter initialEntries={['/teams/browse']}>
+                <PublicTeamSearch autoBrowseOnMount viewerUserId="user-1" />
+                <LocationProbe />
+            </MemoryRouter>
+        );
+
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            viewerUserId: 'user-1',
+            staleWhileRevalidate: true
+        })));
+        expect(await screen.findByText('Atlanta United')).toBeTruthy();
+
+        rerender(
+            <MemoryRouter initialEntries={['/teams/browse']}>
+                <PublicTeamSearch autoBrowseOnMount viewerUserId="user-2" />
+                <LocationProbe />
+            </MemoryRouter>
+        );
+
+        await waitFor(() => expect(getPublicTeamsPage).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            viewerUserId: 'user-2',
+            staleWhileRevalidate: true
+        })));
+        expect(await screen.findByText('New York Knicks')).toBeTruthy();
+        expect(screen.queryByText('Atlanta United')).toBeNull();
     });
 });

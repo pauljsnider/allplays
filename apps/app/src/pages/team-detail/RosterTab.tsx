@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ChevronRight, LinkIcon, Loader2, MessageCircle, Save, Sparkles, UserPlus } from 'lucide-react';
 import { AvatarImage } from '../../components/AvatarImage';
+import { resendVerificationEmail } from '../../lib/authService';
 import { buildPrivateAiLaunchPath } from '../../lib/privateAiLaunch';
 import { addRosterPlayerForApp, archiveTeamTrackingItemForApp, createRosterParentInviteForApp, deactivateRosterPlayerForApp, loadRosterFieldDefinitionsForApp, reactivateRosterPlayerForApp, saveTeamTrackingItemForApp, setPlayerTrackingStatusForApp, type CreateRosterParentInviteForAppResult, type TeamDetailModel, type TeamDetailPlayer, type TeamRosterFieldDefinition, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../../lib/teamDetailService';
 import type { AuthState } from '../../lib/types';
@@ -109,7 +110,7 @@ export function RosterTab({
       ) : null}
       {model.canManageTeam && rosterInviteLoading ? <div className="mt-3 text-xs font-semibold text-gray-500">Loading parent invite status…</div> : null}
       {model.canManageTeam && rosterInviteError ? <div className="mt-3 text-xs font-black text-rose-700">{rosterInviteError}</div> : null}
-      {model.canManageTeam ? <AddPlayerCard teamId={model.team.id} authUser={authUser} onCreated={onRefresh} /> : null}
+      {model.canManageTeam ? <AddPlayerCard teamId={model.team.id} authUser={authUser} activePlayers={activePlayers} onCreated={onRefresh} /> : null}
       {model.canManageTeam ? <RosterAiChatLauncher teamId={model.team.id} teamName={model.team.name} /> : null}
       <div className="mt-3 grid gap-2 sm:grid-cols-2">
         {activePlayers.length ? visibleActivePlayers.map((player) => <PlayerRow key={player.id} teamId={model.team.id} teamName={model.team.name} authUser={authUser} player={player} canManageTeam={model.canManageTeam} pending={pendingPlayerId === player.id} onToggleActive={togglePlayerActiveState} inviteSummary={rosterInviteSummaries[player.id]} inviteExpanded={expandedInvite?.teamId === model.team.id && expandedInvite.playerId === player.id} onToggleInvite={() => toggleInviteEditor(player.id)} onInviteCreated={onInviteCreated} />) : (
@@ -175,9 +176,18 @@ function RosterAiChatLauncher({ teamId, teamName }: { teamId: string; teamName: 
   );
 }
 
-function AddPlayerCard({ teamId, authUser, onCreated }: {
+// The game tracker identifies players by jersey button, so two active players sharing a number
+// makes scoring ambiguous (#5365). Returns the active players already wearing this number.
+export function findActiveJerseyConflicts(number: string, activePlayers: Array<Pick<TeamDetailPlayer, 'id' | 'name' | 'number'>>) {
+  const normalized = String(number || '').trim();
+  if (!normalized) return [];
+  return activePlayers.filter((player) => String(player.number ?? '').trim() === normalized);
+}
+
+function AddPlayerCard({ teamId, authUser, activePlayers, onCreated }: {
   teamId: string;
   authUser: AuthState['user'];
+  activePlayers: TeamDetailPlayer[];
   onCreated: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
@@ -190,6 +200,12 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
   const [rosterFieldValues, setRosterFieldValues] = useState<Record<string, unknown>>({});
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<{ success: boolean; message: string } | null>(null);
+  const [confirmedDuplicateNumber, setConfirmedDuplicateNumber] = useState('');
+  const jerseyConflicts = findActiveJerseyConflicts(number, activePlayers);
+  const duplicateWarning = jerseyConflicts.length
+    ? `#${number.trim()} is already worn by ${jerseyConflicts.map((player) => player.name || 'another player').join(', ')}. Two active players with the same number make game-day scoring ambiguous.`
+    : '';
+  const needsDuplicateConfirmation = Boolean(duplicateWarning) && confirmedDuplicateNumber !== number.trim();
 
   async function openForm() {
     setOpen(true);
@@ -208,6 +224,7 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
   function resetForm() {
     setName('');
     setNumber('');
+    setConfirmedDuplicateNumber('');
     setPhotoFile(null);
     setRosterFieldValues({});
   }
@@ -215,6 +232,11 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submitting) return;
+    if (needsDuplicateConfirmation) {
+      setConfirmedDuplicateNumber(number.trim());
+      setStatus(null);
+      return;
+    }
     setSubmitting(true);
     setStatus(null);
     try {
@@ -281,7 +303,13 @@ function AddPlayerCard({ teamId, authUser, onCreated }: {
               className="mt-2 min-h-10 w-full rounded-xl border border-primary-200 bg-white px-3 text-sm font-semibold text-gray-950 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
               placeholder="Optional"
               disabled={submitting}
+              aria-describedby={duplicateWarning ? 'roster-add-jersey-warning' : undefined}
             />
+            {duplicateWarning ? (
+              <div id="roster-add-jersey-warning" role="alert" className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800">
+                {duplicateWarning} {confirmedDuplicateNumber === number.trim() ? 'Select Save player again to keep the duplicate.' : 'Pick a different number, or save to review it.'}
+              </div>
+            ) : null}
           </label>
           <label className="block">
             <span className="text-[11px] font-black uppercase tracking-[0.04em] text-primary-700">Photo</span>
@@ -610,6 +638,10 @@ function PlayerRow({
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [inviteResult, setInviteResult] = useState<CreateRosterParentInviteForAppResult | null>(null);
   const [inviteStatus, setInviteStatus] = useState<{ success: boolean; message: string } | null>(null);
+  const [serverRequiresVerification, setServerRequiresVerification] = useState(false);
+  const rosterPath = `/teams/${encodeURIComponent(teamId)}?tab=roster`;
+  const [resendingVerification, setResendingVerification] = useState(false);
+  const [resendVerificationStatus, setResendVerificationStatus] = useState<string | null>(null);
   const [parentEmail, setParentEmail] = useState('');
   const [parentRelation, setParentRelation] = useState('Parent');
 
@@ -623,9 +655,11 @@ function PlayerRow({
       : 'bg-gray-100 text-gray-700';
 
   async function createInvite() {
-    if (creatingInvite) return;
+    if (creatingInvite || authUser?.emailVerified === false) return;
     setCreatingInvite(true);
     setInviteStatus(null);
+    setServerRequiresVerification(false);
+    setResendVerificationStatus(null);
     try {
       const normalizedEmail = parentEmail.trim();
       const result = normalizedEmail
@@ -640,9 +674,27 @@ function PlayerRow({
       });
       await onInviteCreated();
     } catch (error: any) {
+      if (error?.code === 'parent-invite-verification-required') {
+        setServerRequiresVerification(true);
+        return;
+      }
       setInviteStatus({ success: false, message: error?.message || 'Unable to create a parent invite.' });
     } finally {
       setCreatingInvite(false);
+    }
+  }
+
+  async function resendInviteVerificationEmail() {
+    if (resendingVerification) return;
+    setResendingVerification(true);
+    setResendVerificationStatus(null);
+    try {
+      await resendVerificationEmail(rosterPath);
+      setResendVerificationStatus('Verification email queued. Check your inbox, then open email verification to continue.');
+    } catch (error: any) {
+      setResendVerificationStatus(error?.message || 'Unable to resend the verification email.');
+    } finally {
+      setResendingVerification(false);
     }
   }
 
@@ -740,9 +792,9 @@ function PlayerRow({
                   <option value="Other">Other</option>
                 </select>
               </label>
-              <div className="text-[11px] font-semibold text-gray-500 sm:col-span-2">Enter an email to send the invite, or leave it blank for a shareable link and code.</div>
+              <div className="text-[11px] font-semibold text-gray-500 sm:col-span-2">All parent invites require your email to be verified. Enter a parent’s email to send an invite, or leave it blank for a shareable link and code.</div>
               </div>
-              <button type="button" className="primary-button !min-h-11 w-full text-xs sm:w-auto" disabled={creatingInvite} onClick={createInvite}>
+              <button type="button" className="primary-button !min-h-11 w-full text-xs sm:w-auto" disabled={creatingInvite || authUser?.emailVerified === false} onClick={createInvite}>
                 {creatingInvite ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <LinkIcon className="h-3.5 w-3.5" aria-hidden="true" />}
                 {creatingInvite ? 'Creating invite...' : 'Create invite'}
               </button>
@@ -759,6 +811,18 @@ function PlayerRow({
                 />
               ) : null}
               {inviteStatus ? <div className={`text-xs font-black ${inviteStatus.success ? 'text-emerald-700' : 'text-rose-700'}`} role="status">{inviteStatus.message}</div> : null}
+              {authUser?.emailVerified === false || serverRequiresVerification ? (
+                <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
+                  <p className="text-xs font-semibold text-gray-700" role="status">Verify your account email before creating an invite. Already verified? Open email verification to refresh your status.</p>
+                  <div className="flex flex-wrap gap-2">
+                    <Link className="secondary-button !min-h-9 px-3 text-xs" to={`/verify-pending?next=${encodeURIComponent(rosterPath)}`}>Go to email verification</Link>
+                    <button type="button" className="secondary-button !min-h-9 px-3 text-xs" onClick={() => void resendInviteVerificationEmail()} disabled={resendingVerification}>
+                      {resendingVerification ? 'Sending…' : 'Resend verification email'}
+                    </button>
+                  </div>
+                  {resendVerificationStatus ? <p className="text-xs font-semibold text-gray-600" role="status">{resendVerificationStatus}</p> : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
           {inviteSummary?.status === 'accepted' && inviteSummary.acceptedParentCount > 0 ? <div className="mt-2 text-xs font-semibold text-emerald-700">{inviteSummary.acceptedParentCount} linked parent{inviteSummary.acceptedParentCount === 1 ? '' : 's'}.</div> : null}
