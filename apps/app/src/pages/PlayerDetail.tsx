@@ -923,6 +923,17 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
           data={data}
           auth={auth}
           onChanged={refreshPlayer}
+          onRosterSaved={(payload) => {
+            if (!payload) return;
+            // Apply the committed values to both the header and the next save's
+            // comparison baseline before starting the slower detail refresh.
+            setData((current) =>
+              current?.child.teamId === data.child.teamId && current.child.playerId === data.child.playerId
+                ? { ...current, player: { ...current.player, ...payload } }
+                : current
+            );
+            void refreshPlayer();
+          }}
           athleteProfileLoaded={athleteProfileLoaded}
           athleteProfileLoading={athleteProfileLoading}
           athleteProfileError={athleteProfileError}
@@ -2059,6 +2070,7 @@ function PlayerProfileSection({
   data,
   auth,
   onChanged,
+  onRosterSaved,
   athleteProfileLoaded,
   athleteProfileLoading,
   athleteProfileError
@@ -2066,6 +2078,7 @@ function PlayerProfileSection({
   data: ParentPlayerDetailData;
   auth: AuthState;
   onChanged: () => Promise<void>;
+  onRosterSaved: (payload: StaffRosterSavePayload) => void;
   athleteProfileLoaded: boolean;
   athleteProfileLoading: boolean;
   athleteProfileError: AppServiceError | null;
@@ -2135,7 +2148,7 @@ function PlayerProfileSection({
 
       {activePanel === 'edit' ? (
         <>
-          <StaffRosterDetailsCard data={data} auth={auth} onChanged={onChanged} />
+          <StaffRosterDetailsCard data={data} auth={auth} onSaved={onRosterSaved} />
           {isLinkedParent ? <EditablePlayerProfileCard data={data} auth={auth} onChanged={onChanged} /> : null}
           {customRosterFields.length ? <CustomRosterFieldsCard data={data} auth={auth} onChanged={onChanged} /> : null}
         </>
@@ -2306,18 +2319,23 @@ function FamilyContactsCard({ data }: { data: ParentPlayerDetailData }) {
   );
 }
 
+type StaffRosterSavePayload = Awaited<ReturnType<typeof saveStaffPlayerRosterDetails>>['payload'];
+
 function StaffRosterDetailsCard({
   data,
   auth,
-  onChanged
+  onSaved
 }: {
   data: ParentPlayerDetailData;
   auth: AuthState;
-  onChanged: () => Promise<void>;
+  onSaved: (payload: StaffRosterSavePayload) => void;
 }) {
   const canEditRosterDetails = data.access.canEditRosterDetails;
-  const [name, setName] = useState(data.player.name || data.child.playerName || '');
-  const [number, setNumber] = useState(String(data.player.number || ''));
+  const savedName = data.player.name || data.child.playerName || '';
+  const savedNumber = String(data.player.number || '');
+  const savedPhotoUrl = String(data.player.photoUrl || '');
+  const [name, setName] = useState(savedName);
+  const [number, setNumber] = useState(savedNumber);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [removePhoto, setRemovePhoto] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -2325,16 +2343,16 @@ function StaffRosterDetailsCard({
   const previewUrl = useMemo(() => {
     if (photoFile) return URL.createObjectURL(photoFile);
     if (removePhoto) return '';
-    return String(data.player.photoUrl || '');
-  }, [data.player.photoUrl, photoFile, removePhoto]);
+    return savedPhotoUrl;
+  }, [savedPhotoUrl, photoFile, removePhoto]);
 
+  // A refresh can update fallback fields without changing the saved form values.
   useEffect(() => {
-    setName(data.player.name || data.child.playerName || '');
-    setNumber(String(data.player.number || ''));
+    setName(savedName);
+    setNumber(savedNumber);
     setPhotoFile(null);
     setRemovePhoto(false);
-    setStatus(null);
-  }, [data.child.playerName, data.player.name, data.player.number, data.player.photoUrl]);
+  }, [savedName, savedNumber, savedPhotoUrl]);
 
   useEffect(() => {
     return () => {
@@ -2348,10 +2366,11 @@ function StaffRosterDetailsCard({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving) return;
     setSaving(true);
     setStatus(null);
     try {
-      await saveStaffPlayerRosterDetails({
+      const { payload } = await saveStaffPlayerRosterDetails({
         user: auth.user,
         teamId: data.child.teamId,
         playerId: data.child.playerId,
@@ -2361,10 +2380,10 @@ function StaffRosterDetailsCard({
         photoFile,
         removePhoto
       });
+      onSaved(payload);
       setPhotoFile(null);
       setRemovePhoto(false);
       setStatus({ tone: 'success', message: 'Roster details saved.' });
-      await onChanged();
     } catch (error: any) {
       setStatus({ tone: 'error', message: error?.message || 'Unable to save roster details.' });
     } finally {
