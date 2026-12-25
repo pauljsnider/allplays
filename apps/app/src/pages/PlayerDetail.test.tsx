@@ -941,7 +941,8 @@ describe('PlayerDetail athlete profile season selection', () => {
         url: 'https://video.example/clip-1.mp4',
         thumbnailUrl: '',
         gameLabel: 'Comets vs Storm'
-      }
+      },
+      { title: 'Invalid saved clip', url: 'https://user@video.example/clip' }
     ]);
 
     renderPlayerDetailWithRouteSwitcher();
@@ -953,6 +954,9 @@ describe('PlayerDetail athlete profile season selection', () => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(1);
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledWith(auth.user, 'team-current', 'player-current');
     });
+
+    expect(await screen.findByRole('link', { name: /Fast break finish/ })).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Invalid saved clip/ })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Next player route' }));
 
@@ -1428,7 +1432,10 @@ describe('PlayerDetail athlete profile season selection', () => {
             athlete: { name: 'Sam Player' },
             bio: {},
             privacy: 'public',
-            clips: [{ id: 'clip-old', source: 'upload', title: 'Old clip', url: 'https://example.test/old.mp4' }],
+            clips: [
+              { id: 'clip-old', source: 'upload', title: 'Old clip', url: 'https://example.test/old.mp4' },
+              { id: 'clip-invalid', source: 'upload', title: 'Invalid clip', url: 'https://user@example.test/old.mp4' }
+            ],
             seasons: [{ seasonKey: 'team-current::player-current' }]
           },
           shareUrl: 'https://allplays.ai/athlete-profile.html?profileId=profile-1',
@@ -1446,6 +1453,8 @@ describe('PlayerDetail athlete profile season selection', () => {
 
     expect(await screen.findByText('Old clip')).toBeTruthy();
     expect(screen.getByText('https://example.test/old.mp4')).toBeTruthy();
+    expect(screen.queryByText('https://user@example.test/old.mp4')).toBeNull();
+    expect(screen.getByText('Remove this unavailable upload before saving.')).toBeTruthy();
   });
 
   it('prevents saving while an athlete headshot is still preparing', async () => {

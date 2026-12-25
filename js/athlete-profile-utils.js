@@ -79,15 +79,16 @@ function buildScoreContext(clip = {}, game = {}) {
 
 export const MAX_ATHLETE_PROFILE_CLIPS = 10;
 
+// Match the Firestore clip grammar before URL parsing can repair malformed input.
+const CLIP_URL = /^https?:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?(?:[/?#][a-z0-9._~:/?#@!$&()*+,;=%-]*)?$/i;
+
 export function normalizeAthleteProfileClipUrl(value) {
-    const raw = toCleanString(value);
-    if (!raw || raw.length > 2048 || /[\s\x00-\x1f\x7f]/.test(raw)) return '';
+    if (typeof value !== 'string' || value.length > 2048) return '';
+    const raw = value.replace(/^ +| +$/g, '');
+    if (!CLIP_URL.test(raw)) return '';
     try {
-        const parsed = new URL(raw);
-        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || !parsed.hostname) {
-            return '';
-        }
-        return parsed.toString();
+        const url = new URL(raw).href;
+        return url.length <= 2048 ? url : '';
     } catch {
         return '';
     }
@@ -129,7 +130,7 @@ export function collectAthleteGameClipsForPlayer(games = [], { teamId = '', team
 }
 
 function normalizeClip(clip = {}) {
-    const url = normalizeAthleteProfileClipUrl(clip.url);
+    const url = normalizeAthleteProfileClipUrl(clip?.url);
     if (!url) return null;
 
     const trimmedSource = toCleanString(clip.source).toLowerCase();

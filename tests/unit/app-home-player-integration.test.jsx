@@ -50,7 +50,10 @@ const profilePhotoServiceMocks = vi.hoisted(() => ({
 
 vi.mock('../../apps/app/src/lib/homeService.ts', () => homeMocks);
 vi.mock('../../apps/app/src/lib/socialService.ts', () => socialMocks);
-vi.mock('../../apps/app/src/lib/playerService.ts', () => playerMocks);
+vi.mock('../../apps/app/src/lib/playerService.ts', async () => ({
+    ...playerMocks,
+    normalizeAthleteProfileHighlightClipUrl: (await import('../../js/athlete-profile-utils.js')).normalizeAthleteProfileClipUrl
+}));
 vi.mock('../../apps/app/src/lib/profilePhotoService', () => profilePhotoServiceMocks);
 
 import { Home } from '../../apps/app/src/pages/Home.tsx';

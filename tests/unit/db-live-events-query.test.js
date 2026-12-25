@@ -60,7 +60,7 @@ const {
     getLiveEvents,
     getLiveChatHistory,
     getLiveReactions
-} = await import('../../js/db.js?v=4433219-live-events');
+} = await import('../../js/db.js?v=4433220-live-events');
 
 function createEventDocs(count) {
     return Array.from({ length: count }, (_, index) => ({

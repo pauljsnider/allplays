@@ -331,7 +331,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('stored image URL rules en
         }));
         await assertFails(getDoc(doc(anonDb, 'athleteProfiles/profile-private')));
 
+        await assertSucceeds(updateDoc(validRef, {
+            clips: Array(10).fill({ source: 'upload', mediaType: 'video', title: 'a'.repeat(160), label: '', url: trustedDiagram })
+        }));
+        for (const invalid of [{ title: 'a'.repeat(161) }, { label: 1 }, { source: 'game' }, { mediaType: 'other' }]) {
+            await assertFails(updateDoc(validRef, { clips: [{ url: trustedDiagram, ...invalid }] }));
+        }
+
         const unsafeUrls = [
+            'http://invalid..example/path',
+            'https://example.com:65536/',
+            'https://example.com/' + 'a'.repeat(2048),
             'javascript:alert(1)',
             'data:text/html,<script>alert(1)</script>',
             '//evil.example/clip',

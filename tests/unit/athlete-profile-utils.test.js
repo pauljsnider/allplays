@@ -311,6 +311,11 @@ describe('athlete profile helpers', () => {
         expect(normalizeAthleteProfileClipUrl('https://example.com/clip\nnewline')).toBe('');
         expect(normalizeAthleteProfileClipUrl('ftp://example.com/clip.mp4')).toBe('');
 
+        for (const invalid of ['https:example.com', 'https:///example.com', 'https://example.com\n',
+            'https://@example.com', 'http://invalid..example/', 'http://example.com:65536', ['https://example.com']]) {
+            expect(normalizeAthleteProfileClipUrl(invalid)).toBe('');
+        }
+
         const draft = normalizeAthleteProfileDraft({
             athlete: { name: 'Jordan' },
             bio: {},
