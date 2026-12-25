@@ -143,6 +143,21 @@ test('filters out cross-team assignments, untargeted tasks, inactive players, an
   assert.deepEqual(result.deliveries.map((d) => d.deliveryId), ['del-a1', 'del-a2']);
 });
 
+test('staff lists omit orphan tasks even for an active recipient of another assignment', async () => {
+  const { service, ctx } = buildFixture({
+    [`${ROOT}/team-a/tasks/${taskId('missing-assignment', 'p1')}`]: {
+      teamId: 'team-a', assignmentId: 'missing-assignment', version: 1, playerId: 'p1', withdrawn: false, items: []
+    }
+  });
+  const input = { teamId: 'team-a', view: 'staff' };
+  for (const scope of [{}, { playerId: 'p1' }]) {
+    const result = await service.query({ ...input, ...scope }, ctx);
+    assert.deepEqual(result.tasks.filter((t) => t.playerId === 'p1').map((t) => t.assignmentId), ['a1']);
+  }
+  await assert.rejects(service.query({ ...input, assignmentId: 'missing-assignment', playerId: 'p1' }, ctx),
+    { code: 'permission-denied' });
+});
+
 test('authorizes each staff page independently without replaying exhausted pages', async () => {
   const extra = {};
   for (let i = 0; i < 100; i++) {
