@@ -124,7 +124,7 @@ export function AcceptInvite({ auth }: { auth: AuthState }) {
           navigate(nextRoute ? `/verify-pending?next=${encodeURIComponent(nextRoute)}` : '/verify-pending', { replace: true });
           return;
         }
-        if (!isRetryableInviteError(error)) {
+        if (isTerminalInviteError(error)) {
           // A code that can never succeed must not stay pending, or it is
           // re-submitted every time this page opens without a code.
           clearPendingInvite();
@@ -265,22 +265,28 @@ export function AcceptInvite({ auth }: { auth: AuthState }) {
   );
 }
 
-const retryableInviteErrorCodes = new Set([
-  'aborted',
-  'cancelled',
-  'deadline-exceeded',
-  'internal',
-  'resource-exhausted',
-  'unavailable',
-  'unknown'
+const terminalInviteMessages = new Set([
+  'please enter a valid 8-character invite code',
+  'invalid access code',
+  'invalid or expired access code',
+  'invalid or expired invite code',
+  'code already used',
+  'code has expired',
+  'invite is no longer active',
+  'activation code is invalid, expired, or already used',
+  'this invite is invalid, expired, revoked, or has already been used',
+  'this invite points to a team or player that no longer exists. ask the coach to send a new invite'
 ]);
 
-function isRetryableInviteError(error: { code?: unknown; message?: unknown } | null | undefined) {
-  const code = String(error?.code || '')
-    .toLowerCase()
-    .replace(/^functions\//, '');
-  if (retryableInviteErrorCodes.has(code)) return true;
-  return /network|offline|timed out|timeout/i.test(String(error?.message || ''));
+function isTerminalInviteError(error: { message?: unknown } | null | undefined) {
+  // Some redemption paths replace the original error with a generic message.
+  // Keep the saved invite unless the failure identifies a dead or mismatched code.
+  const message = String(error?.message || '').trim().toLowerCase().replace(/\.$/, '');
+  return (
+    terminalInviteMessages.has(message) ||
+    /^(?:parent|co-parent|admin) invite has expired$/.test(message) ||
+    /^this invite was sent to .+\. sign in with that email to accept it$/.test(message)
+  );
 }
 
 function isCurrentInviteRoute(fallbackPathname: string) {

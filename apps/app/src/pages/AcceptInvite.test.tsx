@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { HashRouter, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createInviteProcessor } from '@legacy/accept-invite-flow.js';
 import { AcceptInvite } from './AcceptInvite';
 import type { AuthState } from '../lib/types';
 
@@ -207,6 +208,38 @@ describe('AcceptInvite', () => {
       expect(authServiceMocks.resendVerificationEmail).not.toHaveBeenCalled();
     }
   );
+
+  it.each([
+    ['functions/internal', 'Internal error', 'We could not accept this household invite. Please try again or ask the coach to send a new invite.', 'ABCDEFGH'],
+    ['functions/failed-precondition', 'Household invite has expired.', 'This invite is invalid, expired, revoked, or has already been used.', null]
+  ])('handles pending household invite storage after %s', async (code, message, displayMessage, expectedCode) => {
+    const pendingCodeKey = 'allplays-app-pending-invite-code';
+    window.localStorage.setItem(pendingCodeKey, 'ABCDEFGH');
+    authServiceMocks.readPendingInvite.mockImplementation(() => ({
+      code: window.localStorage.getItem(pendingCodeKey) || '',
+      type: 'household'
+    }));
+    authServiceMocks.clearPendingInvite.mockImplementation(() => window.localStorage.removeItem(pendingCodeKey));
+    const redeemHouseholdInvite = vi.fn().mockRejectedValue(Object.assign(new Error(message), { code }));
+    const processInvite = createInviteProcessor({
+      validateAccessCode: vi.fn().mockResolvedValue({ valid: true, type: 'household_invite' }),
+      redeemHouseholdInvite
+    });
+    inviteRedemptionMocks.redeemSignedInInvite.mockImplementation(({ userId, code: inviteCode, email }) =>
+      processInvite(userId, inviteCode, email)
+    );
+
+    try {
+      renderAcceptInvite('/accept-invite');
+      expect(await screen.findByRole('alert')).toHaveTextContent(displayMessage);
+      expect(redeemHouseholdInvite).toHaveBeenCalledWith('user-1', 'ABCDEFGH');
+      expect(window.localStorage.getItem(pendingCodeKey)).toBe(expectedCode);
+    } finally {
+      window.localStorage.removeItem(pendingCodeKey);
+      authServiceMocks.readPendingInvite.mockReset();
+      authServiceMocks.clearPendingInvite.mockReset();
+    }
+  });
 
   it.each([
     Object.assign(new Error('Service unavailable'), { code: 'functions/unavailable' }),
