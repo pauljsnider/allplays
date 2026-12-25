@@ -34,7 +34,12 @@ const legacyPlayerDbMocks = vi.hoisted(() => ({
 }));
 
 const legacyPlayerProfileMocks = vi.hoisted(() => ({
-  calculateEarnings: vi.fn(() => ({ totalCents: 0, uncappedTotalCents: 0, wasCapped: false, breakdown: [] })),
+  calculateEarnings: vi.fn((_rules: unknown[], _stats: Record<string, number>) => ({
+    totalCents: 0,
+    uncappedTotalCents: 0,
+    wasCapped: false,
+    breakdown: []
+  })),
   buildPlayerLeaderboardSnapshot: vi.fn(() => ({ topStats: [] })),
   buildAthleteProfileShareUrl: vi.fn(() => 'https://allplays.ai/athlete-profile.html?profileId=profile-1'),
   collectPlayerVideoClips: vi.fn(() => []),
@@ -1613,7 +1618,7 @@ describe('loadParentPlayerDetail custom roster fields', () => {
     });
   });
 
-  it('includes a live future-dated game with recorded stats in stat rows (#5319)', async () => {
+  it.each([60, -30])('keeps a live game scheduled %i minutes from now in reports but out of incentives (#5319)', async (offset) => {
     const now = Date.now();
     const liveGame = {
       eventKey: 'team-1-live-game-1-player-1',
@@ -1621,7 +1626,7 @@ describe('loadParentPlayerDetail custom roster fields', () => {
       teamId: 'team-1',
       teamName: 'Comets',
       type: 'game',
-      date: new Date(now + 60 * 60 * 1000),
+      date: new Date(now + offset * 60 * 1000),
       endDate: null,
       location: 'Main Gym',
       opponent: 'Tigers',
@@ -1645,25 +1650,51 @@ describe('loadParentPlayerDetail custom roster fields', () => {
       homeScore: null,
       awayScore: null
     };
-    scheduleServiceMocks.loadParentPlayerSchedule.mockResolvedValue({
+    const priorGames = Array.from({ length: 6 }, (_, index) => ({
+      ...liveGame,
+      eventKey: `team-1-prior-${index}-player-1`,
+      id: `prior-${index}`,
+      date: new Date(now - (index + 1) * 24 * 60 * 60 * 1000),
+      status: 'completed',
+      liveStatus: 'completed'
+    }));
+    const schedule = {
       children: [{ teamId: 'team-1', teamName: 'Comets', playerId: 'player-1', playerName: 'Sam Player' }],
-      events: [futureGame, liveGame]
+      events: [futureGame, liveGame, ...priorGames]
+    };
+    const user = {
+      uid: 'parent-1',
+      email: 'parent@example.com',
+      parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
+    } as any;
+    scheduleServiceMocks.loadParentPlayerSchedule.mockResolvedValueOnce(schedule).mockResolvedValueOnce({
+      ...schedule,
+      events: [futureGame, { ...liveGame, status: 'completed', liveStatus: 'completed' }, ...priorGames]
     });
-    legacyPlayerDbMocks.getAggregatedStatsForPlayer.mockResolvedValue({ pts: 2 });
+    let liveGameReads = 0;
+    await legacyPlayerDbMocks.getAggregatedStatsForPlayer.withImplementation(
+      async (_teamId, gameId) => ({ pts: gameId === liveGame.id ? (++liveGameReads === 1 ? 2 : 6) : 1 }),
+      async () => {
+        await legacyPlayerProfileMocks.calculateEarnings.withImplementation(
+          (_rules, stats) => ({ totalCents: stats.pts * 100, uncappedTotalCents: stats.pts * 100, wasCapped: false, breakdown: [] }),
+          async () => {
+            const liveDetail = await loadParentPlayerDetail(user, 'team-1', 'player-1');
+            expect(liveDetail.statRows.map((row) => row.event.id)).toEqual([liveGame.id, ...priorGames.slice(0, 5).map(({ id }) => id)]);
+            expect(liveDetail.statRows[0]).toMatchObject({ isLive: true, stats: { pts: 2 } });
+            expect(liveDetail.incentives.seasonGameEarnings.map((earning) => earning.event.id)).toEqual(priorGames.map(({ id }) => id));
+            expect(liveDetail.incentives.unpaidCents).toBe(600);
 
-    const detail = await loadParentPlayerDetail(
-      {
-        uid: 'parent-1',
-        email: 'parent@example.com',
-        parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
-      } as any,
-      'team-1',
-      'player-1'
+            const finalDetail = await loadParentPlayerDetail(user, 'team-1', 'player-1');
+            expect(finalDetail.incentives.seasonGameEarnings.map((earning) => earning.event.id)).toEqual([
+              liveGame.id,
+              ...priorGames.slice(0, 5).map(({ id }) => id)
+            ]);
+            expect(finalDetail.incentives.seasonGameEarnings[0]).toMatchObject({ paid: false, totalCents: 600 });
+            expect(finalDetail.incentives.unpaidCents).toBe(1100);
+          }
+        );
+      }
     );
-
-    expect(detail.statRows).toHaveLength(1);
-    expect(detail.statRows[0]).toMatchObject({ isLive: true, stats: { pts: 2 } });
-    expect(detail.statRows[0].event.id).toBe('live-game-1');
   });
 
   it('includes a live future-dated game in the full stats detail (#5319)', async () => {

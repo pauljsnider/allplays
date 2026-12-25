@@ -865,17 +865,22 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
     includeFamilyContacts: true,
     includeHousehold: true
   });
-  const completedGameEvents = events
-    .filter((event) => event.type === 'game' && event.isDbGame && isPastOrCompleted(event))
-    .sort((a, b) => b.date.getTime() - a.date.getTime())
-    .slice(0, 6);
+  const recentGameEvents = events
+    .filter((event) => event.type === 'game' && event.isDbGame)
+    .sort((a, b) => b.date.getTime() - a.date.getTime());
+  const reportGameEvents = new Set(recentGameEvents.filter((event) => isLiveScheduleEvent(event) || isPastOrCompleted(event)).slice(0, 6));
+  // Live stats are reportable, but must not count toward payouts or displace a prior game.
+  const incentiveGameEvents = new Set(
+    recentGameEvents.filter((event) => !isLiveScheduleEvent(event) && isPastOrCompleted(event)).slice(0, 6)
+  );
+  const gameEventsToLoad = recentGameEvents.filter((event) => reportGameEvents.has(event) || incentiveGameEvents.has(event));
   const authoritativeGames = access.isTeamStaff ? await getGames(resolvedTeamId).catch(() => []) : [];
   const authoritativeGamesById = new Map(
     (Array.isArray(authoritativeGames) ? authoritativeGames : [])
       .map((candidate) => [String(candidate?.id || candidate?.gameId || ''), candidate] as const)
       .filter(([id]) => Boolean(id))
   );
-  const requestedManagerGames = completedGameEvents
+  const requestedManagerGames = gameEventsToLoad
     .map((event) => authoritativeGamesById.get(event.id) || event)
     .filter((event) => isDiamondV2Game(event));
   const statConfigResolution = await resolvePlayerStatConfigs({
@@ -893,7 +898,7 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
           playerId: resolvedPlayerId
         })
       : null;
-  const loadedPublicRows = await mapInDiamondReadBatches(completedGameEvents, async (event) => {
+  const loadedPublicRows = await mapInDiamondReadBatches(gameEventsToLoad, async (event) => {
     const gameEvidence = authoritativeGamesById.get(event.id) || (event as Record<string, any>);
     if (!isDiamondV2Game(gameEvidence)) {
       return {
@@ -1015,7 +1020,7 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
       packetsReady: upcoming.filter((event) => event.type === 'practice' && event.practiceHomePacketSummary).length,
       openAssignments: upcoming.reduce((total, event) => total + getOpenScheduleAssignments(event.assignments).length, 0)
     },
-    statRows,
+    statRows: statRows.filter((row) => reportGameEvents.has(row.event)),
     statsDetail: null,
     clips: [],
     certificates: Array.isArray(certificates) ? certificates : [],
@@ -1027,7 +1032,9 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
       paidGames,
       statOptions,
       maxPerGameCents,
-      statRows: statRows.map((row) => (row.statPresentation?.isDiamond ? { ...row, stats: row.completeStats || {} } : row))
+      statRows: statRows
+        .filter((row) => incentiveGameEvents.has(row.event))
+        .map((row) => (row.statPresentation?.isDiamond ? { ...row, stats: row.completeStats || {} } : row))
     }),
     athleteProfile: buildParentAthleteProfileShell(
       Array.isArray(accessUser.parentOf) ? accessUser.parentOf : [],
@@ -3246,10 +3253,8 @@ function isPastOrCompleted(event: ParentScheduleEvent) {
     event.date.getTime() < Date.now() ||
     status === 'final' ||
     status === 'completed' ||
-    status === 'live' ||
     liveStatus === 'final' ||
-    liveStatus === 'completed' ||
-    liveStatus === 'live'
+    liveStatus === 'completed'
   );
 }
 
