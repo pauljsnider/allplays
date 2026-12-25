@@ -1,7 +1,7 @@
 import {
   getOpenScheduleAssignments,
   getScheduleTitle,
-  normalizeRsvpResponse,
+  isScheduleEventAvailabilityNeeded,
   type ParentScheduleEvent
 } from './scheduleLogic';
 import type { ParentScheduleChild } from './scheduleService';
@@ -93,6 +93,12 @@ export type ParentHomeModel = {
   feedGames?: ParentScheduleEvent[];
   actionItems: ParentHomeAction[];
   fees: ParentHomeFee[];
+  /**
+   * True when the model was built from a partial load (e.g. a schedule scope
+   * that was still being discovered). Partial models must never be cached as
+   * authoritative or rendered as a final state.
+   */
+  isPartial?: boolean;
   metrics: {
     players: number;
     teams: number;
@@ -189,19 +195,21 @@ export function buildParentHomeModel({
   events,
   inboxTeams = [],
   fees = [],
+  isPartial = false,
   now = new Date()
 }: {
   children: ParentScheduleChild[];
   events: ParentScheduleEvent[];
   inboxTeams?: ParentHomeInboxTeam[];
   fees?: ParentHomeFee[];
+  isPartial?: boolean;
   now?: Date;
 }): ParentHomeModel {
   const inboxByTeamId = new Map(inboxTeams.map((team) => [team.id, team]));
   const eventIndex = buildHomeEventIndex(events, now);
   const players = buildHomePlayers(children, eventIndex, inboxByTeamId);
   const teams = buildHomeTeams(children, eventIndex, inboxByTeamId);
-  const actionItems = buildHomeActionItems({ upcomingEvents: eventIndex.upcomingEventRows, fees, inboxTeams });
+  const actionItems = buildHomeActionItems({ upcomingEvents: eventIndex.upcomingEventRows, fees, inboxTeams, now });
   const upcomingEvents = eventIndex.upcomingEvents.slice(0, 5);
   const openFees = getOpenFees(fees);
 
@@ -213,6 +221,7 @@ export function buildParentHomeModel({
     feedGames: eventIndex.feedGames,
     actionItems,
     fees: openFees,
+    isPartial,
     metrics: {
       players: players.length,
       teams: teams.length,
@@ -240,13 +249,12 @@ export function buildHomeActionItems({
   const actions: ParentHomeAction[] = [];
 
   upcoming.forEach((event) => {
-    const rsvp = normalizeRsvpResponse(event.myRsvp);
-    if (event.myRsvpNoteHydrated !== false && event.isDbGame && !event.availabilityLocked && rsvp === 'not_responded') {
+    if (isScheduleEventAvailabilityNeeded(event, now)) {
       actions.push({
         id: `rsvp:${event.eventKey}`,
         kind: 'rsvp',
         tone: 'amber',
-        title: `${event.childName} needs availability`,
+        title: event.isStaffTeamScope ? 'Team availability needed' : `${event.childName} needs availability`,
         detail: `${event.teamName} ${getScheduleTitle(event)} · ${formatHomeActionDate(event.date)}`,
         to: getEventDetailPath(event, 'availability'),
         priority: 10,
@@ -477,12 +485,7 @@ function buildHomeEventIndex(events: ParentScheduleEvent[], now: Date): HomeEven
     const openAssignments = event.assignmentClaimsHydrated === false
       ? 0
       : getOpenScheduleAssignments(event.assignments).length;
-    const needsRsvp = event.myRsvpNoteHydrated !== false
-      && event.isDbGame
-      && !event.availabilityLocked
-      && normalizeRsvpResponse(event.myRsvp) === 'not_responded'
-      ? 1
-      : 0;
+    const needsRsvp = isScheduleEventAvailabilityNeeded(event, now) ? 1 : 0;
     const packetReady = event.type === 'practice' && event.practiceHomePacketSummary ? 1 : 0;
 
     teamBucket.openActions += needsRsvp + Number(packetReady) + openAssignments;

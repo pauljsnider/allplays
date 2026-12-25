@@ -422,7 +422,7 @@ function buildGameFormResetKey(event: ParentScheduleEvent) {
   ].join('\u001f');
 }
 
-function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: ParentScheduleEvent }) {
+function GameScheduleEditPanel({ auth, event, onEventRefresh }: { auth: AuthState; event: ParentScheduleEvent; onEventRefresh?: () => Promise<void> | void }) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<ScheduleGameFormInput>(() => buildGameFormFromEvent(event));
   const [configs, setConfigs] = useState<ScheduleStatTrackerConfigOption[]>([]);
@@ -436,7 +436,6 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
 
   useEffect(() => {
     setForm(buildGameFormFromEvent(eventRef.current));
-    setStatus(null);
   }, [formResetKey]);
 
   useEffect(() => {
@@ -457,11 +456,12 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
 
   const updateField = (field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => {
     setForm((current) => ({ ...current, [field]: value }));
+    setStatus(null);
   };
 
   const saveGame = async (submitEvent: FormEvent<HTMLFormElement>) => {
     submitEvent.preventDefault();
-    if (!auth.user) return;
+    if (!auth.user || saving) return;
     setSaving(true);
     setStatus(null);
     try {
@@ -469,6 +469,15 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
         await updateScheduledGameForApp(event.teamId, event.id, form, auth.user, { preservePinnedDiamondFields: true });
       } else {
         await updateScheduledGameForApp(event.teamId, event.id, form, auth.user);
+      }
+      // Refresh the parent's event state before announcing success, so the
+      // game header shows the saved gym/location instead of the stale one
+      // until reload (#5311). A refresh failure must not mask the save.
+      try {
+        await onEventRefresh?.();
+      } catch {
+        // The save landed; the event-details cache was invalidated, so the
+        // next load still shows the saved values.
       }
       setStatus({ tone: 'success', message: 'Game schedule was updated.' });
     } catch (error: any) {
@@ -498,22 +507,24 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
         }}>Edit recording link</button>
       ) : null}
       {open ? (
-        <form className="mt-3 space-y-3" onSubmit={saveGame}>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<input className="auth-input mt-1" value={form.opponent} onChange={(e) => updateField('opponent', e.target.value)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(e) => updateField('location', e.target.value)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(e) => updateField('startDate', new Date(e.target.value))} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(e) => updateField('endDate', e.target.value ? new Date(e.target.value) : null)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(e) => updateField('arrivalTime', e.target.value ? new Date(e.target.value) : null)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Home / away<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.isHome === false ? 'away' : form.isHome === true ? 'home' : 'neutral'} onChange={(e) => updateField('isHome', e.target.value === 'neutral' ? null : e.target.value === 'home')} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="home">Home</option><option value="away">Away</option><option value="neutral">Neutral</option></select></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.statTrackerConfigId || ''} onChange={(e) => updateField('statTrackerConfigId', e.target.value)} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="">No tracker config</option>{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Competition<select className="auth-input mt-1" value={form.competitionType || 'league'} onChange={(e) => updateField('competitionType', e.target.value)}><option value="league">League</option><option value="tournament">Tournament</option><option value="scrimmage">Scrimmage</option><option value="friendly">Friendly</option></select></label>
-          </div>
-          {hasPinnedDiamondFields ? <p id="diamond-pinned-game-fields-note" className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800">Home/away and tracker config are locked after Diamond activation.</p> : null}
-          <label className="flex items-center gap-2 text-sm font-black text-gray-800"><input type="checkbox" checked={form.countsTowardSeasonRecord !== false} onChange={(e) => updateField('countsTowardSeasonRecord', e.target.checked)} /> Counts toward season record</label>
-          <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(e) => updateField('notes', e.target.value)} /></label>
-          <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Saving' : 'Save game'}</button>
-          {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
+        <form className="mt-3" onSubmit={saveGame}>
+          <fieldset className="min-w-0 space-y-3" disabled={saving}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<input className="auth-input mt-1" value={form.opponent} onChange={(e) => updateField('opponent', e.target.value)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(e) => updateField('location', e.target.value)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(e) => updateField('startDate', new Date(e.target.value))} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(e) => updateField('endDate', e.target.value ? new Date(e.target.value) : null)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(e) => updateField('arrivalTime', e.target.value ? new Date(e.target.value) : null)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Home / away<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.isHome === false ? 'away' : form.isHome === true ? 'home' : 'neutral'} onChange={(e) => updateField('isHome', e.target.value === 'neutral' ? null : e.target.value === 'home')} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="home">Home</option><option value="away">Away</option><option value="neutral">Neutral</option></select></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.statTrackerConfigId || ''} onChange={(e) => updateField('statTrackerConfigId', e.target.value)} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="">No tracker config</option>{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Competition<select className="auth-input mt-1" value={form.competitionType || 'league'} onChange={(e) => updateField('competitionType', e.target.value)}><option value="league">League</option><option value="tournament">Tournament</option><option value="scrimmage">Scrimmage</option><option value="friendly">Friendly</option></select></label>
+            </div>
+            {hasPinnedDiamondFields ? <p id="diamond-pinned-game-fields-note" className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800">Home/away and tracker config are locked after Diamond activation.</p> : null}
+            <label className="flex items-center gap-2 text-sm font-black text-gray-800"><input type="checkbox" checked={form.countsTowardSeasonRecord !== false} onChange={(e) => updateField('countsTowardSeasonRecord', e.target.checked)} /> Counts toward season record</label>
+            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(e) => updateField('notes', e.target.value)} /></label>
+            <button type="submit" className="primary-button">{saving ? 'Saving' : 'Save game'}</button>
+            {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
+          </fieldset>
         </form>
       ) : null}
       {status ? <div className={`mt-3 rounded-2xl border px-3 py-2 text-sm font-bold ${status.tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>{status.message}</div> : null}
@@ -1484,7 +1495,9 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
     <section className={`space-y-3 ${canUseLegacyScoring && !isDesktopWeb ? 'mobile-live-score-tray-offset' : ''}`}>
       {showNonAdminPracticePacketFirst ? <PracticePacketSection auth={auth} event={event} childEvents={childEvents} /> : null}
       {showAdminPracticeTimeline ? <PracticeTimelineSection key={`${event.teamId}/${event.id}`} auth={auth} event={event} /> : null}
-      {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <GameScheduleEditPanel auth={auth} event={event} /> : null}
+      {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? (
+        <GameScheduleEditPanel key={`${event.teamId}/${event.id}`} auth={auth} event={event} onEventRefresh={onEventRefresh} />
+      ) : null}
       {!isPractice ? <GameReplayEditor auth={auth} event={event} onReplayVideoUpdated={onReplayVideoUpdated} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <PracticeScheduleEditPanel auth={auth} event={event} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <StaffPracticePacketEditor auth={auth} event={event} childEvents={childEvents} /> : null}

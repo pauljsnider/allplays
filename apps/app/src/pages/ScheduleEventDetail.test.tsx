@@ -465,6 +465,17 @@ function buildLiveChatMessages(count: number) {
   }));
 }
 
+// Fixtures below are dated June 2026. Ended events close availability (#5419), so pin "now"
+// before the fixtures. Only Date is faked; timers stay real so waitFor and debounces behave normally.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('ScheduleEventDetail deferred game hub loaders', () => {
   afterEach(() => {
     cleanup();
@@ -1289,6 +1300,40 @@ describe('ScheduleEventDetail family RSVP path', () => {
 
     fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
     await waitFor(() => expect(screen.getByText('Is Sam Lee going?')).toBeTruthy());
+  });
+
+  it('shows each child’s saved response without family controls after a practice ends', async () => {
+    vi.setSystemTime(new Date('2026-06-04T22:00:00.000Z'));
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-1::2026-06-04T18:00:00.000Z::practice',
+          myRsvp: 'going'
+        }),
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-2::2026-06-04T18:00:00.000Z::practice',
+          childId: 'player-2',
+          childName: 'Sam Lee',
+          myRsvp: 'maybe'
+        })
+      ],
+      children: []
+    });
+
+    renderScheduleEventDetailWithLocation('/schedule/team-1/game-1?childId=player-1&section=availability');
+
+    const averyResponse = await screen.findByText('Current response for Avery Smith');
+    expect(averyResponse.parentElement).toHaveTextContent('Going');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Going' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
+
+    const samResponse = await screen.findByText('Current response for Sam Lee');
+    expect(samResponse.parentElement).toHaveTextContent('Maybe');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
   });
 
   it('shows the family response first when linked children have matching saved notes', async () => {
@@ -2978,6 +3023,8 @@ describe('ScheduleEventDetail assignments', () => {
   });
 
   it('uses a single live clock ticker while sibling game-day panels stay stable', async () => {
+    // This test watches the live clock advance in real time, so it needs the real Date.
+    vi.useRealTimers();
     const setIntervalSpy = vi.spyOn(window, 'setInterval');
     const updatedAt = new Date(Date.now() - 60_000);
     const readClockSeconds = (value: string | null | undefined) => {
@@ -3227,6 +3274,44 @@ describe('ScheduleEventDetail assignments', () => {
         auth.user
       );
     });
+  });
+
+  it('locks game edits through refresh and keeps the save confirmation', async () => {
+    const game = buildEvent({ isTeamAdmin: true });
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [game], children: [] });
+    scheduleHubMocks.buildGameHubDestinations.mockReturnValue([]);
+
+    renderScheduleEventDetailWithRouteControls();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit game' }));
+    const summary = within(screen.getByRole('heading', { level: 1 }).closest('section')!);
+    expect(summary.getByText('Main Gym', { selector: 'span.truncate' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'Aux Gym' } });
+    const refreshedDetail = { events: [{ ...game, location: 'Aux Gym', notes: 'Use the side entrance' }], children: [] };
+    let resolveRefresh!: (detail: typeof refreshedDetail) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockReturnValueOnce(new Promise<typeof refreshedDetail>((resolve) => {
+      resolveRefresh = resolve;
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save game' }));
+
+    await waitFor(() => expect(scheduleServiceMocks.loadParentScheduleEventDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText('Notes')).toBeDisabled();
+    expect(screen.getByLabelText('Location')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Saving' })).toBeDisabled();
+
+    await act(async () => resolveRefresh(refreshedDetail));
+
+    await waitFor(() => {
+      expect(summary.getByText('Aux Gym', { selector: 'span.truncate' })).toBeInTheDocument();
+      expect(screen.getByLabelText('Notes')).toBeEnabled();
+      expect(screen.getByLabelText('Notes')).toHaveValue('Use the side entrance');
+      expect(screen.getByRole('button', { name: 'Save game' })).toBeEnabled();
+    });
+    expect(screen.getByText('Game schedule was updated.')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'West Gym' } });
+    expect(screen.queryByText('Game schedule was updated.')).not.toBeInTheDocument();
   });
 
   it('locks Diamond schedule identity fields while saving unrelated edits', async () => {
@@ -5297,7 +5382,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         type: 'practice',
         title: 'Finishing session',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: true,
         isTeamStaff: true,
         practiceSessionId: 'session-1',
@@ -5371,7 +5457,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         type: 'practice',
         title: 'Finishing session',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: false,
         isTeamStaff: true,
         practiceSessionId: 'session-1'
@@ -5403,7 +5490,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         type: 'practice',
         title: 'Finishing session',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: true,
         isTeamStaff: true,
         practiceSessionId: 'session-1'
@@ -5473,7 +5561,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         eventKey: 'team-1::practice-1::staff-team-team-1::2026-06-04T18:00:00.000Z::practice',
         type: 'practice',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: true,
         isTeamStaff: true,
         practiceSessionId: 'session-1'

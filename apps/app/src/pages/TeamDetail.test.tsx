@@ -537,6 +537,43 @@ describe('TeamDetail', () => {
     });
   });
 
+  it('labels a schedule row with its tracker config even when the team model has not seen the game yet (#5367)', () => {
+    const newGame = {
+      eventKey: 'team-1:game-new',
+      id: 'game-new',
+      teamId: 'team-1',
+      teamName: 'Bears',
+      type: 'game',
+      title: '',
+      date: new Date('2099-11-27T00:30:00.000Z'),
+      location: 'Main Gym',
+      opponent: 'Tigers',
+      childId: 'player-1',
+      childName: 'Avery',
+      isDbGame: true,
+      isCancelled: false,
+      status: 'scheduled',
+      statTrackerConfigId: 'config-basketball',
+      assignments: [],
+      openAssignmentCount: 0
+    } as any;
+    const configs = [{ id: 'config-basketball', name: 'Basketball Standard', baseType: 'basketball', isBasketball: true }];
+
+    const [row] = buildTeamSchedulePreviewEvents([newGame], [], 'team-1', Date.now(), { statTrackerConfigs: configs });
+    expect(row).toMatchObject({
+      statTrackerConfigId: 'config-basketball',
+      statTrackerConfigLabel: 'Basketball Standard',
+      statTrackerConfigExists: true,
+      statTrackerConfigIsBasketball: true
+    });
+
+    const [rowWithoutConfigs] = buildTeamSchedulePreviewEvents([newGame], [], 'team-1');
+    expect(rowWithoutConfigs.statTrackerConfigLabel).toBe('Tracker config assigned');
+
+    const [unassigned] = buildTeamSchedulePreviewEvents([{ ...newGame, statTrackerConfigId: '' }], [], 'team-1', Date.now(), { statTrackerConfigs: configs });
+    expect(unassigned.statTrackerConfigLabel).toBe('No config assigned');
+  });
+
   it.each([false, true])('does not revive a stale bootstrap game after a dated observation (cancelled=%s)', (cancelled) => {
     const date = new Date(Date.now() + 86400000);
     const oldGame = { ...createTeamDetailEvent({ id: 'stable-game', title: 'Old bootstrap game', date, isDbGame: true }), isDbGame: undefined };
@@ -929,6 +966,10 @@ describe('TeamDetail', () => {
     const nextEventCard = await screen.findByRole('link', { name: /Next event/i });
     expect(nextEventCard).toHaveTextContent('Bears vs Tigers');
     expect(nextEventCard).toHaveTextContent('Main Gym');
+    // #5394: the card shows the start time, not just the date.
+    expect(nextEventCard).toHaveTextContent(
+      scheduleEvent.date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    );
     expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
     expect(screen.queryByText('Schedule is clear for now')).toBeNull();
   });
@@ -2611,6 +2652,59 @@ describe('TeamDetail', () => {
     await waitFor(() => expect(teamDetailServiceMocks.loadParentTeamDetail).toHaveBeenCalledTimes(2));
     const status = await screen.findByText('Alex New added to roster.');
     expect(status.closest('[role="status"]')?.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('warns before adding a player whose jersey number is already on the active roster (#5365)', async () => {
+    const managedModel = { ...model, canManageTeam: true };
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue(managedModel);
+    teamDetailServiceMocks.loadRosterFieldDefinitionsForApp.mockResolvedValue([]);
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /roster/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add player' }));
+    fireEvent.change(screen.getByPlaceholderText('Player name'), { target: { value: 'Alex New' } });
+    fireEvent.change(screen.getByPlaceholderText('Optional'), { target: { value: ' 9 ' } });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('#9 is already worn by Pat Star.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save player' }));
+    expect(teamDetailServiceMocks.addRosterPlayerForApp).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('Select Save player again to keep the duplicate.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save player' }));
+    await waitFor(() => expect(teamDetailServiceMocks.addRosterPlayerForApp).toHaveBeenCalledTimes(1));
+  });
+
+  it('adds a player with an unused jersey number without a duplicate warning', async () => {
+    const managedModel = { ...model, canManageTeam: true };
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue(managedModel);
+    teamDetailServiceMocks.loadRosterFieldDefinitionsForApp.mockResolvedValue([]);
+
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByRole('heading', { name: 'Bears' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /roster/i }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add player' }));
+    fireEvent.change(screen.getByPlaceholderText('Player name'), { target: { value: 'Alex New' } });
+    fireEvent.change(screen.getByPlaceholderText('Optional'), { target: { value: '90' } });
+
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save player' }));
+    await waitFor(() => expect(teamDetailServiceMocks.addRosterPlayerForApp).toHaveBeenCalledTimes(1));
   });
 
   it('closes and refreshes after a player is created even when its photo reports a partial-save warning', async () => {
