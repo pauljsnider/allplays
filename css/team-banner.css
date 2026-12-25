@@ -1,0 +1,35 @@
+/* Keep the full group in view. A soft copy fills the edges of narrower photos. */
+.ap-team-banner {
+    position: relative;
+    overflow: hidden;
+    height: clamp(10rem, 55vw, 18rem);
+    background: #111827;
+}
+
+.ap-team-banner img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.ap-team-banner img:first-child {
+    object-fit: cover;
+    filter: blur(24px);
+    transform: scale(1.12);
+    opacity: 0.58;
+}
+
+.ap-page-banner .ap-team-banner {
+    border-radius: 1rem;
+    margin-bottom: 1.5rem;
+}
+
+/* A crest can be taller than its badge. Leave player portraits and opponents alone. */
+.ap-team-banner ~ * .ap-team-logo {
+    object-fit: contain;
+    padding: 0.2rem;
+    background: white;
+    border-radius: 20%;
+}
