@@ -83,7 +83,8 @@ describe('calendar feed game query window', () => {
         expect(() => buildCalendarFeedGamesQuery(null)).toThrow('must support bounded queries');
         expect(() => buildCalendarFeedRecurringMastersQuery(null)).toThrow('must support recurring-master queries');
         expect(() => buildCalendarFeedRecurringMastersQuery({ where: () => ({}) })).toThrow('must support limit()');
-        for (const invalid of [0, -1, 1.5, NaN, Infinity, '10', null]) {
+        expect(normalizeCalendarFeedRecurringMastersLimit(2_147_483_646)).toBe(2_147_483_646);
+        for (const invalid of [0, -1, 1.5, 2_147_483_647, Number.MAX_VALUE, NaN, Infinity, '10', null]) {
             expect(() => normalizeCalendarFeedRecurringMastersLimit(invalid)).toThrow('positive integer');
             expect(() => buildCalendarFeedRecurringMastersQuery({ where: () => ({ limit: () => ({}) }) }, { maxRecurringMasters: invalid })).toThrow('positive integer');
             expect(() => isCalendarFeedRecurringMastersOverflow({ docs: [] }, { maxRecurringMasters: invalid })).toThrow('positive integer');

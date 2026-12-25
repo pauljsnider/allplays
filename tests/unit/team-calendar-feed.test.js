@@ -785,4 +785,3 @@ describe('team calendar subscription feed', () => {
         expect(functionsSource).not.toContain('async function loadMissingTeamCalendarRsvpSummaries');
     });
 });
-
