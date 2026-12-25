@@ -289,7 +289,10 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
       const task = await tx.get(ref(teamId, 'tasks', taskId(assignmentId, playerId)));
       if (!task.exists || task.data().withdrawn) return { tasks: [], cursors: { tasks: null } };
       const data = task.data();
-      if (data.teamId !== teamId || data.playerId !== playerId || data.assignmentId !== assignmentId) {
+      if (data.teamId !== teamId || data.assignmentId !== assignmentId) {
+        fail('permission-denied', 'This packet is not authorized for this team.');
+      }
+      if (data.playerId !== playerId) {
         fail('permission-denied', 'This packet is not authorized for this player.');
       }
       return { tasks: [data], cursors: { tasks: null } };
