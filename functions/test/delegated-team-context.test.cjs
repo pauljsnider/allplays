@@ -72,8 +72,11 @@ function createHarness({ teams = { 'team-1': productionTeam() }, users = {}, gam
   return handler;
 }
 
-function context(uid, email = `${uid}@example.com`) {
-  return { auth: { uid, token: email == null ? {} : { email } } };
+function context(uid, email = `${uid}@example.com`, { emailVerified } = {}) {
+  if (email == null) return { auth: { uid, token: {} } };
+  const token = { email };
+  if (emailVerified !== undefined) token.email_verified = emailVerified;
+  return { auth: { uid, token } };
 }
 
 function assertNoProhibitedFields(value) {
@@ -98,14 +101,28 @@ for (const [label, uid, capability] of [
   });
 }
 
-test('accepts a current legacy streaming email without serializing the volunteer list', async () => {
-  const result = await createHarness()({ teamId: 'team-1' }, context('legacy-1', 'LEGACY@example.com'));
+test('accepts a verified legacy streaming email and rejects unverified, missing-verification, and nonmatching emails (#5028)', async () => {
+  const handler = createHarness();
+  const result = await handler({ teamId: 'team-1' }, context('legacy-1', 'LEGACY@example.com', { emailVerified: true }));
   assert.equal(result.item.delegatedAccess.streaming, true);
   assert.deepEqual(result.item.teamPermissions.streaming, { mode: 'selected', memberIds: ['legacy-1'] });
   assertNoProhibitedFields(result);
+
+  await assert.rejects(
+    handler({ teamId: 'team-1' }, context('legacy-1', 'LEGACY@example.com', { emailVerified: false })),
+    { code: 'permission-denied' }
+  );
+  await assert.rejects(
+    handler({ teamId: 'team-1' }, context('legacy-1', 'LEGACY@example.com')),
+    { code: 'permission-denied' }
+  );
+  await assert.rejects(
+    handler({ teamId: 'team-1' }, context('legacy-1', 'other@example.com', { emailVerified: true })),
+    { code: 'permission-denied' }
+  );
 });
 
-test('preserves a legacy selected streaming grant when the newer mode is all-confirmed', async () => {
+test('preserves a verified legacy selected streaming grant when the newer mode is all-confirmed', async () => {
   const team = productionTeam({
     teamPermissions: {
       ...productionTeam().teamPermissions,
@@ -114,7 +131,7 @@ test('preserves a legacy selected streaming grant when the newer mode is all-con
   });
   const result = await createHarness({ teams: { 'team-1': team } })(
     { teamId: 'team-1' },
-    context('legacy-1', 'LEGACY@example.com')
+    context('legacy-1', 'LEGACY@example.com', { emailVerified: true })
   );
 
   assert.equal(result.item.delegatedAccess.modes.streaming, 'selected');

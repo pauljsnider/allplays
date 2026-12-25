@@ -1,9 +1,9 @@
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getGameDayTeamContext, getGame, getPlayers, getConfigs, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './db.js?v=4433219';
+import { getGameDayTeamContext, getGame, getPlayers, getConfigs, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './db.js?v=4433220';
 import { db } from './firebase.js?v=4433197';
-import { getUrlParams, escapeHtml } from './utils.js?v=443395';
-import { checkAuth } from './auth.js?v=4433224';
+import { getUrlParams, escapeHtml } from './utils.js?v=443396';
+import { checkAuth } from './auth.js?v=4433225';
 import { writeBatch, runTransaction, doc, setDoc, addDoc } from './firebase.js?v=4433197';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
@@ -12,7 +12,7 @@ import { resolveFinalScore, resolveSummaryRecipient } from './live-tracker-email
 import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=7';
 import { getLiveStatsEpoch, readLiveStatsForWrite, liveStatsMatchEpoch } from './live-aggregate-stats.js?v=2';
 import { getPrivatePlayerStatIds } from './stat-leaderboards.js?v=4';
-import { hasScorekeepingTeamAccess } from './team-access.js?v=44338';
+import { hasScorekeepingTeamAccess } from './team-access.js?v=44339';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
 
 let currentTeamId = null;

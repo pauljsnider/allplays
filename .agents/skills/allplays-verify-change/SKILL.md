@@ -27,12 +27,15 @@ ALL PLAYS has no repository-wide numeric coverage threshold; green runs do not p
 | Native plugin/config (`ios/`, `android/`, `capacitor.config.*`) | `npm run mobile:sync` + applicable `mobile:build:android` / `mobile:build:ios` |
 | `.github/workflows/` or `scripts/` | YAML/shell syntax + referenced script tests + permissions/trust review |
 | Agent instructions or skills (`AGENTS.md`, `.agents/`, `.claude/`) | `npx vitest run tests/unit/agent-skills.test.js tests/unit/agent-guidance.test.js tests/unit/agent-regression-guidance.test.js` |
+| Persisted fields | Trace changed writes through adapters to the final saved data; mocks can hide defaults or overwrites. |
+| Positive read fixtures | For current data, trace the real writer and seed required related records. Keep the assertions and test missing records separately; check supported legacy formats before treating an omission as invalid. |
+| Bounded lists | Verify a fully populated valid list saves at the limit and fails with one extra item. Use the emulator when rules enforce the limit. |
 | Any bug fix | A regression test that **fails before the fix** and **passes after** |
 
 ## Step-by-Step Verification Workflow
 
 1. **Confirm clean install parity:** Use `npm ci` (root), `npm ci --prefix apps/app`, and `npm ci --prefix functions` when dependencies are missing or lockfiles changed.
-2. **Run focused tests first** during iteration, then run the full applicable suite(s) before final commit.
+2. **Run focused tests first** during iteration, then run the full applicable suite(s) before final commit. Confirm each new regression's name in the normal suite output (use verbose reporting if needed).
 3. **Prefer fast `readFileSync` contract tests** for static HTML structure checks when a browser is unnecessary; use `assertPageBootsWithoutFatalErrors` and `tests/smoke/page-registry.js` for public legacy pages.
 4. **Check curated coverage map** when adding or moving shipped HTML pages, React routes, or exported Functions (`npm run test:coverage-map`).
 5. **Report exact commands and results** in the PR body and distinguish local producer validation from PaulBot landing completion.

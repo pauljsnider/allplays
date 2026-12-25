@@ -377,12 +377,13 @@ export function AppShell({ auth, children }: AppShellProps) {
   const roleFilteredMobileMoreNavItems = hasFamilyNavigation
     ? mobileMoreNavItems
     : mobileMoreNavItems.filter((item) => item.path !== familyNavItem.path);
+  const visitorNavItems = auth.loading ? publicNavItems.filter((item) => item.path !== '/auth') : publicNavItems;
   const activeNavItems = hasSignedInSession
     ? withTeamContextSchedulePath(mobilePrimaryNavItems, location.pathname)
-    : publicNavItems;
+    : visitorNavItems;
   const activeDesktopNavItems = hasSignedInSession
     ? withTeamContextSchedulePath(roleFilteredDesktopNavItems, location.pathname)
-    : publicNavItems;
+    : visitorNavItems;
   const moreNavActive = hasSignedInSession && roleFilteredMobileMoreNavItems.some((item) => isRouteActive(location.pathname, item.path));
   const commonAddWorkflows = commonAddWorkflowIds
     .map((id) => addWorkflows.find((workflow) => workflow.id === id))
@@ -517,8 +518,10 @@ export function AppShell({ auth, children }: AppShellProps) {
                 </button>
                 </> : <>
                   <button type="button" className="ghost-button !h-10 !min-h-10" onClick={() => setSearchOpen(true)} aria-label="Search"><Search className="h-5 w-5" />Search</button>
-                  <button type="button" className="ghost-button !h-10 !min-h-10" onClick={() => navigate('/auth')}>Sign in</button>
-                  <button type="button" className="primary-button !h-10 !min-h-10" onClick={() => navigate('/auth?mode=signup')}>Create account</button>
+                  {!auth.loading && <>
+                    <button type="button" className="ghost-button !h-10 !min-h-10" onClick={() => navigate('/auth')}>Sign in</button>
+                    <button type="button" className="primary-button !h-10 !min-h-10" onClick={() => navigate('/auth?mode=signup')}>Create account</button>
+                  </>}
                 </>}
               </div>
             </div>
@@ -649,7 +652,10 @@ export function AppShell({ auth, children }: AppShellProps) {
                   <Plus className="h-5 w-5" aria-hidden="true" />
                   <span className="hidden sm:inline">Add</span>
                 </button>
-                </> : <><button type="button" className="ghost-button !h-10 !min-h-10 !w-10 !p-0" onClick={() => setSearchOpen(true)} aria-label="Search"><Search className="h-5 w-5" /></button><button type="button" className="primary-button !h-10 !min-h-10 !px-3" onClick={() => navigate('/auth')}>Sign in</button></>}
+                </> : <>
+                  <button type="button" className="ghost-button !h-10 !min-h-10 !w-10 !p-0" onClick={() => setSearchOpen(true)} aria-label="Search"><Search className="h-5 w-5" /></button>
+                  {!auth.loading && <button type="button" className="primary-button !h-10 !min-h-10 !px-3" onClick={() => navigate('/auth')}>Sign in</button>}
+                </>}
               </div>
             </div>
           </header> : null}

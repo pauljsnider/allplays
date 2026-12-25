@@ -506,6 +506,7 @@ export async function loadParentScheduleSummary(
       expandStaffPlayers: false,
       ...(options.force ? { force: true } : {}),
       previewParentChildren: options.previewParentChildren,
+      ...(options.previewParentChildren ? { forceStaffDiscovery: force } : {}),
       ...(options.scheduleScope ? { parentScope: options.scheduleScope } : {}),
       ...(options.nativeContext ? {
         nativeProfileLoader: options.nativeContext.loadProfile,

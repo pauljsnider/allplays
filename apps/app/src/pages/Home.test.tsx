@@ -1604,7 +1604,7 @@ describe('Home', () => {
 
     expect(await screen.findByText('2 open assignments')).toBeTruthy();
     expect(socialServiceMocks.loadSocialHome).toHaveBeenCalledWith(signedInAuth.user, largeHome);
-    expect(uxTimingMocks.recordFirstMeaningfulRender).toHaveBeenCalledWith('home');
+    await waitFor(() => expect(uxTimingMocks.recordFirstMeaningfulRender).toHaveBeenCalledWith('home'));
 
     resolveSocial(baseSocial);
 
