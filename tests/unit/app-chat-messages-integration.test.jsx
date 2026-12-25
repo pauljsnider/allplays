@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 
@@ -1394,9 +1394,13 @@ describe('React app messages integration', () => {
         expect(container.querySelector('.messages-chat-pane').textContent).toContain('Bring both jerseys.');
     });
 
-    it.each(['/messages/team-1', '/messages'])('preserves text and attachments when search hides the chat at %s', async (route) => {
+    it.each(['/messages/team-1', '/messages'])('preserves drafts and defers marking messages as read when search hides the chat at %s', async (route) => {
         layoutMocks.isDesktopWeb = true;
+        const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+        onTestFinished(() => focus.mockRestore());
         const { container } = await renderMessages(route);
+        expect(chatMocks.markTeamChatRead).toHaveBeenCalledWith('user-1', 'team-1', 'team');
+        chatMocks.markTeamChatRead.mockClear();
         const pane = container.querySelector('.messages-chat-pane');
         const composer = pane.querySelector('textarea');
         await setFieldValue(composer, 'Unsent practice update');
@@ -1415,7 +1419,23 @@ describe('React app messages integration', () => {
         expect(pane.querySelector('[role="status"]').textContent).toContain('No open chat matches "volleyball"');
         expect(URL.revokeObjectURL).not.toHaveBeenCalled();
 
+        const onMessages = chatMocks.subscribeToTeamChatMessages.mock.calls[0][2];
+        await act(async () => {
+            onMessages([
+                chatMessage({ id: 'new-msg', senderId: 'coach-1', text: 'Practice starts at six.' })
+            ], { id: 'cursor' });
+        });
+        expect(chatMocks.markTeamChatRead).not.toHaveBeenCalled();
+
+        await act(async () => {
+            window.dispatchEvent(new Event('focus'));
+            document.dispatchEvent(new Event('visibilitychange'));
+        });
+        expect(chatMocks.markTeamChatRead).not.toHaveBeenCalled();
+
         await click(pane, 'Clear search');
+        expect(pane.textContent).toContain('Practice starts at six.');
+        expect(chatMocks.markTeamChatRead).toHaveBeenCalledExactlyOnceWith('user-1', 'team-1', 'team');
         expect(search.value).toBe('');
         expect(pane.querySelector('textarea').value).toBe('Unsent practice update');
         expect(pane.textContent).toContain('1 attachment ready');

@@ -323,6 +323,7 @@ export function Messages({ auth }: { auth: AuthState }) {
                       onInboxMuteChange={(nextConversationId, nextIsMuted) => {
                         setTeams((current) => updateInboxTeamMuteState(current, activeTeamId, nextConversationId, nextIsMuted));
                       }}
+                      isPaneVisible={!searchHidesActiveTeam}
                       embedded
                     />
                   </Suspense>
