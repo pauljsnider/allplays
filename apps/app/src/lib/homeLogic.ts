@@ -84,6 +84,12 @@ export type ParentHomeModel = {
   players: ParentHomePlayer[];
   teams: ParentHomeTeam[];
   upcomingEvents: ParentScheduleEvent[];
+  /**
+   * Total upcoming events before the `upcomingEvents` list is capped for
+   * display, so the UI can say how many more exist instead of silently
+   * hiding them. Falls back to `upcomingEvents.length` when unknown.
+   */
+  upcomingEventCount?: number;
   feedGames?: ParentScheduleEvent[];
   actionItems: ParentHomeAction[];
   fees: ParentHomeFee[];
@@ -112,8 +118,22 @@ export function getEventDetailPath(event: Pick<ParentScheduleEvent, 'teamId' | '
   return `/schedule/${encodeURIComponent(event.teamId)}/${encodeURIComponent(event.id)}${query ? `?${query}` : ''}`;
 }
 
+/**
+ * An event stays "upcoming" while it is still running, plus a short grace
+ * window after it ends (mirrors the bulk-RSVP recently-started window).
+ * Events without an end time fall back to the same grace window after start,
+ * so an event from earlier today stops counting as "upcoming" / DO FIRST
+ * once it is over instead of lingering until midnight.
+ */
+const recentlyEndedEventWindowMs = 3 * 60 * 60 * 1000;
+
 export function isUpcomingHomeEvent(event: ParentScheduleEvent, now = new Date()) {
-  return !event.isCancelled && event.date.getTime() >= startOfDay(now).getTime();
+  if (event.isCancelled) return false;
+  const endMs = event.endDate?.getTime();
+  if (Number.isFinite(endMs)) {
+    return now.getTime() <= (endMs as number) + recentlyEndedEventWindowMs;
+  }
+  return event.date.getTime() >= now.getTime() - recentlyEndedEventWindowMs;
 }
 
 export function getUpcomingHomeEvents(events: ParentScheduleEvent[], limit = 5, now = new Date()) {
@@ -189,6 +209,7 @@ export function buildParentHomeModel({
     players,
     teams,
     upcomingEvents,
+    upcomingEventCount: eventIndex.upcomingEvents.length,
     feedGames: eventIndex.feedGames,
     actionItems,
     fees: openFees,
@@ -224,7 +245,7 @@ export function buildHomeActionItems({
         id: `rsvp:${event.eventKey}`,
         kind: 'rsvp',
         tone: 'amber',
-        title: `${event.childName} needs availability`,
+        title: event.isStaffTeamScope ? 'Team availability needed' : `${event.childName} needs availability`,
         detail: `${event.teamName} ${getScheduleTitle(event)} · ${formatHomeActionDate(event.date)}`,
         to: getEventDetailPath(event, 'availability'),
         priority: 10,
@@ -548,12 +569,6 @@ function sortEventsByDate(events: ParentScheduleEvent[]) {
 
 function getPlayerActionCount(player: Pick<ParentHomePlayer, 'rsvpNeeded' | 'packetsReady' | 'openAssignments' | 'unreadCount'>) {
   return player.rsvpNeeded + player.packetsReady + player.openAssignments + (player.unreadCount > 0 ? 1 : 0);
-}
-
-function startOfDay(date: Date) {
-  const result = new Date(date);
-  result.setHours(0, 0, 0, 0);
-  return result;
 }
 
 function toDate(value: unknown) {

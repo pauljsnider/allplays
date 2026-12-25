@@ -167,8 +167,12 @@ describe('help team-context deep links', () => {
 
     it('wires help context preservation into every workflow back link', () => {
         const repoRoot = process.cwd();
+        const topicPages = [
+            'help-account.html', 'help-game-operations.html', 'help-page-reference.html',
+            'help-team-operations.html', 'help-watch-chat.html'
+        ];
         const htmlPages = readdirSync(repoRoot)
-            .filter((file) => /^workflow-.*\.html$/.test(file) || file === 'help-team-operations.html' || file === 'help-page-reference.html' || file === 'help-watch-chat.html')
+            .filter((file) => /^workflow-.*\.html$/.test(file) || topicPages.includes(file))
             .sort();
 
         expect(htmlPages.length).toBeGreaterThan(0);
