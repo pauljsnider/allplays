@@ -366,7 +366,7 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
             body: `
                 export async function loadParentAccessModel() {
                     return {
-                        requests: [{ id: 'request-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }]
+                        requests: window.__cancelledAccessRequests?.length ? [] : [{ id: 'request-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }]
                     };
                 }
                 export async function discoverParentAccessTeams(options = {}) {
@@ -457,7 +457,7 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
             body: `
                 export async function loadParentAccessModel() {
                     return {
-                        requests: [{ id: 'request-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }]
+                        requests: window.__cancelledAccessRequests?.length ? [] : [{ id: 'request-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }]
                     };
                 }
                 export async function discoverParentAccessTeams(options = {}) {
@@ -645,6 +645,10 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(0);
     await expect.poll(() => page.evaluate(() => window.__playerLoads.length)).toBe(0);
     await expect(page.getByText('Pat Star')).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel request for Pat Star' }).click();
+    await expect.poll(() => page.evaluate(() => window.__cancelledAccessRequests)).toEqual([{ teamId: 'team-1', requestId: 'request-1' }]);
+    await expect(page.getByRole('button', { name: 'Cancel request for Pat Star' })).toHaveCount(0);
+
     await page.getByRole('button', { name: 'Request access without a code' }).click();
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(0);
     await page.getByRole('button', { name: 'Browse' }).click();
