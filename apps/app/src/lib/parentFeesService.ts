@@ -32,7 +32,8 @@ export type ParentFeeAppRecord = Record<string, any> & {
 
 export async function loadParentFeesForApp(user: AuthUser | null): Promise<ParentFeeAppRecord[]> {
     if (!user?.uid) return [];
-    const rawFees = await listParentTeamFeeRecipientsForApp(user.uid, user.parentOf || []);
+    // The callable authorizes assignments for the signed-in user, independently of roster access.
+    const rawFees = await listParentTeamFeeRecipientsForApp(user.uid);
     return sortParentFeeRecords(rawFees || []).map((fee: any) => toParentFeeAppRecord(fee));
 }
 

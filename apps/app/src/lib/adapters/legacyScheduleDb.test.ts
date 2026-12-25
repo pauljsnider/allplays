@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@legacy/db.js', () => ({
     addGame: vi.fn(),
-    addPractice: vi.fn(),
+    addEvent: vi.fn(),
     broadcastLiveEvent: vi.fn(),
     cancelOccurrence: vi.fn(),
     clearOccurrenceOverride: vi.fn(),

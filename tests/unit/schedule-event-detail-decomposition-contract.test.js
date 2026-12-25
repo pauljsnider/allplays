@@ -168,7 +168,7 @@ describe('ScheduleEventDetail decomposition contract', () => {
         expect(component).toContain('function getEventDetailRows(event: ParentScheduleEvent)');
         expect(component).toContain('const mapHref = getScheduleMapHref(event.location);');
         expect(component).toContain('const forecastHref = getScheduleForecastHref(event.location);');
-        expect(component).toContain("{ label: 'Game info', value: formatGameInfo(event), icon: ClipboardCheck }");
+        expect(component).toContain("{ label: event.type === 'practice' ? 'Practice info' : 'Game info', value: formatGameInfo(event), icon: ClipboardCheck }");
         expect(component).toContain("{ label: 'Home packet', value: event.practiceHomePacketSummary, icon: FileText }");
     });
 
