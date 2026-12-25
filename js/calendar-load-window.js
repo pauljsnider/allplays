@@ -52,7 +52,7 @@ export function addCalendarLoadedRange(loadedRanges, range) {
     return merged;
 }
 
-export async function mapWithConcurrencyLimit(items, concurrencyLimit, mapper) {
+export async function mapWithConcurrency(items, mapper, concurrencyLimit) {
     if (!Number.isInteger(concurrencyLimit) || concurrencyLimit < 1) {
         throw new RangeError('Concurrency limit must be a positive integer');
     }

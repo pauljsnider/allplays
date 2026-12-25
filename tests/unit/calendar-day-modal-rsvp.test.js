@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { addCalendarLoadedRange, createLatestCalendarRangeLoader, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, getMissingCalendarLoadRanges, mapWithConcurrencyLimit } from '../../js/calendar-load-window.js';
+import { addCalendarLoadedRange, createLatestCalendarRangeLoader, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, getMissingCalendarLoadRanges, mapWithConcurrency } from '../../js/calendar-load-window.js';
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
@@ -132,8 +132,8 @@ const Blob = deps.Blob;
             'const { getDefaultSchedulePrintOptions, printSchedule, promptSchedulePrintOptions } = deps.schedulePrint;'
         )
         .replace(
-            /import \{ addCalendarLoadedRange, createLatestCalendarRangeLoader, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, getMissingCalendarLoadRanges, mapWithConcurrencyLimit \} from '\.\/js\/calendar-load-window\.js\?v=\d+';/,
-            'const { addCalendarLoadedRange, createLatestCalendarRangeLoader, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, getMissingCalendarLoadRanges, mapWithConcurrencyLimit } = deps.calendarLoadWindow;'
+            /import \{ addCalendarLoadedRange, createLatestCalendarRangeLoader, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, getMissingCalendarLoadRanges, mapWithConcurrency \} from '\.\/js\/calendar-load-window\.js\?v=\d+';/,
+            'const { addCalendarLoadedRange, createLatestCalendarRangeLoader, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, getMissingCalendarLoadRanges, mapWithConcurrency } = deps.calendarLoadWindow;'
         )
         .replace(
             /import \{ fetchLegacyCalendarFeed \} from '\.\/js\/calendar-feed-loading\.js\?v=\d+';/,
@@ -454,7 +454,7 @@ function createDeps(submitRecorder, overrides = {}) {
             createLatestCalendarRangeLoader,
             DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY,
             getMissingCalendarLoadRanges,
-            mapWithConcurrencyLimit
+            mapWithConcurrency
         },
         calendarFeed: {
             async fetchLegacyCalendarFeed(_calendarUrl, fetchCalendar) {

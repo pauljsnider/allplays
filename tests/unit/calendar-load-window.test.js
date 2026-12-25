@@ -5,7 +5,7 @@ import {
     createLatestCalendarRangeLoader,
     DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY,
     getMissingCalendarLoadRanges,
-    mapWithConcurrencyLimit,
+    mapWithConcurrency,
     normalizeCalendarLoadRange
 } from '../../js/calendar-load-window.js';
 
@@ -82,7 +82,7 @@ describe('calendar load window', () => {
         let active = 0;
         let maxActive = 0;
 
-        const runPromise = mapWithConcurrencyLimit(teams, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, async (team) => {
+        const runPromise = mapWithConcurrency(teams, async (team) => {
             active += 1;
             maxActive = Math.max(maxActive, active);
             try {
@@ -94,7 +94,7 @@ describe('calendar load window', () => {
             } finally {
                 active -= 1;
             }
-        });
+        }, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY);
 
         await Promise.resolve();
         expect(active).toBe(DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY);
@@ -127,7 +127,7 @@ describe('calendar load window', () => {
         let active = 0;
         let maxActive = 0;
 
-        const runPromise = mapWithConcurrencyLimit(teams, 4, async (team) => {
+        const runPromise = mapWithConcurrency(teams, async (team) => {
             active += 1;
             maxActive = Math.max(maxActive, active);
             started.push(team.id);
@@ -136,7 +136,7 @@ describe('calendar load window', () => {
             } finally {
                 active -= 1;
             }
-        });
+        }, 4);
 
         await Promise.resolve();
         expect(active).toBe(4);
@@ -164,7 +164,7 @@ describe('calendar load window', () => {
         let maxActive = 0;
 
         const loadCalendarRange = createLatestCalendarRangeLoader(async (requestedRange) => {
-            await mapWithConcurrencyLimit(teams, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, async (team) => {
+            await mapWithConcurrency(teams, async (team) => {
                 const loadedRanges = loadedRangesByTeam.get(team.id) || [];
                 const missingRanges = getMissingCalendarLoadRanges(loadedRanges, requestedRange);
                 if (missingRanges.length === 0) return;
@@ -183,7 +183,7 @@ describe('calendar load window', () => {
                 } finally {
                     active -= 1;
                 }
-            });
+            }, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY);
         });
 
         const january = range('2026-01-01', '2026-01-31T23:59:59.999Z');
@@ -215,15 +215,41 @@ describe('calendar load window', () => {
 
     it('rejects invalid concurrency limits and non-function mappers', async () => {
         for (const invalidLimit of [0, -1, 1.5, NaN, Infinity, '4', null]) {
-            await expect(mapWithConcurrencyLimit([1], invalidLimit, vi.fn())).rejects.toThrow('positive integer');
+            await expect(mapWithConcurrency([1], vi.fn(), invalidLimit)).rejects.toThrow('positive integer');
         }
-        await expect(mapWithConcurrencyLimit([1], 2, null)).rejects.toThrow('Mapper must be a function');
-        await expect(mapWithConcurrencyLimit([], 2, vi.fn())).resolves.toEqual([]);
+        await expect(mapWithConcurrency([1], null, 2)).rejects.toThrow('Mapper must be a function');
+        await expect(mapWithConcurrency([], vi.fn(), 2)).resolves.toEqual([]);
     });
 
     it('wires bounded per-team game loading into calendar.html loadCalendarRange', () => {
         const calendarHtml = readFileSync(new URL('../../calendar.html', import.meta.url), 'utf8');
-        expect(calendarHtml).toContain("from './js/calendar-load-window.js?v=3'");
-        expect(calendarHtml).toContain('mapWithConcurrencyLimit(calendarTeams, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, async (team) =>');
+        expect(calendarHtml).toContain("from './js/calendar-load-window.js?v=4'");
+        expect(calendarHtml).toContain('mapWithConcurrency(calendarTeams, async (team) =>');
+    });
+
+    it('maps deferred items with a fixed concurrency limit and preserves order', async () => {
+        const items = Array.from({ length: 30 }, (_, index) => index);
+        let active = 0;
+        let peak = 0;
+        const mapped = mapWithConcurrency(items, async (item) => {
+            active += 1;
+            peak = Math.max(peak, active);
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            active -= 1;
+            return item * 2;
+        }, 4);
+
+        await expect(mapped).resolves.toEqual(items.map((item) => item * 2));
+        expect(peak).toBe(4);
+    });
+
+    it('continues queued work after a mapper rejection and rejects with that error', async () => {
+        const loaded = [];
+        await expect(mapWithConcurrency([1, 2, 3, 4], async (item) => {
+            loaded.push(item);
+            if (item === 2) throw new Error('team failed');
+            return item;
+        }, 2)).rejects.toThrow('team failed');
+        expect(loaded).toEqual([1, 2, 3, 4]);
     });
 });

@@ -590,6 +590,7 @@ async function mockScheduleModules(page, options = {}) {
                 }
 
                 export async function loadParentSchedule() {
+                    if (window.__scheduleCalls.revokedPlayer) throw new TypeError('Failed to fetch');
                     if (${JSON.stringify(scheduleLoadError)}) {
                         throw new Error(${JSON.stringify(scheduleLoadError)});
                     }
@@ -638,7 +639,9 @@ async function mockScheduleModules(page, options = {}) {
                 export async function loadParentScheduleScope(user) {
                     return {
                         profile: { uid: user?.uid || 'user-1' },
-                        children: await loadParentScheduleChildren(),
+                        children: (await loadParentScheduleChildren()).filter(
+                            (child) => child.playerId !== window.__scheduleCalls.revokedPlayer
+                        ),
                         staffTeams: ${staffManageable
                           ? "[{ teamId: 'team-1', teamName: 'Bears' }]"
                           : '[]'},
@@ -1323,7 +1326,7 @@ test('@visual app schedule loads agenda filters, player select, calendar, export
     await page.goto(url, { waitUntil: 'domcontentloaded' });
 
     await waitForScheduleRoute(page, page.getByRole('heading', { name: 'Games, practices, RSVP' }));
-    await expect(page.locator('.schedule-header').getByText('RSVP Needed', { exact: true })).toBeVisible();
+    await expect(page.locator('.schedule-header').getByText('RSVP · this view', { exact: true })).toBeVisible();
     await expect(page.getByText('Family agenda')).toBeVisible();
     await expect(page.getByText('Parent queue')).toBeVisible();
     await expect(page.getByText('Next up')).toBeVisible();
@@ -1552,6 +1555,9 @@ test('web schedule desktop layout stays dense and keeps schedule workflows visib
     await expect(page.getByText('Next up')).toBeVisible();
     await expect(page.getByRole('button', { name: 'All Upcoming' })).toBeVisible();
     await expect(page.getByLabel('Player', { exact: true })).toBeVisible();
+
+    const familyRsvp = page.getByRole('region', { name: 'Family RSVP' });
+    await expect(familyRsvp.getByRole('button', { name: 'Review RSVPs' })).toBeEnabled();
 
     const headerHeight = await page.locator('.schedule-header').first().evaluate((node) => node.getBoundingClientRect().height);
     expect(headerHeight).toBeLessThanOrEqual(210);
@@ -1896,6 +1902,16 @@ test('Android-sized schedule smoke covers practice packet and More workflow with
     await page.getByRole('button', { name: 'Mark complete: Pat' }).click();
     await expect(page.getByText('Pat marked complete.')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+});
+
+test('ended schedule event shows read-only availability', async ({ page, baseURL }) => {
+    await mockScheduleModules(page, { gameDate: '2026-05-19T18:00:00Z' });
+    await page.goto(appUrl(baseURL, '/schedule/team-1/game-1?childId=player-1&section=availability'), { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.event-summary-card').getByText('Event ended', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'Availability' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Going', exact: true })).toHaveCount(0);
+    await expect(page.getByText('Availability needed', { exact: true })).toHaveCount(0);
 });
 
 test('app schedule event detail exposes parent actions and RSVP', async ({ page, baseURL }) => {
@@ -2381,7 +2397,7 @@ test('app schedule keeps filters compact on phone', async ({ page, baseURL }) =>
     await expect(page.getByText('Home packet: 2 drills · 20 min')).toHaveCount(0);
     await expect(page.getByText('vs. Falcons')).not.toBeVisible();
 
-    await expect(page.locator('.schedule-header').getByText('1 event · 1 RSVP · 1 packets')).toBeVisible();
+    await expect(page.locator('.schedule-header').getByText('1 event · 1 RSVP needed in this view · 1 packets')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
 
@@ -2502,4 +2518,24 @@ test('foul tracker retains earlier fouls and bonus after twenty newer plays', as
     await page.getByRole('button', { name: 'Foul tracker', exact: true }).click({ timeout: 3000 });
     await expect(panel.getByText('7 team fouls this period', { exact: true })).toBeVisible();
     expect(errors).toEqual([]);
+});
+
+test('failed schedule refresh removes a former player but keeps the linked sibling', async ({ page, baseURL }) => {
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockScheduleModules(page);
+    await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
+    await expect.poll(() => page.evaluate(() => window.__scheduleCalls?.loads)).toBe(1);
+    expect(errors).toEqual([]);
+    const cards = page.getByRole('link');
+    await expect(cards.filter({ hasText: 'Pat' }).first()).toBeVisible();
+    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+    await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
+    await page.getByRole('button', { name: 'Refresh schedule' }).click();
+    await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
+    expect(errors).toEqual([]);
+    await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
+    await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
+    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
 });
