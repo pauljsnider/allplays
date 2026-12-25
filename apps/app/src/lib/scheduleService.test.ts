@@ -7512,6 +7512,55 @@ describe('team schedule game windowing (#2034)', () => {
     ]));
   });
 
+  it.each(['overnight', 'legacy overnight', 'same day', 'no calculated end'])(
+    'maps the occurrence end in schedule list and detail: %s',
+    async (mode) => {
+      vi.setSystemTime(new Date(2026, 11, 25, 0, 1));
+      const expandMock = vi.mocked(expandRecurrence);
+      const previousExpand = expandMock.getMockImplementation();
+      const { expandRecurrence: actualExpandRecurrence } = await import('../../../../js/utils.js');
+      expandMock.mockImplementation(actualExpandRecurrence);
+      const overnight = mode !== 'same day';
+      const master = {
+        id: 'practice-master',
+        type: 'practice',
+        isSeriesMaster: true,
+        recurrence: { freq: 'weekly', byDays: ['TH'], count: 3 },
+        date: new Date(2026, 11, 24, 23, 55),
+        endDate: overnight ? new Date(2026, 11, 25, 0, 25) : new Date(2026, 11, 24, 23, 59),
+        end: new Date(2026, 11, 25, 1),
+        startTime: '23:55',
+        endTime: mode === 'no calculated end' ? undefined : overnight ? '00:25' : '23:59',
+        endDayOffset: mode === 'legacy overnight' ? undefined : Number(overnight),
+        overrides: mode === 'overnight' ? {
+          '2026-12-31': { startTime: '23:15', endTime: '23:45', endDayOffset: 0 }
+        } : {}
+      };
+      vi.mocked(getGames).mockResolvedValue([master] as any);
+      const previousGetGame = vi.mocked(getGame).getMockImplementation();
+      vi.mocked(getGame).mockImplementation(async (_teamId, id) => id === master.id ? master as any : null);
+      const options = { hydrateDetails: false, expandStaffPlayers: false };
+      try {
+        const { events } = await loadParentSchedule(parentUser, options);
+        for (const [month, day, key] of [[11, 24, '2026-12-24'], [11, 31, '2026-12-31'], [12, 7, '2027-01-07']] as const) {
+          const eventId = `practice-master__${key}`;
+          const expected = mode === 'no calculated end' ? master.endDate
+            : mode === 'overnight' && day === 31 ? new Date(2026, month, day, 23, 45)
+              : overnight ? new Date(2026, month, day + 1, 0, 25) : new Date(2026, month, day, 23, 59);
+          const detail = await loadParentScheduleEventDetail(parentUser, { ...options, teamId: 'team-1', eventId });
+          expect.soft(events.find((event) => event.id === eventId)?.endDate).toEqual(expected);
+          expect.soft(detail.events[0]?.endDate).toEqual(expected);
+        }
+      } finally {
+        if (previousExpand) expandMock.mockImplementation(previousExpand);
+        else expandMock.mockReset();
+        if (previousGetGame) vi.mocked(getGame).mockImplementation(previousGetGame);
+        else vi.mocked(getGame).mockReset();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('preserves recurrence exception fields when mapping legacy recurring practice masters', () => {
     const mapped = mapScheduleEventRecord({
       id: 'practice-master',
