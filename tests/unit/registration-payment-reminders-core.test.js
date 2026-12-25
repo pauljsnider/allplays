@@ -55,6 +55,9 @@ describe('registration payment reminder helpers', () => {
 
         const rejectedUrls = [
             'javascript:alert(1)',
+            validUrl + '&teamId=other',
+            validUrl + '&next=https://example.invalid',
+            validUrl + '?extra',
             'https://evil.example/app/#/registration?teamId=team_123&formId=form_456&retryPayment=1&publicCheckoutCapability=cap123456',
             'https://user:pass@allplays.ai/app/#/registration?teamId=team_123&formId=form_456&retryPayment=1&publicCheckoutCapability=cap123456',
             'https://allplays.ai/registration.html?teamId=team_123&formId=form_456&retryPayment=1&publicCheckoutCapability=cap123456',
@@ -89,9 +92,10 @@ describe('registration payment reminder helpers', () => {
         const state = buildRegistrationFailedPaymentReminderState({
             registration: {
                 feeSnapshot: { finalAmountDueCents: 9800 },
-                guardian: { email: 'Parent@Example.com' },
+                guardian: { email: 'changed@example.com' },
                 programName: 'Fall Soccer'
             },
+            recipientEmail: 'Parent@Example.com',
             input: {
                 teamId: 'team_123',
                 formId: 'form_456',

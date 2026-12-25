@@ -74,6 +74,7 @@ describe('public registration Firestore boundary', () => {
         await setDoc(doc(db, 'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'email-owned'), {
           source: 'public-registration',
           guardian: { email: 'victim@example.com' },
+          paymentReminder: { status: 'active', nextReminderAt: '2026-06-03T00:00:00.000Z' },
           status: 'pending'
         });
         await setDoc(doc(db, 'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'uid-owned'), {
@@ -127,19 +128,6 @@ describe('public registration Firestore boundary', () => {
       await assertFails(updateDoc(existingRef, {
         checkoutAttemptToken: 'forgedcheckouttoken123'
       }));
-      await assertFails(updateDoc(existingRef, {
-        paymentReminder: {
-          status: 'active',
-          recipientEmail: 'victim@example.com',
-          retryUrl: 'https://evil.example/phish',
-          nextReminderAt: '2026-06-01T00:00:00.000Z'
-        }
-      }));
-      await assertFails(updateDoc(managerExistingRef, {
-        'paymentReminder.nextReminderAt': '2026-06-01T00:00:00.000Z',
-        'paymentReminder.recipientEmail': 'victim@example.com',
-        'paymentReminder.retryUrl': 'https://evil.example/phish'
-      }));
       await assertFails(setDoc(
         doc(ownerDb, 'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'forged-checkout'),
         {
@@ -148,18 +136,20 @@ describe('public registration Firestore boundary', () => {
           checkoutCreationRequest: { idempotencyKey: 'forged' }
         }
       ));
-      await assertFails(setDoc(
-        doc(managerDb, 'teams', 'team-1', 'registrationForms', 'published-form', 'registrations', 'forged-reminder'),
-        {
-          status: 'pending',
-          paymentReminder: {
-            status: 'active',
-            recipientEmail: 'victim@example.com',
-            retryUrl: 'https://evil.example/phish',
-            nextReminderAt: '2026-06-01T00:00:00.000Z'
-          }
-        }
-      ));
+      const paymentReminder = {
+        status: 'active',
+        recipientEmail: 'victim@example.com',
+        retryUrl: 'https://evil.example/phish',
+        nextReminderAt: '2026-06-01T00:00:00.000Z'
+      };
+      for (const ref of [existingRef, managerExistingRef]) {
+        await assertFails(setDoc(doc(ref.parent, 'forged-reminder'), { status: 'pending', paymentReminder }));
+        await assertFails(updateDoc(ref, { paymentReminder }));
+        await assertFails(updateDoc(ref, { 'paymentReminder.nextReminderAt': paymentReminder.nextReminderAt }));
+        await assertFails(updateDoc(ref, { 'paymentReminder.recipientEmail': paymentReminder.recipientEmail }));
+        await assertFails(updateDoc(ref, { 'paymentReminder.retryUrl': paymentReminder.retryUrl }));
+        await assertFails(setDoc(doc(ref, 'checkoutAttempts', 'current'), { paymentReminder }));
+      }
 
       const attemptRef = doc(existingRef, 'checkoutAttempts', 'current');
       await assertFails(getDoc(attemptRef));

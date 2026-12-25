@@ -85,7 +85,11 @@ function sanitizeRegistrationPaymentRetryUrl(
     if (expectedTeamId && urlTeamId !== expectedTeamId) return '';
     if (expectedFormId && urlFormId !== expectedFormId) return '';
 
-    return parsedUrl.toString();
+    // Round-trip through the sole producer to reject duplicate or extra route parameters.
+    const canonical = buildRegistrationPaymentRetryUrl(expectedOrigin, {
+      teamId: urlTeamId, formId: urlFormId, publicCheckoutCapability: capability
+    });
+    return trimmedValue === canonical ? canonical : '';
   } catch (error) {
     return '';
   }
@@ -143,6 +147,7 @@ ${safeRetryUrl ? `<p><a href="${escapeHtml(safeRetryUrl)}" style="display:inline
 function buildRegistrationFailedPaymentReminderState({
   registration = {},
   input = {},
+  recipientEmail = '',
   eventId = '',
   appUrl = '',
   queuedAtIso = '',
@@ -157,9 +162,7 @@ function buildRegistrationFailedPaymentReminderState({
     status: 'active',
     cadenceDays,
     reminderCount: 1,
-    recipientEmail: String(
-      registration.guardian?.email || registration.guardian?.guardianEmail || registration.guardian?.parentEmail || ''
-    ).trim().toLowerCase() || null,
+    recipientEmail: String(recipientEmail || '').trim().toLowerCase() || null,
     amountDueCents,
     currency: String(registration.currency || 'USD').trim().toUpperCase() || 'USD',
     retryUrl: buildRegistrationPaymentRetryUrl(appUrl, {
@@ -182,6 +185,19 @@ function buildRegistrationFailedPaymentReminderState({
   };
 }
 
+function getVerifiedRegistrationReminder(registration, checkoutAttempt) {
+  // The registration is only an index for the due query. Historical rows, even
+  // those with a private retry URL, predate this webhook-only delivery record.
+  const reminder = checkoutAttempt.paymentReminder;
+  if (checkoutAttempt.checkoutStatus !== 'payment_failed'
+      || !reminder?.lastEventId || reminder.lastEventId !== checkoutAttempt.stripeEventId
+      || reminder.lastEventId !== registration.paymentReminder?.lastEventId
+      || !reminder.nextReminderAt || reminder.nextReminderAt !== registration.paymentReminder?.nextReminderAt
+      || !Number.isSafeInteger(reminder.reminderCount) || reminder.reminderCount < 0
+      || !reminder.recipientEmail) return null;
+  return reminder;
+}
+
 function shouldStopRegistrationPaymentReminders(registration = {}) {
   const paymentStatus = String(registration.paymentStatus || '').trim().toLowerCase();
   const status = String(registration.status || '').trim().toLowerCase();
@@ -200,6 +216,7 @@ module.exports = {
   buildRegistrationPaymentReminderMessage,
   buildRegistrationPaymentRetryUrl,
   formatRegistrationReminderAmount,
+  getVerifiedRegistrationReminder,
   sanitizeRegistrationPaymentRetryUrl,
   shouldStopRegistrationPaymentReminders
 };
