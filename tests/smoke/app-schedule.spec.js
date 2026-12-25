@@ -1556,6 +1556,9 @@ test('web schedule desktop layout stays dense and keeps schedule workflows visib
     await expect(page.getByRole('button', { name: 'All Upcoming' })).toBeVisible();
     await expect(page.getByLabel('Player', { exact: true })).toBeVisible();
 
+    const familyRsvp = page.getByRole('region', { name: 'Family RSVP' });
+    await expect(familyRsvp.getByRole('button', { name: 'Review RSVPs' })).toBeEnabled();
+
     const headerHeight = await page.locator('.schedule-header').first().evaluate((node) => node.getBoundingClientRect().height);
     expect(headerHeight).toBeLessThanOrEqual(210);
 

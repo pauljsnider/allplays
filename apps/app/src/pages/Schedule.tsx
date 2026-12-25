@@ -1767,7 +1767,7 @@ function BulkRsvpLauncher({ eventCount, neededCount, hydrating, onOpen }: {
           {hydrating
             ? 'Checking your current responses before selecting events.'
             : neededCount
-            ? `${neededCount} ${neededCount === 1 ? 'event needs' : 'events need'} a response and ${neededCount === 1 ? 'is' : 'are'} ready to update. Review up to ${eventCount} upcoming games and practices together.`
+            ? `${formatCount(neededCount, 'event')} ready for your RSVP. Review up to ${eventCount} games and practices.`
             : `Review or update ${eventCount} upcoming games and practices together.`}
         </p>
       </div>
