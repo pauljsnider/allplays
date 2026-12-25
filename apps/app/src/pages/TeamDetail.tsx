@@ -1,3 +1,4 @@
+import { countUpcomingTeamScheduleEvents } from '../lib/teamUpcomingCount';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
@@ -1279,22 +1280,6 @@ function isUpcomingTeamDetailEvent(event: TeamDetailEvent, now = Date.now()) {
 function getNextTeamScheduleEvent(scheduleEvents: ParentScheduleEvent[], teamId: string, now = Date.now()) {
   return buildTeamSchedulePreviewEvents(scheduleEvents, [], teamId, now)
     .find((event) => isUpcomingTeamDetailEvent(event, now)) || null;
-}
-
-function countUpcomingTeamScheduleEvents(scheduleEvents: ParentScheduleEvent[], teamId: string, now = Date.now()) {
-  const identities = new Set<string>();
-  for (const event of scheduleEvents) {
-    if (
-      event.teamId !== teamId
-      || !event.id
-      || !event.date
-      || event.isCancelled
-      || event.status?.toLowerCase() === 'completed'
-      || event.date.getTime() < now - 3 * 60 * 60 * 1000
-    ) continue;
-    identities.add(`${event.id}:${event.date.getTime()}`);
-  }
-  return identities.size;
 }
 
 function ScheduleTab({

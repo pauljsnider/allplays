@@ -1,3 +1,4 @@
+import { countUpcomingTeamScheduleEvents } from './teamUpcomingCount';
 import { readParentTeam, verifiedParentDocument } from './adapters/parentAccessDb';
 import { liveStatsMetadata, readLiveStats, liveStatsMatchEpoch, privatePlayerStatIds } from './adapters/legacyLiveAggregateStats';
 import { CapacitorHttp } from '@capacitor/core';
@@ -12,6 +13,7 @@ import {
   getPracticeSession,
   getPracticeSessionByEvent,
   getPracticeSessions,
+  getCurrentPracticeSessions,
   getPublicTeamCalendarEvents,
   getPlayers,
   getMyRsvps,
@@ -490,6 +492,8 @@ export type ParentScheduleLoadOptions = {
   expandStaffPlayers?: boolean;
   /** Restrict access resolution and event loading to one explicitly requested team. */
   targetTeamId?: string;
+  /** Chooser totals cannot use cache-only or incomplete event sources. */
+  requireCurrentSources?: boolean;
   /** Internal game scope used to verify a delegated all-confirmed grant. */
   delegatedGameId?: string;
   /** Load the team's full game history instead of the default recent window (#2034). */
@@ -3863,8 +3867,8 @@ async function loadRawTeam(teamId: string, verifyParentAccess = false) {
   );
 }
 
-async function loadTeam(teamId: string) {
-  const team = await loadRawTeam(teamId);
+async function loadTeam(teamId: string, requireCurrent = false) {
+  const team = requireCurrent ? await readParentTeam(teamId) : await loadRawTeam(teamId);
   return team && isTeamActive(team as Record<string, any>) ? team : null;
 }
 
@@ -4498,7 +4502,7 @@ async function buildTeamSchedule(
   teamId: string,
   teamChildren: ParentScheduleChild[],
   user: AuthUser,
-  options: { includePastGames?: boolean; range?: ScheduleDateRange; onSourcePartial?: () => void } = {}
+  options: { includePastGames?: boolean; range?: ScheduleDateRange; onSourcePartial?: () => void; requireCurrentSources?: boolean } = {}
 ) {
   const events: ParentScheduleEvent[] = [];
   // Default schedule views only need upcoming + recent games; window the games
@@ -4507,7 +4511,8 @@ async function buildTeamSchedule(
   const gamesRange: ScheduleDateRange = options.range || (options.includePastGames
     ? {}
     : { startDate: new Date(Date.now() - defaultScheduleHistoryWindowMs) });
-  const teamPromise = loadTeam(teamId);
+  const requireCurrent = options.requireCurrentSources === true;
+  const teamPromise = loadTeam(teamId, requireCurrent);
   const calendarLoadPromise: Promise<{
     calendarUrls: string[];
     calendarResults: Array<Awaited<ReturnType<typeof fetchAndParseCalendar>>>;
@@ -4519,7 +4524,9 @@ async function buildTeamSchedule(
     if (calendarUrls.length > 0) {
       const calendarResults = await Promise.all(calendarUrls.map(async (calendarUrl: string) => {
         try {
-          return await withCalendarImportSlot(() => fetchAndParseCalendar(calendarUrl));
+          return await withCalendarImportSlot(() => requireCurrent
+            ? fetchAndParseCalendar(calendarUrl, { forceRefresh: true })
+            : fetchAndParseCalendar(calendarUrl));
         } catch (error) {
           logScheduleWarning('Unable to load team calendar.', 'team-calendar-load', error, { teamId, calendarUrl });
           options.onSourcePartial?.();
@@ -4551,10 +4558,17 @@ async function buildTeamSchedule(
   void calendarLoadPromise.catch(() => {});
   const [team, dbGames, practiceSessions] = await Promise.all([
     teamPromise,
-    loadGames(teamId, gamesRange),
-    loadPracticeSessions(teamId, gamesRange)
+    requireCurrent
+      ? getGames(teamId, { ...gamesRange, requireCompleteSharedGames: true }).then(mapScheduleEventRecords)
+      : loadGames(teamId, gamesRange),
+    requireCurrent
+      ? getCurrentPracticeSessions(teamId)
+      : loadPracticeSessions(teamId, gamesRange)
   ]);
-  if (!team) return events;
+  if (!team) {
+    if (requireCurrent) throw new Error('The requested team is unavailable.');
+    return events;
+  }
   const loadedScheduleGames = dbGames || [];
   let scheduleGames = loadedScheduleGames;
   if ((gamesRange.startDate || gamesRange.endDate) && hasTournamentScheduleGames(loadedScheduleGames)) {
@@ -5397,7 +5411,8 @@ async function buildParentScheduleTeamChildren(
       staffTeamResult = await loadStaffTeams(user).catch(() => ({ teams: [], isPartial: true }));
     }
   } else {
-    staffTeamResult = await loadStaffTeams(user).catch(() => ({ teams: [], isPartial: true }));
+    staffTeamResult = await (options.requireCurrentSources ? discoverStaffTeams(user, false) : loadStaffTeams(user))
+      .catch(() => ({ teams: [], isPartial: true }));
   }
   const staffTeams = staffTeamResult.teams.filter((team: any) => (
     !targetTeamId || compactString(team?.id || team?.teamId) === targetTeamId
@@ -5483,9 +5498,9 @@ async function buildParentScheduleTeamChildren(
     staffTeams,
     delegatedTeamContexts,
     targetAccessVerified,
-    isParentScopePartial: targetTeamId && targetAccessVerified
-      ? false
-      : childResult.isPartial || staffTeamResult.isPartial
+    isParentScopePartial: options.requireCurrentSources
+      ? childResult.isPartial
+      : !(targetTeamId && targetAccessVerified) && (childResult.isPartial || staffTeamResult.isPartial)
   };
 }
 
@@ -5749,6 +5764,21 @@ export async function resolveParentGameRoute(user: AuthUser | null, gameId: stri
   }
 }
 
+export async function loadTeamUpcomingCount(teamId: string, user: AuthUser): Promise<number | null> {
+  const options = {
+    targetTeamId: teamId,
+    hydrateDetails: false,
+    expandStaffPlayers: false,
+    includePastGames: true,
+    requireCurrentSources: true
+  };
+  return withTimeout((async () => {
+    let result = await loadParentSchedule(user, options);
+    if (result.isPartial === true) result = await loadParentSchedule(user, options);
+    return result.isPartial === false ? countUpcomingTeamScheduleEvents(result.events, teamId) : null;
+  })(), 'Team card schedule', 15000);
+}
+
 export async function loadParentSchedule(user: AuthUser | null, options: ParentScheduleLoadOptions = {}): Promise<ParentScheduleLoadResult> {
   if (!user?.uid) {
     return { children: [], events: [], staffTeams: [] };
@@ -5831,6 +5861,7 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
         let sourcePartial = false;
         const teamEvents = await buildTeamSchedule(teamId, teamChildren, user, {
           includePastGames,
+          requireCurrentSources: options.requireCurrentSources,
           range: scheduleRangeByTeam?.[teamId],
           onSourcePartial: () => {
             sourcePartial = true;

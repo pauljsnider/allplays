@@ -89,6 +89,8 @@ it must not become an application-data bypass.
 
 Private web team-detail recovery verifies the current Firebase session and exact team, then reads every roster page before building the model. Recovery reads and hydrated contacts bypass the shared team-detail caches.
 
+My Teams computes card totals separately from family summaries: only complete current roster and schedule reads can publish numbers, and those numbers are scoped to the current viewer and chooser load.
+
 ## 5) Deployment and Trust Flow
 
 ```text

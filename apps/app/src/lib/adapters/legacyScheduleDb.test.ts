@@ -68,7 +68,7 @@ vi.mock('@legacy/firebase.js', () => ({
 
 import { addGame as legacyAddGame, getConfigs as legacyGetConfigs, getGame as legacyGetGame, getLiveEvents as legacyGetLiveEvents, getTeam as legacyGetTeam, getTeams as legacyGetTeams } from '@legacy/db.js';
 import { collection, doc, getDoc, getDocs, httpsCallable, limit, orderBy, query, where } from '@legacy/firebase.js';
-import { addGame, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, buildSingleLegacyTournamentGameDocument, getConfigs, getDelegatedTeamContext, getLiveEvents, getOfficialLinkedTeamIds, getStaffTeams, LegacyTournamentGameAdapterValidationError } from './legacyScheduleDb';
+import { addGame, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, buildSingleLegacyTournamentGameDocument, getConfigs, getCurrentPracticeSessions, getDelegatedTeamContext, getLiveEvents, getOfficialLinkedTeamIds, getStaffTeams, LegacyTournamentGameAdapterValidationError } from './legacyScheduleDb';
 
 const buildValidLegacyGamePayload = (overrides: Record<string, unknown> = {}) => ({
     type: 'game',
@@ -98,6 +98,13 @@ const validTournamentMetadata = {
 
 beforeEach(() => {
     vi.clearAllMocks();
+});
+
+it.each([{ fromCache: true }, { hasPendingWrites: true }])('refuses to confirm a practice inventory with %o', async (metadata) => {
+    vi.mocked(getDocs).mockResolvedValueOnce({ docs: [], metadata } as never);
+    await expect(getCurrentPracticeSessions('team-1')).rejects.toThrow(/could not be verified/);
+    vi.mocked(getDocs).mockResolvedValueOnce({ docs: [], metadata: {} } as never);
+    await expect(getCurrentPracticeSessions('team-1')).resolves.toEqual([]);
 });
 
 describe('legacyScheduleDb tournament mapping', () => {

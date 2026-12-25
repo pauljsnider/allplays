@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { deriveAgeClassification, getDiamondLeaderboardQualification, inviteTeamAdminForApp } from './teamDetailService';
+import { deriveAgeClassification, getDiamondLeaderboardQualification, inviteTeamAdminForApp, loadTeamRosterCount } from './teamDetailService';
 
 describe('deriveAgeClassification', () => {
   it('uses age group, birth year, grade, then birth date year in precedence order', () => {
@@ -2024,6 +2024,24 @@ describe('team detail bootstrap loading', () => {
       const team = await loadParentTeamDetailBootstrap('team-1', snapshot);
       expect(team.linkedPlayers).toEqual([]);
       expect(team.canUsePrivateCalendarSync).toBe(true);
+    });
+
+    it('counts active staff roster rows from a current read without private contacts', async () => {
+      readProfile.mockResolvedValue({});
+      parentRoster.mockResolvedValueOnce([{ id: 'numberless' }, { id: 'inactive', active: false }]);
+      await expect(loadTeamRosterCount('team-1', { ...parent, uid: 'owner-1' })).resolves.toBe(1);
+      expect(dbMocks.getPlayersWithPrivateRosterContacts).not.toHaveBeenCalled();
+    });
+
+    it('publishes a linked count only if the restricted reads are verified', async () => {
+      const denied = Object.assign(new Error('permission denied'), { code: 'permission-denied' });
+      parentRoster.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+      readProfile.mockResolvedValue(profile);
+      firebaseMocks.getDoc.mockResolvedValueOnce({ id: 'player-1', data: () => ({}) });
+      await expect(loadTeamRosterCount('team-1', parent)).resolves.toBe(1);
+
+      firebaseMocks.getDoc.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+      await expect(loadTeamRosterCount('team-1', parent)).rejects.toMatchObject({ cause: { code: 'permission-denied' } });
     });
 
     it('loads only the linked child when a private roster list is denied, without caching the subset', async () => {
