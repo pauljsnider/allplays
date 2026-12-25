@@ -3229,7 +3229,7 @@ describe('ScheduleEventDetail assignments', () => {
     });
   });
 
-  it('keeps the game save confirmation after the header and form refresh', async () => {
+  it('locks game edits through refresh and keeps the save confirmation', async () => {
     const game = buildEvent({ isTeamAdmin: true });
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [game], children: [] });
     scheduleHubMocks.buildGameHubDestinations.mockReturnValue([]);
@@ -3240,15 +3240,24 @@ describe('ScheduleEventDetail assignments', () => {
     const summary = within(screen.getByRole('heading', { level: 1 }).closest('section')!);
     expect(summary.getByText('Main Gym', { selector: 'span.truncate' })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'Aux Gym' } });
-    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
-      events: [{ ...game, location: 'Aux Gym', notes: 'Use the side entrance' }],
-      children: []
-    });
+    const refreshedDetail = { events: [{ ...game, location: 'Aux Gym', notes: 'Use the side entrance' }], children: [] };
+    let resolveRefresh!: (detail: typeof refreshedDetail) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockReturnValueOnce(new Promise<typeof refreshedDetail>((resolve) => {
+      resolveRefresh = resolve;
+    }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Save game' }));
 
+    await waitFor(() => expect(scheduleServiceMocks.loadParentScheduleEventDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText('Notes')).toBeDisabled();
+    expect(screen.getByLabelText('Location')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Saving' })).toBeDisabled();
+
+    await act(async () => resolveRefresh(refreshedDetail));
+
     await waitFor(() => {
       expect(summary.getByText('Aux Gym', { selector: 'span.truncate' })).toBeInTheDocument();
+      expect(screen.getByLabelText('Notes')).toBeEnabled();
       expect(screen.getByLabelText('Notes')).toHaveValue('Use the side entrance');
       expect(screen.getByRole('button', { name: 'Save game' })).toBeEnabled();
     });
