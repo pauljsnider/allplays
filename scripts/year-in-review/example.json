@@ -1,0 +1,21 @@
+{
+  "edition": "family",
+  "year": "2026",
+  "through": "June 1, 2026",
+  "team": "Example FC",
+  "name": "Player One",
+  "teamId": "demo-team",
+  "playerId": "demo-player",
+  "headline": "A pass into space",
+  "preview": "One move opened up the field.",
+  "intro": "The defender stepped forward. You spotted the open wing.",
+  "feature": "A quick look up, then the pass.",
+  "reflection": "The ball reached your teammate in stride.",
+  "closing": "What did you see before you made that pass?",
+  "profileHint": "Look for the May match.",
+  "games": [["demo-game", "2026-05-16", "Example United", 2, 1, null]],
+  "moments": [["demo-game", "The opening", "Two touches led to a shot.", "Watch the play", []]],
+  "metrics": [["1", "Assist"]],
+  "trend": "The team scored twice in May.",
+  "teamMoments": []
+}
