@@ -153,6 +153,7 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
     rewritten = replaceNamedImportByModulePath(rewritten, './live-tracker-finish.js', 'const { buildOpponentStatsSnapshotFromEntries } = deps.liveTrackerFinish;');
     rewritten = replaceNamedImportByModulePath(rewritten, './live-tracker-queue.js', 'const { readPersistedLiveTrackerQueue, writePersistedLiveTrackerQueue, readPersistedLiveTrackerPendingFinish, writePersistedLiveTrackerPendingFinish, readPersistedLiveTrackerState, writePersistedLiveTrackerState } = deps.liveTrackerQueue;');
     rewritten = replaceNamedImportByModulePath(rewritten, './live-tracker-save-complete.js', 'const { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } = deps.liveTrackerSaveComplete;');
+    rewritten = replaceNamedImportByModulePath(rewritten, './playing-time-visibility.js', 'const { appendExcludePlayingTimeAiInstruction = (p) => p, filterPlayingTimeStatColumns = (c) => c, isPlayingTimeExcluded = () => false } = deps.playingTimeVisibility || {};');
 
     return rewritten
         .replace(authHook, '')

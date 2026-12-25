@@ -366,6 +366,7 @@ export function ChatWindow({
   preferredConversationId = '',
   initialRecipient = null,
   onInboxMuteChange,
+  isPaneVisible = true,
   embedded = false
 }: {
   auth: AuthState;
@@ -374,6 +375,7 @@ export function ChatWindow({
   preferredConversationId?: string;
   initialRecipient?: Pick<ChatRecipientOption, 'id' | 'name'> | null;
   onInboxMuteChange?: (conversationId: string, isMuted: boolean) => void;
+  isPaneVisible?: boolean;
   embedded?: boolean;
 }) {
   const navigate = useNavigate();
@@ -615,7 +617,14 @@ export function ChatWindow({
     stickToLatestRef.current = true;
     setShowJumpToLatest(false);
   }, []);
+  const visibleChatRef = useRef({ isPaneVisible, teamId, conversationId: effectiveConversationId });
+  useLayoutEffect(() => {
+    // Check committed visibility without restarting the live message subscription.
+    visibleChatRef.current = { isPaneVisible, teamId, conversationId: effectiveConversationId };
+  }, [effectiveConversationId, isPaneVisible, teamId]);
   const handleMarkRead = useCallback(() => {
+    const visibleChat = visibleChatRef.current;
+    if (!visibleChat.isPaneVisible || visibleChat.teamId !== teamId || visibleChat.conversationId !== effectiveConversationId) return;
     maybeMarkRead(auth.user, teamId, true, effectiveConversationId);
   }, [auth.user, effectiveConversationId, teamId]);
 
@@ -1263,9 +1272,13 @@ export function ChatWindow({
     };
   }, []);
 
+  const wasPaneVisibleRef = useRef(isPaneVisible);
   useEffect(() => {
+    const becameVisible = isPaneVisible && !wasPaneVisibleRef.current;
+    wasPaneVisibleRef.current = isPaneVisible;
+
     const handleReturn = () => {
-      if (!auth.user?.uid) return;
+      if (!auth.user?.uid || !isPaneVisible) return;
       const isPageVisible = document.visibilityState === 'visible' && !document.hidden;
       const isWindowFocused = document.hasFocus();
       if (shouldRetryChatLastReadOnViewReturn({
@@ -1276,16 +1289,17 @@ export function ChatWindow({
         hasMessages: messages.length > 0,
         hasLoadedSnapshot: initialSnapshotLoadedRef.current
       })) {
-        maybeMarkRead(auth.user, teamId, true, effectiveConversationId);
+        handleMarkRead();
       }
     };
+    if (becameVisible) handleReturn();
     document.addEventListener('visibilitychange', handleReturn);
     window.addEventListener('focus', handleReturn);
     return () => {
       document.removeEventListener('visibilitychange', handleReturn);
       window.removeEventListener('focus', handleReturn);
     };
-  }, [auth.user, effectiveConversationId, initialSnapshotLoadedRef, messages.length, teamId]);
+  }, [auth.user, handleMarkRead, initialSnapshotLoadedRef, isPaneVisible, messages.length, teamId]);
 
   useEffect(() => {
     mountedRef.current = true;

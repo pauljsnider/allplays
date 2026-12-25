@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const parentToolsMocks = vi.hoisted(() => ({
@@ -11,6 +12,24 @@ const playerDbMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../apps/app/src/lib/adapters/legacyParentTools', () => parentToolsMocks);
+vi.mock('../../apps/app/src/lib/profilePhotoService', () => ({
+    acquireProfilePhoto: vi.fn(),
+    normalizeProfilePhoto: vi.fn(),
+    uploadProfilePhoto: vi.fn()
+}));
+vi.mock('../../apps/app/src/lib/authService', () => ({ firebaseAuth: { currentUser: null }, getNativeAuthIdToken: vi.fn() }));
+vi.mock('../../apps/app/src/lib/adapters/legacyFirebaseAppCheck', () => ({ getPrimaryAppCheckHeaders: vi.fn() }));
+vi.mock('../../apps/app/src/lib/adapters/legacyProfileDb', () => ({
+    isTeamActive: vi.fn((team) => team.active !== false)
+}));
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', () => ({
+    readParentProfile: vi.fn(async () => ({ parentOf: user.parentOf })),
+    readParentTeam: vi.fn(async () => ({ id: 'team-1', name: 'Bears' })),
+    readParentPlayer: vi.fn(async (teamId, id) => {
+        if (teamId !== 'team-1' || id !== 'player-1') throw new Error('Unexpected player');
+        return { name: 'Pat Star', number: '9' };
+    })
+}));
 vi.mock('../../apps/app/src/lib/adapters/legacyPlayerDb', () => playerDbMocks);
 
 import {

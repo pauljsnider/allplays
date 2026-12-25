@@ -62,7 +62,7 @@ export function useScheduleEventRsvp({ availabilityNote, applyToAllChildren = fa
     childEvent.teamId === event.teamId && childEvent.id === event.id && Boolean(childEvent.childId) && childEvent.isLinkedParentChild === true
   ));
   const targetEvents = applyToAllChildren && event.isLinkedParentChild === true ? matchingChildEvents : [event];
-  const canSubmit = targetEvents.length > 0 && targetEvents.every(canSubmitScheduleEventRsvp);
+  const canSubmit = targetEvents.length > 0 && targetEvents.every((targetEvent) => canSubmitScheduleEventRsvp(targetEvent));
   const savedNotesDiffer = new Set(targetEvents.map((targetEvent) => String(targetEvent.myRsvpNote || '').trim())).size > 1;
   const requiresSharedNoteChoice = applyToAllChildren && targetEvents.length > 1 && savedNotesDiffer && !sharedNoteExplicitlyChosen;
 
