@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Search, XCircle, Loader2, Users } from 'lucide-react';
 import { type ParentHomeTeam } from '../lib/homeLogic';
 import { TeamAvatar, TeamLauncherChip, Status } from './TeamSummaryPrimitives';
-import { getPublicTeamsPage, hydratePublicTeamRosterCounts } from '../lib/publicTeamsService';
+import { getCachedPublicTeamsPage, getPublicTeamsPage, hydratePublicTeamRosterCounts, type PublicTeamsPage } from '../lib/publicTeamsService';
 import { resolveZip } from '../lib/utils';
 
 type PendingSearchMode = 'browse' | 'search';
@@ -17,29 +17,104 @@ export function PublicTeamSearch({
   autoBrowseOnMount = false,
   showBackLink = false,
   showRosterCounts = true,
-  pageSize = 24
+  pageSize = 24,
+  viewerUserId = null
 }: {
   autoBrowseOnMount?: boolean;
   showBackLink?: boolean;
   showRosterCounts?: boolean;
   pageSize?: number;
+  viewerUserId?: string | null;
 }) {
+  const normalizedViewerUserId = viewerUserId?.trim() || null;
+  const initialCachedPageRef = useRef<PublicTeamsPage | null | undefined>(undefined);
+  if (initialCachedPageRef.current === undefined) {
+    initialCachedPageRef.current = autoBrowseOnMount
+      ? getCachedPublicTeamsPage({
+          searchText: undefined,
+          cursor: null,
+          includeRosterCounts: false,
+          ...(pageSize === 24 ? {} : { pageSize }),
+          ...(normalizedViewerUserId ? { viewerUserId: normalizedViewerUserId } : {})
+        })
+      : null;
+  }
+  const initialCachedPage = initialCachedPageRef.current;
+
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [publicTeams, setPublicTeams] = useState<ParentHomeTeam[]>([]);
+  const [publicTeams, setPublicTeams] = useState<ParentHomeTeam[]>(() => initialCachedPage?.teams ?? []);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [activeSearchQuery, setActiveSearchQuery] = useState<string | null>(null);
   const [pendingSearchQuery, setPendingSearchQuery] = useState<string | null>(null);
   const [pendingMode, setPendingMode] = useState<PendingSearchMode | null>(null);
   const [pendingRequestKey, setPendingRequestKey] = useState<string | null>(null);
-  const [hasSearched, setHasSearched] = useState<boolean>(false);
-  const [nextCursor, setNextCursor] = useState<unknown | null>(null);
-  const [rosterCountsLoading, setRosterCountsLoading] = useState<Set<string>>(() => new Set());
+  const [hasSearched, setHasSearched] = useState<boolean>(() => Boolean(initialCachedPage));
+  const [nextCursor, setNextCursor] = useState<unknown | null>(() => initialCachedPage?.nextCursor ?? null);
+  const [rosterCountsLoading, setRosterCountsLoading] = useState<Set<string>>(() => (
+    showRosterCounts && initialCachedPage
+      ? new Set(initialCachedPage.teams.map((team) => team.teamId))
+      : new Set()
+  ));
   const autoBrowseTriggeredRef = useRef(false);
+  const previousViewerUserIdRef = useRef<string | null>(normalizedViewerUserId);
   const latestRequestIdRef = useRef(0);
   const rosterHydrationGenerationRef = useRef(0);
   const rosterHydrationAbortControllerRef = useRef<AbortController | null>(null);
   const pendingRequestKeyRef = useRef<string | null>(null);
+
+  const applyTeamsPage = useCallback((
+    result: PublicTeamsPage,
+    {
+      submittedSearchText,
+      append,
+      rosterHydrationGeneration,
+      rosterHydrationAbortController
+    }: {
+      submittedSearchText: string | undefined;
+      append: boolean;
+      rosterHydrationGeneration: number;
+      rosterHydrationAbortController: AbortController | null;
+    }
+  ) => {
+    const discoveredTeamIds = new Set(result.teams.map((team) => team.teamId));
+    if (showRosterCounts) {
+      setRosterCountsLoading((current) => append
+        ? new Set([...current, ...discoveredTeamIds])
+        : discoveredTeamIds);
+    }
+    setError('');
+    setHasSearched(true);
+    setPublicTeams((current) => append ? [...current, ...result.teams] : result.teams);
+    setNextCursor(result.nextCursor);
+    setActiveSearchQuery(submittedSearchText || null);
+    if (showRosterCounts) void hydratePublicTeamRosterCounts(result.teams, {
+      signal: rosterHydrationAbortController?.signal
+    })
+      .then((hydratedTeams) => {
+        if (rosterHydrationGeneration !== rosterHydrationGenerationRef.current) {
+          return;
+        }
+        const hydratedById = new Map(hydratedTeams.map((team) => [team.teamId, {
+          publicRosterCount: team.publicRosterCount,
+          publicRosterCountCapped: team.publicRosterCountCapped
+        }]));
+        setPublicTeams((current) => current.map((team) => {
+          const hydratedCount = hydratedById.get(team.teamId);
+          return hydratedCount ? { ...team, ...hydratedCount } : team;
+        }));
+      })
+      .finally(() => {
+        if (rosterHydrationGeneration !== rosterHydrationGenerationRef.current) {
+          return;
+        }
+        setRosterCountsLoading((current) => {
+          const next = new Set(current);
+          discoveredTeamIds.forEach((teamId) => next.delete(teamId));
+          return next;
+        });
+      });
+  }, [showRosterCounts]);
 
   const fetchPublicTeams = useCallback(async ({ searchText, cursor = null, append = false }: { searchText?: string; cursor?: unknown | null; append?: boolean } = {}) => {
     const submittedSearchText = searchText?.trim() || undefined;
@@ -50,18 +125,67 @@ export function PublicTeamSearch({
 
     const requestId = latestRequestIdRef.current + 1;
     latestRequestIdRef.current = requestId;
-    const rosterHydrationGeneration = append
-      ? rosterHydrationGenerationRef.current
-      : rosterHydrationGenerationRef.current + 1;
-    const rosterHydrationAbortController = append
-      ? rosterHydrationAbortControllerRef.current
-      : new AbortController();
-    if (!append) {
-      rosterHydrationAbortControllerRef.current?.abort();
-      rosterHydrationAbortControllerRef.current = rosterHydrationAbortController;
-      rosterHydrationGenerationRef.current = rosterHydrationGeneration;
+    const startRosterHydration = (isAppend: boolean) => {
+      const generation = isAppend
+        ? rosterHydrationGenerationRef.current
+        : rosterHydrationGenerationRef.current + 1;
+      const abortController = isAppend
+        ? rosterHydrationAbortControllerRef.current
+        : new AbortController();
+      if (!isAppend) {
+        rosterHydrationAbortControllerRef.current?.abort();
+        rosterHydrationAbortControllerRef.current = abortController;
+        rosterHydrationGenerationRef.current = generation;
+      }
+      return { generation, abortController };
+    };
+
+    const baseRequestOptions = {
+      searchText: submittedSearchText,
+      cursor,
+      includeRosterCounts: false,
+      ...(pageSize === 24 ? {} : { pageSize }),
+      ...(normalizedViewerUserId ? { viewerUserId: normalizedViewerUserId } : {})
+    };
+
+    const handleBackgroundRefresh = !append
+      ? (refreshedPage: PublicTeamsPage) => {
+          if (requestId !== latestRequestIdRef.current) {
+            return;
+          }
+          const { generation, abortController } = startRosterHydration(false);
+          applyTeamsPage(refreshedPage, {
+            submittedSearchText,
+            append: false,
+            rosterHydrationGeneration: generation,
+            rosterHydrationAbortController: abortController
+          });
+        }
+      : undefined;
+
+    const cachedPage = !append ? getCachedPublicTeamsPage(baseRequestOptions) : null;
+    if (cachedPage) {
+      setLoading(false);
+      setPendingSearchQuery(null);
+      setPendingMode(null);
+      pendingRequestKeyRef.current = null;
+      setPendingRequestKey(null);
+      const { generation, abortController } = startRosterHydration(false);
+      applyTeamsPage(cachedPage, {
+        submittedSearchText,
+        append: false,
+        rosterHydrationGeneration: generation,
+        rosterHydrationAbortController: abortController
+      });
+      void getPublicTeamsPage({
+        ...baseRequestOptions,
+        staleWhileRevalidate: true,
+        onBackgroundRefresh: handleBackgroundRefresh
+      }).catch(() => undefined);
+      return;
     }
 
+    const { generation: rosterHydrationGeneration, abortController: rosterHydrationAbortController } = startRosterHydration(append);
     setLoading(true);
     if (!append) {
       setError('');
@@ -72,50 +196,24 @@ export function PublicTeamSearch({
     }
     setHasSearched(true);
     try {
-      const result = await getPublicTeamsPage({
-        searchText: submittedSearchText,
-        cursor,
-        includeRosterCounts: false,
-        ...(pageSize === 24 ? {} : { pageSize })
-      });
+      const result = await getPublicTeamsPage(
+        append
+          ? baseRequestOptions
+          : {
+              ...baseRequestOptions,
+              staleWhileRevalidate: true,
+              onBackgroundRefresh: handleBackgroundRefresh
+            }
+      );
       if (requestId !== latestRequestIdRef.current) {
         return;
       }
-      const discoveredTeamIds = new Set(result.teams.map((team) => team.teamId));
-      if (showRosterCounts) {
-        setRosterCountsLoading((current) => append
-          ? new Set([...current, ...discoveredTeamIds])
-          : discoveredTeamIds);
-      }
-      setPublicTeams((current) => append ? [...current, ...result.teams] : result.teams);
-      setNextCursor(result.nextCursor);
-      setActiveSearchQuery(submittedSearchText || null);
-      if (showRosterCounts) void hydratePublicTeamRosterCounts(result.teams, {
-        signal: rosterHydrationAbortController?.signal
-      })
-        .then((hydratedTeams) => {
-          if (rosterHydrationGeneration !== rosterHydrationGenerationRef.current) {
-            return;
-          }
-          const hydratedById = new Map(hydratedTeams.map((team) => [team.teamId, {
-            publicRosterCount: team.publicRosterCount,
-            publicRosterCountCapped: team.publicRosterCountCapped
-          }]));
-          setPublicTeams((current) => current.map((team) => {
-            const hydratedCount = hydratedById.get(team.teamId);
-            return hydratedCount ? { ...team, ...hydratedCount } : team;
-          }));
-        })
-        .finally(() => {
-          if (rosterHydrationGeneration !== rosterHydrationGenerationRef.current) {
-            return;
-          }
-          setRosterCountsLoading((current) => {
-            const next = new Set(current);
-            discoveredTeamIds.forEach((teamId) => next.delete(teamId));
-            return next;
-          });
-        });
+      applyTeamsPage(result, {
+        submittedSearchText,
+        append,
+        rosterHydrationGeneration,
+        rosterHydrationAbortController
+      });
     } catch (err: any) {
       if (requestId !== latestRequestIdRef.current) {
         return;
@@ -134,7 +232,7 @@ export function PublicTeamSearch({
         setPendingRequestKey(null);
       }
     }
-  }, [pageSize, showRosterCounts]);
+  }, [applyTeamsPage, normalizedViewerUserId, pageSize]);
 
   const handleSearch = () => {
     const trimmedQuery = searchQuery.trim();
@@ -175,6 +273,32 @@ export function PublicTeamSearch({
     setNextCursor(null);
     setRosterCountsLoading(new Set());
   };
+
+  useEffect(() => {
+    if (previousViewerUserIdRef.current === normalizedViewerUserId) {
+      return;
+    }
+    previousViewerUserIdRef.current = normalizedViewerUserId;
+    latestRequestIdRef.current += 1;
+    rosterHydrationGenerationRef.current += 1;
+    rosterHydrationAbortControllerRef.current?.abort();
+    rosterHydrationAbortControllerRef.current = null;
+    pendingRequestKeyRef.current = null;
+    setPendingRequestKey(null);
+    setPendingSearchQuery(null);
+    setPendingMode(null);
+    setError('');
+    setPublicTeams([]);
+    setNextCursor(null);
+    setRosterCountsLoading(new Set());
+    if (autoBrowseOnMount) {
+      autoBrowseTriggeredRef.current = false;
+    } else {
+      setActiveSearchQuery(null);
+      setHasSearched(false);
+      setLoading(false);
+    }
+  }, [autoBrowseOnMount, normalizedViewerUserId]);
 
   useEffect(() => {
     if (!autoBrowseOnMount || autoBrowseTriggeredRef.current) {

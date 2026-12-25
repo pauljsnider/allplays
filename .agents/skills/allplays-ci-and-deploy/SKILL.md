@@ -1,6 +1,6 @@
 ---
 name: allplays-ci-and-deploy
-description: Security boundaries, workflow topology, and failure-triage playbook for GitHub Actions (.github/workflows/) and staging/deploy scripts (scripts/). Use when editing CI workflows, preview/production deploy jobs, artifact staging/verification scripts, path filters, or triaging failing GitHub Actions runs.
+description: Use when editing GitHub Actions, staging scripts, path filters, previews or production deploys, or diagnosing CI failures and workflow trust boundaries.
 ---
 
 # ALL PLAYS CI/CD Trust Boundaries & Failure Triage

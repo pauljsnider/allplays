@@ -235,6 +235,8 @@ function leaderDom(state) {
         document, uiState: { game: state }, elements: { leaderList: container },
         filterPlayingTimeStatEntries,
         isPlayingTimeExcluded,
+        setLinkedText: (container, text) => { container.textContent = text; },
+        trackedPlayerHref: () => null,
         createTextElement: (tag, className, text) => {
             const element = document.createElement(tag);
             element.className = className;

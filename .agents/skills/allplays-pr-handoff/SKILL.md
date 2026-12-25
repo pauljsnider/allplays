@@ -1,11 +1,11 @@
 ---
 name: allplays-pr-handoff
-description: Exact-head external-claim ownership, PR sizing, evidence reporting, and PaulBot landing handoff workflow for ALL PLAYS. Use when opening a PR, preparing a branch for review, updating PR descriptions, managing external-claim labels, or checking whether pushing or remediating is allowed.
+description: Use when preparing an ALL PLAYS PR, updating its scope or evidence, managing external-claim, or deciding who can push or remediate after handoff.
 ---
 
 # ALL PLAYS PR Handoff & PaulBot Ownership
 
-PaulBot is the automated landing controller; coding agents and humans are producers. Treat "ready for review" as the exact-head controller handoff event.
+PaulBot is the automated landing controller; coding agents and humans are producers. Treat "ready for review" as the exact-head controller handoff event. The PaulBot agents (Prep, Sous Chef and Lander) push and merge as `allplays-paulbot`; the hands-off rules below are for every other session.
 
 ## When to Use
 

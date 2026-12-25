@@ -1,6 +1,6 @@
 ---
 name: allplays-sensitive-state-migration
-description: Safe schema relocation, PII/secret scrubbing, and transactional backfill workflow for Firestore documents and _migration/ scripts. Use when removing or relocating readable secrets, bearer URLs, session IDs, payer identity, PII, or provider request fields from Firestore schemas, or when writing/updating a backfill script.
+description: Use when moving secrets, bearer URLs, payer data, provider requests or PII into private Firestore records or editing backfill and scrub scripts.
 ---
 
 # ALL PLAYS Sensitive-State Relocation & Backfills
@@ -41,6 +41,7 @@ npx vitest run \
 
 ## References
 
+- [Sensitive-State Relocation, Backfill & Scrub Checklist](references/backfill-and-scrub-checklist.md)
 - [Public Data Boundary Migration](../../../docs/security/public-data-boundary-migration.md)
 - [RSVP Family Projection Rollout](../../../docs/security/rsvp-family-projection-rollout.md)
 - [Codebase Concerns](../../../docs/codebase/CONCERNS.md)

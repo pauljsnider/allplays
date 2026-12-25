@@ -1,6 +1,6 @@
 ---
 name: allplays-rules-rollout
-description: Safest workflow for editing Firestore and Storage security rules, indexes, and callable-first compatibility rollouts across web and packaged Capacitor clients. Use when modifying firestore.rules, storage.rules, firestore.indexes.json, rules deployment scripts, or migrating a client Firestore write to a Cloud Function callable.
+description: Use when changing Firestore or Storage rules, indexes, rule deployment scripts or callable migrations for web and installed Capacitor clients.
 ---
 
 # ALL PLAYS Security Rules & Compatibility Rollouts
@@ -48,6 +48,8 @@ npm run ci:firebase-rules
 
 ## References
 
+- [Rules-to-Callable Compatibility Rollout Checklist](references/rollout-checklist.md)
+- [ALL PLAYS Security Anti-Patterns Checklist](references/security-anti-patterns.md)
 - [Architecture](../../../docs/codebase/ARCHITECTURE.md)
 - [Testing & CI Flow](../../../docs/codebase/TESTING.md)
 - [Codebase Concerns](../../../docs/codebase/CONCERNS.md)

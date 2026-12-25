@@ -26,6 +26,7 @@ import {
   Zap
 } from 'lucide-react';
 import { AvatarImage } from '../components/AvatarImage';
+import { TeamBanner } from '../components/TeamBanner';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { TeamDetailPageSkeleton } from '../components/PageSkeletons';
 import { DetailLoadErrorState } from '../components/DetailLoadErrorState';
@@ -44,7 +45,8 @@ import { usePremiumFeatureAccess } from '../lib/usePremiumFeatureAccess';
 import { useRefreshOnResume } from '../lib/useRefreshOnResume';
 import { loadInsightsTab } from './team-detail/insightsTabLoader';
 import { loadMoreTab } from './team-detail/moreTabLoader';
-import { loadRosterTab } from './team-detail/rosterTabLoader';
+import { getLoadedRosterTab, loadRosterTab } from './team-detail/rosterTabLoader';
+import TeamVideos from './team-detail/TeamVideos';
 
 type TeamTab = 'overview' | 'schedule' | 'roster' | 'insights' | 'more';
 
@@ -138,7 +140,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   const [rosterTabRetryVersion, setRosterTabRetryVersion] = useState(0);
   const LazyRosterTab = useMemo(() => {
     void rosterTabRetryVersion;
-    return lazy(loadRosterTab);
+    return getLoadedRosterTab() ?? lazy(loadRosterTab);
   }, [rosterTabRetryVersion]);
   const [insightsTabRetryVersion, setInsightsTabRetryVersion] = useState(0);
   const LazyInsightsTab = useMemo(() => {
@@ -292,11 +294,14 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
       setLoading(true);
       setError(null);
       try {
-        // The bootstrap restores the overview schedule below so the Schedule tab
-        // has fallback rows while the targeted load runs. The overview load is
-        // bounded by the optional-calendar timeout and falls back to null, so it
-        // can delay but never block roster/navigation (#5318).
-        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current);
+        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current, {
+          onOverviewReady: (base, events) => {
+            if (cancelled) return;
+            // Keep #5318 fallback rows only for this bootstrap. A newer full
+            // model owns its own events, while sponsors and permissions can merge.
+            setModel((current) => current?.team === base.team ? { ...current, ...events } : current);
+          }
+        });
         if (!cancelled) {
           setModel(nextModel);
           setDetailCollectionsLoaded(false);
@@ -787,6 +792,9 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
           schedulePartial={authoritativeSchedulePartial}
         />
       ) : null}
+      {model.team.id === teamId && (
+        <TeamVideos key={JSON.stringify([authUserId, teamId, reloadVersion])} teamId={teamId} active={activeTab === 'overview'} />
+      )}
       {activeTab === 'schedule' ? (
         <ScheduleTab
           model={model}
@@ -831,19 +839,39 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
 
 function TeamHero({ model, upcomingCount }: { model: TeamDetailModel; upcomingCount: number | null }) {
   const { team } = model;
+  const initials = (
+    <div className="flex h-full w-full items-center justify-center bg-[linear-gradient(135deg,#111827_0%,#4338ca_50%,#047857_100%)]">
+      <span className="text-5xl font-black text-white">{getInitials(team.name)}</span>
+    </div>
+  );
   return (
     <section className="app-card overflow-hidden">
-      <div className="relative h-32 bg-gray-950 sm:h-44">
-        {team.photoUrl ? (
-          <AvatarImage src={team.photoUrl} alt={`${team.name} team photo`} decoding="async" className="h-full w-full object-cover opacity-90" fallback={<div className="flex h-full w-full items-center justify-center bg-[linear-gradient(135deg,#111827_0%,#4338ca_50%,#047857_100%)]"><span className="text-5xl font-black text-white">{getInitials(team.name)}</span></div>} />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center bg-[linear-gradient(135deg,#111827_0%,#4338ca_50%,#047857_100%)]">
-            <span className="text-5xl font-black text-white">{getInitials(team.name)}</span>
+      <TeamBanner src={team.bannerUrl} name={team.name} />
+      <div className="relative bg-gray-950">
+        {!team.bannerUrl && (
+          <div className="absolute inset-0">
+            {team.photoUrl ? (
+              <AvatarImage
+                src={team.photoUrl}
+                alt={`${team.name} team photo`} decoding="async"
+                className="h-full w-full object-cover opacity-90"
+                fallback={initials}
+              />
+            ) : initials}
+            <div className="absolute inset-0 bg-gradient-to-t from-gray-950/75 via-gray-950/10 to-transparent" />
           </div>
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-gray-950/75 via-gray-950/10 to-transparent" />
-        <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-3 text-white">
-          <div className="min-w-0">
+        <div className={`relative flex items-end justify-between gap-3 p-3 text-white ${team.bannerUrl ? '' : 'min-h-32 sm:min-h-44'}`}>
+          {team.bannerUrl && team.photoUrl ? (
+            <AvatarImage
+              src={team.photoUrl}
+              alt={`${team.name} logo`}
+              decoding="async"
+              className="h-14 w-14 flex-none self-center rounded-xl bg-white object-contain p-1"
+              fallback={null}
+            />
+          ) : null}
+          <div className="min-w-0 flex-1">
             <div className="text-xs font-black uppercase tracking-[0.06em] text-white/75">Team</div>
             <h1 className="mt-1 truncate text-2xl font-black leading-tight">{team.name}</h1>
             <div className="mt-1 flex flex-wrap gap-1.5">
@@ -1474,7 +1502,7 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
       <div className="mt-3 flex justify-start">
         <button type="button" className="secondary-button !min-h-9 px-3 text-xs" onClick={loadPreview}>
           <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-          Review reminder
+          Review RSVP reminder
         </button>
       </div>
     );
