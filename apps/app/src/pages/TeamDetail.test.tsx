@@ -10,6 +10,9 @@ import type { ParentScheduleLoadResult } from '../lib/scheduleService';
 import type { TeamDetailEvent } from '../lib/teamDetailService';
 import type { AuthState } from '../lib/types';
 
+const resendVerificationEmail = vi.hoisted(() => vi.fn());
+vi.mock('../lib/authService', () => ({ resendVerificationEmail }));
+
 const teamDetailServiceMocks = vi.hoisted(() => ({
   addRosterPlayerForApp: vi.fn(),
   applyRosterImportPlanForApp: vi.fn(),
@@ -24,6 +27,7 @@ const teamDetailServiceMocks = vi.hoisted(() => ({
   grantVideographerAccessForApp: vi.fn(),
   inviteTeamAdminForApp: vi.fn(),
   loadParentTeamDetail: vi.fn(),
+  loadTeamScorePreviews: async () => [],
   loadParentTeamDetailBootstrap: vi.fn(),
   loadRosterFieldDefinitionsForApp: vi.fn(),
   loadRosterImportContextForApp: vi.fn(),
@@ -878,7 +882,7 @@ describe('TeamDetail', () => {
     await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('Bears vs Tigers')).toBeTruthy();
     expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Review reminder' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review RSVP reminder' })).toBeNull();
     expect(teamDetailServiceMocks.loadParentTeamDetail).not.toHaveBeenCalled();
 
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Team detail sections' })).getByRole('button', { name: /overview/i }));
@@ -1680,7 +1684,7 @@ describe('TeamDetail', () => {
     );
 
     expect(await screen.findByText('Bears vs Tigers')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Review reminder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review RSVP reminder' }));
 
     expect(await screen.findByText('Reminder preview temporarily unavailable.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry reminder preview' }));
@@ -1741,7 +1745,7 @@ describe('TeamDetail', () => {
     );
 
     expect(await screen.findByText('Bears Practice')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Review reminder' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review RSVP reminder' })).toBeNull();
   });
 
   it('does not reload team detail when the auth object identity changes but the signed-in user does not', async () => {
@@ -2679,6 +2683,22 @@ describe('TeamDetail', () => {
     expect(await screen.findByText('AI chat destination')).toBeTruthy();
   });
 
+  it('shows the group banner and a separate logo on the signed-in team page', async () => {
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({
+      ...model,
+      team: { ...model.team, photoUrl: 'https://example.test/logo.png', bannerUrl: 'https://example.test/group.jpg' }
+    });
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(await screen.findByAltText('Bears team banner')).toHaveAttribute('src', 'https://example.test/group.jpg');
+    expect(screen.getByAltText('Bears logo')).toHaveAttribute('src', 'https://example.test/logo.png');
+  });
+
   it('uses descriptive alt text for team and roster photos', async () => {
     teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({
       ...model,
@@ -3224,6 +3244,30 @@ describe('TeamDetail', () => {
     expect(screen.getByText('pat@example.com')).toBeTruthy();
     expect(screen.getByText('555-0101')).toBeTruthy();
     expect(screen.getByText('Robin Guardian')).toBeTruthy();
+  });
+
+  it('offers verification and resend before an unverified manager can create a parent invite', async () => {
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({ ...model, canManageTeam: true });
+    const unverifiedAuth = { ...auth, user: { ...auth.user!, emailVerified: false } };
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=roster']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={unverifiedAuth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage invite' }));
+    expect(screen.getByRole('button', { name: 'Create invite' })).toBeDisabled();
+    const roster = '/teams/team-1?tab=roster';
+    expect(screen.getByRole('link', { name: 'Go to email verification' })).toHaveAttribute(
+      'href',
+      `/verify-pending?next=${encodeURIComponent(roster)}`
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Resend verification email' }));
+    expect(await screen.findByText(/Verification email queued/)).toBeTruthy();
+    expect(resendVerificationEmail).toHaveBeenCalledWith(roster);
+    expect(teamDetailServiceMocks.createRosterParentInviteForApp).not.toHaveBeenCalled();
   });
 
   it('sends the parent email and relation when creating an invite and refreshes summaries after success', async () => {

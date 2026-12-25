@@ -145,6 +145,11 @@ const rsvpMocks = vi.hoisted(() => ({
     resolveMyRsvpByChildForGame: vi.fn()
 }));
 
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', async (importOriginal) => ({
+  ...await importOriginal(),
+  readParentTeam: (id) => dbMocks.getTeam(id)
+}));
+
 vi.mock('@capacitor/core', () => ({
     Capacitor: {
         isNativePlatform: () => false,
@@ -625,7 +630,7 @@ describe('React app schedule service contract integration', () => {
     it('loads parent schedule data through existing site contracts without duplicating schemas', async () => {
         const result = await loadParentSchedule(user());
 
-        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1');
+        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1', { verifyParentAccess: true });
         expect(dbMocks.getTeam).toHaveBeenCalledWith('team-1');
         expect(dbMocks.getGames).toHaveBeenCalledWith('team-1', {
             startDate: expect.any(Date)
@@ -746,7 +751,7 @@ describe('React app schedule service contract integration', () => {
 
         const result = await loadParentPlayerSchedule(user(), { teamId: 'team-1', playerId: 'player-1' });
 
-        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1');
+        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1', { verifyParentAccess: true });
         expect(dbMocks.getTeams).not.toHaveBeenCalled();
         expect(dbMocks.getTeam).toHaveBeenCalledWith('team-1');
         expect(dbMocks.getGames).toHaveBeenCalledTimes(2);

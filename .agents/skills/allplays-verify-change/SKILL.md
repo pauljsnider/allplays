@@ -1,6 +1,6 @@
 ---
 name: allplays-verify-change
-description: Producer verification and test-selection playbook for ALL PLAYS mapped to the Change-to-Test Matrix. Use before committing, pushing, or handing off a PR to choose and run the exact required Vitest, Firebase Emulator, Playwright smoke, build, bundle-size, and coverage-map checks.
+description: Use before committing, pushing or handing off a PR to select Vitest, emulator, Playwright, build, bundle-size and coverage checks for each changed surface.
 ---
 
 # ALL PLAYS Change Verification Playbook

@@ -8,6 +8,7 @@ const {
   isPublicProjectionItemAfterCursor,
   serializePublicGame
 } = require('../public-team-api-core.cjs');
+const { createBatchedDocumentReader } = require('../public-read-efficiency-core.cjs');
 
 const source = readFileSync(join(__dirname, '..', 'index.js'), 'utf8');
 const firestoreIndexes = JSON.parse(readFileSync(join(__dirname, '..', '..', 'firestore.indexes.json'), 'utf8'));
@@ -30,6 +31,7 @@ function loadPublicTeamDataAccess(firestore) {
     'isPublicProjectionItemAfterCursor',
     'serializePublicGame',
     'loadServerReplayProjection',
+    'createBatchedDocumentReader',
     implementation
   )(
     firestore,
@@ -37,7 +39,8 @@ function loadPublicTeamDataAccess(firestore) {
     normalizeTeamId,
     isPublicProjectionItemAfterCursor,
     serializePublicGame,
-    async (game) => game
+    async (game) => game,
+    createBatchedDocumentReader
   );
 }
 
@@ -442,4 +445,10 @@ test('public game projections load opponent stat keys from authoritative tracker
 
   assert.deepEqual(new Set(keysByGame.get('game-1')), new Set(['pts', 'custom_wins']));
   assert.equal(keysByGame.has('game-without-config'), false);
+});
+
+test('checks that the team is still public before using cached games', () => {
+  const handler = source.slice(source.indexOf('exports.getPublicTeamGamesProjection'));
+  const check = handler.indexOf('await getStrictPublicTeam(teamId)');
+  assert.ok(check > 0 && check < handler.indexOf('loadCachedPublicTeamGames('));
 });

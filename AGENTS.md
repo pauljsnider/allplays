@@ -19,8 +19,9 @@ active runtime surfaces:
   plus app-confirmed write-review requests; never direct in-chat mutations).
 
 The main Firebase project, `game-flow-c6311`, owns Auth, Firestore, Functions,
-and Hosting. `game-flow-img` isolates image uploads. Firestore and Storage rules
-are authorization boundaries, not optional client-side validation.
+and Hosting. `game-flow-img` is an optional legacy image bucket.
+Firestore and Storage rules are authorization boundaries, not optional
+client-side validation.
 
 Read the relevant reference before a broad change:
 
@@ -160,11 +161,13 @@ heads skip heavy jobs. Ownership labels do not restart CI.
    smoke. It preserves the stable `mobile-build` and `preview-smoke` contexts.
 3. Those called workflows are reusable/manual only. `ci.yml` is manual only.
    Do not restore competing pull-request or master-push triggers in them.
-4. An explicit `pr-preview.yml` dispatch binds a ready same-repository PR to its
-   exact head and calls the untrusted `deploy-preview.yml` builder.
-   `deploy-preview-trusted.yml` verifies the dispatch, successful exact-head
-   `pr-integration`, PR, and artifact from default-branch code before OIDC.
-   Ordinary PR pushes and labels do not deploy Firebase previews.
+4. Keep the untrusted reusable `deploy-preview.yml` builder separate from the
+   default-branch `deploy-preview-trusted.yml` OIDC workflow. The trusted verifier
+   accepts only an explicit `pr-preview.yml` dispatch containing a ready
+   same-repository PR number and its exact current head SHA after that head has
+   passed `pr-integration`. Normal PR pushes and labels must not deploy Firebase
+   preview channels. Verify the PR, dispatch and artifact with default-branch
+   code before granting OIDC credentials.
 5. `app-github-pages.yml` is manual validation only. Pages publication is
    serialized inside `deploy-prod.yml` behind the exact-SHA Firebase release.
 
@@ -189,6 +192,7 @@ evidence for a newer one.
 ## External Ownership and PaulBot Handoff
 
 PaulBot is the landing controller; coding sessions are producers.
+PaulBot's own agents follow `docs/landing-process.md`, not the hands-off rules.
 Treat “ready for review” as the controller handoff event.
 Landing latency starts at the latest ready exact head, not when an early draft
 was opened.
@@ -242,46 +246,24 @@ head when Q is part of the landing policy.
 
 ## On-Demand Agent Skills
 
-Task-specific safety checklists and repeatable workflows live in
-`.agents/skills/<name>/SKILL.md` (canonical for Codex, Muse Code, and
-Antigravity) and are symlinked into `.claude/skills/<name>` for Claude Code.
-See `docs/agent-skills-architecture.md` for the full cross-agent architecture
-and authoring SOP.
+Before editing, load the relevant `.agents/skills/<name>/SKILL.md` and its
+linked checklists. See `docs/agent-skills-architecture.md` for the full catalog.
 
-- `allplays-rules-rollout`: Firestore/Storage rules, indexes, callable-first
-  compatibility rollouts for Capacitor clients, isolated baseline-SHA provenance,
-  and run-ID-bound deploy markers.
-- `allplays-image-uploads`: Cross-surface image/file upload contract (legacy,
-  React, iOS, Android, certificates), `{ url, path }` pair preservation, CSPRNG
-  tokens, optional secondary bucket fallback, and retirement tombstones.
-- `allplays-provider-mutations`: Stripe, Resend, and external provider-backed
-  mutations (durable reservation, server-private attempt state, cross-principal
-  isolation, non-bearer family deep links, secret-rotation replay).
-- `allplays-sensitive-state-migration`: Schema scrubbing and `_migration/`
-  backfills derived from complete reader sanitizer alias sets, with
-  producer-first deploy ordering.
-- `allplays-cross-surface-change`: Shared legacy/React contract edits across
-  `js/db.js`, root `*.html`, `apps/app/src/lib/adapters/*`, cache-bust query
-  strings, and XSS escaping.
-- `allplays-functions-backend`: `functions/index.js` CommonJS extraction,
-  `*-core.cjs` helpers, server authorization, and Diamond engine parity.
-- `allplays-mobile-capacitor`: Thin Capacitor shells (`ios/`, `android/`),
-  plugins, native builds, App Check, privacy checks, and store releases.
-- `allplays-mcp-tools`: `services/chatgpt-mcp/` user-credentialed reads, 46
-  app-confirmed write-review tools, `writeCatalog.json` parity, and isolated
-  OAuth grants.
-- `allplays-verify-change`: Producer verification playbook mapped to the
-  Change-to-Test Matrix (Vitest, emulators, Playwright, builds, coverage map).
-- `allplays-ci-and-deploy`: GitHub Actions trust boundaries, untrusted vs.
-  trusted preview OIDC split, exact-SHA production deploys, and CI triage.
-- `allplays-pr-handoff`: Exact-head `external-claim` lifecycle, PR sizing and
-  evidence checklist, and PaulBot post-handoff hands-off discipline.
-- `allplays-code-review`: Cross-agent exact-head `[ACTIONABLE:P0-P3]` /
-  `[NO-ACTION]` PaulBot-safe code review rubric.
+- `allplays-rules-rollout` — Firestore/Storage rules, indexes and
+  callable-first rollouts with Capacitor gates and exact run provenance
+- `allplays-image-uploads` — web/native uploads, certificate signers,
+  `{ url, path }` pairs, secure nonces and retirement tombstones
+- `allplays-provider-mutations` — Stripe, Resend, private reservations,
+  principal isolation and exact retries across secret rotation
+- `allplays-sensitive-state-migration` — private data, reader aliases and
+  producer-first backfills
+- `allplays-cross-surface-change` — shared legacy and React contracts
+- `allplays-functions-backend` — Firebase Functions
+- `allplays-mobile-capacitor` — iOS and Android
+- `allplays-mcp-tools` — ChatGPT tools and OAuth
+- `allplays-verify-change` — test selection and builds
+- `allplays-ci-and-deploy` — Actions, preview and release
+- `allplays-pr-handoff` — `external-claim` and PaulBot handoff
+- `allplays-code-review` — exact-head review
 
-Keep the untrusted reusable `deploy-preview.yml` builder separate from the
-default-branch `deploy-preview-trusted.yml` OIDC workflow. The trusted verifier
-accepts only an explicit `pr-preview` dispatch containing a ready
-same-repository PR number and its exact current head SHA after that head has
-passed `pr-integration`. Normal PR pushes and labels must not deploy Firebase
-preview channels.
+<!-- END OF AGENTS.md -->

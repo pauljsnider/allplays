@@ -2020,7 +2020,7 @@ jobs:
             local max_attempts="${3:-3}"
             local base_delay_seconds="${4:-15}"
             local acknowledge_failure_policy="${5:-false}"
-            local attempt deploy_config deploy_log deploy_status retry_delay_seconds retry_jitter_seconds
+            local attempt deploy_config deploy_incomplete deploy_log deploy_status retry_delay_seconds retry_jitter_seconds
             deploy_config="$firebase_config"
             if [[ "$deploy_targets" == "firestore:indexes" ]]; then
               # firebase-tools 14.25 prepares every Firestore rules path present
@@ -2060,15 +2060,27 @@ jobs:
               deploy_status="${PIPESTATUS[0]}"
               set -e
 
+              # firebase-tools can exit 0 part-way through a deploy after a burst
+              # of function-update quota errors, before Hosting is released. Its
+              # final summary is the only proof that every target finished.
+              deploy_incomplete=false
+              if (( deploy_status == 0 )) && ! grep -Fq 'Deploy complete!' "$deploy_log"; then
+                echo "Firebase ${deploy_label} deploy exited before completing." >&2
+                deploy_incomplete=true
+                deploy_status=1
+              fi
+
               if (( deploy_status == 0 )); then
                 firebase_deploy_log="$deploy_log"
                 firebase_deploy_status="$deploy_status"
                 return 0
               fi
 
-              if ! grep -Eiq "$transient_pattern" "$deploy_log"; then
-                echo "Firebase ${deploy_label} deploy failed with a non-transient error; not retrying." >&2
-                return "$deploy_status"
+              if [[ "$deploy_incomplete" != "true" ]]; then
+                if ! grep -Eiq "$transient_pattern" "$deploy_log"; then
+                  echo "Firebase ${deploy_label} deploy failed with a non-transient error; not retrying." >&2
+                  return "$deploy_status"
+                fi
               fi
 
               if (( attempt == max_attempts )); then
@@ -2077,6 +2089,10 @@ jobs:
               fi
 
               retry_delay_seconds=$((base_delay_seconds * (2 ** (attempt - 1))))
+              # The function-update quota refills per minute.
+              if (( retry_delay_seconds < 60 )) && grep -Fiq 'Quota Exceeded' "$deploy_log"; then
+                retry_delay_seconds=60
+              fi
               retry_jitter_seconds=$((RANDOM % 16))
               retry_delay_seconds=$((retry_delay_seconds + retry_jitter_seconds))
               if (( retry_delay_seconds > 120 )); then

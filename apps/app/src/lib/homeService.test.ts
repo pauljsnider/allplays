@@ -355,7 +355,7 @@ describe('homeService Teams bootstrap reuse', () => {
         });
 
         expect(profileServiceMocks.loadProfileDocument).toHaveBeenCalledTimes(1);
-        expect(profileServiceMocks.loadProfileDocument).toHaveBeenCalledWith(user.uid);
+        expect(profileServiceMocks.loadProfileDocument).toHaveBeenCalledWith(user.uid, { verifyParentAccess: true });
         expect(profileServiceMocks.loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
         expect(profileServiceMocks.loadManagedTeamsFromNativeCallable).toHaveBeenCalledWith({ timeoutMs: 15000 });
         expect(profileServiceMocks.loadManagedTeamsFromNativeCallable).toHaveBeenCalledWith({

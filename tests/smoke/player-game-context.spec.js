@@ -840,6 +840,24 @@ test('normal player page does not synthesize a current game card without partici
     await expect(page.locator('#game-stats')).not.toContainText('Current');
 });
 
+test('public player page shows the team banner above the individual player photo', async ({ page, baseURL }) => {
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const scenario = createScenario();
+    scenario.team.bannerUrl = new URL('/img/ai-soccer.jpg', baseURL).href;
+    scenario.players[0].photoUrl = new URL('/img/logo_small.png', baseURL).href;
+    await installMocks(page, scenario);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${baseURL}/player.html#teamId=team-1&playerId=p1`, { waitUntil: 'load' });
+    expect(errors).toEqual([]);
+    const header = page.locator('#player-header');
+    await expect(header.getByAltText('Comets team banner')).toHaveAttribute('src', scenario.team.bannerUrl);
+    await expect(header.getByAltText('Ava Cole')).toHaveAttribute('src', scenario.players[0].photoUrl);
+    await page.evaluate(() => window.__emitPlayerAuth(null));
+    await expect(header.getByAltText('Comets team banner')).toBeVisible();
+    expect(errors).toEqual([]);
+});
+
 test('public player page shares the clean preview URL after the server approves it', async ({ page, baseURL }) => {
     const pageErrors = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -1181,4 +1199,41 @@ test('player action and highlight share one sync after direct reload on mobile',
     play.searchParams.set('actionMode', 'clip');
     expect(await page.evaluate(() => window.__lastPlayerShare.url)).toBe(play.href);
     expect(await events.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test('player videos section previews the five most recent playable highlights and preserves saved clips', async ({ page, baseURL }) => {
+    const scenario = createScenario();
+    scenario.games[0].hasRecordedReplay = true;
+    scenario.games[0].gameClips = [{ id: 'saved', playerId: 'p1', title: 'Fast break', videoUrl: 'https://video.example.test/saved.mp4' }];
+    scenario.eventsByGame['older-game'] = Array.from({ length: 7 }, (_, index) => ({
+        type: 'stat', statKey: ['reb', 'pts', 'blk', 'stl', 'pts', 'reb', 'pts'][index], isOpponent: false, value: 2, period: 'Q4', gameTime: '0' + (7 - index) + ':12',
+        playerId: index === 4 ? 'p2' : 'p1', assistPlayerId: index === 4 ? 'p1' : null,
+        timestamp: 1772400100000 + index * 60000
+    }));
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-basketball.jpg' }));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openRequestedPlayerGame(page, baseURL, scenario);
+    await expect(page.locator('#tab-clips')).toHaveCount(0);
+    const gallery = page.locator('#player-highlights');
+    await expect(gallery).toHaveText('Loading highlights…');
+    await page.locator('#content-clips summary').click();
+    await expect(page.locator('#saved-clips')).toContainText('Fast break');
+    await page.locator('#content-clips summary').click();
+    await page.waitForFunction(() => !!window.finishTiming);
+    await page.evaluate(() => window.finishTiming());
+    const links = gallery.getByRole('link');
+    await expect(links).toHaveCount(5);
+    await expect(links.first()).toHaveAttribute('href', /action=event-6&actionMode=play/);
+    await expect(gallery).toContainText('Assist vs. Owls');
+    await expect(gallery).toContainText('Block vs. Owls');
+    await expect(gallery).toContainText('Steal vs. Owls');
+    await expect(gallery).not.toContainText('Rebound vs. Owls');
+    await expect(gallery.getByRole('button', { name: 'Share clip' })).toHaveCount(5);
+    expect(await gallery.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.getByRole('button', { name: 'Show all 7' }).click();
+    await expect(links).toHaveCount(7);
+    await expect(gallery).toContainText('Rebound vs. Owls');
+    await gallery.getByRole('button', { name: 'Share clip' }).first().click();
+    await expect(gallery).toContainText('Clip link copied');
+    expect(await page.evaluate(() => window.__lastPlayerShare.url)).toContain('action=event-6&actionMode=clip');
 });

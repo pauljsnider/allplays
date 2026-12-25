@@ -26,6 +26,20 @@ describe('PublicTeamDetail', () => {
     publicTeamMocks.getPublicTeamStandings.mockResolvedValue(null);
   });
 
+  it('keeps the team logo and title when the separate banner fails to load', async () => {
+    publicTeamMocks.getPublicTeamDetail.mockResolvedValue({
+      id: 'team-1', name: 'Austin Bats', photoUrl: 'https://example.test/logo.png', bannerUrl: 'https://example.test/group.jpg'
+    });
+    render(<MemoryRouter initialEntries={['/teams/team-1/public']}><Routes><Route path="/teams/:teamId/public" element={<PublicTeamDetail authUser={null} />} /></Routes></MemoryRouter>);
+
+    const banner = await screen.findByRole('img', { name: 'Austin Bats team banner' });
+    expect(banner).toHaveAttribute('src', 'https://example.test/group.jpg');
+    fireEvent.error(banner);
+    expect(document.querySelectorAll('img')).toHaveLength(1);
+    expect(document.querySelector('img')).toHaveAttribute('src', 'https://example.test/logo.png');
+    expect(screen.getByRole('heading', { name: 'Austin Bats' })).toBeVisible();
+  });
+
   it('keeps the public profile usable while standings are loading', async () => {
     const profile = {
       id: 'team-1', name: 'Austin Bats', sport: 'Baseball', description: null, photoUrl: null,
@@ -38,6 +52,7 @@ describe('PublicTeamDetail', () => {
 
     expect(await screen.findByRole('heading', { name: 'Austin Bats' })).toBeTruthy();
     expect(screen.getByText('Loading standings')).toBeTruthy();
+    expect(screen.queryByAltText('Austin Bats team banner')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Recent results' })).toBeTruthy();
     expect(publicTeamMocks.getPublicTeamStandings).toHaveBeenCalledWith('team-1', { team: profile });
   });

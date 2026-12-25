@@ -256,6 +256,10 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                     };
                 }
 
+                export async function hydrateParentAccessUser(user) {
+                    return user;
+                }
+
                 export async function saveProfileDocument() {
                     return {
                         fullName: 'Pat Parent',
@@ -1169,7 +1173,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                             gameId: 'game-final',
                             gameLabel: 'vs. Falcons',
                             gameDate: 'Jun 1, 2000',
-                            events: [{ id: 'evt-1', statKey: 'pts', value: 2, period: 'Q4', clock: '1:22', description: 'Pat Star layup', timestampMs: 960000000000,
+                            events: window.__previewClips || [{ id: 'evt-1', statKey: 'pts', value: 2, period: 'Q4', clock: '1:22', description: 'Pat Star layup', timestampMs: 960000000000,
                                 highlightRole: 'Scorer', replay: Promise.resolve({ play: '/live-game-overlay.html?actionMode=play', share: '/live-game-overlay.html?actionMode=clip' }) }]
                         }]
                     };
@@ -1211,6 +1215,8 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamStreamUrl() { return null; }
+
                 export async function inviteTeamAdminForApp() {
                     return { status: 'sent', email: 'coach@example.com' };
                 }
@@ -1320,6 +1326,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                     return [];
                 }
 
+                export async function loadTeamScorePreviews() { return window.__teamScores || []; }
                 export async function loadParentTeamDetailBootstrap(teamId) {
                     return loadParentTeamDetail(teamId);
                 }
@@ -1453,13 +1460,13 @@ test('home dashboard drills into player detail with section submenus', async ({ 
     await expect(page.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => page.evaluate(() => window.__playerLoads[0])).toEqual({ teamId: 'team-1', playerId: 'player-1' });
 
+    await page.getByRole('button', { name: 'Saved Clips' }).click();
+    await expect(page.getByText('Fast break')).toBeVisible();
     await page.getByRole('button', { name: 'Reports' }).click();
     await expect(page.getByText('Player reports')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Game Stats' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Season Averages' })).toBeVisible();
     await expect(page.getByText('Bring ball')).toBeVisible();
-    await page.getByRole('button', { name: 'Video Clips' }).click();
-    await expect(page.getByText('Fast break')).toBeVisible();
 
     await page.getByRole('button', { name: 'Profile' }).click();
     await expect(page.getByRole('button', { name: 'Edit Profile' })).toHaveAttribute('aria-pressed', 'true');
@@ -2184,4 +2191,53 @@ test('mobile player reports show the same jump and share controls on scores and 
     await page.goBack();
     await expect(page).toHaveURL(player + '?section=performance&panel=events');
     await expect(page.getByRole('heading', { name: 'Scoring Highlights' })).toBeVisible();
+});
+
+test('mobile overview shows playable scoring previews before opening reports', async ({ page, baseURL }) => {
+    await mockHomePlayerModules(page);
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-basketball.jpg' }));
+    await page.addInitScript(() => {
+        window.__previewClips = Array.from({ length: 7 }, (_, index) => ({
+            id: 'event-' + index, statKey: 'pts', period: 'Q4', clock: '0' + (7 - index) + ':12',
+            timestampMs: 1772400100000 + index * 60000, highlightRole: index === 4 ? 'Assist' : 'Scorer',
+            replay: Promise.resolve({ play: '/play/' + index, share: '/clip/' + index, poster: 'https://i.ytimg.com/vi/example/mqdefault.jpg' })
+        }));
+    });
+    await page.goto(appUrl(baseURL, '/players/team-1/player-1'), { waitUntil: 'domcontentloaded' });
+    const gallery = page.getByRole('region', { name: 'Videos', exact: true });
+    const links = gallery.getByRole('link');
+    await expect(links).toHaveCount(5);
+    await expect(links.first()).toHaveAttribute('href', '/play/6');
+    await expect(links.first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Video Clips' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Saved Clips' }).click();
+    await expect(page.getByText('Fast break', { exact: true })).toBeVisible();
+    await expect(page.getByText('Assist vs. Falcons')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await gallery.getByRole('button', { name: 'Show all 7' }).click();
+    await expect(links).toHaveCount(7);
+});
+
+test('mobile team overview features five scores and expands the remaining videos', async ({ page, baseURL }) => {
+    await mockHomePlayerModules(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-basketball.jpg' }));
+    await page.addInitScript(() => {
+        window.__teamScores = Array.from({ length: 6 }, (_, i) => ({
+            key: String(i), gameLabel: 'vs. Owls', role: 'Basket', gameDate: 'Dec 19, 2026', clock: 'Q4 0' + i + ':21',
+            play: '/play/' + i, share: '/share/' + i, poster: 'https://i.ytimg.com/vi/example/mqdefault.jpg'
+        }));
+    });
+    await page.goto(appUrl(baseURL, '/teams/team-1'), { waitUntil: 'domcontentloaded' });
+    const gallery = page.getByRole('region', { name: 'Team scoring highlights' });
+    await gallery.scrollIntoViewIfNeeded();
+    await expect(gallery.getByRole('link')).toHaveCount(5);
+    await expect(gallery.getByRole('link').first()).toHaveAttribute('href', '/play/0');
+    await expect(gallery.getByRole('button', { name: 'Share clip' })).toHaveCount(5);
+    await gallery.getByRole('button', { name: 'Show all 6' }).click();
+    await expect(gallery.getByRole('link')).toHaveCount(6);
+    await gallery.getByRole('button', { name: 'Show fewer' }).click();
+    await expect(gallery.getByRole('link')).toHaveCount(5);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

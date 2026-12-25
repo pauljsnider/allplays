@@ -10,6 +10,8 @@ the exact-head `external-claim`/PaulBot handoff and the CI trust boundaries.
   `CLAUDE.md` shim).
 - Load task-specific skills from `.claude/skills/` (symlinked to canonical
   `.agents/skills/`); see `docs/agent-skills-architecture.md`.
+  Keep shared skills portable across agents. Avoid Claude-only frontmatter
+  and inline shell preprocessing.
 - Use the evidence-backed references under `docs/codebase/` for architecture,
   integrations, tests, CI, and known risks instead of inferring from filenames.
 - Treat Claude auto-memory as personal convenience only. Do not store shared
