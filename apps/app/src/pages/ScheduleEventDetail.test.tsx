@@ -6533,6 +6533,99 @@ describe('ScheduleEventDetail lineup builder', () => {
     });
   });
 
+  it('publishes all five Q1 starters in place after a delayed autosave succeeds', async () => {
+    const formationId = 'basketball-5v5';
+    const gamePlan = {
+      formationId,
+      lineups: {},
+      publishedLineups: {},
+      publishedVersion: 0
+    };
+    const starters = {
+      'Q1-pg': 'p1',
+      'Q1-sg': 'p2',
+      'Q1-sf': 'p3',
+      'Q1-pf': 'p4',
+      'Q1-c': 'p5'
+    };
+    const players = Object.values(starters).map((id, index) => ({
+      id,
+      name: `Test Player ${index + 1}`
+    }));
+    const preview = {
+      formationId,
+      formationName: 'Basketball 5v5',
+      numPeriods: 4,
+      positions: [],
+      availablePlayers: players,
+      goingPlayers: players,
+      gamePlan
+    };
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ isTeamStaff: true, gamePlan })],
+      children: []
+    });
+    scheduleServiceMocks.loadAutoFilledLineupDraftPreviewForApp.mockResolvedValueOnce(preview);
+
+    let releaseAutosave!: () => void;
+    const autosavePending = new Promise<void>((resolve) => {
+      releaseAutosave = resolve;
+    });
+    const submittedDrafts: Record<string, string>[] = [];
+    const saveDraft = (options: { lineups: Record<string, string> }) => {
+      const lineups = { ...options.lineups };
+      submittedDrafts.push(lineups);
+      return { ...preview, gamePlan: { ...gamePlan, lineups } };
+    };
+    scheduleServiceMocks.saveScheduledGameLineupDraftForApp
+      .mockImplementationOnce(async (_event, _user, _formationId, options) => {
+        const saved = saveDraft(options);
+        if (Object.keys(saved.gamePlan.lineups).length === players.length) {
+          await autosavePending;
+        }
+        return saved;
+      })
+      .mockImplementationOnce(async (_event, _user, _formationId, options) => saveDraft(options));
+    scheduleServiceMocks.publishGamePlanForApp.mockImplementationOnce(async (event) => ({
+      gamePlan: {
+        ...event.gamePlan,
+        publishedLineups: { ...event.gamePlan.lineups },
+        publishedVersion: event.gamePlan.publishedVersion + 1
+      }
+    }));
+
+    renderScheduleEventDetail();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Game' }))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Lineup builder' }));
+    await screen.findByTestId('lineup-slot-Q1-pg');
+
+    for (const [slot, playerId] of Object.entries(starters)) {
+      const player = players.find(({ id }) => id === playerId)!;
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${player.name}\\s*Going$`) }));
+      fireEvent.click(screen.getByTestId(`lineup-slot-${slot}`));
+    }
+
+    const publishButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Publish lineup' });
+    await waitFor(() => expect(submittedDrafts).toEqual([starters]), { timeout: 3000 });
+    expect(publishButton.disabled).toBe(true);
+
+    await act(async () => releaseAutosave());
+    await screen.findByText('Lineup draft autosaved.');
+    expect(screen.getByRole('button', { name: 'Publish lineup' })).toBe(publishButton);
+    expect(publishButton.disabled).toBe(false);
+    expect(scheduleServiceMocks.loadAutoFilledLineupDraftPreviewForApp).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(publishButton);
+    await screen.findByText('Lineup published as v1. Team chat notified.');
+    expect(submittedDrafts).toEqual([starters, starters]);
+    expect(scheduleServiceMocks.publishGamePlanForApp).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        gamePlan: expect.objectContaining({ lineups: starters })
+      }),
+      auth.user
+    );
+  });
+
   it('does not reload lineup preview when live clock updates the same event', async () => {
     const gamePlan = {
       formationId: 'basketball-5v5',
