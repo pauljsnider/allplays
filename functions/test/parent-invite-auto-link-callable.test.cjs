@@ -108,6 +108,9 @@ function createHarness({
   authEmail = actorEmail,
   team = {},
   includeParent = true,
+  getAuthUserByEmail = async (email) => includeParent
+    ? { uid: 'parent-1', email, emailVerified: true }
+    : null,
   privateProfile,
   invite = {}
 } = {}) {
@@ -155,6 +158,7 @@ function createHarness({
   const store = createFirestore(initialDocs);
   const handler = createAutoAcceptParentInviteHandler({
     firestore: store.firestore,
+    getAuthUserByEmail,
     Timestamp: { now: () => NOW },
     HttpsError: TestHttpsError,
     normalizeFirestoreId(value, label) {
@@ -414,29 +418,29 @@ test('auto-link resolves canonical Firebase Auth UID instead of an orphaned dupl
       teamId: 'team-1',
       playerId: 'player-1',
       playerNum: '0',
-      email: 'paul@paulsnider.net',
+      email: 'parent@example.com',
       relation: 'Parent',
       used: false,
       status: 'pending'
     },
-    'teams/team-1': { name: 'Sun Devils', ownerId: 'owner-1', adminEmails: [] },
-    'teams/team-1/players/player-1': { name: 'Will Snider', number: '0' },
+    'teams/team-1': { name: 'First Team', ownerId: 'owner-1', adminEmails: [] },
+    'teams/team-1/players/player-1': { name: 'Player One', number: '0' },
     'users/owner-1': { email: 'owner@example.com' },
     // Orphaned/legacy duplicate doc appears first in Firestore query order!
     'users/orphaned-stale-uid': {
-      email: 'paul@paulsnider.net',
+      email: 'parent@example.com',
       parentOf: [],
       parentTeamIds: [],
       parentPlayerKeys: []
     },
     // Real signed-in Firebase Auth account (with mixed-case email & coach/admin roles).
     'users/real-auth-uid': {
-      email: 'Paul@PaulSnider.net',
+      email: 'Parent@Example.com',
       roles: ['admin', 'coach'],
-      coachOf: ['wildcats-team'],
-      parentOf: [{ teamId: 'ai-score', playerId: 'madison', playerName: 'Madison' }],
-      parentTeamIds: ['ai-score'],
-      parentPlayerKeys: ['ai-score::madison']
+      coachOf: ['coach-team'],
+      parentOf: [{ teamId: 'other-team', playerId: 'player-2', playerName: 'Player Two' }],
+      parentTeamIds: ['other-team'],
+      parentPlayerKeys: ['other-team::player-2']
     }
   });
 
@@ -447,11 +451,12 @@ test('auto-link resolves canonical Firebase Auth UID instead of an orphaned dupl
     normalizeFirestoreId: (value) => String(value || '').trim(),
     validateCode: () => {},
     getAuthUserByEmail: async (email) => {
-      assert.equal(email, 'paul@paulsnider.net');
+      assert.equal(email, 'parent@example.com');
       return {
         uid: 'real-auth-uid',
-        email: 'paul@paulsnider.net',
-        displayName: 'Paul Snider',
+        email: 'parent@example.com',
+        emailVerified: true,
+        displayName: 'Test Parent',
         disabled: false
       };
     }
@@ -466,8 +471,8 @@ test('auto-link resolves canonical Firebase Auth UID instead of an orphaned dupl
   // Orphaned stale user doc must NOT be touched.
   assert.deepEqual(read('users/orphaned-stale-uid').parentPlayerKeys, []);
   // Real Firebase Auth account receives the child while preserving existing roles & children.
-  assert.deepEqual(read('users/real-auth-uid').parentTeamIds, ['ai-score', 'team-1']);
-  assert.deepEqual(read('users/real-auth-uid').parentPlayerKeys, ['ai-score::madison', 'team-1::player-1']);
+  assert.deepEqual(read('users/real-auth-uid').parentTeamIds, ['other-team', 'team-1']);
+  assert.deepEqual(read('users/real-auth-uid').parentPlayerKeys, ['other-team::player-2', 'team-1::player-1']);
   assert.deepEqual(read('users/real-auth-uid').roles, ['admin', 'coach', 'parent']);
   assert.equal(read('users/real-auth-uid').parentOf.length, 2);
   assert.equal(read('accessCodes/code-1').usedBy, 'real-auth-uid');
@@ -494,8 +499,8 @@ test('auto-link initializes a missing users/{authUid} doc for an existing Auth a
       used: false,
       status: 'pending'
     },
-    'teams/team-1': { name: 'Sun Devils', ownerId: 'owner-1', adminEmails: [] },
-    'teams/team-1/players/player-1': { name: 'Will Snider', number: '0' },
+    'teams/team-1': { name: 'First Team', ownerId: 'owner-1', adminEmails: [] },
+    'teams/team-1/players/player-1': { name: 'Player One', number: '0' },
     'users/owner-1': { email: 'owner@example.com' },
     'users/orphan-doc-only': { email: 'orphan@example.com' }
   });
@@ -508,7 +513,7 @@ test('auto-link initializes a missing users/{authUid} doc for an existing Auth a
     validateCode: () => {},
     getAuthUserByEmail: async (email) => {
       if (email === 'authonly@example.com') {
-        return { uid: 'auth-only-uid', email: 'authonly@example.com', displayName: 'Auth Only', disabled: false };
+        return { uid: 'auth-only-uid', email: 'AuthOnly@Example.com', emailVerified: true, displayName: 'Auth Only', disabled: false };
       }
       const err = new Error('not found');
       err.code = 'auth/user-not-found';
@@ -531,3 +536,39 @@ test('auto-link initializes a missing users/{authUid} doc for an existing Auth a
   assert.equal(read('users/orphan-doc-only').parentPlayerKeys, undefined);
 });
 
+for (const [scenario, includeParent, identity] of [
+  ['unverified Auth-only account', false, { emailVerified: false }],
+  ['unverified account with a profile', true, { emailVerified: false }],
+  ['missing verification state', true, {}],
+  ['different verified address', true, { emailVerified: true, email: 'other@example.com' }],
+  ['noncanonical UID', true, { emailVerified: true, uid: ' parent-1 ' }],
+  ['disabled account', true, { emailVerified: true, disabled: true }]
+]) {
+  test(`auto-link keeps the ordinary invite pending: ${scenario}`, async () => {
+    const harness = createHarness({
+      includeParent,
+      invite: { code: 'PARENT12', status: 'pending' },
+      getAuthUserByEmail: async (email) => ({ uid: 'parent-1', email, ...identity })
+    });
+    const before = harness.read('accessCodes/code-1');
+
+    const result = await harness.handler({ codeId: 'code-1' }, harness.context);
+
+    assert.equal(result.autoLinked, false);
+    assert.equal(result.existingUser, false);
+    assert.equal(harness.calls.transactionCount, 0);
+    assert.deepEqual(harness.calls.updates, []);
+    const invite = harness.read('accessCodes/code-1');
+    assert.deepEqual(invite, before);
+    assert.equal(buildParentInviteEmailMessage(invite).messageKind, 'invite');
+  });
+}
+
+test('a missing Auth resolver never falls back to matching a profile by email', async () => {
+  const harness = createHarness({ getAuthUserByEmail: null });
+
+  const result = await harness.handler({ codeId: 'code-1' }, harness.context);
+
+  assert.equal(result.autoLinked, false);
+  assert.equal(harness.calls.transactionCount, 0);
+});
