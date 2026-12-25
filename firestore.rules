@@ -4632,7 +4632,8 @@ service cloud.firestore {
         allow read: if isTeamOwnerOrAdmin(teamId) || isParentForTeam(teamId);
         allow create, update, delete: if isTeamOwnerOrAdmin(teamId);
 
-        // Parent packet completion check-ins
+        // Legacy practice check-ins, not resource assignment tasks or evidence.
+        // The dashboard and packaged Schedule clients still list by session.
         match /packetCompletions/{completionId} {
           function isOwnCompletion(d) {
             return isParentForTeam(teamId) &&

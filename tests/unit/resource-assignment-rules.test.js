@@ -2,11 +2,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 
 const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
 
 describe('resource assignment and packet Firestore rules', () => {
+    it('runs the assignment suite in the emulator-backed CI step', () => {
+        const { scripts } = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'));
+        expect(scripts['test:storage-rules:ci']).toContain('tests/unit/resource-assignment-rules.test.js');
+    });
+
     it('explicitly locks resourcePacketTeams, resourcePacketActors, and resourcePacketAccountBarriers to server-only access', () => {
         expect(rules).toContain('match /resourcePacketTeams/{teamId}/{subpath=**}');
         expect(rules).toContain('match /resourcePacketActors/{actorUid}/{subpath=**}');
@@ -27,7 +32,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('resource assignment Fires
 
     beforeAll(async () => {
         testEnv = await initializeTestEnvironment({
-            projectId: `allplays-resource-assignment-rules-${Date.now()}`,
+            projectId: 'demo-allplays',
             firestore: { rules }
         });
     }, 60_000);
@@ -44,6 +49,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('resource assignment Fires
                 ownerId: 'coach-b',
                 adminEmails: ['coach-b@example.com']
             });
+            await setDoc(doc(db, 'users/global-admin'), { isAdmin: true });
             await setDoc(doc(db, 'users/coach-a'), { email: 'coach-a@example.com', coachOf: ['team-a'] });
             await setDoc(doc(db, 'users/coach-b'), { email: 'coach-b@example.com', coachOf: ['team-b'] });
             await setDoc(doc(db, 'users/parent-a'), {
@@ -91,6 +97,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('resource assignment Fires
                 deleted: false
             });
 
+            for (const path of ['assignments/assign-1/versions/1', 'resources/res-1/versions/1', 'operations/op-1', 'outbox/delivery-1']) {
+                await setDoc(doc(db, 'resourcePacketTeams/team-a/' + path), { assignmentId: 'assign-1' });
+            }
+
             // Practice session packet completions.
             await setDoc(doc(db, 'teams/team-a/practiceSessions/session-1/packetCompletions/parent-a__player-1'), {
                 parentUserId: 'parent-a',
@@ -120,6 +130,10 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('resource assignment Fires
     it('rejects all direct client reads and writes to server-only resource packet collections across every role', async () => {
         const paths = [
             'resourcePacketTeams/team-a/assignments/assign-1',
+            'resourcePacketTeams/team-a/assignments/assign-1/versions/1',
+            'resourcePacketTeams/team-a/resources/res-1/versions/1',
+            'resourcePacketTeams/team-a/operations/op-1',
+            'resourcePacketTeams/team-a/outbox/delivery-1',
             'resourcePacketTeams/team-a/tasks/task-1',
             'resourcePacketTeams/team-a/resources/res-1',
             'resourcePacketTeams/team-a/evidence/ev-1',
@@ -127,6 +141,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('resource assignment Fires
             'resourcePacketAccountBarriers/barrier-1'
         ];
         const callers = [
+            dbFor('global-admin'),
             dbFor('coach-a'),
             dbFor('coach-b'),
             dbFor('parent-a'),
@@ -137,13 +152,26 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('resource assignment Fires
 
         for (const clientDb of callers) {
             for (const path of paths) {
-                await assertFails(getDoc(doc(clientDb, path)));
-                await assertFails(setDoc(doc(clientDb, path), { forged: true }));
+                const record = doc(clientDb, path);
+                await assertFails(getDoc(record));
+                await assertFails(getDocs(record.parent));
+                await assertFails(setDoc(doc(record.parent, 'new-record'), { forged: true }));
+                await assertFails(setDoc(record, { forged: true }));
+                await assertFails(deleteDoc(record));
             }
+        }
+    }, 60_000);
+
+    it('keeps practice session lists separate from assignment queries and scoped to the team', async () => {
+        const path = 'teams/team-a/practiceSessions/session-1/packetCompletions';
+        const completions = await assertSucceeds(getDocs(collection(dbFor('coach-a'), path)));
+        expect(completions.size).toBe(2);
+        for (const db of [dbFor('parent-b'), dbFor('coach-b'), testEnv.unauthenticatedContext().firestore()]) {
+            await assertFails(getDocs(collection(db, path)));
         }
     });
 
-    it('enforces exact team and player boundaries on packetCompletions and blocks verified playback claims', async () => {
+    it('enforces exact team and player boundaries on packetCompletions document gets and blocks verified playback claims', async () => {
         const coachA = dbFor('coach-a');
         const coachB = dbFor('coach-b');
         const parentA = dbFor('parent-a');
@@ -171,6 +199,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('resource assignment Fires
             childId: 'player-1',
             status: 'completed'
         }));
+
+        // Exercise the same valid creation with and without a playback claim.
+        const next = doc(parentA, 'teams/team-a/practiceSessions/session-2/packetCompletions/parent-a__player-1');
+        const completion = { parentUserId: 'parent-a', childId: 'player-1', status: 'completed' };
+        await assertFails(setDoc(next, { ...completion, playbackVerified: true }));
+        await assertSucceeds(setDoc(next, completion));
 
         // Neither coach nor parent may write verifiedPlayback / videoWatchCompleted claims.
         await assertFails(updateDoc(doc(parentA, 'teams/team-a/practiceSessions/session-1/packetCompletions/parent-a__player-1'), {
