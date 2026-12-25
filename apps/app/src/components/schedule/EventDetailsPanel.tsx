@@ -131,11 +131,12 @@ function formatTournamentStandingMeta(row: ScheduleTournamentStandingRow) {
 }
 
 function formatGameInfo(event: ParentScheduleEvent) {
+  if (event.type === 'practice') return event.isCancelled ? 'Cancelled' : 'Practice details';
   const pieces = [
     event.isHome === true ? 'Home' : event.isHome === false ? 'Away' : '',
     event.kitColor ? `${event.kitColor} kit` : '',
     event.countsTowardSeasonRecord === false ? 'Exhibition' : '',
     event.isCancelled ? 'Cancelled' : ''
   ].filter(Boolean);
-  return pieces.length ? pieces.join(' · ') : event.type === 'practice' ? 'Practice details' : 'Game-day details';
+  return pieces.length ? pieces.join(' · ') : 'Game-day details';
 }

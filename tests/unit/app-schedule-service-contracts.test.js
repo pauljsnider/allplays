@@ -29,7 +29,7 @@ const dbMocks = vi.hoisted(() => ({
     getTeams: vi.fn(),
     updateTeam: vi.fn(),
     addGame: vi.fn(),
-    addPractice: vi.fn(),
+    addEvent: vi.fn(),
     cancelOccurrence: vi.fn(),
     getTrackedCalendarEventUids: vi.fn(),
     createRideOffer: vi.fn(),
@@ -1135,7 +1135,7 @@ describe('React app schedule service contract integration', () => {
             adminEmails: []
         });
         dbMocks.addGame.mockResolvedValue('game-new');
-        dbMocks.addPractice.mockResolvedValue('practice-new');
+        dbMocks.addEvent.mockResolvedValue('practice-new');
         const coach = { uid: 'coach-1', email: 'coach@example.com', displayName: 'Coach' };
 
         await expect(createScheduleImportGame('team-1', {
@@ -1193,9 +1193,11 @@ describe('React app schedule service contract integration', () => {
             }
         }, coach)).resolves.toBe('practice-new');
 
-        expect(dbMocks.addPractice).toHaveBeenCalledWith('team-1', expect.objectContaining({
+        expect(dbMocks.addEvent).toHaveBeenCalledWith('team-1', expect.objectContaining({
             type: 'practice',
             title: 'Speed Session',
+            homeScore: null,
+            awayScore: null,
             opponent: null,
             status: 'scheduled',
             createdBy: 'coach-1',

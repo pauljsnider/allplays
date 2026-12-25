@@ -1864,8 +1864,9 @@ describe('scheduled tournament writes', () => {
     });
   });
 
-  it('rejects a possessive personal name as a game location (#5317)', async () => {
-    await expect(createScheduledGameForApp('team-1', {
+  it('preserves a free-text game location without treating it as a venue (#5317)', async () => {
+    vi.mocked(addGame).mockResolvedValueOnce('game-1');
+    await createScheduledGameForApp('team-1', {
       opponent: 'Tigers',
       startDate: new Date('2026-06-24T18:30:00.000Z'),
       endDate: new Date('2026-06-24T20:00:00.000Z'),
@@ -1875,8 +1876,8 @@ describe('scheduled tournament writes', () => {
       notes: '',
       statTrackerConfigId: 'basketball-varsity',
       countsTowardSeasonRecord: true
-    }, coachUser)).rejects.toThrow(/venue or address/);
-    expect(addGame).not.toHaveBeenCalled();
+    }, coachUser);
+    expect(addGame).toHaveBeenCalledWith('team-1', expect.objectContaining({ location: "Dad's" }));
   });
 
   it('adapts one completed tournament row into a normalized legacy game payload', () => {
@@ -2335,7 +2336,7 @@ describe('scheduled practice writes', () => {
     expect(addPractice).toHaveBeenCalledWith('team-1', expectedPayload);
   });
 
-  it('derives a dated title and stores null scores for an untitled practice (#5317)', async () => {
+  it.each([true, false])('does not freeze a date in an untitled practice (recurring=%s) (#5317)', async (isRecurring) => {
     vi.mocked(addPractice).mockResolvedValue('practice-1' as any);
 
     await createScheduledPracticeForApp('team-1', {
@@ -2345,22 +2346,21 @@ describe('scheduled practice writes', () => {
       timeZone: 'America/Chicago',
       location: 'Field 3',
       notes: '',
-      recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: [], endType: 'never', untilValue: '', countValue: 10 }
+      recurrence: { isRecurring, freq: 'weekly', interval: 1, byDays: ['WE'], endType: 'never', untilValue: '', countValue: 10 }
     }, coachUser);
 
     expect(addPractice).toHaveBeenCalledTimes(1);
     const payload = vi.mocked(addPractice).mock.calls[0][1] as Record<string, unknown>;
     expect(payload.type).toBe('practice');
-    expect(payload.title).toMatch(/^Practice · /);
-    expect(payload.title).not.toBe('Practice');
+    expect(payload.title).toBe('Practice');
     expect(payload.homeScore).toBeNull();
     expect(payload.awayScore).toBeNull();
   });
 
-  it('rejects a possessive personal name as a practice location (#5317)', async () => {
+  it('preserves a free-text practice location without treating it as a venue (#5317)', async () => {
     vi.mocked(addPractice).mockResolvedValue('practice-1' as any);
 
-    await expect(createScheduledPracticeForApp('team-1', {
+    await createScheduledPracticeForApp('team-1', {
       title: 'Skills',
       startDate: new Date('2026-06-24T18:00:00.000Z'),
       endDate: new Date('2026-06-24T19:30:00.000Z'),
@@ -2368,8 +2368,8 @@ describe('scheduled practice writes', () => {
       location: "Dad's",
       notes: '',
       recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: [], endType: 'never', untilValue: '', countValue: 10 }
-    }, coachUser)).rejects.toThrow(/venue or address/);
-    expect(addPractice).not.toHaveBeenCalled();
+    }, coachUser);
+    expect(addPractice).toHaveBeenCalledWith('team-1', expect.objectContaining({ location: "Dad's" }));
   });
 
   it('writes single-occurrence practice edits as overrides', async () => {
@@ -7387,6 +7387,7 @@ describe('team schedule game windowing (#2034)', () => {
       {
         id: 'practice-master',
         type: 'practice',
+        homeScore: 0, awayScore: 0,
         isSeriesMaster: true,
         recurrence: { freq: 'weekly', interval: 1 },
         date: new Date('2025-01-08T18:00:00.000Z'),
@@ -7414,6 +7415,7 @@ describe('team schedule game windowing (#2034)', () => {
       expect.objectContaining({
         id: 'practice-master__2026-06-24',
         type: 'practice',
+        homeScore: null, awayScore: null,
         isDbGame: true,
         location: 'North Field',
         notes: 'Bring water'
@@ -7616,6 +7618,8 @@ describe('enableRsvpForImportedCalendarEvent', () => {
       expect.objectContaining({ path: `teams/team-1/games/${firstId}` }),
       expect.objectContaining({
         ...expectedPayload,
+        homeScore: event.type === 'game' ? 0 : null,
+        awayScore: event.type === 'game' ? 0 : null,
         calendarEventUid: 'calendar-uid-1__2026-06-04T18:00:00.000Z',
         source: 'calendar',
         sourceMetadata: {

@@ -35,8 +35,7 @@ import { isRetryableAppServiceError, toAppServiceError, type AppServiceError } f
 import { useAppAsyncOperation } from '../lib/useAsyncOperation';
 import { getEventDetailPath } from '../lib/homeLogic';
 import { createStaffRsvpReminderPreviewLoader, loadParentSchedule, sendStaffRsvpReminder, type StaffRsvpReminderSendResult } from '../lib/scheduleService';
-import type { ParentScheduleEvent, StaffRsvpReminderPreview } from '../lib/scheduleLogic';
-import { getScheduleTitle } from '../lib/scheduleLogic';
+import { getScheduleTitle, type ParentScheduleEvent, type StaffRsvpReminderPreview } from '../lib/scheduleLogic';
 import { loadParentTeamDetail, loadParentTeamDetailBootstrap, loadTeamDetailInsights, loadTeamDetailSponsors, loadTeamRosterParentInvites, loadTeamStaffPermissions, loadTeamTrackingAdmin, type TeamDetailEvent, type TeamDetailModel, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../lib/teamDetailService';
 import { useViewLoadTimer } from '../lib/viewLoadTiming';
 import { buildTeamDetailNavigation, type TeamNavigationItem, type TeamNavigationSection } from '../lib/teamNavigation';
@@ -1194,7 +1193,7 @@ export function buildTeamSchedulePreviewEvents(
       type: scheduleEvent.type,
       title: scheduleEvent.type === 'practice'
         ? getScheduleTitle(scheduleEvent)
-        : scheduleEvent.title?.trim() || getScheduleTitle(scheduleEvent),
+        : scheduleEvent.title?.trim() || `vs. ${scheduleEvent.opponent?.trim() || 'TBD'}`,
       date: scheduleEvent.date,
       location: scheduleEvent.location?.trim() || 'TBD',
       locationDetail: scheduleEvent.locationDetail?.trim() || existingEvent?.locationDetail || null,
@@ -1231,7 +1230,8 @@ export function buildTeamSchedulePreviewEvents(
     .sort((a, b) => a.date.getTime() - b.date.getTime())
     .slice(0, 8);
   const recent = events
-    .filter((event) => event.status.toLowerCase() === 'completed' || (event.type === 'game' && event.homeScore !== null && event.awayScore !== null && event.date.getTime() < now))
+    .filter((event) => event.type === 'game' && (event.status.toLowerCase() === 'completed' ||
+      (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < now)))
     .sort((a, b) => b.date.getTime() - a.date.getTime())
     .slice(0, 3);
 

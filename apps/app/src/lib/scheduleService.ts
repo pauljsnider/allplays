@@ -122,8 +122,6 @@ import {
   getScheduleRideshareSummary,
   getScheduleLocationLabel,
   getScheduleTitle,
-  getPracticeTitleFallback,
-  normalizePracticeTitle,
   normalizeScheduleAssignment,
   normalizeRideOfferDirection,
   normalizeRideOfferStatus,
@@ -2238,18 +2236,6 @@ function parseScheduleGameFormDate(value: Date | string | number | null | undefi
   return date;
 }
 
-/**
- * Location validation for game/practice creation (#5317). A lone possessive
- * such as "Dad's" is a person's name, not a venue — reject it so it can never
- * be stored and linked as a place. Only this narrow shape is rejected; real
- * single-word venues (e.g. "Fieldhouse") still pass.
- */
-function assertScheduleLocationIsVenue(location: string) {
-  if (/^[\p{L}]+['’]s$/u.test(location)) {
-    throw new Error('Enter a venue or address for the location, not a person\'s name (for example, "Dad\'s").');
-  }
-}
-
 function buildScheduledGamePayload(input: ScheduleGameFormInput, user: AuthUser) {
   const opponent = compactString(input.opponent);
   if (!opponent) throw new Error('Games require an opponent.');
@@ -2259,15 +2245,13 @@ function buildScheduledGamePayload(input: ScheduleGameFormInput, user: AuthUser)
   if (endDate && endDate.getTime() <= startDate.getTime()) {
     throw new Error('Game end time must be after the start time.');
   }
-  const location = compactString(input.location);
-  assertScheduleLocationIsVenue(location);
   return {
     type: 'game',
     date: startDate,
     end: endDate,
     opponent,
     title: null,
-    location,
+    location: compactString(input.location),
     isHome: input.isHome === null || input.isHome === undefined ? null : input.isHome === true,
     arrivalTime,
     notes: compactString(input.notes),
@@ -2340,7 +2324,7 @@ function buildScheduleImportPracticePayload(row: ScheduleImportNormalizedRow, us
   const importBatch = normalizeScheduleImportBatch(row.importBatch);
   return {
     type: 'practice',
-    title: normalizePracticeTitle(row.title, startDate),
+    title: compactString(row.title) || 'Practice',
     date: startDate,
     end: row.endsAt ? parseScheduleImportDate(row.endsAt, 'End time') : null,
     opponent: null,
@@ -2807,14 +2791,12 @@ function buildScheduledPracticePayload(input: SchedulePracticeFormInput, user: A
   editingPracticeId?: string | null;
   editingSeriesId?: string | null;
 }) {
+  const title = compactString(input.title) || 'Practice';
   const startDate = new Date(input.startDate);
   const endDate = new Date(input.endDate);
   if (Number.isNaN(startDate.getTime())) throw new Error('Practice start time is invalid.');
   if (Number.isNaN(endDate.getTime())) throw new Error('Practice end time is invalid.');
   if (endDate.getTime() <= startDate.getTime()) throw new Error('Practice end time must be after the start time.');
-  const title = normalizePracticeTitle(input.title, startDate);
-  const location = compactString(input.location);
-  assertScheduleLocationIsVenue(location);
 
   const practiceData: Record<string, unknown> = {
     type: 'practice',
@@ -2822,7 +2804,7 @@ function buildScheduledPracticePayload(input: SchedulePracticeFormInput, user: A
     date: startDate,
     end: endDate,
     opponent: null,
-    location,
+    location: compactString(input.location),
     notes: compactString(input.notes),
     scheduleNotifications: input.scheduleNotifications || {},
     status: 'scheduled',
@@ -2863,12 +2845,12 @@ function buildNativePracticePatchPayload(input: SchedulePracticeFormInput, user:
 }
 
 function buildOccurrenceOverridePayload(input: SchedulePracticeFormInput) {
+  const title = compactString(input.title) || 'Practice';
   const startDate = new Date(input.startDate);
   const endDate = new Date(input.endDate);
   if (Number.isNaN(startDate.getTime())) throw new Error('Practice start time is invalid.');
   if (Number.isNaN(endDate.getTime())) throw new Error('Practice end time is invalid.');
   if (endDate.getTime() <= startDate.getTime()) throw new Error('Practice end time must be after the start time.');
-  const title = normalizePracticeTitle(input.title, startDate);
   const startDay = new Date(startDate);
   const endDay = new Date(endDate);
   startDay.setHours(0, 0, 0, 0);
@@ -3013,7 +2995,7 @@ export async function loadScheduledPracticeSeriesForEdit(teamId: string, eventId
     eventId: sourceEventId,
     seriesId: compactString(game.seriesId) || null,
     input: {
-      title: normalizePracticeTitle(game.title, startDate),
+      title: compactString(game.title) || 'Practice',
       startDate,
       endDate,
       location: compactString(game.location),
@@ -3177,7 +3159,7 @@ export async function enableRsvpForImportedCalendarEvent(event: ParentScheduleEv
     throw new Error('The imported calendar event has an invalid start time.');
   }
   const opponent = compactString(event.opponent);
-  const title = event.type === 'practice' ? normalizePracticeTitle(event.title, event.date) : compactString(event.title);
+  const title = compactString(event.title) || 'Practice';
   if (event.type === 'game' && !opponent) throw new Error('The imported game needs an opponent before RSVP can be enabled.');
 
   await requireScheduleMaterializationManager(teamId, user);
@@ -4410,8 +4392,8 @@ function createScheduleEvent(input: {
     liveClockRunning: typeof input.liveClockRunning === 'boolean' ? input.liveClockRunning : null,
     liveClockPeriod: input.liveClockPeriod || null,
     liveClockUpdatedAt: normalizeScheduleDate(input.liveClockUpdatedAt),
-    homeScore: toNullableScore(input.homeScore),
-    awayScore: toNullableScore(input.awayScore),
+    homeScore: input.type === 'game' ? toNullableScore(input.homeScore) : null,
+    awayScore: input.type === 'game' ? toNullableScore(input.awayScore) : null,
     postGameNotes: input.postGameNotes || null,
     summary: input.summary || null,
     videoUrl: input.videoUrl || null,
@@ -4770,7 +4752,7 @@ async function buildTeamSchedule(
           location: calendarEvent.location || 'TBD',
           locationDetail: getCalendarLocationDetail(calendarEvent.description),
           opponent: extractOpponent(cleanSummary, teamName),
-          title: isPractice ? normalizePracticeTitle(cleanSummary, date) : null,
+          title: isPractice ? cleanSummary || 'Practice' : null,
           isDbGame: false,
           isCancelled: calendarEvent.status?.toUpperCase?.() === 'CANCELLED' || calendarEvent.summary?.includes('[CANCELED]'),
           sourceType: 'calendar',
@@ -4804,7 +4786,7 @@ async function buildTeamSchedule(
           endDate: session.endDate || session.end || null,
           location: session.location || 'TBD',
           opponent: null,
-          title: normalizePracticeTitle(session.title, session._parsedDate),
+          title: session.title || 'Practice',
           isDbGame: false,
           sourceType: 'practice-session',
           sourceLabel: 'Practice packet',

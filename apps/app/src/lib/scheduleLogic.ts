@@ -1644,18 +1644,13 @@ export function buildScheduleAgendaText(events: ParentScheduleEvent[]) {
   }).join('\n');
 }
 
-/**
- * True when a location string looks like a venue or address worth linking to
- * a map (#5317). A bare personal/household name such as "Dad's" is stored
- * verbatim but must never get a Directions link: it needs a street number,
- * a comma, a venue keyword, or at least two words to count as a place.
- */
+// Free text is valid for scheduling. Require more than a word count, comma or digit
+// before offering to send it to an external search.
 export function looksLikeVenueLocation(location: string | null | undefined) {
   const normalized = String(location || '').trim();
-  if (!normalized || normalized.toLowerCase() === 'tbd') return false;
-  if (/\d/.test(normalized) || normalized.includes(',')) return true;
-  if (/\b(gym|gymnasium|field|fieldhouse|court|park|center|centre|school|stadium|arena|complex|dome|rink|pool|track|diamond|pavilion|hall|club|sportsplex|turf)\b/i.test(normalized)) return true;
-  return normalized.split(/\s+/).length >= 2;
+  if (!normalized || /^tbd\b/i.test(normalized)) return false;
+  if (/^\d+[a-z]?\s+\p{L}/iu.test(normalized)) return true;
+  return /\b(gym|gymnasium|fields?|fieldhouse|courts?|park|center|centre|school|stadium|arena|complex|dome|rink|pool|track|diamond|pavilion|hall|club|sportsplex|turf)\b(?!['’])/i.test(normalized);
 }
 
 export function getScheduleMapHref(location: string | null | undefined) {
