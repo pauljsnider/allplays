@@ -90,6 +90,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         clearPlayerLoadError();
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setTeamDiscoveryStarted(true);
         return runTeamLoad(
             () => discoverParentAccessTeams({ searchText: normalizedSearchText, cursor, pageSize: 20 }),
@@ -115,7 +116,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
                 }
             }
         );
-    }, [clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad, teamSearchText]);
+    }, [clearCancelError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad, teamSearchText]);
 
     const loadDeepLinkedTeam = useCallback(async (teamId: string) => {
         const requestId = teamSearchRequestRef.current + 1;
@@ -124,6 +125,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         clearPlayerLoadError();
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setTeamDiscoveryStarted(true);
         return runTeamLoad(
             () => loadParentAccessTeam(teamId),
@@ -146,7 +148,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
                 }
             }
         );
-    }, [clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad]);
+    }, [clearCancelError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad]);
 
     const openManualRequest = useCallback(() => {
         setManualRequestOpen(true);
@@ -179,6 +181,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         clearPlayerLoadError();
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setMessage('');
         return runAccessLoad(
             () => loadParentAccessModel(auth.user),
@@ -189,7 +192,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
                 }
             }
         );
-    }, [auth.user, clearAccessLoadError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runAccessLoad]);
+    }, [auth.user, clearAccessLoadError, clearCancelError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runAccessLoad]);
 
     useEffect(() => {
         void refresh();
@@ -296,6 +299,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
 
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setMessage('');
         await runRedeem(
             () => redeemSignedInInvite({
@@ -324,6 +328,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         }
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setMessage('');
         await runSubmit(
             () => submitParentAccessRequest(selectedTeamId, selectedPlayerId, relation),

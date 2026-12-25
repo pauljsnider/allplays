@@ -555,4 +555,22 @@ describe('AccessTool manual public team discovery', () => {
         expect(view.queryByText('Pat Star')).toBeNull();
         expect(view.getByText('Sam Wing')).toBeTruthy();
     });
+
+    it('clears a failed cancellation after refreshing the request list', async () => {
+        accessServiceMocks.loadParentAccessModel.mockResolvedValueOnce({
+            requests: [
+                { id: 'parent-1__player-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }
+            ]
+        });
+        accessServiceMocks.cancelParentAccessRequest.mockRejectedValueOnce(new Error('Access request not found.'));
+
+        const view = renderTool('');
+        fireEvent.click(await view.findByRole('button', { name: 'Cancel request', exact: true }));
+        expect(await view.findByText('Access request not found.')).toBeTruthy();
+
+        fireEvent.click(view.getByRole('button', { name: 'Refresh', exact: true }));
+
+        expect(await view.findByText('No requests yet')).toBeTruthy();
+        expect(view.queryByText('Access request not found.')).toBeNull();
+    });
 });
