@@ -1341,7 +1341,7 @@ test('@visual app schedule loads agenda filters, player select, calendar, export
     });
 
     await page.getByRole('button', { name: 'Upcoming Practices' }).click();
-    await expect(page.getByRole('heading', { name: 'Practice', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Practice · Wed, May 29, 7:00 PM', exact: true })).toBeVisible();
     await expect(page.getByText('Home packet: 2 drills · 20 min')).toHaveCount(0);
     await expect(page.getByText('vs. Falcons')).not.toBeVisible();
 
@@ -2393,7 +2393,7 @@ test('app schedule keeps filters compact on phone', async ({ page, baseURL }) =>
     }).toPass({ timeout: 30000 });
 
     await scheduleFilter.selectOption('upcoming-practices');
-    await expect(page.getByRole('heading', { name: 'Practice', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Practice · Wed, May 29, 7:00 PM', exact: true })).toBeVisible();
     await expect(page.getByText('Home packet: 2 drills · 20 min')).toHaveCount(0);
     await expect(page.getByText('vs. Falcons')).not.toBeVisible();
 

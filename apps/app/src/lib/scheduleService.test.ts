@@ -1932,6 +1932,22 @@ describe('scheduled tournament writes', () => {
     });
   });
 
+  it('preserves a free-text game location without treating it as a venue (#5317)', async () => {
+    vi.mocked(addGame).mockResolvedValueOnce('game-1');
+    await createScheduledGameForApp('team-1', {
+      opponent: 'Tigers',
+      startDate: new Date('2026-06-24T18:30:00.000Z'),
+      endDate: new Date('2026-06-24T20:00:00.000Z'),
+      location: "Dad's",
+      arrivalTime: new Date('2026-06-24T18:00:00.000Z'),
+      isHome: true,
+      notes: '',
+      statTrackerConfigId: 'basketball-varsity',
+      countsTowardSeasonRecord: true
+    }, coachUser);
+    expect(addGame).toHaveBeenCalledWith('team-1', expect.objectContaining({ location: "Dad's" }));
+  });
+
   it('adapts one completed tournament row into a normalized legacy game payload', () => {
     const startDate = new Date('2026-06-24T18:30:00.000Z');
     const endDate = new Date('2026-06-24T20:00:00.000Z');
@@ -2361,8 +2377,8 @@ describe('scheduled practice writes', () => {
       notes: 'Bring pinnies',
       scheduleNotifications: {},
       status: 'scheduled',
-      homeScore: 0,
-      awayScore: 0,
+      homeScore: null,
+      awayScore: null,
       statTrackerConfigId: null,
       createdBy: 'coach-1'
     };
@@ -2386,6 +2402,42 @@ describe('scheduled practice writes', () => {
     });
 
     expect(addPractice).toHaveBeenCalledWith('team-1', expectedPayload);
+  });
+
+  it.each([true, false])('does not freeze a date in an untitled practice (recurring=%s) (#5317)', async (isRecurring) => {
+    vi.mocked(addPractice).mockResolvedValue('practice-1' as any);
+
+    await createScheduledPracticeForApp('team-1', {
+      title: '',
+      startDate: new Date('2026-06-24T18:00:00.000Z'),
+      endDate: new Date('2026-06-24T19:30:00.000Z'),
+      timeZone: 'America/Chicago',
+      location: 'Field 3',
+      notes: '',
+      recurrence: { isRecurring, freq: 'weekly', interval: 1, byDays: ['WE'], endType: 'never', untilValue: '', countValue: 10 }
+    }, coachUser);
+
+    expect(addPractice).toHaveBeenCalledTimes(1);
+    const payload = vi.mocked(addPractice).mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.type).toBe('practice');
+    expect(payload.title).toBe('Practice');
+    expect(payload.homeScore).toBeNull();
+    expect(payload.awayScore).toBeNull();
+  });
+
+  it('preserves a free-text practice location without treating it as a venue (#5317)', async () => {
+    vi.mocked(addPractice).mockResolvedValue('practice-1' as any);
+
+    await createScheduledPracticeForApp('team-1', {
+      title: 'Skills',
+      startDate: new Date('2026-06-24T18:00:00.000Z'),
+      endDate: new Date('2026-06-24T19:30:00.000Z'),
+      timeZone: 'America/Chicago',
+      location: "Dad's",
+      notes: '',
+      recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: [], endType: 'never', untilValue: '', countValue: 10 }
+    }, coachUser);
+    expect(addPractice).toHaveBeenCalledWith('team-1', expect.objectContaining({ location: "Dad's" }));
   });
 
   it('writes single-occurrence practice edits as overrides', async () => {
@@ -2497,11 +2549,11 @@ describe('scheduled practice writes', () => {
     expect(typeof payload.fields.updatedAt.timestampValue).toBe('string');
   });
 
-  it('loads the recurring series master when editing a single occurrence as a series', async () => {
+  it.each(['Weekly Practice', 'Practice'])('keeps the stored series title %s editable without baking in the original date', async (title) => {
     vi.mocked(getGame).mockResolvedValue({
       id: 'practice-master',
       type: 'practice',
-      title: 'Weekly Practice',
+      title,
       date: new Date('2026-06-17T18:00:00.000Z'),
       end: new Date('2026-06-17T19:30:00.000Z'),
       location: 'Field 2',
@@ -2517,7 +2569,7 @@ describe('scheduled practice writes', () => {
       eventId: 'practice-master',
       seriesId: 'series-1',
       input: {
-        title: 'Weekly Practice',
+        title,
         location: 'Field 2',
         notes: 'Master note',
         recurrence: {
@@ -7424,6 +7476,7 @@ describe('team schedule game windowing (#2034)', () => {
       {
         id: 'practice-master',
         type: 'practice',
+        homeScore: 0, awayScore: 0,
         isSeriesMaster: true,
         recurrence: { freq: 'weekly', interval: 1 },
         date: new Date('2025-01-08T18:00:00.000Z'),
@@ -7451,6 +7504,7 @@ describe('team schedule game windowing (#2034)', () => {
       expect.objectContaining({
         id: 'practice-master__2026-06-24',
         type: 'practice',
+        homeScore: null, awayScore: null,
         isDbGame: true,
         location: 'North Field',
         notes: 'Bring water'
@@ -7653,6 +7707,8 @@ describe('enableRsvpForImportedCalendarEvent', () => {
       expect.objectContaining({ path: `teams/team-1/games/${firstId}` }),
       expect.objectContaining({
         ...expectedPayload,
+        homeScore: event.type === 'game' ? 0 : null,
+        awayScore: event.type === 'game' ? 0 : null,
         calendarEventUid: 'calendar-uid-1__2026-06-04T18:00:00.000Z',
         source: 'calendar',
         sourceMetadata: {
