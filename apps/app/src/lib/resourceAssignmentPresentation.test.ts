@@ -85,13 +85,7 @@ describe('assignment presentation', () => {
       describeAssignmentItemStatus({ practiced: { value: true } }),
       describeAssignmentItemStatus({ watched: { value: true } })
     ];
-    expect(itemStates.map((s) => s.state)).toEqual([
-      'authorized',
-      'handed_off',
-      'opened',
-      'practiced_self_reported',
-      'authorized'
-    ]);
+    expect(itemStates.map((s) => s.state)).toEqual(['authorized', 'handed_off', 'opened', 'practiced_self_reported', 'authorized']);
 
     for (const status of [authorized, handedOff, opened, legacyComplete, practiced, ...itemStates]) {
       expect(status.verifiedPlayback).toBe(false);
@@ -100,6 +94,42 @@ describe('assignment presentation', () => {
       expect(status.detail.toLowerCase()).not.toContain('watched');
       expect(status.detail.toLowerCase()).not.toContain('verified');
     }
+  });
+
+  it.each([
+    [{ authorizationState: 'unauthorized' }, 'unauthorized', 'Not authorized'],
+    [{ authorizationState: 'revoked' }, 'revoked', 'Access revoked'],
+    [{ withdrawn: true, authorizationState: 'authorized' }, 'revoked', 'Access revoked']
+  ] as const)('prioritizes access for %o over current or historical activity', (options, state, label) => {
+    const items = [{ resourceId: 'a' }];
+    const expected = { state, label, authorization: state, verifiedPlayback: false };
+    const history = { opened: { value: true }, practiced: { value: true }, handoff: { state: 'handed_off' } } as const;
+
+    for (const signal of [undefined, { handoff: history.handoff }, { opened: history.opened }, history]) {
+      const item = describeAssignmentItemStatus(signal, options);
+      const task = describeAssignmentStatus({ ...options, items, signals: signal ? { a: signal } : {} });
+      for (const status of [item, task]) {
+        expect(status).toMatchObject(expected);
+        expect(status.detail).not.toMatch(/opened|practic|handoff|watched|verified/i);
+      }
+    }
+
+    const prior = { legacyComplete: true, handoff: 'handed_off' };
+    expect(describeAssignmentItemStatus(history, options)).toMatchObject(prior);
+    expect(describeAssignmentStatus({ ...options, items, signals: { a: history } })).toMatchObject({
+      ...prior,
+      openedCount: 1,
+      practicedCount: 1,
+      totalCount: 1
+    });
+  });
+
+  it('does not treat legacy open evidence as proof of a successful handoff', () => {
+    const signal = { opened: { value: true } };
+    const task = { items: [{ resourceId: 'a' }], signals: { a: signal } };
+    expect(describeAssignmentItemStatus(signal)).toMatchObject({ state: 'opened', handoff: 'pending' });
+    expect(describeAssignmentStatus(task)).toMatchObject({ state: 'legacy_open_complete', handoff: 'pending' });
+    expect(describeAssignmentStatus({ ...task, handoffState: 'failed' }).handoff).toBe('failed');
   });
 
   it('uses only recognized YouTube IDs for a thumbnail; other HTTPS sites get an honest placeholder', () => {

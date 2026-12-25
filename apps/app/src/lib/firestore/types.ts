@@ -248,11 +248,7 @@ export type ResourceAssignmentAuthorizationState = 'authorized' | 'unauthorized'
 export type ResourceAssignmentHandoffState = 'pending' | 'handed_off' | 'failed';
 
 export type ResourceAssignmentStatus =
-  | 'authorized'
-  | 'handed_off'
-  | 'opened'
-  | 'practiced_self_reported'
-  | 'legacy_open_complete';
+  ResourceAssignmentAuthorizationState | 'handed_off' | 'opened' | 'practiced_self_reported' | 'legacy_open_complete';
 
 export type ResourceAssignmentItemSignalRecord = {
   opened?: { value: boolean; at?: string; actorUid?: string };

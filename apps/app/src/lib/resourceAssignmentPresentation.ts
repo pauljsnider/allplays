@@ -25,23 +25,35 @@ export function assignmentProgress(task: Pick<PacketTask, 'items' | 'signals'>) 
   return { opened, total: task.items.length, complete: task.items.length > 0 && opened === task.items.length };
 }
 
+type AssignmentOptions = Pick<ResourceAssignmentFirestoreRecord, 'authorizationState' | 'handoffState' | 'withdrawn'>;
+
+function assignmentAuthorization(options?: AssignmentOptions): ResourceAssignmentAuthorizationState {
+  return options?.withdrawn ? 'revoked' : (options?.authorizationState ?? 'authorized');
+}
+
+// Current access takes precedence over activity, but does not erase legacy progress.
+function restrictedStatus(authorization: Exclude<ResourceAssignmentAuthorizationState, 'authorized'>) {
+  return {
+    state: authorization,
+    label: authorization === 'revoked' ? 'Access revoked' : 'Not authorized',
+    detail: 'This assignment is unavailable to this player.',
+    authorization,
+    verifiedPlayback: false as const
+  };
+}
+
 export function describeAssignmentItemStatus(
   signal: ResourceAssignmentItemSignalRecord | undefined,
-  options?: {
-    authorizationState?: ResourceAssignmentAuthorizationState;
-    handoffState?: ResourceAssignmentHandoffState;
-    withdrawn?: boolean;
-  }
+  options?: AssignmentOptions
 ): Omit<ResourceAssignmentStatusPresentation, 'openedCount' | 'practicedCount' | 'totalCount'> {
-  const authorization: ResourceAssignmentAuthorizationState = options?.withdrawn
-    ? 'revoked'
-    : (options?.authorizationState || 'authorized');
+  const authorization = assignmentAuthorization(options);
   const opened = signal?.opened?.value === true;
   const practiced = signal?.practiced?.value === true;
-  const handoff: ResourceAssignmentHandoffState = signal?.handoff?.state
-    || options?.handoffState
-    || (opened ? 'handed_off' : 'pending');
+  const handoff = signal?.handoff?.state ?? options?.handoffState ?? 'pending';
 
+  if (authorization !== 'authorized') {
+    return { ...restrictedStatus(authorization), handoff, legacyComplete: opened };
+  }
   if (practiced) {
     return {
       state: 'practiced_self_reported',
@@ -87,7 +99,7 @@ export function describeAssignmentItemStatus(
 }
 
 export function describeAssignmentStatus(
-  task: Pick<ResourceAssignmentFirestoreRecord, 'items' | 'signals' | 'authorizationState' | 'handoffState' | 'withdrawn'>
+  task: Pick<ResourceAssignmentFirestoreRecord, 'items' | 'signals'> & AssignmentOptions
 ): ResourceAssignmentStatusPresentation {
   const items = Array.isArray(task.items) ? task.items : [];
   const signals = task.signals || {};
@@ -96,11 +108,12 @@ export function describeAssignmentStatus(
   const practicedCount = items.filter((item) => signals[item.resourceId]?.practiced?.value === true).length;
   const hasItemHandoff = items.some((item) => signals[item.resourceId]?.handoff?.state === 'handed_off');
   const legacyComplete = totalCount > 0 && openedCount === totalCount;
-  const authorization: ResourceAssignmentAuthorizationState = task.withdrawn
-    ? 'revoked'
-    : (task.authorizationState || 'authorized');
-  const handoff: ResourceAssignmentHandoffState = task.handoffState
-    || (hasItemHandoff || openedCount > 0 ? 'handed_off' : 'pending');
+  const authorization = assignmentAuthorization(task);
+  const handoff = task.handoffState ?? (hasItemHandoff ? 'handed_off' : 'pending');
+
+  if (authorization !== 'authorized') {
+    return { ...restrictedStatus(authorization), handoff, openedCount, practicedCount, totalCount, legacyComplete };
+  }
 
   if (practicedCount > 0) {
     return {
