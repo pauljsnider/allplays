@@ -451,6 +451,7 @@ type ParentScopeLink = ParentScheduleChild & {
   hasMetadata: boolean;
   /** True when the link is present in the fresh Firestore profile. */
   profileBacked: boolean;
+  hasCanonicalKey: boolean;
 };
 
 export type ParentScheduleStaffTeam = {
@@ -3280,13 +3281,13 @@ async function loadPlayers(teamId: string) {
   );
 }
 
-async function loadPlayer({ teamId, playerId, profileBacked }: ParentScopeLink): Promise<Record<string, unknown> | null> {
+async function loadPlayer({ teamId, playerId, hasCanonicalKey }: ParentScopeLink): Promise<Record<string, unknown> | null> {
   return readWithNativeFallback(
     `player ${teamId}/${playerId}`,
     async () => {
       // Resolve a definitive denial before the native REST fallback can mask it.
       const snapshot = await getDoc(doc(db, 'teams', teamId, 'players', playerId))
-        .catch((error: unknown) => handleParentPlayerReadError(error, profileBacked));
+        .catch((error: unknown) => handleParentPlayerReadError(error, hasCanonicalKey));
       if (snapshot === null) return null;
       const player = verifiedParentDocument(snapshot, playerId);
       return player && { ...player, id: playerId };
@@ -3426,17 +3427,19 @@ function collectParentScopeLinks(user: AuthUser, profile: Record<string, unknown
     const playerId = compactString(entry?.playerId || entry?.childId);
     if (teamId && playerId) profileBackedKeys.add(`${teamId}::${playerId}`);
   });
+  const canonicalKeys = new Set<string>();
   getProfileArray(profile, 'parentPlayerKeys').forEach((key) => {
     const parsed = parseParentPlayerKey(key);
-    if (parsed) profileBackedKeys.add(`${parsed.teamId}::${parsed.playerId}`);
+    if (parsed) canonicalKeys.add(`${parsed.teamId}::${parsed.playerId}`);
   });
 
-  const addLink = (link: Omit<ParentScopeLink, 'profileBacked'>) => {
+  const addLink = (link: Omit<ParentScopeLink, 'profileBacked' | 'hasCanonicalKey'>) => {
     const key = `${link.teamId}::${link.playerId}`;
-    const profileBacked = profileBackedKeys.has(key);
+    const hasCanonicalKey = canonicalKeys.has(key);
+    const profileBacked = hasCanonicalKey || profileBackedKeys.has(key);
     const existing = linksByKey.get(key);
     if (!existing) {
-      linksByKey.set(key, { ...link, profileBacked });
+      linksByKey.set(key, { ...link, profileBacked, hasCanonicalKey });
       return;
     }
     linksByKey.set(key, {
@@ -3539,7 +3542,7 @@ async function resolveParentScheduleChildren(
     const linkedPlayers = await mapWithConcurrency(teamLinks, parentSchedulePlayerConcurrency, async (link) => {
       const player = await loadPlayer(link).catch((error) => {
         // The REST fallback can also deny the exact read after an SDK transport failure.
-        if (!link.profileBacked && error?.status === 403 && error?.firestoreStatus === 'PERMISSION_DENIED') return null;
+        if (!link.hasCanonicalKey && error?.status === 403 && error?.firestoreStatus === 'PERMISSION_DENIED') return null;
         isPartial = true;
         logScheduleWarning('Unable to validate parent-linked player.', 'parent-player-scope-load', error, {
           teamId,

@@ -655,6 +655,7 @@ export async function hydrateParentAccessUser(user: AuthUser | null): Promise<Au
 async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
   const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true }) as Record<string, unknown>;
   const profileKeys = getParentScopeLinkKeys(profile);
+  const canonicalKeys = getParentScopeLinkKeys({ parentPlayerKeys: profile.parentPlayerKeys });
   const teamIds = new Set(mergeParentScopeStrings([], profile.parentTeamIds));
   const links = new Map(mergeParentOfLinks(profile.parentOf, user.parentOf).map((link) => [getParentLinkKey(link), link]));
   const legacyLinks = getParentScopeLinkKeys({ parentOf: profile.parentOf });
@@ -688,8 +689,8 @@ async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
     const batch = candidates.slice(i, i + nativeBatchTeamLookupSize);
     const players = await withTimeout(Promise.all(batch.map(({ teamId, playerId, key }) => {
       if (!teams.has(teamId)) return null;
-      const onDenied = (error: unknown) => handleParentPlayerReadError(error, profileKeys.has(key));
-      // A definitive SDK denial for a snapshot-only player needs no fallback.
+      const onDenied = (error: unknown) => handleParentPlayerReadError(error, canonicalKeys.has(key));
+      // A definitive SDK denial without a current canonical key needs no fallback.
       return readParentDocument(['teams', teamId, 'players', playerId], () =>
         readParentPlayer(teamId, playerId).catch(onDenied)
       ).catch(onDenied);

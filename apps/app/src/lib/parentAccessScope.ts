@@ -15,12 +15,11 @@ export async function withParentAccessRetry<T>(read: () => Promise<T>): Promise<
   }
 }
 
-// A private player can become unreadable after unlinking. If the fresh
-// profile also omits that player, the sign-in snapshot proves nothing.
-// Never turn a transient failure or a profile-backed denial into absence.
-export function handleParentPlayerReadError(error: unknown, profileBacked: boolean): null {
+// A legacy or snapshot link alone does not guarantee an exact player read.
+// Never turn a transient failure or a denial for a current canonical key into absence.
+export function handleParentPlayerReadError(error: unknown, hasCanonicalKey: boolean): null {
   const code = (error as { code?: string })?.code;
-  if (!profileBacked && (code === 'permission-denied' || code === 'firestore/permission-denied')) return null;
+  if (!hasCanonicalKey && (code === 'permission-denied' || code === 'firestore/permission-denied')) return null;
   throw error;
 }
 

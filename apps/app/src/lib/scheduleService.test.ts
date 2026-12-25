@@ -875,6 +875,26 @@ describe('parent schedule child scope', () => {
     }
   });
 
+  it('keeps complete scope for a canonical sibling when a legacy profile link is denied', async () => {
+    const profile = {
+      displayName: 'Parent',
+      parentOf: [{ teamId: 'team-1', playerId: 'removed' }, { teamId: 'team-1', playerId: 'kept' }],
+      parentTeamIds: ['team-1'],
+      parentPlayerKeys: ['team-1::kept']
+    };
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false });
+    vi.mocked(getTeam).mockResolvedValue({ id: 'team-1', name: 'Bears', isPublic: true });
+    vi.mocked(getDoc).mockImplementation(async (ref: { path: string }) => {
+      if (ref.path.endsWith('/removed')) throw Object.assign(new Error('Access denied'), { code: 'permission-denied' });
+      return playerSnapshot('kept', { name: 'Sam', active: true });
+    });
+
+    const scope = await loadParentScheduleScope({ ...parentUser, parentOf: [], parentPlayerKeys: [] });
+    expect(scope.isPartial).toBe(false);
+    expect(scope.children.map((child) => child.playerId)).toEqual(['kept']);
+  });
+
   it('accepts a definitive REST denial only for a snapshot-only player', async () => {
     const user = { ...parentUser, parentPlayerKeys: ['team-1::removed'] };
     vi.mocked(getTeam).mockResolvedValue({ id: 'team-1', name: 'Bears' });

@@ -74,9 +74,19 @@ vi.mock('../../../../js/team-visibility.js', () => ({
     isTeamActive: vi.fn((team) => team?.isActive !== false)
 }));
 
-vi.mock('./adapters/legacyParentTools', () => import('@legacy/parent-dashboard-fees.js'));
+const addPendingFamilyMember = vi.hoisted(() => vi.fn());
+vi.mock('./adapters/legacyParentTools', async () => ({
+    ...await import('@legacy/parent-dashboard-fees.js'),
+    db: {},
+    doc: (_db: unknown, ...segments: string[]) => segments.join('/'),
+    getDoc: (path: string) => playerReads(path),
+    readFamilyMembers: async () => [],
+    addPendingFamilyMember
+}));
+vi.mock('./adapters/legacyPlayerDb', () => ({ getPlayerPrivateProfile: async () => null }));
 vi.mock('./adapters/legacyHomeFees', () => ({ listParentTeamFeeRecipients: vi.fn() }));
 
+import { createParentHouseholdMemberInvite, loadParentHouseholdInviteModel } from './parentHouseholdService';
 import { Capacitor } from '@capacitor/core';
 import { loadParentFeesForApp } from './parentFeesService';
 import { normalizeProfilePhoto } from './profilePhotoService';
@@ -784,6 +794,35 @@ describe('hydrateParentAccessUser', () => {
         expect(result).toMatchObject(current);
         expect(profileReads).toHaveBeenCalledTimes(1);
         expect(playerReads).toHaveBeenCalledTimes(2);
+    });
+
+    it('lets Household invite the canonical sibling but not the denied legacy link', async () => {
+        const sibling = { teamId: link.teamId, playerId: 'player-2' };
+        dbMocks.getUserProfile.mockResolvedValue({
+            parentOf: [link, sibling],
+            parentTeamIds: [link.teamId],
+            parentPlayerKeys: ['team-1::player-2']
+        });
+        teamReads.mockResolvedValue(snapshot({ name: 'Bears', isPublic: true }));
+        playerReads.mockImplementation(async (path: string) => {
+            if (path.endsWith('/player-1')) throw Object.assign(new Error('Access denied'), { code: 'permission-denied' });
+            return snapshot({ name: 'Sam', active: true });
+        });
+        addPendingFamilyMember.mockResolvedValue({ code: 'HOUSE123' });
+
+        const model = await loadParentHouseholdInviteModel(user);
+        expect(model.linkedPlayers).toMatchObject([{ ...sibling, playerName: 'Sam' }]);
+        expect(profileReads).toHaveBeenCalledTimes(1);
+
+        const invite = { email: 'caregiver@example.com', relation: 'Caregiver' };
+        await expect(createParentHouseholdMemberInvite(user, { ...invite, playerKey: key }))
+            .rejects.toThrow('Choose a linked player to share.');
+        expect(addPendingFamilyMember).not.toHaveBeenCalled();
+        await expect(createParentHouseholdMemberInvite(user, { ...invite, playerKey: 'team-1::player-2' }))
+            .resolves.toMatchObject({ code: 'HOUSE123' });
+        expect(addPendingFamilyMember).toHaveBeenCalledExactlyOnceWith(
+            user.uid, expect.objectContaining(sibling), { existingMembers: [] }
+        );
     });
 
     it.each([
