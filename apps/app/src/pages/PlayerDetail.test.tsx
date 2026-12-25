@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatShortDate, formatTimeOfDay } from '../lib/datetime';
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -470,7 +471,7 @@ describe('PlayerDetail athlete profile season selection', () => {
     expect(screen.getByRole('button', { name: 'Profile' })).toBeTruthy();
   });
 
-  it('lazy-loads video clips once when the Video Clips report opens', async () => {
+  it('loads highlights on overview and lazy-loads saved clips once', async () => {
     playerServiceMocks.loadParentPlayerVideoClips.mockResolvedValue([
       {
         id: 'clip-1',
@@ -486,17 +487,16 @@ describe('PlayerDetail athlete profile season selection', () => {
     renderPlayerDetail();
 
     await screen.findByText('Sam Player');
-    expect(playerServiceMocks.loadParentPlayerStatsDetail).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Video Clips' })).toBeNull();
     expect(playerServiceMocks.loadParentPlayerVideoClips).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reports' }));
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerStatsDetail).toHaveBeenCalledTimes(1);
       expect(playerServiceMocks.loadParentPlayerStatsDetail).toHaveBeenCalledWith(auth.user, 'team-current', 'player-current');
     });
     expect(playerServiceMocks.loadParentPlayerVideoClips).not.toHaveBeenCalled();
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Video Clips' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Saved Clips' }));
 
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(1);
@@ -505,8 +505,8 @@ describe('PlayerDetail athlete profile season selection', () => {
     expect(await screen.findByText('Fast break finish')).toBeTruthy();
     expect(await screen.findByText('Clip coverage')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Game Stats' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Video Clips' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Saved Clips' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Saved Clips' }));
 
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(1);
@@ -540,13 +540,71 @@ describe('PlayerDetail athlete profile season selection', () => {
     expect(overviewButtons[overviewButtons.length - 1].getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Overview' })[0]);
-    fireEvent.click(screen.getByRole('link', { name: /Clips/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Saved Clips' }));
 
-    expect((await screen.findByRole('button', { name: 'Video Clips' })).getAttribute('aria-pressed')).toBe('true');
+    expect((await screen.findByRole('button', { name: 'Saved Clips' })).getAttribute('aria-expanded')).toBe('true');
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledWith(auth.user, 'team-current', 'player-current');
     });
     expect(await screen.findByText('Fast break finish')).toBeTruthy();
+  });
+
+  it('shows the next few upcoming events and labels a live game in the reports count (#5319)', async () => {
+    const now = Date.now();
+    const practiceEvent = {
+      eventKey: 'team-current-practice-1-player-current',
+      id: 'practice-1',
+      teamId: 'team-current',
+      teamName: 'Current Team',
+      type: 'practice',
+      date: new Date(now + 30 * 60 * 1000),
+      location: 'Main Gym',
+      opponent: 'TBD',
+      childId: 'player-current',
+      childName: 'Sam Player',
+      isDbGame: true,
+      isCancelled: false,
+      assignments: [],
+      openAssignmentCount: 0
+    };
+    const liveGameEvent = {
+      eventKey: 'team-current-game-1-player-current',
+      id: 'game-1',
+      teamId: 'team-current',
+      teamName: 'Current Team',
+      type: 'game',
+      date: new Date(now + 60 * 60 * 1000),
+      location: 'Main Gym',
+      opponent: 'Tigers',
+      childId: 'player-current',
+      childName: 'Sam Player',
+      isDbGame: true,
+      isCancelled: false,
+      liveStatus: 'live',
+      status: 'live',
+      homeScore: 3,
+      awayScore: 0,
+      assignments: [],
+      openAssignmentCount: 0
+    };
+    playerServiceMocks.loadParentPlayerDetail.mockResolvedValue(
+      buildDetailData({
+        events: [practiceEvent, liveGameEvent],
+        nextEvent: practiceEvent,
+        statRows: [{ event: liveGameEvent, stats: { pts: 2 }, isLive: true }]
+      })
+    );
+
+    renderPlayerDetail();
+
+    await screen.findByText('Sam Player');
+
+    // Both upcoming events render: the earlier practice no longer hides the game.
+    const practiceTitle = `Practice · ${formatShortDate(practiceEvent.date)}, ${formatTimeOfDay(practiceEvent.date)}`;
+    expect(screen.getByRole('heading', { name: practiceTitle })).toBeTruthy();
+    expect(screen.getByText('vs. Tigers')).toBeTruthy();
+    expect(screen.getByText('Live')).toBeTruthy();
+    expect(screen.getByText('1 recent games · 1 live')).toBeTruthy();
   });
 
   it('renders lazy-loaded season summary ranks totals and player event rows', async () => {
@@ -592,6 +650,8 @@ describe('PlayerDetail athlete profile season selection', () => {
               period: 'Q4',
               clock: '1:22',
               description: 'Sam made layup',
+              highlightRole: 'Scorer',
+              replay: Promise.resolve({ play: '/overlay?actionMode=play', share: '/overlay?actionMode=clip' }),
               timestampMs: 1772388000000
             }
           ]
@@ -622,7 +682,16 @@ describe('PlayerDetail athlete profile season selection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Game Events' }));
     expect(await screen.findByText('Event volume')).toBeTruthy();
     expect(await screen.findByText('Sam made layup')).toBeTruthy();
+    expect(screen.getByText('Scoring Highlights')).toBeTruthy();
+    expect(await screen.findAllByRole('button', { name: 'Share clip' })).toHaveLength(2);
+    for (const link of screen.getAllByRole('link', { name: 'Jump to replay' })) {
+      expect(link.getAttribute('href')).toBe('/overlay?actionMode=play');
+    }
     expect(await screen.findByText('PTS · 2')).toBeTruthy();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Overview' })[0]);
+    expect((await screen.findByRole('link', { name: /Play Basket vs. Owls/ })).getAttribute('href')).toBe('/overlay?actionMode=play');
+    expect(screen.getByRole('button', { name: 'Saved Clips' })).toBeTruthy();
+    expect(playerServiceMocks.loadParentPlayerStatsDetail).toHaveBeenCalledTimes(1);
   });
 
   it('shows retry evidence instead of a no-events claim when Diamond replay stays incomplete', async () => {
@@ -880,8 +949,7 @@ describe('PlayerDetail athlete profile season selection', () => {
     renderPlayerDetailWithRouteSwitcher();
 
     await screen.findByText('Sam Player');
-    fireEvent.click(screen.getByRole('button', { name: 'Reports' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Video Clips' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Saved Clips' }));
 
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(1);
@@ -894,8 +962,7 @@ describe('PlayerDetail athlete profile season selection', () => {
     expect(playerServiceMocks.loadParentPlayerDetail).toHaveBeenLastCalledWith(auth.user, 'team-next', 'player-next');
     expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reports' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Video Clips' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Saved Clips' }));
 
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(2);
@@ -992,16 +1059,15 @@ describe('PlayerDetail athlete profile season selection', () => {
     renderPlayerDetail();
 
     await screen.findByText('Sam Player');
-    fireEvent.click(screen.getByRole('button', { name: 'Reports' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Video Clips' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Saved Clips' }));
 
     expect(await screen.findByText('Clip network failed.')).toBeTruthy();
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(1);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Game Stats' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Video Clips' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Saved Clips' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Saved Clips' }));
 
     await waitFor(() => {
       expect(playerServiceMocks.loadParentPlayerVideoClips).toHaveBeenCalledTimes(1);
@@ -2300,6 +2366,99 @@ describe('PlayerDetail staff roster editing', () => {
         removePhoto: false
       });
     });
+  });
+
+  it('can restore the original jersey number while the previous post-save refresh is pending (#5311)', async () => {
+    const staffDetail = buildDetailData({
+      access: {
+        isLinkedParent: false,
+        isTeamStaff: true,
+        canEditRosterDetails: true,
+        canEditCustomRosterFields: false
+      }
+    });
+    const firstRefresh = createDeferred<ReturnType<typeof buildDetailData>>();
+    playerServiceMocks.loadParentPlayerStatsDetail.mockResolvedValue({ statRows: [], gameEventRows: [] });
+    const secondRefresh = createDeferred<ReturnType<typeof buildDetailData>>();
+    playerServiceMocks.loadParentPlayerDetail
+      .mockResolvedValueOnce(staffDetail)
+      .mockReturnValueOnce(firstRefresh.promise)
+      .mockReturnValueOnce(secondRefresh.promise);
+    playerServiceMocks.saveStaffPlayerRosterDetails.mockImplementation(async ({ currentPlayer, number }) =>
+      currentPlayer.number === number ? { updatedFields: [] } : { updatedFields: ['number'], payload: { number } }
+    );
+
+    renderPlayerDetail();
+
+    await screen.findByText('Sam Player');
+    fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
+    const jerseyNumber = await screen.findByLabelText('Jersey number');
+    fireEvent.change(jerseyNumber, { target: { value: '44' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
+
+    await waitFor(() => expect(playerServiceMocks.loadParentPlayerDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('#44 · Current Team')).toBeTruthy();
+    expect(screen.getByText('Roster details saved.')).toBeTruthy();
+    fireEvent.change(jerseyNumber, { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
+
+    await waitFor(() =>
+      expect(playerServiceMocks.saveStaffPlayerRosterDetails).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ currentPlayer: expect.objectContaining({ number: '44' }), number: '12' })
+      )
+    );
+    expect(await screen.findByText('Roster details saved.')).toBeTruthy();
+    expect(screen.getByText('#12 · Current Team')).toBeTruthy();
+
+    await act(async () => {
+      firstRefresh.resolve({ ...staffDetail, player: { ...staffDetail.player, number: '44' } });
+    });
+    expect(screen.getByText('#12 · Current Team')).toBeTruthy();
+
+    await act(async () => {
+      secondRefresh.resolve(staffDetail);
+    });
+  });
+
+  it('preserves an unsaved jersey edit when the post-rename refresh catches up', async () => {
+    const staffDetail = buildDetailData({
+      access: {
+        isLinkedParent: false,
+        isTeamStaff: true,
+        canEditRosterDetails: true,
+        canEditCustomRosterFields: false
+      }
+    });
+    const refresh = createDeferred<ReturnType<typeof buildDetailData>>();
+    playerServiceMocks.loadParentPlayerDetail.mockResolvedValueOnce(staffDetail).mockReturnValueOnce(refresh.promise);
+    playerServiceMocks.loadParentPlayerStatsDetail.mockResolvedValue({ statRows: [], gameEventRows: [] });
+    playerServiceMocks.saveStaffPlayerRosterDetails.mockResolvedValueOnce({
+      updatedFields: ['name'],
+      payload: { name: 'Samuel Player' }
+    });
+
+    renderPlayerDetail();
+
+    await screen.findByText('Sam Player');
+    fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
+    fireEvent.change(await screen.findByLabelText('Player name'), { target: { value: 'Samuel Player' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
+
+    await screen.findByText('Roster details saved.');
+    expect(screen.getByRole('heading', { name: 'Samuel Player' })).toBeInTheDocument();
+    expect(playerServiceMocks.loadParentPlayerDetail).toHaveBeenCalledTimes(2);
+    fireEvent.change(screen.getByLabelText('Jersey number'), { target: { value: '44' } });
+
+    await act(async () => {
+      refresh.resolve({
+        ...staffDetail,
+        child: { ...staffDetail.child, playerName: 'Samuel Player' },
+        player: { ...staffDetail.player, name: 'Samuel Player' }
+      });
+    });
+
+    expect(screen.getByLabelText('Jersey number')).toHaveValue('44');
   });
 
   it('keeps coachOf-only staff out of the roster editor', async () => {
