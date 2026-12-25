@@ -5,8 +5,10 @@ const { createFirestoreFixedWindowRateLimitReservation } = require('./rate-limit
 
 const PARENT_INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const PARENT_INVITE_RATE_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
-const PARENT_INVITE_SENDER_MAX_INVITES = 10;
-const PARENT_INVITE_RECIPIENT_MAX_INVITES = 3;
+// Two contacts for each of 20 players, up to two full rosters per sender.
+const PARENT_INVITE_SENDER_MAX_INVITES = 40;
+const PARENT_INVITE_GLOBAL_SENDER_MAX_INVITES = 80;
+const PARENT_INVITE_RECIPIENT_MAX_INVITES = 5;
 const INVITE_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const INVITE_CODE_MAX_ATTEMPTS = 10;
 
@@ -136,13 +138,29 @@ function createParentInviteHandler({
   createInviteCode = createDefaultInviteCode,
   rateLimitCollectionName = 'parentInviteRateLimits',
   rateLimitWindowMs = PARENT_INVITE_RATE_LIMIT_WINDOW_MS,
-  senderMaxInvites = PARENT_INVITE_SENDER_MAX_INVITES,
+  senderMaxInvites,
+  globalSenderMaxInvites,
   recipientMaxInvites = PARENT_INVITE_RECIPIENT_MAX_INVITES
 }) {
   const configuredWindowMs = parsePositiveInteger(
     rateLimitWindowMs,
     PARENT_INVITE_RATE_LIMIT_WINDOW_MS
   );
+
+  const prepareLimit = (maxRequests) => createFirestoreFixedWindowRateLimitReservation({
+    firestore,
+    collectionName: rateLimitCollectionName,
+    windowMs: configuredWindowMs,
+    maxRequests
+  });
+  const prepareTeamSender = prepareLimit(parsePositiveInteger(senderMaxInvites, PARENT_INVITE_SENDER_MAX_INVITES));
+  // An explicit pre-existing sender override was global. Preserve it unless
+  // the deployment provides a separate cross-team ceiling.
+  const prepareGlobalSender = prepareLimit(parsePositiveInteger(
+    globalSenderMaxInvites,
+    parsePositiveInteger(senderMaxInvites, PARENT_INVITE_GLOBAL_SENDER_MAX_INVITES)
+  ));
+  const prepareRecipient = prepareLimit(parsePositiveInteger(recipientMaxInvites, PARENT_INVITE_RECIPIENT_MAX_INVITES));
 
   return async function createParentInvite(data = {}, context = {}) {
     const callerUid = String(context.auth?.uid || '').trim();
@@ -168,21 +186,6 @@ function createParentInviteHandler({
     if (idempotencyKey.length > 256) {
       throw new HttpsError('invalid-argument', 'Parent invite idempotency key is too long.');
     }
-
-    const prepareSenderReservation = createFirestoreFixedWindowRateLimitReservation({
-      firestore,
-      collectionName: rateLimitCollectionName,
-      windowMs: configuredWindowMs,
-      maxRequests: parsePositiveInteger(senderMaxInvites, PARENT_INVITE_SENDER_MAX_INVITES)
-    });
-    const prepareRecipientReservation = email
-      ? createFirestoreFixedWindowRateLimitReservation({
-          firestore,
-          collectionName: rateLimitCollectionName,
-          windowMs: configuredWindowMs,
-          maxRequests: parsePositiveInteger(recipientMaxInvites, PARENT_INVITE_RECIPIENT_MAX_INVITES)
-        })
-      : null;
 
     const userRef = firestore.doc(`users/${callerUid}`);
     const teamRef = firestore.doc(`teams/${teamId}`);
@@ -286,20 +289,18 @@ function createParentInviteHandler({
         });
       }
 
-      const senderReservation = prepareSenderReservation(`sender\n${callerUid}`, nowMillis);
-      const recipientReservation = prepareRecipientReservation?.(`recipient\n${email}`, nowMillis) || null;
-      const senderLimitSnap = await transaction.get(senderReservation.ref);
-      const recipientLimitSnap = recipientReservation
-        ? await transaction.get(recipientReservation.ref)
-        : null;
-      const senderDecision = senderReservation.evaluate(senderLimitSnap);
-      const recipientDecision = recipientReservation?.evaluate(recipientLimitSnap) || null;
-      if (!senderDecision.allowed || (recipientDecision && !recipientDecision.allowed)) {
-        const retryAfterSeconds = Math.max(
-          ...[senderDecision, recipientDecision]
-            .filter((decision) => decision && !decision.allowed)
-            .map((decision) => decision.retryAfterSeconds)
-        );
+      // Keep the original sender key so active windows survive deployment.
+      const reservations = [
+        prepareGlobalSender(`sender\n${callerUid}`, nowMillis),
+        prepareTeamSender(`team-sender\n${callerUid}\n${teamId}`, nowMillis)
+      ];
+      if (email) reservations.push(prepareRecipient(`recipient\n${email}`, nowMillis));
+      const decisions = await Promise.all(reservations.map(async (reservation) =>
+        reservation.evaluate(await transaction.get(reservation.ref))
+      ));
+      const denied = decisions.filter((decision) => !decision.allowed);
+      if (denied.length) {
+        const retryAfterSeconds = Math.max(...denied.map((decision) => decision.retryAfterSeconds));
         throw new HttpsError(
           'resource-exhausted',
           'Too many parent invites. Please wait and try again.',
@@ -337,8 +338,7 @@ function createParentInviteHandler({
         usedBy: null,
         usedAt: null
       };
-      senderReservation.commit(transaction, senderDecision);
-      if (recipientReservation) recipientReservation.commit(transaction, recipientDecision);
+      reservations.forEach((reservation, index) => reservation.commit(transaction, decisions[index]));
       transaction.create(inviteRef, invite);
       transaction.set(idempotencyRef, {
         accessCode: code,

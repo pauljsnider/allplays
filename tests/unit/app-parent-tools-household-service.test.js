@@ -77,6 +77,9 @@ vi.mock('../../apps/app/src/lib/authService.ts', () => ({
     getNativeAuthIdToken: vi.fn()
 }));
 vi.mock('../../apps/app/src/lib/scheduleService.ts', () => ({ loadParentSchedule: vi.fn() }));
+vi.mock('../../apps/app/src/lib/profileService.ts', () => ({
+    hydrateParentAccessUser: vi.fn(async (user) => user)
+}));
 
 import {
     createParentHouseholdMemberInvite,
