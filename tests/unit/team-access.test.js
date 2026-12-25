@@ -102,13 +102,16 @@ describe('team access helpers', () => {
     });
   });
 
-  it('grants limited stream access to selected streaming volunteers without full access', () => {
+  it('grants limited stream access to verified selected streaming volunteers without full access and denies unverified emails (#5028)', () => {
     const team = { ...TEAM, streamAccessMode: 'selected_volunteers', streamVolunteerEmails: [' Video@Example.com '] };
     const game = { id: 'game-1', status: 'scheduled' };
 
-    expect(hasStreamTeamAccess({ uid: 'u5', email: 'video@example.com' }, team, game)).toBe(true);
-    expect(hasFullTeamAccess({ uid: 'u5', email: 'video@example.com' }, team)).toBe(false);
-    expect(getTeamAccessInfo({ uid: 'u5', email: 'video@example.com' }, team, { game })).toEqual({
+    expect(hasStreamTeamAccess({ uid: 'u5', email: 'video@example.com', emailVerified: true }, team, game)).toBe(true);
+    expect(hasStreamTeamAccess({ uid: 'u5', email: 'video@example.com', emailVerified: false }, team, game)).toBe(false);
+    expect(hasStreamTeamAccess({ uid: 'u5', email: 'video@example.com' }, team, game)).toBe(false);
+    expect(hasStreamTeamAccess({ uid: 'u5', email: 'video@example.com', emailVerified: false }, team)).toBe(false);
+    expect(hasFullTeamAccess({ uid: 'u5', email: 'video@example.com', emailVerified: true }, team)).toBe(false);
+    expect(getTeamAccessInfo({ uid: 'u5', email: 'video@example.com', emailVerified: true }, team, { game })).toEqual({
       hasAccess: true,
       accessLevel: 'stream',
       exitUrl: 'team.html#teamId=team-1'

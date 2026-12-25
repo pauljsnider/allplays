@@ -26,6 +26,8 @@ import {
   Zap
 } from 'lucide-react';
 import { AvatarImage } from '../components/AvatarImage';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { TeamBanner } from '../components/TeamBanner';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { TeamDetailPageSkeleton } from '../components/PageSkeletons';
 import { DetailLoadErrorState } from '../components/DetailLoadErrorState';
@@ -34,8 +36,8 @@ import { isRetryableAppServiceError, toAppServiceError, type AppServiceError } f
 import { useAppAsyncOperation } from '../lib/useAsyncOperation';
 import { getEventDetailPath } from '../lib/homeLogic';
 import { createStaffRsvpReminderPreviewLoader, loadParentSchedule, sendStaffRsvpReminder, type StaffRsvpReminderSendResult } from '../lib/scheduleService';
-import type { ParentScheduleEvent, StaffRsvpReminderPreview } from '../lib/scheduleLogic';
-import { loadParentTeamDetail, loadParentTeamDetailBootstrap, loadTeamDetailInsights, loadTeamDetailSponsors, loadTeamRosterParentInvites, loadTeamStaffPermissions, loadTeamTrackingAdmin, type TeamDetailEvent, type TeamDetailModel, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../lib/teamDetailService';
+import { getScheduleTitle, type ParentScheduleEvent, type StaffRsvpReminderPreview } from '../lib/scheduleLogic';
+import { loadParentTeamDetail, loadParentTeamDetailBootstrap, loadTeamDetailInsights, loadTeamDetailSponsors, loadTeamRosterParentInvites, loadTeamStaffPermissions, loadTeamTrackingAdmin, type TeamDetailEvent, type TeamDetailModel, type TeamDetailStatTrackerConfig, type TeamRosterParentInviteSummary, type TeamTrackingAdminItem } from '../lib/teamDetailService';
 import { useViewLoadTimer } from '../lib/viewLoadTiming';
 import { buildTeamDetailNavigation, type TeamNavigationItem, type TeamNavigationSection } from '../lib/teamNavigation';
 import type { AuthState } from '../lib/types';
@@ -44,7 +46,8 @@ import { usePremiumFeatureAccess } from '../lib/usePremiumFeatureAccess';
 import { useRefreshOnResume } from '../lib/useRefreshOnResume';
 import { loadInsightsTab } from './team-detail/insightsTabLoader';
 import { loadMoreTab } from './team-detail/moreTabLoader';
-import { loadRosterTab } from './team-detail/rosterTabLoader';
+import { getLoadedRosterTab, loadRosterTab } from './team-detail/rosterTabLoader';
+import TeamVideos from './team-detail/TeamVideos';
 
 type TeamTab = 'overview' | 'schedule' | 'roster' | 'insights' | 'more';
 
@@ -108,6 +111,12 @@ function scheduleTeamTabScrollPositionReset() {
 
 export function TeamDetail({ auth }: { auth: AuthState }) {
   const { teamId = '' } = useParams();
+  // Never render data held by a previous team or signed-in account.
+  return <TeamDetailSession key={JSON.stringify([teamId, auth.user?.uid])} auth={auth} />;
+}
+
+function TeamDetailSession({ auth }: { auth: AuthState }) {
+  const { teamId = '' } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
   const authUserId = auth.user?.uid || '';
@@ -138,7 +147,7 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
   const [rosterTabRetryVersion, setRosterTabRetryVersion] = useState(0);
   const LazyRosterTab = useMemo(() => {
     void rosterTabRetryVersion;
-    return lazy(loadRosterTab);
+    return getLoadedRosterTab() ?? lazy(loadRosterTab);
   }, [rosterTabRetryVersion]);
   const [insightsTabRetryVersion, setInsightsTabRetryVersion] = useState(0);
   const LazyInsightsTab = useMemo(() => {
@@ -292,11 +301,14 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
       setLoading(true);
       setError(null);
       try {
-        // The bootstrap restores the overview schedule below so the Schedule tab
-        // has fallback rows while the targeted load runs. The overview load is
-        // bounded by the optional-calendar timeout and falls back to null, so it
-        // can delay but never block roster/navigation (#5318).
-        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current);
+        const nextModel = await loadParentTeamDetailBootstrap(teamId, authUserRef.current, {
+          onOverviewReady: (base, events) => {
+            if (cancelled) return;
+            // Keep #5318 fallback rows only for this bootstrap. A newer full
+            // model owns its own events, while sponsors and permissions can merge.
+            setModel((current) => current?.team === base.team ? { ...current, ...events } : current);
+          }
+        });
         if (!cancelled) {
           setModel(nextModel);
           setDetailCollectionsLoaded(false);
@@ -787,6 +799,9 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
           schedulePartial={authoritativeSchedulePartial}
         />
       ) : null}
+      {model.team.id === teamId && (
+        <TeamVideos key={JSON.stringify([authUserId, teamId, reloadVersion])} teamId={teamId} active={activeTab === 'overview'} />
+      )}
       {activeTab === 'schedule' ? (
         <ScheduleTab
           model={model}
@@ -831,19 +846,39 @@ export function TeamDetail({ auth }: { auth: AuthState }) {
 
 function TeamHero({ model, upcomingCount }: { model: TeamDetailModel; upcomingCount: number | null }) {
   const { team } = model;
+  const initials = (
+    <div className="flex h-full w-full items-center justify-center bg-[linear-gradient(135deg,#111827_0%,#4338ca_50%,#047857_100%)]">
+      <span className="text-5xl font-black text-white">{getInitials(team.name)}</span>
+    </div>
+  );
   return (
     <section className="app-card overflow-hidden">
-      <div className="relative h-32 bg-gray-950 sm:h-44">
-        {team.photoUrl ? (
-          <AvatarImage src={team.photoUrl} alt={`${team.name} team photo`} decoding="async" className="h-full w-full object-cover opacity-90" fallback={<div className="flex h-full w-full items-center justify-center bg-[linear-gradient(135deg,#111827_0%,#4338ca_50%,#047857_100%)]"><span className="text-5xl font-black text-white">{getInitials(team.name)}</span></div>} />
-        ) : (
-          <div className="flex h-full w-full items-center justify-center bg-[linear-gradient(135deg,#111827_0%,#4338ca_50%,#047857_100%)]">
-            <span className="text-5xl font-black text-white">{getInitials(team.name)}</span>
+      <TeamBanner src={team.bannerUrl} name={team.name} />
+      <div className="relative bg-gray-950">
+        {!team.bannerUrl && (
+          <div className="absolute inset-0">
+            {team.photoUrl ? (
+              <AvatarImage
+                src={team.photoUrl}
+                alt={`${team.name} team photo`} decoding="async"
+                className="h-full w-full object-cover opacity-90"
+                fallback={initials}
+              />
+            ) : initials}
+            <div className="absolute inset-0 bg-gradient-to-t from-gray-950/75 via-gray-950/10 to-transparent" />
           </div>
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-gray-950/75 via-gray-950/10 to-transparent" />
-        <div className="absolute bottom-3 left-3 right-3 flex items-end justify-between gap-3 text-white">
-          <div className="min-w-0">
+        <div className={`relative flex items-end justify-between gap-3 p-3 text-white ${team.bannerUrl ? '' : 'min-h-32 sm:min-h-44'}`}>
+          {team.bannerUrl && team.photoUrl ? (
+            <AvatarImage
+              src={team.photoUrl}
+              alt={`${team.name} logo`}
+              decoding="async"
+              className="h-14 w-14 flex-none self-center rounded-xl bg-white object-contain p-1"
+              fallback={null}
+            />
+          ) : null}
+          <div className="min-w-0 flex-1">
             <div className="text-xs font-black uppercase tracking-[0.06em] text-white/75">Team</div>
             <h1 className="mt-1 truncate text-2xl font-black leading-tight">{team.name}</h1>
             <div className="mt-1 flex flex-wrap gap-1.5">
@@ -881,7 +916,7 @@ function OverviewTab({
   schedulePartial?: boolean;
 }) {
   const nextEventValue = nextEvent
-    ? formatEventDate(nextEvent.date)
+    ? formatNextEventWhen(nextEvent.date)
     : scheduleLoading
       ? 'Checking schedule…'
       : scheduleError
@@ -1147,8 +1182,9 @@ export function buildTeamSchedulePreviewEvents(
   modelEvents: TeamDetailEvent[],
   teamId: string,
   now = Date.now(),
-  options: { includeModelOnlyEvents?: boolean } = {}
+  options: { includeModelOnlyEvents?: boolean; statTrackerConfigs?: Array<Pick<TeamDetailStatTrackerConfig, 'id' | 'name' | 'baseType' | 'isBasketball'>> } = {}
 ) {
+  const configsById = new Map((options.statTrackerConfigs || []).map((config) => [config.id, config]));
   const modelEventsByIdentity = new Map(
     modelEvents.map((event) => [`${event.id}:${event.date.getTime()}`, event])
   );
@@ -1159,11 +1195,15 @@ export function buildTeamSchedulePreviewEvents(
     const identity = teamScheduleEventIdentity(scheduleEvent);
     if (uniqueEvents.has(identity)) continue;
     const existingEvent = modelEventsByIdentity.get(`${scheduleEvent.id}:${scheduleEvent.date.getTime()}`);
+    const statTrackerConfigId = scheduleEvent.statTrackerConfigId?.trim() || existingEvent?.statTrackerConfigId || '';
+    const statTrackerConfig = resolveSchedulePreviewTrackerConfig(statTrackerConfigId, existingEvent, configsById);
     uniqueEvents.set(identity, {
       id: scheduleEvent.id,
       isDbGame: scheduleEvent.isDbGame,
       type: scheduleEvent.type,
-      title: scheduleEvent.title?.trim() || (scheduleEvent.type === 'practice' ? 'Practice' : `vs. ${scheduleEvent.opponent?.trim() || 'TBD'}`),
+      title: scheduleEvent.type === 'practice'
+        ? getScheduleTitle(scheduleEvent)
+        : scheduleEvent.title?.trim() || `vs. ${scheduleEvent.opponent?.trim() || 'TBD'}`,
       date: scheduleEvent.date,
       location: scheduleEvent.location?.trim() || 'TBD',
       locationDetail: scheduleEvent.locationDetail?.trim() || existingEvent?.locationDetail || null,
@@ -1179,11 +1219,8 @@ export function buildTeamSchedulePreviewEvents(
       awayScore: scheduleEvent.awayScore ?? null,
       isCancelled: scheduleEvent.isCancelled,
       sourceLabel: scheduleEvent.sourceLabel?.trim() || existingEvent?.sourceLabel || null,
-      statTrackerConfigId: scheduleEvent.statTrackerConfigId?.trim() || existingEvent?.statTrackerConfigId || '',
-      statTrackerConfigLabel: existingEvent?.statTrackerConfigLabel || 'No config assigned',
-      statTrackerConfigBaseType: existingEvent?.statTrackerConfigBaseType || '',
-      statTrackerConfigExists: existingEvent?.statTrackerConfigExists || false,
-      statTrackerConfigIsBasketball: existingEvent?.statTrackerConfigIsBasketball || false
+      statTrackerConfigId,
+      ...statTrackerConfig
     });
   }
 
@@ -1200,11 +1237,38 @@ export function buildTeamSchedulePreviewEvents(
     .sort((a, b) => a.date.getTime() - b.date.getTime())
     .slice(0, 8);
   const recent = events
-    .filter((event) => event.status.toLowerCase() === 'completed' || (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < now))
+    .filter((event) => event.type === 'game' && (event.status.toLowerCase() === 'completed' ||
+      (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < now)))
     .sort((a, b) => b.date.getTime() - a.date.getTime())
     .slice(0, 3);
 
   return [...upcoming, ...recent];
+}
+
+// The schedule row must agree with the game itself about its tracker config (#5367). A game that
+// is newer than the team model has no model event to copy the label from, so resolve it from the
+// config ID instead of falling back to "No config assigned".
+function resolveSchedulePreviewTrackerConfig(
+  statTrackerConfigId: string,
+  existingEvent: TeamDetailEvent | undefined,
+  configsById: Map<string, Pick<TeamDetailStatTrackerConfig, 'id' | 'name' | 'baseType' | 'isBasketball'>>
+): Pick<TeamDetailEvent, 'statTrackerConfigLabel' | 'statTrackerConfigBaseType' | 'statTrackerConfigExists' | 'statTrackerConfigIsBasketball'> {
+  if (!statTrackerConfigId) {
+    return { statTrackerConfigLabel: 'No config assigned', statTrackerConfigBaseType: '', statTrackerConfigExists: false, statTrackerConfigIsBasketball: false };
+  }
+  const config = configsById.get(statTrackerConfigId);
+  if (config) {
+    return { statTrackerConfigLabel: config.name || 'Tracker config assigned', statTrackerConfigBaseType: config.baseType || '', statTrackerConfigExists: true, statTrackerConfigIsBasketball: config.isBasketball === true };
+  }
+  if (existingEvent?.statTrackerConfigId === statTrackerConfigId && existingEvent.statTrackerConfigLabel) {
+    return {
+      statTrackerConfigLabel: existingEvent.statTrackerConfigLabel,
+      statTrackerConfigBaseType: existingEvent.statTrackerConfigBaseType || '',
+      statTrackerConfigExists: existingEvent.statTrackerConfigExists || false,
+      statTrackerConfigIsBasketball: existingEvent.statTrackerConfigIsBasketball || false
+    };
+  }
+  return { statTrackerConfigLabel: 'Tracker config assigned', statTrackerConfigBaseType: '', statTrackerConfigExists: false, statTrackerConfigIsBasketball: false };
 }
 
 function isUpcomingTeamDetailEvent(event: TeamDetailEvent, now = Date.now()) {
@@ -1257,9 +1321,10 @@ function ScheduleTab({
   const events = useMemo(
     () =>
       buildTeamSchedulePreviewEvents(authoritativeEvents || [], modelEvents, model.team.id, Date.now(), {
-        includeModelOnlyEvents: authoritativeEvents === null || schedulePartial
+        includeModelOnlyEvents: authoritativeEvents === null || schedulePartial,
+        statTrackerConfigs: model.statTrackerConfigs
       }),
-    [authoritativeEvents, model.team.id, modelEvents, schedulePartial]
+    [authoritativeEvents, model.statTrackerConfigs, model.team.id, modelEvents, schedulePartial]
   );
   const reminderPreviewLoader = useMemo(() => createStaffRsvpReminderPreviewLoader(), []);
 
@@ -1402,7 +1467,7 @@ function TeamEventRow({ event, model, auth, reminderPreviewLoader, onOpenStatTra
             ) : null}
             {model.canManageTeam && event.type === 'game' ? <TeamEventStatConfigSummary event={event} onOpenStatTrackerConfigs={onOpenStatTrackerConfigs} /> : null}
           </div>
-          {event.homeScore !== null && event.awayScore !== null ? <div className="text-sm font-black text-gray-950">{event.homeScore}-{event.awayScore}</div> : null}
+          {event.type === 'game' && event.homeScore !== null && event.awayScore !== null ? <div className="text-sm font-black text-gray-950">{event.homeScore}-{event.awayScore}</div> : null}
           <ChevronRight className="h-4 w-4 flex-none text-gray-300" aria-hidden="true" />
         </Link>
       </div>
@@ -1436,6 +1501,7 @@ function TeamEventStatConfigSummary({ event, onOpenStatTrackerConfigs }: { event
 function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: { event: TeamDetailEvent; model: TeamDetailModel; auth: AuthState; reminderPreviewLoader: ReturnType<typeof createStaffRsvpReminderPreviewLoader> }) {
   const [preview, setPreview] = useState<StaffRsvpReminderPreview | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [confirmReminder, setConfirmReminder] = useState(false);
   const { loading, error: previewError, clearError: clearPreviewError, run: runPreviewOperation } = useAppAsyncOperation();
   const { loading: sending, error: sendError, clearError: clearSendError, run: runSendOperation } = useAppAsyncOperation();
   const [revealed, setRevealed] = useState(false);
@@ -1445,6 +1511,7 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
   useEffect(() => {
     setPreview(null);
     setStatus(null);
+    setConfirmReminder(false);
     clearPreviewError();
     clearSendError();
     setRevealed(false);
@@ -1474,7 +1541,7 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
       <div className="mt-3 flex justify-start">
         <button type="button" className="secondary-button !min-h-9 px-3 text-xs" onClick={loadPreview}>
           <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-          Review reminder
+          Review RSVP reminder
         </button>
       </div>
     );
@@ -1512,8 +1579,6 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
   const sendReminder = async () => {
     const user = auth.user;
     if (!user || sending) return;
-    const confirmed = window.confirm(`Send an RSVP reminder to ${preview.missingPlayerCount} no-response ${preview.missingPlayerCount === 1 ? 'player' : 'players'}? ${preview.eligibleEmailCount} eligible parent/guardian ${preview.eligibleEmailCount === 1 ? 'email' : 'emails'} will be targeted.`);
-    if (!confirmed) return;
     clearPreviewError();
     setStatus(null);
     await runSendOperation(
@@ -1529,18 +1594,29 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
   };
 
   return (
-    <div className="mt-3 rounded-xl border border-primary-200 bg-primary-50 p-3">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="text-xs font-semibold leading-5 text-gray-600">
-          <span className="font-black text-gray-950">Staff RSVP reminder</span> · {preview.missingPlayerCount} no-response {preview.missingPlayerCount === 1 ? 'player' : 'players'}.
+    <>
+      <div className="mt-3 rounded-xl border border-primary-200 bg-primary-50 p-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="text-xs font-semibold leading-5 text-gray-600">
+            <span className="font-black text-gray-950">Staff RSVP reminder</span> · {preview.missingPlayerCount} no-response {preview.missingPlayerCount === 1 ? 'player' : 'players'}.
+          </div>
+          <button type="button" className="primary-button min-h-9 flex-none px-3 text-xs" disabled={sending || loading} onClick={() => setConfirmReminder(true)}>
+            {sending ? 'Sending…' : `Send reminder (${preview.missingPlayerCount})`}
+          </button>
         </div>
-        <button type="button" className="primary-button min-h-9 flex-none px-3 text-xs" disabled={sending || loading} onClick={sendReminder}>
-          {sending ? 'Sending…' : `Send reminder (${preview.missingPlayerCount})`}
-        </button>
+        {status ? <div className="mt-2 text-xs font-bold text-emerald-700">{status}</div> : null}
+        {sendError ? <div className="mt-2 text-xs font-bold text-rose-700">{sendError.message}</div> : null}
       </div>
-      {status ? <div className="mt-2 text-xs font-bold text-emerald-700">{status}</div> : null}
-      {sendError ? <div className="mt-2 text-xs font-bold text-rose-700">{sendError.message}</div> : null}
-    </div>
+      {confirmReminder ? (
+        <ConfirmDialog
+          title="Send RSVP reminder?"
+          message={`Send an RSVP reminder to ${preview.missingPlayerCount} no-response ${preview.missingPlayerCount === 1 ? 'player' : 'players'}? ${preview.eligibleEmailCount} eligible parent/guardian ${preview.eligibleEmailCount === 1 ? 'email' : 'emails'} will be targeted.`}
+          confirmLabel="Send reminder"
+          onConfirm={() => void sendReminder()}
+          onClose={() => setConfirmReminder(false)}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -1677,6 +1753,11 @@ function cleanStandingsCell(value: unknown) {
 
 function formatEventDate(date: Date) {
   return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+// Parents plan around the start time, so the Next event card shows it alongside the date (#5394).
+export function formatNextEventWhen(date: Date) {
+  return `${formatEventDate(date)} · ${date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`;
 }
 
 function getInitials(name: string) {

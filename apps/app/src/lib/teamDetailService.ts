@@ -1,3 +1,5 @@
+import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
+import { readParentPlayer, readParentTeam, readParentRoster } from './adapters/parentAccessDb';
 import {
   addTeamAdminEmail,
   applyRosterCsvImportOperations,
@@ -67,7 +69,9 @@ import {
   validateRosterProfileValues,
   where
 } from './adapters/legacyTeamDetail';
+import { isTeamActive, type TeamVisibilityRecord } from './adapters/legacyTeamVisibility';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
+import { clearAppDataCache, publicTeamsListingCachePrefix } from './appDataCache';
 import {
   aggregateCoverageAwareSeasonStats,
   aggregateCoverageAwareTeamStats,
@@ -97,9 +101,17 @@ import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
 import { isNativeRuntime as isNativeAppRuntime } from './nativeRuntime';
 import { loadProfileDocument } from './profileService';
+import {
+  getParentScopeLinkKeys,
+  isActiveParentPlayer,
+  mergeParentAccessUser,
+  parseParentPlayerKey,
+  playerListsParent,
+  withParentAccessRetry
+} from './parentAccessScope';
 import { listNativeFirestoreCollectionPages } from './nativeFirestoreListPager';
 import { normalizeOptionalHttpUrl, parseTeamLivestreamInput } from './teamLinks';
-import type { ParentScheduleEvent } from './scheduleLogic';
+import { normalizePracticeTitle, type ParentScheduleEvent } from './scheduleLogic';
 import type { AuthUser } from './types';
 
 const primaryDataTimeoutMs = 5000;
@@ -464,6 +476,7 @@ export type TeamDetailModel = {
     name: string;
     sport: string;
     photoUrl: string | null;
+    bannerUrl?: string | null;
     description: string;
     zip: string;
     isPublic: boolean;
@@ -577,10 +590,16 @@ type TeamDetailBaseSnapshot = {
   configsLoaded: boolean;
 };
 
+type WebAuthSession = NonNullable<typeof firebaseAuth.currentUser>;
+
+function requireCurrentTeamSession(session: WebAuthSession) {
+  if (firebaseAuth.currentUser !== session) throw new Error('Team detail sign-in changed.');
+}
+
 type FirestoreDocument = Record<string, any> & { id: string };
 
 const teamDetailBaseSnapshotCache = new Map<string, TeamDetailBaseSnapshot>();
-const teamDetailInsightsCache = new Map<string, Promise<TeamDetailInsightsPayload>>();
+const teamDetailInsightsCache = new Map<string, { user: AuthUser | null; session: WebAuthSession | null; request: Promise<TeamDetailInsightsPayload> }>();
 const privilegedTeamPlayersCache = new Map<string, Promise<any[]>>();
 type RelevantTeamMembersCacheEntry = {
   inviteStateKey: string;
@@ -602,7 +621,7 @@ export function __resetTeamDetailBaseSnapshotCacheForTests() {
   relevantTeamMembersCache.clear();
 }
 
-function invalidateTeamDetailBaseSnapshotCache(teamId: string) {
+export function invalidateTeamDetailBaseSnapshotCache(teamId: string) {
   const normalizedTeamId = cleanString(teamId);
   teamDetailBaseSnapshotCache.delete(normalizedTeamId);
   for (const cacheKey of teamDetailInsightsCache.keys()) {
@@ -668,18 +687,17 @@ function cacheTeamDetailBaseSnapshot(snapshot: TeamDetailBaseSnapshot) {
 
 async function loadTeamDetailBaseSnapshot(
   teamId: string,
-  options: { includeGamesAndConfigs?: boolean } = {}
-): Promise<TeamDetailBaseSnapshot> {
+  options: { includeGamesAndConfigs?: boolean; user?: AuthUser | null } = {}
+): Promise<TeamDetailBaseSnapshot & { accessUser: AuthUser | null; recoverySession?: WebAuthSession }> {
   const normalizedTeamId = cleanString(teamId);
   const includeGamesAndConfigs = options.includeGamesAndConfigs !== false;
   const cachedSnapshot = teamDetailBaseSnapshotCache.get(normalizedTeamId);
-  if (cachedSnapshot?.team && (!includeGamesAndConfigs || (cachedSnapshot.gamesLoaded === true && cachedSnapshot.configsLoaded === true))) {
-    return cachedSnapshot;
+  if (!options.user?.uid && cachedSnapshot?.team && (!includeGamesAndConfigs || (cachedSnapshot.gamesLoaded && cachedSnapshot.configsLoaded))) {
+    return { ...cachedSnapshot, accessUser: null };
   }
 
-  const [team, players, games, configs] = await Promise.all([
-    cachedSnapshot?.team ? Promise.resolve(cachedSnapshot.team) : loadTeamDocument(normalizedTeamId),
-    cachedSnapshot?.players ? Promise.resolve(cachedSnapshot.players) : loadTeamPlayers(normalizedTeamId),
+  const [{ team, players, accessUser, linkedPlayersOnly, recoverySession }, games, configs] = await Promise.all([
+    loadTeamDetailRoster(normalizedTeamId, options.user, cachedSnapshot),
     includeGamesAndConfigs
       ? cachedSnapshot?.gamesLoaded
         ? Promise.resolve(cachedSnapshot.games)
@@ -701,16 +719,28 @@ async function loadTeamDetailBaseSnapshot(
     gamesLoaded: includeGamesAndConfigs ? true : cachedSnapshot?.gamesLoaded === true,
     configsLoaded: includeGamesAndConfigs ? true : cachedSnapshot?.configsLoaded === true
   };
-  cacheTeamDetailBaseSnapshot(snapshot);
-  return snapshot;
+  // This team-only cache cannot hold scoped, private or recovered data.
+  if (recoverySession) requireCurrentTeamSession(recoverySession);
+  if (!linkedPlayersOnly && !recoverySession && team && (isNativeRuntime() || team.isPublic !== false)) {
+    cacheTeamDetailBaseSnapshot(snapshot);
+  }
+  // Caller-specific access must never enter the shared team cache.
+  return { ...snapshot, accessUser, recoverySession };
+}
+
+export async function loadTeamScorePreviews(teamId: string, isCurrent: () => boolean) {
+  const { team, games, configs } = await loadTeamDetailBaseSnapshot(teamId);
+  if (!isCurrent()) return [];
+  const { getTeamScorePreviews } = await import('./adapters/legacyPlayerReplay');
+  return getTeamScorePreviews({ teamId, team, games: games.filter(game => !isDiamondV2Game(game)), configs, isCurrent });
 }
 
 function getFirestoreBaseUrl() {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(getProjectId())}/databases/(default)/documents`;
 }
 
-async function getNativeHeaders(requestUrl: string, forceRefresh = false) {
-  const token = await getNativeAuthIdToken(forceRefresh);
+async function getNativeHeaders(requestUrl: string, forceRefresh = false, session?: WebAuthSession) {
+  const token = session ? await session.getIdToken(forceRefresh) : await getNativeAuthIdToken(forceRefresh);
   if (!token) throw new Error('Native auth token is unavailable.');
   return getPrimaryAppCheckHeaders(
     {
@@ -721,27 +751,32 @@ async function getNativeHeaders(requestUrl: string, forceRefresh = false) {
   );
 }
 
-async function nativeFirestoreRequest(path: string, init: RequestInit = {}) {
+async function nativeFirestoreRequest(path: string, init: RequestInit = {}, session?: WebAuthSession) {
   const url = `${getFirestoreBaseUrl()}${path}`;
   const runRequest = async () => {
     const method = String(init.method || 'GET').toUpperCase();
     const isReadOnly = method === 'GET' || path.includes(':runQuery');
-    const execute = async (forceRefresh: boolean) =>
-      withTimeout(
+    const execute = async (forceRefresh: boolean) => {
+      if (session) requireCurrentTeamSession(session);
+      const headers = await getNativeHeaders(url, forceRefresh, session);
+      if (session) requireCurrentTeamSession(session);
+      return withTimeout(
         fetch(url, {
           ...init,
           headers: {
-            ...(await getNativeHeaders(url, forceRefresh)),
+            ...headers,
             ...(init.headers || {})
           }
         }),
         'Firestore REST request'
       );
+    };
     let response = await execute(!isReadOnly);
     if (response.status === 401) {
       response = await execute(true);
     }
-    const payload = await response.json().catch(() => ({}));
+    const payload = session && response.ok ? await response.json() : await response.json().catch(() => ({}));
+    if (session) requireCurrentTeamSession(session);
     if (!response.ok) {
       const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`) as Error & { status?: number };
       error.status = response.status;
@@ -749,7 +784,7 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}) {
     }
     return payload;
   };
-  return shouldDedupNativeRestRequest(path, init)
+  return !session && shouldDedupNativeRestRequest(path, init)
     ? loadDedupedNativeRestRequest(getNativeRestDedupKey(url, init), runRequest)
     : runRequest();
 }
@@ -893,12 +928,37 @@ async function writeWithNativeFallback<T>(label: string, primary: () => Promise<
   }
 }
 
-async function loadTeamDocument(teamId: string) {
+async function loadTeamDocument(teamId: string, verifyParentAccess = false) {
   return readWithNativeFallback(
     `team ${teamId}`,
-    () => Promise.resolve(getTeam(teamId, { includeInactive: true })),
+    () => verifyParentAccess ? readParentTeam(teamId) : Promise.resolve(getTeam(teamId, { includeInactive: true })),
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}`)
   );
+}
+
+/**
+ * Returns the watchable URL for a team's configured live stream (YouTube or
+ * Twitch), or null when no stream is configured. Reads only the team
+ * document, reusing the team-detail base-snapshot cache when the team page
+ * already loaded it, so the game detail page can surface the stream without
+ * loading the full team detail model (#5248). Failures resolve to null so a
+ * stream read can never block the event page.
+ */
+export async function loadTeamStreamUrl(teamId: string): Promise<string | null> {
+  const normalizedTeamId = cleanString(teamId);
+  if (!normalizedTeamId) return null;
+  try {
+    const cachedTeam = teamDetailBaseSnapshotCache.get(normalizedTeamId)?.team;
+    const team = cachedTeam || (await loadTeamDocument(normalizedTeamId));
+    return getStreamUrl(team);
+  } catch (error) {
+    logger.warn('Unable to load team stream URL.', {
+      operation: 'team-stream-url-load',
+      teamId: normalizedTeamId,
+      error
+    });
+    return null;
+  }
 }
 
 async function recoverAuthoritativeManagedTeam(teamId: string, user: AuthUser | null, team: Record<string, any> | null) {
@@ -921,16 +981,70 @@ async function recoverAuthoritativeManagedTeam(teamId: string, user: AuthUser | 
   if (!authoritativeTeam || !hasFullTeamAccess(user, authoritativeTeam)) return team;
 
   const cachedSnapshot = teamDetailBaseSnapshotCache.get(cleanString(teamId));
-  if (cachedSnapshot) {
+  if (cachedSnapshot && authoritativeTeam.isPublic !== false) {
     cacheTeamDetailBaseSnapshot({ ...cachedSnapshot, team: authoritativeTeam });
   }
   return authoritativeTeam;
 }
 
-async function loadTeamPlayers(teamId: string) {
+// Recovered authority uses no HTTP cache or cross-session REST coalescing.
+async function recoverDeniedManagedRoster(teamId: string, user: AuthUser, session: WebAuthSession) {
+  const path = `teams/${teamId}`;
+  if (!teamId || teamId.includes('/') || teamId === '.' || teamId === '..') return null;
+  const prefix = `projects/${getProjectId()}/databases/(default)/documents/`;
+  const request = (url: string) =>
+    withTimeout(nativeFirestoreRequest(url, { cache: 'no-store' }, session), 'Private team recovery');
+  function exactDocument(value: any, path: string): FirestoreDocument {
+    if (value?.name !== prefix + path || !value.fields || typeof value.fields !== 'object' || Array.isArray(value.fields)) {
+      throw new Error('Invalid private team recovery document.');
+    }
+    return { ...decodeFirestoreFields(value.fields), id: path.split('/').pop()! };
+  }
+  const encodedTeamPath = `teams/${encodeURIComponent(teamId)}`;
+  const [teamRecord, profileRecord] = await Promise.all([
+    request(`/${encodedTeamPath}`),
+    request(`/users/${encodeURIComponent(session.uid)}`)
+  ]);
+  const team = exactDocument(teamRecord, path);
+  const profile = exactDocument(profileRecord, `users/${session.uid}`);
+  const manager = {
+    ...user,
+    email: session.emailVerified ? session.email || '' : '',
+    emailVerified: session.emailVerified,
+    isAdmin: profile.isAdmin === true
+  };
+  if (!hasFullTeamAccess(manager, team)) return null;
+
+  const playerPath = `${path}/players/`;
+  const seenPlayers = new Set<string>();
+  const players = await listNativeFirestoreCollectionPages(`${encodedTeamPath}/players`, async (pagePath) => {
+    const page = await request(pagePath);
+    if (!page || typeof page !== 'object' || Array.isArray(page) ||
+        Object.keys(page).some((key) => key !== 'documents' && key !== 'nextPageToken') ||
+        ('documents' in page && !Array.isArray(page.documents)) ||
+        ('nextPageToken' in page && typeof page.nextPageToken !== 'string')) {
+      throw new Error('Invalid private roster page.');
+    }
+    return {
+      nextPageToken: page.nextPageToken,
+      documents: (page.documents || []).map((row: any) => {
+        const playerId = typeof row?.name === 'string' && row.name.startsWith(prefix + playerPath)
+          ? row.name.slice((prefix + playerPath).length)
+          : '';
+        if (!playerId || playerId.includes('/') || seenPlayers.has(playerId)) throw new Error('Invalid private roster player.');
+        seenPlayers.add(playerId);
+        return exactDocument(row, playerPath + playerId);
+      })
+    };
+  });
+  requireCurrentTeamSession(session);
+  return { team, players, manager, profile };
+}
+
+async function loadTeamPlayers(teamId: string, verifyParentAccess = false) {
   return readWithNativeFallback(
     `team players ${teamId}`,
-    () => Promise.resolve(getPlayers(teamId, { includeInactive: true })),
+    () => verifyParentAccess ? readParentRoster(teamId) : Promise.resolve(getPlayers(teamId, { includeInactive: true })),
     async () => {
       const documents = await listNativeFirestoreCollectionPages(`teams/${encodeURIComponent(teamId)}/players`, nativeFirestoreRequest);
       return documents.map((document: any) => decodeFirestoreDocument(document)).filter(Boolean) as FirestoreDocument[];
@@ -959,12 +1073,23 @@ async function loadPrivateTeamPlayersViaRest(teamId: string, publicPlayers: any[
   );
 }
 
-async function loadPrivilegedTeamPlayers(teamId: string, user: AuthUser | null, team: any, publicPlayers: any[]) {
+async function loadPrivilegedTeamPlayers(
+  teamId: string, user: AuthUser | null, team: any, publicPlayers: any[], session?: WebAuthSession
+) {
   if (!hasFullTeamAccess(user, team)) return publicPlayers;
 
   const normalizedTeamId = cleanString(teamId);
   const actorId = cleanString(user?.uid);
   if (!normalizedTeamId || !actorId) return publicPlayers;
+
+  if (session) {
+    requireCurrentTeamSession(session);
+    const players = await withTimeout(getPlayersWithPrivateRosterContacts(normalizedTeamId, {
+      includeInactive: true, players: publicPlayers
+    }), 'Private roster contacts');
+    requireCurrentTeamSession(session);
+    return players;
+  }
 
   const cacheKey = `${normalizedTeamId}::${actorId}`;
   const cachedPlayers = privilegedTeamPlayersCache.get(cacheKey);
@@ -1388,6 +1513,12 @@ export async function revokeTeamAdminAccessForApp(teamId: string, email: string,
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
 }
 
+function parentInviteEmailVerificationError() {
+  return Object.assign(new Error('Verify your email before creating a parent invite.'), {
+    code: 'parent-invite-verification-required'
+  });
+}
+
 export async function createRosterParentInviteForApp(
   teamId: string,
   user: AuthUser | null,
@@ -1403,6 +1534,9 @@ export async function createRosterParentInviteForApp(
   if (!normalizedPlayerId) throw new Error('Player ID is required.');
   if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     throw new Error('Enter a valid parent email address.');
+  }
+  if (user?.emailVerified === false) {
+    throw parentInviteEmailVerificationError();
   }
 
   const { team } = await loadTeamDetailBaseSnapshot(normalizedTeamId);
@@ -1420,6 +1554,9 @@ export async function createRosterParentInviteForApp(
     const errorCode = cleanString(error?.code).replace(/^functions\//, '');
     if (errorCode === 'resource-exhausted') {
       throw new Error('Too many parent invites. Please wait and try again. No email was sent.');
+    }
+    if (errorCode === 'failed-precondition' && /verify your email/i.test(cleanString(error?.message))) {
+      throw parentInviteEmailVerificationError();
     }
     throw error;
   }
@@ -2032,6 +2169,7 @@ export async function updateTeamSettingsForApp(teamId: string, user: AuthUser | 
   }
 
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  clearAppDataCache(publicTeamsListingCachePrefix);
 }
 
 function normalizeDiamondCompatibleTeamSport(value: unknown) {
@@ -3063,17 +3201,18 @@ export async function loadParentTeamDetail(
     team: loadedTeam,
     players: publicPlayers,
     games,
-    configs
-  } = await loadTeamDetailBaseSnapshot(teamId, { includeGamesAndConfigs: true });
-  const team = await recoverAuthoritativeManagedTeam(teamId, user, loadedTeam);
+    configs,
+    accessUser,
+    recoverySession
+  } = await loadTeamDetailBaseSnapshot(teamId, { includeGamesAndConfigs: true, user });
+  const team = recoverySession ? loadedTeam : await recoverAuthoritativeManagedTeam(teamId, user, loadedTeam);
 
   if (!team) throw new Error('Team not found.');
 
-  const players = await loadPrivilegedTeamPlayers(teamId, user, team, publicPlayers);
+  const players = await loadPrivilegedTeamPlayers(teamId, recoverySession ? accessUser : user, team, publicPlayers, recoverySession);
 
-  const accessUser = await hydrateTeamDetailAccessUser(user, teamId, players);
   const requestManagerStats = hasFullTeamAccess(accessUser, team);
-  const linkedPlayerIds = getLinkedPlayerIds(accessUser, teamId, players);
+  const linkedPlayerIds = getLinkedPlayerIds(accessUser, teamId, team, publicPlayers);
   const normalizedSeasonPlayers = normalizePlayers(players, linkedPlayerIds);
   const completedGames = (Array.isArray(games) ? games : []).filter(isCompletedGame);
   const completedGameIds = completedGames.map((game: any) => cleanString(game.id || game.gameId)).filter(Boolean);
@@ -3128,6 +3267,7 @@ export async function loadParentTeamDetail(
     return null;
   });
 
+  if (recoverySession) requireCurrentTeamSession(recoverySession);
   return buildTeamDetailModel({
     teamId,
     team,
@@ -3158,32 +3298,33 @@ async function loadTeamDetailOverviewSchedule(teamId: string, teamName: string, 
   return withTimeout(loadTeamOverviewSchedule(teamId, teamName, user), 'Optional team calendar', optionalCalendarTimeoutMs);
 }
 
-export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUser | null, options: { includeOverviewSchedule?: boolean } = {}): Promise<TeamDetailModel> {
-  const { team: loadedTeam, players: publicPlayers } = await loadTeamDetailBaseSnapshot(teamId, { includeGamesAndConfigs: false });
-  const team = await recoverAuthoritativeManagedTeam(teamId, user, loadedTeam);
+type OverviewEvents = Pick<TeamDetailModel, 'upcomingEvents' | 'recentResults' | 'nextEvent'>;
+
+export async function loadParentTeamDetailBootstrap(
+  teamId: string,
+  user: AuthUser | null,
+  options: {
+    includeOverviewSchedule?: boolean;
+    onOverviewReady?: (base: TeamDetailModel, events: OverviewEvents) => void;
+  } = {}
+): Promise<TeamDetailModel> {
+  const { team: loadedTeam, players: publicPlayers, accessUser, recoverySession } = await loadTeamDetailBaseSnapshot(teamId, {
+    includeGamesAndConfigs: false,
+    user
+  });
+  const team = recoverySession ? loadedTeam : await recoverAuthoritativeManagedTeam(teamId, user, loadedTeam);
 
   if (!team) throw new Error('Team not found.');
 
-  const players = await loadPrivilegedTeamPlayers(teamId, user, team, publicPlayers);
+  const players = await loadPrivilegedTeamPlayers(teamId, recoverySession ? accessUser : user, team, publicPlayers, recoverySession);
 
-  const accessUser = await hydrateTeamDetailAccessUser(user, teamId, players);
-  const linkedPlayerIds = getLinkedPlayerIds(accessUser, teamId, players);
-  const overviewSchedule = options.includeOverviewSchedule === false ? null : await loadTeamDetailOverviewSchedule(teamId, cleanString(team?.name) || teamId, accessUser).catch((error) => {
-    logger.warn('Unable to merge imported calendar events into team overview.', {
-      operation: 'team-overview-schedule-load',
-      teamId,
-      error
-    });
-    return null;
-  });
-
-  return buildTeamDetailModel({
+  const linkedPlayerIds = getLinkedPlayerIds(accessUser, teamId, team, publicPlayers);
+  const model = buildTeamDetailModel({
     teamId,
     team,
     players,
     games: [],
     configs: [],
-    scheduleEvents: accessUser?.uid && overviewSchedule ? overviewSchedule : undefined,
     user: accessUser,
     linkedPlayerIds,
     seasonStatsByPlayerId: {},
@@ -3193,6 +3334,33 @@ export async function loadParentTeamDetailBootstrap(teamId: string, user: AuthUs
     includeStaffPermissions: false,
     includeInsights: false
   });
+  if (options.includeOverviewSchedule === false || !accessUser?.uid) return model;
+
+  const overview = loadTeamDetailOverviewSchedule(teamId, model.team.name, accessUser)
+    .then((rows): OverviewEvents | null => {
+      if (!rows) return null;
+      const { upcoming, recent } = normalizeEvents(mergeTeamScheduleSources([], rows));
+      return { upcomingEvents: upcoming, recentResults: recent, nextEvent: upcoming[0] || null };
+    })
+    .catch((error) => {
+      logger.warn('Unable to merge imported calendar events into team overview.', {
+        operation: 'team-overview-schedule-load',
+        teamId,
+        error
+      });
+      return null;
+    });
+
+  const { onOverviewReady } = options;
+  if (onOverviewReady) {
+    void overview.then((events) => {
+      if (events && (!recoverySession || firebaseAuth.currentUser === recoverySession)) onOverviewReady(model, events);
+    });
+    return model;
+  }
+  const events = await overview;
+  if (recoverySession) requireCurrentTeamSession(recoverySession);
+  return { ...model, ...events };
 }
 
 export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): Promise<TeamDetailInsightsPayload> {
@@ -3206,17 +3374,18 @@ export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): P
     teamDetailBaseSnapshotCache.delete(normalizedTeamId);
     teamDetailInsightsCache.delete(cacheKey);
   }
+  const session = !isNativeRuntime() ? firebaseAuth.currentUser ?? null : null;
   const cached = teamDetailInsightsCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached && cached.user === user && cached.session === session) return cached.request;
 
   const request = (async () => {
-    const { team, players, games, configs } = await loadTeamDetailBaseSnapshot(normalizedTeamId);
+    const { team, players, games, configs, accessUser, recoverySession } = await loadTeamDetailBaseSnapshot(normalizedTeamId, { user });
 
     if (!team) throw new Error('Team not found.');
 
-    const requestManagerStats = hasFullTeamAccess(user, team);
+    const requestManagerStats = hasFullTeamAccess(accessUser, team);
 
-    const linkedPlayerIds = getLinkedPlayerIds(user, normalizedTeamId, players);
+    const linkedPlayerIds = getLinkedPlayerIds(accessUser, normalizedTeamId, team, players);
     const seasonLabels = listSeasonLabels(games);
     const currentYearLabel = String(new Date().getFullYear());
     const seasonLabel = seasonLabels.includes(currentYearLabel) ? currentYearLabel : seasonLabels[0] || currentYearLabel;
@@ -3445,6 +3614,7 @@ export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): P
         : Promise.resolve([])
     ]);
 
+    if (recoverySession) requireCurrentTeamSession(recoverySession);
     return {
       leaderboards: buildLeaderboards(
         leaderboardConfigs,
@@ -3458,7 +3628,7 @@ export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): P
       teamAnalytics: buildTeamAnalytics(games, seasonLabel)
     };
   })();
-  teamDetailInsightsCache.set(cacheKey, request);
+  teamDetailInsightsCache.set(cacheKey, { user, session, request });
   request
     .then((value) => {
       const containsPrivateRequest = value.rosterStatistics.seasons.some(
@@ -3469,13 +3639,14 @@ export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): P
         value.rosterStatistics.seasons.some((season: TeamDetailRosterStatisticsTable) =>
           ['partial', 'unavailable'].includes(String(season.diamond?.publicStatsStatus || ''))
         );
-      if ((containsPrivateRequest || containsIncompletePublicRead) && teamDetailInsightsCache.get(cacheKey) === request) {
+      // Signed-in tracking access can change without a new auth session. Deduplicate only concurrent requests.
+      if ((user?.uid || containsPrivateRequest || containsIncompletePublicRead) && teamDetailInsightsCache.get(cacheKey)?.request === request) {
         teamDetailInsightsCache.delete(cacheKey);
       }
     })
     .catch(() => undefined);
   request.catch(() => {
-    if (teamDetailInsightsCache.get(cacheKey) === request) teamDetailInsightsCache.delete(cacheKey);
+    if (teamDetailInsightsCache.get(cacheKey)?.request === request) teamDetailInsightsCache.delete(cacheKey);
   });
   return request;
 }
@@ -3655,7 +3826,7 @@ export function buildTeamDetailModel({
   leaderboardConfigs,
   leaderboardPlayers,
   user = null,
-  linkedPlayerIds = getLinkedPlayerIds(user, teamId, players),
+  linkedPlayerIds = getLinkedPlayerIds(user, teamId, team, players),
   seasonStatsByPlayerId = {},
   trackingItems = [],
   trackingStatuses = [],
@@ -3725,6 +3896,7 @@ export function buildTeamDetailModel({
       name: cleanString(team?.name) || 'Team',
       sport: cleanString(team?.sport) || 'Sport not set',
       photoUrl: getFirstUrl(team?.photoUrl, team?.teamPhotoUrl, team?.logoUrl, team?.imageUrl),
+      bannerUrl: getTeamBannerUrl(team?.bannerUrl),
       description: cleanString(team?.description),
       zip: cleanString(team?.zip),
       isPublic: team?.isPublic !== false,
@@ -4246,7 +4418,9 @@ function normalizeEvents(games: any[], configById: Map<string, TeamDetailStatTra
       return {
         id: cleanString(game?.id || game?.gameId),
         type,
-        title: cleanString(game?.title) || (type === 'practice' ? 'Practice' : `vs. ${cleanString(game?.opponent) || 'TBD'}`),
+        title: type === 'practice'
+          ? normalizePracticeTitle(game?.title, date)
+          : cleanString(game?.title) || `vs. ${cleanString(game?.opponent) || 'TBD'}`,
         date,
         location: cleanString(game?.location) || 'TBD',
         locationDetail: cleanString(game?.locationDetail) || null,
@@ -4258,8 +4432,8 @@ function normalizeEvents(games: any[], configById: Map<string, TeamDetailStatTra
         isPublic: game?.isPublic === true || game?.public === true,
         shareable: game?.shareable === true || game?.isShareable === true,
         publicCalendar: game?.publicCalendar === true,
-        homeScore: toNullableNumber(game?.homeScore),
-        awayScore: toNullableNumber(game?.awayScore),
+        homeScore: type === 'game' ? toNullableNumber(game?.homeScore) : null,
+        awayScore: type === 'game' ? toNullableNumber(game?.awayScore) : null,
         isCancelled: game?.isCancelled === true || cleanString(game?.status).toLowerCase() === 'cancelled',
         isDbGame: game?.isDbGame !== false,
         sourceLabel: cleanString(game?.sourceLabel) || null,
@@ -4281,8 +4455,8 @@ function normalizeEvents(games: any[], configById: Map<string, TeamDetailStatTra
     recent: events
       .filter(
         (event) =>
-          event.status.toLowerCase() === 'completed' ||
-          (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < Date.now())
+          event.type === 'game' && (event.status.toLowerCase() === 'completed' ||
+            (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < Date.now()))
       )
       .sort((a, b) => b.date.getTime() - a.date.getTime())
   };
@@ -4480,56 +4654,152 @@ function buildTrackingSummaries(
     });
 }
 
-function getLinkedPlayerIds(user: AuthUser | null, teamId: string, players: any[]) {
+function getLinkedPlayerIds(
+  user: (AuthUser & { playerOf?: Record<string, unknown>[]; playerKeys?: string[] }) | null,
+  teamId: string,
+  team: TeamVisibilityRecord,
+  players: Record<string, unknown>[]
+) {
+  if (!user?.uid || !isTeamActive(team)) return [];
   const ids = new Set<string>();
   const normalizedTeamId = cleanString(teamId);
-  const addLink = (link: any) => {
+  const addLink = (link: Record<string, unknown>) => {
     const linkedTeamId = cleanString(link?.teamId || link?.teamID || link?.team_id || link?.team);
     const playerId = cleanString(link?.playerId || link?.playerID || link?.player_id || link?.childId || link?.childID || link?.child_id);
     if (linkedTeamId === normalizedTeamId && playerId) {
       ids.add(playerId);
     }
   };
-  (Array.isArray(user?.parentOf) ? user?.parentOf : []).forEach(addLink);
-  (Array.isArray((user as any)?.playerOf) ? (user as any).playerOf : []).forEach(addLink);
-  (Array.isArray(user?.parentPlayerKeys) ? user.parentPlayerKeys : [])
-    .map((key: string) => String(key || '').split('::'))
-    .filter(([linkedTeamId, playerId]: string[]) => linkedTeamId === normalizedTeamId && playerId)
-    .forEach(([, playerId]: string[]) => ids.add(playerId));
-  (Array.isArray((user as any)?.playerKeys) ? (user as any).playerKeys : [])
-    .map((key: string) => String(key || '').split('::'))
-    .filter(([linkedTeamId, playerId]: string[]) => linkedTeamId === normalizedTeamId && playerId)
-    .forEach(([, playerId]: string[]) => ids.add(playerId));
-  (Array.isArray(players) ? players : [])
-    .filter((player) => cleanString(player?.userId || player?.authUid || player?.accountUserId) === user?.uid)
-    .forEach((player) => ids.add(cleanString(player.id || player.playerId)));
-  return Array.from(ids);
-}
-
-async function hydrateTeamDetailAccessUser(user: AuthUser | null, teamId: string, players: any[]): Promise<AuthUser | null> {
-  if (!user?.uid) return user;
-  if (getLinkedPlayerIds(user, teamId, players).length > 0) return user;
-  const profile = await loadProfileDocument(user.uid).catch(() => null);
-  if (!profile) return user;
-  return {
-    ...user,
-    parentOf: mergeAccessArray(user.parentOf, (profile as any).parentOf),
-    parentTeamIds: mergeAccessArray(user.parentTeamIds, (profile as any).parentTeamIds),
-    parentPlayerKeys: mergeAccessArray(user.parentPlayerKeys, (profile as any).parentPlayerKeys),
-    coachOf: mergeAccessArray(user.coachOf, (profile as any).coachOf)
-  };
-}
-
-function mergeAccessArray<T>(userValues: T[] | undefined, profileValues: unknown): T[] {
-  const merged = [...(Array.isArray(userValues) ? userValues : [])];
-  if (Array.isArray(profileValues)) {
-    profileValues.forEach((value) => {
-      if (!merged.some((current) => JSON.stringify(current) === JSON.stringify(value))) {
-        merged.push(value as T);
-      }
-    });
+  if (Array.isArray(user.parentOf)) user.parentOf.forEach(addLink);
+  if (Array.isArray(user.playerOf)) user.playerOf.forEach(addLink);
+  for (const keys of [user.parentPlayerKeys, user.playerKeys]) {
+    if (!Array.isArray(keys)) continue;
+    for (const key of keys) {
+      const parsed = parseParentPlayerKey(key);
+      if (parsed?.teamId === normalizedTeamId) ids.add(parsed.playerId);
+    }
   }
-  return merged;
+  // Tracking reads happen before the UI filters the roster. Restrict the read itself.
+  const active = new Set<string>();
+  for (const player of players) {
+    if (!isActiveParentPlayer(player)) continue;
+    const id = cleanString(player.id || player.playerId);
+    if (!id) continue;
+    active.add(id);
+    if (cleanString(player.userId || player.authUid || player.accountUserId) === user.uid) ids.add(id);
+  }
+  return [...ids].filter((id) => active.has(id));
+}
+
+function isRosterPermissionDenied(error: unknown) {
+  const { code, status } = (error ?? {}) as { code?: string; status?: number };
+  return code === 'permission-denied' || code === 'firestore/permission-denied' || status === 403;
+}
+
+async function loadLinkedTeamPlayers(
+  teamId: string,
+  user: AuthUser,
+  profile: Record<string, unknown>,
+  profileKeys: ReadonlySet<string>,
+  snapshotKeys: ReadonlySet<string>
+) {
+  const canonicalKeys = getParentScopeLinkKeys({ parentPlayerKeys: profile.parentPlayerKeys });
+  const players = await Promise.all([...new Set([...profileKeys, ...snapshotKeys])].map(async (key) => {
+    const link = parseParentPlayerKey(key);
+    if (link?.teamId !== teamId) return null;
+    const { playerId } = link;
+    const onDenied = (error: unknown) => {
+      if (!canonicalKeys.has(key) && isRosterPermissionDenied(error)) return null;
+      throw error;
+    };
+    const player = await readWithNativeFallback(
+      `linked player ${teamId}/${playerId}`,
+      () => readParentPlayer(teamId, playerId).catch(onDenied),
+      async () => {
+        const doc = await nativeGetDocument(`teams/${encodeURIComponent(teamId)}/players/${encodeURIComponent(playerId)}`);
+        if (doc && doc.id !== playerId) throw new Error('Unexpected linked player document.');
+        return doc;
+      }
+    ).catch(onDenied);
+    if (!isActiveParentPlayer(player) || (!profileKeys.has(key) && !playerListsParent(player, user.uid))) return null;
+    return { ...player, id: playerId };
+  }));
+  return players.filter((player) => player !== null);
+}
+
+async function loadTeamDetailRoster(
+  teamId: string, user: AuthUser | null | undefined, cached?: TeamDetailBaseSnapshot
+): Promise<{ team: any; players: any[]; accessUser: AuthUser | null; linkedPlayersOnly: boolean; recoverySession?: WebAuthSession }> {
+  const readRoster = async (reuse?: TeamDetailBaseSnapshot, verifyParentAccess = false) => {
+    const [team, players] = await Promise.all([
+      reuse?.team || loadTeamDocument(teamId, verifyParentAccess),
+      reuse?.players || loadTeamPlayers(teamId, verifyParentAccess)
+    ]);
+    return { team, players };
+  };
+  if (!user?.uid) return { ...(await readRoster(cached)), accessUser: null, linkedPlayersOnly: false };
+
+  const session = !isNativeRuntime() && firebaseAuth.currentUser?.uid === user.uid ? firebaseAuth.currentUser : undefined;
+  return withParentAccessRetry(async () => {
+    if (session) requireCurrentTeamSession(session);
+    const profileRead: Promise<Record<string, unknown>> = loadProfileDocument(user.uid, { verifyParentAccess: true });
+    const snapshotKeys = getParentScopeLinkKeys(user);
+    const forTeam = (key: string) => key.startsWith(`${teamId}::`);
+    // A previously linked parent needs fresh records even on a cold load.
+    // For other users check the profile for a link created since sign-in.
+    const needsParentRoster = (value: AuthUser | Record<string, unknown>) =>
+      (Array.isArray(value.parentTeamIds) && value.parentTeamIds.includes(teamId)) || [...getParentScopeLinkKeys(value)].some(forTeam);
+    const verify = needsParentRoster(user) || needsParentRoster(await profileRead);
+    const refresh = cached && verify;
+    const reuse = refresh ? undefined : cached;
+    const profile = await profileRead;
+    const profileKeys = getParentScopeLinkKeys(profile);
+    const [teamResult, rosterResult] = await Promise.allSettled([
+      reuse?.team || loadTeamDocument(teamId, verify),
+      reuse?.players || loadTeamPlayers(teamId, verify)
+    ]);
+    if (session) requireCurrentTeamSession(session);
+    if (teamResult.status === 'rejected') throw teamResult.reason;
+    const team = teamResult.value;
+
+    let players: any[];
+    const linkedPlayersOnly = rosterResult.status === 'rejected';
+    if (rosterResult.status === 'fulfilled') {
+      players = rosterResult.value;
+    } else {
+      const error = rosterResult.reason;
+      if (!isRosterPermissionDenied(error)) throw error;
+      if (session && !team) {
+        const recovered = await recoverDeniedManagedRoster(teamId, user, session);
+        if (recovered) {
+          return {
+            team: recovered.team,
+            players: recovered.players,
+            accessUser: mergeParentAccessUser(recovered.manager, recovered.profile),
+            linkedPlayersOnly: false,
+            recoverySession: session
+          };
+        }
+      }
+      if (!verify || !team || hasFullTeamAccess(user, team)) throw error;
+      // Player rules can allow exact reads even though the collection read is denied.
+      players = isTeamActive(team) ? await loadLinkedTeamPlayers(teamId, user, profile, profileKeys, snapshotKeys) : [];
+    }
+    if (session) requireCurrentTeamSession(session);
+    if (refresh) privilegedTeamPlayersCache.delete(`${teamId}::${user.uid}`);
+
+    const validatedSnapshotLinkKeys = new Set<string>();
+    if (team && isTeamActive(team)) {
+      for (const player of players) {
+        const key = `${teamId}::${cleanString(player?.id || player?.playerId)}`;
+        if (snapshotKeys.has(key) && !profileKeys.has(key) && playerListsParent(player, user.uid)) validatedSnapshotLinkKeys.add(key);
+      }
+    }
+    const merged = mergeParentAccessUser(user, profile, { validatedSnapshotLinkKeys });
+    // The private calendar callable checks explicit team IDs even for a reciprocal player link.
+    const parentTeamIds = Array.isArray(profile.parentTeamIds) ? profile.parentTeamIds : [];
+    return { team, players, accessUser: merged && { ...merged, parentTeamIds }, linkedPlayersOnly };
+  });
 }
 
 function normalizeSponsorList(sponsors: any[]): TeamDetailSponsor[] {

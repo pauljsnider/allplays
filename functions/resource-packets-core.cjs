@@ -304,11 +304,49 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     const playerId = id(input.playerId);
     await family(tx, scope.profile, principal, teamId, playerId);
     if (input.assignmentId) {
-      const task = await tx.get(ref(teamId, 'tasks', taskId(id(input.assignmentId), playerId)));
-      return { tasks: task.exists && !task.data().withdrawn ? [task.data()] : [], cursors: { tasks: null } };
+      const assignmentId = id(input.assignmentId);
+      const task = await tx.get(ref(teamId, 'tasks', taskId(assignmentId, playerId)));
+      if (!task.exists || task.data().withdrawn) return { tasks: [], cursors: { tasks: null } };
+      const data = task.data();
+      if (data.teamId !== teamId || data.assignmentId !== assignmentId) {
+        fail('permission-denied', 'This packet is not authorized for this team.');
+      }
+      if (data.playerId !== playerId) {
+        fail('permission-denied', 'This packet is not authorized for this player.');
+      }
+      return { tasks: [data], cursors: { tasks: null } };
     }
-    const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('playerId', '==', playerId));
-    return { tasks: tasks.docs.filter((d) => !d.data().withdrawn).map((d) => d.data()), cursors: { tasks: tasks.cursor } };
+    const matchesRecipient = (task) => task?.teamId === teamId && task.playerId === playerId;
+    const requestedCursor = input.cursors?.tasks;
+    if (requestedCursor != null) {
+      const cursor = await tx.get(ref(teamId, 'tasks', id(requestedCursor)));
+      if (!matchesRecipient(cursor.data())) fail('permission-denied', 'This packet cursor does not match the authorized player.');
+    }
+    // Scope before limiting so the next cursor also belongs to the authorized pair.
+    const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)
+      .where('playerId', '==', playerId).where('teamId', '==', teamId));
+    const visible = await Promise.all(tasks.docs.map(async (doc) => {
+      const task = doc.data();
+      if (!matchesRecipient(task) || task.withdrawn !== false) return null;
+      const { assignmentId, version } = task;
+      if (typeof assignmentId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(assignmentId)
+          || doc.id !== taskId(assignmentId, playerId)) return null;
+      const parent = ref(teamId, 'assignments', assignmentId);
+      const assignment = (await tx.get(parent)).data();
+      if (assignment?.archived || (assignment && assignment.assignmentId !== assignmentId)) return null;
+
+      // Standalone legacy tasks predate versioned assignments. Honor any recorded audience.
+      if (version === undefined && task.schemaVersion === undefined && assignment?.publishedVersion === undefined) {
+        return !assignment || (Array.isArray(assignment.playerIds) && assignment.playerIds.includes(playerId)) ? task : null;
+      }
+      // saveDraft edits playerIds in place. Only publish changes the live audience.
+      if (!Number.isSafeInteger(version) || version < 1 || assignment?.publishedVersion !== version) return null;
+      const publication = (await tx.get(db.doc(`${parent.path}/versions/${version}`))).data();
+      if (publication?.assignmentId !== assignmentId || publication.version !== version
+          || !Array.isArray(publication.playerIds) || !publication.playerIds.includes(playerId)) return null;
+      return task;
+    }));
+    return { tasks: visible.filter(Boolean), cursors: { tasks: tasks.cursor } };
     }, { readOnly: true });
   }
   return { command, query };

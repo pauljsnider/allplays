@@ -15,7 +15,7 @@ afterEach(() => {
     for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true });
 });
 
-function runDeploy(error, failures) {
+function runDeploy(error, failures, failureStatus = 17) {
     expect(pattern).toBeTruthy();
     expect(retryFunction).toBeTruthy();
     const directory = mkdtempSync(join(tmpdir(), 'firebase-deploy-retry-'));
@@ -37,13 +37,14 @@ node() {
     printf '%s\\n' "$*" >> "$RUNNER_TEMP/arguments"
     if (( count <= TEST_FAILURES )); then
         printf '%s\\n' "$TEST_ERROR" >&2
-        return 17
+        return "$TEST_FAILURE_STATUS"
     fi
+    printf '%s\\n' "✔  Deploy complete!"
 }
 sleep() { printf '%s\\n' "$1" >> "$RUNNER_TEMP/delays"; }
 retry_firebase_deploy "$retry_enabled_inventory_producer_target" inventory-producer 3 15 true
 `], {
-        env: { ...process.env, RUNNER_TEMP: directory, FIREBASE_PRODUCTION_BUNDLE: directory, TEST_ERROR: error, TEST_FAILURES: String(failures) },
+        env: { ...process.env, RUNNER_TEMP: directory, FIREBASE_PRODUCTION_BUNDLE: directory, TEST_ERROR: error, TEST_FAILURES: String(failures), TEST_FAILURE_STATUS: String(failureStatus) },
         encoding: 'utf8',
         timeout: 10000
     });
@@ -104,5 +105,32 @@ describe('production Firebase deployment retry behavior', () => {
         expect(result.attempts).toBe(1);
         expect(result.delays).toEqual([]);
         expect(result.stderr).toContain('non-transient error; not retrying');
+    });
+
+    // Captured from the 2026-12-22 production deploy: the CLI exited 0 after
+    // these lines, before finalizing or releasing Hosting.
+    const quotaInterruptedDeploy = [
+        '✔  hosting[game-flow-c6311]: file upload complete',
+        '⚠  functions: got "Quota Exceeded" error while trying to update projects/game-flow-c6311/locations/us-central1/functions/getPublicOpportunity. Waiting to retry...',
+        '✔  functions[getPublicOpportunity(us-central1)] Successful update operation.'
+    ].join('\n');
+
+    it('retries a quota-interrupted deploy that exits successfully without completing', () => {
+        const result = runDeploy(quotaInterruptedDeploy, 1, 0);
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        expect(result.attempts).toBe(2);
+        expect(new Set(result.arguments).size).toBe(1);
+        expect(result.stderr).toContain('deploy exited before completing');
+        expect(result.delays).toHaveLength(1);
+        expect(result.delays[0]).toBeGreaterThanOrEqual(60);
+        expect(result.delays[0]).toBeLessThanOrEqual(75);
+    });
+
+    it('fails closed when every attempt exits successfully without completing', () => {
+        const result = runDeploy(quotaInterruptedDeploy, 10, 0);
+        expect(result.status).toBe(1);
+        expect(result.attempts).toBe(3);
+        expect(result.delays).toHaveLength(2);
+        expect(result.stderr).toContain('failed after 3 transient attempts');
     });
 });

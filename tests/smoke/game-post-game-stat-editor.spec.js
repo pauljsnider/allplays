@@ -1787,6 +1787,24 @@ test("Diamond report retries an unresolved config and offers a working accessibl
   expect(pageErrors).toEqual([]);
 });
 
+test("public match report keeps the team banner separate from both score logos", async ({ page, baseURL }) => {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const scenario = createScenario();
+  scenario.team.bannerUrl = new URL("/img/ai-soccer.jpg", baseURL).href;
+  scenario.team.photoUrl = new URL("/img/logo_small.png", baseURL).href;
+  scenario.game.opponentTeamPhoto = new URL("/img/logo_large.png", baseURL).href;
+  await installMocks(page, scenario, { anonymousAuth: true });
+  await page.goto(`${baseURL}/game.html#teamId=team-1&gameId=game-1`, { waitUntil: "load" });
+  expect(errors).toEqual([]);
+  const header = page.locator("#game-header");
+  await expect(header.getByAltText("Comets team banner")).toHaveAttribute("src", scenario.team.bannerUrl);
+  await expect(header.locator("h1 img").first()).toHaveAttribute("src", scenario.team.photoUrl);
+  await expect(header.locator("h1 img").first()).toHaveCSS("object-fit", "contain");
+  await expect(header.locator("h1 img").last()).toHaveAttribute("src", scenario.game.opponentTeamPhoto);
+  await expect(header).toContainText("38");
+});
+
 test("a YouTube replay uses a compact preview that clearly marks the video as available", async ({
   page,
   baseURL,
@@ -2006,7 +2024,9 @@ test("sign-out synchronously removes the complete manager report while its publi
   page.on("download", () => {
     downloadCount += 1;
   });
-  await installMocks(page, createManagerDiamondScenario(), {
+  const scenario = createManagerDiamondScenario();
+  scenario.team.bannerUrl = new URL("/img/ai-soccer.jpg", baseURL).href;
+  await installMocks(page, scenario, {
     controllableAuth: true,
     accessLevel: "full",
   });
@@ -2014,6 +2034,8 @@ test("sign-out synchronously removes the complete manager report while its publi
   await page.goto(`${baseURL}/game.html#teamId=team-1&gameId=game-1`, {
     waitUntil: "domcontentloaded",
   });
+  expect(pageErrors).toEqual([]);
+  await expect(page.locator("#game-header .ap-team-banner")).toBeVisible();
   await expect(page.locator("#diamond-report-status")).toContainText(
     "Manager-internal stats",
   );
@@ -2062,6 +2084,7 @@ test("sign-out synchronously removes the complete manager report while its publi
     loadMode: "hold",
   });
   expectAuthorizationDependentReportCleared(snapshot);
+  await expect(page.locator("#game-header .ap-team-banner")).toHaveCount(0);
   await page.waitForTimeout(150);
   expect(downloadCount).toBe(0);
   expect(pageErrors).toEqual([]);

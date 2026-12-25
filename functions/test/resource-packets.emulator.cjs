@@ -154,6 +154,9 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     const siblingReport = { action: 'report', assignmentId: 'packet-1', version: 1, playerId: 'sibling', resourceId: 'resource-1', kind: 'opened', requestId: 'sibling-once' };
     // The edit is still a draft: the published sibling task is still active.
     assert.equal((await command('parent-a', siblingReport)).url, resource.url);
+    // An unpublished draft must not withdraw the sibling's live packet.
+    const beforeRepublish = await call('parent-a', { teamId: 'team-a', view: 'family', playerId: 'sibling' }, 'query');
+    assert.deepEqual(beforeRepublish.tasks.map((task) => [task.assignmentId, task.version]), [['packet-1', 1]]);
     await command('staff', { action: 'publish', assignmentId: 'packet-1', expectedRevision: 3, confirm: true, notify: false });
     await denied(command('parent-a', siblingReport), 'FAILED_PRECONDITION');
     await denied(command('parent-a', { ...siblingReport, requestId: 'after-withdrawal' }), 'FAILED_PRECONDITION');

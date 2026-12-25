@@ -1,3 +1,4 @@
+import { playerActions } from './adapters/legacyPlayerReplay';
 import {
   collectRosterParentContacts,
   deleteAthleteProfileMediaByPath,
@@ -34,6 +35,7 @@ import {
   type LegacyTeamRecord
 } from './adapters/legacyPlayerDb';
 import { createSecureUploadToken } from './secureUploadToken';
+import { invalidateTeamDetailBaseSnapshotCache } from './teamDetailService';
 import { DIAMOND_MANAGER_STATS_MAX_GAMES, loadDiamondManagerStats, type DiamondManagerStatsReadResult } from './diamondManagerStatsService';
 import {
   aggregateCoverageAwareSeasonStats,
@@ -339,6 +341,9 @@ export type ParentPlayerStatRow = {
   statDefinitions?: ReadonlyArray<Record<string, unknown>>;
   statVisibility?: 'public' | 'manager-internal';
   privateStatsStatus?: 'not-requested' | 'complete' | 'partial' | 'unavailable';
+  // True when the game was in progress when the row was built (#5319). Live
+  // rows carry stats already, but the UI must not present them as completed.
+  isLive?: boolean;
 };
 
 export type ParentPlayerTopStat = {
@@ -371,6 +376,9 @@ export type ParentPlayerGameEventRow = {
     clock: string;
     description: string;
     timestampMs: number;
+    type?: string;
+    highlightRole?: string;
+    replay?: Promise<{ play: string; share: string } | null>;
   }>;
 };
 
@@ -862,17 +870,22 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
     includeFamilyContacts: true,
     includeHousehold: true
   });
-  const completedGameEvents = events
-    .filter((event) => event.type === 'game' && event.isDbGame && isPastOrCompleted(event))
-    .sort((a, b) => b.date.getTime() - a.date.getTime())
-    .slice(0, 6);
+  const recentGameEvents = events
+    .filter((event) => event.type === 'game' && event.isDbGame)
+    .sort((a, b) => b.date.getTime() - a.date.getTime());
+  const reportGameEvents = new Set(recentGameEvents.filter((event) => isLiveScheduleEvent(event) || isPastOrCompleted(event)).slice(0, 6));
+  // Live stats are reportable, but must not count toward payouts or displace a prior game.
+  const incentiveGameEvents = new Set(
+    recentGameEvents.filter((event) => !isLiveScheduleEvent(event) && isPastOrCompleted(event)).slice(0, 6)
+  );
+  const gameEventsToLoad = recentGameEvents.filter((event) => reportGameEvents.has(event) || incentiveGameEvents.has(event));
   const authoritativeGames = access.isTeamStaff ? await getGames(resolvedTeamId).catch(() => []) : [];
   const authoritativeGamesById = new Map(
     (Array.isArray(authoritativeGames) ? authoritativeGames : [])
       .map((candidate) => [String(candidate?.id || candidate?.gameId || ''), candidate] as const)
       .filter(([id]) => Boolean(id))
   );
-  const requestedManagerGames = completedGameEvents
+  const requestedManagerGames = gameEventsToLoad
     .map((event) => authoritativeGamesById.get(event.id) || event)
     .filter((event) => isDiamondV2Game(event));
   const statConfigResolution = await resolvePlayerStatConfigs({
@@ -890,7 +903,7 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
           playerId: resolvedPlayerId
         })
       : null;
-  const loadedPublicRows = await mapInDiamondReadBatches(completedGameEvents, async (event) => {
+  const loadedPublicRows = await mapInDiamondReadBatches(gameEventsToLoad, async (event) => {
     const gameEvidence = authoritativeGamesById.get(event.id) || (event as Record<string, any>);
     if (!isDiamondV2Game(gameEvidence)) {
       return {
@@ -939,7 +952,7 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
           : 'partial'
       : 'not-requested';
   const statRows = loadedPublicRows.map((row): ParentPlayerStatRow => {
-    if (!row.publicDocument) return { event: row.event, stats: row.legacyStats || {} };
+    if (!row.publicDocument) return { event: row.event, stats: row.legacyStats || {}, isLive: isLiveScheduleEvent(row.event) };
     const selected = managerStatsComplete
       ? resolvePlayerDiamondStatDocument({
           playerId: resolvedPlayerId,
@@ -972,6 +985,7 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
       statDefinitions: definitions,
       statVisibility: selected.statVisibility,
       privateStatsStatus: selected.privateStatsStatus,
+      isLive: isLiveScheduleEvent(row.event),
       participated: (selected.document as Record<string, any>)?.participated === true,
       timeMs: getGamePlayerTimeMs(row.gameEvidence, resolvedPlayerId, presentation.values, selected.document)
     };
@@ -1011,7 +1025,7 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
       packetsReady: upcoming.filter((event) => event.type === 'practice' && event.practiceHomePacketSummary).length,
       openAssignments: upcoming.reduce((total, event) => total + getOpenScheduleAssignments(event.assignments).length, 0)
     },
-    statRows,
+    statRows: statRows.filter((row) => reportGameEvents.has(row.event)),
     statsDetail: null,
     clips: [],
     certificates: Array.isArray(certificates) ? certificates : [],
@@ -1023,7 +1037,9 @@ export async function loadParentPlayerDetail(user: AuthUser | null, teamId: stri
       paidGames,
       statOptions,
       maxPerGameCents,
-      statRows: statRows.map((row) => (row.statPresentation?.isDiamond ? { ...row, stats: row.completeStats || {} } : row))
+      statRows: statRows
+        .filter((row) => incentiveGameEvents.has(row.event))
+        .map((row) => (row.statPresentation?.isDiamond ? { ...row, stats: row.completeStats || {} } : row))
     }),
     athleteProfile: buildParentAthleteProfileShell(
       Array.isArray(accessUser.parentOf) ? accessUser.parentOf : [],
@@ -1074,7 +1090,7 @@ async function loadParentPlayerStatsDetailUncached(user: AuthUser, teamId: strin
   }
 
   const completedGames = (Array.isArray(games) ? games : [])
-    .filter(isCompletedGame)
+    .filter(isReportableGame)
     .sort((a, b) => getGameDate(b).getTime() - getGameDate(a).getTime());
   const limitedGames = completedGames.slice(0, playerStatsDetailGameLimit);
   const completedDiamondGames = completedGames.filter((game) => isDiamondV2Game(game));
@@ -1201,6 +1217,7 @@ async function loadParentPlayerStatsDetailUncached(user: AuthUser, teamId: strin
             })
           : selected.document,
         event: buildStatsEventFromGame(game, teamId, team, playerId),
+        isLive: isLiveScheduleEvent(game),
         stats,
         completeStats,
         statPresentation: presentation.isDiamond ? { ...presentation, statVisibility: selected.statVisibility } : undefined,
@@ -1216,6 +1233,7 @@ async function loadParentPlayerStatsDetailUncached(user: AuthUser, teamId: strin
   );
   const toStatRow = ({
     event,
+    isLive,
     stats,
     completeStats,
     statPresentation,
@@ -1226,6 +1244,7 @@ async function loadParentPlayerStatsDetailUncached(user: AuthUser, teamId: strin
     timeMs
   }: (typeof loadedSeasonStatRows)[number]): ParentPlayerStatRow => ({
     event,
+    isLive,
     stats,
     completeStats,
     ...(statPresentation ? { statPresentation } : {}),
@@ -1306,6 +1325,7 @@ async function loadParentPlayerStatsDetailUncached(user: AuthUser, teamId: strin
     playerId,
     games: limitedGames,
     team,
+    configs: configRead.configs,
     diamondEventEvidenceByGameId,
     diamondReplayVisibility: access.isTeamStaff ? 'manager-internal' : 'public'
   });
@@ -1581,7 +1601,7 @@ export async function loadParentPlayerStatTotals(user: AuthUser | null, teamId: 
   };
 }
 
-function isCompletedGame(game: Record<string, any>) {
+function isReportableGame(game: Record<string, any>) {
   const status = String(game?.status || '').toLowerCase();
   const liveStatus = String(game?.liveStatus || '').toLowerCase();
   return (
@@ -1589,6 +1609,8 @@ function isCompletedGame(game: Record<string, any>) {
     status === 'final' ||
     liveStatus === 'completed' ||
     liveStatus === 'final' ||
+    isLiveScheduleEvent(game) ||
+    game?.liveHasData === true ||
     getGameDate(game).getTime() < Date.now()
   );
 }
@@ -1917,6 +1939,7 @@ async function loadPlayerGameEventRows({
   playerId,
   games,
   team,
+  configs,
   diamondEventEvidenceByGameId,
   diamondReplayVisibility
 }: {
@@ -1924,10 +1947,11 @@ async function loadPlayerGameEventRows({
   playerId: string;
   games: Record<string, any>[];
   team: LegacyTeamRecord | null;
+  configs: unknown[];
   diamondEventEvidenceByGameId: ReadonlyMap<string, DiamondPlayerEventEvidence>;
   diamondReplayVisibility: 'public' | 'manager-internal';
 }): Promise<{ rows: ParentPlayerGameEventRow[]; status: PlayerGameEventsLoadStatus }> {
-  const eventGroups = await mapInDiamondReadBatches(games.slice(0, 10), async (game) => {
+  const eventGroups = await mapInDiamondReadBatches(games, async (game) => {
     const gameId = String(game.id || '');
     if (!gameId) return { row: null, diamondStatus: null };
     let playerEvents: ParentPlayerGameEventRow['events'] = [];
@@ -1962,13 +1986,9 @@ async function loadPlayerGameEventRows({
         .slice(0, 12);
       diamondStatus = replay.complete ? 'complete' : playerEvents.length ? 'partial' : 'unavailable';
     } else {
-      const events = await getGameEvents(teamId, gameId, { limit: 100 }).catch(() => []);
-      playerEvents = (Array.isArray(events) ? events : [])
-        .filter((event) => isEventForPlayer(event, playerId))
-        .map(normalizePlayerGameEvent)
-        .filter((event): event is ParentPlayerGameEventRow['events'][number] => !!event)
-        .sort((a, b) => b.timestampMs - a.timestampMs)
-        .slice(0, 12);
+      const finalized = await getGameEvents(teamId, gameId, { limit: 200 }).catch(() => []);
+      const actions = await playerActions({ teamId, game, team, configs, playerId, finalized });
+      playerEvents = actions.map(normalizePlayerGameEvent).sort((a, b) => b.timestampMs - a.timestampMs);
     }
     if (!playerEvents.length) return { row: null, diamondStatus };
     const event = buildStatsEventFromGame(game, teamId, team, playerId);
@@ -1998,19 +2018,13 @@ async function loadPlayerGameEventRows({
   };
 }
 
-function isEventForPlayer(event: Record<string, any>, playerId: string) {
-  if (String(event?.playerId || event?.playerID || '') === playerId) return true;
-  if (Array.isArray(event?.playerIds) && event.playerIds.map(String).includes(playerId)) return true;
-  if (Array.isArray(event?.players) && event.players.some((player: any) => String(player?.id || player?.playerId || player) === playerId))
-    return true;
-  return false;
-}
-
-function normalizePlayerGameEvent(event: Record<string, any>): ParentPlayerGameEventRow['events'][number] | null {
-  const id = String(event?.id || event?.eventId || event?.timestamp?.seconds || Math.random()).trim();
-  const timestampMs = getTimestampMs(event?.timestamp || event?.createdAt || event?.time);
+function normalizePlayerGameEvent(event: Record<string, any>): ParentPlayerGameEventRow['events'][number] {
+  const timestampMs = event.createdAtMs || getTimestampMs(event.timestamp || event.createdAt || event.time);
   return {
-    id,
+    id: event.id,
+    type: event.type,
+    highlightRole: event.highlightRole,
+    replay: event.replay,
     statKey: String(event?.statKey || event?.stat || event?.type || '').trim(),
     value: typeof event?.value === 'undefined' ? '' : event.value,
     period: String(event?.period || event?.quarter || event?.segment || '').trim(),
@@ -2380,6 +2394,11 @@ export async function saveStaffPlayerRosterDetails({
     }
   }
   clearAppDataCache();
+  // The TeamDetail roster reads module-level snapshot caches in
+  // teamDetailService that clearAppDataCache() never touches. Invalidate them
+  // here so navigating back to the roster shows the saved name/number without
+  // a full reload (#5311).
+  invalidateTeamDetailBaseSnapshotCache(teamId);
   return {
     updatedFields: Object.keys(payload),
     payload
@@ -3240,4 +3259,13 @@ function isPastOrCompleted(event: ParentScheduleEvent) {
     liveStatus === 'final' ||
     liveStatus === 'completed'
   );
+}
+
+// A game is live when either its status or its liveStatus says so. Live games
+// carry stats already (the live tracker writes them as play happens), so they
+// belong in stat rows alongside completed games — just labelled live, not
+// recent (#5319). The same check covers raw game records, which also carry
+// liveHasData.
+function isLiveScheduleEvent(event: ParentScheduleEvent | Record<string, any>) {
+  return String(event?.status || '').toLowerCase() === 'live' || String(event?.liveStatus || '').toLowerCase() === 'live';
 }
