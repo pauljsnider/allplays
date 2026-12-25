@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link as LinkIcon } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 import {
@@ -14,7 +14,7 @@ import {
   type ScheduleStatTrackerConfigOption,
   type ScheduleTournamentCreateFormInput
 } from '../../lib/scheduleService';
-import { validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
+import { looksLikeVenueLocation, validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
 import type { AuthState } from '../../lib/types';
 import { WORKFLOW_TIMING, startWorkflowTimer } from '../../lib/workflowTiming';
 import { getScheduleBackdateWarning, type ScheduleBackdateWarning } from '../../lib/scheduleBackdate';
@@ -607,6 +607,25 @@ function getDefaultSchedulePracticeForm(): SchedulePracticeFormInput {
   };
 }
 
+function ScheduleLocationField({ value, onChange, label }: {
+  value?: string | null;
+  onChange: (value: string) => void;
+  label?: string;
+}) {
+  const hintId = useId();
+  const showHint = value?.trim() && !looksLikeVenueLocation(value);
+  return (
+    <div>
+      <label className="text-xs font-bold uppercase tracking-wide text-gray-600">
+        Location
+        <input className="auth-input mt-1" aria-label={label} aria-describedby={showHint ? hintId : undefined}
+          value={value || ''} onChange={(event) => onChange(event.target.value)} />
+      </label>
+      {showHint ? <p id={hintId} className="mt-1 text-xs text-gray-600">Add a venue or street address to show Directions and Forecast. You can still save this location.</p> : null}
+    </div>
+  );
+}
+
 function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, saving, error, backdateWarning = null, configError, onStartUsing, onChange, onSubmit }: { teamName: string; form: ScheduleGameFormInput; configs: ScheduleStatTrackerConfigOption[]; configsLoading: boolean; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; configError: string | null; onStartUsing?: () => void; onChange: (form: ScheduleGameFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const updateField = (field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => onChange({ ...form, [field]: value });
   return (
@@ -616,7 +635,7 @@ function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, savi
       <form className="mt-3 space-y-3" onSubmit={onSubmit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<input className="auth-input mt-1" value={form.opponent} onChange={(event) => updateField('opponent', event.target.value)} /></label>
-          <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(event) => updateField('location', event.target.value)} /></label>
+          <ScheduleLocationField value={form.location} onChange={(value) => updateField('location', value)} />
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(event) => updateField('startDate', new Date(event.target.value))} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(event) => updateField('endDate', event.target.value ? new Date(event.target.value) : null)} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(event) => updateField('arrivalTime', event.target.value ? new Date(event.target.value) : null)} /></label>
@@ -714,7 +733,7 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<ScheduleRequiredHint /><input aria-label={`Game ${gameNumber} opponent`} className={getScheduleInputClassName(Boolean(gameErrors.opponent))} aria-invalid={Boolean(gameErrors.opponent)} required value={game.opponent} onChange={(event) => updateGame(gameIndex, 'opponent', event.target.value)} /><ScheduleFieldError message={gameErrors.opponent} /></label>
-                  <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input aria-label={`Game ${gameNumber} location`} className="auth-input mt-1" value={game.location || ''} onChange={(event) => updateGame(gameIndex, 'location', event.target.value)} /></label>
+                  <ScheduleLocationField label={`Game ${gameNumber} location`} value={game.location} onChange={(value) => updateGame(gameIndex, 'location', value)} />
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<ScheduleRequiredHint /><input aria-label={`Game ${gameNumber} starts`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.startDate))} aria-invalid={Boolean(gameErrors.startDate)} required value={toDatetimeLocalInputValue(game.startDate)} onChange={(event) => updateGame(gameIndex, 'startDate', new Date(event.target.value))} /><ScheduleFieldError message={gameErrors.startDate} /></label>
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<ScheduleRequiredHint /><input aria-label={`Game ${gameNumber} ends`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.endDate))} aria-invalid={Boolean(gameErrors.endDate)} required value={toDatetimeLocalInputValue(game.endDate)} onChange={(event) => updateGame(gameIndex, 'endDate', event.target.value ? new Date(event.target.value) : null)} /><ScheduleFieldError message={gameErrors.endDate} /></label>
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input aria-label={`Game ${gameNumber} arrival`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.arrivalTime))} aria-invalid={Boolean(gameErrors.arrivalTime)} value={toDatetimeLocalInputValue(game.arrivalTime)} onChange={(event) => updateGame(gameIndex, 'arrivalTime', event.target.value ? new Date(event.target.value) : null)} /><ScheduleFieldError message={gameErrors.arrivalTime} /></label>
@@ -747,7 +766,7 @@ function SchedulePracticeCreatePanel({ teamName, form, saving, error, backdateWa
       <form className="mt-3 space-y-3" onSubmit={onSubmit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Title<input className="auth-input mt-1" value={form.title} onChange={(event) => updateField('title', event.target.value)} /></label>
-          <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(event) => updateField('location', event.target.value)} /></label>
+          <ScheduleLocationField value={form.location} onChange={(value) => updateField('location', value)} />
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(event) => updateField('startDate', new Date(event.target.value))} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(event) => updateField('endDate', new Date(event.target.value))} /></label>
         </div>

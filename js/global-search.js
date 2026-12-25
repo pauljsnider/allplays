@@ -1,6 +1,6 @@
-import { escapeHtml } from './utils.js?v=443395';
-import { discoverPublicTeams } from './db.js?v=4433219';
-import { canUserDiscoverPlayerInSearch, filterSearchableTeams } from './global-search-visibility.js?v=44335';
+import { escapeHtml } from './utils.js?v=443396';
+import { discoverPublicTeams } from './db.js?v=4433220';
+import { canUserDiscoverPlayerInSearch, filterSearchableTeams } from './global-search-visibility.js?v=44336';
 import { isTeamActive } from './team-visibility.js?v=2';
 import {
     executeBoundedPlayerSearch,

@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { describe, it } = require("node:test");
 const crypto = require("node:crypto");
+const { resolveDelegatedAccess } = require("../delegated-team-context-core.cjs");
 const { buildDiamondPrivateNoteAuthDeleteBarrierId } = require("../diamond-private-note-core.cjs");
 
 const {
@@ -272,6 +273,7 @@ function createHarness({
   authUser = {},
   publicGame = true,
   access = {},
+  useRealDelegatedAccess = false,
   assertSensitiveWrite = async () => {},
 } = {}) {
   const firestore = new FakeFirestore(seed);
@@ -297,7 +299,7 @@ function createHarness({
       calls.sensitive.push({ context: clone(context), operation });
       return assertSensitiveWrite(context, operation);
     },
-    resolveDelegatedAccess: () => ({
+    resolveDelegatedAccess: useRealDelegatedAccess ? resolveDelegatedAccess : () => ({
       full: false,
       parent: false,
       scorekeeping: false,
@@ -602,6 +604,35 @@ describe("Diamond live engagement authorization and validation", () => {
         context(),
       );
     assert.equal(officialResult.outcome, "accepted");
+  });
+
+  it("admits only a verified legacy stream volunteer to private Diamond engagement", async () => {
+    const email = "fan@example.com";
+    for (const emailVerified of [false, true]) {
+      const harness = createHarness({
+        publicGame: false,
+        useRealDelegatedAccess: true,
+        authUser: { email, emailVerified },
+        seed: baseSeed({
+          team: {
+            isPublic: false,
+            streamAccessMode: "selected_volunteers",
+            streamVolunteerEmails: [email],
+          },
+          game: { visibility: "private", shareable: false },
+        }),
+      });
+      const result = harness.handlers.postDiamondLiveReaction(reactionRequest(), {
+        auth: { uid: UID, token: { email, email_verified: !emailVerified } },
+      });
+
+      if (emailVerified) {
+        assert.equal((await result).outcome, "accepted");
+      } else {
+        await rejectsCode(result, "permission-denied");
+        assert.equal(harness.firestore.commitCount, 0);
+      }
+    }
   });
 
   it("denies an unrelated user on a private game", async () => {

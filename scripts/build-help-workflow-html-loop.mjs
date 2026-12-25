@@ -219,8 +219,8 @@ function primaryTailwindConfig() {
 
 function standardChromeScript() {
     return `<script type="module">
-      import { checkAuth } from './js/auth.js?v=4433224';
-      import { renderHeader, renderFooter } from './js/utils.js?v=443395';
+      import { checkAuth } from './js/auth.js?v=4433225';
+      import { renderHeader, renderFooter } from './js/utils.js?v=443396';
       renderHeader(document.getElementById('header-container'), null);
       renderFooter(document.getElementById('footer-container'));
       checkAuth((user) => {

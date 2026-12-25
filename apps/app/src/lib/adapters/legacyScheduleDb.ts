@@ -1,6 +1,6 @@
 import {
     addGame as legacyAddGame,
-    addPractice as legacyAddPractice,
+    addEvent as legacyAddEvent,
     broadcastLiveEvent as legacyBroadcastLiveEvent,
     cancelOccurrence as legacyCancelOccurrence,
     clearOccurrenceOverride as legacyClearOccurrenceOverride,
@@ -330,7 +330,8 @@ export async function addGame(teamId: string, payload: Record<string, unknown>) 
 }
 
 export async function addPractice(teamId: string, payload: Record<string, unknown>) {
-    return await Promise.resolve(legacyAddPractice(teamId, payload));
+    // Legacy addPractice replaces null scores with 0-0. The app already builds a complete practice.
+    return legacyAddEvent(teamId, { ...payload, type: 'practice' });
 }
 
 export async function createRideOffer(teamId: string, gameId: string, payload: Record<string, unknown>) {

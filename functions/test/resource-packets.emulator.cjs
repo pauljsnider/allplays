@@ -150,6 +150,9 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     assert.equal(historical.signals['resource-1'].opened.actorUid, 'parent-a');
     assert.equal((await db.doc(ROOT + '/team-a/resources/resource-1').get()).data().title, 'Updated footwork');
     await command('staff', { action: 'saveDraft', assignmentId: 'packet-1', expectedRevision: 2, title: 'Second practice', resourceIds: ['resource-1'], playerIds: ['child-a'] });
+    // An unpublished draft must not withdraw the sibling's live packet.
+    const beforeRepublish = await call('parent-a', { teamId: 'team-a', view: 'family', playerId: 'sibling' }, 'query');
+    assert.deepEqual(beforeRepublish.tasks.map((task) => [task.assignmentId, task.version]), [['packet-1', 1]]);
     await command('staff', { action: 'publish', assignmentId: 'packet-1', expectedRevision: 3, confirm: true, notify: false });
     await denied(command('player', { action: 'report', assignmentId: 'packet-1', version: 1, playerId: 'child-a', resourceId: 'resource-1', kind: 'opened' }), 'FAILED_PRECONDITION');
     const task = (await call('player', { teamId: 'team-a', view: 'family', playerId: 'child-a' }, 'query')).tasks[0];

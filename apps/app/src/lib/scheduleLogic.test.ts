@@ -6,6 +6,12 @@ import {
   countOpenScheduleAssignments,
   getCalendarScheduleEntries,
   getManageableScheduleTeamOptions,
+  getPracticeTitleFallback,
+  getScheduleMapHref,
+  getScheduleForecastHref,
+  getScheduleTitle,
+  looksLikeVenueLocation,
+  normalizePracticeTitle,
   getScheduleEventRsvpCapability,
   getWindowedCalendarScheduleEntries,
   getWindowedPracticePacketRows,
@@ -286,6 +292,56 @@ describe('getManageableScheduleTeamOptions', () => {
     ];
     const result = getManageableScheduleTeamOptions(options, events, staffTeams);
     expect(result.map((team) => team.teamId)).toEqual(['team-a', 'team-b']);
+  });
+});
+
+describe('practice titles and locations (#5317)', () => {
+  it('derives a dated title for an untitled or bare-titled practice', () => {
+    const date = new Date('2026-06-24T18:00:00.000Z');
+    expect(getPracticeTitleFallback(date)).toMatch(/^Practice · /);
+    expect(getPracticeTitleFallback(date)).not.toBe('Practice');
+    expect(getPracticeTitleFallback(null)).toBe('Practice');
+    expect(normalizePracticeTitle('', date)).toBe(getPracticeTitleFallback(date));
+    expect(normalizePracticeTitle('Practice', date)).toBe(getPracticeTitleFallback(date));
+    expect(normalizePracticeTitle('  practice  ', date)).toBe(getPracticeTitleFallback(date));
+    expect(normalizePracticeTitle('Skills night', date)).toBe('Skills night');
+  });
+
+  it('uses the dated practice title in getScheduleTitle and leaves games alone', () => {
+    const practice = buildParentScheduleEvent({ type: 'practice', title: 'Practice', date: new Date('2026-06-24T18:00:00.000Z') });
+    expect(getScheduleTitle(practice)).toMatch(/^Practice · /);
+    expect(getScheduleTitle(buildParentScheduleEvent({ type: 'practice', title: 'Shooting' }))).toBe('Shooting');
+    expect(getScheduleTitle(buildParentScheduleEvent({ type: 'game', opponent: 'Tigers' }))).toBe('vs. Tigers');
+  });
+
+  it('exports the occurrence time and staff team label instead of the series start', () => {
+    const event = buildParentScheduleEvent({
+      type: 'practice', title: 'Practice', isStaffTeamScope: true, childName: 'Game Day',
+      date: new Date(2026, 5, 24, 18)
+    });
+    const later = { ...event, date: new Date(2026, 6, 1, 19) };
+    expect(getScheduleTitle(event)).toBe('Practice · Wed, Jun 24, 6:00 PM');
+    expect(getScheduleTitle(later)).toBe('Practice · Wed, Jul 1, 7:00 PM');
+    expect(buildScheduleIcs([later])).toContain('SUMMARY:Bears - Practice · Wed\\, Jul 1\\, 7:00 PM');
+  });
+
+  it.each(["Dad's", 'Coach Lee', 'Sam’s house', 'Smith, Alex', 'TBD 2', '123', "Hall’s", 'Prairie Star'])(
+    'withholds directions and forecast for ambiguous text: %s', (location) => {
+      expect(getScheduleMapHref(location)).toBe('');
+      expect(getScheduleForecastHref(location)).toBe('');
+    }
+  );
+
+  it('never links a bare personal name to a map, but links real venues', () => {
+    expect(looksLikeVenueLocation("Dad's")).toBe(false);
+    expect(getScheduleMapHref("Dad's")).toBe('');
+    expect(looksLikeVenueLocation('TBD')).toBe(false);
+    expect(getScheduleMapHref('')).toBe('');
+    expect(looksLikeVenueLocation('Main Gym')).toBe(true);
+    expect(getScheduleMapHref('Main Gym')).toContain('google.com/maps/search');
+    expect(looksLikeVenueLocation('123 Main St')).toBe(true);
+    expect(getScheduleForecastHref('Prairie Star Elementary School')).toContain('google.com/search');
+    expect(looksLikeVenueLocation('Hilltop Learning Center')).toBe(true);
   });
 });
 

@@ -244,7 +244,8 @@ vi.mock('./authService', () => ({
 vi.mock('./uxTiming', () => ({ startUxTimer: vi.fn(() => ({ end: vi.fn() })) }));
 vi.mock('./chatService', () => ({ sendTeamChatMessage: vi.fn() }));
 vi.mock('./chatLogic', () => ({ DEFAULT_TEAM_CONVERSATION_ID: 'team' }));
-vi.mock('./appDataCache', () => ({
+vi.mock('./appDataCache', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./appDataCache')>(),
   getCachedAppData: vi.fn(),
   loadCachedAppData: vi.fn((_key: string, loader: () => Promise<unknown>) => loader()),
   clearAppDataCache: vi.fn(),
@@ -1307,6 +1308,73 @@ describe('parent schedule child scope', () => {
     expect(getStaffTeams).toHaveBeenCalledTimes(1);
   });
 
+  it('shares only pending staff discovery while validating each parent scope live', async () => {
+    const user = { ...parentUser, parentOf: [{ teamId: 'a', playerId: 'one' }] };
+    const profile = { displayName: 'Parent', parentOf: user.parentOf };
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
+    vi.mocked(getTeam).mockResolvedValue({ id: 'a', active: true });
+    vi.mocked(getDoc).mockResolvedValue(playerSnapshot('one', { active: true, parents: [] }));
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false });
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValueOnce({
+      teams: [{ id: 'staff', name: 'Vipers' }], isPartial: false
+    });
+
+    const scopes = await Promise.all([loadParentScheduleScope(user), loadParentScheduleScope(user)]);
+    for (const scope of scopes) {
+      expect(scope.children.map((child) => child.playerId)).toEqual(['one']);
+      expect(scope.staffTeams).toEqual([{ teamId: 'staff', teamName: 'Vipers' }]);
+    }
+    expect(getStaffTeams).toHaveBeenCalledTimes(1);
+    expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(1);
+    expect(loadProfileDocument).toHaveBeenCalledTimes(2);
+    expect(loadProfileDocument).toHaveBeenCalledWith(user.uid, { verifyParentAccess: true });
+    expect(getDoc).toHaveBeenCalledTimes(2);
+
+    const unlinked = { displayName: 'Parent', parentOf: [] };
+    vi.mocked(loadProfileDocument).mockResolvedValue(unlinked);
+    const revoked = await loadParentScheduleScope(user);
+    expect(revoked.children).toEqual([]);
+    expect(revoked.staffTeams).toEqual([]);
+    expect(getStaffTeams).toHaveBeenCalledTimes(2);
+    expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts player validation before slow staff discovery finishes', async () => {
+    const profile = { displayName: 'Parent', parentPlayerKeys: ['a::one'] };
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
+    vi.mocked(getTeam).mockResolvedValue({ id: 'a', active: true });
+    vi.mocked(getDoc).mockResolvedValue(playerSnapshot('one', { active: true }));
+    let finish!: () => void;
+    vi.mocked(getStaffTeams).mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ teams: [], isPartial: false });
+    }));
+
+    const scope = loadParentScheduleScope(parentUser);
+    try {
+      await vi.waitFor(() => expect(getDoc).toHaveBeenCalledTimes(1));
+    } finally {
+      finish();
+      await scope;
+    }
+    expect((await scope).children).toHaveLength(1);
+  });
+
+  it('isolates staff requests after creation, sign-in changes and explicit refresh', async () => {
+    const { clearAppDataCache, getTeamsSummaryBootstrapCacheKey } = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
+    vi.mocked(loadProfileDocument).mockResolvedValue({});
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false });
+    const before = loadParentScheduleScope(parentUser);
+    clearAppDataCache(getTeamsSummaryBootstrapCacheKey(parentUser.uid));
+    await Promise.all([
+      before,
+      loadParentScheduleScope(parentUser),
+      loadParentScheduleScope({ ...parentUser, roles: ['coach'] }),
+      loadParentScheduleScope({ ...parentUser, uid: 'other' }),
+      loadParentScheduleScope(parentUser, { force: true })
+    ]);
+    expect(getStaffTeams).toHaveBeenCalledTimes(5);
+  });
+
   it('names a staff-team schedule row after the team, not a pseudo-player (#5322)', async () => {
     const coachUser = { uid: 'coach-1', email: 'coach@example.com', roles: ['coach'], coachOf: ['team-owned'] } as any;
     vi.mocked(loadProfileDocument).mockResolvedValue({ parentOf: [], coachOf: ['team-owned'] } as any);
@@ -1864,6 +1932,22 @@ describe('scheduled tournament writes', () => {
     });
   });
 
+  it('preserves a free-text game location without treating it as a venue (#5317)', async () => {
+    vi.mocked(addGame).mockResolvedValueOnce('game-1');
+    await createScheduledGameForApp('team-1', {
+      opponent: 'Tigers',
+      startDate: new Date('2026-06-24T18:30:00.000Z'),
+      endDate: new Date('2026-06-24T20:00:00.000Z'),
+      location: "Dad's",
+      arrivalTime: new Date('2026-06-24T18:00:00.000Z'),
+      isHome: true,
+      notes: '',
+      statTrackerConfigId: 'basketball-varsity',
+      countsTowardSeasonRecord: true
+    }, coachUser);
+    expect(addGame).toHaveBeenCalledWith('team-1', expect.objectContaining({ location: "Dad's" }));
+  });
+
   it('adapts one completed tournament row into a normalized legacy game payload', () => {
     const startDate = new Date('2026-06-24T18:30:00.000Z');
     const endDate = new Date('2026-06-24T20:00:00.000Z');
@@ -2293,8 +2377,8 @@ describe('scheduled practice writes', () => {
       notes: 'Bring pinnies',
       scheduleNotifications: {},
       status: 'scheduled',
-      homeScore: 0,
-      awayScore: 0,
+      homeScore: null,
+      awayScore: null,
       statTrackerConfigId: null,
       createdBy: 'coach-1'
     };
@@ -2318,6 +2402,42 @@ describe('scheduled practice writes', () => {
     });
 
     expect(addPractice).toHaveBeenCalledWith('team-1', expectedPayload);
+  });
+
+  it.each([true, false])('does not freeze a date in an untitled practice (recurring=%s) (#5317)', async (isRecurring) => {
+    vi.mocked(addPractice).mockResolvedValue('practice-1' as any);
+
+    await createScheduledPracticeForApp('team-1', {
+      title: '',
+      startDate: new Date('2026-06-24T18:00:00.000Z'),
+      endDate: new Date('2026-06-24T19:30:00.000Z'),
+      timeZone: 'America/Chicago',
+      location: 'Field 3',
+      notes: '',
+      recurrence: { isRecurring, freq: 'weekly', interval: 1, byDays: ['WE'], endType: 'never', untilValue: '', countValue: 10 }
+    }, coachUser);
+
+    expect(addPractice).toHaveBeenCalledTimes(1);
+    const payload = vi.mocked(addPractice).mock.calls[0][1] as Record<string, unknown>;
+    expect(payload.type).toBe('practice');
+    expect(payload.title).toBe('Practice');
+    expect(payload.homeScore).toBeNull();
+    expect(payload.awayScore).toBeNull();
+  });
+
+  it('preserves a free-text practice location without treating it as a venue (#5317)', async () => {
+    vi.mocked(addPractice).mockResolvedValue('practice-1' as any);
+
+    await createScheduledPracticeForApp('team-1', {
+      title: 'Skills',
+      startDate: new Date('2026-06-24T18:00:00.000Z'),
+      endDate: new Date('2026-06-24T19:30:00.000Z'),
+      timeZone: 'America/Chicago',
+      location: "Dad's",
+      notes: '',
+      recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: [], endType: 'never', untilValue: '', countValue: 10 }
+    }, coachUser);
+    expect(addPractice).toHaveBeenCalledWith('team-1', expect.objectContaining({ location: "Dad's" }));
   });
 
   it('writes single-occurrence practice edits as overrides', async () => {
@@ -2429,11 +2549,11 @@ describe('scheduled practice writes', () => {
     expect(typeof payload.fields.updatedAt.timestampValue).toBe('string');
   });
 
-  it('loads the recurring series master when editing a single occurrence as a series', async () => {
+  it.each(['Weekly Practice', 'Practice'])('keeps the stored series title %s editable without baking in the original date', async (title) => {
     vi.mocked(getGame).mockResolvedValue({
       id: 'practice-master',
       type: 'practice',
-      title: 'Weekly Practice',
+      title,
       date: new Date('2026-06-17T18:00:00.000Z'),
       end: new Date('2026-06-17T19:30:00.000Z'),
       location: 'Field 2',
@@ -2449,7 +2569,7 @@ describe('scheduled practice writes', () => {
       eventId: 'practice-master',
       seriesId: 'series-1',
       input: {
-        title: 'Weekly Practice',
+        title,
         location: 'Field 2',
         notes: 'Master note',
         recurrence: {
@@ -6755,6 +6875,27 @@ describe('partial parent schedule team failures (#3021)', () => {
     });
   });
 
+  it('shares an in-flight Home staff read with the Teams and Schedule scope loader', async () => {
+    capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+    vi.mocked(getGames).mockResolvedValue([]);
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValueOnce({ teams: [], isPartial: false });
+    let finishStaff!: () => void;
+    vi.mocked(getStaffTeams).mockImplementationOnce(() => new Promise((resolve) => {
+      finishStaff = () => resolve({ teams: [{ id: 'staff', name: 'Vipers' }], isPartial: false });
+    }));
+    const home = loadParentSchedule(parentUser, {
+      hydrateDetails: false, expandStaffPlayers: false, previewParentChildren: true
+    });
+    await vi.waitFor(() => expect(getStaffTeams).toHaveBeenCalledTimes(1));
+    const scope = loadParentScheduleScope(parentUser);
+    finishStaff();
+    for (const result of await Promise.all([home, scope])) {
+      expect(result.staffTeams).toEqual([{ teamId: 'staff', teamName: 'Vipers' }]);
+    }
+    expect(getStaffTeams).toHaveBeenCalledTimes(1);
+    expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(1);
+  });
+
   it('previews verified parent children while staff discovery remains pending', async () => {
     capacitorCoreMock.isNativePlatform.mockReturnValue(false);
     let finishStaff!: (value: any) => void;
@@ -7335,6 +7476,7 @@ describe('team schedule game windowing (#2034)', () => {
       {
         id: 'practice-master',
         type: 'practice',
+        homeScore: 0, awayScore: 0,
         isSeriesMaster: true,
         recurrence: { freq: 'weekly', interval: 1 },
         date: new Date('2025-01-08T18:00:00.000Z'),
@@ -7362,6 +7504,7 @@ describe('team schedule game windowing (#2034)', () => {
       expect.objectContaining({
         id: 'practice-master__2026-06-24',
         type: 'practice',
+        homeScore: null, awayScore: null,
         isDbGame: true,
         location: 'North Field',
         notes: 'Bring water'
@@ -7564,6 +7707,8 @@ describe('enableRsvpForImportedCalendarEvent', () => {
       expect.objectContaining({ path: `teams/team-1/games/${firstId}` }),
       expect.objectContaining({
         ...expectedPayload,
+        homeScore: event.type === 'game' ? 0 : null,
+        awayScore: event.type === 'game' ? 0 : null,
         calendarEventUid: 'calendar-uid-1__2026-06-04T18:00:00.000Z',
         source: 'calendar',
         sourceMetadata: {

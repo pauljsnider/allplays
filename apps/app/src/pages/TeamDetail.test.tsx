@@ -537,6 +537,23 @@ describe('TeamDetail', () => {
     });
   });
 
+  it.each(['scheduled', 'completed'])('excludes past %s practices with legacy 0-0 scores from results (#5317)', (status) => {
+    const practice = createParentScheduleEvent({
+      id: 'practice-1', title: 'Practice', type: 'practice', date: new Date(Date.now() - 86400000)
+    });
+    const legacy = { ...practice, status, homeScore: 0, awayScore: 0 };
+    expect(buildTeamSchedulePreviewEvents([legacy], [], 'team-1')).toHaveLength(0);
+  });
+
+  it('gives a bare-titled practice a dated title in the team preview (#5317)', () => {
+    const practice = createParentScheduleEvent({
+      id: 'practice-1', title: 'Practice', type: 'practice', date: new Date(Date.now() + 86400000)
+    });
+    const preview = buildTeamSchedulePreviewEvents([practice], [], 'team-1');
+    expect(preview).toHaveLength(1);
+    expect(preview[0].title).toMatch(/^Practice · /);
+  });
+
   it('labels a schedule row with its tracker config even when the team model has not seen the game yet (#5367)', () => {
     const newGame = {
       eventKey: 'team-1:game-new',

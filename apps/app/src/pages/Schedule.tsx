@@ -621,7 +621,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     let refreshedStaffTeams: ParentScheduleStaffTeam[] | null = null;
     let partialScopeChildren: ParentScheduleChild[] = [];
     let partialScopeStaffTeams: ParentScheduleStaffTeam[] = [];
-    const parentScopePromise = loadParentScheduleScope(auth.user).catch(() => null);
+    const parentScopePromise = loadParentScheduleScope(auth.user, { force }).catch(() => null);
     void parentScopePromise
       .then((parentScope) => {
         if (!parentScope) return;

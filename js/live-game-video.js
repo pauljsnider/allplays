@@ -1,7 +1,7 @@
 import { upgradeGameViewerUrl } from './game-viewer-links.js?v=1';
 import { normalizeYouTubeEmbedUrl } from './live-stream-utils.js';
 import { getChatMediaDownloadName, isSafeChatMediaUrl } from './team-chat-media.js';
-import { hasStreamTeamAccess } from './team-access.js?v=44338';
+import { hasStreamTeamAccess } from './team-access.js?v=44339';
 import {
     getGameReplayLifecycle,
     resolveGameReplayPlaybackSource

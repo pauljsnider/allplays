@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatShortDate, formatTimeOfDay } from '../lib/datetime';
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -599,7 +600,8 @@ describe('PlayerDetail athlete profile season selection', () => {
     await screen.findByText('Sam Player');
 
     // Both upcoming events render: the earlier practice no longer hides the game.
-    expect(screen.getByText('Practice')).toBeTruthy();
+    const practiceTitle = `Practice · ${formatShortDate(practiceEvent.date)}, ${formatTimeOfDay(practiceEvent.date)}`;
+    expect(screen.getByRole('heading', { name: practiceTitle })).toBeTruthy();
     expect(screen.getByText('vs. Tigers')).toBeTruthy();
     expect(screen.getByText('Live')).toBeTruthy();
     expect(screen.getByText('1 recent games · 1 live')).toBeTruthy();

@@ -56,6 +56,17 @@ describe('#5366 past-date schedule warning', () => {
 
   afterEach(() => cleanup());
 
+  it('explains missing links without blocking a free-text practice location', async () => {
+    const { practicePanel } = renderStaffTools();
+    const panel = within(practicePanel);
+    fireEvent.change(panel.getByLabelText('Location'), { target: { value: "Dad's" } });
+    expect(panel.getByText(/add a venue or street address/i)).toBeVisible();
+    fireEvent.click(panel.getByRole('button', { name: 'Create practice' }));
+    await waitFor(() => expect(scheduleServiceMocks.createScheduledPracticeForApp).toHaveBeenCalledWith(
+      'team-1', expect.objectContaining({ location: "Dad's" }), auth.user
+    ));
+  });
+
   it('warns instead of silently creating a practice dated in the past, then saves on confirm', async () => {
     const { practicePanel, onStatusMessage } = renderStaffTools();
     const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);

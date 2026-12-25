@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deriveAgeClassification, getDiamondLeaderboardQualification, inviteTeamAdminForApp } from './teamDetailService';
 
 describe('deriveAgeClassification', () => {
@@ -1582,6 +1582,17 @@ describe('team detail bootstrap loading', () => {
     await vi.waitFor(() => expect(onOverviewReady).toHaveBeenCalledWith(model, {
       upcomingEvents: [], recentResults: [], nextEvent: null
     }));
+  });
+
+  it('uses dated titles and no practice results in the initial overview (#5317)', async () => {
+    const practice = { id: 'next', type: 'practice', title: 'Practice', homeScore: 0, awayScore: 0 };
+    scheduleServiceMocks.loadTeamOverviewSchedule.mockResolvedValueOnce([
+      { ...practice, date: new Date(Date.now() + 86400000) },
+      { ...practice, id: 'past', date: new Date(Date.now() - 86400000), status: 'completed' }
+    ]);
+    const model = await loadParentTeamDetailBootstrap('team-1', { uid: 'parent-1' } as any);
+    expect(model.nextEvent).toMatchObject({ title: expect.stringMatching(/^Practice · /), homeScore: null, awayScore: null });
+    expect(model.recentResults).toEqual([]);
   });
 
   it('uses the bounded overview schedule during bootstrap without hydrating games', async () => {
@@ -4203,5 +4214,114 @@ describe('loadTeamStreamUrl', () => {
   it('returns null without reading for a blank team id', async () => {
     await expect(loadTeamStreamUrl('  ')).resolves.toBeNull();
     expect(dbMocks.getTeam).not.toHaveBeenCalled();
+  });
+});
+
+describe('private team roster recovery', () => {
+  const auth = authServiceMocks.firebaseAuth as typeof authServiceMocks.firebaseAuth & {
+    currentUser?: { uid: string; getIdToken: () => Promise<string> };
+  };
+  const owner = { uid: 'fixture-owner', roles: ['coach'] } as any;
+  const denial = Object.assign(new Error('SDK roster denied'), { code: 'permission-denied' });
+  const resource = (path: string, fields: Record<string, unknown>) => ({
+    name: 'projects/test-project/databases/(default)/documents/' + path,
+    fields
+  });
+  const team = resource('teams/private-fixture', {
+    ownerId: { stringValue: owner.uid },
+    isPublic: { booleanValue: false }
+  });
+  const player = (id: string, active: boolean) => resource('teams/private-fixture/players/' + id, {
+    active: { booleanValue: active }
+  });
+  const response = (payload: unknown, status = 200) => ({ ok: status === 200, status, json: async () => payload });
+  const fetchFixture = vi.fn();
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    __resetTeamDetailBaseSnapshotCacheForTests();
+    const actual = await vi.importActual<typeof import('@legacy/team-access.js')>('@legacy/team-access.js');
+    vi.mocked(hasFullTeamAccess).mockImplementation(actual.hasFullTeamAccess);
+    auth.currentUser = { uid: owner.uid, getIdToken: async () => 'fixture-token' };
+    vi.mocked(loadProfileDocument).mockResolvedValue({});
+    dbMocks.getTeam.mockResolvedValue(null);
+    dbMocks.getPlayers.mockRejectedValue(denial);
+    dbMocks.getGames.mockResolvedValue([]);
+    dbMocks.getConfigs.mockResolvedValue([]);
+    scheduleServiceMocks.loadTeamOverviewSchedule.mockResolvedValue(null);
+    fetchFixture.mockReset().mockImplementation(async (url: string) => {
+      if (url.endsWith('/users/fixture-owner')) return response(resource('users/fixture-owner', {}));
+      if (url.endsWith('/teams/private-fixture')) return response(team);
+      return url.includes('pageToken=')
+        ? response({ documents: [player('inactive', false)] })
+        : response({ documents: [player('active', true)], nextPageToken: 'next' });
+    });
+    vi.stubGlobal('fetch', fetchFixture);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    delete auth.currentUser;
+  });
+
+  it.each([['bootstrap', loadParentTeamDetailBootstrap], ['full detail', loadParentTeamDetail]] as const)(
+    'restores the complete roster through %s', async (_path, load) => {
+      const model = await load('private-fixture', owner);
+      expect(model.canManageTeam).toBe(true);
+      expect(model.players.map(({ id }) => id)).toEqual(['active']);
+      expect(model.inactivePlayers.map(({ id }) => id)).toEqual(['inactive']);
+      expect(dbMocks.getPlayersWithPrivateRosterContacts).toHaveBeenCalledWith('private-fixture', {
+        includeInactive: true,
+        players: [expect.objectContaining({ id: 'active' }), expect.objectContaining({ id: 'inactive', active: false })]
+      });
+      await expect(load('private-fixture', null)).rejects.toThrow('SDK roster denied');
+    });
+
+  it.each([
+    ['wrong team', { ...team, name: team.name + '-other' }, resource('users/fixture-owner', {})],
+    ['coach role alone', { ...team, fields: { ownerId: { stringValue: 'another-owner' } } }, resource('users/fixture-owner', {})],
+    ['missing profile', team, null]
+  ])('refuses recovery for %s', async (_case, teamRecord, profile) => {
+    fetchFixture.mockImplementation(async (url: string) =>
+      url.endsWith('/users/fixture-owner') ? response(profile, profile ? 200 : 404) : response(teamRecord)
+    );
+    await expect(loadParentTeamDetailBootstrap('private-fixture', { ...owner, isAdmin: true })).rejects.toThrow('Please retry');
+    expect(fetchFixture.mock.calls.some(([url]) => url.includes('/players?'))).toBe(false);
+    expect(dbMocks.getPlayersWithPrivateRosterContacts).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['denied later page', response({}, 403)],
+    ['malformed later page', response({ documents: 'not-a-list' })],
+    ['repeated continuation', response({ nextPageToken: 'next' })],
+    ['player from another team', response({ documents: [resource('teams/other/players/player', {})] })]
+  ])('rejects %s without caching the partial roster and can retry to a verified empty list', async (_case, badPage) => {
+    const fixture = fetchFixture.getMockImplementation()!;
+    fetchFixture.mockImplementation((url) => url.includes('pageToken=') ? Promise.resolve(badPage) : fixture(url));
+    await expect(loadParentTeamDetailBootstrap('private-fixture', owner)).rejects.toThrow('Please retry');
+    expect(dbMocks.getPlayersWithPrivateRosterContacts).not.toHaveBeenCalled();
+    fetchFixture.mockImplementation((url) => url.includes('/players?') ? Promise.resolve(response({})) : fixture(url));
+    const model = await loadParentTeamDetailBootstrap('private-fixture', owner);
+    expect(model.canManageTeam).toBe(true);
+    expect(model.players).toEqual([]);
+    expect(model.inactivePlayers).toEqual([]);
+  });
+
+  it('discards pending roster results after re-authentication, even for the same uid', async () => {
+    const fixture = fetchFixture.getMockImplementation()!;
+    let release!: (result: ReturnType<typeof response>) => void;
+    const oldPage = new Promise<ReturnType<typeof response>>((resolve) => { release = resolve; });
+    fetchFixture.mockImplementation((url) => url.includes('/players?') ? oldPage : fixture(url));
+    const load = loadParentTeamDetailBootstrap('private-fixture', owner);
+    const oldResult = expect(load).rejects.toThrow('Please retry');
+    await vi.waitFor(() => expect(fetchFixture.mock.calls.some(([url]) => url.includes('/players?'))).toBe(true));
+
+    auth.currentUser = { uid: owner.uid, getIdToken: async () => 'new-fixture-token' };
+    fetchFixture.mockImplementation(fixture);
+    const next = await loadParentTeamDetailBootstrap('private-fixture', owner);
+    expect(next.players.map(({ id }) => id)).toEqual(['active']);
+    release(response({ documents: [player('obsolete', true)] }));
+    await oldResult;
+    expect(dbMocks.getPlayersWithPrivateRosterContacts).toHaveBeenCalledTimes(1);
   });
 });
