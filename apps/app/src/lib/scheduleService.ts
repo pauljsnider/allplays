@@ -93,7 +93,7 @@ import {
   isTeamActive
 } from './adapters/legacyScheduleHelpers';
 import { buildAvailabilityNoteRows, canViewAvailabilityNotes, formatAvailabilityCutoff, isAvailabilityLocked, normalizeAvailabilityPreferences } from './adapters/legacyAvailability';
-import { projectSharedGameForTeam } from './adapters/legacySharedGames';
+import { mergeGamesForTeam, projectSharedGameForTeam } from './adapters/legacySharedGames';
 import { buildTrackerEventDocument } from './statTrackingEvent';
 import {
   enrichTournamentScheduleStandings,
@@ -1327,11 +1327,8 @@ async function nativeQueryPracticeSessionDocuments(teamId: string, range: Schedu
     : [];
 }
 
-async function nativeQuerySharedTournamentScheduleDocuments(
-  teamId: string,
-  groups: TournamentScheduleGroupQuery[]
-): Promise<ScheduleEventFirestoreRecord[]> {
-  // Full-history tournament reads intentionally use the team-only
+async function nativeQuerySharedScheduleDocuments(teamId: string): Promise<FirestoreDocument[]> {
+  // Full-history reads intentionally use the team-only
   // collection-group indexes. Adding orderBy(date) would silently exclude
   // legacy shared games where the date field is absent.
   const membershipQueries = [
@@ -1356,24 +1353,33 @@ async function nativeQuerySharedTournamentScheduleDocuments(
     })
   )));
 
-  const gamesById = new Map<string, ScheduleEventFirestoreRecord>();
-  payloads.forEach((payload) => {
-    (Array.isArray(payload) ? payload : []).forEach((entry) => {
+  const gamesByPath = new Map<string, FirestoreDocument>();
+  for (const payload of payloads) {
+    if (!Array.isArray(payload)) throw new Error('Invalid shared schedule query response.');
+    for (const entry of payload) {
+      if (!entry?.document && typeof entry?.readTime === 'string') continue;
       const document = entry?.document as NativeFirestoreDocument | undefined;
       const decoded = mapFirestoreDocument(document);
-      const documentPath = compactString(document?.name).split('/documents/')[1] || '';
-      const projected = decoded
-        ? projectSharedGameForTeam({ ...decoded, _sharedGamePath: documentPath }, teamId)
-        : null;
-      const game = projected
-        ? mapScheduleEventRecord({ ...projected, isPublicProjection: false }, compactString(projected.id))
-        : null;
-      if (!game || !groups.some((group) => matchesTournamentScheduleGroup(game, group))) return;
-      const gameId = compactString(game.id || game.gameId);
-      if (gameId && !gamesById.has(gameId)) gamesById.set(gameId, game);
-    });
+      const documentPath = compactString(document?.name).split('/documents/')[1];
+      if (!decoded || !documentPath) throw new Error('Invalid shared schedule document.');
+      gamesByPath.set(documentPath, { ...decoded, _sharedGamePath: documentPath });
+    }
+  }
+  return [...gamesByPath.values()];
+}
+
+async function nativeQuerySharedTournamentScheduleDocuments(
+  teamId: string,
+  groups: TournamentScheduleGroupQuery[]
+): Promise<ScheduleEventFirestoreRecord[]> {
+  const games = await nativeQuerySharedScheduleDocuments(teamId);
+  return games.flatMap((record) => {
+    const projected = projectSharedGameForTeam(record, teamId);
+    const game = projected
+      ? mapScheduleEventRecord({ ...projected, isPublicProjection: false }, compactString(projected.id))
+      : null;
+    return game && groups.some((group) => matchesTournamentScheduleGroup(game, group)) ? [game] : [];
   });
-  return Array.from(gamesById.values());
 }
 
 async function nativeQueryTournamentScheduleGroupDocuments(
@@ -3868,7 +3874,7 @@ async function loadRawTeam(teamId: string, verifyParentAccess = false) {
 }
 
 async function loadTeam(teamId: string, requireCurrent = false) {
-  const team = requireCurrent ? await readParentTeam(teamId) : await loadRawTeam(teamId);
+  const team = await loadRawTeam(teamId, requireCurrent);
   return team && isTeamActive(team as Record<string, any>) ? team : null;
 }
 
@@ -3928,6 +3934,22 @@ async function loadGames(teamId: string, range: ScheduleGamesQuery = {}): Promis
   );
 }
 
+async function loadCurrentGames(teamId: string) {
+  return readWithNativeFallback(
+    `current games ${teamId}`,
+    async () => mapScheduleEventRecords(await getGames(teamId, { requireCompleteSharedGames: true })),
+    async () => {
+      // The ordinary REST fallback only lists team games. The count needs
+      // all pages plus both shared-game queries, and must merge legacy mirrors.
+      const [teamGames, sharedGames] = await Promise.all([
+        nativeListCollection(`teams/${encodeURIComponent(teamId)}/games`),
+        nativeQuerySharedScheduleDocuments(teamId)
+      ]);
+      return mapScheduleEventRecords(mergeGamesForTeam(teamGames, sharedGames, teamId));
+    }
+  );
+}
+
 async function loadGameById(teamId: string, gameId: string, sharedGamePath = ''): Promise<ScheduleEventFirestoreRecord | null> {
   const normalizedSharedGamePath = normalizeSharedGameDocumentPath(sharedGamePath);
   if (sharedGamePath && !normalizedSharedGamePath) {
@@ -3962,10 +3984,10 @@ async function loadGameById(teamId: string, gameId: string, sharedGamePath = '')
   );
 }
 
-async function loadPracticeSessions(teamId: string, range: ScheduleDateRange = {}) {
+async function loadPracticeSessions(teamId: string, range: ScheduleDateRange = {}, requireCurrent = false) {
   return readWithNativeFallback(
     `practice sessions ${teamId}`,
-    () => Promise.resolve(getPracticeSessions(teamId, range)),
+    () => requireCurrent ? getCurrentPracticeSessions(teamId) : Promise.resolve(getPracticeSessions(teamId, range)),
     async () => {
       const docs = (range.startDate || range.endDate)
         ? await nativeQueryPracticeSessionDocuments(teamId, range)
@@ -4559,11 +4581,9 @@ async function buildTeamSchedule(
   const [team, dbGames, practiceSessions] = await Promise.all([
     teamPromise,
     requireCurrent
-      ? getGames(teamId, { ...gamesRange, requireCompleteSharedGames: true }).then(mapScheduleEventRecords)
+      ? loadCurrentGames(teamId)
       : loadGames(teamId, gamesRange),
-    requireCurrent
-      ? getCurrentPracticeSessions(teamId)
-      : loadPracticeSessions(teamId, gamesRange)
+    loadPracticeSessions(teamId, gamesRange, requireCurrent)
   ]);
   if (!team) {
     if (requireCurrent) throw new Error('The requested team is unavailable.');

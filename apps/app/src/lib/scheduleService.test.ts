@@ -5989,6 +5989,60 @@ describe('native parent schedule Firestore mapping', () => {
     vi.mocked(getDoc).mockResolvedValue(playerSnapshot('child-1', { id: 'child-1', name: 'Avery', active: true }) as any);
   });
 
+  it.each([true, false])('recovers verified card counts only when both shared game queries succeed (%s)', async (complete) => {
+    const teamId = 'team-1';
+    vi.mocked(loadProfileDocument).mockResolvedValue({});
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [{ id: teamId, ownerId: 'coach-1' }], isPartial: false });
+    vi.mocked(getTeam).mockRejectedValue(new Error('offline'));
+    vi.mocked(getCurrentPracticeSessions).mockRejectedValue(new Error('offline'));
+    const date = { timestampValue: new Date(Date.now() + 3600000).toISOString() };
+    const document = (path: string, fields: Record<string, unknown>) => ({
+      name: `projects/allplays-test/databases/(default)/documents/${path}`, fields
+    });
+    const shared = document('tournaments/tourney/sharedGames/shared-1', {
+      date, homeTeamId: { stringValue: teamId }, awayTeamId: { stringValue: 'other-team' }
+    });
+    const membershipFields: string[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const respond = (data: unknown, status = 200) => ({
+        ok: status === 200, status, json: async () => data
+      }) as Response;
+      expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer native-token' }));
+      if (url.endsWith('/teams/team-1')) return respond(document('teams/team-1', { name: { stringValue: 'Bears' } }));
+      if (url.includes('/teams/team-1/games?')) {
+        return url.includes('pageToken=')
+          ? respond({ documents: [document('teams/team-1/games/game-1', { date })] })
+          : respond({
+              documents: [document('teams/team-1/games/mirror', { date, sharedGameId: { stringValue: 'shared-1' } })],
+              nextPageToken: 'more'
+            });
+      }
+      if (url.includes('/teams/team-1/practiceSessions?')) {
+        return respond({ documents: [document('teams/team-1/practiceSessions/practice-1', { date })] });
+      }
+      if (url.endsWith('/documents:runQuery')) {
+        const query = JSON.parse(String(init?.body)).structuredQuery;
+        expect(query.from).toEqual([{ collectionId: 'sharedGames', allDescendants: true }]);
+        const { field, op, value } = query.where.fieldFilter;
+        expect(op).toBe('EQUAL');
+        expect(value).toEqual({ stringValue: teamId });
+        membershipFields.push(field.fieldPath);
+        return field.fieldPath === 'homeTeamId'
+          ? respond([{ document: shared }])
+          : complete ? respond([{ readTime: date.timestampValue }]) : respond({}, 403);
+      }
+      throw new Error(`Unexpected REST request: ${url}`);
+    });
+
+    const count = loadTeamUpcomingCount(teamId, {
+      uid: 'coach-1', email: 'coach@example.test', displayName: 'Coach', roles: ['coach']
+    });
+    if (complete) await expect(count).resolves.toBe(3);
+    else await expect(count).rejects.toThrow();
+    expect(membershipFields.sort()).toEqual(['awayTeamId', 'homeTeamId']);
+  });
+
   it('maps a valid Firestore schedule event record through the native fallback path', async () => {
     vi.mocked(globalThis.fetch).mockResolvedValue({
       ok: true,

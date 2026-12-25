@@ -70,6 +70,11 @@ describe('schedule date range source contracts', () => {
         const groupedLoadSource = extractSource(appSource, 'async function loadTournamentScheduleStandingsGames', 'async function loadRawTeam');
         const nativeSharedGamesSource = extractSource(
             appSource,
+            'async function nativeQuerySharedScheduleDocuments',
+            'async function nativeQuerySharedTournamentScheduleDocuments'
+        );
+        const nativeTournamentSharedSource = extractSource(
+            appSource,
             'async function nativeQuerySharedTournamentScheduleDocuments',
             'async function nativeQueryTournamentScheduleGroupDocuments'
         );
@@ -80,6 +85,7 @@ describe('schedule date range source contracts', () => {
         expect(sharedGamesSource).toContain("where('awayTeamId', '==', teamId)");
         expect(sharedGamesSource).not.toContain("where('teamIds', 'array-contains', teamId)");
         expect(sharedGamesSource).toContain(': [query(sharedGamesRef, teamConstraint)]');
+        expect(nativeTournamentSharedSource).toContain('nativeQuerySharedScheduleDocuments(teamId)');
         expect(nativeSharedGamesSource).toContain("{ fieldPath: 'homeTeamId', op: 'EQUAL' }");
         expect(nativeSharedGamesSource).toContain("{ fieldPath: 'awayTeamId', op: 'EQUAL' }");
         expect(nativeSharedGamesSource).not.toContain("fieldPath: 'teamIds'");
