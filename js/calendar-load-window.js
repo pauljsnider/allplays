@@ -1,3 +1,5 @@
+export const DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY = 6;
+
 function toTime(value) {
     const time = value instanceof Date ? value.getTime() : new Date(value).getTime();
     if (!Number.isFinite(time)) throw new Error('Calendar load ranges require valid dates');
@@ -50,29 +52,40 @@ export function addCalendarLoadedRange(loadedRanges, range) {
     return merged;
 }
 
-export async function mapWithConcurrency(items, mapper, concurrency) {
-    if (!Number.isInteger(concurrency) || concurrency < 1) {
-        throw new Error('Calendar load concurrency must be a positive integer');
+export async function mapWithConcurrency(items, mapper, concurrencyLimit) {
+    if (!Number.isInteger(concurrencyLimit) || concurrencyLimit < 1) {
+        throw new RangeError('Concurrency limit must be a positive integer');
+    }
+    if (typeof mapper !== 'function') {
+        throw new TypeError('Mapper must be a function');
     }
 
-    const results = new Array(items.length);
+    const list = Array.from(items || []);
+    if (list.length === 0) return [];
+
+    const results = new Array(list.length);
+    const workerCount = Math.min(concurrencyLimit, list.length);
     let nextIndex = 0;
+    let hasError = false;
     let firstError = null;
 
-    const worker = async () => {
-        while (true) {
-            const index = nextIndex++;
-            if (index >= items.length) return;
+    const workers = Array.from({ length: workerCount }, async () => {
+        while (nextIndex < list.length) {
+            const currentIndex = nextIndex;
+            nextIndex += 1;
             try {
-                results[index] = await mapper(items[index], index);
+                results[currentIndex] = await mapper(list[currentIndex], currentIndex);
             } catch (error) {
-                firstError ||= error;
+                if (!hasError) {
+                    hasError = true;
+                    firstError = error;
+                }
             }
         }
-    };
+    });
 
-    await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
-    if (firstError) throw firstError;
+    await Promise.all(workers);
+    if (hasError) throw firstError;
     return results;
 }
 
