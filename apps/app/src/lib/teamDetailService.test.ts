@@ -197,7 +197,8 @@ vi.mock('./nativeFirestoreMutation', () => nativeFirestoreMutationMocks);
 vi.mock('./nativeCallable', () => nativeCallableMocks);
 vi.mock('./nativeRestLogging', () => ({ sanitizeErrorForLogging: vi.fn((error) => error) }));
 const parentRoster = vi.hoisted(() => vi.fn());
-vi.mock('./adapters/parentAccessDb', () => ({
+vi.mock('./adapters/parentAccessDb', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./adapters/parentAccessDb')>(),
   readParentTeam: (id: string) => dbMocks.getTeam(id, { includeInactive: true }),
   readParentRoster: (id: string) => parentRoster(id) ?? dbMocks.getPlayers(id, { includeInactive: true })
 }));
@@ -2010,6 +2011,37 @@ describe('team detail bootstrap loading', () => {
       const team = await loadParentTeamDetailBootstrap('team-1', snapshot);
       expect(team.linkedPlayers).toEqual([]);
       expect(team.canUsePrivateCalendarSync).toBe(true);
+    });
+
+    it('loads only the linked child when a private roster list is denied, without caching the subset', async () => {
+      const actual = await vi.importActual<typeof import('./adapters/parentAccessDb')>('./adapters/parentAccessDb');
+      parentRoster.mockImplementationOnce(actual.readParentRoster).mockImplementationOnce(actual.readParentRoster);
+      const denied = Object.assign(new Error('permission denied'), { code: 'permission-denied' });
+      firebaseMocks.getDocs.mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+      const exactPath = (_db: unknown, ...parts: string[]) => parts.join('/');
+      const player = { id: 'player-1', data: () => ({ name: 'Pat Star' }) };
+      firebaseMocks.doc.mockImplementationOnce(exactPath).mockImplementationOnce(exactPath).mockImplementationOnce(exactPath);
+      firebaseMocks.getDoc.mockResolvedValueOnce(player).mockRejectedValueOnce(denied).mockResolvedValueOnce(player);
+      dbMocks.getTeam.mockResolvedValue({ id: 'team-1', ownerId: 'owner-1', isPublic: false });
+      dbMocks.getPlayers.mockResolvedValue([{ id: 'player-1' }, { id: 'player-2' }]);
+      readProfile.mockResolvedValue(profile);
+
+      const user = { ...parent, parentOf: [{ teamId: 'team-1', playerId: 'revoked-child' }] };
+      const result = await loadParentTeamDetailBootstrap('team-1', user, { includeOverviewSchedule: false });
+      expect(result.linkedPlayers.map(({ id }) => id)).toEqual(['player-1']);
+      expect(result.players.map(({ id }) => id)).toEqual(['player-1']);
+
+      await loadTeamDetailInsights('team-1', parent);
+      expect(dbMocks.getPlayerTrackingStatuses).toHaveBeenCalledExactlyOnceWith('team-1', ['player-1']);
+      expect(firebaseMocks.getDoc.mock.calls).toEqual([
+        ['teams/team-1/players/player-1'],
+        ['teams/team-1/players/revoked-child'],
+        ['teams/team-1/players/player-1']
+      ]);
+
+      readProfile.mockResolvedValue({});
+      const manager = await loadParentTeamDetailBootstrap('team-1', { ...parent, uid: 'owner-1' }, { includeOverviewSchedule: false });
+      expect(manager.players.map(({ id }) => id)).toEqual(['player-1', 'player-2']);
     });
 
     it('requests tracking only for exact active roster matches and preserves direct player membership', async () => {

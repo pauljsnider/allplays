@@ -1,5 +1,5 @@
 import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
-import { readParentTeam, readParentRoster } from './adapters/parentAccessDb';
+import { readParentPlayer, readParentTeam, readParentRoster } from './adapters/parentAccessDb';
 import {
   addTeamAdminEmail,
   applyRosterCsvImportOperations,
@@ -690,7 +690,7 @@ async function loadTeamDetailBaseSnapshot(
     return { ...cachedSnapshot, accessUser: null };
   }
 
-  const [{ team, players, accessUser }, games, configs] = await Promise.all([
+  const [{ team, players, accessUser, linkedPlayersOnly }, games, configs] = await Promise.all([
     loadTeamDetailRoster(normalizedTeamId, options.user, cachedSnapshot),
     includeGamesAndConfigs
       ? cachedSnapshot?.gamesLoaded
@@ -713,7 +713,8 @@ async function loadTeamDetailBaseSnapshot(
     gamesLoaded: includeGamesAndConfigs ? true : cachedSnapshot?.gamesLoaded === true,
     configsLoaded: includeGamesAndConfigs ? true : cachedSnapshot?.configsLoaded === true
   };
-  cacheTeamDetailBaseSnapshot(snapshot);
+  // Exact player reads can include private data and never represent the full roster.
+  if (!linkedPlayersOnly) cacheTeamDetailBaseSnapshot(snapshot);
   // Caller-specific access must never enter the shared team cache.
   return { ...snapshot, accessUser };
 }
@@ -4566,6 +4567,42 @@ function getLinkedPlayerIds(
   return [...ids].filter((id) => active.has(id));
 }
 
+function isRosterPermissionDenied(error: unknown) {
+  const { code, status } = (error ?? {}) as { code?: string; status?: number };
+  return code === 'permission-denied' || code === 'firestore/permission-denied' || status === 403;
+}
+
+async function loadLinkedTeamPlayers(
+  teamId: string,
+  user: AuthUser,
+  profile: Record<string, unknown>,
+  profileKeys: ReadonlySet<string>,
+  snapshotKeys: ReadonlySet<string>
+) {
+  const canonicalKeys = getParentScopeLinkKeys({ parentPlayerKeys: profile.parentPlayerKeys });
+  const players = await Promise.all([...new Set([...profileKeys, ...snapshotKeys])].map(async (key) => {
+    const link = parseParentPlayerKey(key);
+    if (link?.teamId !== teamId) return null;
+    const { playerId } = link;
+    const onDenied = (error: unknown) => {
+      if (!canonicalKeys.has(key) && isRosterPermissionDenied(error)) return null;
+      throw error;
+    };
+    const player = await readWithNativeFallback(
+      `linked player ${teamId}/${playerId}`,
+      () => readParentPlayer(teamId, playerId).catch(onDenied),
+      async () => {
+        const doc = await nativeGetDocument(`teams/${encodeURIComponent(teamId)}/players/${encodeURIComponent(playerId)}`);
+        if (doc && doc.id !== playerId) throw new Error('Unexpected linked player document.');
+        return doc;
+      }
+    ).catch(onDenied);
+    if (!isActiveParentPlayer(player) || (!profileKeys.has(key) && !playerListsParent(player, user.uid))) return null;
+    return { ...player, id: playerId };
+  }));
+  return players.filter((player) => player !== null);
+}
+
 async function loadTeamDetailRoster(teamId: string, user: AuthUser | null | undefined, cached?: TeamDetailBaseSnapshot) {
   const readRoster = async (reuse?: TeamDetailBaseSnapshot, verifyParentAccess = false) => {
     const [team, players] = await Promise.all([
@@ -4574,7 +4611,7 @@ async function loadTeamDetailRoster(teamId: string, user: AuthUser | null | unde
     ]);
     return { team, players };
   };
-  if (!user?.uid) return { ...(await readRoster(cached)), accessUser: null };
+  if (!user?.uid) return { ...(await readRoster(cached)), accessUser: null, linkedPlayersOnly: false };
 
   return withParentAccessRetry(async () => {
     const profileRead: Promise<Record<string, unknown>> = loadProfileDocument(user.uid, { verifyParentAccess: true });
@@ -4586,10 +4623,23 @@ async function loadTeamDetailRoster(teamId: string, user: AuthUser | null | unde
       (Array.isArray(value.parentTeamIds) && value.parentTeamIds.includes(teamId)) || [...getParentScopeLinkKeys(value)].some(forTeam);
     const verify = needsParentRoster(user) || needsParentRoster(await profileRead);
     const refresh = cached && verify;
-    const [{ team, players }, profile] = await Promise.all([readRoster(refresh ? undefined : cached, verify), profileRead]);
+    const reuse = refresh ? undefined : cached;
+    const profile = await profileRead;
+    const profileKeys = getParentScopeLinkKeys(profile);
+    const teamRead = reuse?.team ? Promise.resolve(reuse.team) : loadTeamDocument(teamId, verify);
+    const rosterRead = (reuse?.players ? Promise.resolve(reuse.players) : loadTeamPlayers(teamId, verify))
+      .then((players) => ({ players, linkedPlayersOnly: false }))
+      .catch(async (error) => {
+        if (!verify || !isRosterPermissionDenied(error)) throw error;
+        const team = await teamRead;
+        if (!team || hasFullTeamAccess(user, team)) throw error;
+        // Player rules can allow exact reads even though the collection read is denied.
+        const players = isTeamActive(team) ? await loadLinkedTeamPlayers(teamId, user, profile, profileKeys, snapshotKeys) : [];
+        return { players, linkedPlayersOnly: true };
+      });
+    const [team, { players, linkedPlayersOnly }] = await Promise.all([teamRead, rosterRead]);
     if (refresh) privilegedTeamPlayersCache.delete(`${teamId}::${user.uid}`);
 
-    const profileKeys = getParentScopeLinkKeys(profile);
     const validatedSnapshotLinkKeys = new Set<string>();
     if (team && isTeamActive(team)) {
       for (const player of players) {
@@ -4600,7 +4650,7 @@ async function loadTeamDetailRoster(teamId: string, user: AuthUser | null | unde
     const merged = mergeParentAccessUser(user, profile, { validatedSnapshotLinkKeys });
     // The private calendar callable checks explicit team IDs even for a reciprocal player link.
     const parentTeamIds = Array.isArray(profile.parentTeamIds) ? profile.parentTeamIds : [];
-    return { team, players, accessUser: merged && { ...merged, parentTeamIds } };
+    return { team, players, accessUser: merged && { ...merged, parentTeamIds }, linkedPlayersOnly };
   });
 }
 
