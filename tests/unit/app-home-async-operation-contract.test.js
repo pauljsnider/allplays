@@ -53,8 +53,7 @@ describe('Home async operation contract', () => {
         expect(refreshHomeSource).toContain('const secondaryHome = await loadParentHomeWithSecondaryData(user, {');
         expect(refreshHomeSource).toContain('schedule: summary.schedule');
         expect(refreshHomeSource).toContain('let latestSecondaryHome = summary.home;');
-        expect(refreshHomeSource).toContain('latestSecondaryHome = partial;');
-        expect(refreshHomeSource).toContain('setHome(partial);');
+        expect(refreshHomeSource).toMatch(/if \(model\.isPartial\) \{\s*(?:\/\/[^\n]*\n\s*)?if \(secondaryResultReturned\) return;\s*latestSecondaryHome = model;\s*if \(!hasExistingHome\) setHome\(model\);/);
         expect(refreshHomeSource).toContain("getErrorMessage: (loadError) => getHomeLoadErrorMessage(toAppServiceError(loadError, 'Unable to load Home.'), hasExistingHome)");
         expect(refreshHomeSource).toContain("const appError = toAppServiceError(loadError, 'Unable to load Home.');");
         expect(refreshHomeSource).toContain('setFailedHomeDetailsUserId(user.uid);');
@@ -72,7 +71,7 @@ describe('Home async operation contract', () => {
         expect(refreshHomeSource).toContain('void refreshHome({ forceSecondary: true, preserveCurrentHome: true });');
         expect(refreshHomeSource).toContain('force: force || forceSecondary');
         expect(refreshHomeSource).toContain('requestId !== latestSocialRequestId');
-        expect(refreshHomeSource).toContain('partialTeamScope !== latestRequestedSocialScope');
+        expect(refreshHomeSource).toContain('getHomeTeamScope(model) !== latestRequestedSocialScope');
         expect(refreshHomeSource).toContain('setSocial(socialResult.socialHome);');
         expect(refreshHomeSource).toContain("setSocialStatus({ tone: 'error', message: getHomeSecondaryErrorMessage(appError) });");
     });

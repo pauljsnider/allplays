@@ -465,6 +465,30 @@ describe('Home', () => {
     expect(uxTimingMocks.recordFirstMeaningfulRender).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps Feed and Requests counts pending until a cold Home load resolves', async () => {
+    let resolveSummary!: (summary: { home: typeof baseHome; schedule: [] }) => void;
+    homeServiceMocks.loadParentHomeSummaryBootstrap.mockReturnValueOnce(new Promise((resolve) => {
+      resolveSummary = resolve;
+    }));
+    socialServiceMocks.loadSocialHome.mockResolvedValueOnce({
+      ...baseSocial,
+      feedItems: [baseFeedItem],
+      incomingRequests: [{ id: 'friendship-1' }],
+      metrics: { ...baseSocial.metrics, feedItems: 1, incomingRequests: 1 }
+    });
+
+    renderHome(signedInAuth);
+
+    expect(screen.getByRole('link', { name: /Feed…/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Requests…/ })).toBeTruthy();
+    expect(socialServiceMocks.loadSocialHome).not.toHaveBeenCalled();
+
+    await act(async () => { resolveSummary({ home: baseHome, schedule: [] }); });
+
+    expect(screen.getByRole('link', { name: /Feed1/ })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Requests1/ })).toBeTruthy();
+  });
+
   it('renders a progressive Home preview while the full schedule summary is still pending', async () => {
     homeServiceMocks.loadParentHomeSummaryBootstrap.mockImplementationOnce((_user: unknown, options: any) => {
       options?.onPartial?.({ home: baseHome, schedule: { children: [], events: [], isPartial: true } });
@@ -889,7 +913,7 @@ describe('Home', () => {
     renderHome(signedInAuth);
     expect(await screen.findByRole('heading', { name: 'Player 1 needs availability' })).toBeTruthy();
     homeServiceMocks.loadParentHomeWithSecondaryData.mockImplementationOnce(async (_user: unknown, options: any) => {
-      options.onPartial(emptyHome);
+      options.onPartial({ ...emptyHome, isPartial: true });
       throw new Error('Home details timed out.');
     });
     fireEvent.click(screen.getByRole('button', { name: 'Refresh Home' }));
@@ -978,6 +1002,7 @@ describe('Home', () => {
   it('keeps the concurrent social load when a failed secondary slice does not change team scope', async () => {
     const partialHome = {
       ...baseHome,
+      isPartial: true,
       fees: [{ id: 'fee-1', teamId: 'team-1', teamName: 'Bears', title: 'Spring dues' }]
     } as any;
     homeServiceMocks.loadParentHomeWithSecondaryData.mockImplementationOnce((_user: unknown, options: any) => {
@@ -1205,6 +1230,7 @@ describe('Home', () => {
       capturedOnPartial = options?.onPartial;
       options?.onPartial?.({
         ...baseHome,
+        isPartial: true,
         fees: [{ teamId: 'team-1', id: 'fee-1', title: 'Spring dues', teamName: 'Team One' }]
       });
       return new Promise(() => {});
@@ -1287,6 +1313,48 @@ describe('Home', () => {
     expect(screen.getByText('Second Player')).toBeTruthy();
     expect(screen.queryByText('Pat Player')).toBeNull();
     expect(screen.queryByText('Needs refresh')).toBeNull();
+  });
+
+  it('keeps cached Unread visible through fee and chat previews until the secondary refresh completes', async () => {
+    const { clearAppDataCache, getParentHomeSecondaryCacheKey, loadCachedAppData } = await import('../lib/appDataCache');
+    const uid = signedInAuth.user!.uid;
+    const cacheKey = getParentHomeSecondaryCacheKey(uid);
+    const cachedHome = { ...baseHome, metrics: { ...baseHome.metrics, unreadMessages: 1 } };
+    const refreshedHome = { ...baseHome, metrics: { ...baseHome.metrics, unreadMessages: 2 } };
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1000000);
+    let finishFees!: () => void;
+    let finishChat!: () => void;
+    const fees = new Promise<void>((resolve) => { finishFees = resolve; });
+    const chat = new Promise<void>((resolve) => { finishChat = resolve; });
+
+    try {
+      await loadCachedAppData(cacheKey, async () => cachedHome, { ttlMs: 30000, persist: false });
+      now.mockReturnValue(1035000);
+      homeServiceMocks.loadParentHomeWithSecondaryData.mockImplementationOnce((_user, options) =>
+        loadCachedAppData(cacheKey, async () => {
+          await fees;
+          options.onPartial({ ...baseHome, isPartial: true });
+          await chat;
+          options.onPartial({ ...refreshedHome, isPartial: true });
+          return refreshedHome;
+        }, { staleWhileRevalidate: true, maxStaleMs: 300000, persist: false, onRefresh: options.onPartial })
+      );
+      renderHome(signedInAuth);
+
+      expect(await screen.findByRole('link', { name: /Unread1/ })).toBeTruthy();
+
+      await act(async () => { finishFees(); });
+
+      expect(screen.getByRole('link', { name: /Unread1/ })).toBeTruthy();
+      expect(screen.queryByRole('link', { name: /Unread0/ })).toBeNull();
+
+      await act(async () => { finishChat(); });
+
+      expect(screen.getByRole('link', { name: /Unread2/ })).toBeTruthy();
+    } finally {
+      now.mockRestore();
+      clearAppDataCache(cacheKey);
+    }
   });
 
   it('reloads social data when a stale secondary cache refresh changes team scope', async () => {

@@ -323,16 +323,27 @@ export function Home({ auth }: { auth: AuthState }) {
               onBackgroundError: handleBackgroundError,
               // Render each secondary slice (chat badges, fees, hydrated RSVP) as it
               // arrives instead of waiting for all of them (#2037).
-              onPartial: (partial) => {
+              onPartial: (model) => {
                 if (!isCurrentHomeLoad()) return;
-                latestSecondaryHome = partial;
-                if (!hasExistingHome) setHome(partial);
-                const partialTeamScope = getHomeTeamScope(partial);
-                if (secondaryResultReturned && partialTeamScope !== latestRequestedSocialScope) {
+                if (model.isPartial) {
+                  // Keep the complete model while the cache refresh streams slices.
+                  if (secondaryResultReturned) return;
+                  latestSecondaryHome = model;
+                  if (!hasExistingHome) setHome(model);
+                  return;
+                }
+                // Before the return, the awaited result handles the complete model.
+                if (!secondaryResultReturned) return;
+                latestSecondaryHome = model;
+                setHome(model);
+                setLoadedHomeDetailsUserId(user.uid);
+                setFailedHomeDetailsUserId(null);
+                setHomeLoadError(null);
+                if (getHomeTeamScope(model) !== latestRequestedSocialScope) {
                   // Do not retain social records authorized by the stale team
                   // scope while its background replacement is still loading.
                   setSocial(emptySocialHome());
-                  void loadAndApplySocial(partial).catch(handleBackgroundError);
+                  void loadAndApplySocial(model).catch(handleBackgroundError);
                 }
               }
             });
@@ -502,6 +513,7 @@ export function Home({ auth }: { auth: AuthState }) {
   const homeSectionReady = isHomeSectionReady(activeSection, { loading, socialLoading, hasLoadedHomeDetails, showBlockingErrorState });
   const canRenderFirstRunHome = !authUserId || hasLoadedHomeDetails;
   const homeDetailsPending = Boolean(authUserId) && !hasLoadedHomeDetails;
+  const socialCountsPending = homeDetailsPending || socialLoading;
   const homeDetailsRefreshFailed = Boolean(authUserId) && authUserId === failedHomeDetailsUserId;
   const showIncompleteHomeError = !hasLoadedHomeDetails && Boolean(homeLoadError);
   const canRenderFeed = canRenderHomeSections && !showBlockingErrorState && (!showIncompleteHomeError || social.feedItems.length > 0);
@@ -644,8 +656,8 @@ export function Home({ auth }: { auth: AuthState }) {
           <PulseChip icon={ClipboardCheck} label="RSVP" value={homeDetailsPending ? '…' : String(home.metrics.rsvpNeeded)} to={home.metrics.rsvpNeeded > 1 ? '/schedule?bulkRsvp=1' : '/schedule'} urgent={home.metrics.rsvpNeeded > 0} />
           <PulseChip icon={ClipboardCheck} label="Packets" value={homeDetailsPending ? '…' : String(home.metrics.packetsReady + (resourceOpenCount || 0))} to="/schedule?view=packets" urgent={home.metrics.packetsReady + (resourceOpenCount || 0) > 0} />
           <PulseChip icon={MessageCircle} label="Unread" value={homeDetailsPending ? '…' : String(home.metrics.unreadMessages)} to="/messages" urgent={home.metrics.unreadMessages > 0} />
-          <PulseChip icon={Newspaper} label="Feed" value={socialLoading ? '…' : String(social.metrics.feedItems)} to="/home?section=feed" />
-          <PulseChip icon={UserPlus} label="Requests" value={socialLoading ? '…' : String(social.metrics.incomingRequests)} to="/home?section=friends" urgent={social.metrics.incomingRequests > 0} />
+          <PulseChip icon={Newspaper} label="Feed" value={socialCountsPending ? '…' : String(social.metrics.feedItems)} to="/home?section=feed" />
+          <PulseChip icon={UserPlus} label="Requests" value={socialCountsPending ? '…' : String(social.metrics.incomingRequests)} to="/home?section=friends" urgent={social.metrics.incomingRequests > 0} />
         </div>
       </section>
 
