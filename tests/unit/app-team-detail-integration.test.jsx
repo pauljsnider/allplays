@@ -845,7 +845,6 @@ describe('React app TeamDetail page', () => {
             players: [],
             emailSentCount: 4
         });
-        window.confirm = vi.fn(() => true);
 
         const { container } = await renderTeamDetail(managerAuth);
         await clickButton(container, 'Schedule');
@@ -870,7 +869,11 @@ describe('React app TeamDetail page', () => {
 
         await clickButton(container, 'Send reminder');
 
-        expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('3 no-response players'));
+        const dialog = container.querySelector('[role="dialog"]');
+        expect(dialog?.textContent).toContain('Send an RSVP reminder to 3 no-response players?');
+        expect(scheduleServiceMocks.sendStaffRsvpReminder).not.toHaveBeenCalled();
+        await clickButton(dialog, 'Send reminder');
+
         expect(scheduleServiceMocks.sendStaffRsvpReminder).toHaveBeenCalledTimes(1);
         expect(scheduleServiceMocks.sendStaffRsvpReminder).toHaveBeenCalledWith(expect.objectContaining({ id: 'game-1', teamId: 'team-1' }), managerAuth.user, managerAuth.profile);
         expect(container.textContent).toContain('RSVP reminder sent to team chat and 4 parent/guardian emails.');
