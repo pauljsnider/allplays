@@ -616,20 +616,20 @@ service cloud.firestore {
     function canReadScopedGameHelper(teamId, gameId) {
       let t = get(/databases/$(database)/documents/teams/$(teamId)).data;
       let p = t.get('teamPermissions', {});
-      let sk = p.get('scorekeeping', {});
-      let vg = p.get('videography', {});
-      let st = p.get('streaming', {});
+      let scorekeeping = p.get('scorekeeping', {});
+      let videography = p.get('videography', {});
+      let streaming = p.get('streaming', {});
       let lm = t.get('streamAccessMode', 'admins');
       return isSignedIn() &&
              isSafeDocumentId(teamId) &&
              isSafeDocumentId(gameId) &&
              (
-               (sk.get('mode', '') == 'selected' && request.auth.uid in sk.get('memberIds', [])) ||
-               (vg.get('mode', '') == 'selected' && request.auth.uid in vg.get('memberIds', [])) ||
-               (st.get('mode', '') == 'selected' && request.auth.uid in st.get('memberIds', [])) ||
-               (sk.get('mode', '') == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
-               (vg.get('mode', '') == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
-               (st.get('mode', '') == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
+               (scorekeeping.get('mode', '') == 'selected' && request.auth.uid in scorekeeping.get('memberIds', [])) ||
+               (videography.get('mode', '') == 'selected' && request.auth.uid in videography.get('memberIds', [])) ||
+               (streaming.get('mode', '') == 'selected' && request.auth.uid in streaming.get('memberIds', [])) ||
+               (scorekeeping.get('mode', '') == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
+               (videography.get('mode', '') == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
+               (streaming.get('mode', '') == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
                (lm in ['confirmed_members', 'all_confirmed'] && hasConfirmedGameRsvp(teamId, gameId)) ||
                (lm in ['selected_volunteers', 'selected'] &&
                 request.auth.token.get('email_verified', false) == true &&
