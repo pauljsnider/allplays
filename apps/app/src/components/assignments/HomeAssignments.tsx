@@ -3,89 +3,63 @@ import { Link } from 'react-router-dom';
 import { loadResourcePacketFamily, loadResourcePacketLinkedPlayers, type PacketTask } from '../../lib/resourcePacketsService';
 import { assignmentPath, assignmentProgress } from '../../lib/resourceAssignmentPresentation';
 
-export type HomeAssignmentLinkedPlayer = { teamId: string; playerId: string };
+// Never display or cache arbitrary provider messages or unrecognized codes.
+const explanations = new Map([
+  ['unavailable', 'The service is temporarily unavailable.'],
+  ['deadline-exceeded', 'The request timed out.'],
+  ['aborted', 'The request was interrupted.'],
+  ['unauthenticated', 'Sign in again to continue.'],
+  ['permission-denied', 'Check that you are signed in with the correct verified account.'],
+  ['resource-exhausted', 'The service reached a limit while loading assignments.'],
+  ['not-found', 'The requested resource could not be found.'],
+  ['failed-precondition', 'Assignments are not available right now.'],
+  ['invalid-argument', 'The request was not valid.'],
+  ['already-exists', 'The requested resource already exists.'],
+  ['internal', 'The service could not complete the request.']
+]);
 
-type AssignmentLoadError = { code: string | null; message: string };
-
-// A failed load is remembered per account so a Home remount — the panel lives
-// in a hidden div and remounts with the page — does not silently re-fire the
-// same failing callable while the error is already shown. Retry is the
-// explicit way back in (#5307).
-const LOAD_FAILURE_TTL_MS = 5 * 60 * 1000;
-const recentLoadFailures = new Map<string, { error: AssignmentLoadError; at: number }>();
-export function __resetHomeAssignmentLoadFailuresForTests() {
-  recentLoadFailures.clear();
+function assignmentErrorCode(error: unknown): string {
+  const wrapped = error as { cause?: { code?: unknown }; code?: unknown } | null;
+  const raw = wrapped?.cause?.code ?? wrapped?.code;
+  const code = typeof raw === 'string' ? raw.replace(/^functions\//, '') : '';
+  return explanations.has(code) ? code : 'unknown';
 }
-function readRecentLoadFailure(uid: string): AssignmentLoadError | null {
+
+// Suppress automatic requests across Home remounts, but never share failures between accounts.
+const recentLoadFailures = new Map<string, { code: string; expires: number }>();
+function readRecentLoadFailure(uid: string) {
   const entry = recentLoadFailures.get(uid);
-  if (!entry) return null;
-  if (Date.now() - entry.at > LOAD_FAILURE_TTL_MS) {
-    recentLoadFailures.delete(uid);
-    return null;
-  }
-  return entry.error;
+  return entry && entry.expires > Date.now() ? entry.code : null;
 }
 
-function describeAssignmentLoadError(error: unknown): AssignmentLoadError {
-  const cause = (error as { cause?: unknown } | null)?.cause;
-  const codeRaw = (cause as { code?: unknown } | null)?.code ?? (error as { code?: unknown } | null)?.code;
-  const code = typeof codeRaw === 'string' ? codeRaw.replace(/^functions\//, '') : null;
-  const message = error instanceof Error && error.message ? error.message : 'Video assignments could not load.';
-  return { code, message };
+type Props = { uid: string; onCount?: (count: number | null) => void };
+export function HomeAssignments(props: Props) {
+  return <FamilyAssignments key={props.uid} {...props} />;
 }
-
-function normalizeFallbackPlayers(value: unknown): HomeAssignmentLinkedPlayer[] {
-  if (!Array.isArray(value)) return [];
-  return value.flatMap((entry) => {
-    const teamId = typeof (entry as { teamId?: unknown } | null)?.teamId === 'string' ? (entry as { teamId: string }).teamId.trim() : '';
-    const playerId =
-      typeof (entry as { playerId?: unknown } | null)?.playerId === 'string' ? (entry as { playerId: string }).playerId.trim() : '';
-    return teamId && playerId ? [{ teamId, playerId }] : [];
-  });
-}
-
-export function HomeAssignments({
-  uid,
-  onCount,
-  linkedPlayersFallback
-}: {
-  uid: string;
-  onCount?: (count: number | null) => void;
-  linkedPlayersFallback?: unknown;
-}) {
-  return <FamilyAssignments key={uid} uid={uid} onCount={onCount} linkedPlayersFallback={linkedPlayersFallback} />;
-}
-function FamilyAssignments({
-  uid,
-  onCount,
-  linkedPlayersFallback
-}: {
-  uid: string;
-  onCount?: (count: number | null) => void;
-  linkedPlayersFallback?: unknown;
-}) {
+function FamilyAssignments({ uid, onCount }: Props) {
   const [tasks, setTasks] = useState<PacketTask[] | null>(null);
-  const [error, setError] = useState<AssignmentLoadError | null>(() => readRecentLoadFailure(uid));
-  const [reload, setReload] = useState(0);
-  const [retryingWithFallback, setRetryingWithFallback] = useState(false);
-  const fallbackPlayers = normalizeFallbackPlayers(linkedPlayersFallback);
+  const [error, setError] = useState(() => readRecentLoadFailure(uid));
+  const [retrying, setRetrying] = useState(false);
   useEffect(() => {
-    // While an error is already shown, do not re-fire the load on remount.
+    onCount?.(null);
     if (error) return;
     let cancelled = false;
-    onCount?.(null);
-    void (async () => {
-      // Bounded retry with a different path: if the linkedPlayers callable
-      // fails, fall back once to the profile parentOf list instead of
-      // replaying the identical failing call.
-      let players: HomeAssignmentLinkedPlayer[];
+    // One extra read for the whole load, not one per player or page.
+    let retried = false;
+    async function read<T>(request: () => Promise<T>): Promise<T> {
       try {
-        ({ players } = await loadResourcePacketLinkedPlayers());
-      } catch (linkedError) {
-        if (cancelled || !fallbackPlayers.length) throw linkedError;
-        setRetryingWithFallback(true);
-        players = fallbackPlayers;
+        return await request();
+      } catch (cause) {
+        if (cancelled || retried || !['unavailable', 'deadline-exceeded', 'aborted'].includes(assignmentErrorCode(cause))) throw cause;
+        retried = true;
+        setRetrying(true);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (cancelled) throw cause;
+        return request();
       }
+    }
+    void (async () => {
+      const { players } = await read(loadResourcePacketLinkedPlayers);
       if (cancelled) return;
       const result: PacketTask[] = [];
       // Bounded concurrency keeps a household refresh from fanning out requests.
@@ -95,7 +69,7 @@ function FamilyAssignments({
         do {
           if (cancelled) return;
           if (++pages > 100) throw new Error('Unable to load the complete assignment list.');
-          const page = await loadResourcePacketFamily(player.teamId, player.playerId, cursor);
+          const page = await read(() => loadResourcePacketFamily(player.teamId, player.playerId, cursor));
           if (cancelled) return;
           result.push(...page.tasks);
           cursor = page.cursors.tasks || undefined;
@@ -103,23 +77,20 @@ function FamilyAssignments({
       }
       if (!cancelled) {
         setTasks(result);
-        setRetryingWithFallback(false);
+        setRetrying(false);
         onCount?.(result.filter((task) => !assignmentProgress(task).complete).length);
       }
     })().catch((caught: unknown) => {
       if (cancelled) return;
-      const described = describeAssignmentLoadError(caught);
-      recentLoadFailures.set(uid, { error: described, at: Date.now() });
-      setRetryingWithFallback(false);
-      setError(described);
+      const code = assignmentErrorCode(caught);
+      recentLoadFailures.set(uid, { code, expires: Date.now() + 5 * 60 * 1000 });
+      setRetrying(false);
+      setError(code);
     });
     return () => {
       cancelled = true;
     };
-    // The error state is intentionally not a dependency: a shown error stops
-    // re-firing, and Retry clears it before bumping `reload`.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reload, onCount]);
+  }, [uid, error, onCount]);
   const outstanding = tasks?.filter((task) => !assignmentProgress(task).complete);
   return (
     <section className="my-4 space-y-3 rounded-2xl border bg-white p-4" aria-label="Family video assignments">
@@ -131,23 +102,20 @@ function FamilyAssignments({
       </div>
       {error ? (
         <p role="alert">
-          Video assignments could not load.{error.code ? ` (${error.code})` : ''}{' '}
+          Video assignments could not load. ({error}){' '}
           <button
             className="min-h-12 underline"
             onClick={() => {
               recentLoadFailures.delete(uid);
               setError(null);
-              setReload((value) => value + 1);
             }}
           >
             Retry
           </button>
-          {error.message && error.message !== 'Video assignments could not load.' ? (
-            <span className="mt-1 block text-sm text-gray-600">{error.message}</span>
-          ) : null}
+          <span className="mt-1 block text-sm text-gray-600">{explanations.get(error) ?? 'Try again later.'}</span>
         </p>
       ) : !tasks ? (
-        <p role="status">{retryingWithFallback ? 'Retrying with your linked players…' : 'Checking assignments…'}</p>
+        <p role="status">{retrying ? 'Retrying video assignments…' : 'Checking assignments…'}</p>
       ) : !outstanding?.length ? (
         <p className="text-gray-600">No videos to open. You’re up to date.</p>
       ) : (

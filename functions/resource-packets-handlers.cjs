@@ -47,10 +47,9 @@ function createResourcePacketHandlers({ functions, db, auth, enabled }) {
     try { return await service[method](data, context); }
     catch (error) {
       if (error instanceof PacketError) throw new functions.https.HttpsError(error.code, error.message);
-      const code = resolveForwardableErrorCode(error);
-      if (code) throw new functions.https.HttpsError(code, 'The packet could not be loaded or saved. Retry with the same request.');
+      const code = method === 'query' && data.view === 'linkedPlayers' ? resolveForwardableErrorCode(error) : null;
       // Never return private documents, account details or provider errors.
-      throw new functions.https.HttpsError('internal', 'The packet could not be loaded or saved. Retry with the same request.');
+      throw new functions.https.HttpsError(code || 'internal', 'The packet could not be loaded or saved. Retry with the same request.');
     }
   })]));
 }

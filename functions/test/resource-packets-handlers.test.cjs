@@ -77,3 +77,16 @@ test('collapses unknown provider error codes to internal', async () => {
     (error) => error.code === 'internal'
   );
 });
+
+test('limits provider diagnostics to linked player discovery, not commands or unrelated reads', async () => {
+  const failure = Object.assign(new Error('private details'), { code: 'firestore/deadline-exceeded' });
+  const handlers = createHandlers({ getUser: async () => { throw failure; } });
+  for (const [method, view, expected] of [
+    ['query', 'linkedPlayers', 'deadline-exceeded'],
+    ['query', 'staff', 'internal'],
+    ['command', 'linkedPlayers', 'internal']
+  ]) {
+    await assert.rejects(handlers[method]({ view }, context), (error) =>
+      error.code === expected && !error.message.includes('private'));
+  }
+});
