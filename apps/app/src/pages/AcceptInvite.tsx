@@ -124,9 +124,8 @@ export function AcceptInvite({ auth }: { auth: AuthState }) {
           navigate(nextRoute ? `/verify-pending?next=${encodeURIComponent(nextRoute)}` : '/verify-pending', { replace: true });
           return;
         }
-        if (isTerminalInviteError(error)) {
-          // A code that can never succeed must not stay pending, or it is
-          // re-submitted every time this page opens without a code.
+        if (isTerminalInviteError(error) && normalizeInviteCode(readPendingInvite().code) === normalizedCode) {
+          // Clear the failed code, not a different invite saved while this link was open.
           clearPendingInvite();
         }
         setState('error');

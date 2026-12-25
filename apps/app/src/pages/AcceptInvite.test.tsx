@@ -86,6 +86,7 @@ function renderAcceptInviteHashRoute() {
 describe('AcceptInvite', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    authServiceMocks.readPendingInvite.mockReturnValue({ code: '', type: '' });
     inviteRedemptionMocks.redeemSignedInInvite.mockResolvedValue({
       code: 'ABCDEFGH',
       redirectPath: '/home',
@@ -200,6 +201,7 @@ describe('AcceptInvite', () => {
   it.each(['Code has expired', 'Code already used', 'This invite was sent to other@example.com. Sign in with that email to accept it.'])(
     'clears the pending invite after a terminal failure: %s (#5204)',
     async (message) => {
+      authServiceMocks.readPendingInvite.mockReturnValue({ code: ' abcdefgh ', type: 'parent' });
       inviteRedemptionMocks.redeemSignedInInvite.mockRejectedValue(new Error(message));
       renderAcceptInvite();
 
@@ -208,6 +210,24 @@ describe('AcceptInvite', () => {
       expect(authServiceMocks.resendVerificationEmail).not.toHaveBeenCalled();
     }
   );
+
+  it.each(['VALID123', 'EXPIRE12'])('preserves a different pending invite when an expired link fails (initially saved: %s)', async (initialCode) => {
+    authServiceMocks.readPendingInvite.mockReturnValue({ code: initialCode, type: 'parent' });
+    let rejectRedemption!: (error: Error) => void;
+    inviteRedemptionMocks.redeemSignedInInvite.mockReturnValueOnce(
+      new Promise((_resolve, reject) => {
+        rejectRedemption = reject;
+      })
+    );
+    renderAcceptInvite('/accept-invite?code=EXPIRE12&type=parent');
+    expect(inviteRedemptionMocks.redeemSignedInInvite).toHaveBeenCalledWith(expect.objectContaining({ code: 'EXPIRE12' }));
+
+    authServiceMocks.readPendingInvite.mockReturnValue({ code: 'VALID123', type: 'parent' });
+    rejectRedemption(new Error('Code has expired'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Code has expired');
+    expect(authServiceMocks.clearPendingInvite).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['functions/internal', 'Internal error', 'We could not accept this household invite. Please try again or ask the coach to send a new invite.', 'ABCDEFGH'],
