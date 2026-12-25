@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { CheckCircle2, DollarSign, Loader2, RefreshCw, Shield } from 'lucide-react';
 import {
@@ -49,7 +49,15 @@ function centsToAmount(cents: number) {
 
 export function TeamFees({ auth }: { auth: AuthState }) {
   const { teamId = '', batchId = '' } = useParams();
+  return <TeamFeesBatch key={JSON.stringify([auth.user?.uid, teamId, batchId])} auth={auth} teamId={teamId} batchId={batchId} />;
+}
+
+function TeamFeesBatch({ auth, teamId, batchId }: { auth: AuthState; teamId: string; batchId: string }) {
   const navigate = useNavigate();
+  const mounted = useRef(false);
+  const paymentLock = useRef<'saving' | 'refresh' | null>(null);
+  const [paymentNotice, setPaymentNotice] = useState('');
+  const [reloadingPayment, setReloadingPayment] = useState(false);
   const [model, setModel] = useState<TeamFeeManagementModel | null>(null);
   const [loading, setLoading] = useState(true);
   const [submittingId, setSubmittingId] = useState('');
@@ -73,33 +81,46 @@ export function TeamFees({ auth }: { auth: AuthState }) {
   const selectedBatchId = model?.selectedBatch?.id || '';
 
   const refresh = async () => {
-    if (!teamId) return;
-    setLoading(true);
+    if (!teamId || !mounted.current || paymentLock.current === 'saving') return;
+    const reconciling = paymentLock.current === 'refresh';
+    // Keep the existing rows locked and the outcome visible if a read fails.
+    if (reconciling) setReloadingPayment(true);
+    else setLoading(true);
     await runLoadOperation(
-      () => loadTeamFeeManagementModel(teamId, batchId || undefined, auth.user),
+      () => loadTeamFeeManagementModel(teamId, batchId || undefined, auth.user, true),
       {
+        ignoreStale: true,
         fallbackMessage: 'Unable to load team fees.',
         onSuccess: (nextModel) => {
+          if (!mounted.current || paymentLock.current === 'saving' || (!reconciling && paymentLock.current)) return;
           setModel(nextModel);
           setFormByRecipient((current) => pruneRecipientForms(current, nextModel.recipients));
+          if (reconciling) {
+            paymentLock.current = null;
+            setPaymentNotice('');
+          }
           if (nextModel.selectedBatch?.id && nextModel.selectedBatch.id !== batchId) {
             navigate(`/teams/${encodeURIComponent(teamId)}/fees/${encodeURIComponent(nextModel.selectedBatch.id)}`, { replace: true });
           }
         },
         onError: () => {
-          setModel(null);
+          if (!reconciling && !paymentLock.current) setModel(null);
         },
         onFinally: () => {
           setLoading(false);
+          setReloadingPayment(false);
         }
       }
     );
   };
 
   useEffect(() => {
+    mounted.current = true;
     void refresh();
+    return () => { mounted.current = false; };
+    // The keyed batch component owns its reads and drafts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auth.user?.uid, teamId, batchId]);
+  }, []);
 
   const recipients = useMemo(() => model?.recipients || [], [model?.recipients]);
   const rosterPlayers = model?.rosterPlayers || [];
@@ -144,7 +165,7 @@ export function TeamFees({ auth }: { auth: AuthState }) {
   }, [createAmount, createInstallmentCount, createInstallmentFirstDueDate, createInstallmentIntervalDays, createInstallmentPlanEnabled]);
 
   const isRecipientSubmitting = (recipientId: string) => {
-    return submittingId === `payment:${recipientId}`
+    return Boolean(paymentNotice) || submittingId.startsWith('payment:')
       || submittingId === `adjustment:${recipientId}`
       || submittingId === `refund:${recipientId}`
       || submittingId === `checkout-share:${recipientId}`
@@ -227,34 +248,39 @@ export function TeamFees({ auth }: { auth: AuthState }) {
 
   const submitPayment = async (event: FormEvent<HTMLFormElement>, recipient: TeamFeeRecipientSummary) => {
     event.preventDefault();
+    if (paymentLock.current || submittingId || loading || !model?.canManageFees) return;
+    paymentLock.current = 'saving';
     const form = formByRecipient[recipient.id] || buildRecipientFormState(recipient);
     updateForm(recipient.id, { paymentError: '' });
     setSuccess('');
     setSubmittingId(`payment:${recipient.id}`);
     try {
-      const result = await runMutationOperation(
-        () => recordOfflineTeamFeePayment({
-          teamId,
-          batchId: selectedBatchId,
-          recipient,
-          amount: form.paymentAmount,
-          date: form.paymentDate,
-          note: form.paymentNote,
-          user: auth.user
-        }),
-        {
-          fallbackMessage: 'Unable to record payment.',
-          onError: (submitError) => {
-            updateForm(recipient.id, { paymentError: submitError.message });
-          }
-        }
-      );
-      if (!result && result !== undefined) return;
-      setSuccess(`Recorded ${formatMoney(Number(form.paymentAmount) * 100)} for ${recipient.playerName}.`);
-      await refresh();
-    } finally {
+      await recordOfflineTeamFeePayment({
+        teamId, batchId: selectedBatchId, recipient,
+        amount: form.paymentAmount, date: form.paymentDate, note: form.paymentNote, user: auth.user
+      });
+    } catch (error) {
+      if (!mounted.current) return;
+      const code = error && typeof error === 'object' && 'code' in error ? error.code : '';
       setSubmittingId('');
+      if (code === 'fee-payment-validation' && error instanceof Error) {
+        paymentLock.current = null;
+        updateForm(recipient.id, { paymentError: error.message });
+        return;
+      }
+      paymentLock.current = 'refresh';
+      setPaymentNotice(code === 'fee-balance-changed'
+        ? 'Balance changed. Refresh before recording another payment.'
+        : 'Payment not confirmed. Refresh to check the balance before retrying.');
+      return;
     }
+    if (!mounted.current) return;
+    paymentLock.current = 'refresh';
+    setPaymentNotice('Payment recorded. Refresh to see the balance.');
+    await refresh();
+    if (!mounted.current) return;
+    setSuccess(`Recorded ${formatMoney(Number(form.paymentAmount) * 100)} for ${recipient.playerName}.`);
+    setSubmittingId('');
   };
 
   const submitAdjustment = async (event: FormEvent<HTMLFormElement>, recipient: TeamFeeRecipientSummary) => {
@@ -387,7 +413,7 @@ export function TeamFees({ auth }: { auth: AuthState }) {
     );
   }
 
-  if (loadError || !model) {
+  if ((loadError && !paymentNotice) || !model) {
     return <StatusCard title="Team fees unavailable" message={loadError?.message || 'Team fees could not be loaded.'} backTo={`/teams/${encodeURIComponent(teamId)}`} onRetry={isRetryableAppServiceError(loadError) ? () => {
       clearLoadError();
       void refresh();
@@ -407,7 +433,7 @@ export function TeamFees({ auth }: { auth: AuthState }) {
             <h1 className="mt-1 text-2xl font-black text-gray-950">Manage fee balances</h1>
             <p className="mt-1 text-sm font-semibold text-gray-600">{model.team.name}: record offline payments, offline refunds, and one signed balance adjustment with a required reason for each recipient.</p>
           </div>
-          <button type="button" className="ghost-button !min-h-9 text-xs" onClick={refresh} disabled={loading}>
+          <button type="button" className="ghost-button !min-h-9 text-xs" onClick={refresh} disabled={loading || reloadingPayment || submittingId.startsWith('payment:')}>
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" /> Refresh
           </button>
         </div>
@@ -528,7 +554,8 @@ export function TeamFees({ auth }: { auth: AuthState }) {
         </div>
       </section>
 
-      {success ? <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-bold text-emerald-800"><CheckCircle2 className="mr-2 inline h-4 w-4" aria-hidden="true" />{success}</div> : null}
+      {paymentNotice && !reloadingPayment ? <div role={paymentNotice.startsWith('Payment recorded.') ? 'status' : 'alert'}>{paymentNotice}</div> : null}
+      {success && !paymentNotice ? <div role="status" className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-sm font-bold text-emerald-800"><CheckCircle2 className="mr-2 inline h-4 w-4" aria-hidden="true" />{success}</div> : null}
 
       <section className="space-y-3" aria-labelledby="actionable-recipients-heading">
         <div>
@@ -638,9 +665,11 @@ function buildRecipientFormState(recipient?: TeamFeeRecipientSummary): Recipient
 }
 
 function pruneRecipientForms(current: Record<string, RecipientFormState>, recipients: TeamFeeRecipientSummary[]) {
-  const recipientIds = new Set(recipients.map((recipient) => recipient.id));
   return recipients.reduce<Record<string, RecipientFormState>>((next, recipient) => {
-    if (recipientIds.has(recipient.id) && current[recipient.id]) next[recipient.id] = current[recipient.id];
+    if (current[recipient.id]) {
+      const { paymentAmount, paymentDate, paymentNote, paymentError } = buildRecipientFormState(recipient);
+      next[recipient.id] = { ...current[recipient.id], paymentAmount, paymentDate, paymentNote, paymentError };
+    }
     return next;
   }, {});
 }
@@ -779,7 +808,7 @@ function RecipientEditor({
             <label className="block text-xs font-black uppercase tracking-[0.06em] text-gray-500">Payment note
               <input className="mt-1 w-full rounded-2xl border border-gray-200 px-3 py-3 text-sm font-bold text-gray-900" placeholder="Cash, check #, Venmo note..." value={form.paymentNote} onChange={(event) => updateForm(recipient.id, { paymentNote: event.target.value })} disabled={recipientSubmitting} />
             </label>
-            {form.paymentError ? <div className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-xs font-bold text-rose-700">{form.paymentError}</div> : null}
+            {form.paymentError ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-2 text-xs font-bold text-rose-700">{form.paymentError}</div> : null}
             <button type="submit" className="primary-button w-full" disabled={recipientSubmitting}>{submittingId === `payment:${recipient.id}` ? 'Recording...' : 'Record payment'}</button>
           </form>
         </>

@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamFees } from './TeamFees';
+import type { TeamFeeManagementModel } from '../lib/teamFeesService';
 import type { AuthState } from '../lib/types';
 
 const teamFeesServiceMocks = vi.hoisted(() => ({
@@ -626,6 +627,43 @@ describe('TeamFees recipient queue', () => {
       resolvePayment?.();
       await Promise.resolve();
     });
+  });
+
+  it.each([true, false])('reconciles by read only after a confirmed (%s) or unconfirmed cash save', async (confirmed) => {
+    const service = teamFeesServiceMocks;
+    const initial: TeamFeeManagementModel = await service.loadTeamFeeManagementModel();
+    service.loadTeamFeeManagementModel.mockClear();
+    if (confirmed) service.loadTeamFeeManagementModel.mockResolvedValueOnce(initial).mockRejectedValueOnce(new Error('Offline'));
+    else service.recordOfflineTeamFeePayment.mockRejectedValueOnce(new Error('Response lost'));
+
+    renderTeamFees();
+    await screen.findByText('Partial Player');
+    const card = openRecipientDetails('Partial Player');
+    const button = within(card).getByRole('button', { name: 'Record payment' });
+    const form = button.closest('form')!;
+    fireEvent.change(within(card).getByLabelText('Payment amount'), { target: { value: '2.00' } });
+    fireEvent.change(within(card).getByLabelText('Payment note'), { target: { value: 'Cash' } });
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    expect(await screen.findByText(confirmed
+      ? 'Payment recorded. Refresh to see the balance.'
+      : 'Payment not confirmed. Refresh to check the balance before retrying.')).toBeVisible();
+    expect(button).toBeDisabled();
+    fireEvent.submit(form);
+    expect(service.recordOfflineTeamFeePayment).toHaveBeenCalledTimes(1);
+
+    service.loadTeamFeeManagementModel.mockResolvedValueOnce({
+      ...initial,
+      recipients: initial.recipients.map((recipient) => recipient.id === 'partial-1'
+        ? { ...recipient, amountPaidCents: 2700, remainingBalanceCents: 7300, latestAuditId: 'credit-1' }
+        : recipient)
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByDisplayValue('73.00');
+    expect(within(card).getByLabelText('Payment note')).toHaveValue('');
+    expect(service.loadTeamFeeManagementModel).toHaveBeenLastCalledWith('team-1', 'batch-1', expect.anything(), true);
+    expect(service.recordOfflineTeamFeePayment).toHaveBeenCalledTimes(1);
   });
 
   it('shows the access guard instead of rendering adjustment controls for unauthorized users', async () => {

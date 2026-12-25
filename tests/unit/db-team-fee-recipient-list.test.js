@@ -23,6 +23,14 @@ function buildListTeamFeeRecipients({ db = {}, collection, getDocs, doc, getDoc 
 }
 
 describe('listTeamFeeRecipients', () => {
+    it.each(['fromCache', 'hasPendingWrites'])('rejects a reconciliation read with %s metadata', async (flag) => {
+        const list = buildListTeamFeeRecipients({
+            collection: vi.fn(),
+            getDocs: async () => ({ metadata: { [flag]: true }, docs: [] })
+        });
+        await expect(list('team-1', 'batch-1', { requireServer: true })).rejects.toThrow('Unable to confirm the fee balance');
+    });
+
     it('hydrates admin-only billing metadata from the adminBilling subcollection for staff views', async () => {
         const getDocs = vi.fn(async () => ({
             docs: [

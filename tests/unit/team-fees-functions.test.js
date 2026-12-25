@@ -661,9 +661,9 @@ describe('team fee checkout function helpers', () => {
         expect(functionsSource).toContain('transaction.delete(checkoutAttemptRef)');
         expect(functionsSource).toContain("ignoredReason");
         expect(functionsSource).toContain("recipientRef.collection('adminBilling').doc");
-        expect(dbSource).toContain("updatePayload.checkoutStatus = 'stale'");
-        expect(dbSource).toContain('updatePayload.checkoutAttemptToken = deleteField()');
-        expect(dbSource).toContain('updatePayload.stripeCheckoutSessionId = deleteField()');
+        expect(dbSource).toMatch(/const checkoutInvalidation = invalidatesOnlineCheckout \? \{\s*checkoutStatus: 'stale',\s*checkoutAttemptToken: deleteField\(\)/);
+        expect(dbSource).toContain('if (!guardedPayment) Object.assign(transactionUpdatePayload, checkoutInvalidation)');
+        expect(dbSource).toMatch(/const checkoutInvalidation = [^}]+stripeCheckoutSessionId: deleteField\(\)/);
     });
 
     it('does not mark the recipient fully paid when the balance grew after checkout creation', () => {
