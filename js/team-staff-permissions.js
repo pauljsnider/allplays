@@ -1,5 +1,5 @@
-import { escapeHtml } from './utils.js?v=443395';
-import { normalizeTeamPermissions } from './team-access.js?v=44338';
+import { escapeHtml } from './utils.js?v=443396';
+import { normalizeTeamPermissions } from './team-access.js?v=44339';
 
 function normalizeEmail(value) {
     return String(value || '').trim().toLowerCase();
