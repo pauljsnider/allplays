@@ -87,6 +87,8 @@ it must not become an application-data bypass.
 | Build-then-trust handoff | preview and production workflow pairs | Keep PR code credential-free and bind deployment to verified input |
 | Exact-head controller handoff | `docs/landing-process.md`, `AGENTS.md` | Prevent concurrent producer/remediator/merger writes |
 
+Private web team-detail recovery verifies the current Firebase session and exact team, then reads every roster page before building the model. Recovery reads and hydrated contacts bypass the shared team-detail caches.
+
 ## 5) Deployment and Trust Flow
 
 ```text
