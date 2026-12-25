@@ -1252,6 +1252,35 @@ test('shared game projections retain their encoded document path identity', () =
   assert.equal(game.id, sharedId);
 });
 
+test('public team profile and game projections expose excludePlayingTime only when enabled', () => {
+  const hiddenTeam = serializePublicTeamProfile('team-hidden-time', {
+    name: 'Sun Devils',
+    sport: 'Basketball',
+    isPublic: true,
+    active: true,
+    excludePlayingTime: true
+  });
+  const defaultTeam = serializePublicTeamProfile('team-default-time', {
+    name: 'Sun Devils',
+    sport: 'Basketball',
+    isPublic: true,
+    active: true
+  });
+  assert.equal(hiddenTeam.excludePlayingTime, true);
+  assert.equal(Object.hasOwn(defaultTeam, 'excludePlayingTime'), false);
+
+  const hiddenGame = serializePublicGame(
+    { id: 'g1', type: 'game', date: '2026-12-05T18:00:00Z', status: 'completed', homeScore: 35, awayScore: 8 },
+    { team: { excludePlayingTime: true } }
+  );
+  const defaultGame = serializePublicGame(
+    { id: 'g2', type: 'game', date: '2026-12-05T18:00:00Z', status: 'completed', homeScore: 35, awayScore: 8 },
+    { team: { excludePlayingTime: false } }
+  );
+  assert.equal(hiddenGame.excludePlayingTime, true);
+  assert.equal(Object.hasOwn(defaultGame, 'excludePlayingTime'), false);
+});
+
 test('games response reports truncation after public filtering and chronological sorting', () => {
   const response = buildPublicGamesResponse({
     teamId: 'team-1',
@@ -1319,4 +1348,28 @@ test('location and team id sanitizers reject unsafe values', () => {
   assert.equal(sanitizePublicLocation('(Assignment: Parent Name)'), '');
   assert.equal(normalizeTeamId('team_123-ABC'), 'team_123-ABC');
   assert.equal(normalizeTeamId('../team'), '');
+});
+
+test('public team profile exposes validated bannerUrl without leaking bannerPath', () => {
+  const profile = serializePublicTeamProfile('team-banner', {
+    name: 'Current',
+    isPublic: true,
+    active: true,
+    bannerUrl: 'https://images.example.test/banner.jpg',
+    bannerPath: 'profile-photos/teams/team-banner/team/banner.jpg'
+  });
+
+  assert.equal(profile.bannerUrl, 'https://images.example.test/banner.jpg');
+  assert.equal('bannerPath' in profile, false);
+
+  const unsafeProfile = serializePublicTeamProfile('team-unsafe-banner', {
+    name: 'Current',
+    isPublic: true,
+    active: true,
+    bannerUrl: 'javascript:alert(1)',
+    bannerPath: 'profile-photos/teams/team-unsafe-banner/team/banner.jpg'
+  });
+
+  assert.equal('bannerUrl' in unsafeProfile, false);
+  assert.equal('bannerPath' in unsafeProfile, false);
 });

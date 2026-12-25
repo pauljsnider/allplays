@@ -30,11 +30,51 @@ describe('schedule RSVP capability', () => {
   ])('derives %s consistently', (_label, event, capability, canSubmit) => {
     expect(getScheduleEventRsvpCapability(event)).toBe(capability);
     expect(canSubmitScheduleEventRsvp(event)).toBe(canSubmit);
-    expect(isScheduleEventAvailabilityNeeded(event)).toBe(canSubmit);
+    expect(isScheduleEventAvailabilityNeeded({ ...event, myRsvpNoteHydrated: true })).toBe(canSubmit);
+  });
+
+  it('does not count an unhydrated default response as needed', () => {
+    expect(isScheduleEventAvailabilityNeeded(buildParentScheduleEvent({ myRsvpNoteHydrated: false }))).toBe(false);
+    expect(isScheduleEventAvailabilityNeeded(buildParentScheduleEvent({ myRsvpNoteHydrated: undefined }))).toBe(false);
+    expect(isScheduleEventAvailabilityNeeded(buildParentScheduleEvent({ myRsvpNoteHydrated: true }))).toBe(true);
+  });
+
+  it('closes availability once a tracked event has ended (#5419)', () => {
+    const now = new Date('2026-11-28T15:00:00.000Z');
+    const pastPractice = buildParentScheduleEvent({
+      type: 'practice',
+      date: new Date('2026-11-27T23:00:00.000Z'),
+      endDate: new Date('2026-11-28T00:30:00.000Z'),
+      myRsvpNoteHydrated: true
+    });
+    expect(getScheduleEventRsvpCapability(pastPractice, now)).toBe('ended');
+    expect(canSubmitScheduleEventRsvp(pastPractice, now)).toBe(false);
+    expect(isScheduleEventAvailabilityNeeded(pastPractice, now)).toBe(false);
+  });
+
+  it('keeps availability open while an event is still running', () => {
+    const start = new Date('2026-11-28T18:00:00.000Z');
+    const event = buildParentScheduleEvent({ date: start, endDate: new Date('2026-11-28T19:30:00.000Z') });
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T19:00:00.000Z'))).toBe('editable');
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T19:31:00.000Z'))).toBe('ended');
+  });
+
+  it('uses a grace window after start when an event has no end time', () => {
+    const start = new Date('2026-11-28T18:00:00.000Z');
+    const event = buildParentScheduleEvent({ date: start, endDate: null });
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T20:59:00.000Z'))).toBe('editable');
+    expect(getScheduleEventRsvpCapability(event, new Date('2026-11-28T21:01:00.000Z'))).toBe('ended');
+  });
+
+  it('keeps more specific closed states ahead of ended', () => {
+    const now = new Date('2026-11-28T15:00:00.000Z');
+    const past = { date: new Date('2026-11-01T18:00:00.000Z') };
+    expect(getScheduleEventRsvpCapability(buildParentScheduleEvent({ ...past, isCancelled: true }), now)).toBe('cancelled');
+    expect(getScheduleEventRsvpCapability(buildParentScheduleEvent({ ...past, availabilityLocked: true }), now)).toBe('locked');
   });
 
   it('does not mark a saved tracked response as needed', () => {
-    expect(isScheduleEventAvailabilityNeeded(buildParentScheduleEvent({ myRsvp: 'going' }))).toBe(false);
+    expect(isScheduleEventAvailabilityNeeded(buildParentScheduleEvent({ myRsvp: 'going', myRsvpNoteHydrated: true }))).toBe(false);
   });
 });
 
@@ -283,5 +323,42 @@ describe('practice titles and locations (#5317)', () => {
     expect(looksLikeVenueLocation('123 Main St')).toBe(true);
     expect(looksLikeVenueLocation('Prairie Star')).toBe(true);
     expect(looksLikeVenueLocation('Hilltop Learning Center')).toBe(true);
+  });
+});
+
+describe('staff-team-scope events (#5322)', () => {
+  it('labels ICS and agenda rows with the team name, never a pseudo-player name', () => {
+    const event = buildParentScheduleEvent({
+      childId: 'staff-team-team-1',
+      childName: 'Bears',
+      isStaffTeamScope: true,
+      isLinkedParentChild: false
+    });
+
+    expect(buildScheduleIcs([event])).toContain('For Bears');
+    expect(buildScheduleIcs([event])).not.toContain('Team schedule');
+    expect(buildScheduleAgendaText([event])).toContain('For Bears');
+    expect(buildScheduleAgendaText([event])).not.toContain('Team schedule');
+  });
+
+  it('uses the team name for a staff-scope row whose child label is a placeholder', () => {
+    const event = buildParentScheduleEvent({
+      childId: 'delegated-team-team-1',
+      childName: 'Game Day',
+      isStaffTeamScope: true,
+      isLinkedParentChild: false
+    });
+
+    expect(buildScheduleIcs([event])).toContain('For Bears');
+    expect(buildScheduleIcs([event])).not.toContain('Game Day');
+    expect(buildScheduleAgendaText([event])).toContain('For Bears');
+    expect(buildScheduleAgendaText([event])).not.toContain('Game Day');
+  });
+
+  it('keeps person grammar for a linked parent child', () => {
+    const event = buildParentScheduleEvent({ childName: 'Pat' });
+
+    expect(buildScheduleIcs([event])).toContain('For Pat');
+    expect(buildScheduleAgendaText([event])).toContain('For Pat');
   });
 });
