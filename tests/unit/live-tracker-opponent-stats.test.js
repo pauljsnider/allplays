@@ -258,6 +258,11 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
     './live-tracker-save-complete.js',
     'const { commitFinishPlan, runSaveAndCompleteWorkflow } = deps.liveTrackerSaveComplete;'
   );
+  rewritten = replaceNamedImportByModulePath(
+    rewritten,
+    './playing-time-visibility.js',
+    'const { appendExcludePlayingTimeAiInstruction = (p) => p, filterPlayingTimeStatColumns = (c) => c, isPlayingTimeExcluded = () => false } = deps.playingTimeVisibility || {};'
+  );
 
   return rewritten
     .replace(authHook, '')
@@ -489,12 +494,12 @@ describe('live tracker opponent stats harness', () => {
   it('rewrites module imports when cache-buster versions and formatting change', () => {
     const source = readFileSync(new URL('../../js/live-tracker.js', import.meta.url), 'utf8')
       .replace(
-        "import { getTeam, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, deleteDoc, query, broadcastLiveEvent, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433217';",
-        "import {\n  getTeam,\n  getTeams,\n  getGame,\n  getPlayers,\n  getConfigs,\n  updateGame,\n  collection,\n  getDocs,\n  deleteDoc,\n  query,\n  broadcastLiveEvent,\n  subscribeLiveChat,\n  postLiveChatMessage,\n  setGameLiveStatus\n} from './db.js?v=4433217';"
+        "import { getTeam, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, deleteDoc, query, broadcastLiveEvent, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433219';",
+        "import {\n  getTeam,\n  getTeams,\n  getGame,\n  getPlayers,\n  getConfigs,\n  updateGame,\n  collection,\n  getDocs,\n  deleteDoc,\n  query,\n  broadcastLiveEvent,\n  subscribeLiveChat,\n  postLiveChatMessage,\n  setGameLiveStatus\n} from './db.js?v=4433219';"
       )
       .replace('./firebase.js?v=4433197', './firebase.js?v=4433197')
-      .replace('./utils.js?v=443393', './utils.js?v=443393')
-      .replace('./auth.js?v=4433222', './auth.js?v=4433222');
+      .replace('./utils.js?v=443395', './utils.js?v=443395')
+      .replace('./auth.js?v=4433224', './auth.js?v=4433224');
 
     const rewritten = buildModuleSource(source);
 

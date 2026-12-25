@@ -8,6 +8,7 @@ import { getPublicTeamsPage } from '../../apps/app/src/lib/publicTeamsService';
 import { PublicTeamsBrowse } from '../../apps/app/src/pages/PublicTeamsBrowse';
 
 vi.mock('../../apps/app/src/lib/publicTeamsService', () => ({
+  getCachedPublicTeamsPage: vi.fn(() => null),
   getPublicTeamsPage: vi.fn(),
   hydratePublicTeamRosterCounts: vi.fn((teams: ParentHomeTeam[]) => Promise.resolve(teams))
 }));
@@ -63,11 +64,12 @@ describe('PublicTeamsBrowse', () => {
     renderBrowseRoute();
 
     await waitFor(() =>
-      expect(getPublicTeamsPage).toHaveBeenNthCalledWith(1, {
+      expect(getPublicTeamsPage).toHaveBeenNthCalledWith(1, expect.objectContaining({
         searchText: undefined,
         cursor: null,
-        includeRosterCounts: false
-      })
+        includeRosterCounts: false,
+        staleWhileRevalidate: true
+      }))
     );
     expect(await screen.findByText('Atlanta Fire')).toBeTruthy();
 
@@ -76,11 +78,12 @@ describe('PublicTeamsBrowse', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
 
     await waitFor(() =>
-      expect(getPublicTeamsPage).toHaveBeenNthCalledWith(2, {
+      expect(getPublicTeamsPage).toHaveBeenNthCalledWith(2, expect.objectContaining({
         searchText: 'Atlanta, GA',
         cursor: null,
-        includeRosterCounts: false
-      })
+        includeRosterCounts: false,
+        staleWhileRevalidate: true
+      }))
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Load more teams' }));
 
@@ -113,11 +116,12 @@ describe('PublicTeamsBrowse', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Browse all public teams' }));
 
     await waitFor(() =>
-      expect(getPublicTeamsPage).toHaveBeenNthCalledWith(3, {
+      expect(getPublicTeamsPage).toHaveBeenNthCalledWith(3, expect.objectContaining({
         searchText: undefined,
         cursor: null,
-        includeRosterCounts: false
-      })
+        includeRosterCounts: false,
+        staleWhileRevalidate: true
+      }))
     );
     expect(await screen.findByText('Atlanta Fire')).toBeTruthy();
     expect(screen.queryByText(/No public teams found/)).toBeNull();
