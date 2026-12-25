@@ -171,6 +171,8 @@ describe('verification continuation routes', () => {
 
   it('recognizes an invite continuation', () => {
     expect(isAcceptInviteRoute('/accept-invite?code=ABCDEFGH&type=parent')).toBe(true);
+    expect(isAcceptInviteRoute('/ACCEPT-INVITE/?code=ABCDEFGH')).toBe(true);
+    expect(isAcceptInviteRoute('/%61ccept-invite?code=ABCDEFGH')).toBe(true);
     expect(isAcceptInviteRoute('/teams')).toBe(false);
     expect(isAcceptInviteRoute('')).toBe(false);
   });

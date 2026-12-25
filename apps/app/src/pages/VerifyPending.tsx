@@ -38,7 +38,7 @@ export function VerifyPending({ auth }: { auth: AuthState }) {
       await reloadCurrentUser(); // Ensure native session is refreshed
       const refreshedUser = await auth.refresh();
       if (refreshedUser?.emailVerified === true) {
-        const pendingInvite = readPendingInvite();
+        const pendingInvite = readPendingInvite(refreshedUser.uid);
         // A verification email opened in another browser carries the invite in
         // `next`; this browser's storage may hold no pending invite at all.
         const pendingInviteRoute = isAcceptInviteRoute(nextRoute)

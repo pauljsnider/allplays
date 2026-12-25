@@ -35,7 +35,14 @@ const verifyPendingPathname = '/verify-pending';
 const acceptInvitePathname = '/accept-invite';
 
 function getAuthRoutePathname(route: string) {
-  return route ? new URL(route, authRouteOrigin).pathname : '';
+  if (!route) return '';
+  // Match the router's case-insensitive, decoded paths and optional trailing slash.
+  const pathname = new URL(route, authRouteOrigin).pathname;
+  try {
+    return decodeURIComponent(pathname).toLowerCase().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
 }
 
 // A verification continuation that points back at the verification screen is
