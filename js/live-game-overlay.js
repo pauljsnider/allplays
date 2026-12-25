@@ -99,6 +99,7 @@ const elements = {
     awayScore: document.querySelector('#away-score'),
     period: document.querySelector('#period'),
     gameClock: document.querySelector('#game-clock'),
+    clockUnavailable: document.querySelector('#clock-unavailable'),
     eventList: document.querySelector('#event-list'),
     replayActionsSection: document.querySelector('#replay-actions-section'),
     replayHighlightsList: document.querySelector('#replay-highlights-list'),
@@ -631,6 +632,7 @@ function renderTeamPhoto(image, value, alt) {
 function renderScoreboard() {
     const state = uiState.game;
     if (!state) return;
+    const completed = isCompletedGame();
     const displayedClockMs = uiState.isReplay
         ? Math.max(0, Number(Array.isArray(uiState.replaySession?.mediaEventRows) ?
             state.gameClockMs : uiState.replayElapsedMs) || 0)
@@ -644,10 +646,22 @@ function renderScoreboard() {
     elements.awayScore.textContent = String(state.awayScore);
     renderDockPill();
     elements.period.textContent = state.period;
-    elements.gameClock.textContent = formatOverlayClock(displayedClockMs);
-    elements.gameClock.dateTime = `PT${Math.floor(displayedClockMs / 60000)}M${Math.floor((displayedClockMs % 60000) / 1000)}S`;
+    // Display ceiling for live spectators, not a sport or period duration.
+    const liveClockDisplayLimitMs = 6 * 60 * 60 * 1000;
+    const clockUnavailable = !uiState.isReplay && !uiState.isDemo && !completed
+        && displayedClockMs >= liveClockDisplayLimitMs;
+    elements.clockUnavailable.hidden = !clockUnavailable;
+    if (clockUnavailable) {
+        elements.gameClock.textContent = '--:--';
+        elements.gameClock.setAttribute('aria-hidden', 'true');
+        elements.gameClock.removeAttribute('datetime');
+    } else {
+        elements.gameClock.textContent = formatOverlayClock(displayedClockMs);
+        elements.gameClock.removeAttribute('aria-hidden');
+        elements.gameClock.dateTime = `PT${Math.floor(displayedClockMs / 60000)}M${Math.floor((displayedClockMs % 60000) / 1000)}S`;
+    }
     elements.viewerCount.textContent = `${state.viewerCount} watching`;
-    setStatus(isCompletedGame() ? 'completed' : state.liveStatus);
+    setStatus(completed ? 'completed' : state.liveStatus);
 
     if (uiState.previousHomeScore !== null && uiState.previousHomeScore !== state.homeScore) flashScore(elements.homeScore);
     if (uiState.previousAwayScore !== null && uiState.previousAwayScore !== state.awayScore) flashScore(elements.awayScore);
