@@ -1622,7 +1622,7 @@ describe('Schedule', () => {
     expect((await screen.findAllByText('Family-only practice')).length).toBeGreaterThan(0);
     expect((await screen.findAllByText('vs. Staff-only opponent')).length).toBeGreaterThan(0);
 
-    const rsvpMetric = screen.getByRole('button', { name: 'Show rsvp needed' });
+    const rsvpMetric = screen.getByRole('button', { name: 'Show rsvp · this view' });
     expect(within(rsvpMetric).getByText('1')).toBeTruthy();
     expect(screen.getByText('RSVP needed for Avery')).toBeTruthy();
     expect(screen.queryByText('RSVP needed for Staff Sharks')).toBeNull();
