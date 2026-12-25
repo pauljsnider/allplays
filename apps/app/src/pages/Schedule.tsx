@@ -258,11 +258,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
   const [bulkRsvpFullScopeRequested, setBulkRsvpFullScopeRequested] = useState(false);
   const [bulkRsvpFullScopePending, setBulkRsvpFullScopePending] = useState(false);
   const [bulkRsvpFullScopeKey, setBulkRsvpFullScopeKey] = useState('');
-  // Scope key for which full-scope RSVP hydration has been attempted, even if
-  // it did not complete. The private-note banner must not render before this
-  // — the first partial hydration pass leaves most notes unread, so its
-  // "waiting" count is not a fact about the data yet.
-  const [bulkRsvpFullScopeAttemptedKey, setBulkRsvpFullScopeAttemptedKey] = useState('');
+  const [attemptedRsvpEventKeys, setAttemptedRsvpEventKeys] = useState<Set<string>>(() => new Set());
   const [bulkRsvpOpenRequested, setBulkRsvpOpenRequested] = useState(false);
   const [rsvpHydrationPending, setRsvpHydrationPending] = useState(true);
   const [loadedScheduleUserId, setLoadedScheduleUserId] = useState<string | null>(null);
@@ -473,6 +469,9 @@ export function Schedule({ auth }: { auth: AuthState }) {
           && lastRsvpHydrationScopeRef.current === hydrationScopeKey
           && activeUserIdRef.current === user.uid
         ) {
+          // A completed attempt can still leave notes unread. Track only rows
+          // sent to hydration so untouched pages do not trigger a warning.
+          setAttemptedRsvpEventKeys((current) => new Set([...current, ...reservedEventKeys]));
           setRsvpHydrationPending(remainingCount > 0);
         }
       }
@@ -595,6 +594,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     rsvpHydrationScopeVersionRef.current += 1;
     lastRsvpHydrationScopeRef.current = '';
     hydratedRsvpEventKeysRef.current.clear();
+    setAttemptedRsvpEventKeys(new Set());
     inFlightRsvpEventKeysRef.current.clear();
     activeRsvpHydrationCountsRef.current.clear();
     setBulkRsvpFullScopeKey('');
@@ -815,6 +815,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     hasLoadedScheduleRef.current = false;
     hasStartedInitialScheduleLoadRef.current = false;
     hydratedRsvpEventKeysRef.current.clear();
+    setAttemptedRsvpEventKeys(new Set());
     inFlightRsvpEventKeysRef.current.clear();
     activeRsvpHydrationCountsRef.current.clear();
     pastHistoryLoadedRef.current = false;
@@ -912,7 +913,9 @@ export function Schedule({ auth }: { auth: AuthState }) {
     () => getBulkRsvpNoteReadyCandidates(allBulkRsvpCandidates),
     [allBulkRsvpCandidates]
   );
-  const unavailableBulkRsvpCount = allBulkRsvpCandidates.length - bulkRsvpCandidates.length;
+  const unavailableBulkRsvpCount = allBulkRsvpCandidates.filter((event) => (
+    attemptedRsvpEventKeys.has(event.eventKey) && event.myRsvpNoteHydrated !== true
+  )).length;
   const bulkRsvpCandidateKey = JSON.stringify(allBulkRsvpCandidates.map((event) => event.eventKey));
   const bulkRsvpScopeKey = `${auth.user?.uid || ''}::${selectedTeamId}::${selectedPlayerId}::${scheduleRefreshVersionRef.current}::${bulkRsvpCandidateKey}`;
   bulkRsvpScopeRef.current = {
@@ -924,7 +927,6 @@ export function Schedule({ auth }: { auth: AuthState }) {
     const requestedScopeKey = bulkRsvpScopeKey;
     const requestedScheduleGeneration = scheduleRefreshVersionRef.current;
     setBulkRsvpFullScopePending(true);
-    setBulkRsvpFullScopeAttemptedKey(requestedScopeKey);
     void hydrateScheduleRsvpsInBackground({
       children: childrenRef.current,
       events: eventsRef.current
@@ -1470,7 +1472,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
           {statusMessage ? <Status tone="success" message={statusMessage} /> : null}
           {exportError ? <Status tone="error" message={exportError} /> : null}
           {bulkRsvpResult ? <Status tone={bulkRsvpResult.tone} message={bulkRsvpResult.message} /> : null}
-          {!rsvpHydrationPending && bulkRsvpFullScopeAttemptedKey === bulkRsvpScopeKey && unavailableBulkRsvpCount > 0 ? (
+          {!rsvpHydrationPending && unavailableBulkRsvpCount > 0 ? (
             <Status tone="error" message={`${unavailableBulkRsvpCount} ${unavailableBulkRsvpCount === 1 ? 'RSVP is' : 'RSVPs are'} waiting for private note data. Refresh before updating ${unavailableBulkRsvpCount === 1 ? 'it' : 'them'}.`} />
           ) : null}
           {scheduleReadError ? <Status tone="error" message={scheduleLoadError ? getScheduleLoadErrorMessage(scheduleLoadError, hasLoadedSchedule) : scheduleReadError} /> : null}
@@ -2646,7 +2648,14 @@ function getEventCardActionPills(event: ParentScheduleEvent | CalendarScheduleEn
 }
 
 function isScheduleAvailabilityNeeded(event: ParentScheduleEvent | CalendarScheduleEntry, scope: ScheduleScope) {
-  return showsScheduleRsvp(event, scope) && isScheduleEventAvailabilityNeeded(event);
+  if (!showsScheduleRsvp(event, scope)) return false;
+  if (scope === 'staff' && event.isLinkedParentChild !== true) {
+    // Staff rows never read private parent notes. Keep their availability
+    // indicators without relaxing the readiness gate for linked children.
+    return getScheduleEventRsvpCapability(event) === 'editable'
+      && normalizeRsvpResponse(event.myRsvp) === 'not_responded';
+  }
+  return isScheduleEventAvailabilityNeeded(event);
 }
 
 function showsScheduleRsvp(event: Pick<ParentScheduleEvent, 'childId'>, scope: ScheduleScope) {

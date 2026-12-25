@@ -1025,13 +1025,12 @@ describe('Schedule', () => {
     expect(screen.queryByRole('dialog', { name: 'Respond to multiple events' })).toBeNull();
   });
 
-  it('does not show the private-note banner until full-scope hydration has been attempted', async () => {
+  it('does not warn about untouched private notes until bulk review attempts to read them', async () => {
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
       children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
       events: [
-        buildScheduleEvent(1),
-        buildScheduleEvent(2, { type: 'practice', title: 'Team practice', opponent: null }),
-        buildScheduleEvent(3, { myRsvpNote: null, myRsvpNoteHydrated: false })
+        ...Array.from({ length: 10 }, (_, index) => buildScheduleEvent(index + 1)),
+        buildScheduleEvent(11, { myRsvpNote: null, myRsvpNoteHydrated: false })
       ]
     });
     scheduleServiceMocks.submitParentScheduleRsvp.mockResolvedValue(null);
@@ -1045,6 +1044,22 @@ describe('Schedule', () => {
     expect(await screen.findByText('1 RSVP is waiting for private note data. Refresh before updating it.')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Respond to multiple events' })).toBeNull());
     expect(scheduleServiceMocks.submitParentScheduleRsvp).not.toHaveBeenCalled();
+  });
+
+  it.each(['incomplete', 'rejected'])('warns about an %s private note read with no bulk launcher', async (failure) => {
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
+      children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
+      events: [buildScheduleEvent(1, { myRsvpNoteHydrated: false })]
+    });
+    if (failure === 'rejected') {
+      scheduleServiceMocks.hydrateParentScheduleRsvps.mockRejectedValueOnce(new Error('RSVP read failed'));
+    }
+
+    renderSchedule();
+
+    expect(await screen.findByText('1 RSVP is waiting for private note data. Refresh before updating it.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review RSVPs' })).toBeNull();
+    expect(screen.getByText('1 event · 0 RSVP needed in this view · 0 packets')).toBeTruthy();
   });
 
   it('uses one family RSVP write for siblings selected on the same event', async () => {
@@ -2338,7 +2353,8 @@ describe('Schedule', () => {
           isStaffTeamScope: true,
           isLinkedParentChild: false,
           isTeamStaff: true,
-          myRsvp: 'not_responded'
+          myRsvp: 'not_responded',
+          myRsvpNoteHydrated: false
         })
       ]
     });
