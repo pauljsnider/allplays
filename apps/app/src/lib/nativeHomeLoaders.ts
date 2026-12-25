@@ -1,7 +1,7 @@
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument } from './profileService';
 
 export function loadNativeHomeProfile(userId: string) {
-  return loadProfileDocument(userId);
+  return loadProfileDocument(userId, { verifyParentAccess: true });
 }
 
 export function loadNativeHomeManagedTeams() {

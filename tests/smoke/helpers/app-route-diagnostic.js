@@ -40,6 +40,41 @@ function routeTemplate(url, baseline = false) {
     return '[other-route]';
 }
 
+// Only fixed UI enums, booleans, and counts leave the browser. Unknown query
+// values, DOM text, and arbitrary hrefs are never serialized.
+function homeSection(url) {
+    try {
+        const hash = new URL(url).hash.slice(1);
+        if (hash.split('?')[0] !== '/home') return null;
+        const section = new URLSearchParams(hash.split('?')[1] || '').get('section');
+        if (section === null) return 'today';
+        return ['today', 'feed', 'players', 'teams', 'friends'].includes(section) ? section : '[other-section]';
+    } catch { return null; }
+}
+
+async function readHomeFailureState(page, visible) {
+    const sections = ['today', 'feed', 'players', 'teams', 'friends'];
+    const selected = await Promise.all(sections.map(async (section) => (
+        await visible(page.locator(`nav[aria-label="Home sections"] a[data-home-section="${section}"][aria-current="page"]`)) ? section : null
+    )));
+    const [loading, emptyPlayers, playerHeading, retryVisible, playerLinkCount] = await Promise.all([
+        visible(page.getByRole('status', { name: 'Loading Home', exact: true })),
+        visible(page.getByText('No players linked yet', { exact: true })),
+        visible(page.getByRole('heading', { name: 'My players', exact: true })),
+        visible(page.getByRole('button', { name: 'Retry loading Home', exact: true })),
+        Promise.resolve().then(() => page.locator('main a[href^="#/players/"]').count()).catch(() => null)
+    ]);
+    return {
+        section: homeSection(page.url()),
+        selected: selected.filter(Boolean),
+        loading,
+        emptyPlayers,
+        playerHeading,
+        retryVisible,
+        playerLinkCount: Number.isInteger(playerLinkCount) ? playerLinkCount : null
+    };
+}
+
 // No arbitrary message or URL text enters an artifact. Unknown text is redacted
 // in full, including short secrets, names and identifiers regexes cannot detect.
 function errorKind(message) {
@@ -238,6 +273,9 @@ export function createAppFailureRecorder(page, { baseline = false, includeApiFai
                     if (!baseline && route === '/messages/:id') {
                         state.messages = await readMessagesFailureState(page, visible);
                     }
+                    if (!baseline && route === '/home') {
+                        state.home = await readHomeFailureState(page, visible);
+                    }
                     if (baseline) {
                         state.playerHeaderAttached = await page.locator('#player-header').count().then((count) => count > 0).catch(() => null);
                         state.playerNotFound = await visible(page.getByText('Player not found', { exact: true }));
@@ -259,7 +297,8 @@ export function createAppFailureRecorder(page, { baseline = false, includeApiFai
                         retry: testInfo.retry, elapsedMs: Date.now() - startedAt,
                         route, activeTabs: activeTabs.filter(Boolean), state,
                         navigation: timing ? { route: routeTemplate(timing.url), elapsedMs: Date.now() - timing.startedAt,
-                            shellMs: timing.shellMs ?? null, panelMs: timing.panelMs ?? null } : null,
+                            shellMs: timing.shellMs ?? null, panelMs: timing.panelMs ?? null,
+                            homeSection: homeSection(timing.url) } : null,
                         events: snapshotEvents, droppedEvents: snapshotDropped,
                         ...(Number.isInteger(sessionIndex) && sessionIndex >= 0 ? { sessionIndex } : {})
                     });
