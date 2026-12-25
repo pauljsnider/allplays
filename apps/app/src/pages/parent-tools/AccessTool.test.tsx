@@ -565,10 +565,10 @@ describe('AccessTool manual public team discovery', () => {
         accessServiceMocks.cancelParentAccessRequest.mockRejectedValueOnce(new Error('Access request not found.'));
 
         const view = renderTool('');
-        fireEvent.click(await view.findByRole('button', { name: 'Cancel request', exact: true }));
+        fireEvent.click(await view.findByRole('button', { name: /^Cancel request$/ }));
         expect(await view.findByText('Access request not found.')).toBeTruthy();
 
-        fireEvent.click(view.getByRole('button', { name: 'Refresh', exact: true }));
+        fireEvent.click(view.getByRole('button', { name: /^Refresh$/ }));
 
         expect(await view.findByText('No requests yet')).toBeTruthy();
         expect(view.queryByText('Access request not found.')).toBeNull();
