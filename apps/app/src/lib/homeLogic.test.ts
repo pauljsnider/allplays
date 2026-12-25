@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isUpcomingHomeEvent } from './homeLogic';
+import { buildParentHomeModel, isUpcomingHomeEvent } from './homeLogic';
 import type { ParentScheduleEvent } from './scheduleLogic';
 
 function buildEvent(overrides: Partial<ParentScheduleEvent> = {}): ParentScheduleEvent {
@@ -53,5 +53,42 @@ describe('isUpcomingHomeEvent', () => {
     const noEnd = buildEvent({ endDate: null });
     expect(isUpcomingHomeEvent(noEnd, new Date('2026-11-23T19:30:00.000Z'))).toBe(true);
     expect(isUpcomingHomeEvent(noEnd, new Date('2026-11-23T22:38:00.000Z'))).toBe(false);
+  });
+});
+
+function buildFutureGame(index: number): ParentScheduleEvent {
+  const date = new Date(`2100-06-0${index}T18:00:00.000Z`);
+  return buildEvent({
+    eventKey: `team-1::event-${index}::player-1::${date.toISOString()}::game`,
+    id: `event-${index}`,
+    type: 'game',
+    date,
+    endDate: null
+  });
+}
+
+describe('buildParentHomeModel upcoming event count', () => {
+  it('reports the total upcoming count beyond the 5-event display list (issue #5328)', () => {
+    const model = buildParentHomeModel({
+      children: [{ teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat' }],
+      events: [1, 2, 3, 4, 5, 6].map(buildFutureGame),
+      inboxTeams: [],
+      fees: []
+    });
+
+    expect(model.upcomingEvents).toHaveLength(5);
+    expect(model.upcomingEventCount).toBe(6);
+  });
+
+  it('matches the list length when no upcoming events are hidden', () => {
+    const model = buildParentHomeModel({
+      children: [{ teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat' }],
+      events: [1, 2, 3].map(buildFutureGame),
+      inboxTeams: [],
+      fees: []
+    });
+
+    expect(model.upcomingEvents).toHaveLength(3);
+    expect(model.upcomingEventCount).toBe(3);
   });
 });
