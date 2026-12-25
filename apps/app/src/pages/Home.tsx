@@ -339,6 +339,10 @@ export function Home({ auth }: { auth: AuthState }) {
             if (!isCurrentHomeLoad()) return;
             secondaryResultReturned = true;
             latestSecondaryHome = secondaryHome;
+            if (secondaryHome.isPartial) {
+              if (!hasExistingHome) setHome(secondaryHome);
+              throw new Error("Home details are incomplete.");
+            }
             setHome(secondaryHome);
             setLoadedHomeDetailsUserId(user.uid);
             setFailedHomeDetailsUserId(null);
