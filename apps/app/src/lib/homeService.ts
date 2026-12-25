@@ -261,7 +261,7 @@ export async function loadParentTeamsSummaryBootstrap(
               chatInbox: { teams: [] },
               error: toAppServiceError(error, 'Unable to load team chat.')
             })),
-          loadParentScheduleScope(user)
+          loadParentScheduleScope(user, { force: options.force })
             .then((scheduleScope) => {
               availableScheduleScope = scheduleScope;
               emitAvailableTeams();
@@ -483,6 +483,7 @@ export async function loadParentScheduleSummary(
       hydrateDetails: false,
       expandStaffPlayers: false,
       previewParentChildren: options.previewParentChildren,
+      ...(options.previewParentChildren ? { forceStaffDiscovery: force } : {}),
       ...(options.scheduleScope ? { parentScope: options.scheduleScope } : {}),
       ...(options.nativeContext ? {
         nativeProfileLoader: options.nativeContext.loadProfile,
