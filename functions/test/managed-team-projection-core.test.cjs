@@ -185,3 +185,32 @@ test('authorized detail preserves required team UI fields without exposing serve
   assert.equal('stripeCustomerId' in managerDocument, false);
   assert.equal('unknownFutureSecret' in managerDocument, false);
 });
+
+test('staff and managed team projections preserve excludePlayingTime', () => {
+  const team = {
+    name: 'Sun Devils',
+    ownerId: 'owner-1',
+    isPublic: true,
+    excludePlayingTime: true
+  };
+  const staffSummary = serializeStaffTeamProfile('team-1', team);
+  const managerDocument = serializeManagedTeamDocument('team-1', team);
+  assert.equal(staffSummary.excludePlayingTime, true);
+  assert.equal(managerDocument.excludePlayingTime, true);
+
+  const defaultSummary = serializeStaffTeamProfile('team-2', { name: 'Bears', isPublic: true });
+  assert.equal(Object.hasOwn(defaultSummary, 'excludePlayingTime'), false);
+});
+
+test('managed team document projection preserves bannerUrl and bannerPath', () => {
+  const managerDocument = serializeManagedTeamDocument('team-1', {
+    name: 'Sun Devils',
+    photoUrl: 'https://images.example.test/logo.png',
+    photoPath: 'profile-photos/teams/team-1/team/logo.png',
+    bannerUrl: 'https://images.example.test/banner.jpg',
+    bannerPath: 'profile-photos/teams/team-1/team/banner.jpg'
+  });
+
+  assert.equal(managerDocument.bannerUrl, 'https://images.example.test/banner.jpg');
+  assert.equal(managerDocument.bannerPath, 'profile-photos/teams/team-1/team/banner.jpg');
+});

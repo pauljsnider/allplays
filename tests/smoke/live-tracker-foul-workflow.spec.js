@@ -486,6 +486,74 @@ test.beforeEach(async ({ page }) => {
     await installModuleMocks(page);
 });
 
+test('unlocks basketball scoring at first clock start and keeps it unlocked through a quarter break', async ({ page, baseURL }) => {
+    await seedScenario(page, baseURL, createScenario());
+    await loadTracker(page, baseURL);
+
+    const homePoints = page.locator('#live-players button[data-stat="pts"][data-delta="2"]');
+    const homeFoul = page.locator('#live-players button[data-stat="fouls"]');
+    const awayPoints = page.locator('#opp-cards-mobile button[data-stat="pts"][data-delta="2"]').first();
+    const awayFoul = page.locator('#opp-cards-mobile button[data-stat="fouls"]').first();
+
+    for (const button of [homePoints, homeFoul, awayPoints, awayFoul]) {
+        await expect(button).toBeDisabled();
+        await button.dispatchEvent('click');
+    }
+    await expect(page.locator('#scoring-locked-hint')).toBeVisible();
+    await expect(page.locator('#score-line')).toHaveText('0 — 0');
+    await expect(page.locator('#log-mobile')).not.toContainText(/PTS|FOULS/);
+
+    await page.locator('#start-stop').click();
+    await expect(page.locator('#scoring-locked-hint')).toBeHidden();
+    await expect(homePoints).toBeEnabled();
+    await expect(homeFoul).toBeEnabled();
+    await page.locator('#start-stop').click();
+    await page.locator('[data-period="Q2"]').click();
+    await expect(page.locator('#start-stop')).toHaveText('Start');
+
+    await homePoints.click();
+    await page.locator('#opponents-tab').click();
+    await expect(awayFoul).toBeEnabled();
+    await awayPoints.click();
+    await expect(page.locator('#score-line')).toHaveText('2 — 2');
+});
+
+test('restores an older started basketball game paused at zero even without local state', async ({ page, baseURL }) => {
+    const scenario = createScenario();
+    scenario.game.liveStatus = 'live';
+    scenario.game.liveClockPeriod = 'Q1';
+    scenario.game.liveClockMs = 0;
+    scenario.game.liveClockRunning = false;
+    scenario.liveEvents = {
+        start: { type: 'clock_start', period: 'Q1', gameClockMs: 0, createdAt: 1000 },
+        pause: { type: 'clock_pause', period: 'Q1', gameClockMs: 0, createdAt: 1001 }
+    };
+    await seedScenario(page, baseURL, scenario);
+    await loadTracker(page, baseURL);
+
+    await expect(page.locator('#start-stop')).toHaveText('Start');
+    await expect(page.locator('#scoring-locked-hint')).toBeHidden();
+    const homeFoul = page.locator('#live-players button[data-stat="fouls"]');
+    await homeFoul.click();
+    await expect(page.locator('#log-mobile')).toContainText('FOULS +1');
+});
+
+test('does not treat the live status or pre-tip period selection as a started clock', async ({ page, baseURL }) => {
+    const scenario = createScenario();
+    scenario.game.liveStatus = 'live';
+    scenario.game.liveClockPeriod = 'Q2';
+    scenario.game.liveClockMs = 0;
+    scenario.game.liveClockRunning = false;
+    scenario.liveEvents = {
+        period: { type: 'period_change', period: 'Q2', gameClockMs: 0, createdAt: 1000 }
+    };
+    await seedScenario(page, baseURL, scenario);
+    await loadTracker(page, baseURL);
+
+    await expect(page.locator('#scoring-locked-hint')).toBeVisible();
+    await expect(page.locator('#live-players button[data-stat="fouls"]')).toBeDisabled();
+});
+
 test('adds a home foul through the live tracker and removes it from the log without changing score', async ({ page, baseURL }) => {
     await seedScenario(page, baseURL, createScenario({
         aggregatedStats: {
@@ -689,4 +757,54 @@ test('persists an opponent foul across refresh and removes it cleanly after resu
     await expect(refreshedOpponentCard.locator('input[data-opp-edit="opp1"]')).toHaveValue(opponentName);
     await expect(refreshedOpponentCard).toContainText('FLS 0');
     await expect(page.locator('#log-mobile')).not.toContainText(`Opp ${opponentName} FOULS +1`);
+});
+
+test('queues named substitutions in either direction and removes a single swap', async ({ page, baseURL }) => {
+    const defaults = createScenario();
+    await seedScenario(page, baseURL, createScenario({
+        game: { ...defaults.game, liveLineup: { onCourt: ['p1', 'p3'], bench: ['p2', 'p4'] } },
+        players: [
+            ...defaults.players,
+            { id: 'p3', name: 'Pat Reed', number: '3' },
+            { id: 'p4', name: 'Sam Brooks', number: '' }
+        ]
+    }));
+
+    await loadTracker(page, baseURL);
+    await page.locator('#sub-open').click();
+    await page.getByRole('button', { name: 'Queue Multiple' }).click();
+
+    const confirm = page.locator('#confirm-sub-mobile');
+    const court = (id) => page.locator(`#sub-out-mobile [data-sub-out="${id}"]`);
+    const bench = (id) => page.locator(`#sub-in-mobile [data-sub-in="${id}"]`);
+    const queue = page.locator('#queue-list-mobile');
+
+    await expect(confirm).toBeDisabled();
+    await bench('p2').click();
+    await expect(page.locator('#sub-hint-mobile')).toContainText('who comes out');
+    await court('p1').click();
+    await expect(queue).toContainText('OUT #3 Ava Cole → IN #5 Mia Diaz');
+    await expect(court('p1')).toHaveCount(0);
+    await expect(bench('p2')).toHaveCount(0);
+    await expect(confirm).toHaveText('Make Swap (1)');
+    await expect(confirm).toBeEnabled();
+
+    await court('p3').click();
+    await bench('p4').click();
+    await expect(queue).toContainText(/OUT #3 Pat Reed → IN .*Sam Brooks/);
+    await expect(confirm).toHaveText('Make Swap (2)');
+
+    await queue.getByRole('button', { name: /remove swap.*Ava Cole/i }).click();
+    await expect(queue).not.toContainText('Ava Cole');
+    await expect(queue).toContainText('Sam Brooks');
+    await expect(court('p1')).toBeVisible();
+    await expect(bench('p2')).toBeVisible();
+    await expect(court('p3')).toHaveCount(0);
+    await expect(bench('p4')).toHaveCount(0);
+    await expect(confirm).toHaveText('Make Swap (1)');
+
+    await page.getByRole('button', { name: 'Clear All' }).click();
+    await expect(confirm).toBeDisabled();
+    await expect(court('p3')).toBeVisible();
+    await expect(bench('p4')).toBeVisible();
 });
