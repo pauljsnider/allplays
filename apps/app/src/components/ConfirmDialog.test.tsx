@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -26,9 +26,14 @@ describe('ConfirmDialog', () => {
     expect(dialog).toBeTruthy();
     expect(screen.getByText('Linked parents may lose access to this team.')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    const confirm = screen.getByRole('button', { name: 'Deactivate' });
+    fireEvent.click(confirm, { detail: 1 });
+    fireEvent.click(confirm, { detail: 2 });
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 
   it('cancels without confirming', () => {

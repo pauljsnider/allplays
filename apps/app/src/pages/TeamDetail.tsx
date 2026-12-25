@@ -1570,7 +1570,6 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
   const sendReminder = async () => {
     const user = auth.user;
     if (!user || sending) return;
-    setConfirmReminder(false);
     clearPreviewError();
     setStatus(null);
     await runSendOperation(

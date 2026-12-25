@@ -58,6 +58,7 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
         window.__sharedPublicUrls = [];
         window.__privateCalendarTeamIds = [];
         window.__homeLoads = 0;
+        window.__rosterDeactivations = [];
         window.__teamsScenario = scenarioName;
         window.__managedTeam = shouldManageTeam;
         window.__teamRosterPlayerCount = teamRosterPlayerCount;
@@ -330,7 +331,9 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
 
                 export async function archiveTeamTrackingItemForApp() {}
 
-                export async function deactivateRosterPlayerForApp() {}
+                export async function deactivateRosterPlayerForApp(teamId, playerId) {
+                    window.__rosterDeactivations.push({ teamId, playerId });
+                }
 
                 export async function loadTeamTrackingAdmin() {
                     return [];
@@ -1033,6 +1036,49 @@ test.describe('mobile My Teams', () => {
         await expect(dialog).toHaveCount(0);
         await expect(deactivate).toBeVisible();
     });
+
+    for (const input of ['touch', 'mouse']) {
+        test(`keeps the roster open after rapid repeat confirmation (${input})`, async ({ page, baseURL }) => {
+            await mockTeamsModules(page, { managedTeam: true, rosterPlayerCount: 12 });
+            await page.goto(appUrl(baseURL, '/teams/team-1?tab=roster'), { waitUntil: 'domcontentloaded' });
+            const row = page.getByTestId('roster-player-row').filter({ hasText: 'Pat Star' });
+            await row.getByRole('button', { name: 'Deactivate', exact: true }).click();
+
+            const dialog = page.getByRole('dialog', { name: 'Deactivate Pat Star?' });
+            const confirm = dialog.getByRole('button', { name: 'Deactivate' });
+            await expect(confirm).toBeVisible();
+            const box = await confirm.boundingBox();
+            const x = box.x + box.width / 2;
+            const y = box.y + box.height / 2;
+            // Align the second row's non-button padding beneath the confirm button.
+            const underlyingRow = page.getByTestId('roster-player-row').filter({ hasText: 'Sam Wing' });
+            await underlyingRow.evaluate((element, targetY) => {
+                window.scrollBy(0, element.getBoundingClientRect().top + 6 - targetY);
+            }, y);
+            const rowBox = await underlyingRow.boundingBox();
+            expect(x).toBeGreaterThan(rowBox.x);
+            expect(x).toBeLessThan(rowBox.x + rowBox.width);
+            expect(y - rowBox.y).toBeGreaterThan(0);
+            expect(y - rowBox.y).toBeLessThan(12);
+
+            if (input === 'touch') {
+                await page.touchscreen.tap(x, y);
+                expect(await confirm.isVisible()).toBe(true);
+                // Leave time for a fast response before the second physical tap.
+                await page.waitForTimeout(100);
+                await page.touchscreen.tap(x, y);
+            } else {
+                await page.mouse.dblclick(x, y, { delay: 40 });
+            }
+
+            await expect(dialog).toHaveCount(0);
+            await expect(page.getByText('Pat Star deactivated.')).toBeVisible();
+            await expect(page).toHaveURL(/#\/teams\/team-1\?tab=roster$/);
+            expect(await page.evaluate(() => window.__rosterDeactivations)).toEqual([
+                { teamId: 'team-1', playerId: 'player-1' }
+            ]);
+        });
+    }
 
     test('keeps team detail tabs reachable while managing a long mobile roster', async ({ page, baseURL }) => {
         const pageErrors = [];

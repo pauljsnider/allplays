@@ -83,7 +83,6 @@ export function StaffRsvpReminderPanel({ refreshToken = 0, staffRsvpLoader }: { 
 
   const sendReminder = async () => {
     if (!auth.user || sending) return;
-    setConfirmSend(false);
     setSending(true);
     setError(null);
     setStatus(null);

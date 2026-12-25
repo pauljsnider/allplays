@@ -76,7 +76,6 @@ export function RosterTab({
   async function confirmTogglePlayerActiveState() {
     const player = confirmPlayer;
     if (!player) return;
-    setConfirmPlayer(null);
     const action = player.active ? 'deactivate' : 'reactivate';
     setPendingPlayerId(player.id);
     setStatus(null);
@@ -478,7 +477,6 @@ function TrackingAdminCard({
 
   async function archiveItem(item: TeamTrackingAdminItem) {
     if (busyKey) return;
-    setArchiveTarget(null);
     setBusyKey(`archive:${item.id}`);
     setStatusMessage(null);
     try {
