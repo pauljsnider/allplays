@@ -1,4 +1,4 @@
-import { resolveTrustedAvatarUrl } from '../lib/trustedAvatarUrl';
+import { resolveTrustedAvatarUrl } from '../lib/adapters/legacyAvatarUrl';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {

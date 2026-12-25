@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { createLogger } from '../lib/logger';
-import { resolveTrustedAvatarUrl } from '../lib/trustedAvatarUrl';
+import { resolveTrustedAvatarUrl } from '../lib/adapters/legacyAvatarUrl';
 
 const logger = createLogger('AvatarImage');
 const reportedFailedSrcs = new Set<string>();

@@ -28,7 +28,7 @@ describe('AvatarImage', () => {
         expect(screen.queryByTestId('fallback-icon')).toBeNull();
     });
 
-    it('swaps to the fallback and logs the failing URL once when the image errors', () => {
+    it('swaps to the fallback and logs once without the URL when the image errors', () => {
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
         const { unmount } = render(
@@ -44,7 +44,7 @@ describe('AvatarImage', () => {
         expect(screen.queryByRole('img')).toBeNull();
         expect(screen.getByTestId('fallback-icon')).toBeTruthy();
         expect(warnSpy).toHaveBeenCalledTimes(1);
-        expect(JSON.stringify(warnSpy.mock.calls[0])).toContain('https://example.com/photo-broken.png');
+        expect(JSON.stringify(warnSpy.mock.calls[0])).not.toContain('https://example.com/photo-broken.png');
 
         // A remount that fails on the same URL should not log again.
         unmount();

@@ -1,4 +1,4 @@
-import { resolveTrustedAvatarUrl } from './trustedAvatarUrl';
+import { resolveTrustedAvatarUrl } from './adapters/legacyAvatarUrl';
 import { readParentPlayer, readParentProfile, readParentTeam } from './adapters/parentAccessDb';
 import {
   createAccessCode,

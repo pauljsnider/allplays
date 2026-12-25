@@ -35,7 +35,7 @@ import {
   getStoredSocialPostNavigation,
   normalizeSocialPostNavigationForCreate
 } from './socialNavigation';
-import { resolveTrustedAvatarUrl } from './trustedAvatarUrl';
+import { resolveTrustedAvatarUrl } from './adapters/legacyAvatarUrl';
 import {
   buildFriendshipId,
   buildSocialHomeModel,

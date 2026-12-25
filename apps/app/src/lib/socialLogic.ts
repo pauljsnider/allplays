@@ -1,4 +1,4 @@
-import { resolveTrustedAvatarUrl } from './trustedAvatarUrl';
+import { resolveTrustedAvatarUrl } from './adapters/legacyAvatarUrl';
 
 export type SocialPostType =
   | 'game_recap'
