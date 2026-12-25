@@ -6,7 +6,11 @@ import type { ComponentProps } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { PublicTeamSearch } from '../../apps/app/src/components/PublicTeamSearch';
+import {
+    PublicTeamSearch,
+    formatPublicTeamGroupHeading,
+    formatPublicTeamResultsSummary,
+} from '../../apps/app/src/components/PublicTeamSearch';
 import { getCachedPublicTeamsPage, getPublicTeamsPage, hydratePublicTeamRosterCounts } from '../../apps/app/src/lib/publicTeamsService';
 import { ParentHomeTeam } from '../../apps/app/src/lib/homeLogic';
 
@@ -135,6 +139,34 @@ describe('PublicTeamSearch', () => {
         await waitFor(() => expect(getPublicTeamsPage).not.toHaveBeenCalled());
         expect(screen.getByText('Search for public teams near you')).toBeTruthy();
         expect(screen.queryByText('Atlanta United')).toBeNull();
+    });
+
+    it('does not label a team-name search as a ZIP search (#5418)', async () => {
+        (getPublicTeamsPage as import('vitest').Mock).mockResolvedValueOnce({
+            teams: [{ ...mockTeams[0], teamName: 'QA Test Team', location: '66210' }],
+            nextCursor: null,
+        });
+        renderSearch({ showRosterCounts: false });
+
+        fireEvent.change(screen.getByPlaceholderText('Search by team, city, state, or zip'), { target: { value: 'QA Test' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
+
+        expect(await screen.findByText('1 team matching "QA Test"')).toBeTruthy();
+        expect(screen.getByRole('heading', { name: 'Teams based in ZIP 66210' })).toBeTruthy();
+        expect(screen.queryByRole('heading', { name: 'ZIP: 66210' })).toBeNull();
+    });
+
+    it('formats group headings as where the team is based', () => {
+        expect(formatPublicTeamGroupHeading('66210')).toBe('Teams based in ZIP 66210');
+        expect(formatPublicTeamGroupHeading('chicago')).toBe('Teams based in Chicago, IL');
+        expect(formatPublicTeamGroupHeading('')).toBe('Location not listed');
+        expect(formatPublicTeamGroupHeading(null)).toBe('Location not listed');
+    });
+
+    it('summarizes results by the search text, or as a browse when there is none', () => {
+        expect(formatPublicTeamResultsSummary(1, 'QA Test')).toBe('1 team matching "QA Test"');
+        expect(formatPublicTeamResultsSummary(3, '  ')).toBe('3 public teams');
+        expect(formatPublicTeamResultsSummary(2, null)).toBe('2 public teams');
     });
 
     it('filters teams by search text when search is submitted', async () => {

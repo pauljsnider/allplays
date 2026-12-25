@@ -71,7 +71,7 @@ describe('app async operation initiative source contract', () => {
         expect(homeServiceSource).toContain('throw failedSlice.reason;');
         expect(homeServiceSource).toContain("normalizeSecondaryError(error, 'Unable to load Home chat.')");
 
-        expect(scheduleServiceSource).toMatch(/import\s+\{[^}]*getCachedAppData[^}]*getParentHomeSecondaryCacheKey[^}]*getParentScheduleScopeCacheKey[^}]*getParentScheduleSummaryCacheKey[^}]*invalidateCachedAppData[^}]*loadCachedAppData[^}]*\}\s+from '\.\/appDataCache';/);
+        expect(scheduleServiceSource).toMatch(/import\s+\{[^}]*getAppDataCacheInvalidationToken[^}]*getCachedAppData[^}]*getParentHomeSecondaryCacheKey[^}]*getParentScheduleScopeCacheKey[^}]*getParentScheduleSummaryCacheKey[^}]*getTeamsSummaryBootstrapCacheKey[^}]*invalidateCachedAppData[^}]*loadCachedAppData[^}]*\}\s+from '\.\/appDataCache';/);
         expect(scheduleServiceSource).toContain("import { toAppServiceError } from './appErrors';");
         expect(scheduleServiceSource).toContain("throw toAppServiceError(error, 'Unable to load schedule.');");
         expect(scheduleServiceSource).toContain("startUxTimer('parent schedule service load'");

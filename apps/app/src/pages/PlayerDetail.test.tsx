@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatShortDate, formatTimeOfDay } from '../lib/datetime';
 
 function createDeferred<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -599,7 +600,8 @@ describe('PlayerDetail athlete profile season selection', () => {
     await screen.findByText('Sam Player');
 
     // Both upcoming events render: the earlier practice no longer hides the game.
-    expect(screen.getByText('Practice')).toBeTruthy();
+    const practiceTitle = `Practice · ${formatShortDate(practiceEvent.date)}, ${formatTimeOfDay(practiceEvent.date)}`;
+    expect(screen.getByRole('heading', { name: practiceTitle })).toBeTruthy();
     expect(screen.getByText('vs. Tigers')).toBeTruthy();
     expect(screen.getByText('Live')).toBeTruthy();
     expect(screen.getByText('1 recent games · 1 live')).toBeTruthy();
@@ -2364,6 +2366,99 @@ describe('PlayerDetail staff roster editing', () => {
         removePhoto: false
       });
     });
+  });
+
+  it('can restore the original jersey number while the previous post-save refresh is pending (#5311)', async () => {
+    const staffDetail = buildDetailData({
+      access: {
+        isLinkedParent: false,
+        isTeamStaff: true,
+        canEditRosterDetails: true,
+        canEditCustomRosterFields: false
+      }
+    });
+    const firstRefresh = createDeferred<ReturnType<typeof buildDetailData>>();
+    playerServiceMocks.loadParentPlayerStatsDetail.mockResolvedValue({ statRows: [], gameEventRows: [] });
+    const secondRefresh = createDeferred<ReturnType<typeof buildDetailData>>();
+    playerServiceMocks.loadParentPlayerDetail
+      .mockResolvedValueOnce(staffDetail)
+      .mockReturnValueOnce(firstRefresh.promise)
+      .mockReturnValueOnce(secondRefresh.promise);
+    playerServiceMocks.saveStaffPlayerRosterDetails.mockImplementation(async ({ currentPlayer, number }) =>
+      currentPlayer.number === number ? { updatedFields: [] } : { updatedFields: ['number'], payload: { number } }
+    );
+
+    renderPlayerDetail();
+
+    await screen.findByText('Sam Player');
+    fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
+    const jerseyNumber = await screen.findByLabelText('Jersey number');
+    fireEvent.change(jerseyNumber, { target: { value: '44' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
+
+    await waitFor(() => expect(playerServiceMocks.loadParentPlayerDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('#44 · Current Team')).toBeTruthy();
+    expect(screen.getByText('Roster details saved.')).toBeTruthy();
+    fireEvent.change(jerseyNumber, { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
+
+    await waitFor(() =>
+      expect(playerServiceMocks.saveStaffPlayerRosterDetails).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ currentPlayer: expect.objectContaining({ number: '44' }), number: '12' })
+      )
+    );
+    expect(await screen.findByText('Roster details saved.')).toBeTruthy();
+    expect(screen.getByText('#12 · Current Team')).toBeTruthy();
+
+    await act(async () => {
+      firstRefresh.resolve({ ...staffDetail, player: { ...staffDetail.player, number: '44' } });
+    });
+    expect(screen.getByText('#12 · Current Team')).toBeTruthy();
+
+    await act(async () => {
+      secondRefresh.resolve(staffDetail);
+    });
+  });
+
+  it('preserves an unsaved jersey edit when the post-rename refresh catches up', async () => {
+    const staffDetail = buildDetailData({
+      access: {
+        isLinkedParent: false,
+        isTeamStaff: true,
+        canEditRosterDetails: true,
+        canEditCustomRosterFields: false
+      }
+    });
+    const refresh = createDeferred<ReturnType<typeof buildDetailData>>();
+    playerServiceMocks.loadParentPlayerDetail.mockResolvedValueOnce(staffDetail).mockReturnValueOnce(refresh.promise);
+    playerServiceMocks.loadParentPlayerStatsDetail.mockResolvedValue({ statRows: [], gameEventRows: [] });
+    playerServiceMocks.saveStaffPlayerRosterDetails.mockResolvedValueOnce({
+      updatedFields: ['name'],
+      payload: { name: 'Samuel Player' }
+    });
+
+    renderPlayerDetail();
+
+    await screen.findByText('Sam Player');
+    fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
+    fireEvent.change(await screen.findByLabelText('Player name'), { target: { value: 'Samuel Player' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
+
+    await screen.findByText('Roster details saved.');
+    expect(screen.getByRole('heading', { name: 'Samuel Player' })).toBeInTheDocument();
+    expect(playerServiceMocks.loadParentPlayerDetail).toHaveBeenCalledTimes(2);
+    fireEvent.change(screen.getByLabelText('Jersey number'), { target: { value: '44' } });
+
+    await act(async () => {
+      refresh.resolve({
+        ...staffDetail,
+        child: { ...staffDetail.child, playerName: 'Samuel Player' },
+        player: { ...staffDetail.player, name: 'Samuel Player' }
+      });
+    });
+
+    expect(screen.getByLabelText('Jersey number')).toHaveValue('44');
   });
 
   it('keeps coachOf-only staff out of the roster editor', async () => {

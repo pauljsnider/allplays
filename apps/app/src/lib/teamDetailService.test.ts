@@ -1584,6 +1584,17 @@ describe('team detail bootstrap loading', () => {
     }));
   });
 
+  it('uses dated titles and no practice results in the initial overview (#5317)', async () => {
+    const practice = { id: 'next', type: 'practice', title: 'Practice', homeScore: 0, awayScore: 0 };
+    scheduleServiceMocks.loadTeamOverviewSchedule.mockResolvedValueOnce([
+      { ...practice, date: new Date(Date.now() + 86400000) },
+      { ...practice, id: 'past', date: new Date(Date.now() - 86400000), status: 'completed' }
+    ]);
+    const model = await loadParentTeamDetailBootstrap('team-1', { uid: 'parent-1' } as any);
+    expect(model.nextEvent).toMatchObject({ title: expect.stringMatching(/^Practice · /), homeScore: null, awayScore: null });
+    expect(model.recentResults).toEqual([]);
+  });
+
   it('uses the bounded overview schedule during bootstrap without hydrating games', async () => {
     scheduleServiceMocks.loadTeamOverviewSchedule.mockResolvedValueOnce([
       {

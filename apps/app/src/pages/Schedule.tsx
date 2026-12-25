@@ -258,6 +258,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
   const [bulkRsvpFullScopeRequested, setBulkRsvpFullScopeRequested] = useState(false);
   const [bulkRsvpFullScopePending, setBulkRsvpFullScopePending] = useState(false);
   const [bulkRsvpFullScopeKey, setBulkRsvpFullScopeKey] = useState('');
+  const [attemptedRsvpEventKeys, setAttemptedRsvpEventKeys] = useState<Set<string>>(() => new Set());
   const [bulkRsvpOpenRequested, setBulkRsvpOpenRequested] = useState(false);
   const [rsvpHydrationPending, setRsvpHydrationPending] = useState(true);
   const [loadedScheduleUserId, setLoadedScheduleUserId] = useState<string | null>(null);
@@ -361,9 +362,11 @@ export function Schedule({ auth }: { auth: AuthState }) {
 
   const hydrateScheduleRsvpsInBackground = (
     result: { children: ParentScheduleChild[]; events: ParentScheduleEvent[] },
-    initialHydration = false,
-    visibleGroupLimit = upcomingListPageSize,
-    fullScope = false
+    {
+      groupLimit = upcomingListPageSize,
+      fullScope = false,
+      candidateScope
+    }: { groupLimit?: number; fullScope?: boolean; candidateScope?: ParentScheduleEvent[] } = {}
   ) => {
     const user = auth.user;
     if (!user) {
@@ -377,7 +380,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     }
     const hydrationScopeVersion = rsvpHydrationScopeVersionRef.current;
     const hydrationRequestScopeKey = `${hydrationScopeKey}::${hydrationScopeVersion}`;
-    const scopedEvents = filterParentScheduleEvents(result.events, {
+    const scopedEvents = candidateScope ?? filterParentScheduleEvents(result.events, {
       filter: 'upcoming-all',
       playerId: selectedPlayerId,
       teamId: selectedTeamId,
@@ -385,7 +388,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     });
     const candidateEvents = getInitialBulkRsvpCandidates(
       scopedEvents,
-      fullScope ? maxBulkRsvpEvents : (initialHydration ? upcomingListPageSize : visibleGroupLimit)
+      fullScope ? maxBulkRsvpEvents : groupLimit
     );
     const rsvpEvents = candidateEvents.filter((event) => {
       if (
@@ -468,6 +471,9 @@ export function Schedule({ auth }: { auth: AuthState }) {
           && lastRsvpHydrationScopeRef.current === hydrationScopeKey
           && activeUserIdRef.current === user.uid
         ) {
+          // A completed attempt can still leave notes unread. Track only rows
+          // sent to hydration so untouched pages do not trigger a warning.
+          setAttemptedRsvpEventKeys((current) => new Set([...current, ...reservedEventKeys]));
           setRsvpHydrationPending(remainingCount > 0);
         }
       }
@@ -590,6 +596,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     rsvpHydrationScopeVersionRef.current += 1;
     lastRsvpHydrationScopeRef.current = '';
     hydratedRsvpEventKeysRef.current.clear();
+    setAttemptedRsvpEventKeys(new Set());
     inFlightRsvpEventKeysRef.current.clear();
     activeRsvpHydrationCountsRef.current.clear();
     setBulkRsvpFullScopeKey('');
@@ -727,7 +734,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
           setLoadedScheduleUserId(auth.user?.uid || null);
           setScheduleLoadError(null);
           applyScheduleResult(authoritativeResult);
-          hydrateScheduleRsvpsInBackground(authoritativeResult, true);
+          hydrateScheduleRsvpsInBackground(authoritativeResult);
           completeParentCoreWorkflowTimer('schedule', {
             targetPage: 'schedule',
             teamId: selectedTeamId || '',
@@ -811,6 +818,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     hasLoadedScheduleRef.current = false;
     hasStartedInitialScheduleLoadRef.current = false;
     hydratedRsvpEventKeysRef.current.clear();
+    setAttemptedRsvpEventKeys(new Set());
     inFlightRsvpEventKeysRef.current.clear();
     activeRsvpHydrationCountsRef.current.clear();
     pastHistoryLoadedRef.current = false;
@@ -834,7 +842,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     hydrateScheduleRsvpsInBackground({
       children: childrenRef.current,
       events: eventsRef.current
-    }, false, upcomingListPageSize);
+    });
     // The hydration helper intentionally reads the latest refs and owns its
     // stale-request guard. Filter changes are the only trigger needed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -900,6 +908,18 @@ export function Schedule({ auth }: { auth: AuthState }) {
       { filter, playerId: activeSelectedPlayerId, teamId: selectedTeamId, timeRange }
     )
   ), [activeSelectedPlayerId, filter, scheduleScope, scopedEvents, selectedTeamId, timeRange]);
+  const hasFilteredRsvpView = filter === 'upcoming-games' || filter === 'upcoming-practices' || filter === 'availability';
+  useEffect(() => {
+    if (!hasFilteredRsvpView || !hasLoadedSchedule || scheduleReadLoading) return;
+    void hydrateScheduleRsvpsInBackground({
+      children: childrenRef.current,
+      events: eventsRef.current
+    }, { candidateScope: visibleEvents });
+    // Recheck on view scope changes, not on hydration progress. The helper
+    // deduplicates requests by event key and keeps bulk review separate.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasFilteredRsvpView, hasLoadedSchedule, scheduleReadLoading, filter, scheduleScope, activeSelectedPlayerId, selectedTeamId, timeRange]);
+
   const allBulkRsvpCandidates = useMemo(() => getBulkRsvpCandidates(filterParentScheduleEvents(scopedEvents, {
     filter: 'upcoming-all',
     playerId: activeSelectedPlayerId,
@@ -910,7 +930,9 @@ export function Schedule({ auth }: { auth: AuthState }) {
     () => getBulkRsvpNoteReadyCandidates(allBulkRsvpCandidates),
     [allBulkRsvpCandidates]
   );
-  const unavailableBulkRsvpCount = allBulkRsvpCandidates.length - bulkRsvpCandidates.length;
+  const unavailableBulkRsvpCount = allBulkRsvpCandidates.filter((event) => (
+    attemptedRsvpEventKeys.has(event.eventKey) && event.myRsvpNoteHydrated !== true
+  )).length;
   const bulkRsvpCandidateKey = JSON.stringify(allBulkRsvpCandidates.map((event) => event.eventKey));
   const bulkRsvpScopeKey = `${auth.user?.uid || ''}::${selectedTeamId}::${selectedPlayerId}::${scheduleRefreshVersionRef.current}::${bulkRsvpCandidateKey}`;
   bulkRsvpScopeRef.current = {
@@ -925,7 +947,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     void hydrateScheduleRsvpsInBackground({
       children: childrenRef.current,
       events: eventsRef.current
-    }, false, maxBulkRsvpEvents, true).then((hydrated) => {
+    }, { fullScope: true }).then((hydrated) => {
       const currentScope = bulkRsvpScopeRef.current;
       if (
         scheduleRefreshVersionRef.current !== requestedScheduleGeneration
@@ -1057,7 +1079,10 @@ export function Schedule({ auth }: { auth: AuthState }) {
       hydrateScheduleRsvpsInBackground({
         children: childrenRef.current,
         events: eventsRef.current
-      }, false, nextVisibleCount);
+      }, {
+        groupLimit: nextVisibleCount,
+        candidateScope: hasFilteredRsvpView ? visibleEvents : undefined
+      });
       return;
     }
     if (filter !== 'past-all' || !pastHistoryHasMore || loadingPastHistory) {
@@ -1075,7 +1100,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
       hydrateScheduleRsvpsInBackground({
         children: childrenRef.current,
         events: eventsRef.current
-      }, false, nextVisibleCount);
+      }, { groupLimit: nextVisibleCount });
       return;
     }
     if (filter !== 'past-all' || !pastHistoryHasMore || loadingPastHistory) {
@@ -1279,7 +1304,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
           <div className="min-w-0">
             <h1 className="text-lg font-black leading-tight text-gray-950">Schedule</h1>
             <div className="mt-0.5 text-xs font-bold text-gray-500">
-              {formatCount(counts.total, 'event')} · {counts.rsvpNeeded} RSVP · {counts.packetsReady} packets
+              {formatCount(counts.total, 'event')} · {rsvpHydrationPending ? '…' : counts.rsvpNeeded} RSVP needed in this view · {counts.packetsReady} packets
             </div>
           </div>
           <div className="flex flex-none gap-1.5">
@@ -1311,7 +1336,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
               <Metric label="Events" value={String(counts.total)} onClick={() => { setFilter('upcoming-all'); setView('list'); }} active={filter === 'upcoming-all' && view !== 'packets'} />
               <Metric label="Games" value={String(counts.games)} onClick={() => { setFilter('upcoming-games'); setView('list'); }} active={filter === 'upcoming-games' && view !== 'packets'} />
               <Metric label="Practices" value={String(counts.practices)} onClick={() => { setFilter('upcoming-practices'); setView('list'); }} active={filter === 'upcoming-practices' && view !== 'packets'} />
-              <Metric label="RSVP Needed" mobileLabel="RSVP" value={String(counts.rsvpNeeded)} onClick={() => { setFilter('availability'); setView('list'); }} active={filter === 'availability' && view !== 'packets'} />
+              <Metric label="RSVP · this view" mobileLabel="RSVP" value={rsvpHydrationPending ? '…' : String(counts.rsvpNeeded)} onClick={() => { setFilter('availability'); setView('list'); }} active={filter === 'availability' && view !== 'packets'} />
               <Metric label="Packets" value={String(counts.packetsReady)} onClick={() => setView('packets')} active={view === 'packets'} />
             </div>
 
@@ -1762,7 +1787,7 @@ function BulkRsvpLauncher({ eventCount, neededCount, hydrating, onOpen }: {
           {hydrating
             ? 'Checking your current responses before selecting events.'
             : neededCount
-            ? `${neededCount} ${neededCount === 1 ? 'event needs' : 'events need'} a response. Review up to ${eventCount} upcoming games and practices together.`
+            ? `${formatCount(neededCount, 'event')} ready for your RSVP. Review up to ${eventCount} games and practices.`
             : `Review or update ${eventCount} upcoming games and practices together.`}
         </p>
       </div>
@@ -2643,7 +2668,14 @@ function getEventCardActionPills(event: ParentScheduleEvent | CalendarScheduleEn
 }
 
 function isScheduleAvailabilityNeeded(event: ParentScheduleEvent | CalendarScheduleEntry, scope: ScheduleScope) {
-  return showsScheduleRsvp(event, scope) && isScheduleEventAvailabilityNeeded(event);
+  if (!showsScheduleRsvp(event, scope)) return false;
+  if (scope === 'staff' && event.isLinkedParentChild !== true) {
+    // Staff rows never read private parent notes. Keep their availability
+    // indicators without relaxing the readiness gate for linked children.
+    return getScheduleEventRsvpCapability(event) === 'editable'
+      && normalizeRsvpResponse(event.myRsvp) === 'not_responded';
+  }
+  return isScheduleEventAvailabilityNeeded(event);
 }
 
 function showsScheduleRsvp(event: Pick<ParentScheduleEvent, 'childId'>, scope: ScheduleScope) {
@@ -2664,8 +2696,12 @@ function getScheduleRsvpBadge(event: ParentScheduleEvent | CalendarScheduleEntry
   if (capability === 'locked') {
     return { label: 'Availability closed', className: 'border-gray-200 bg-gray-100 text-gray-700' };
   }
+  if (capability === 'ended') {
+    return { label: 'Event ended', className: 'border-gray-200 bg-gray-100 text-gray-700' };
+  }
   if (capability !== 'editable') return null;
   const rsvp = normalizeRsvpResponse(event.myRsvp);
+  if (rsvp === 'not_responded' && !isScheduleAvailabilityNeeded(event, scope)) return null;
   return { label: rsvpLabels[rsvp], className: rsvpBadgeClasses[rsvp] };
 }
 
@@ -2829,10 +2865,9 @@ function CalendarEventPicker({ day, entries, preferGameHubForStaff, onClose, sco
 }
 
 function CalendarEventPickerRow({ entry, preferGameHubForStaff, scope }: { entry: CalendarScheduleEntry; preferGameHubForStaff: boolean; scope: ScheduleScope }) {
-  const rsvp = normalizeRsvpResponse(entry.myRsvp);
-  const needsRsvp = getScheduleEventRsvpCapability(entry) === 'editable'
-    && (entry.childRsvps.some((child) => showsScheduleRsvp(child, scope) && normalizeRsvpResponse(child.myRsvp) === 'not_responded')
-      || (showsScheduleRsvp(entry, scope) && rsvp === 'not_responded'));
+  const needsRsvp = entry.childRsvps.length
+    ? entry.childRsvps.some((child) => isScheduleAvailabilityNeeded({ ...entry, ...child }, scope))
+    : isScheduleAvailabilityNeeded(entry, scope);
   const childLabel = entry.childNames.length ? entry.childNames.join(', ') : entry.childName;
   const actionLabel = entry.type === 'practice' ? 'Open practice' : 'Open game';
   const tournamentInfo = getScheduleTournamentInfo(entry);

@@ -274,27 +274,27 @@
     </div>
 
     <script type="module">
-        import { playerActions, playerHighlightPreviews, sharePlayerClip } from './js/player-replay.js?v=6';
-        import { renderVideoCards } from './js/video-gallery.js?v=2';
-        import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433219';
+        import { playerActions, playerHighlightPreviews, sharePlayerClip } from './js/player-replay.js?v=7';
+        import { renderVideoCards } from './js/video-gallery.js?v=3';
+        import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433220';
         import { collectRosterProfileValues, getRosterProfileValues, normalizeRosterFieldDefinitions, renderRosterProfileFields, validateRosterProfileValues } from './js/roster-profile-fields.js?v=2';
         import { generatePlayerGameInsights } from './js/post-game-insights.js?v=3';
         import { filterPlayingTimeStatEntries, isPlayingTimeExcluded, isPlayingTimeStatKey } from './js/playing-time-visibility.js?v=1';
         import { hasPlayerProfileParticipation, collectPlayerVideoClips } from './js/player-profile-stats.js?v=4';
         import { buildPlayerLeaderboardSnapshot, selectAnalyticsConfig, summarizePlayerTopStats } from './js/stat-leaderboards.js?v=4';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443395';
-        import { checkAuth } from './js/auth.js?v=4433224';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443396';
+        import { checkAuth } from './js/auth.js?v=4433225';
         import { collection, functions, getDocs, doc, getDoc, httpsCallable, query, orderBy } from "./js/firebase.js?v=4433197";
         import { db } from './js/firebase.js?v=4433197';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443370';
-        import { hasFullTeamAccess } from './js/team-access.js?v=44338';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443371';
+        import { hasFullTeamAccess } from './js/team-access.js?v=44339';
         import { getVisibleRosterFieldValues } from './js/roster-field-privacy.js';
         import { readAccountPremiumEntitlement, renderPremiumGateState } from './js/premium-entitlements.js?v=10';
         import { DIAMOND_PLAYER_STAT_CATALOG, aggregateCoverageAwareSeasonStats, getActivationPinnedDiamondStatCatalog, getCoverageAwareStatValue, getDiamondPublicPlayerStatsCollectionPath, hasMixedActivationPinnedDiamondStatIds, isDiamondV2Game, prepareDiamondStatDocumentForSeason, readCoverageAwareStatDocument, resolveDiamondManagerStatDocuments, resolveDiamondPublicStatDocuments, resolveDiamondStatConfigsForGames } from './js/diamond-stat-presentation.js?v=7';
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=5';
+        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=6';
         import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;

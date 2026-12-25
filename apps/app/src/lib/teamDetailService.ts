@@ -118,7 +118,7 @@ import {
 } from './parentAccessScope';
 import { listNativeFirestoreCollectionPages } from './nativeFirestoreListPager';
 import { normalizeOptionalHttpUrl, parseTeamLivestreamInput } from './teamLinks';
-import type { ParentScheduleEvent } from './scheduleLogic';
+import { normalizePracticeTitle, type ParentScheduleEvent } from './scheduleLogic';
 import type { AuthUser } from './types';
 
 const primaryDataTimeoutMs = 5000;
@@ -622,7 +622,7 @@ export function __resetTeamDetailBaseSnapshotCacheForTests() {
   relevantTeamMembersCache.clear();
 }
 
-function invalidateTeamDetailBaseSnapshotCache(teamId: string) {
+export function invalidateTeamDetailBaseSnapshotCache(teamId: string) {
   const normalizedTeamId = cleanString(teamId);
   teamDetailBaseSnapshotCache.delete(normalizedTeamId);
   for (const cacheKey of teamDetailInsightsCache.keys()) {
@@ -4365,7 +4365,9 @@ function normalizeEvents(games: any[], configById: Map<string, TeamDetailStatTra
       return {
         id: cleanString(game?.id || game?.gameId),
         type,
-        title: cleanString(game?.title) || (type === 'practice' ? 'Practice' : `vs. ${cleanString(game?.opponent) || 'TBD'}`),
+        title: type === 'practice'
+          ? normalizePracticeTitle(game?.title, date)
+          : cleanString(game?.title) || `vs. ${cleanString(game?.opponent) || 'TBD'}`,
         date,
         location: cleanString(game?.location) || 'TBD',
         locationDetail: cleanString(game?.locationDetail) || null,
@@ -4377,8 +4379,8 @@ function normalizeEvents(games: any[], configById: Map<string, TeamDetailStatTra
         isPublic: game?.isPublic === true || game?.public === true,
         shareable: game?.shareable === true || game?.isShareable === true,
         publicCalendar: game?.publicCalendar === true,
-        homeScore: toNullableNumber(game?.homeScore),
-        awayScore: toNullableNumber(game?.awayScore),
+        homeScore: type === 'game' ? toNullableNumber(game?.homeScore) : null,
+        awayScore: type === 'game' ? toNullableNumber(game?.awayScore) : null,
         isCancelled: game?.isCancelled === true || cleanString(game?.status).toLowerCase() === 'cancelled',
         isDbGame: game?.isDbGame !== false,
         sourceLabel: cleanString(game?.sourceLabel) || null,
@@ -4400,8 +4402,8 @@ function normalizeEvents(games: any[], configById: Map<string, TeamDetailStatTra
     recent: events
       .filter(
         (event) =>
-          event.status.toLowerCase() === 'completed' ||
-          (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < Date.now())
+          event.type === 'game' && (event.status.toLowerCase() === 'completed' ||
+            (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < Date.now()))
       )
       .sort((a, b) => b.date.getTime() - a.date.getTime())
   };
