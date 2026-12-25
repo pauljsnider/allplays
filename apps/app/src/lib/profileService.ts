@@ -607,7 +607,7 @@ export async function loadProfileDocument(userId: string, options: { verifyParen
 }
 
 export async function saveProfileDocument(userId: string, profile: ProfileDocument) {
-  const payload = Object.hasOwn(profile, 'photoUrl')
+  const payload = Object.prototype.hasOwnProperty.call(profile, 'photoUrl')
     ? { ...profile, photoUrl: resolveTrustedAvatarUrl(profile.photoUrl) }
     : profile;
   try {

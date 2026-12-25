@@ -70,10 +70,10 @@ describe('RSVP precedence cache delivery', () => {
             expect(readRepoFile(path)).toContain(expectedVersion);
         }
 
-        expect(readRepoFile('js/utils.js')).toContain("import('./global-search.js?v=443377')");
-        expect(readRepoFile('js/db.js')).toContain("from './utils.js?v=443396';");
+        expect(readRepoFile('js/utils.js')).toContain("import('./global-search.js?v=443378')");
+        expect(readRepoFile('js/db.js')).toContain("from './utils.js?v=443397';");
         expect(readRepoFile('parent-dashboard.html')).toContain('js/utils.js?v=443396');
-        expect(readRepoFile('js/live-game.js')).toContain("from './live-game-state.js?v=68';");
+        expect(readRepoFile('js/live-game.js')).toContain("from './live-game-state.js?v=69';");
     });
 
     it('guards the shared utils cache key and all of its production consumers', () => {
