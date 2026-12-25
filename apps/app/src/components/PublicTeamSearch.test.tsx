@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PublicTeamSearch, formatPublicTeamGroupHeading, formatPublicTeamResultsSummary } from './PublicTeamSearch';
 
 const serviceMocks = vi.hoisted(() => ({
+  getCachedPublicTeamsPage: vi.fn(() => null),
   getPublicTeamsPage: vi.fn(),
   hydratePublicTeamRosterCounts: vi.fn()
 }));
