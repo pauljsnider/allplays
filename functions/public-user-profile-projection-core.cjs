@@ -81,7 +81,7 @@ function normalizeTrustedProfilePhotoUrl(value) {
   if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
     return null;
   }
-  if (parsed.port && parsed.port !== '443') {
+  if (parsed.port || parsed.href !== value) {
     return null;
   }
   const hostname = parsed.hostname.toLowerCase();
@@ -120,9 +120,7 @@ function buildPublicUserProfileProjection(userData = {}, options = {}) {
     userData.displayName || userData.fullName || userData.name || trustedDisplayName
   );
   const trustedEmail = options.trustedEmail ?? userData.email;
-  const photoUrl = normalizeTrustedProfilePhotoUrl(userData.photoUrl)
-    || normalizeTrustedProfilePhotoUrl(options.trustedPhotoUrl)
-    || null;
+  const photoUrl = normalizeTrustedProfilePhotoUrl(userData.photoUrl || options.trustedPhotoUrl);
 
   return {
     displayName: displayName || null,
@@ -148,7 +146,7 @@ function buildPublicProfileUserSourceKey(userData = null) {
     displayName: compactPublicProfileString(userData.displayName),
     fullName: compactPublicProfileString(userData.fullName),
     name: compactPublicProfileString(userData.name),
-    photoUrl: normalizeTrustedProfilePhotoUrl(userData.photoUrl) || '',
+    photoUrl: compactPublicProfileString(userData.photoUrl),
     email: compactPublicProfileString(userData.email).toLowerCase(),
     discoveryTeamIds: derivePublicProfileTeamIds(userData).sort()
   });

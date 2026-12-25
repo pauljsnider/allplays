@@ -281,7 +281,7 @@ export function normalizeSocialFriend(candidate: any, currentUserId: string, fri
     userId,
     name: fullName || email || 'ALL PLAYS user',
     email: email || null,
-    photoUrl: resolveTrustedAvatarUrl(candidate?.photoUrl || candidate?.photoURL),
+    photoUrl: resolveTrustedAvatarUrl(candidate?.photoUrl) ?? resolveTrustedAvatarUrl(candidate?.photoURL),
     sharedTeamIds: Array.isArray(candidate?.sharedTeamIds) ? candidate.sharedTeamIds.map(String) : [],
     sharedTeamNames: Array.isArray(candidate?.sharedTeamNames) ? candidate.sharedTeamNames.map(String) : [],
     status: friendship ? getFriendshipStatusForUser(friendship, currentUserId) : 'none',

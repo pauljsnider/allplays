@@ -127,7 +127,7 @@ test('normalizes arbitrary tracking hosts, attacker storage buckets, credentials
   for (const unsafeUrl of unsafeUrls) {
     const projection = buildPublicUserProfileProjection(
       { email: 'parent@example.com', photoUrl: unsafeUrl },
-      { trustedPhotoUrl: unsafeUrl }
+      { trustedPhotoUrl: 'https://lh3.googleusercontent.com/a/fallback' }
     );
     assert.equal(projection.photoUrl, null, `expected null for ${unsafeUrl}`);
   }
@@ -185,5 +185,12 @@ test('ignores unrelated user activity when deciding whether to refresh a profile
   assert.notEqual(
     buildPublicProfileUserSourceKey(before),
     buildPublicProfileUserSourceKey({ ...after, coachOf: ['team-coach'] })
+  );
+});
+
+test('detects clearing a legacy untrusted private avatar', () => {
+  assert.notEqual(
+    buildPublicProfileUserSourceKey({ photoUrl: 'https://unapproved.example/avatar.png' }),
+    buildPublicProfileUserSourceKey({ photoUrl: '' })
   );
 });

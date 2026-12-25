@@ -151,7 +151,7 @@ describe('createProfileAccessCode', () => {
                         name: 'projects/demo-project/databases/(default)/documents/users/user-1',
                         fields: {
                             displayName: { stringValue: 'Pat Parent' },
-                            photoUrl: { stringValue: 'https://example.com/pat.jpg' },
+                            photoUrl: { stringValue: 'https://allplays.ai/pat.jpg' },
                             parentTeamIds: {
                                 arrayValue: {
                                     values: [
@@ -185,7 +185,7 @@ describe('createProfileAccessCode', () => {
         );
         expect(inviterProfileFields.displayName).toEqual({ stringValue: 'Pat Parent' });
         expect(inviterProfileFields.fullName).toEqual({ stringValue: 'Pat Parent' });
-        expect(inviterProfileFields.photoUrl).toEqual({ stringValue: 'https://example.com/pat.jpg' });
+        expect(inviterProfileFields.photoUrl).toEqual({ stringValue: 'https://allplays.ai/pat.jpg' });
         expect(inviterProfileFields.discoveryTeamIds?.arrayValue?.values).toEqual([
             { stringValue: 'team-1' },
             { stringValue: 'team-2' }

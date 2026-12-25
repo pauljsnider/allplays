@@ -1,6 +1,6 @@
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getGameDayTeamContext, getGame, getPlayers, getConfigs, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './db.js?v=4433220';
+import { getGameDayTeamContext, getGame, getPlayers, getConfigs, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './db.js?v=4433221';
 import { db } from './firebase.js?v=4433197';
 import { getUrlParams, escapeHtml } from './utils.js?v=443396';
 import { checkAuth } from './auth.js?v=4433225';

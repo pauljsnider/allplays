@@ -1,3 +1,4 @@
+import { resolveTrustedAvatarUrl } from './trustedAvatarUrl';
 import { readParentPlayer, readParentProfile, readParentTeam } from './adapters/parentAccessDb';
 import {
   createAccessCode,
@@ -461,7 +462,7 @@ function buildNativeFriendInviteInviterProfile(profile: Record<string, any> = {}
   return {
     displayName: normalizeFriendInviteContact(profile.displayName || profile.fullName || profile.name),
     fullName: normalizeFriendInviteContact(profile.fullName || profile.displayName || profile.name),
-    photoUrl: normalizeFriendInviteContact(profile.photoUrl),
+    photoUrl: resolveTrustedAvatarUrl(profile.photoUrl),
     discoveryTeamIds: uniquePublicProfileStrings([...parentOfTeamIds, ...parentTeamIds])
   };
 }
@@ -606,11 +607,14 @@ export async function loadProfileDocument(userId: string, options: { verifyParen
 }
 
 export async function saveProfileDocument(userId: string, profile: ProfileDocument) {
+  const payload = Object.hasOwn(profile, 'photoUrl')
+    ? { ...profile, photoUrl: resolveTrustedAvatarUrl(profile.photoUrl) }
+    : profile;
   try {
-    await withTimeout(Promise.resolve(updateUserProfile(userId, profile)), 'Profile save', primaryDataTimeoutMs);
+    await withTimeout(Promise.resolve(updateUserProfile(userId, payload)), 'Profile save', primaryDataTimeoutMs);
   } catch (error) {
     logProfileWarning('Falling back to REST profile save.', 'profile-save', error, { userId });
-    await nativeSaveProfileDocument(userId, profile);
+    await nativeSaveProfileDocument(userId, payload);
   }
 }
 

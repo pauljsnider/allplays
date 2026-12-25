@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { AvatarImage } from './AvatarImage';
 
@@ -14,7 +14,7 @@ describe('AvatarImage', () => {
 
     for (const url of approvedUrls) {
       const { container, unmount } = render(
-        <AvatarImage src={url} alt="Member avatar" fallback={<span data-testid="fallback">FB</span>} />
+        <AvatarImage account src={url} alt="Member avatar" fallback={<span data-testid="fallback">FB</span>} />
       );
       const img = container.querySelector('img');
       expect(img).not.toBeNull();
@@ -37,11 +37,22 @@ describe('AvatarImage', () => {
 
     for (const url of unsafeUrls) {
       const { container, getByText, unmount } = render(
-        <AvatarImage src={url} alt="Member avatar" fallback={<span>FB</span>} />
+        <AvatarImage account src={url} alt="Member avatar" fallback={<span>FB</span>} />
       );
       expect(container.querySelector('img')).toBeNull();
       expect(getByText('FB')).toBeTruthy();
       unmount();
     }
+  });
+
+  it('preserves local and non-account image sources and uses the error fallback', () => {
+    const { getByAltText, getByText, rerender } = render(
+      <AvatarImage src="blob:preview" alt="Preview" fallback={<span>Fallback</span>} />
+    );
+    expect(getByAltText('Preview').getAttribute('src')).toBe('blob:preview');
+    rerender(<AvatarImage src="https://media.example/team.jpg" alt="Team" fallback={<span>Fallback</span>} />);
+    expect(getByAltText('Team').getAttribute('src')).toBe('https://media.example/team.jpg');
+    fireEvent.error(getByAltText('Team'));
+    expect(getByText('Fallback')).toBeTruthy();
   });
 });

@@ -2079,13 +2079,13 @@ function FriendCard({
         {friend.status === 'accepted' ? (
           <Link to={`/people/${encodeURIComponent(friend.userId)}`} aria-label={`View ${friend.name}'s profile`} className="flex-none rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2">
             {friend.photoUrl ? (
-              <AvatarImage src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 rounded-full object-cover" fallback={<div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
+              <AvatarImage account src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 rounded-full object-cover" fallback={<div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
             ) : (
               <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>
             )}
           </Link>
         ) : friend.photoUrl ? (
-          <AvatarImage src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 flex-none rounded-full object-cover" fallback={<div className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
+          <AvatarImage account src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 flex-none rounded-full object-cover" fallback={<div className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
         ) : (
           <div className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>
         )}

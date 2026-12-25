@@ -1,3 +1,4 @@
+import { resolveTrustedAvatarUrl } from '../lib/trustedAvatarUrl';
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -420,8 +421,8 @@ export function Profile({ auth }: { auth: AuthState }) {
         setProfilePhotoOwnershipLoaded(loadedPhotoOwnership);
         profileHydratedRef.current = loadedPhotoOwnership;
         setProfileHydrated(loadedPhotoOwnership);
-        setPhotoUrl(loadedProfile.photoUrl || '');
-        setPhotoPreview(loadedProfile.photoUrl || '');
+        setPhotoUrl(resolveTrustedAvatarUrl(loadedProfile.photoUrl) || '');
+        setPhotoPreview(resolveTrustedAvatarUrl(loadedProfile.photoUrl) || '');
         setPhotoFile(null);
         setPhotoChanged(false);
         setProfileSaveNeedsRefresh(false);
@@ -868,7 +869,7 @@ export function Profile({ auth }: { auth: AuthState }) {
       const nextProfileWrite = {
         fullName: trimmedFullName,
         phone: trimmedPhone,
-        ...(photoOwnershipLoaded ? {
+        ...(selectedPhotoChanged && photoOwnershipLoaded ? {
           photoUrl: nextPhotoUrl || null,
           ...((selectedPhotoChanged || nextPhotoPath) ? { photoPath: nextPhotoPath || null } : {})
         } : {})
@@ -925,8 +926,8 @@ export function Profile({ auth }: { auth: AuthState }) {
       photoFileRef.current = null;
       photoChangedRef.current = false;
       if (photoOwnershipLoaded) {
-        setPhotoUrl(nextProfile.photoUrl || nextPhotoUrl || '');
-        setPhotoPreview(nextProfile.photoUrl || nextPhotoUrl || '');
+        setPhotoUrl(resolveTrustedAvatarUrl(nextProfile.photoUrl) || '');
+        setPhotoPreview(resolveTrustedAvatarUrl(nextProfile.photoUrl) || '');
       }
       setPhotoFile(null);
       setPhotoChanged(false);
@@ -1414,7 +1415,7 @@ export function Profile({ auth }: { auth: AuthState }) {
       <section className="app-card profile-summary-card p-4">
         <div className="flex items-center gap-3">
           <div className="flex h-16 w-16 flex-none items-center justify-center overflow-hidden rounded-2xl bg-primary-50 text-primary-700">
-            {photoPreview ? <AvatarImage src={photoPreview} alt="" className="h-full w-full object-cover" fallback={<UserCircle className="h-9 w-9" aria-hidden="true" />} /> : <UserCircle className="h-9 w-9" aria-hidden="true" />}
+            {photoPreview ? <AvatarImage account={photoPreview !== ownedPhotoPreviewUrlRef.current} src={photoPreview} alt="" className="h-full w-full object-cover" fallback={<UserCircle className="h-9 w-9" aria-hidden="true" />} /> : <UserCircle className="h-9 w-9" aria-hidden="true" />}
           </div>
           <div className="min-w-0 flex-1">
             <div className="app-label">Profile</div>

@@ -1,3 +1,4 @@
+import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import {
     db,
@@ -129,7 +130,7 @@ import {
 import {
     FRIEND_INVITE_TYPE,
     buildFriendInviteAccessCodeData
-} from './friend-invite.js?v=1';
+} from './friend-invite.js?v=2';
 import { commitCertificateDefaults } from './certificates/persistence.js?v=9';
 
 export async function normalizeParentScopeLinks(parentLinks = []) {
@@ -2139,7 +2140,7 @@ async function buildPublicUserProfilePresentationPayload(userData = {}) {
     return {
         displayName: displayName || null,
         fullName: fullName || null,
-        photoUrl: compactPublicProfileString(userData.photoUrl) || null,
+        photoUrl: resolveSafeProfilePhotoWriteUrl(userData.photoUrl) || null,
         updatedAt: Timestamp.now()
     };
 }
@@ -2177,8 +2178,11 @@ async function syncPublicUserProfile(userId, userData = null) {
 
 export async function updateUserProfile(userId, profile) {
     const docRef = doc(db, "users", userId);
-    profile.updatedAt = Timestamp.now();
-    await setDoc(docRef, profile, { merge: true });
+    const payload = { ...profile, updatedAt: Timestamp.now() };
+    if (Object.prototype.hasOwnProperty.call(profile, 'photoUrl')) {
+        payload.photoUrl = resolveSafeProfilePhotoWriteUrl(profile.photoUrl) || null;
+    }
+    await setDoc(docRef, payload, { merge: true });
     await syncPublicUserProfile(userId);
 }
 
