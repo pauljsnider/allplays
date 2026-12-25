@@ -332,8 +332,6 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
 
                 export async function deactivateRosterPlayerForApp() {}
 
-                export async function updateTeamSettingsForApp() {}
-
                 export async function deleteTeamForApp(teamId, user) {
                     window.__deletedTeam = [teamId, user.uid];
                     window.__teamsScenario = 'empty';
@@ -1029,6 +1027,7 @@ test.describe('mobile My Teams', () => {
         await page.evaluate(() => { location.hash = '/teams/team-1/edit'; });
         await expect(page.getByRole('heading', { name: 'Edit team' })).toBeVisible();
         expect.soft(await page.evaluate(() => window.__teamBootstrapOptions?.includeOverviewSchedule)).toBe(false);
+        await expect(page.getByRole('button', { name: 'Delete team' })).toHaveCount(0);
 
         await page.evaluate(() => {
             window.__teamRosterPlayerCount = 3;
