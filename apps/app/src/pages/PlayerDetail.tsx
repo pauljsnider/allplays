@@ -2331,8 +2331,11 @@ function StaffRosterDetailsCard({
   onSaved: (payload: StaffRosterSavePayload) => void;
 }) {
   const canEditRosterDetails = data.access.canEditRosterDetails;
-  const [name, setName] = useState(data.player.name || data.child.playerName || '');
-  const [number, setNumber] = useState(String(data.player.number || ''));
+  const savedName = data.player.name || data.child.playerName || '';
+  const savedNumber = String(data.player.number || '');
+  const savedPhotoUrl = String(data.player.photoUrl || '');
+  const [name, setName] = useState(savedName);
+  const [number, setNumber] = useState(savedNumber);
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [removePhoto, setRemovePhoto] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -2340,15 +2343,16 @@ function StaffRosterDetailsCard({
   const previewUrl = useMemo(() => {
     if (photoFile) return URL.createObjectURL(photoFile);
     if (removePhoto) return '';
-    return String(data.player.photoUrl || '');
-  }, [data.player.photoUrl, photoFile, removePhoto]);
+    return savedPhotoUrl;
+  }, [savedPhotoUrl, photoFile, removePhoto]);
 
+  // A refresh can update fallback fields without changing the saved form values.
   useEffect(() => {
-    setName(data.player.name || data.child.playerName || '');
-    setNumber(String(data.player.number || ''));
+    setName(savedName);
+    setNumber(savedNumber);
     setPhotoFile(null);
     setRemovePhoto(false);
-  }, [data.child.playerName, data.player.name, data.player.number, data.player.photoUrl]);
+  }, [savedName, savedNumber, savedPhotoUrl]);
 
   useEffect(() => {
     return () => {
