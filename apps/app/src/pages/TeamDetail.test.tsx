@@ -10,6 +10,9 @@ import type { ParentScheduleLoadResult } from '../lib/scheduleService';
 import type { TeamDetailEvent } from '../lib/teamDetailService';
 import type { AuthState } from '../lib/types';
 
+const resendVerificationEmail = vi.hoisted(() => vi.fn());
+vi.mock('../lib/authService', () => ({ resendVerificationEmail }));
+
 const teamDetailServiceMocks = vi.hoisted(() => ({
   addRosterPlayerForApp: vi.fn(),
   applyRosterImportPlanForApp: vi.fn(),
@@ -3241,6 +3244,30 @@ describe('TeamDetail', () => {
     expect(screen.getByText('pat@example.com')).toBeTruthy();
     expect(screen.getByText('555-0101')).toBeTruthy();
     expect(screen.getByText('Robin Guardian')).toBeTruthy();
+  });
+
+  it('offers verification and resend before an unverified manager can create a parent invite', async () => {
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({ ...model, canManageTeam: true });
+    const unverifiedAuth = { ...auth, user: { ...auth.user!, emailVerified: false } };
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=roster']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={unverifiedAuth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage invite' }));
+    expect(screen.getByRole('button', { name: 'Create invite' })).toBeDisabled();
+    const roster = '/teams/team-1?tab=roster';
+    expect(screen.getByRole('link', { name: 'Go to email verification' })).toHaveAttribute(
+      'href',
+      `/verify-pending?next=${encodeURIComponent(roster)}`
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Resend verification email' }));
+    expect(await screen.findByText(/Verification email queued/)).toBeTruthy();
+    expect(resendVerificationEmail).toHaveBeenCalledWith(roster);
+    expect(teamDetailServiceMocks.createRosterParentInviteForApp).not.toHaveBeenCalled();
   });
 
   it('sends the parent email and relation when creating an invite and refreshes summaries after success', async () => {

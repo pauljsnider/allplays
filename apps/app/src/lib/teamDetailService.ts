@@ -1423,6 +1423,12 @@ export async function revokeTeamAdminAccessForApp(teamId: string, email: string,
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
 }
 
+function parentInviteEmailVerificationError() {
+  return Object.assign(new Error('Verify your email before creating a parent invite.'), {
+    code: 'parent-invite-verification-required'
+  });
+}
+
 export async function createRosterParentInviteForApp(
   teamId: string,
   user: AuthUser | null,
@@ -1438,6 +1444,9 @@ export async function createRosterParentInviteForApp(
   if (!normalizedPlayerId) throw new Error('Player ID is required.');
   if (normalizedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
     throw new Error('Enter a valid parent email address.');
+  }
+  if (user?.emailVerified === false) {
+    throw parentInviteEmailVerificationError();
   }
 
   const { team } = await loadTeamDetailBaseSnapshot(normalizedTeamId);
@@ -1455,6 +1464,9 @@ export async function createRosterParentInviteForApp(
     const errorCode = cleanString(error?.code).replace(/^functions\//, '');
     if (errorCode === 'resource-exhausted') {
       throw new Error('Too many parent invites. Please wait and try again. No email was sent.');
+    }
+    if (errorCode === 'failed-precondition' && /verify your email/i.test(cleanString(error?.message))) {
+      throw parentInviteEmailVerificationError();
     }
     throw error;
   }

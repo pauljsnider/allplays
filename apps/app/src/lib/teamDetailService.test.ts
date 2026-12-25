@@ -210,6 +210,7 @@ import {
   addRosterPlayerForApp,
   buildTeamAnalytics,
   buildTeamDetailModel,
+  createRosterParentInviteForApp,
   createStatTrackerConfigForApp,
   isEligiblePrivateCalendarSubscriberForApp,
   loadParentTeamDetail,
@@ -3866,6 +3867,44 @@ describe('admin invitation delivery through the shared helper', () => {
     expect(result.reason).toBe('rate_limited');
     expect(result.code).toBe('ABC12345');
     expect(result.acceptInviteUrl).toBe('https://allplays.ai/app/#/accept-invite');
+  });
+});
+
+describe('createRosterParentInviteForApp email-verification gate (#5324)', () => {
+  const unverifiedUser = { uid: 'owner-1', email: 'owner@example.com', emailVerified: false } as any;
+  const verifiedUser = { uid: 'owner-1', email: 'owner@example.com', emailVerified: true } as any;
+  const player = { id: 'player-1', number: '8' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    __resetTeamDetailBaseSnapshotCacheForTests();
+    dbMocks.getTeam.mockResolvedValue({ id: 'team-1', ownerId: 'owner-1', name: 'Bears' });
+    dbMocks.getPlayers.mockResolvedValue([]);
+    dbMocks.getGames.mockResolvedValue([]);
+    dbMocks.getConfigs.mockResolvedValue([]);
+    dbMocks.inviteParent.mockResolvedValue({ code: 'PARENT12', teamName: 'Bears', playerName: 'Sam' });
+  });
+
+  it.each(['', 'parent@example.com'])('blocks an unverified caller before creating an invite for "%s"', async (email) => {
+    await expect(createRosterParentInviteForApp('team-1', unverifiedUser, player, { email })).rejects.toMatchObject({
+      code: 'parent-invite-verification-required'
+    });
+    expect(dbMocks.inviteParent).not.toHaveBeenCalled();
+  });
+
+  it('lets a verified user create a shareable invite', async () => {
+    const result = await createRosterParentInviteForApp('team-1', verifiedUser, player);
+    expect(result.code).toBe('PARENT12');
+    expect(dbMocks.inviteParent).toHaveBeenCalledWith('team-1', 'player-1', '8', '', 'Parent');
+  });
+
+  it('maps a server verification failure even when the local session reports verified', async () => {
+    dbMocks.inviteParent.mockRejectedValueOnce(
+      Object.assign(new Error('Verify your email before creating a parent invite.'), { code: 'functions/failed-precondition' })
+    );
+    await expect(createRosterParentInviteForApp('team-1', verifiedUser, player)).rejects.toMatchObject({
+      code: 'parent-invite-verification-required'
+    });
   });
 });
 
