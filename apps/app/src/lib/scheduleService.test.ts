@@ -2229,22 +2229,28 @@ describe('updateScheduledGameForApp', () => {
   });
 
   it('keeps cached schedule data when the game update write fails', async () => {
-    const writeError = new Error('Game update failed');
-    vi.mocked(updateGame).mockRejectedValueOnce(writeError);
+    const previousWindow = globalThis.window;
+    globalThis.window = { location: { protocol: 'https:' }, setTimeout, clearTimeout } as unknown as Window & typeof globalThis;
+    try {
+      const writeError = new Error('Game update failed');
+      vi.mocked(updateGame).mockRejectedValueOnce(writeError);
 
-    await expect(updateScheduledGameForApp('team-1', 'game-1', {
-      opponent: 'Tigers',
-      startDate: new Date('2026-06-24T18:30:00.000Z'),
-      endDate: new Date('2026-06-24T20:00:00.000Z'),
-      location: 'New Gym',
-      arrivalTime: new Date('2026-06-24T18:00:00.000Z'),
-      isHome: true,
-      notes: '',
-      statTrackerConfigId: '',
-      countsTowardSeasonRecord: true
-    }, coachUser)).rejects.toBe(writeError);
+      await expect(updateScheduledGameForApp('team-1', 'game-1', {
+        opponent: 'Tigers',
+        startDate: new Date('2026-06-24T18:30:00.000Z'),
+        endDate: new Date('2026-06-24T20:00:00.000Z'),
+        location: 'New Gym',
+        arrivalTime: new Date('2026-06-24T18:00:00.000Z'),
+        isHome: true,
+        notes: '',
+        statTrackerConfigId: '',
+        countsTowardSeasonRecord: true
+      }, coachUser)).rejects.toBe(writeError);
 
-    expect(invalidateCachedAppData).not.toHaveBeenCalled();
+      expect(invalidateCachedAppData).not.toHaveBeenCalled();
+    } finally {
+      globalThis.window = previousWindow;
+    }
   });
 });
 
