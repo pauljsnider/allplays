@@ -65,10 +65,19 @@ function makeDb(initial = {}) {
   };
 }
 
+const assignmentPath = `${ROOT}/team-a/assignments/packet-1`;
+const publishedPath = `${assignmentPath}/versions/1`;
+const report = {
+  action: 'report', teamId: 'team-a', assignmentId: 'packet-1', version: 1,
+  playerId: 'child-a', resourceId: 'res-1', kind: 'opened', requestId: 'open-once'
+};
+const parent = { auth: { uid: 'parent-a' } };
+
 function makeFixture() {
   const taskPathA = `${ROOT}/team-a/tasks/${taskId('packet-1', 'child-a')}`;
   const staleSiblingTaskPath = `${ROOT}/team-a/tasks/${taskId('packet-1', 'sibling')}`;
   const db = makeDb({
+    'users/staff-a': { active: true },
     'users/parent-a': { active: true, parentTeamIds: ['team-a'], parentPlayerKeys: ['team-a::child-a', 'team-a::sibling'] },
     'users/parent-b': { active: true, parentTeamIds: ['team-a'], parentPlayerKeys: ['team-a::child-b'] },
     'users/parent-other-team': { active: true, parentTeamIds: ['team-b'], parentPlayerKeys: ['team-b::child-x'] },
@@ -78,7 +87,11 @@ function makeFixture() {
     'teams/team-a/players/sibling': { active: true, name: 'Sibling' },
     'teams/team-a/players/child-b': { active: true, name: 'Child B' },
     'teams/team-b/players/child-x': { active: true, name: 'Child X' },
-    [`${ROOT}/team-a/assignments/packet-1`]: {
+    [publishedPath]: {
+      assignmentId: 'packet-1', version: 1, playerIds: ['child-a'],
+      items: [{ resourceId: 'res-1', resourceVersion: 1, url: 'https://example.com/drill-1' }]
+    },
+    [assignmentPath]: {
       schemaVersion: 1,
       assignmentId: 'packet-1',
       revision: 2,
@@ -258,4 +271,50 @@ test('authorized household write creates evidence with verifiedPlayback: false, 
     ),
     { code: 'permission-denied' }
   );
+});
+
+test('staff can report only while independently linked to the targeted player', async () => {
+  const { db, service } = makeFixture();
+  const staff = { auth: { uid: 'staff-a' } };
+  const profile = db.store.get('users/staff-a');
+  await assert.rejects(service.command(report, staff), { code: 'permission-denied' });
+  profile.parentPlayerKeys = ['team-a::child-a'];
+  const result = await service.command(report, staff);
+  assert.deepEqual(await service.command(report, staff), result);
+  assert.equal(db.store.get(evidencePaths(db)[0]).actorUid, 'staff-a');
+  profile.parentPlayerKeys = [];
+  await assert.rejects(service.command(report, staff), { code: 'permission-denied' });
+  assert.equal(evidencePaths(db).length, 1);
+});
+
+test('saving a different draft neither revokes published access nor grants draft-only access', async () => {
+  const { db, service } = makeFixture();
+  db.store.get(assignmentPath).playerIds = ['sibling'];
+  await assert.rejects(service.command({ ...report, playerId: 'sibling' }, parent), { code: 'permission-denied' });
+  assert.equal((await service.command(report, parent)).recorded, true);
+  assert.equal(evidencePaths(db).length, 1);
+});
+
+test('fresh reports and replays require the same current publication, recipient and task', async () => {
+  for (const change of [
+    (db) => { db.store.get(assignmentPath).publishedVersion = 2; },
+    (db) => { db.store.delete(publishedPath); },
+    (db) => { db.store.get(publishedPath).playerIds = ['sibling']; },
+    (db) => { db.store.get(publishedPath).assignmentId = 'other'; },
+    (db) => { db.store.get(publishedPath).version = 2; },
+    (db) => { db.store.get(assignmentPath).teamId = 'team-b'; },
+    (db, path) => { db.store.get(path).playerId = 'sibling'; },
+    (db, path) => { db.store.get(path).assignmentId = 'other'; },
+    (db, path) => { db.store.get(path).items[0].url = 'https://example.com/other'; }
+  ]) {
+    const { db, service, taskPathA } = makeFixture();
+    const first = await service.command(report, parent);
+    assert.deepEqual(await service.command(report, parent), first);
+    change(db, taskPathA);
+    const before = structuredClone(db.store);
+    for (const requestId of [report.requestId, 'new-report']) {
+      await assert.rejects(service.command({ ...report, requestId }, parent), { code: 'permission-denied' }, String(change));
+    }
+    assert.deepEqual(db.store, before);
+  }
 });
