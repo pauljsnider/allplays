@@ -2,7 +2,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearAppDataCache,
+  getParentHomeSecondaryCacheKey,
   getParentScheduleScopeCacheKey,
+  getParentScheduleSummaryCacheKey,
   getTeamsSummaryBootstrapCacheKey,
   loadCachedAppData,
   publicTeamsListingCachePrefix,
@@ -87,12 +89,16 @@ describe('createTeamForApp', () => {
     expect(legacyMocks.createConfig).toHaveBeenCalledWith('team-new', { name: 'Soccer Standard', baseType: 'Soccer' });
   });
 
-  it('invalidates only the creator team-summary and schedule-scope caches after the team write succeeds', async () => {
+  it('invalidates the creator team-summary, schedule-scope, schedule-summary, and Home secondary caches after the team write succeeds', async () => {
     const creatorCacheKey = getTeamsSummaryBootstrapCacheKey(user.uid);
+    const creatorScheduleKey = getParentScheduleSummaryCacheKey(user.uid);
+    const creatorSecondaryKey = getParentHomeSecondaryCacheKey(user.uid);
     const otherCacheKey = getTeamsSummaryBootstrapCacheKey('coach-2');
     const creatorScopeKey = getParentScheduleScopeCacheKey(user.uid);
     const otherScopeKey = getParentScheduleScopeCacheKey('coach-2');
     await loadCachedAppData(creatorCacheKey, async () => 'stale creator teams', { persist: false });
+    await loadCachedAppData(creatorScheduleKey, async () => 'stale creator schedule', { persist: false });
+    await loadCachedAppData(creatorSecondaryKey, async () => 'stale creator home', { persist: false });
     await loadCachedAppData(otherCacheKey, async () => 'other coach teams', { persist: false });
     await loadCachedAppData(creatorScopeKey, async () => 'stale creator scope', { persist: false });
     await loadCachedAppData(otherScopeKey, async () => 'other coach scope', { persist: false });
@@ -100,11 +106,17 @@ describe('createTeamForApp', () => {
     await createTeamForApp(user, { name: 'Team', sport: 'Soccer' });
 
     const reloadCreatorTeams = vi.fn(async () => 'creator teams with new team');
+    const reloadCreatorSchedule = vi.fn(async () => 'creator schedule with new team');
+    const reloadCreatorHome = vi.fn(async () => 'creator home with new team');
     const reloadOtherTeams = vi.fn(async () => 'unexpected reload');
     const reloadCreatorScope = vi.fn(async () => 'creator scope with new team');
     const reloadOtherScope = vi.fn(async () => 'unexpected scope reload');
     await expect(loadCachedAppData(creatorCacheKey, reloadCreatorTeams, { persist: false }))
       .resolves.toBe('creator teams with new team');
+    await expect(loadCachedAppData(creatorScheduleKey, reloadCreatorSchedule, { persist: false }))
+      .resolves.toBe('creator schedule with new team');
+    await expect(loadCachedAppData(creatorSecondaryKey, reloadCreatorHome, { persist: false }))
+      .resolves.toBe('creator home with new team');
     await expect(loadCachedAppData(otherCacheKey, reloadOtherTeams, { persist: false }))
       .resolves.toBe('other coach teams');
     await expect(loadCachedAppData(creatorScopeKey, reloadCreatorScope, { persist: false }))
@@ -112,6 +124,8 @@ describe('createTeamForApp', () => {
     await expect(loadCachedAppData(otherScopeKey, reloadOtherScope, { persist: false }))
       .resolves.toBe('other coach scope');
     expect(reloadCreatorTeams).toHaveBeenCalledTimes(1);
+    expect(reloadCreatorSchedule).toHaveBeenCalledTimes(1);
+    expect(reloadCreatorHome).toHaveBeenCalledTimes(1);
     expect(reloadOtherTeams).not.toHaveBeenCalled();
     expect(reloadCreatorScope).toHaveBeenCalledTimes(1);
     expect(reloadOtherScope).not.toHaveBeenCalled();

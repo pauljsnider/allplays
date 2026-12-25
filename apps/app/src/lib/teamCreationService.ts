@@ -7,10 +7,12 @@ import {
 } from './adapters/legacyTeamCreation';
 import {
   clearAppDataCache,
-  publicTeamsListingCachePrefix,
+  getParentHomeSecondaryCacheKey,
   getParentScheduleScopeCacheKey,
+  getParentScheduleSummaryCacheKey,
   getTeamsSummaryBootstrapCacheKey,
-  invalidateCachedAppData
+  invalidateCachedAppData,
+  publicTeamsListingCachePrefix
 } from './appDataCache';
 import {
   configureDiamondTeam,
@@ -125,8 +127,11 @@ export async function createTeamForApp(user: AuthUser | null, input: CreateTeamF
     throw new Error('Team could not be created.');
   }
 
-  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
+  // Team access changed; discard the creator's scope and the snapshots built from it.
   invalidateCachedAppData(getParentScheduleScopeCacheKey(user.uid));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
+  invalidateCachedAppData(getParentScheduleSummaryCacheKey(user.uid));
+  invalidateCachedAppData(getParentHomeSecondaryCacheKey(user.uid));
   clearAppDataCache(publicTeamsListingCachePrefix);
 
   let defaultStatConfigCreated = false;
