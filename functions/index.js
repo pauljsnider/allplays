@@ -5256,6 +5256,8 @@ const createParentInviteCallableHandler = createParentInviteHandler({
     ?? parentInviteConfig.rate_limit_window_ms,
   senderMaxInvites: process.env.PARENT_INVITE_SENDER_MAX_INVITES
     ?? parentInviteConfig.sender_max_invites,
+  globalSenderMaxInvites: process.env.PARENT_INVITE_GLOBAL_SENDER_MAX_INVITES
+    ?? parentInviteConfig.global_sender_max_invites,
   recipientMaxInvites: process.env.PARENT_INVITE_RECIPIENT_MAX_INVITES
     ?? parentInviteConfig.recipient_max_invites
 });
