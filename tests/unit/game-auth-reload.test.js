@@ -51,7 +51,7 @@ describe('game auth reload', () => {
     it('keeps shareable game reports rendering when the parent team doc is private', () => {
         const source = readGameHtml();
 
-        expect(source).toContain("const teamPromise = getTeam(teamId, { includeInactive: true }).catch((error) => {");
+        expect(source).toContain("const teamPromise = getTeam(teamId, { includeInactive: true, preferPublicProjection }).catch((error) => {");
         expect(source).toContain("console.warn('Failed to load team document for public game report viewer:', error);");
         expect(source).toContain('return null;');
         expect(source).toContain('let resolvedTeam = team || {');
