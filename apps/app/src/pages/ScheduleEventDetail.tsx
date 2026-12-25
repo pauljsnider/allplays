@@ -898,9 +898,7 @@ function AvailabilitySection({ event, rsvp, availabilityNote, onAvailabilityNote
     setIndividualMode(savedNotesDiffer);
     setSharedNoteExplicitlyChosen(!savedNotesDiffer);
   }, [event.id, event.teamId, savedNotesDiffer]);
-  const familyRsvpAvailable = event.isLinkedParentChild === true && matchingChildEvents.length > 1 && matchingChildEvents.every((childEvent) => (
-    childEvent.isDbGame && !childEvent.isCancelled && !childEvent.availabilityLocked
-  ));
+  const familyRsvpAvailable = event.isLinkedParentChild === true && matchingChildEvents.length > 1 && matchingChildEvents.every((childEvent) => canSubmitScheduleEventRsvp(childEvent));
   const useFamilyRsvp = familyRsvpAvailable && !individualMode;
   const familyResponses = new Set(matchingChildEvents.map((childEvent) => normalizeRsvpResponse(childEvent.myRsvp)));
   const visibleRsvp = useFamilyRsvp && familyResponses.size === 1

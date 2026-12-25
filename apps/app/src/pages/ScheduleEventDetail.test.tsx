@@ -1302,6 +1302,40 @@ describe('ScheduleEventDetail family RSVP path', () => {
     await waitFor(() => expect(screen.getByText('Is Sam Lee going?')).toBeTruthy());
   });
 
+  it('shows each child’s saved response without family controls after a practice ends', async () => {
+    vi.setSystemTime(new Date('2026-06-04T22:00:00.000Z'));
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-1::2026-06-04T18:00:00.000Z::practice',
+          myRsvp: 'going'
+        }),
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-2::2026-06-04T18:00:00.000Z::practice',
+          childId: 'player-2',
+          childName: 'Sam Lee',
+          myRsvp: 'maybe'
+        })
+      ],
+      children: []
+    });
+
+    renderScheduleEventDetailWithLocation('/schedule/team-1/game-1?childId=player-1&section=availability');
+
+    const averyResponse = await screen.findByText('Current response for Avery Smith');
+    expect(averyResponse.parentElement).toHaveTextContent('Going');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Going' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
+
+    const samResponse = await screen.findByText('Current response for Sam Lee');
+    expect(samResponse.parentElement).toHaveTextContent('Maybe');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
+  });
+
   it('shows the family response first when linked children have matching saved notes', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [
