@@ -15,6 +15,7 @@ import {
   db,
   deactivatePlayer,
   deleteLegacyImageUpload,
+  deleteTeam,
   describeScheduleReminderWindow,
   doc,
   getAdSpaceSponsors,
@@ -71,7 +72,14 @@ import {
 } from './adapters/legacyTeamDetail';
 import { isTeamActive, type TeamVisibilityRecord } from './adapters/legacyTeamVisibility';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
-import { clearAppDataCache, publicTeamsListingCachePrefix } from './appDataCache';
+import {
+  clearAppDataCache,
+  getParentHomeSecondaryCacheKey,
+  getParentScheduleSummaryCacheKey,
+  getTeamsSummaryBootstrapCacheKey,
+  invalidateCachedAppData,
+  publicTeamsListingCachePrefix
+} from './appDataCache';
 import {
   aggregateCoverageAwareSeasonStats,
   aggregateCoverageAwareTeamStats,
@@ -1911,6 +1919,24 @@ export async function reactivateRosterPlayerForApp(teamId: string, playerId: str
   if (!normalizedPlayerId) throw new Error('Player ID is required.');
   await reactivatePlayer(normalizedTeamId, normalizedPlayerId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+}
+
+// Match the dashboard's owner-only soft delete (#5315). Check the current team, not a cached settings snapshot.
+export async function deleteTeamForApp(teamId: string, user: AuthUser | null) {
+  const normalizedTeamId = cleanString(teamId);
+  if (!normalizedTeamId) throw new Error('Team ID is required.');
+  if (!user?.uid) throw new Error('A signed-in account is required.');
+  const team = await loadTeamDocument(normalizedTeamId);
+  if (!team) throw new Error('Team not found.');
+  if (team.ownerId !== user.uid) {
+    throw new Error('Only the team owner can delete this team.');
+  }
+  await deleteTeam(normalizedTeamId);
+  invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
+  invalidateCachedAppData(getParentScheduleSummaryCacheKey(user.uid));
+  invalidateCachedAppData(getParentHomeSecondaryCacheKey(user.uid));
+  clearAppDataCache(publicTeamsListingCachePrefix);
 }
 
 export async function revokeScorekeeperAccessForApp(teamId: string, memberUserId: string) {

@@ -332,6 +332,11 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
 
                 export async function deactivateRosterPlayerForApp() {}
 
+                export async function deleteTeamForApp(teamId, user) {
+                    window.__deletedTeam = [teamId, user.uid];
+                    window.__teamsScenario = 'empty';
+                }
+
                 export async function loadTeamTrackingAdmin() {
                     return [];
                 }
@@ -492,7 +497,7 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                         team: {
                             id: 'team-1',
                             currentSeasonId: 'summer-2100',
-                            ownerId: 'owner-1',
+                            ownerId: window.__teamsScenario === 'owner' ? 'user-1' : 'owner-1',
                             name: 'Bears',
                             sport: 'Basketball',
                             photoUrl: 'https://img.example.test/bears.png',
@@ -889,6 +894,22 @@ test.describe('mobile My Teams', () => {
         await expect(page.getByText(/^Loading teams$/)).toHaveCount(0);
     });
 
+    test('the owner can cancel or confirm team deletion from settings', async ({ page, baseURL }) => {
+        const url = appUrl(baseURL, '/teams/team-1/edit');
+        await installVisualNetworkGuard(page, url);
+        await mockTeamsModules(page, { managedTeam: true, scenario: 'owner' });
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+        const remove = page.getByRole('button', { name: 'Delete team', exact: true });
+        await remove.click();
+        const dialog = page.getByRole('dialog', { name: 'Delete Bears?' });
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        expect(await page.evaluate(() => window.__deletedTeam)).toBeUndefined();
+        await remove.click();
+        await dialog.getByRole('button', { name: 'Delete team' }).click();
+        await expect(page).toHaveURL(/#\/teams$/);
+        expect(await page.evaluate(() => window.__deletedTeam)).toEqual(['team-1', 'user-1']);
+    });
+
     test('creates a team from the native app flow', async ({ page, baseURL }) => {
         const pageErrors = [];
         page.on('pageerror', (error) => pageErrors.push(error.message));
@@ -1006,6 +1027,7 @@ test.describe('mobile My Teams', () => {
         await page.evaluate(() => { location.hash = '/teams/team-1/edit'; });
         await expect(page.getByRole('heading', { name: 'Edit team' })).toBeVisible();
         expect.soft(await page.evaluate(() => window.__teamBootstrapOptions?.includeOverviewSchedule)).toBe(false);
+        await expect(page.getByRole('button', { name: 'Delete team' })).toHaveCount(0);
 
         await page.evaluate(() => {
             window.__teamRosterPlayerCount = 3;

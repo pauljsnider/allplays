@@ -5,7 +5,7 @@ import {
     assertSucceeds,
     initializeTestEnvironment
 } from '@firebase/rules-unit-testing';
-import { doc, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteField, doc, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 
 const rules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
 const describeWithFirestoreEmulator = process.env.FIRESTORE_EMULATOR_HOST
@@ -52,6 +52,52 @@ describeWithFirestoreEmulator('team admin email mutation Firestore rules', () =>
             email_verified: true
         }).firestore();
     }
+
+    function deactivate(uid) {
+        const now = Timestamp.now();
+        return { active: false, deactivatedAt: now, deactivatedBy: uid, updatedAt: now };
+    }
+
+    it('accepts the dashboard and app soft delete only from the owner and preserves history', async () => {
+        const owner = doc(verifiedDb('owner-a', 'owner-a@example.com'), 'teams', 'team-a');
+        await assertSucceeds(updateDoc(owner, deactivate('owner-a')));
+        const manager = doc(verifiedDb('admin-a', 'admin-a@example.com'), 'teams', 'team-a');
+        await assertSucceeds(updateDoc(manager, { name: 'Updated Team A' }));
+        await assertFails(updateDoc(manager, { active: true }));
+        await assertFails(updateDoc(manager, { deactivatedAt: deleteField() }));
+        await assertFails(updateDoc(manager, { deactivatedBy: 'admin-a' }));
+    });
+
+    it.each(['admin-a', 'platform-admin', 'admin-c', 'parent'])('denies lifecycle edits by %s', async (uid) => {
+        const team = doc(verifiedDb(uid, uid + '@example.com'), 'teams', 'team-a');
+        await assertFails(updateDoc(team, deactivate(uid)));
+        await assertFails(updateDoc(team, { active: false }));
+        await assertFails(updateDoc(team, { archived: true }));
+        await assertFails(updateDoc(team, { status: 'disabled' }));
+    });
+
+    it('denies anonymous deactivation', async () => {
+        const db = testEnv.unauthenticatedContext().firestore();
+        await assertFails(updateDoc(doc(db, 'teams', 'team-a'), { active: false }));
+    });
+
+    it('preserves verified, unambiguous legacy email ownership only without a UID', async () => {
+        const email = 'legacy@example.com';
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            const db = context.firestore();
+            await setDoc(doc(db, 'teams', 'legacy'), { ownerEmail: email });
+            await setDoc(doc(db, 'teams', 'conflict'), {
+                ownerId: '', ownerEmail: email, ownerEmailLower: 'other@example.com'
+            });
+            await updateDoc(doc(db, 'teams', 'team-a'), { ownerEmail: email });
+        });
+        const unverified = testEnv.authenticatedContext('legacy', { email, email_verified: false }).firestore();
+        const verified = verifiedDb('legacy', email);
+        await assertFails(updateDoc(doc(unverified, 'teams', 'legacy'), deactivate('legacy')));
+        await assertFails(updateDoc(doc(verified, 'teams', 'conflict'), deactivate('legacy')));
+        await assertFails(updateDoc(doc(verified, 'teams', 'team-a'), deactivate('legacy')));
+        await assertSucceeds(updateDoc(doc(verified, 'teams', 'legacy'), deactivate('legacy')));
+    });
 
     it('denies same-size adminEmail substitution by an ordinary team admin', async () => {
         const adminDb = verifiedDb('admin-a', 'admin-a@example.com');

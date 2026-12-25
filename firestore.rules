@@ -86,11 +86,13 @@ service cloud.firestore {
              request.query.limit <= maximumLimit;
     }
 
+    function teamDocumentData(id) {
+      return get(/databases/$(database)/documents/teams/$(id)).data;
+    }
+
     function isTeamOwnerOrAdmin(teamId) {
       return isSignedIn() &&
-             hasTeamOwnerOrAdminAccess(
-               get(/databases/$(database)/documents/teams/$(teamId)).data
-             );
+             hasTeamOwnerOrAdminAccess(teamDocumentData(teamId));
     }
 
     function hasTeamOwnerOrAdminAccess(team) {
@@ -457,9 +459,12 @@ service cloud.firestore {
              !('diamondScorebook' in data);
     }
 
+    function changesAny(k) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasAny(k);
+    }
+
     function keepsCalendarCredentialFieldsImmutable() {
-      return !request.resource.data.diff(resource.data).affectedKeys()
-        .hasAny(clientCalendarCredentialFields());
+      return !changesAny(clientCalendarCredentialFields());
     }
 
     function effectiveTeamSportForDiamond(data) {
@@ -487,6 +492,12 @@ service cloud.firestore {
       return request.resource.data.get(k, v) == resource.data.get(k, v);
     }
 
+    function preservesTeamLifecycleUnlessOwner() {
+      return !changesAny(['active', 'archived', 'status', 'deactivatedAt', 'deactivatedBy']) ||
+             isOwner(resource.data.get('ownerId', '')) ||
+             currentAuthEmailMatchesTeamOwner(resource.data);
+    }
+
     function keepsOwnerControlledTeamPrivilegeFieldsImmutable() {
       return keepsTeamFieldImmutable('ownerId', '') &&
              keepsTeamFieldImmutable('isAdmin', false) &&
@@ -510,7 +521,7 @@ service cloud.firestore {
     }
 
     function teamPermission(teamId, permissionName) {
-      return get(/databases/$(database)/documents/teams/$(teamId)).data
+      return teamDocumentData(teamId)
                .get('teamPermissions', {})
                .get(permissionName, {});
     }
@@ -593,7 +604,7 @@ service cloud.firestore {
     }
 
     function canStreamGame(teamId, gameId) {
-      let teamData = get(/databases/$(database)/documents/teams/$(teamId)).data;
+      let teamData = teamDocumentData(teamId);
       let gameData = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;
       let permission = teamData.get('teamPermissions', {}).get('streaming', {});
       let mode = permission.get('mode', '');
@@ -614,7 +625,7 @@ service cloud.firestore {
     }
 
     function canReadScopedGameHelper(teamId, gameId) {
-      let teamData = get(/databases/$(database)/documents/teams/$(teamId)).data;
+      let teamData = teamDocumentData(teamId);
       let permissions = teamData.get('teamPermissions', {});
       let scorekeeping = permissions.get('scorekeeping', {});
       let videography = permissions.get('videography', {});
@@ -851,7 +862,7 @@ service cloud.firestore {
     }
 
     function isReplayArchiveMutation() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasAny(replayArchiveFields());
+      return changesAny(replayArchiveFields());
     }
 
     function isReplayArchiveOnlyUpdate() {
@@ -937,7 +948,7 @@ service cloud.firestore {
       return (canStreamGame(teamId, gameId) ||
               (canVideographGame(teamId, gameId) &&
                canReadPublicGameDocument(
-                 get(/databases/$(database)/documents/teams/$(teamId)).data,
+                 teamDocumentData(teamId),
                  get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data
                ))) &&
              isBroadcastSessionOnlyUpdate() &&
@@ -1840,7 +1851,7 @@ service cloud.firestore {
     }
 
     function canAccessTeamChat(teamId) {
-      let team = get(/databases/$(database)/documents/teams/$(teamId)).data;
+      let team = teamDocumentData(teamId);
 
       // Check owner, admin email, or global admin first (no user doc needed)
       let isOwnerOrAdmin = hasTeamOwnerOrAdminAccess(team);
@@ -3703,6 +3714,7 @@ service cloud.firestore {
                        request.resource.data.ownerId == request.auth.uid &&
                        hasNoClientCalendarCredentialFields(request.resource.data);
       allow update: if isVerifiedForSensitiveWrite() &&
+                       preservesTeamLifecycleUnlessOwner() &&
                        ((isTeamOwnerOrGlobalAdmin(teamId) && keepsOwnerControlledTeamPrivilegeFieldsImmutable()) ||
                         (isTeamOwnerOrAdmin(teamId) && keepsTeamPrivilegeFieldsImmutable()));
       allow delete: if isVerifiedForSensitiveWrite() && isGlobalAdmin();
@@ -4401,7 +4413,7 @@ service cloud.firestore {
                      isOwnLinkedPlayerRsvpId(rsvpId, data)));
           }
           function teamAllowsTeamVisibleRsvpNotes(teamId) {
-            return get(/databases/$(database)/documents/teams/$(teamId)).data
+            return teamDocumentData(teamId)
                      .get('availabilityPreferences', {})
                      .get('noteVisibility', 'admins') == 'team';
           }

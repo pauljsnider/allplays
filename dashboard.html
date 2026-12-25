@@ -89,6 +89,16 @@
         </div>
     </main>
 
+    <dialog id="deactivate-team-dialog" aria-labelledby="deactivate-team-title" class="m-auto w-11/12 max-w-sm rounded-2xl p-5 shadow-xl backdrop:bg-black/50">
+        <form method="dialog">
+            <h2 id="deactivate-team-title" class="text-lg font-bold">Deactivate team?</h2>
+            <p class="mt-2 text-gray-700">Remove <strong id="deactivate-team-name"></strong> from active teams for everyone? Team history will be retained.</p>
+            <div class="mt-5 flex justify-end gap-3">
+                <button value="cancel" autofocus class="rounded-lg border px-4 py-2">Cancel</button>
+                <button value="deactivate" class="rounded-lg bg-red-600 px-4 py-2 text-white">Deactivate team</button>
+            </div>
+        </form>
+    </dialog>
     <div id="footer-container"></div>
 
     <script type="module">
@@ -402,13 +412,23 @@
                 `;
                 }
 
+                function confirmDeactivation(teamName) {
+                    const dialog = document.getElementById('deactivate-team-dialog');
+                    document.getElementById('deactivate-team-name').textContent = teamName;
+                    dialog.returnValue = '';
+                    dialog.showModal();
+                    return new Promise(resolve => {
+                        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'deactivate'), { once: true });
+                    });
+                }
+
                 function attachDeleteHandlers(el) {
                     el.querySelectorAll('.delete-team-btn').forEach(btn => {
                         btn.addEventListener('click', async (e) => {
                             const buttonEl = e.currentTarget;
                             const teamId = buttonEl.dataset.teamId;
                             const teamName = buttonEl.dataset.teamName;
-                            if (!confirm(`Deactivate team "${teamName}"? Team data will be retained for history.`)) return;
+                            if (!await confirmDeactivation(teamName)) return;
                             const originalText = buttonEl.textContent;
                             buttonEl.disabled = true;
                             buttonEl.textContent = 'Deactivating...';

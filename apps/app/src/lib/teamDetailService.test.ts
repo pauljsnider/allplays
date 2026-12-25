@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getCachedAppData,
+  getParentHomeSecondaryCacheKey,
+  getParentScheduleSummaryCacheKey,
+  getTeamsSummaryBootstrapCacheKey,
+  loadCachedAppData,
+  publicTeamsListingCachePrefix
+} from './appDataCache';
 import { deriveAgeClassification, getDiamondLeaderboardQualification, inviteTeamAdminForApp } from './teamDetailService';
 
 describe('deriveAgeClassification', () => {
@@ -40,6 +48,7 @@ const dbMocks = vi.hoisted(() => ({
   applyRosterCsvImportOperations: vi.fn(),
   createConfig: vi.fn(),
   deleteLegacyImageUpload: vi.fn(),
+  deleteTeam: vi.fn(),
   getAggregatedStatsForGames: vi.fn(),
   getAdSpaceSponsors: vi.fn(),
   getConfigs: vi.fn(),
@@ -218,6 +227,7 @@ import {
   buildTeamDetailModel,
   createRosterParentInviteForApp,
   createStatTrackerConfigForApp,
+  deleteTeamForApp,
   isEligiblePrivateCalendarSubscriberForApp,
   loadParentTeamDetail,
   loadParentTeamDetailBootstrap,
@@ -852,6 +862,60 @@ describe('updateTeamSettingsForApp', () => {
     ).rejects.toThrow('save denied');
 
     expect(dbMocks.deleteLegacyImageUpload).toHaveBeenCalledWith('profile-photos/teams/team-1/team/team.jpg');
+  });
+});
+
+describe('deleteTeamForApp', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    dbMocks.getTeam.mockResolvedValue({ id: 'team-1', ownerId: 'owner-1' });
+    dbMocks.getPlayers.mockResolvedValue([]);
+    dbMocks.getGames.mockResolvedValue([]);
+    dbMocks.getConfigs.mockResolvedValue([]);
+    __resetTeamDetailBaseSnapshotCacheForTests();
+  });
+
+  it('lets the team owner delete the team (#5315)', async () => {
+    await deleteTeamForApp('team-1', { uid: 'owner-1' } as any);
+
+    expect(dbMocks.deleteTeam).toHaveBeenCalledWith('team-1');
+  });
+
+  it('refreshes team listings, home and schedule only after a successful delete', async () => {
+    const owner = { uid: 'owner-1' } as any;
+    const keys = [
+      getTeamsSummaryBootstrapCacheKey(owner.uid),
+      getParentHomeSecondaryCacheKey(owner.uid),
+      getParentScheduleSummaryCacheKey(owner.uid),
+      `${publicTeamsListingCachePrefix}bears`
+    ];
+    for (const key of keys) await loadCachedAppData(key, async () => 'Bears', { persist: false });
+    dbMocks.deleteTeam.mockRejectedValueOnce(new Error('Not saved'));
+    await expect(deleteTeamForApp('team-1', owner)).rejects.toThrow('Not saved');
+    for (const key of keys) expect(getCachedAppData(key)).toBe('Bears');
+
+    await deleteTeamForApp('team-1', owner);
+    for (const key of keys) expect(getCachedAppData(key)).toBeNull();
+  });
+
+  it('rejects a non-owner manager before writing (#5315)', async () => {
+    await expect(deleteTeamForApp('team-1', { uid: 'coach-1' } as any)).rejects.toThrow('Only the team owner can delete this team.');
+
+    expect(dbMocks.deleteTeam).not.toHaveBeenCalled();
+  });
+
+  it('rejects a signed-out caller before writing (#5315)', async () => {
+    await expect(deleteTeamForApp('team-1', null)).rejects.toThrow('A signed-in account is required.');
+
+    expect(dbMocks.deleteTeam).not.toHaveBeenCalled();
+  });
+
+  it('rejects a delete for a missing team (#5315)', async () => {
+    dbMocks.getTeam.mockResolvedValue(null);
+
+    await expect(deleteTeamForApp('team-1', { uid: 'owner-1' } as any)).rejects.toThrow('Team not found.');
+
+    expect(dbMocks.deleteTeam).not.toHaveBeenCalled();
   });
 });
 
