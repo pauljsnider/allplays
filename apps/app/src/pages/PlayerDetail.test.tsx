@@ -2366,54 +2366,57 @@ describe('PlayerDetail staff roster editing', () => {
     });
   });
 
-  it('announces the roster save only after the player refresh resolves (#5311)', async () => {
-    const refreshDeferred = createDeferred<ReturnType<typeof buildDetailData>>();
-    // The first load resolves immediately; the post-save refresh stays
-    // pending until the test releases it.
+  it('can restore the original jersey number while the previous post-save refresh is pending (#5311)', async () => {
+    const staffDetail = buildDetailData({
+      access: {
+        isLinkedParent: false,
+        isTeamStaff: true,
+        canEditRosterDetails: true,
+        canEditCustomRosterFields: false
+      }
+    });
+    const firstRefresh = createDeferred<ReturnType<typeof buildDetailData>>();
+    playerServiceMocks.loadParentPlayerStatsDetail.mockResolvedValue({ statRows: [], gameEventRows: [] });
+    const secondRefresh = createDeferred<ReturnType<typeof buildDetailData>>();
     playerServiceMocks.loadParentPlayerDetail
-      .mockImplementationOnce(() =>
-        Promise.resolve(
-          buildDetailData({
-            access: {
-              isLinkedParent: false,
-              isTeamStaff: true,
-              canEditRosterDetails: true,
-              canEditCustomRosterFields: false
-            }
-          })
-        )
-      )
-      .mockImplementationOnce(() => refreshDeferred.promise);
+      .mockResolvedValueOnce(staffDetail)
+      .mockReturnValueOnce(firstRefresh.promise)
+      .mockReturnValueOnce(secondRefresh.promise);
+    playerServiceMocks.saveStaffPlayerRosterDetails.mockImplementation(async ({ currentPlayer, number }) =>
+      currentPlayer.number === number ? { updatedFields: [] } : { updatedFields: ['number'], payload: { number } }
+    );
 
     renderPlayerDetail();
 
     await screen.findByText('Sam Player');
     fireEvent.click(screen.getByRole('button', { name: 'Profile' }));
-
-    expect(await screen.findByText('Roster Details')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Player name'), { target: { value: 'Samuel Player' } });
+    const jerseyNumber = await screen.findByLabelText('Jersey number');
+    fireEvent.change(jerseyNumber, { target: { value: '44' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
 
-    await waitFor(() => expect(playerServiceMocks.saveStaffPlayerRosterDetails).toHaveBeenCalled());
-    // The write landed but the refresh is still pending: no success toast yet,
-    // and the save button is already usable again.
-    expect(screen.queryByText('Roster details saved.')).toBeNull();
-    expect((screen.getByRole('button', { name: 'Save Roster Details' }) as HTMLButtonElement).disabled).toBe(false);
+    await waitFor(() => expect(playerServiceMocks.loadParentPlayerDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByText('#44 · Current Team')).toBeTruthy();
+    expect(screen.getByText('Roster details saved.')).toBeTruthy();
+    fireEvent.change(jerseyNumber, { target: { value: '12' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Roster Details' }));
+
+    await waitFor(() =>
+      expect(playerServiceMocks.saveStaffPlayerRosterDetails).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ currentPlayer: expect.objectContaining({ number: '44' }), number: '12' })
+      )
+    );
+    expect(await screen.findByText('Roster details saved.')).toBeTruthy();
+    expect(screen.getByText('#12 · Current Team')).toBeTruthy();
 
     await act(async () => {
-      refreshDeferred.resolve(
-        buildDetailData({
-          access: {
-            isLinkedParent: false,
-            isTeamStaff: true,
-            canEditRosterDetails: true,
-            canEditCustomRosterFields: false
-          }
-        })
-      );
+      firstRefresh.resolve({ ...staffDetail, player: { ...staffDetail.player, number: '44' } });
     });
+    expect(screen.getByText('#12 · Current Team')).toBeTruthy();
 
-    expect(await screen.findByText('Roster details saved.')).toBeTruthy();
+    await act(async () => {
+      secondRefresh.resolve(staffDetail);
+    });
   });
 
   it('keeps coachOf-only staff out of the roster editor', async () => {

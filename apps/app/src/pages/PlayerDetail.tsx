@@ -923,6 +923,17 @@ export function PlayerDetail({ auth }: { auth: AuthState }) {
           data={data}
           auth={auth}
           onChanged={refreshPlayer}
+          onRosterSaved={(payload) => {
+            if (!payload) return;
+            // Apply the committed values to both the header and the next save's
+            // comparison baseline before starting the slower detail refresh.
+            setData((current) =>
+              current?.child.teamId === data.child.teamId && current.child.playerId === data.child.playerId
+                ? { ...current, player: { ...current.player, ...payload } }
+                : current
+            );
+            void refreshPlayer();
+          }}
           athleteProfileLoaded={athleteProfileLoaded}
           athleteProfileLoading={athleteProfileLoading}
           athleteProfileError={athleteProfileError}
@@ -2059,6 +2070,7 @@ function PlayerProfileSection({
   data,
   auth,
   onChanged,
+  onRosterSaved,
   athleteProfileLoaded,
   athleteProfileLoading,
   athleteProfileError
@@ -2066,6 +2078,7 @@ function PlayerProfileSection({
   data: ParentPlayerDetailData;
   auth: AuthState;
   onChanged: () => Promise<void>;
+  onRosterSaved: (payload: StaffRosterSavePayload) => void;
   athleteProfileLoaded: boolean;
   athleteProfileLoading: boolean;
   athleteProfileError: AppServiceError | null;
@@ -2135,7 +2148,7 @@ function PlayerProfileSection({
 
       {activePanel === 'edit' ? (
         <>
-          <StaffRosterDetailsCard data={data} auth={auth} onChanged={onChanged} />
+          <StaffRosterDetailsCard data={data} auth={auth} onSaved={onRosterSaved} />
           {isLinkedParent ? <EditablePlayerProfileCard data={data} auth={auth} onChanged={onChanged} /> : null}
           {customRosterFields.length ? <CustomRosterFieldsCard data={data} auth={auth} onChanged={onChanged} /> : null}
         </>
@@ -2306,14 +2319,16 @@ function FamilyContactsCard({ data }: { data: ParentPlayerDetailData }) {
   );
 }
 
+type StaffRosterSavePayload = Awaited<ReturnType<typeof saveStaffPlayerRosterDetails>>['payload'];
+
 function StaffRosterDetailsCard({
   data,
   auth,
-  onChanged
+  onSaved
 }: {
   data: ParentPlayerDetailData;
   auth: AuthState;
-  onChanged: () => Promise<void>;
+  onSaved: (payload: StaffRosterSavePayload) => void;
 }) {
   const canEditRosterDetails = data.access.canEditRosterDetails;
   const [name, setName] = useState(data.player.name || data.child.playerName || '');
@@ -2333,7 +2348,6 @@ function StaffRosterDetailsCard({
     setNumber(String(data.player.number || ''));
     setPhotoFile(null);
     setRemovePhoto(false);
-    setStatus(null);
   }, [data.child.playerName, data.player.name, data.player.number, data.player.photoUrl]);
 
   useEffect(() => {
@@ -2348,10 +2362,11 @@ function StaffRosterDetailsCard({
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (saving) return;
     setSaving(true);
     setStatus(null);
     try {
-      await saveStaffPlayerRosterDetails({
+      const { payload } = await saveStaffPlayerRosterDetails({
         user: auth.user,
         teamId: data.child.teamId,
         playerId: data.child.playerId,
@@ -2361,24 +2376,14 @@ function StaffRosterDetailsCard({
         photoFile,
         removePhoto
       });
+      onSaved(payload);
+      setPhotoFile(null);
+      setRemovePhoto(false);
+      setStatus({ tone: 'success', message: 'Roster details saved.' });
     } catch (error: any) {
       setStatus({ tone: 'error', message: error?.message || 'Unable to save roster details.' });
-      return;
     } finally {
-      // Release the save button as soon as the write lands; the refresh below
-      // must not hold it hostage (#5311).
       setSaving(false);
-    }
-    setPhotoFile(null);
-    setRemovePhoto(false);
-    try {
-      // Announce success only after the refreshed player data has landed, so
-      // the header no longer shows the pre-edit name/number under a
-      // "Roster details saved." toast (#5311).
-      await onChanged();
-      setStatus({ tone: 'success', message: 'Roster details saved.' });
-    } catch {
-      setStatus({ tone: 'error', message: 'Roster details saved, but the player view could not be refreshed. Reload to see the latest details.' });
     }
   };
 
