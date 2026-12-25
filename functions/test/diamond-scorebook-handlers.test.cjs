@@ -3,6 +3,8 @@
 const assert = require("node:assert/strict");
 const { describe, it } = require("node:test");
 
+const { resolveDelegatedAccess } = require("../delegated-team-context-core.cjs");
+
 const domainEngine = require("../diamond-engine");
 const privateNoteCore = require("../diamond-private-note-core.cjs");
 
@@ -644,7 +646,9 @@ function createHarness(overrides = {}) {
     clock: overrides.clock || (() => 1_750_000_000_000),
     random: overrides.random || (() => makeUuid(randomIndex++)),
     logger: { info() {}, warn() {}, error() {} },
-    resolveDelegatedAccess({ uid, user, team, game, rsvp }) {
+    resolveDelegatedAccess(args) {
+      if (overrides.useRealDelegatedAccess) return resolveDelegatedAccess(args);
+      const { uid, user, team, game, rsvp } = args;
       if (overrides.viewerAccessByUid?.[uid]) {
         return clone(overrides.viewerAccessByUid[uid]);
       }
@@ -12732,6 +12736,38 @@ describe("Diamond scorebook handler factory: durable operations", () => {
     );
   });
 
+
+  it("admits only a verified legacy stream volunteer to a private Diamond viewer", async () => {
+    const uid = "volunteer-1";
+    const email = "volunteer@example.test";
+    const harness = createHarness({
+      useRealDelegatedAccess: true,
+      authUsers: { [uid]: { uid, email, emailVerified: false } },
+    });
+    await activate(harness);
+    const resourcePaths = paths("team-1", "game-1");
+    harness.firestore.seed(resourcePaths.team, {
+      ...harness.firestore.read(resourcePaths.team),
+      isPublic: false,
+      streamAccessMode: "selected_volunteers",
+      streamVolunteerEmails: [email],
+    });
+    harness.firestore.seed(resourcePaths.game, {
+      ...harness.firestore.read(resourcePaths.game),
+      visibility: "private",
+      shareable: false,
+    });
+    const input = { teamId: "team-1", gameId: "game-1", limit: 50 };
+    const view = (email_verified) => harness.handlers.getPublicDiamondGame(
+      input,
+      { auth: { uid, token: { email, email_verified } } },
+    );
+
+    await assert.rejects(view(true), (error) => error.code === "not-found");
+    harness.authUsers.get(uid).emailVerified = true;
+    const result = await view(false);
+    assert.equal(result.game.trackingEngine, DIAMOND_ENGINE);
+  });
 
   it("keeps a media-only role outside a private Diamond viewer", async () => {
     const harness = createHarness({

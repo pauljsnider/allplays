@@ -58,6 +58,7 @@ const auth = {
     user: {
         uid: 'user-1',
         email: 'parent@example.com',
+        emailVerified: true,
         displayName: 'Pat Parent',
         roles: ['parent'],
         parentOf: [{ teamId: 'team-home', playerId: 'player-home' }]
@@ -293,7 +294,7 @@ describe('React app search service', () => {
         });
     });
 
-    it('adds limited help results for meaningful queries without changing app result ordering', async () => {
+    it('adds limited help results for meaningful queries after teams and players', async () => {
         helpMocks.searchHelpKnowledge.mockReturnValue([{
             id: 'account-password-reset',
             title: 'Reset a password',
@@ -349,7 +350,7 @@ describe('React app search service', () => {
             roles: ['parent', 'coach'],
             snippet: 'Use password reset when a parent or coach cannot sign in.'
         }]);
-        expect(results.flat.map((item) => item.kind)).toEqual(['team', 'help', 'player']);
+        expect(results.flat.map((item) => item.kind)).toEqual(['team', 'player', 'help']);
     });
 
     it('builds already-known app-access teams from auth without loading Firestore', () => {
@@ -807,6 +808,23 @@ describe('React app search service', () => {
 
         const signedOutTeams = await loadAppSearchTeams(null);
         expect(signedOutTeams).toEqual([]);
+
+        firebaseMocks.where.mockClear();
+        firebaseMocks.getDocs
+            .mockResolvedValueOnce({ docs: [] })
+            .mockResolvedValueOnce({ docs: [] })
+            .mockResolvedValueOnce({
+                docs: [firestoreTeam('team-stream-member', {
+                    name: 'Stream Member Bears',
+                    sport: 'Soccer',
+                    isPublic: false,
+                    teamPermissions: { streaming: { mode: 'selected', memberIds: ['user-1'] } }
+                })]
+            });
+        const unverifiedUser = { ...auth.user, emailVerified: false };
+        const unverifiedTeams = await loadAppSearchTeams(unverifiedUser);
+        expect(unverifiedTeams.map((team) => team.id)).toEqual(['team-stream-member']);
+        expect(firebaseMocks.where).not.toHaveBeenCalledWith('streamVolunteerEmails', 'array-contains', 'parent@example.com');
     });
 
     it('caches loaded teams and falls back to app access when public team loading fails', async () => {

@@ -17,8 +17,14 @@
   <meta name="robots" content="noindex,nofollow">
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Match Report - ALL PLAYS</title>
+    <link rel="preconnect" href="https://www.google.com">
+    <link rel="preconnect" href="https://www.gstatic.com" crossorigin>
+    <link rel="modulepreload" href="./js/firebase.js?v=4433197">
+    <link rel="modulepreload" href="./js/vendor/firebase-auth.js">
+    <link rel="modulepreload" href="./js/vendor/firebase-firestore.js">
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="css/styles.css">
+    <link rel="stylesheet" href="css/team-banner.css?v=1">
     <script>
         tailwind.config = {
             theme: {
@@ -41,30 +47,47 @@
   <script type="module" src="/js/telemetry.js?v=4"></script>
 </head>
 
-<body class="bg-gradient-to-br from-gray-50 to-gray-100 text-gray-900">
+<body class="bg-white text-gray-900 antialiased">
+    <!-- Start App Check while the page modules load: reads wait on its first token.
+         Keep this inside body. reCAPTCHA setup fails when document.body is missing. -->
+    <script type="module" async src="./js/firebase.js?v=4433197"></script>
     <div id="header-container"></div>
 
-    <main class="container mx-auto px-4 py-8 md:py-12">
-        <!-- Team Navigation Banner (for logged-in team members) -->
-        <div id="team-nav-banner" class="mb-6"></div>
+    <main>
+        <!-- Public Match Report Page Banner -->
+        <section class="ap-page-banner">
+            <div class="container mx-auto px-4 pt-6 pb-8 md:pt-8 md:pb-10">
+                <!-- Team Navigation Banner (for logged-in team members) -->
+                <div id="team-nav-banner" class="mb-6"></div>
 
-        <!-- Back link fallback (hidden when banner is shown) -->
-        <div id="back-link-container" class="mb-6">
-            <a id="back-link" href="#"
-                class="inline-flex items-center text-primary-600 hover:text-primary-700 font-medium transition group">
-                <svg class="w-5 h-5 mr-2 group-hover:-translate-x-1 transition-transform" fill="none"
-                    stroke="currentColor" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
-                </svg>
-                Back to Team
-            </a>
-        </div>
+                <!-- Back link fallback (hidden when banner is shown) -->
+                <div id="back-link-container" class="mb-5">
+                    <div class="flex flex-wrap items-center gap-2 text-xs font-medium text-gray-500">
+                        <a href="teams.html" class="hover:text-primary-600 transition">Browse Teams</a>
+                        <span aria-hidden="true">/</span>
+                        <a id="back-link" href="#"
+                            class="inline-flex items-center text-primary-600 hover:text-primary-700 font-semibold transition group">
+                            <svg class="w-4 h-4 mr-1 group-hover:-translate-x-0.5 transition-transform" fill="none"
+                                stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path>
+                            </svg>
+                            Back to Team
+                        </a>
+                    </div>
+                </div>
 
-        <div id="game-header"
-            class="bg-gradient-to-br from-white to-gray-50 rounded-2xl shadow-lg p-8 md:p-12 mb-8 md:mb-12 text-center border border-gray-200">
-            <div class="animate-pulse h-8 bg-gray-200 w-1/2 mx-auto mb-4 rounded"></div>
-            <div class="animate-pulse h-12 bg-gray-200 w-1/4 mx-auto rounded"></div>
-        </div>
+                <div id="game-header"
+                    class="bg-white rounded-3xl ap-card-shadow p-6 md:p-10 text-center border border-gray-200/90">
+                    <div class="animate-pulse h-8 bg-gray-200 w-1/2 mx-auto mb-4 rounded"></div>
+                    <div class="animate-pulse h-12 bg-gray-200 w-1/4 mx-auto rounded"></div>
+                </div>
+            </div>
+        </section>
+
+        <div class="bg-gradient-to-br from-gray-50 to-gray-100 py-8 md:py-10 border-b border-gray-200">
+            <div class="container mx-auto px-4">
+                <!-- Game Flow & Team Output Visuals -->
+                <section id="game-visuals-section" class="hidden mb-8 md:mb-10"></section>
 
         <!-- Completed Game Replay Admin Controls -->
         <section id="replay-video-admin" class="hidden mb-8 md:mb-10" aria-labelledby="replay-video-heading">
@@ -375,14 +398,17 @@
         </div>
 
         <!-- Game Log and Opponent Stats Grid -->
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 md:gap-8">
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 md:gap-8 mb-8 md:mb-10">
             <div>
-                <div class="flex items-center gap-3 mb-4">
-                    <div class="h-1 w-8 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
-                    <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Play-by-Play</h2>
+                <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+                    <div class="flex items-center gap-3">
+                        <div class="h-1 w-8 bg-gradient-to-r from-primary-500 to-primary-700 rounded-full"></div>
+                        <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Play-by-Play</h2>
+                    </div>
+                    <div id="game-log-filters" class="flex flex-wrap items-center gap-1.5"></div>
                 </div>
                 <div id="game-log"
-                    class="bg-white shadow-lg rounded-2xl p-6 border border-gray-200 h-[500px] overflow-y-auto">
+                    class="bg-white ap-card-shadow rounded-2xl p-5 md:p-6 border border-gray-200 h-[500px] overflow-y-auto">
                     <div class="text-gray-500 text-sm">No events logged.</div>
                 </div>
             </div>
@@ -392,7 +418,7 @@
                     <h2 class="text-2xl md:text-3xl font-bold text-gray-900">Opponent Stats</h2>
                 </div>
                 <div
-                    class="bg-white shadow-lg rounded-2xl overflow-hidden border border-gray-200 h-[500px] overflow-y-auto">
+                    class="bg-white ap-card-shadow rounded-2xl overflow-hidden border border-gray-200 max-h-[500px] overflow-y-auto">
                     <div class="overflow-x-auto">
                         <table class="w-full text-sm">
                             <thead
@@ -441,6 +467,8 @@
                 </div>
             </div>
         </div>
+            </div>
+        </div>
     </main>
 
     <div id="footer-container"></div>
@@ -448,26 +476,29 @@
     <script type="module">
         import { getTeamScorePair } from './js/season-record.js';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
-        import { getTeam, getDelegatedTeamContext, getGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGame, setCompletedGameTeamStats } from './js/db.js?v=4433217';
-        import { generateGameInsights } from './js/post-game-insights.js?v=2';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443393';
-        import { checkAuth } from './js/auth.js?v=4433222';
+        import { getTeam, getDelegatedTeamContext, getGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGame, setCompletedGameTeamStats } from './js/db.js?v=4433220';
+        import { generateGameInsights } from './js/post-game-insights.js?v=3';
+        import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443396';
+        import { checkAuth } from './js/auth.js?v=4433225';
         import { collection, deleteField, doc, functions, getDocs, httpsCallable, query, orderBy, runTransaction } from "./js/firebase.js?v=4433197";
         import { db } from './js/firebase.js?v=4433197';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443368';
-        import { resolveLiveStatConfig } from './js/live-game-state.js?v=65';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443371';
+        import { resolveLiveStatConfig } from './js/live-game-state.js?v=68';
         import { splitPlayerStatsByVisibility } from './js/stat-leaderboards.js?v=4';
         import { formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns } from './js/game-report-stats.js?v=8';
         import { normalizeStatKey, resolvePostGameStatFields, resolvePostGameTeamStatFields, resolvePostGameEditorDidNotPlay, buildCompletedGamePlayerStatsPayload, buildCompletedGameTeamStatsPayload, getPostGameEditorNextIndex } from './js/post-game-stat-editor.js?v=11';
         import { getActivationPinnedDiamondStatCatalog, getCoverageAwareStatValue, getDiamondProjectionIdentity, getDiamondPublicPlayerStatsCollectionPath, isDiamondV2Game, readCoverageAwareOpponentStats, readCoverageAwareStatDocument, resolveDiamondManagerStatDocuments, resolveDiamondManagerTeamStatDocument, resolveDiamondProjectionState, resolveDiamondPublicStatDocuments, resolveDiamondPublicTeamStatDocument, resolveDiamondStatConfigsForGames } from './js/diamond-stat-presentation.js?v=7';
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
-        import { buildHighlightShareUrl, normalizeGameRecapHighlightClips, resolveReplayVideoOptions } from './js/live-game-video.js?v=443321';
+        import { buildHighlightShareUrl, normalizeGameRecapHighlightClips, resolveReplayVideoOptions } from './js/live-game-video.js?v=443322';
         import { resolveGameReportReplayPreview } from './js/game-report-replay-preview.js?v=1';
         import { buildGameReportShareUrl } from './js/game-share-links.js?v=2';
         import { normalizePublishedDiamondAiArtifact } from './js/diamond-ai-presentation.js?v=1';
         import { GAME_REPLAY_ARCHIVE_FIELDS, GAME_REPLAY_CLEAR_FIELDS, buildYouTubeReplayVideo, fingerprintGameReplayArchiveState, getGameReplayArchiveState, getGameReplayLifecycle, hasGameReplayArchiveEvidence, normalizeYouTubeReplayUrl } from './js/game-replay-video.js?v=3';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
+        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=6';
+        import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;
         let canManageStatSheet = false;
@@ -529,7 +560,8 @@
                 exportButton.textContent = 'Export stats CSV';
             }
 
-            ['team-nav-banner', 'stats-header-row', 'stats-body', 'team-stats-body', 'team-insights-body',
+            document.querySelector('#game-header .ap-team-banner')?.remove();
+            ['team-nav-banner', 'game-visuals-section', 'game-log-filters', 'stats-header-row', 'stats-body', 'team-stats-body', 'team-insights-body',
                 'player-insights-body', 'published-diamond-ai-recap', 'game-log',
                 'playing-time-meta', 'playing-time-body', 'stats-editor-status',
                 'stats-editor-player-name', 'stats-editor-player-meta', 'stats-editor-fields',
@@ -538,6 +570,7 @@
                 const element = document.getElementById(id);
                 if (element) element.innerHTML = '';
             });
+            document.getElementById('game-visuals-section')?.classList.add('hidden');
             document.getElementById('insights-section')?.classList.add('hidden');
             document.getElementById('playing-time-insights')?.classList.add('hidden');
             const playingTimeContent = document.getElementById('playing-time-content');
@@ -1501,6 +1534,15 @@
             }, actionContext);
         }
 
+        function renderReportSummary(summaryDiv, game, team) {
+            if (!game.summary) {
+                summaryDiv.innerHTML = '<p class="text-gray-500 italic">No summary available.</p>';
+                return;
+            }
+
+            summaryDiv.innerHTML = `<div class="prose prose-gray max-w-none">${escapeHtml(game.summary).replace(/\n/g, '<br>')}</div>`;
+        }
+
         async function setupSummaryControls(teamId, gameId, game, team, players, statsMap, statKeys, statLabels) {
             const actionContext = captureAuthBoundActionContext();
             const admin = document.getElementById('summary-admin');
@@ -1624,7 +1666,8 @@
                         });
                     }
 
-                    const prompt = `You are a sports reporter writing a match report for a youth sports game.
+                    const excludePlayingTime = isPlayingTimeExcluded({ team, game });
+                    const prompt = appendExcludePlayingTimeAiInstruction(`You are a sports reporter writing a match report for a youth sports game.
 Write a comprehensive but concise game summary in paragraph form (2-5 paragraphs).
 Make it engaging and professional, as if it would appear in a sports publication. Focus on the narrative, not just listing stats.
 
@@ -1633,7 +1676,7 @@ NOTE: This summary is based on final stats from a score sheet, without play-by-p
 GAME DATA:
 ${context}
 
-Write the match report now:`;
+Write the match report now:`, excludePlayingTime);
 
                     const firebaseApp = getApp();
                     const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() });
@@ -1681,7 +1724,7 @@ Write the match report now:`;
                     await updateGame(teamId, gameId, { summary: finalSummary });
                     if (!isAuthBoundActionCurrent(actionContext) || blockLegacySummaryEditorForDiamond()) return;
                     game.summary = finalSummary;
-                    summaryDiv.innerHTML = `<div class="prose prose-gray max-w-none">${escapeHtml(finalSummary).replace(/\n/g, '<br>')}</div>`;
+                    renderReportSummary(summaryDiv, game, team);
                     setTimeout(() => {
                         if (!isAuthBoundActionCurrent(actionContext)) return;
                         summaryDiv.style.maxHeight = summaryDiv.scrollHeight + 'px';
@@ -1939,14 +1982,17 @@ Write the match report now:`;
                 const minutesCell = hasPlayingTime ? `
                     <td class="px-4 py-4 text-center font-mono text-gray-700 font-semibold">${didNotPlay ? '&mdash;' : formatMMSS(pTime)}</td>
                 ` : '';
+                const avatarHtml = renderAvatarMarkup({
+                    photoUrl: p.photoUrl,
+                    name: p.name,
+                    sizeClass: 'h-9 w-9',
+                    roundedClass: 'rounded-full',
+                    fallbackClass: 'bg-primary-100 text-primary-700',
+                    textSizeClass: 'text-xs',
+                    ringClass: 'border border-gray-200'
+                });
                 const playerContent = `
-                    <span class="inline-flex h-10 w-10 rounded-full bg-gray-100 overflow-hidden border border-gray-200">
-                        ${p.photoUrl ? `<img loading="lazy" decoding="async" src="${escapeHtml(p.photoUrl)}" alt="${escapeHtml(p.name)}" class="w-full h-full object-cover">` : `
-                            <svg class="w-full h-full text-gray-400 p-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5.121 17.804A9 9 0 1119 12.999M15 21v-2a3 3 0 00-3-3H6a3 3 0 00-3 3v2"></path>
-                            </svg>
-                        `}
-                    </span>
+                    ${avatarHtml}
                     <span class="flex items-center gap-2">
                         <span>${escapeHtml(p.name)}</span>
                         ${didNotPlay ? '<span class="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">DNP</span>' : ''}
@@ -2326,7 +2372,8 @@ Write the match report now:`;
                     }
                     throw error;
                 });
-                const teamPromise = getTeam(teamId, { includeInactive: true }).catch((error) => {
+                const preferPublicProjection = !currentUser;
+                const teamPromise = getTeam(teamId, { includeInactive: true, preferPublicProjection }).catch((error) => {
                     if (error?.code === 'permission-denied') {
                         console.warn('Failed to load team document for public game report viewer:', error);
                         return null;
@@ -2336,7 +2383,7 @@ Write the match report now:`;
                 const [team, game, players] = await Promise.all([
                     // Reports are historical and must resolve soft-deleted teams when viewers can access them.
                     teamPromise,
-                    getGame(teamId, gameId, { exactPublicDiamondReport: true }),
+                    getGame(teamId, gameId, { exactPublicDiamondReport: true, preferPublicProjection }),
                     playersPromise
                 ]);
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
@@ -2473,7 +2520,7 @@ Write the match report now:`;
                     </div>
                     <h1 class="text-3xl md:text-4xl lg:text-5xl font-bold mb-6 md:mb-8 text-gray-900">
                         <span class="inline-flex items-center gap-2">
-                            ${resolvedTeam.photoUrl ? `<img decoding="async" src="${escapeHtml(resolvedTeam.photoUrl)}" alt="" class="w-10 h-10 rounded-full object-cover border border-gray-200">` : ''}
+                            ${resolvedTeam.photoUrl ? `<img decoding="async" src="${escapeHtml(resolvedTeam.photoUrl)}" alt="" class="ap-team-logo w-10 h-10 rounded-full object-cover border border-gray-200">` : ''}
                             ${escapeHtml(resolvedTeam.name)}
                         </span>
                         <span class="text-gray-400 mx-2 md:mx-3">vs</span>
@@ -2530,6 +2577,7 @@ Write the match report now:`;
                         </div>
                     ` : ''}
                 `;
+                prependTeamBanner(document.getElementById('game-header'), resolvedTeam);
 
                 const replayPreviewImage = document.querySelector('[data-replay-preview-thumbnail]');
                 replayPreviewImage?.addEventListener('error', () => replayPreviewImage.remove(), { once: true });
@@ -2556,11 +2604,7 @@ Write the match report now:`;
 
                 // Render Summary
                 const summaryDiv = document.getElementById('game-summary');
-                if (game.summary) {
-                    summaryDiv.innerHTML = `<div class="prose prose-gray max-w-none">${escapeHtml(game.summary).replace(/\n/g, '<br>')}</div>`;
-                } else {
-                    summaryDiv.innerHTML = '<p class="text-gray-500 italic">No summary available.</p>';
-                }
+                renderReportSummary(summaryDiv, game, resolvedTeam);
                 // Set initial max-height for collapse animation
                 setTimeout(() => {
                     summaryDiv.style.maxHeight = summaryDiv.scrollHeight + 'px';
@@ -2578,7 +2622,29 @@ Write the match report now:`;
                 if (!publicPlayerStatsPath) {
                     throw new Error('The Diamond public stat head is unavailable.');
                 }
-                const statsSnapshot = await getDocs(collection(db, publicPlayerStatsPath));
+                const loadLegacyGameEventsSnapshot = () => getDocs(
+                    query(collection(db, `teams/${teamId}/games/${gameId}/events`), orderBy('timestamp', 'asc'))
+                );
+                const legacyParallelReads = !diamondGame
+                    ? await Promise.all([
+                        getDocs(collection(db, publicPlayerStatsPath)),
+                        canEditStats
+                            ? getTeamStatsForGame(teamId, gameId).catch((err) => {
+                                console.error('Error fetching team stats:', err);
+                                return {};
+                            })
+                            : Promise.resolve({}),
+                        getDocs(query(collection(db, `teams/${diamondReadTeamId}/statTrackerConfigs`)))
+                            .then((docSnap) => ({ ok: true, docSnap }), (error) => ({ ok: false, error })),
+                        !canEditStats
+                            ? loadLegacyGameEventsSnapshot()
+                                .then((snapshot) => ({ ok: true, snapshot }), (error) => ({ ok: false, error }))
+                            : Promise.resolve(null)
+                    ])
+                    : null;
+                const statsSnapshot = legacyParallelReads
+                    ? legacyParallelReads[0]
+                    : await getDocs(collection(db, publicPlayerStatsPath));
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
                 const statsMap = {};
                 const completeStatsMap = {};
@@ -2627,11 +2693,7 @@ Write the match report now:`;
                 let managerTeamStatDocument = null;
                 let managerTeamStatLoadStatus = 'not-requested';
                 if (canEditStats && !diamondGame) {
-                    try {
-                        teamStats = await getTeamStatsForGame(teamId, gameId);
-                    } catch (err) {
-                        console.error('Error fetching team stats:', err);
-                    }
+                    teamStats = legacyParallelReads ? legacyParallelReads[1] : {};
                 }
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
 
@@ -2652,7 +2714,13 @@ Write the match report now:`;
                 const configAttempts = diamondGame ? 2 : 1;
                 for (let attempt = 0; attempt < configAttempts; attempt += 1) {
                     try {
-                        const configDoc = await getDocs(query(collection(db, `teams/${diamondReadTeamId}/statTrackerConfigs`)));
+                        let configDoc;
+                        if (!diamondGame && legacyParallelReads) {
+                            if (!legacyParallelReads[2].ok) throw legacyParallelReads[2].error;
+                            configDoc = legacyParallelReads[2].docSnap;
+                        } else {
+                            configDoc = await getDocs(query(collection(db, `teams/${diamondReadTeamId}/statTrackerConfigs`)));
+                        }
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
                         const configs = configDoc.docs.map(d => ({ id: d.id, ...d.data() }));
                         if (diamondGame) {
@@ -2813,10 +2881,12 @@ Write the match report now:`;
 
                 // Setup summary controls
                 setupSummaryControls(teamId, gameId, game, resolvedTeam, reportPlayers, diamondGame ? publicCompleteStatsMap : statsMap, statKeys, statLabels);
+                const excludePlayingTime = isPlayingTimeExcluded({ team: resolvedTeam, game });
                 const headerRow = document.getElementById('stats-header-row');
-                const computeHasPlayingTime = () => Object.values(timeMap).some((t) => t > 0);
+                const computeHasPlayingTime = () => !excludePlayingTime && Object.values(timeMap).some((t) => t > 0);
                 function renderStatsTable() {
-                    const { statKeys: tableStatKeys, statLabels: tableStatLabels, statDefinitions: tableStatDefinitions = {} } = reportColumns;
+                    const { statKeys: rawTableStatKeys, statLabels: tableStatLabels, statDefinitions: tableStatDefinitions = {} } = reportColumns;
+                    const tableStatKeys = filterPlayingTimeStatColumns(rawTableStatKeys, excludePlayingTime);
                     const hasPlayingTime = computeHasPlayingTime();
 
                     if (headerRow) {
@@ -2826,8 +2896,12 @@ Write the match report now:`;
                         `;
                         tableStatKeys.forEach((key) => {
                             const th = document.createElement('th');
+                            const header = formatStatColumnHeader(key, tableStatLabels[key]);
                             th.className = 'px-4 py-4 text-center';
-                            th.textContent = tableStatLabels[key] || key.toUpperCase();
+                            th.textContent = header.short;
+                            if (header.full && header.full !== header.short) {
+                                th.title = header.full;
+                            }
                             headerRow.appendChild(th);
                         });
 
@@ -2893,8 +2967,8 @@ Write the match report now:`;
                 }
 
                 // Render Playing Time Insights
+                const playingTimeSection = document.getElementById('playing-time-insights');
                 if (computeHasPlayingTime()) {
-                    const playingTimeSection = document.getElementById('playing-time-insights');
                     playingTimeSection.classList.remove('hidden');
 
                     // Set initial collapsed state
@@ -2990,6 +3064,13 @@ Write the match report now:`;
                             </div>
                         </div>
                     `;
+                } else if (playingTimeSection) {
+                    playingTimeSection.classList.add('hidden');
+                    const meta = document.getElementById('playing-time-meta');
+                    const body = document.getElementById('playing-time-body');
+                    if (meta) meta.innerHTML = '';
+                    if (body) body.innerHTML = '';
+                    if (playingTimeContent) playingTimeContent.style.maxHeight = '0px';
                 }
 
                 // Render Opponent Stats
@@ -3023,13 +3104,17 @@ Write the match report now:`;
 
                     // Render header
                     opponentHeaderRow.innerHTML = `
-                        <th class="px-4 py-4 text-left">#</th>
-                        <th class="px-4 py-4 text-left">Player</th>
+                        <th class="px-3 py-3.5 text-left">#</th>
+                        <th class="px-3 py-3.5 text-left">Player</th>
                     `;
                     oppKeys.forEach(key => {
                         const th = document.createElement('th');
-                        th.className = "px-4 py-4 text-center";
-                        th.textContent = oppLabels[key] || key.toUpperCase();
+                        const header = formatStatColumnHeader(key, oppLabels[key]);
+                        th.className = "px-3 py-3.5 text-center";
+                        th.textContent = header.short;
+                        if (header.full && header.full !== header.short) {
+                            th.title = header.full;
+                        }
                         opponentHeaderRow.appendChild(th);
                     });
 
@@ -3050,15 +3135,16 @@ Write the match report now:`;
                         };
                     });
                     opponentPlayersForExport = opponentPlayers;
+                    const visibleOpponentPlayers = filterMeaningfulOpponentPlayers(opponentPlayers, oppKeys);
 
-                    opponentTbody.innerHTML = opponentPlayers.map(p => {
+                    opponentTbody.innerHTML = visibleOpponentPlayers.map(p => {
                         const statCells = oppKeys.map(key => `
-                            <td class="px-4 py-4 text-center font-mono text-gray-700 font-semibold">${renderCoverageAwareStat({ presentation: p.statPresentation, stats: p.stats, key, definition: oppDefinitions[key] })}</td>
+                            <td class="px-3 py-3.5 text-center font-mono text-gray-700 font-semibold">${renderCoverageAwareStat({ presentation: p.statPresentation, stats: p.stats, key, definition: oppDefinitions[key] })}</td>
                         `).join('');
                         return `
                             <tr class="bg-white hover:bg-gray-50 transition">
-                                <td class="px-4 py-4 font-mono text-gray-500 font-semibold">${escapeHtml(p.number)}</td>
-                                <td class="px-4 py-4 font-medium text-gray-900">
+                                <td class="px-3 py-3.5 font-mono text-gray-500 font-semibold">${escapeHtml(p.number)}</td>
+                                <td class="px-3 py-3.5 font-medium text-gray-900">
                                     <div class="flex items-center gap-2">
                                         ${p.photoUrl ? `<img loading="lazy" decoding="async" src="${escapeHtml(p.photoUrl)}" alt="" class="w-6 h-6 rounded-full object-cover">` : `<div class="w-6 h-6 rounded-full bg-gray-100 text-gray-600 text-xs flex items-center justify-center font-semibold">${escapeHtml((p.name || 'O')[0])}</div>`}
                                         <span>${escapeHtml(p.name)}</span>
@@ -3114,8 +3200,13 @@ Write the match report now:`;
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
                         events = [...diamondReplay.events];
                     } else {
-                        const eventsQuery = query(collection(db, `teams/${teamId}/games/${gameId}/events`), orderBy('timestamp', 'asc'));
-                        const eventsSnapshot = await getDocs(eventsQuery);
+                        let eventsSnapshot;
+                        if (legacyParallelReads?.[3]) {
+                            if (!legacyParallelReads[3].ok) throw legacyParallelReads[3].error;
+                            eventsSnapshot = legacyParallelReads[3].snapshot;
+                        } else {
+                            eventsSnapshot = await loadLegacyGameEventsSnapshot();
+                        }
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
                         events = eventsSnapshot.docs.map(doc => {
                             const data = doc.data();
@@ -3132,14 +3223,32 @@ Write the match report now:`;
                 }
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
 
+                // Render Game Flow & Team Output SVG Visuals
+                const visualsSection = document.getElementById('game-visuals-section');
+                if (visualsSection) {
+                    const visualsHtml = renderGameVisualsMarkup({
+                        teamName: resolvedTeam?.name || 'Team',
+                        opponentName: game?.opponent || 'Opponent',
+                        teamScore,
+                        opponentScore,
+                        statsMap: diamondGame ? publicCompleteStatsMap : statsMap,
+                        statKeys: filterPlayingTimeStatColumns(statKeys, excludePlayingTime),
+                        statLabels,
+                        events
+                    });
+                    visualsSection.innerHTML = visualsHtml;
+                    visualsSection.classList.toggle('hidden', !visualsHtml);
+                }
+
                 renderInsightsSection(
                     generateGameInsights({
-                        team,
+                        team: resolvedTeam,
                         game,
                         players: reportPlayers,
                         statsMap: diamondGame ? publicCompleteStatsMap : statsMap,
-                        timeMap,
-                        events
+                        timeMap: excludePlayingTime ? {} : timeMap,
+                        events,
+                        excludePlayingTime
                     }),
                     reportPlayers,
                     teamId,
@@ -3147,32 +3256,79 @@ Write the match report now:`;
                     game
                 );
 
+                const gameLogFiltersDiv = document.getElementById('game-log-filters');
                 if (events.length > 0) {
                     const gameLogDiv = document.getElementById('game-log');
-                    gameLogDiv.innerHTML = `
-                        <div class="space-y-2">
-                            ${events.map((event, index) => {
-                        const timestamp = formatGameReportEventTimestamp(event.timestamp);
-                        const period = event.period || 'Q1';
-                        const gameTime = event.gameTime || '';
-                        return `
-                                    <div class="flex items-start gap-3 py-3 px-3 border-l-4 border-primary-500 bg-gray-50 rounded-r hover:bg-gray-100 transition">
-                                        <div class="flex-shrink-0 pt-0.5">
-                                            <span class="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold bg-primary-600 text-white shadow-sm">${escapeHtml(period)}</span>
-                                        </div>
-                                        <div class="flex-grow min-w-0">
-                                            <div class="text-sm text-gray-900 font-medium leading-relaxed">${escapeHtml(event.text || event.message || 'Event logged')}</div>
-                                            <div class="flex items-center gap-3 mt-1">
-                                                ${gameTime ? `<span class="text-xs text-gray-600 font-mono font-semibold">${escapeHtml(gameTime)}</span>` : ''}
-                                                ${timestamp ? `<span class="text-xs text-gray-500">${timestamp}</span>` : ''}
+                    const distinctPeriods = [...new Set(events.map((ev) => ev.period).filter(Boolean))];
+                    const isScoringLogEvent = (ev) => {
+                        const key = String(ev?.statKey || ev?.type || '').toLowerCase();
+                        const txt = String(ev?.text || ev?.message || '').toLowerCase();
+                        return ['goals', 'goal', 'pts', 'points', 'runs', 'run'].includes(key)
+                            || /[+-]\d+\s*(goal|goals|pts|points|run|runs)\b/i.test(txt);
+                    };
+                    let activeLogFilter = 'all';
+
+                    const renderGameLogEntries = () => {
+                        const filteredEvents = events.filter((ev) => {
+                            if (activeLogFilter === 'scoring') return isScoringLogEvent(ev);
+                            if (activeLogFilter !== 'all') return (ev.period || 'Q1') === activeLogFilter;
+                            return true;
+                        });
+                        if (filteredEvents.length === 0) {
+                            gameLogDiv.innerHTML = '<div class="py-12 text-center text-sm text-gray-500">No matching plays for this filter.</div>';
+                            return;
+                        }
+                        gameLogDiv.innerHTML = `
+                            <div class="space-y-2">
+                                ${filteredEvents.map((event) => {
+                                    const timestamp = formatGameReportEventTimestamp(event.timestamp);
+                                    const period = event.period || 'Q1';
+                                    const gameTime = event.gameTime || '';
+                                    const cleanedText = cleanPlayByPlayText(event.text || event.message || 'Event logged');
+                                    const scoringHighlight = isScoringLogEvent(event) ? 'border-emerald-500 bg-emerald-50/40' : 'border-primary-500 bg-gray-50';
+                                    return `
+                                        <div class="flex items-start gap-3 py-3 px-3 border-l-4 ${scoringHighlight} rounded-r-lg hover:bg-gray-100/80 transition">
+                                            <div class="flex-shrink-0 pt-0.5">
+                                                <span class="inline-flex items-center px-2.5 py-1 rounded-md text-xs font-bold bg-primary-600 text-white shadow-sm">${escapeHtml(period)}</span>
+                                            </div>
+                                            <div class="flex-grow min-w-0">
+                                                <div class="text-sm text-gray-900 font-medium leading-relaxed">${escapeHtml(cleanedText)}</div>
+                                                <div class="flex items-center gap-3 mt-1">
+                                                    ${gameTime ? `<span class="text-xs text-gray-600 font-mono font-semibold">${escapeHtml(gameTime)}</span>` : ''}
+                                                    ${timestamp ? `<span class="text-xs text-gray-500">${timestamp}</span>` : ''}
+                                                </div>
                                             </div>
                                         </div>
-                                    </div>
-                                `;
-                    }).join('')}
-                        </div>
-                    `;
+                                    `;
+                                }).join('')}
+                            </div>
+                        `;
+                    };
+
+                    if (gameLogFiltersDiv) {
+                        const filterOptions = [
+                            { id: 'all', label: `All (${events.length})` },
+                            ...(events.some(isScoringLogEvent) ? [{ id: 'scoring', label: 'Scoring' }] : []),
+                            ...(distinctPeriods.length > 1 ? distinctPeriods.map((p) => ({ id: p, label: p })) : [])
+                        ];
+                        const renderFilterButtons = () => {
+                            gameLogFiltersDiv.innerHTML = filterOptions.map((opt) => {
+                                const isActive = opt.id === activeLogFilter;
+                                return `<button type="button" data-pbp-filter="${escapeHtml(opt.id)}" class="px-2.5 py-1 rounded-full text-xs font-semibold border transition ${isActive ? 'border-primary-600 bg-primary-600 text-white' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'}">${escapeHtml(opt.label)}</button>`;
+                            }).join('');
+                            gameLogFiltersDiv.querySelectorAll('[data-pbp-filter]').forEach((btn) => {
+                                btn.addEventListener('click', () => {
+                                    activeLogFilter = btn.dataset.pbpFilter || 'all';
+                                    renderFilterButtons();
+                                    renderGameLogEntries();
+                                });
+                            });
+                        };
+                        renderFilterButtons();
+                    }
+                    renderGameLogEntries();
                 } else if (diamondGame && eventsLoadStatus !== 'complete') {
+                    if (gameLogFiltersDiv) gameLogFiltersDiv.innerHTML = '';
                     document.getElementById('game-log').innerHTML = `
                         <div class="flex flex-col items-center justify-center h-full text-center py-12">
                             <svg class="w-16 h-16 text-amber-400 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -3183,6 +3339,7 @@ Write the match report now:`;
                         </div>
                     `;
                 } else {
+                    if (gameLogFiltersDiv) gameLogFiltersDiv.innerHTML = '';
                     document.getElementById('game-log').innerHTML = `
                         <div class="flex flex-col items-center justify-center h-full text-center py-12">
                             <svg class="w-16 h-16 text-gray-300 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">

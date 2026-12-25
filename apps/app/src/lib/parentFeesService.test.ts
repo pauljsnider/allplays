@@ -23,6 +23,11 @@ vi.mock('./parentFeeRecipientsService', () => parentFeeRecipientMocks);
 vi.mock('./nativeCallable', () => nativeCallableMocks);
 vi.mock('./nativeRuntime', () => nativeRuntimeMocks);
 
+const profileServiceMocks = vi.hoisted(() => ({
+    hydrateParentAccessUser: vi.fn()
+}));
+vi.mock('./profileService', () => profileServiceMocks);
+
 import { initiateParentTeamFeeCheckout, loadParentFeesForApp } from './parentFeesService';
 
 const user = { uid: 'parent-1', parentOf: [] } as any;
@@ -46,6 +51,7 @@ describe('parentFeesService checkout destinations', () => {
         vi.clearAllMocks();
         nativeRuntimeMocks.isNativeRuntime.mockReturnValue(false);
         parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp.mockResolvedValue([]);
+        profileServiceMocks.hydrateParentAccessUser.mockResolvedValue(user);
     });
 
     it('regenerates even a trusted stored Stripe destination through the same-payer callable', async () => {
@@ -182,5 +188,20 @@ describe('parentFeesService checkout destinations', () => {
 
         await expect(initiateParentTeamFeeCheckout('team-1', 'batch-1', 'recipient-1'))
             .rejects.toThrow('checkout unavailable');
+    });
+
+    it('shows a server-authorized fee without relying on a readable roster or passing snapshot links', async () => {
+        profileServiceMocks.hydrateParentAccessUser.mockRejectedValue(Object.assign(
+            new Error('Roster read denied'), { code: 'permission-denied' }
+        ));
+        parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp.mockResolvedValue([payableFee()]);
+
+        await expect(loadParentFeesForApp({
+            uid: user.uid,
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
+        } as any)).resolves.toMatchObject([{ recipientId: 'recipient-1' }]);
+
+        expect(profileServiceMocks.hydrateParentAccessUser).not.toHaveBeenCalled();
+        expect(parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp).toHaveBeenCalledWith(user.uid);
     });
 });

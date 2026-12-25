@@ -417,7 +417,7 @@ export default function App() {
           path="/teams/browse"
           element={
             <PublicPage auth={auth}>
-              <PublicTeamsBrowse />
+              <PublicTeamsBrowse auth={auth} />
             </PublicPage>
           }
         />
