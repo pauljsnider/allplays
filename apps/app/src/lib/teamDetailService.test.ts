@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getCachedAppData,
+  getParentHomeSecondaryCacheKey,
+  getParentScheduleSummaryCacheKey,
+  getTeamsSummaryBootstrapCacheKey,
+  loadCachedAppData
+} from './appDataCache';
 import { deriveAgeClassification, getDiamondLeaderboardQualification, inviteTeamAdminForApp } from './teamDetailService';
 
 describe('deriveAgeClassification', () => {
@@ -838,6 +845,22 @@ describe('deleteTeamForApp', () => {
     await deleteTeamForApp('team-1', { uid: 'owner-1' } as any);
 
     expect(dbMocks.deleteTeam).toHaveBeenCalledWith('team-1');
+  });
+
+  it('refreshes the owner’s team, home and schedule summaries only after a successful delete', async () => {
+    const owner = { uid: 'owner-1' } as any;
+    const keys = [
+      getTeamsSummaryBootstrapCacheKey(owner.uid),
+      getParentHomeSecondaryCacheKey(owner.uid),
+      getParentScheduleSummaryCacheKey(owner.uid)
+    ];
+    for (const key of keys) await loadCachedAppData(key, async () => 'Bears', { persist: false });
+    dbMocks.deleteTeam.mockRejectedValueOnce(new Error('Not saved'));
+    await expect(deleteTeamForApp('team-1', owner)).rejects.toThrow('Not saved');
+    for (const key of keys) expect(getCachedAppData(key)).toBe('Bears');
+
+    await deleteTeamForApp('team-1', owner);
+    for (const key of keys) expect(getCachedAppData(key)).toBeNull();
   });
 
   it('rejects a non-owner manager before writing (#5315)', async () => {

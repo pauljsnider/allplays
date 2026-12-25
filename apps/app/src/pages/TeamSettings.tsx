@@ -121,6 +121,8 @@ export function TeamSettings({ auth }: { auth: AuthState }) {
 
   useEffect(() => {
     setHasResolvedInitialLoad(false);
+    setDeleteConfirmOpen(false);
+    setDeleteError('');
     void loadSettings();
 
     return () => {
@@ -369,7 +371,7 @@ export function TeamSettings({ auth }: { auth: AuthState }) {
           {saveError ? <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700">{saveError}</div> : null}
 
           {isDesktopWeb || !isDirty ? (
-            <button type="submit" className="primary-button w-full justify-center" disabled={saving} aria-disabled={saving}>
+            <button type="submit" className="primary-button w-full justify-center" disabled={saving || deleting} aria-disabled={saving || deleting}>
               {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
               Save team
             </button>
@@ -384,7 +386,7 @@ export function TeamSettings({ auth }: { auth: AuthState }) {
               <div className="mobile-team-settings-save-tray__surface rounded-2xl border border-amber-200 bg-white p-3 shadow-app-lg">
                 <div className="flex items-center justify-between gap-3">
                   <div className="text-sm font-bold text-amber-700" role="status" aria-live="polite">Unsaved changes</div>
-                  <button type="submit" className="primary-button shrink-0" disabled={saving} aria-disabled={saving}>
+                  <button type="submit" className="primary-button shrink-0" disabled={saving || deleting} aria-disabled={saving || deleting}>
                     {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
                     Save team
                   </button>
@@ -410,13 +412,13 @@ export function TeamSettings({ auth }: { auth: AuthState }) {
             type="button"
             className="secondary-button mt-3 !border-rose-200 !bg-rose-50 !text-rose-700"
             onClick={() => setDeleteConfirmOpen(true)}
-            disabled={deleting}
+            disabled={deleting || saving}
           >
             {deleting ? 'Deleting…' : 'Delete team'}
           </button>
         </section>
       ) : null}
-      {deleteConfirmOpen ? (
+      {isOwner && deleteConfirmOpen ? (
         <ConfirmDialog
           title={`Delete ${teamName}?`}
           message="This deactivates the team for everyone. Players, schedule history, and messages stay in the database, but the team will no longer appear in the app."

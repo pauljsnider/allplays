@@ -377,11 +377,17 @@ test('deactivated teams stay removed when an in-flight page returns stale data',
         export async function deleteTeam() {}
         export async function getUnreadChatCounts(_uid, ids) { return Object.fromEntries(ids.map(id => [id, 0])); }
     `);
-    page.on('dialog', dialog => dialog.accept());
     await page.goto(`${baseURL}/dashboard.html`);
     await page.getByRole('button', { name: 'Load more' }).click();
     await expect.poll(() => page.evaluate(() => typeof window.releaseTeamPage)).toBe('function');
-    await page.locator('.delete-team-btn[data-team-id="team-a"]').click();
+    const remove = page.locator('.delete-team-btn[data-team-id="team-a"]');
+    await remove.click();
+    const dialog = page.getByRole('dialog', { name: 'Deactivate team?' });
+    await expect(dialog).toContainText('Alpha');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(remove).toBeVisible();
+    await remove.click();
+    await dialog.getByRole('button', { name: 'Deactivate team' }).click();
     await expect(page.locator('[data-team-card="team-a"]')).toHaveCount(0);
     await page.evaluate(() => window.releaseTeamPage());
     await expect(page.locator('[data-team-card="team-b"]')).toBeVisible();

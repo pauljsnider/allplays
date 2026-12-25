@@ -68,6 +68,12 @@ import {
   validateRosterProfileValues,
   where
 } from './adapters/legacyTeamDetail';
+import {
+  getParentHomeSecondaryCacheKey,
+  getParentScheduleSummaryCacheKey,
+  getTeamsSummaryBootstrapCacheKey,
+  invalidateCachedAppData
+} from './appDataCache';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
 import {
   aggregateCoverageAwareSeasonStats,
@@ -1856,23 +1862,21 @@ export async function reactivateRosterPlayerForApp(teamId: string, playerId: str
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
 }
 
-// Owner-only team delete, mirroring the legacy rule (dashboard.html renders
-// "Delete Team" only when team.ownerId === user.uid; js/admin.js
-// canCurrentUserDeactivateTeam is the same check). Deliberately NOT
-// hasFullTeamAccess and NOT isAdmin: a manager or platform admin who does
-// not own the team must not be able to delete it (#5315). The legacy
-// deleteTeam() is a soft-deactivate (active: false + deactivatedAt).
+// Match the dashboard's owner-only soft delete (#5315). Check the current team, not a cached settings snapshot.
 export async function deleteTeamForApp(teamId: string, user: AuthUser | null) {
   const normalizedTeamId = cleanString(teamId);
   if (!normalizedTeamId) throw new Error('Team ID is required.');
   if (!user?.uid) throw new Error('A signed-in account is required.');
-  const { team } = await loadTeamDetailBaseSnapshot(normalizedTeamId);
+  const team = await loadTeamDocument(normalizedTeamId);
   if (!team) throw new Error('Team not found.');
-  if (cleanString(team?.ownerId) !== user.uid) {
+  if (team.ownerId !== user.uid) {
     throw new Error('Only the team owner can delete this team.');
   }
   await deleteTeam(normalizedTeamId);
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
+  invalidateCachedAppData(getParentScheduleSummaryCacheKey(user.uid));
+  invalidateCachedAppData(getParentHomeSecondaryCacheKey(user.uid));
 }
 
 export async function revokeScorekeeperAccessForApp(teamId: string, memberUserId: string) {
