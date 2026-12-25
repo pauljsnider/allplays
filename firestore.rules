@@ -862,7 +862,7 @@ service cloud.firestore {
     }
 
     function isReplayArchiveMutation() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasAny(replayArchiveFields());
+      return changesAny(replayArchiveFields());
     }
 
     function isReplayArchiveOnlyUpdate() {
@@ -2376,7 +2376,7 @@ service cloud.firestore {
     }
 
     function teamChatRecipientIds(teamId) {
-      return teamDocumentData(teamId).get('chatMemberIds', []);
+      return get(/databases/$(database)/documents/teams/$(teamId)).data.get('chatMemberIds', []);
     }
 
     function hasEmptyChatRecipients(data) {
