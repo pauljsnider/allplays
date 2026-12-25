@@ -399,6 +399,10 @@ describe('React app TeamDetail page', () => {
         expect(Array.from(container.querySelectorAll('a')).map((link) => link.getAttribute('href'))).toContain('/schedule?teamId=team-1&filter=availability');
 
         await clickButton(container, 'Roster');
+        // Flush the lazy import triggered by the tab click before asserting on the roster.
+        await act(async () => {
+            await import('../../apps/app/src/pages/team-detail/RosterTab.tsx');
+        });
         await waitFor(() => expect(container.textContent).toContain('Pat Star'));
         expect(container.textContent).toContain('Yours');
         expect(container.querySelector('img[src="https://img.example.test/player.png"]')).toBeTruthy();
@@ -855,9 +859,9 @@ describe('React app TeamDetail page', () => {
         await flush();
 
         expect(scheduleServiceMocks.loadPreview).not.toHaveBeenCalled();
-        expect(Array.from(container.querySelectorAll('button')).filter((candidate) => candidate.textContent.includes('Review reminder')).length).toBe(2);
+        expect(Array.from(container.querySelectorAll('button')).filter((candidate) => candidate.textContent.includes('Review RSVP reminder')).length).toBe(2);
 
-        await clickButton(container, 'Review reminder');
+        await clickButton(container, 'Review RSVP reminder');
 
         expect(container.textContent).toContain('Staff RSVP reminder');
         expect(container.textContent).toContain('3 no-response players');
