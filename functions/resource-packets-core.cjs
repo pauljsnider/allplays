@@ -292,6 +292,9 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
       if (data.teamId !== teamId || data.assignmentId !== assignmentId) {
         fail('permission-denied', 'This packet is not authorized for this team.');
       }
+      if (data.playerId !== playerId) {
+        fail('permission-denied', 'This packet is not authorized for this player.');
+      }
       return { tasks: [data], cursors: { tasks: null } };
     }
     const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('playerId', '==', playerId));
