@@ -1020,6 +1020,20 @@ test.describe('mobile My Teams', () => {
         expect(await page.evaluate(() => window.__rosterFlash)).toBe(false);
     });
 
+    test('opens and cancels roster deactivation without a native prompt', async ({ page, baseURL }) => {
+        await mockTeamsModules(page, { managedTeam: true });
+        await page.goto(appUrl(baseURL, '/teams/team-1?tab=roster'), { waitUntil: 'domcontentloaded' });
+        const row = page.getByTestId('roster-player-row').filter({ hasText: 'Pat Star' });
+        const deactivate = row.getByRole('button', { name: 'Deactivate', exact: true });
+        await deactivate.click();
+        const dialog = page.getByRole('dialog', { name: 'Deactivate Pat Star?' });
+        await expect(dialog).toBeVisible();
+        await expect(dialog.getByText(/Linked parents may lose access/)).toBeVisible();
+        await dialog.getByRole('button', { name: 'Cancel' }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(deactivate).toBeVisible();
+    });
+
     test('keeps team detail tabs reachable while managing a long mobile roster', async ({ page, baseURL }) => {
         const pageErrors = [];
         page.on('pageerror', error => pageErrors.push(error.message));
