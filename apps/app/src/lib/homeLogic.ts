@@ -209,7 +209,7 @@ export function buildParentHomeModel({
   const eventIndex = buildHomeEventIndex(events, now);
   const players = buildHomePlayers(children, eventIndex, inboxByTeamId);
   const teams = buildHomeTeams(children, eventIndex, inboxByTeamId);
-  const actionItems = buildHomeActionItems({ upcomingEvents: eventIndex.upcomingEventRows, fees, inboxTeams });
+  const actionItems = buildHomeActionItems({ upcomingEvents: eventIndex.upcomingEventRows, fees, inboxTeams, now });
   const upcomingEvents = eventIndex.upcomingEvents.slice(0, 5);
   const openFees = getOpenFees(fees);
 
@@ -249,7 +249,7 @@ export function buildHomeActionItems({
   const actions: ParentHomeAction[] = [];
 
   upcoming.forEach((event) => {
-    if (isScheduleEventAvailabilityNeeded(event)) {
+    if (isScheduleEventAvailabilityNeeded(event, now)) {
       actions.push({
         id: `rsvp:${event.eventKey}`,
         kind: 'rsvp',
@@ -485,7 +485,7 @@ function buildHomeEventIndex(events: ParentScheduleEvent[], now: Date): HomeEven
     const openAssignments = event.assignmentClaimsHydrated === false
       ? 0
       : getOpenScheduleAssignments(event.assignments).length;
-    const needsRsvp = isScheduleEventAvailabilityNeeded(event) ? 1 : 0;
+    const needsRsvp = isScheduleEventAvailabilityNeeded(event, now) ? 1 : 0;
     const packetReady = event.type === 'practice' && event.practiceHomePacketSummary ? 1 : 0;
 
     teamBucket.openActions += needsRsvp + Number(packetReady) + openAssignments;

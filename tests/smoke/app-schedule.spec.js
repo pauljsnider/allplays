@@ -1904,6 +1904,16 @@ test('Android-sized schedule smoke covers practice packet and More workflow with
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
 
+test('ended schedule event shows read-only availability', async ({ page, baseURL }) => {
+    await mockScheduleModules(page, { gameDate: '2026-05-19T18:00:00Z' });
+    await page.goto(appUrl(baseURL, '/schedule/team-1/game-1?childId=player-1&section=availability'), { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('.event-summary-card').getByText('Event ended', { exact: true })).toBeVisible({ timeout: 15000 });
+    await expect(page.getByRole('heading', { name: 'Availability' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Going', exact: true })).toHaveCount(0);
+    await expect(page.getByText('Availability needed', { exact: true })).toHaveCount(0);
+});
+
 test('app schedule event detail exposes parent actions and RSVP', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await mockScheduleModules(page, {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     buildScheduleIcs,
     buildScheduleAgendaText,
@@ -50,12 +50,15 @@ function event(overrides = {}) {
 }
 
 describe('React app parent schedule logic', () => {
+    afterEach(() => vi.useRealTimers());
 
     it('treats only active tracked events before the cutoff as RSVP-actionable', () => {
-        expect(canSubmitScheduleEventRsvp(event())).toBe(true);
-        expect(canSubmitScheduleEventRsvp(event({ isDbGame: false }))).toBe(false);
-        expect(canSubmitScheduleEventRsvp(event({ isCancelled: true }))).toBe(false);
-        expect(canSubmitScheduleEventRsvp(event({ availabilityLocked: true }))).toBe(false);
+        const now = new Date('2026-05-20T12:00:00Z');
+        expect(canSubmitScheduleEventRsvp(event(), now)).toBe(true);
+        expect(canSubmitScheduleEventRsvp(event({ isDbGame: false }), now)).toBe(false);
+        expect(canSubmitScheduleEventRsvp(event({ isCancelled: true }), now)).toBe(false);
+        expect(canSubmitScheduleEventRsvp(event({ availabilityLocked: true }), now)).toBe(false);
+        expect(canSubmitScheduleEventRsvp(event(), new Date('2026-05-21T21:01:00Z'))).toBe(false);
     });
 
     it('validates external calendar .ics URLs like legacy schedule import', () => {
@@ -69,6 +72,8 @@ describe('React app parent schedule logic', () => {
     });
 
     it('keeps parent task-targeted event detail routes explicit', () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(new Date('2026-05-20T12:00:00Z'));
         const generic = event({
             teamId: 'team/with slash',
             id: 'game 1',
@@ -112,6 +117,9 @@ describe('React app parent schedule logic', () => {
         expect(getScheduleEventDetailPath(ride, getScheduleTaskDetailSection(ride))).toBe('/schedule/team-1/game-1?childId=player-1&section=rideshare');
         expect(getScheduleTaskDetailSection(lockedRsvp)).toBe('');
         expect(getScheduleEventDetailPath(lockedRsvp, getScheduleTaskDetailSection(lockedRsvp))).toBe('/schedule/team-1/game-locked?childId=player-1');
+
+        vi.setSystemTime(new Date('2026-05-21T21:01:00Z'));
+        expect(getScheduleTaskDetailSection(rsvpNeeded)).toBe('assignments');
     });
 
     it('matches parent-dashboard upcoming and past filter behavior with a three-hour cutoff', () => {

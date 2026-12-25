@@ -465,6 +465,17 @@ function buildLiveChatMessages(count: number) {
   }));
 }
 
+// Fixtures below are dated June 2026. Ended events close availability (#5419), so pin "now"
+// before the fixtures. Only Date is faked; timers stay real so waitFor and debounces behave normally.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe('ScheduleEventDetail deferred game hub loaders', () => {
   afterEach(() => {
     cleanup();
@@ -1289,6 +1300,40 @@ describe('ScheduleEventDetail family RSVP path', () => {
 
     fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
     await waitFor(() => expect(screen.getByText('Is Sam Lee going?')).toBeTruthy());
+  });
+
+  it('shows each child’s saved response without family controls after a practice ends', async () => {
+    vi.setSystemTime(new Date('2026-06-04T22:00:00.000Z'));
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-1::2026-06-04T18:00:00.000Z::practice',
+          myRsvp: 'going'
+        }),
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-2::2026-06-04T18:00:00.000Z::practice',
+          childId: 'player-2',
+          childName: 'Sam Lee',
+          myRsvp: 'maybe'
+        })
+      ],
+      children: []
+    });
+
+    renderScheduleEventDetailWithLocation('/schedule/team-1/game-1?childId=player-1&section=availability');
+
+    const averyResponse = await screen.findByText('Current response for Avery Smith');
+    expect(averyResponse.parentElement).toHaveTextContent('Going');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Going' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
+
+    const samResponse = await screen.findByText('Current response for Sam Lee');
+    expect(samResponse.parentElement).toHaveTextContent('Maybe');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
   });
 
   it('shows the family response first when linked children have matching saved notes', async () => {
@@ -2978,6 +3023,8 @@ describe('ScheduleEventDetail assignments', () => {
   });
 
   it('uses a single live clock ticker while sibling game-day panels stay stable', async () => {
+    // This test watches the live clock advance in real time, so it needs the real Date.
+    vi.useRealTimers();
     const setIntervalSpy = vi.spyOn(window, 'setInterval');
     const updatedAt = new Date(Date.now() - 60_000);
     const readClockSeconds = (value: string | null | undefined) => {

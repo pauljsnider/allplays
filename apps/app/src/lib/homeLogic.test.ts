@@ -141,3 +141,18 @@ describe('buildParentHomeModel RSVP counting (issue #5308)', () => {
     expect(model.metrics.rsvpNeeded).toBe(0);
   });
 });
+
+it('keeps recently ended events on Home without asking for RSVP', () => {
+  const model = buildParentHomeModel({
+    children: [child],
+    events: [buildEvent({ myRsvpNoteHydrated: true })],
+    inboxTeams: [],
+    fees: [],
+    now: new Date('2026-11-23T20:30:00.000Z')
+  });
+
+  expect(model.upcomingEvents).toHaveLength(1);
+  expect(model.actionItems.some((item) => item.kind === 'rsvp')).toBe(false);
+  expect(model.metrics.rsvpNeeded).toBe(0);
+  expect(model.players[0].rsvpNeeded).toBe(0);
+});

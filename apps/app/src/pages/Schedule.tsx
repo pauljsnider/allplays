@@ -2693,6 +2693,9 @@ function getScheduleRsvpBadge(event: ParentScheduleEvent | CalendarScheduleEntry
   if (capability === 'locked') {
     return { label: 'Availability closed', className: 'border-gray-200 bg-gray-100 text-gray-700' };
   }
+  if (capability === 'ended') {
+    return { label: 'Event ended', className: 'border-gray-200 bg-gray-100 text-gray-700' };
+  }
   if (capability !== 'editable') return null;
   const rsvp = normalizeRsvpResponse(event.myRsvp);
   if (rsvp === 'not_responded' && !isScheduleAvailabilityNeeded(event, scope)) return null;
