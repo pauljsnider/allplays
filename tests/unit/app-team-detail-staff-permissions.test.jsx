@@ -7,6 +7,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 const teamDetailMocks = vi.hoisted(() => ({
     addRosterPlayerForApp: vi.fn(),
     loadParentTeamDetail: vi.fn(),
+    loadTeamScorePreviews: async () => [],
     loadParentTeamDetailBootstrap: vi.fn(),
     loadRosterFieldDefinitionsForApp: vi.fn(),
     loadTeamDetailInsights: vi.fn(),

@@ -1,3 +1,4 @@
+import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
 import {
   addTeamAdminEmail,
   applyRosterCsvImportOperations,
@@ -465,6 +466,7 @@ export type TeamDetailModel = {
     name: string;
     sport: string;
     photoUrl: string | null;
+    bannerUrl?: string | null;
     description: string;
     zip: string;
     isPublic: boolean;
@@ -706,6 +708,13 @@ async function loadTeamDetailBaseSnapshot(
   return snapshot;
 }
 
+export async function loadTeamScorePreviews(teamId: string, isCurrent: () => boolean) {
+  const { team, games, configs } = await loadTeamDetailBaseSnapshot(teamId);
+  if (!isCurrent()) return [];
+  const { getTeamScorePreviews } = await import('./adapters/legacyPlayerReplay');
+  return getTeamScorePreviews({ teamId, team, games: games.filter(game => !isDiamondV2Game(game)), configs, isCurrent });
+}
+
 function getFirestoreBaseUrl() {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(getProjectId())}/databases/(default)/documents`;
 }
@@ -900,6 +909,31 @@ async function loadTeamDocument(teamId: string) {
     () => Promise.resolve(getTeam(teamId, { includeInactive: true })),
     () => nativeGetDocument(`teams/${encodeURIComponent(teamId)}`)
   );
+}
+
+/**
+ * Returns the watchable URL for a team's configured live stream (YouTube or
+ * Twitch), or null when no stream is configured. Reads only the team
+ * document, reusing the team-detail base-snapshot cache when the team page
+ * already loaded it, so the game detail page can surface the stream without
+ * loading the full team detail model (#5248). Failures resolve to null so a
+ * stream read can never block the event page.
+ */
+export async function loadTeamStreamUrl(teamId: string): Promise<string | null> {
+  const normalizedTeamId = cleanString(teamId);
+  if (!normalizedTeamId) return null;
+  try {
+    const cachedTeam = teamDetailBaseSnapshotCache.get(normalizedTeamId)?.team;
+    const team = cachedTeam || (await loadTeamDocument(normalizedTeamId));
+    return getStreamUrl(team);
+  } catch (error) {
+    logger.warn('Unable to load team stream URL.', {
+      operation: 'team-stream-url-load',
+      teamId: normalizedTeamId,
+      error
+    });
+    return null;
+  }
 }
 
 async function recoverAuthoritativeManagedTeam(teamId: string, user: AuthUser | null, team: Record<string, any> | null) {
@@ -3751,6 +3785,7 @@ export function buildTeamDetailModel({
       name: cleanString(team?.name) || 'Team',
       sport: cleanString(team?.sport) || 'Sport not set',
       photoUrl: getFirstUrl(team?.photoUrl, team?.teamPhotoUrl, team?.logoUrl, team?.imageUrl),
+      bannerUrl: getTeamBannerUrl(team?.bannerUrl),
       description: cleanString(team?.description),
       zip: cleanString(team?.zip),
       isPublic: team?.isPublic !== false,

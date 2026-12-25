@@ -24,6 +24,7 @@ const teamDetailServiceMocks = vi.hoisted(() => ({
   grantVideographerAccessForApp: vi.fn(),
   inviteTeamAdminForApp: vi.fn(),
   loadParentTeamDetail: vi.fn(),
+  loadTeamScorePreviews: async () => [],
   loadParentTeamDetailBootstrap: vi.fn(),
   loadRosterFieldDefinitionsForApp: vi.fn(),
   loadRosterImportContextForApp: vi.fn(),
@@ -878,7 +879,7 @@ describe('TeamDetail', () => {
     await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
     expect(await screen.findByText('Bears vs Tigers')).toBeTruthy();
     expect(screen.getByRole('link', { name: /1\s+Upcoming/ })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Review reminder' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review RSVP reminder' })).toBeNull();
     expect(teamDetailServiceMocks.loadParentTeamDetail).not.toHaveBeenCalled();
 
     fireEvent.click(within(screen.getByRole('navigation', { name: 'Team detail sections' })).getByRole('button', { name: /overview/i }));
@@ -1680,7 +1681,7 @@ describe('TeamDetail', () => {
     );
 
     expect(await screen.findByText('Bears vs Tigers')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Review reminder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Review RSVP reminder' }));
 
     expect(await screen.findByText('Reminder preview temporarily unavailable.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Retry reminder preview' }));
@@ -1741,7 +1742,7 @@ describe('TeamDetail', () => {
     );
 
     expect(await screen.findByText('Bears Practice')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Review reminder' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Review RSVP reminder' })).toBeNull();
   });
 
   it('does not reload team detail when the auth object identity changes but the signed-in user does not', async () => {
@@ -2677,6 +2678,22 @@ describe('TeamDetail', () => {
 
     fireEvent.click(launchLink);
     expect(await screen.findByText('AI chat destination')).toBeTruthy();
+  });
+
+  it('shows the group banner and a separate logo on the signed-in team page', async () => {
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue({
+      ...model,
+      team: { ...model.team, photoUrl: 'https://example.test/logo.png', bannerUrl: 'https://example.test/group.jpg' }
+    });
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    expect(await screen.findByAltText('Bears team banner')).toHaveAttribute('src', 'https://example.test/group.jpg');
+    expect(screen.getByAltText('Bears logo')).toHaveAttribute('src', 'https://example.test/logo.png');
   });
 
   it('uses descriptive alt text for team and roster photos', async () => {

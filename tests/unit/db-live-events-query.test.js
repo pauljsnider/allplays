@@ -60,7 +60,7 @@ const {
     getLiveEvents,
     getLiveChatHistory,
     getLiveReactions
-} = await import('../../js/db.js?v=4433218-live-events');
+} = await import('../../js/db.js?v=4433219-live-events');
 
 function createEventDocs(count) {
     return Array.from({ length: count }, (_, index) => ({
@@ -133,6 +133,30 @@ describe('live event query bounds', () => {
             buildTrackLiveResumeState({ liveEvents: allEvents.map((event) => ({ id: event.id, ...event.data() })) })
         );
         expect(events).toHaveLength(41);
+    });
+
+    it('loads a completed game in one read instead of one per 20 events', async () => {
+        const allEvents = createEventDocs(739);
+        firebaseMocks.getDocs.mockResolvedValueOnce({ docs: allEvents });
+        const events = await getLiveEvents('team-1', 'game-1', { completed: true });
+        expect(events.map(({ id }) => id)).toEqual(allEvents.map(({ id }) => id));
+        expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(1);
+        expect(firebaseMocks.limit).toHaveBeenCalledWith(1000);
+    });
+
+    it('falls back to bounded reads when a supposedly completed game was reopened', async () => {
+        const allEvents = createEventDocs(41);
+        servePages(allEvents);
+        firebaseMocks.getDocs.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'permission-denied' }));
+        await expect(getLiveEvents('team-1', 'game-1', { completed: true })).resolves.toHaveLength(41);
+        expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(4);
+    });
+
+    it('does not retry a completed-game read that failed for another reason', async () => {
+        const error = Object.assign(new Error('offline'), { code: 'unavailable' });
+        firebaseMocks.getDocs.mockReset().mockRejectedValueOnce(error);
+        await expect(getLiveEvents('team-1', 'game-1', { completed: true })).rejects.toBe(error);
+        expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(1);
     });
 
     it('propagates later-page errors instead of returning partial resume history', async () => {

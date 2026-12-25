@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443394'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443395'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -9237,18 +9237,29 @@ export function subscribeLiveEvents(teamId, gameId, callback, onError) {
 /**
  * Get all live events (for replay)
  */
-export async function getLiveEvents(teamId, gameId) {
+export async function getLiveEvents(teamId, gameId, { completed = false } = {}) {
     const eventsRef = getGameSubcollectionRef(teamId, gameId, 'liveEvents');
     const events = [];
     let cursor = null;
     // Active games permit at most 20 events per read, including manager reads.
+    // Rules lift that bound once a game is completed, so callers that know the
+    // game is over can avoid one sequential round trip per 20 events.
+    let pageSize = completed ? 1000 : 20;
     // Use the document cursor so events sharing a timestamp are not skipped.
     while (true) {
-        const constraints = [orderBy('createdAt', 'asc'), limit(20)];
+        const constraints = [orderBy('createdAt', 'asc'), limit(pageSize)];
         if (cursor) constraints.push(startAfter(cursor));
-        const snapshot = await getDocs(query(eventsRef, ...constraints));
+        let snapshot;
+        try {
+            snapshot = await getDocs(query(eventsRef, ...constraints));
+        } catch (error) {
+            // The caller's game may be stale, for example after a reopen.
+            if (pageSize === 20 || !isPermissionDeniedError(error)) throw error;
+            pageSize = 20;
+            continue;
+        }
         events.push(...snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-        if (snapshot.docs.length < 20) return events;
+        if (snapshot.docs.length < pageSize) return events;
         cursor = snapshot.docs[snapshot.docs.length - 1];
     }
 }

@@ -1211,6 +1211,8 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamStreamUrl() { return null; }
+
                 export async function inviteTeamAdminForApp() {
                     return { status: 'sent', email: 'coach@example.com' };
                 }
@@ -1320,6 +1322,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                     return [];
                 }
 
+                export async function loadTeamScorePreviews() { return window.__teamScores || []; }
                 export async function loadParentTeamDetailBootstrap(teamId) {
                     return loadParentTeamDetail(teamId);
                 }
@@ -2210,4 +2213,27 @@ test('mobile overview shows playable scoring previews before opening reports', a
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await gallery.getByRole('button', { name: 'Show all 7' }).click();
     await expect(links).toHaveCount(7);
+});
+
+test('mobile team overview features five scores and expands the remaining videos', async ({ page, baseURL }) => {
+    await mockHomePlayerModules(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-basketball.jpg' }));
+    await page.addInitScript(() => {
+        window.__teamScores = Array.from({ length: 6 }, (_, i) => ({
+            key: String(i), gameLabel: 'vs. Owls', role: 'Basket', gameDate: 'Dec 19, 2026', clock: 'Q4 0' + i + ':21',
+            play: '/play/' + i, share: '/share/' + i, poster: 'https://i.ytimg.com/vi/example/mqdefault.jpg'
+        }));
+    });
+    await page.goto(appUrl(baseURL, '/teams/team-1'), { waitUntil: 'domcontentloaded' });
+    const gallery = page.getByRole('region', { name: 'Team scoring highlights' });
+    await gallery.scrollIntoViewIfNeeded();
+    await expect(gallery.getByRole('link')).toHaveCount(5);
+    await expect(gallery.getByRole('link').first()).toHaveAttribute('href', '/play/0');
+    await expect(gallery.getByRole('button', { name: 'Share clip' })).toHaveCount(5);
+    await gallery.getByRole('button', { name: 'Show all 6' }).click();
+    await expect(gallery.getByRole('link')).toHaveCount(6);
+    await gallery.getByRole('button', { name: 'Show fewer' }).click();
+    await expect(gallery.getByRole('link')).toHaveCount(5);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
