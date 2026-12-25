@@ -5,7 +5,7 @@ import {
   getDefaultStatConfigForSport,
   getStatConfigPresetOptions
 } from './adapters/legacyTeamCreation';
-import { clearAppDataCache, getTeamsSummaryBootstrapCacheKey } from './appDataCache';
+import { clearAppDataCache, getTeamsSummaryBootstrapCacheKey, publicTeamsListingCachePrefix } from './appDataCache';
 import {
   configureDiamondTeam,
   type DiamondCaptureMode,
@@ -120,6 +120,7 @@ export async function createTeamForApp(user: AuthUser | null, input: CreateTeamF
   }
 
   clearAppDataCache(getTeamsSummaryBootstrapCacheKey(user.uid));
+  clearAppDataCache(publicTeamsListingCachePrefix);
 
   let defaultStatConfigCreated = false;
   let defaultStatConfigError: string | null = null;
