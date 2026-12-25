@@ -92,3 +92,17 @@ describe('buildParentHomeModel upcoming event count', () => {
     expect(model.upcomingEventCount).toBe(3);
   });
 });
+
+it('keeps recently ended events on Home without asking for RSVP', () => {
+  const model = buildParentHomeModel({
+    children: [{ teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat' }],
+    events: [buildEvent()],
+    inboxTeams: [],
+    fees: [],
+    now: new Date('2026-11-23T20:30:00.000Z')
+  });
+
+  expect(model.upcomingEvents).toHaveLength(1);
+  expect(model.actionItems.some((item) => item.kind === 'rsvp')).toBe(false);
+  expect(model.players[0].rsvpNeeded).toBe(0);
+});
