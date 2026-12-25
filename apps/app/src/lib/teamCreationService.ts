@@ -7,7 +7,9 @@ import {
 } from './adapters/legacyTeamCreation';
 import {
   clearAppDataCache,
+  getParentHomeSecondaryCacheKey,
   getParentScheduleScopeCacheKey,
+  getParentScheduleSummaryCacheKey,
   getTeamsSummaryBootstrapCacheKey,
   invalidateCachedAppData,
   publicTeamsListingCachePrefix
@@ -125,8 +127,11 @@ export async function createTeamForApp(user: AuthUser | null, input: CreateTeamF
     throw new Error('Team could not be created.');
   }
 
+  // Do not serve pre-creation data from the creator's cached scope or derived models.
   invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
   invalidateCachedAppData(getParentScheduleScopeCacheKey(user.uid));
+  invalidateCachedAppData(getParentScheduleSummaryCacheKey(user.uid));
+  invalidateCachedAppData(getParentHomeSecondaryCacheKey(user.uid));
   clearAppDataCache(publicTeamsListingCachePrefix);
 
   let defaultStatConfigCreated = false;
