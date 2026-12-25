@@ -497,6 +497,7 @@ describe('Schedule', () => {
   });
 
   it('hydrates a newly visible game beyond the initial RSVP window when filtered to Games', async () => {
+    shellLayoutMocks.isDesktopWeb = true;
     const game = buildScheduleEvent(11, { myRsvpNoteHydrated: false });
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
       children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
@@ -523,6 +524,14 @@ describe('Schedule', () => {
 
     renderSchedule();
     expect(await screen.findByText('11 events · 0 RSVP needed in this view · 10 packets')).toBeTruthy();
+    expect(scheduleServiceMocks.hydrateParentScheduleRsvps).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 11, 1 event' }));
+    const dayPicker = screen.getByRole('dialog');
+    expect(within(dayPicker).getByText('vs. Rivals')).toBeTruthy();
+    expect(within(dayPicker).queryByText('RSVP needed')).toBeNull();
+    fireEvent.click(within(dayPicker).getByRole('button', { name: 'Close calendar events' }));
     expect(scheduleServiceMocks.hydrateParentScheduleRsvps).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show games' }));
@@ -1092,6 +1101,7 @@ describe('Schedule', () => {
   });
 
   it.each(['incomplete', 'rejected'])('warns about an %s private note read with no bulk launcher', async (failure) => {
+    shellLayoutMocks.isDesktopWeb = true;
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
       children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
       events: [buildScheduleEvent(1, { myRsvpNoteHydrated: false })]
@@ -1105,6 +1115,39 @@ describe('Schedule', () => {
     expect(await screen.findByText('1 RSVP is waiting for private note data. Refresh before updating it.')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Review RSVPs' })).toBeNull();
     expect(screen.getByText('1 event · 0 RSVP needed in this view · 0 packets')).toBeTruthy();
+    expect(screen.queryByText('RSVP needed')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filters and views' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    expect(screen.getByText('Compact schedule')).toBeTruthy();
+    expect(screen.queryByText('RSVP needed')).toBeNull();
+  });
+
+  it.each([false, true])('uses the grouped sibling readiness (%s) in the calendar picker', async (myRsvpNoteHydrated) => {
+    shellLayoutMocks.isDesktopWeb = true;
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
+      children: [
+        { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' },
+        { playerId: 'player-2', playerName: 'Sam', teamId: 'team-1', teamName: 'Bears' }
+      ],
+      events: [
+        buildScheduleEvent(1, { myRsvp: 'going' }),
+        buildScheduleEvent(1, {
+          eventKey: 'team-1::event-1::player-2::2100-06-01T18:00:00.000Z::game',
+          childId: 'player-2',
+          childName: 'Sam',
+          myRsvpNoteHydrated
+        })
+      ]
+    });
+
+    renderSchedule();
+    await screen.findByText(`1 event · ${myRsvpNoteHydrated ? 1 : 0} RSVP needed in this view · 0 packets`);
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 1, 1 event' }));
+    const dayPicker = screen.getByRole('dialog');
+    expect(within(dayPicker).getByText('Pat, Sam · Bears')).toBeTruthy();
+    expect(within(dayPicker).queryAllByText('RSVP needed')).toHaveLength(myRsvpNoteHydrated ? 1 : 0);
   });
 
   it('uses one family RSVP write for siblings selected on the same event', async () => {
@@ -2382,6 +2425,7 @@ describe('Schedule', () => {
   });
 
   it('counts staff team schedule availability in the RSVP summary when the card needs action', async () => {
+    shellLayoutMocks.isDesktopWeb = true;
     scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce({
       profile: {},
       children: [],
@@ -2408,6 +2452,11 @@ describe('Schedule', () => {
 
     expect(await screen.findByText('1 event · 1 RSVP needed in this view · 0 packets')).toBeTruthy();
     expect(screen.getAllByText('Availability needed').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('RSVP needed').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 1, 1 event' }));
+    expect(within(screen.getByRole('dialog')).getByText('RSVP needed')).toBeTruthy();
   });
 
   it('excludes locked staff team schedule availability from the RSVP summary', async () => {

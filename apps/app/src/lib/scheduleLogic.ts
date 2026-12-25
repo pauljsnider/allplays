@@ -281,7 +281,7 @@ export type ParentScheduleEvent = {
 export type CalendarScheduleEntry = ParentScheduleEvent & {
   childIds: string[];
   childNames: string[];
-  childRsvps: Array<{ childId: string; childName: string; myRsvp: RsvpResponse }>;
+  childRsvps: Array<Pick<ParentScheduleEvent, 'childId' | 'childName' | 'myRsvpNoteHydrated' | 'isLinkedParentChild'> & { myRsvp: RsvpResponse }>;
 };
 
 export type ParentScheduleTeamOption = {
@@ -1436,7 +1436,9 @@ export function getCalendarScheduleEntries(events: ParentScheduleEvent[]): Calen
       entry.childRsvps.push({
         childId: event.childId,
         childName: event.childName,
-        myRsvp: normalizeRsvpResponse(event.myRsvp)
+        myRsvp: normalizeRsvpResponse(event.myRsvp),
+        myRsvpNoteHydrated: event.myRsvpNoteHydrated,
+        isLinkedParentChild: event.isLinkedParentChild
       });
     }
     entry.openAssignmentCount = getEventOpenAssignmentCount(entry);
@@ -1512,7 +1514,9 @@ export function getWindowedCalendarScheduleEntries(events: ParentScheduleEvent[]
       entry.childRsvps.push({
         childId: event.childId,
         childName: event.childName,
-        myRsvp: normalizeRsvpResponse(event.myRsvp)
+        myRsvp: normalizeRsvpResponse(event.myRsvp),
+        myRsvpNoteHydrated: event.myRsvpNoteHydrated,
+        isLinkedParentChild: event.isLinkedParentChild
       });
     }
     entry.openAssignmentCount = getEventOpenAssignmentCount(entry);

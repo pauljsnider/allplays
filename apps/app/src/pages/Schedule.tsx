@@ -2695,6 +2695,7 @@ function getScheduleRsvpBadge(event: ParentScheduleEvent | CalendarScheduleEntry
   }
   if (capability !== 'editable') return null;
   const rsvp = normalizeRsvpResponse(event.myRsvp);
+  if (rsvp === 'not_responded' && !isScheduleAvailabilityNeeded(event, scope)) return null;
   return { label: rsvpLabels[rsvp], className: rsvpBadgeClasses[rsvp] };
 }
 
@@ -2858,10 +2859,9 @@ function CalendarEventPicker({ day, entries, preferGameHubForStaff, onClose, sco
 }
 
 function CalendarEventPickerRow({ entry, preferGameHubForStaff, scope }: { entry: CalendarScheduleEntry; preferGameHubForStaff: boolean; scope: ScheduleScope }) {
-  const rsvp = normalizeRsvpResponse(entry.myRsvp);
-  const needsRsvp = getScheduleEventRsvpCapability(entry) === 'editable'
-    && (entry.childRsvps.some((child) => showsScheduleRsvp(child, scope) && normalizeRsvpResponse(child.myRsvp) === 'not_responded')
-      || (showsScheduleRsvp(entry, scope) && rsvp === 'not_responded'));
+  const needsRsvp = entry.childRsvps.length
+    ? entry.childRsvps.some((child) => isScheduleAvailabilityNeeded({ ...entry, ...child }, scope))
+    : isScheduleAvailabilityNeeded(entry, scope);
   const childLabel = entry.childNames.length ? entry.childNames.join(', ') : entry.childName;
   const actionLabel = entry.type === 'practice' ? 'Open practice' : 'Open game';
   const tournamentInfo = getScheduleTournamentInfo(entry);
