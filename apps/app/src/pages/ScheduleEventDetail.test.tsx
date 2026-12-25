@@ -224,7 +224,13 @@ const scheduleHubMocks = vi.hoisted(() => ({
   getPublicPlayerHref: vi.fn(() => '#')
 }));
 vi.mock('../lib/scheduleHub', () => scheduleHubMocks);
+const teamDetailServiceMocks = vi.hoisted(() => ({
+  loadTeamStreamUrl: vi.fn<(...args: any[]) => Promise<any>>(() => Promise.resolve(null))
+}));
+vi.mock('../lib/teamDetailService', () => teamDetailServiceMocks);
 const practiceTimelineServiceMocks = vi.hoisted(() => ({
+  PRACTICE_TIMELINE_DRILL_TYPES: ['Technical'],
+  createTeamDrillForApp: vi.fn(),
   loadPracticeTimelineModel: vi.fn(),
   savePracticeTimelineForApp: vi.fn(),
   appendPracticeTimelineLiveNoteForApp: vi.fn(),
@@ -458,6 +464,17 @@ function buildLiveChatMessages(count: number) {
     createdAt: `2026-06-04T18:${String(index + 1).padStart(2, '0')}:00.000Z`
   }));
 }
+
+// Fixtures below are dated June 2026. Ended events close availability (#5419), so pin "now"
+// before the fixtures. Only Date is faked; timers stay real so waitFor and debounces behave normally.
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-06-01T12:00:00.000Z'));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe('ScheduleEventDetail deferred game hub loaders', () => {
   afterEach(() => {
@@ -1283,6 +1300,40 @@ describe('ScheduleEventDetail family RSVP path', () => {
 
     fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
     await waitFor(() => expect(screen.getByText('Is Sam Lee going?')).toBeTruthy());
+  });
+
+  it('shows each child’s saved response without family controls after a practice ends', async () => {
+    vi.setSystemTime(new Date('2026-06-04T22:00:00.000Z'));
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-1::2026-06-04T18:00:00.000Z::practice',
+          myRsvp: 'going'
+        }),
+        buildEvent({
+          type: 'practice',
+          eventKey: 'team-1::game-1::player-2::2026-06-04T18:00:00.000Z::practice',
+          childId: 'player-2',
+          childName: 'Sam Lee',
+          myRsvp: 'maybe'
+        })
+      ],
+      children: []
+    });
+
+    renderScheduleEventDetailWithLocation('/schedule/team-1/game-1?childId=player-1&section=availability');
+
+    const averyResponse = await screen.findByText('Current response for Avery Smith');
+    expect(averyResponse.parentElement).toHaveTextContent('Going');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Going' })).not.toBeInTheDocument();
+
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Sam Lee' }));
+
+    const samResponse = await screen.findByText('Current response for Sam Lee');
+    expect(samResponse.parentElement).toHaveTextContent('Maybe');
+    expect(screen.queryByTestId('family-rsvp-controls')).not.toBeInTheDocument();
   });
 
   it('shows the family response first when linked children have matching saved notes', async () => {
@@ -2269,7 +2320,7 @@ describe('ScheduleEventDetail assignments', () => {
     consoleWarn.mockRestore();
   });
 
-  it('keeps the empty Tasks tab visible for team admins before assignments exist', async () => {
+  it('keeps the empty Assignments tab visible for team admins before assignments exist', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
         isDbGame: false,
@@ -2283,7 +2334,7 @@ describe('ScheduleEventDetail assignments', () => {
     renderScheduleEventDetailWithLocation();
 
     await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Assignments' }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole('button', { name: 'Assignments' })[0].textContent).toBe('Assignments');
     });
 
     fireEvent.click(screen.getAllByRole('button', { name: 'Assignments' })[0]);
@@ -2972,6 +3023,8 @@ describe('ScheduleEventDetail assignments', () => {
   });
 
   it('uses a single live clock ticker while sibling game-day panels stay stable', async () => {
+    // This test watches the live clock advance in real time, so it needs the real Date.
+    vi.useRealTimers();
     const setIntervalSpy = vi.spyOn(window, 'setInterval');
     const updatedAt = new Date(Date.now() - 60_000);
     const readClockSeconds = (value: string | null | undefined) => {
@@ -3221,6 +3274,44 @@ describe('ScheduleEventDetail assignments', () => {
         auth.user
       );
     });
+  });
+
+  it('locks game edits through refresh and keeps the save confirmation', async () => {
+    const game = buildEvent({ isTeamAdmin: true });
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [game], children: [] });
+    scheduleHubMocks.buildGameHubDestinations.mockReturnValue([]);
+
+    renderScheduleEventDetailWithRouteControls();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit game' }));
+    const summary = within(screen.getByRole('heading', { level: 1 }).closest('section')!);
+    expect(summary.getByText('Main Gym', { selector: 'span.truncate' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'Aux Gym' } });
+    const refreshedDetail = { events: [{ ...game, location: 'Aux Gym', notes: 'Use the side entrance' }], children: [] };
+    let resolveRefresh!: (detail: typeof refreshedDetail) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockReturnValueOnce(new Promise<typeof refreshedDetail>((resolve) => {
+      resolveRefresh = resolve;
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save game' }));
+
+    await waitFor(() => expect(scheduleServiceMocks.loadParentScheduleEventDetail).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText('Notes')).toBeDisabled();
+    expect(screen.getByLabelText('Location')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Saving' })).toBeDisabled();
+
+    await act(async () => resolveRefresh(refreshedDetail));
+
+    await waitFor(() => {
+      expect(summary.getByText('Aux Gym', { selector: 'span.truncate' })).toBeInTheDocument();
+      expect(screen.getByLabelText('Notes')).toBeEnabled();
+      expect(screen.getByLabelText('Notes')).toHaveValue('Use the side entrance');
+      expect(screen.getByRole('button', { name: 'Save game' })).toBeEnabled();
+    });
+    expect(screen.getByText('Game schedule was updated.')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'West Gym' } });
+    expect(screen.queryByText('Game schedule was updated.')).not.toBeInTheDocument();
   });
 
   it('locks Diamond schedule identity fields while saving unrelated edits', async () => {
@@ -5291,7 +5382,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         type: 'practice',
         title: 'Finishing session',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: true,
         isTeamStaff: true,
         practiceSessionId: 'session-1',
@@ -5365,7 +5457,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         type: 'practice',
         title: 'Finishing session',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: false,
         isTeamStaff: true,
         practiceSessionId: 'session-1'
@@ -5397,7 +5490,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         type: 'practice',
         title: 'Finishing session',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: true,
         isTeamStaff: true,
         practiceSessionId: 'session-1'
@@ -5467,7 +5561,8 @@ describe('ScheduleEventDetail practice attendance', () => {
         eventKey: 'team-1::practice-1::staff-team-team-1::2026-06-04T18:00:00.000Z::practice',
         type: 'practice',
         childId: 'staff-team-team-1',
-        childName: 'Team schedule',
+        childName: 'Bears',
+        isStaffTeamScope: true,
         isTeamAdmin: true,
         isTeamStaff: true,
         practiceSessionId: 'session-1'
@@ -5621,6 +5716,86 @@ describe('ScheduleEventDetail practice timeline', () => {
     await waitFor(() => {
       expect(screen.getByText('Shorten the water break', { exact: false })).toBeTruthy();
     });
+  });
+
+  async function openPracticeTimeline() {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({
+        id: 'practice-1',
+        type: 'practice',
+        title: 'Thursday Practice',
+        isTeamStaff: true,
+        isTeamAdmin: true,
+        practiceSessionId: 'session-1'
+      })],
+      children: []
+    });
+    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue(null);
+    renderScheduleEventDetail();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'More' }))[0]);
+  }
+
+  const newDrill = {
+    id: 'drill-new', title: 'Three-man weave', type: 'Technical',
+    duration: 10, description: '', source: 'team'
+  };
+
+  it('requires a successful timeline load before creating and appending a drill', async () => {
+    practiceTimelineServiceMocks.loadPracticeTimelineModel.mockRejectedValueOnce(new Error('Drill library unavailable'));
+    practiceTimelineServiceMocks.createTeamDrillForApp.mockResolvedValueOnce(newDrill);
+    await openPracticeTimeline();
+
+    expect(await screen.findByText('Drill library unavailable')).toBeVisible();
+    expect(screen.queryByText(/No practice timeline yet/)).not.toBeInTheDocument();
+    const openForm = screen.getByRole('button', { name: 'Create a new drill' });
+    expect(openForm).toBeDisabled();
+    fireEvent.click(openForm);
+    expect(practiceTimelineServiceMocks.createTeamDrillForApp).not.toHaveBeenCalled();
+    expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading drills' }));
+    await waitFor(() => expect(openForm).toBeEnabled());
+    fireEvent.click(openForm);
+    fireEvent.change(screen.getByLabelText('New drill name'), { target: { value: newDrill.title } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create and add drill' }));
+    expect(await screen.findByText('Three-man weave added to the practice timeline.')).toBeVisible();
+    expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'session-1',
+      blocks: [
+        expect.objectContaining({ drillTitle: 'Warm-up' }),
+        expect.objectContaining({ drillTitle: newDrill.title })
+      ]
+    }));
+  });
+
+  it('locks timeline mutations until inline drill creation and append both finish', async () => {
+    let finishCreation!: (value: typeof newDrill) => void;
+    let finishSave!: (value: string) => void;
+    practiceTimelineServiceMocks.createTeamDrillForApp.mockReturnValueOnce(new Promise((resolve) => { finishCreation = resolve; }));
+    practiceTimelineServiceMocks.savePracticeTimelineForApp.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
+    await openPracticeTimeline();
+    await screen.findByText('1 drill · 10 min planned');
+    fireEvent.change(screen.getByLabelText('Live note'), { target: { value: 'Keep it moving' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create a new drill' }));
+    fireEvent.change(screen.getByLabelText('New drill name'), { target: { value: newDrill.title } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create and add drill' }));
+    await waitFor(() => expect(practiceTimelineServiceMocks.createTeamDrillForApp).toHaveBeenCalledTimes(1));
+
+    expect(screen.getByRole('button', { name: 'Add drill' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled();
+    expect(screen.getByLabelText('Minutes for Warm-up')).toBeDisabled();
+    expect(screen.getByLabelText('Coach notes')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save live note' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+    expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).not.toHaveBeenCalled();
+
+    finishCreation(newDrill);
+    await waitFor(() => expect(practiceTimelineServiceMocks.savePracticeTimelineForApp).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeDisabled();
+    finishSave('session-1');
+    expect(await screen.findByText('Three-man weave added to the practice timeline.')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: 'Remove' })[0]).toBeEnabled();
   });
 
   it('preserves UTC midnight packet due dates as calendar dates in the date input', async () => {
@@ -6934,5 +7109,87 @@ describe('ScheduleEventDetail statsheet import', () => {
     await waitFor(() => {
       expect(screen.getByDisplayValue('Jordan Lee')).toBeTruthy();
     });
+  });
+});
+
+describe('ScheduleEventDetail team stream link', () => {
+  beforeEach(() => {
+    teamDetailServiceMocks.loadTeamStreamUrl.mockResolvedValue(null);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    vi.restoreAllMocks();
+    setScheduleGameHubSectionImporterForTest();
+    setScheduleGameDayServiceImporterForTest();
+  });
+
+  it('shows a Watch live link to the configured team stream on the game page', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent()],
+      children: []
+    });
+    teamDetailServiceMocks.loadTeamStreamUrl.mockResolvedValue('https://www.youtube.com/channel/UC1234567890123456789012');
+
+    renderScheduleEventDetail();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add to Calendar' })).toBeTruthy();
+    });
+    const streamLink = await screen.findByRole('link', { name: 'Watch live' });
+    expect(streamLink).toHaveAttribute('href', 'https://www.youtube.com/channel/UC1234567890123456789012');
+    expect(streamLink).toHaveAttribute('target', '_blank');
+    expect(teamDetailServiceMocks.loadTeamStreamUrl).toHaveBeenCalledWith('team-1');
+  });
+
+  it('shows the Watch live link in the parent view, not only for staff', async () => {
+    const parentAuth: AuthState = {
+      ...auth,
+      user: { uid: 'parent-1', email: 'parent@example.com', displayName: 'Pat Parent' } as any,
+      roles: [],
+      isParent: true,
+      isCoach: false
+    };
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ isTeamStaff: false, canUpdateScore: false })],
+      children: []
+    });
+    teamDetailServiceMocks.loadTeamStreamUrl.mockResolvedValue('https://www.youtube.com/channel/UC1234567890123456789012');
+
+    renderScheduleEventDetail(parentAuth);
+
+    const streamLink = await screen.findByRole('link', { name: 'Watch live' });
+    expect(streamLink).toHaveAttribute('href', 'https://www.youtube.com/channel/UC1234567890123456789012');
+  });
+
+  it('shows no Watch live link when the team has no stream configured', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent()],
+      children: []
+    });
+    teamDetailServiceMocks.loadTeamStreamUrl.mockResolvedValue(null);
+
+    renderScheduleEventDetail();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add to Calendar' })).toBeTruthy();
+    });
+    expect(screen.queryByRole('link', { name: 'Watch live' })).toBeNull();
+  });
+
+  it('shows no Watch live link for a cancelled game even when a stream is configured', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ isCancelled: true, status: 'cancelled' })],
+      children: []
+    });
+    teamDetailServiceMocks.loadTeamStreamUrl.mockResolvedValue('https://www.youtube.com/channel/UC1234567890123456789012');
+
+    renderScheduleEventDetail();
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Add to Calendar' })).toBeTruthy();
+    });
+    expect(screen.queryByRole('link', { name: 'Watch live' })).toBeNull();
   });
 });
