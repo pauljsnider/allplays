@@ -44,7 +44,7 @@ describe('Home async operation contract', () => {
     it('keeps Home summary, hydration, and refresh failures on the typed async path', () => {
         const refreshHomeSource = getRefreshHomeSource();
 
-        expect(refreshHomeSource).toContain('const hasExistingHome = loadedHomeDetailsUserId === user.uid;');
+        expect(refreshHomeSource).toContain('const hasExistingHome = !preserveCurrentHome && loadedHomeDetailsUserId === user.uid;');
         expect(refreshHomeSource).toContain("const timer = startScreenMountTimer('home', {");
         expect(refreshHomeSource).toContain('const summary = await loadParentHomeSummaryBootstrap(user, {');
         expect(refreshHomeSource).toContain('onPartial: (partial) => {');

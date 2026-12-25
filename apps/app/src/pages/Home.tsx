@@ -225,9 +225,11 @@ export function Home({ auth }: { auth: AuthState }) {
       && homeLoadGenerationRef.current === loadGeneration
     );
     let secondaryLoadPromise: Promise<unknown> | null = null;
-    let receivedHomePreview = false;
+    let receivedHomePreview = preserveCurrentHome;
     let summaryResultReturned = false;
-    const hasExistingHome = loadedHomeDetailsUserId === user.uid;
+    // A summary refresh re-enters from this callback before React commits the
+    // cleared details marker. Its current Home is a preview, not loaded details.
+    const hasExistingHome = !preserveCurrentHome && loadedHomeDetailsUserId === user.uid;
     clearError();
     setHomeLoadError(null);
     setSocialStatus(null);
@@ -270,6 +272,7 @@ export function Home({ auth }: { auth: AuthState }) {
             }
             receivedHomePreview = true;
             setHome(refreshedSummary.home);
+            setLoadedHomeDetailsUserId(null);
             setSocial(emptySocialHome());
             setPreviewHomeUserId(user.uid);
             setHomeLoadError(null);

@@ -1466,6 +1466,7 @@ describe('Home', () => {
   });
 
   it('restarts downstream Home work when a stale summary refresh changes team scope', async () => {
+    const cachedHome = { ...baseHome, metrics: { ...baseHome.metrics, unreadMessages: 1 } };
     const refreshedHome = {
       ...baseHome,
       players: [{
@@ -1488,6 +1489,7 @@ describe('Home', () => {
         }]
       }]
     };
+    const refreshedDetails = { ...refreshedHome, metrics: { ...refreshedHome.metrics, unreadMessages: 2 } };
     const staleSchedule = { children: [], events: [], marker: 'stale' };
     const refreshedSchedule = { children: [], events: [], marker: 'refreshed' };
     const staleSocial = {
@@ -1523,7 +1525,7 @@ describe('Home', () => {
     homeServiceMocks.loadParentHomeWithSecondaryData
       .mockImplementationOnce((_user: unknown, options: any) => {
         staleSecondaryOptions = options;
-        return Promise.resolve(baseHome);
+        return Promise.resolve(cachedHome);
       })
       .mockImplementationOnce(() => new Promise((resolve) => {
         resolveRefreshedSecondary = resolve;
@@ -1535,6 +1537,7 @@ describe('Home', () => {
     renderHome(signedInAuth, '/home?section=feed');
 
     expect(await screen.findByText('Pat Player highlight')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Unread1' })).toBeTruthy();
     await waitFor(() => {
       expect(staleSummaryOptions?.onRefresh).toBeTypeOf('function');
       expect(staleSecondaryOptions?.onPartial).toBeTypeOf('function');
@@ -1563,11 +1566,14 @@ describe('Home', () => {
 
     expect(screen.queryByText('Pat Player highlight')).toBeNull();
 
+    expect(screen.getByRole('link', { name: 'Unread…' })).toBeTruthy();
+
     await act(async () => {
-      resolveRefreshedSecondary(refreshedHome);
+      resolveRefreshedSecondary(refreshedDetails);
     });
 
     expect(await screen.findByText('Fresh Storm highlight')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Unread2' })).toBeTruthy();
     expect(screen.queryByText('Pat Player highlight')).toBeNull();
   });
 
