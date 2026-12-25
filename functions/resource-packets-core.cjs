@@ -9,8 +9,9 @@ class PacketError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 function fail(code, message) { throw new PacketError(code, message); }
+function validId(value) { return typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value); }
 function id(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(value)) fail('invalid-argument', 'Invalid record identifier.');
+  if (!validId(value)) fail('invalid-argument', 'Invalid record identifier.');
   return value;
 }
 function text(value, max, label) {
@@ -269,61 +270,115 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     if (input.view === 'staff') {
       if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
       const requestedAssignmentId = input.assignmentId !== undefined ? id(input.assignmentId) : null;
-      const requestedPlayerIds = input.playerIds !== undefined
-        ? (Array.isArray(input.playerIds) && input.playerIds.length > 0 && input.playerIds.length <= MAX_PLAYERS
-          ? new Set(input.playerIds.map((value) => id(value)))
-          : fail('invalid-argument', 'Choose between 1 and 100 players.'))
-        : (input.playerId !== undefined ? new Set([id(input.playerId)]) : null);
-      const [resources, assignments, tasks, players, outbox, practices] = await Promise.all([
-        page('resources', db.collection(`${ROOT}/${teamId}/resources`)),
-        page('assignments', db.collection(`${ROOT}/${teamId}/assignments`)),
-        page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)),
-        page('players', db.collection(`teams/${teamId}/players`)),
-        page('deliveries', db.collection(`${ROOT}/${teamId}/outbox`)),
-        page('practices', db.collection(`teams/${teamId}/games`).where('type', 'in', ['practice', 'Practice']))
-      ]);
-      const activePlayers = players.docs
-        .filter((d) => active(d.data()))
-        .map((d) => ({ id: d.id, name: String(d.data().name || 'Player') }));
-      const activePlayerIds = new Set(activePlayers.map((p) => p.id));
-      const authorizedAssignments = assignments.docs
-        .map((d) => d.data())
-        .filter((a) => {
-          if (!a || (a.teamId && a.teamId !== teamId)) return false;
-          if (requestedAssignmentId && a.assignmentId !== requestedAssignmentId) return false;
-          const recipients = Array.isArray(a.playerIds) ? a.playerIds.filter((pid) => activePlayerIds.has(pid)) : [];
-          if (requestedPlayerIds) {
-            return recipients.some((pid) => requestedPlayerIds.has(pid));
-          }
-          return true;
-        });
-      const targetedPlayersByAssignment = new Map();
-      const authorizedRecipientIds = new Set();
-      for (const assignment of authorizedAssignments) {
-        const allowedRecipients = new Set(
-          (Array.isArray(assignment.playerIds) ? assignment.playerIds : [])
-            .filter((pid) => activePlayerIds.has(pid) && (!requestedPlayerIds || requestedPlayerIds.has(pid)))
-        );
-        targetedPlayersByAssignment.set(assignment.assignmentId, allowedRecipients);
-        for (const pid of allowedRecipients) authorizedRecipientIds.add(pid);
+      if (input.playerId !== undefined && input.playerIds !== undefined) {
+        fail('invalid-argument', 'Choose one player selector.');
       }
-      const authorizedTasks = tasks.docs
-        .map((d) => d.data())
-        .filter((t) => {
-          if (!t || t.withdrawn || t.teamId !== teamId) return false;
-          const allowedRecipients = targetedPlayersByAssignment.get(t.assignmentId);
-          return Boolean(allowedRecipients && allowedRecipients.has(t.playerId));
-        });
-      const authorizedDeliveries = outbox.docs
-        .filter((d) => {
-          const data = d.data();
-          if (!data || (data.teamId && data.teamId !== teamId)) return false;
-          return targetedPlayersByAssignment.has(data.assignmentId);
-        })
-        .map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }));
-      const scopedPlayers = (requestedAssignmentId || requestedPlayerIds)
-        ? activePlayers.filter((p) => authorizedRecipientIds.has(p.id))
-        : activePlayers;
+      const selection = input.playerId !== undefined ? [input.playerId] : input.playerIds;
+      if (selection !== undefined && (!Array.isArray(selection) || !selection.length || selection.length > MAX_PLAYERS)) {
+        fail('invalid-argument', 'Choose between 1 and 100 players.');
+      }
+      const requested = selection && new Set(selection.map(id));
+      const scoped = Boolean(requestedAssignmentId || requested);
+      const empty = { docs: [], cursor: null };
+      function packetRows(collection) {
+        const source = db.collection(`${ROOT}/${teamId}/${collection}`);
+        return requestedAssignmentId ? source.where('assignmentId', '==', requestedAssignmentId) : source;
+      }
+      const [resources, assignments, tasks, players, outbox, practices] = await Promise.all([
+        scoped ? empty : page('resources', db.collection(`${ROOT}/${teamId}/resources`)),
+        page('assignments', packetRows('assignments')),
+        page('tasks', packetRows('tasks')),
+        scoped ? empty : page('players', db.collection(`teams/${teamId}/players`)),
+        page('deliveries', packetRows('outbox')),
+        scoped ? empty : page('practices', db.collection(`teams/${teamId}/games`).where('type', 'in', ['practice', 'Practice']))
+      ]);
+
+      // Cursors control output only. Resolve missing references in this same read-only snapshot.
+      async function records(docs, keys, reference) {
+        const rows = new Map(docs.map((doc) => [doc.id, doc.data()]));
+        const missing = [...new Set(keys)].filter((key) => !rows.has(key));
+        for (let i = 0; i < missing.length; i += MAX_PLAYERS) {
+          const batch = missing.slice(i, i + MAX_PLAYERS);
+          const snapshots = batch.length === 1 ? [await tx.get(reference(batch[0]))] : await tx.getAll(...batch.map(reference));
+          for (const doc of snapshots) if (doc.exists) rows.set(doc.id, doc.data());
+        }
+        return rows;
+      }
+      const sameTeam = (row) => row.teamId === undefined || row.teamId === teamId;
+      const relatedIds = requestedAssignmentId ? [requestedAssignmentId] :
+        [...tasks.docs, ...outbox.docs].map((doc) => doc.data().assignmentId).filter(validId);
+      const packets = await records(assignments.docs, relatedIds, (key) => ref(teamId, 'assignments', key));
+      const validPacket = (key, packet) => validId(key) && packet.assignmentId === key && sameTeam(packet)
+        && Array.isArray(packet.playerIds) && packet.playerIds.length <= MAX_PLAYERS;
+      const recipients = new Map();
+      for (const [key, packet] of packets) {
+        if (!validPacket(key, packet) || (requestedAssignmentId && key !== requestedAssignmentId)) continue;
+        recipients.set(key, packet.playerIds.filter((pid) => validId(pid) && (!requested || requested.has(pid))));
+      }
+      if (requestedAssignmentId && !recipients.has(requestedAssignmentId)) {
+        fail('permission-denied', 'This packet is not authorized for the selected team.');
+      }
+      const rosterRows = await records(players.docs, requested || [...recipients.values()].flat(),
+        (pid) => db.doc(`teams/${teamId}/players/${pid}`));
+      const activePlayer = (pid) => active(rosterRows.get(pid));
+      for (const [key, ids] of recipients) recipients.set(key, ids.filter(activePlayer));
+      const matchesTask = (task, key, pid) => task.teamId === teamId && task.assignmentId === key && task.playerId === pid;
+      if (requested) {
+        for (const pid of requested) {
+          if (!activePlayer(pid) || (requestedAssignmentId && !recipients.get(requestedAssignmentId).includes(pid))) {
+            fail('permission-denied', 'This player is not an authorized recipient.');
+          }
+        }
+        if (requestedAssignmentId) {
+          const keys = [...requested].map((pid) => taskId(requestedAssignmentId, pid));
+          const pairs = await records(tasks.docs, keys, (key) => ref(teamId, 'tasks', key));
+          for (const pid of requested) {
+            const task = pairs.get(taskId(requestedAssignmentId, pid));
+            if (task && !matchesTask(task, requestedAssignmentId, pid)) fail('permission-denied', 'Unauthorized packet task.');
+          }
+        }
+      }
+
+      const authorizedAssignments = assignments.docs.flatMap(({ id: key }) => {
+        const playerIds = recipients.get(key);
+        return playerIds && (!scoped || playerIds.length) ? [{ ...packets.get(key), playerIds }] : [];
+      });
+      const authorizedTasks = tasks.docs.filter((doc) => {
+        const task = doc.data();
+        return !task.withdrawn && task.teamId === teamId && recipients.get(task.assignmentId)?.includes(task.playerId)
+          && doc.id === taskId(task.assignmentId, task.playerId);
+      }).map((doc) => doc.data());
+      const authorizedDeliveries = outbox.docs.flatMap((doc) => {
+        const delivery = doc.data();
+        const ids = recipients.get(delivery.assignmentId);
+        if (!sameTeam(delivery) || !ids?.length) return [];
+        if (delivery.playerId !== undefined && !ids.includes(delivery.playerId)) return [];
+        if (delivery.playerIds !== undefined && (!Array.isArray(delivery.playerIds)
+            || !ids.some((pid) => delivery.playerIds.includes(pid)))) return [];
+        return [{ deliveryId: doc.id, assignmentId: delivery.assignmentId, version: delivery.version, state: delivery.state }];
+      });
+      // An explicit audience fits in one roster page. Do not expose a cursor for an unrelated player.
+      let playerIds = players.docs.map((doc) => doc.id).filter(activePlayer);
+      if (scoped && input.cursors?.players !== null) {
+        const after = input.cursors?.players ? id(input.cursors.players) : '';
+        const targeted = new Set([...recipients.values()].flat());
+        if (requested && !requestedAssignmentId && (assignments.cursor || input.cursors?.assignments !== undefined)) {
+          // A player-only query can reach the roster after all other pages have finished.
+          await Promise.all([...requested].filter((pid) => !targeted.has(pid) && pid > after).map(async (pid) => {
+            const source = packetRows('assignments').where('playerIds', 'array-contains', pid).orderBy('__name__');
+            const first = await tx.get(source.limit(1));
+            if (!first.size) return;
+            const match = (doc) => validPacket(doc.id, doc.data());
+            if (match(first.docs[0])) return targeted.add(pid);
+            // A mismatched record must not mask a valid packet later in the index.
+            const rest = await tx.get(source.startAfter(first.docs[0].id).limit(MAX_PLAYERS));
+            if (rest.docs.some(match)) targeted.add(pid);
+            else if (rest.size === MAX_PLAYERS) fail('resource-exhausted', 'Unable to verify packet recipients safely.');
+          }));
+        }
+        playerIds = [...targeted].filter((pid) => pid > after).sort();
+      }
+      const scopedPlayers = playerIds.map((pid) => ({ id: pid, name: String(rosterRows.get(pid).name || 'Player') }));
       return {
         teamName: String(scope.team?.name || 'Team'),
         cursors: { resources: resources.cursor, assignments: assignments.cursor, tasks: tasks.cursor, players: players.cursor, deliveries: outbox.cursor, practices: practices.cursor },

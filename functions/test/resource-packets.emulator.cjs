@@ -66,6 +66,23 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     assert.equal((await db.collection(`${ROOT}/team-a/outbox`).get()).size, 1);
     await denied(command('staff', { ...publication, notify: false }), 'ALREADY_EXISTS');
   });
+  await t.test('staff scope follows the selected recipient across independent pages', async () => {
+    const input = { teamId: 'team-a', view: 'staff', assignmentId: 'packet-1', playerId: 'child-a' };
+    const packet = await call('staff', input, 'query');
+    assert.deepEqual(packet.assignments.map((a) => a.playerIds), [['child-a']]);
+    assert.deepEqual(packet.players.map((p) => p.id), ['child-a']);
+    const history = await call('staff', { ...input, cursors: { assignments: null, players: null } }, 'query');
+    assert.deepEqual(history.assignments, []);
+    assert.deepEqual(history.players, []);
+    assert.deepEqual(history.tasks.map((task) => task.playerId), ['child-a']);
+    assert.deepEqual(history.deliveries.map((delivery) => delivery.assignmentId), ['packet-1']);
+    await denied(call('staff', { ...input, playerId: 'child-b' }, 'query'));
+    const roster = await call('staff', {
+      teamId: 'team-a', view: 'staff', playerIds: ['child-a', 'child-b'],
+      cursors: { assignments: null, tasks: null, deliveries: null }
+    }, 'query');
+    assert.deepEqual(roster.players.map((p) => p.id), ['child-a']);
+  });
   await t.test('family isolation, sibling attribution, deliberate open and distinct reports', async () => {
     for (const uid of ['parent-b', 'outsider']) await denied(call(uid, { teamId: 'team-a', view: 'family', playerId: 'child-a' }, 'query'));
     await denied(call('parent-a', { teamId: 'team-b', view: 'family', playerId: 'child-a' }, 'query'));
