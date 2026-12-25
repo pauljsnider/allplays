@@ -923,7 +923,9 @@ describe('React app schedule service contract integration', () => {
         expect(result.events[0]).toMatchObject({
             id: 'game-1',
             childId: 'staff-team-team-1',
-            childName: 'Team schedule',
+            childName: 'Bears',
+            isStaffTeamScope: true,
+            isLinkedParentChild: false,
             teamNotificationEmail: 'team-notify@example.com'
         });
     });
