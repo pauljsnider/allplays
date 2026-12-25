@@ -46,6 +46,9 @@ describe('athlete profile wiring', () => {
         expect(source).toContain('Highlight Clips');
         expect(source).toContain('Share Profile');
         expect(source).toContain('renderClipMedia');
+        expect(source).toContain('normalizeAthleteProfileClipUrl');
+        expect(source).toContain('const url = normalizeAthleteProfileClipUrl(clip?.url);');
+        expect(source).toContain('const safeUrl = normalizeAthleteProfileClipUrl(clip?.url);');
         expect(source).toContain('data-athlete-clip-card');
         expect(source).toMatch(/import \{ createAthleteProfileAuthLoader \} from '\.\/js\/athlete-profile-auth\.js\?v=\d+';/);
         expect(source).toContain('handleProfileAuthChange(user);');
@@ -61,6 +64,7 @@ describe('athlete profile wiring', () => {
         expect(source).toContain('match /athleteProfiles/{profileId}');
         expect(source).toContain("resource.data.privacy == 'public'");
         expect(source).toContain('resource.data.parentUserId == request.auth.uid');
+        expect(source).toContain('hasValidAthleteClips(request.resource.data)');
     });
 
     it('guards private athlete profile reads and adds athlete media upload helpers', () => {

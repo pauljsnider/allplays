@@ -59,12 +59,6 @@ export function checkAuth(callback) {
 }
 `;
 
-const ATHLETE_PROFILE_UTILS_STUB = `
-export function buildAthleteProfileShareUrl(origin, profileId) {
-    return origin + '/athlete-profile.html?profileId=' + encodeURIComponent(profileId);
-}
-`;
-
 const DB_STUB = `
 function getState() {
     const state = window.__athleteProfileSmoke || {};
@@ -220,11 +214,6 @@ async function mockBuilderModules(page, scenario = {}) {
         contentType: 'application/javascript',
         body: DB_STUB
     }));
-    await page.route('**/js/athlete-profile-utils.js?v=*', (route) => route.fulfill({
-        status: 200,
-        contentType: 'application/javascript',
-        body: ATHLETE_PROFILE_UTILS_STUB
-    }));
 }
 
 async function uploadHeadshotAndClip(page) {
@@ -325,3 +314,40 @@ test('standalone athlete profile builder cleans uploaded media when a later uplo
     await expect(page.locator('#share-profile-btn')).toBeHidden();
     await expect(page).toHaveURL(/athlete-profile-builder\.html\?teamId=team-1&playerId=player-1&cb=\d+$/);
 });
+
+for (const width of [390, 1280]) {
+    test('athlete profile opens valid highlights and omits invalid media at width ' + width, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 844 });
+        const destination = 'https://media.example.test/watch?id=123';
+        await page.context().route('https://media.example.test/**', (route) => route.fulfill({ body: 'Highlight' }));
+        await mockBuilderModules(page, {
+            profiles: {
+                legacy: {
+                    id: 'legacy', privacy: 'public', athlete: { name: 'Player' }, seasons: [],
+                    clips: [
+                        { url: destination, source: 'external', mediaType: 'link' },
+                        { url: 'https://media.example.test/play.mp4', source: 'upload', mediaType: 'video' },
+                        { url: 'javascript:alert(1)', mediaType: 'link' },
+                        { url: 'data:text/html,invalid', source: 'upload', mediaType: 'image' },
+                        { url: '//media.example.test/test', source: 'upload', mediaType: 'video' }
+                    ],
+                    gameClips: [{ url: 'data:text/html,invalid', mediaType: 'video' }]
+                }
+            }
+        });
+        await page.goto(buildUrl(baseURL, '/athlete-profile.html?profileId=legacy'));
+        const cards = page.locator('[data-athlete-clip-card]');
+        await expect(cards).toHaveCount(5);
+        await expect(cards.locator('a, img, video')).toHaveCount(2);
+        await expect(cards.locator('video')).toHaveAttribute('src', 'https://media.example.test/play.mp4');
+        await expect(page.locator('[data-athlete-game-clip-card]')).toContainText('Clip unavailable');
+        await expect(page.locator('[data-athlete-game-clip-card] :is(a,img,video)')).toHaveCount(0);
+        const popup = page.waitForEvent('popup');
+        await cards.locator('a').click();
+        await expect(await popup).toHaveURL(destination);
+
+        await page.goto(buildUrl(baseURL, '/athlete-profile-builder.html?profileId=legacy'));
+        await expect(page.locator('[data-clip-id]')).toHaveCount(5);
+        await expect(page.locator('[data-clip-id] :is(a,img,video)')).toHaveCount(2);
+    });
+}

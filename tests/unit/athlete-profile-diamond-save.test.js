@@ -249,6 +249,16 @@ describe('athlete profile Diamond season snapshots', () => {
         });
     });
 
+    it('does not silently drop invalid uploads or overflow clips on save', async () => {
+        const upload = { source: 'upload', url: 'https://media.example.test/clip.mp4', storagePath: 'primary://saved' };
+        for (const clips of [Array(11).fill(upload), [{ ...upload, url: 'data:text/html,invalid' }]]) {
+            await expect(saveAthleteProfile('parent-1', {
+                clips, selectedSeasonKeys: ['team-1::player-1']
+            }, { profileId: 'existing' })).rejects.toThrow(/highlight clip/);
+        }
+        expect(firebaseMocks.setDoc).not.toHaveBeenCalled();
+    });
+
     it('does not persist a profile when repeated partial-empty Diamond reads cannot prove absence', async () => {
         games = [diamondGame()];
         projectionSnapshots = [

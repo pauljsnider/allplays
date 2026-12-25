@@ -24,7 +24,7 @@ const ATHLETE_PROFILE_PROJECTION_MUTATION_COLLECTION =
   'athleteProfileProjectionMutations';
 
 const MAX_PROFILE_SEASONS = 100;
-const MAX_INTENTIONAL_CLIPS = 100;
+const MAX_INTENTIONAL_CLIPS = 10;
 const MAX_GENERATED_CLIPS = 1_000;
 const MAX_GENERATED_IDENTITIES = 128;
 const MAX_PROFILE_NODES = 20_000;
@@ -133,6 +133,23 @@ function getAthleteProfileProjectionRequestHash(profileId, profile) {
     .digest('hex');
 }
 
+// Match the Firestore clip grammar before URL parsing can repair malformed input.
+const CLIP_URL = /^https?:\/\/(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?::[0-9]{1,5})?(?:[/?#][a-z0-9._~:/?#@!$&()*+,;=%-]*)?$/i;
+
+function validClipUrl(value) {
+  // Validate without changing the projection bound to the submitted request hash.
+  return typeof value === 'string' && value.length <= 2048 && CLIP_URL.test(value)
+    && URL.canParse(value) && new URL(value).href.length <= 2048;
+}
+
+function validIntentionalClip(clip) {
+  return clip && validClipUrl(clip.url)
+    && (!hasOwn(clip, 'source') || ['external', 'upload'].includes(clip.source))
+    && (!hasOwn(clip, 'mediaType') || ['link', 'image', 'video'].includes(clip.mediaType))
+    && ['title', 'label'].every((key) => !hasOwn(clip, key)
+      || (typeof clip[key] === 'string' && clip[key].length <= 160));
+}
+
 function normalizeAthleteProfileProjection(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     fail('invalid-argument', 'profile is required.');
@@ -160,6 +177,9 @@ function normalizeAthleteProfileProjection(value) {
   if (!Array.isArray(profile.clips) || profile.clips.length > MAX_INTENTIONAL_CLIPS) {
     fail('invalid-argument', `An athlete profile can store at most ${MAX_INTENTIONAL_CLIPS} intentional clips.`);
   }
+  if (!profile.clips.every(validIntentionalClip)) {
+    fail('invalid-argument', 'Invalid athlete profile highlight clip.');
+  }
   if (!Array.isArray(profile.gameClips)) {
     fail('invalid-argument', 'Athlete profile game clips are invalid.');
   }
@@ -182,6 +202,11 @@ function normalizeAthleteProfileProjection(value) {
   if (JSON.stringify(stableJsonValue(flattened))
     !== JSON.stringify(stableJsonValue(profile.gameClips))) {
     fail('invalid-argument', 'Athlete profile game clips do not match their season summaries.');
+  }
+  // The matched season entries can be replay offsets without a standalone URL.
+  if (profile.gameClips.some((clip) => !clip || typeof clip !== 'object' || Array.isArray(clip)
+    || (hasOwn(clip, 'url') && clip.url !== '' && !validClipUrl(clip.url)))) {
+    fail('invalid-argument', 'Invalid athlete profile game clip.');
   }
   return profile;
 }

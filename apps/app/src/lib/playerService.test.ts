@@ -607,6 +607,25 @@ describe('saveParentAthleteProfileDraft', () => {
     expect(legacyPlayerDbMocks.saveAthleteProfile).not.toHaveBeenCalled();
   });
 
+  it('uses the same URL policy for saved uploads and external highlights', async () => {
+    expect(() => normalizeAthleteProfileHighlightClipUrl('https://user@example.test/clip')).toThrow();
+    await expect(
+      saveParentAthleteProfileDraft({
+        user: { uid: 'parent-1', parentOf: [{ teamId: 'team-current', playerId: 'player-current' }] } as any,
+        teamId: 'team-current',
+        playerId: 'player-current',
+        profileId: 'profile-1',
+        draft: {
+          athlete: { name: 'Sam Player' },
+          bio: {},
+          privacy: 'private',
+          clips: [{ id: 'bad-upload', source: 'upload', mediaType: 'video', url: 'data:text/html,invalid' }]
+        }
+      })
+    ).rejects.toThrow('http or https');
+    expect(legacyPlayerDbMocks.saveAthleteProfile).not.toHaveBeenCalled();
+  });
+
   it('cleans up uploaded athlete profile media when clip link validation fails', async () => {
     const headshot = new File(['headshot'], 'headshot.png', { type: 'image/png' });
     const clip = new File(['clip-data'], 'putback.mp4', { type: 'video/mp4' });

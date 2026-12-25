@@ -2763,75 +2763,79 @@ service cloud.firestore {
     }
 
     function hasValidNestedChatAttachments(teamId, conversationId, data) {
+      // Alias the repeated arguments to stay within the compact rules deploy budget.
+      let t = teamId;
+      let c = conversationId;
+      let a = data.attachments;
       return data.attachments is list &&
              data.attachments.size() <= 10 &&
              (
                data.attachments.size() == 0 ||
                (data.attachments.size() == 1 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0])) ||
+                isValidNestedChatAttachment(t, c, a[0])) ||
                (data.attachments.size() == 2 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1])) ||
                (data.attachments.size() == 3 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2])) ||
                (data.attachments.size() == 4 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[3])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2]) &&
+                isValidNestedChatAttachment(t, c, a[3])) ||
                (data.attachments.size() == 5 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[3]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[4])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2]) &&
+                isValidNestedChatAttachment(t, c, a[3]) &&
+                isValidNestedChatAttachment(t, c, a[4])) ||
                (data.attachments.size() == 6 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[3]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[4]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[5])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2]) &&
+                isValidNestedChatAttachment(t, c, a[3]) &&
+                isValidNestedChatAttachment(t, c, a[4]) &&
+                isValidNestedChatAttachment(t, c, a[5])) ||
                (data.attachments.size() == 7 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[3]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[4]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[5]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[6])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2]) &&
+                isValidNestedChatAttachment(t, c, a[3]) &&
+                isValidNestedChatAttachment(t, c, a[4]) &&
+                isValidNestedChatAttachment(t, c, a[5]) &&
+                isValidNestedChatAttachment(t, c, a[6])) ||
                (data.attachments.size() == 8 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[3]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[4]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[5]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[6]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[7])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2]) &&
+                isValidNestedChatAttachment(t, c, a[3]) &&
+                isValidNestedChatAttachment(t, c, a[4]) &&
+                isValidNestedChatAttachment(t, c, a[5]) &&
+                isValidNestedChatAttachment(t, c, a[6]) &&
+                isValidNestedChatAttachment(t, c, a[7])) ||
                (data.attachments.size() == 9 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[3]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[4]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[5]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[6]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[7]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[8])) ||
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2]) &&
+                isValidNestedChatAttachment(t, c, a[3]) &&
+                isValidNestedChatAttachment(t, c, a[4]) &&
+                isValidNestedChatAttachment(t, c, a[5]) &&
+                isValidNestedChatAttachment(t, c, a[6]) &&
+                isValidNestedChatAttachment(t, c, a[7]) &&
+                isValidNestedChatAttachment(t, c, a[8])) ||
                (data.attachments.size() == 10 &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[0]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[1]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[2]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[3]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[4]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[5]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[6]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[7]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[8]) &&
-                isValidNestedChatAttachment(teamId, conversationId, data.attachments[9]))
+                isValidNestedChatAttachment(t, c, a[0]) &&
+                isValidNestedChatAttachment(t, c, a[1]) &&
+                isValidNestedChatAttachment(t, c, a[2]) &&
+                isValidNestedChatAttachment(t, c, a[3]) &&
+                isValidNestedChatAttachment(t, c, a[4]) &&
+                isValidNestedChatAttachment(t, c, a[5]) &&
+                isValidNestedChatAttachment(t, c, a[6]) &&
+                isValidNestedChatAttachment(t, c, a[7]) &&
+                isValidNestedChatAttachment(t, c, a[8]) &&
+                isValidNestedChatAttachment(t, c, a[9]))
              );
     }
 
@@ -3531,13 +3535,33 @@ service cloud.firestore {
 
     // Parent-managed athlete profiles with explicit public/private sharing.
     match /athleteProfiles/{profileId} {
+      function isClipOk(c) {
+        let t = c.get('title', '');
+        let l = c.get('label', '');
+        return c.url is string && c.url.size() <= 2048 &&
+               c.url.matches('(?i)https?://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(:([0-9]{1,4}|[0-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?([/?#][a-z0-9._~:/?#@!$&()*+,;=%-]*)?') &&
+               c.get('source', 'external') in ['external', 'upload'] &&
+               c.get('mediaType', 'link') in ['link', 'image', 'video'] &&
+               t is string && t.size() <= 160 && l is string && l.size() <= 160;
+      }
+      function ok(c, i) {
+        return c.size() <= i || isClipOk(c[i]);
+      }
+      function hasValidAthleteClips(d) {
+        let c = d.get('clips', []);
+        return c is list && c.size() <= 10 &&
+                ok(c, 0) && ok(c, 1) && ok(c, 2) && ok(c, 3) && ok(c, 4) &&
+                ok(c, 5) && ok(c, 6) && ok(c, 7) && ok(c, 8) && ok(c, 9);
+      }
       allow read: if resource.data.privacy == 'public' ||
                      (isSignedIn() && resource.data.parentUserId == request.auth.uid);
       allow create: if isVerifiedForSensitiveWrite() &&
-                       request.resource.data.parentUserId == request.auth.uid;
+                       request.resource.data.parentUserId == request.auth.uid &&
+                       hasValidAthleteClips(request.resource.data);
       allow update: if isVerifiedForSensitiveWrite() &&
                        resource.data.parentUserId == request.auth.uid &&
-                       request.resource.data.parentUserId == resource.data.parentUserId;
+                       request.resource.data.parentUserId == resource.data.parentUserId &&
+                       hasValidAthleteClips(request.resource.data);
       allow delete: if isVerifiedForSensitiveWrite() &&
                        resource.data.parentUserId == request.auth.uid;
     }
