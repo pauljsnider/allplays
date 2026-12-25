@@ -652,13 +652,22 @@ describe('hydrateParentAccessUser', () => {
 
         afterEach(() => { vi.mocked(Capacitor.isNativePlatform).mockReturnValue(false); });
 
-        it('verifies the profile, team and player over authenticated HTTP before loading native fees', async () => {
+        it('verifies the profile, team and player over authenticated HTTP', async () => {
+            await expect(hydrateParentAccessUser(user)).resolves.toMatchObject({
+                parentOf: [{ ...link, teamName: 'Bears', playerName: 'Pat' }]
+            });
+            expect(fetch).toHaveBeenCalledTimes(3);
+            expect(playerReads).toHaveBeenCalledWith(playerPath);
+        });
+
+        it('loads server-authorized native fees without attempting roster verification', async () => {
+            responses.set(playerPath, denied);
             capacitorHttpMocks.post.mockResolvedValueOnce({
                 status: 200, data: { result: { items: [{ teamId: link.teamId, recipientId: 'fee-1' }] } }
             });
             await expect(loadParentFeesForApp(user)).resolves.toMatchObject([{ recipientId: 'fee-1' }]);
-            expect(fetch).toHaveBeenCalledTimes(3);
-            expect(playerReads).toHaveBeenCalledWith(playerPath);
+            expect(fetch).not.toHaveBeenCalled();
+            expect(playerReads).not.toHaveBeenCalled();
             expect(capacitorHttpMocks.post).toHaveBeenCalledWith(expect.objectContaining({
                 url: expect.stringContaining('/listParentTeamFeeRecipients')
             }));
@@ -685,7 +694,7 @@ describe('hydrateParentAccessUser', () => {
         it.each([denied, document('teams/other/players/player-1', { active: { booleanValue: true } })])(
             'rejects denied or mismatched evidence for a profile-backed child (%#)', async (response) => {
                 responses.set(playerPath, response);
-                await expect(loadParentFeesForApp(user)).rejects.toThrow(/retry/i);
+                await expect(hydrateParentAccessUser(user)).rejects.toThrow(/retry/i);
                 expect(playerReads).toHaveBeenCalledTimes(2);
                 expect(capacitorHttpMocks.post).not.toHaveBeenCalled();
             }

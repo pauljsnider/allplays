@@ -70,6 +70,7 @@ import { resolvePrivateTeamCalendarFeedUrl } from './privateCalendarFeedResolver
 import { requireTrustedStripeCheckoutUrl } from './stripeCheckoutUrl';
 import { listParentTeamFeeRecipientsForApp } from './parentFeeRecipientsService';
 import { loadParentScheduleSummary } from './homeService';
+import { loadParentCertificateChildren } from './parentCertificatesService';
 import { hydrateParentAccessUser } from './profileService';
 import { formatEventDateLabel, formatEventTimeLabel, getScheduleLocationLabel, getScheduleTitle, type ParentScheduleEvent } from './scheduleLogic';
 import type { AuthUser } from './types';
@@ -415,10 +416,8 @@ export async function submitParentAccessRequest(teamId: string, playerId: string
 
 export async function loadParentFeesForApp(user: AuthUser | null): Promise<ParentFeeAppRecord[]> {
   if (!user?.uid) return [];
-  // Hydrate from the Firestore profile (#5246): the in-memory auth user is
-  // a sign-in snapshot and misses parent links created after sign-in.
-  const accessUser = (await hydrateParentAccessUser(user)) || user;
-  const rawFees = await listParentTeamFeeRecipientsForApp(user.uid, accessUser.parentOf || []);
+  // The callable authorizes assignments for the signed-in user, independently of roster access.
+  const rawFees = await listParentTeamFeeRecipientsForApp(user.uid);
   return sortParentFeeRecords(rawFees || []).map((fee: any) => toParentFeeAppRecord(fee));
 }
 
@@ -736,9 +735,7 @@ export async function acceptTeamRegistrationOfferForApp(
 }
 
 export async function loadParentCertificates(user: AuthUser | null): Promise<ParentCertificateCard[]> {
-  // Hydrate from the Firestore profile (#5246).
-  const accessUser = (await hydrateParentAccessUser(user)) || user;
-  const children = normalizeFamilyChildren(accessUser?.parentOf || []);
+  const children = await loadParentCertificateChildren(user);
   const rows = await Promise.all(children.map(async (child: any) => {
     const [team, certificates] = await Promise.all([
       Promise.resolve(getTeam(child.teamId)).catch(() => null),

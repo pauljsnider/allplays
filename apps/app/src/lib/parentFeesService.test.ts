@@ -24,24 +24,9 @@ vi.mock('./nativeCallable', () => nativeCallableMocks);
 vi.mock('./nativeRuntime', () => nativeRuntimeMocks);
 
 const profileServiceMocks = vi.hoisted(() => ({
-    loadProfileDocument: vi.fn()
+    hydrateParentAccessUser: vi.fn()
 }));
-
-// Exercise the real parent-scope merge while stubbing only the profile read:
-// the service must hydrate from the Firestore profile before trusting the
-// in-memory auth user (#5246).
-vi.mock('./profileService', async () => {
-    const { mergeParentAccessUser } = await import('./parentAccessScope');
-    return {
-        loadProfileDocument: profileServiceMocks.loadProfileDocument,
-        hydrateParentAccessUser: async (user: any) => {
-            if (!user?.uid) return user;
-            const profile = await profileServiceMocks.loadProfileDocument(user.uid).catch(() => null);
-            if (!profile) return user;
-            return mergeParentAccessUser(user, profile);
-        }
-    };
-});
+vi.mock('./profileService', () => profileServiceMocks);
 
 import { initiateParentTeamFeeCheckout, loadParentFeesForApp } from './parentFeesService';
 
@@ -66,7 +51,7 @@ describe('parentFeesService checkout destinations', () => {
         vi.clearAllMocks();
         nativeRuntimeMocks.isNativeRuntime.mockReturnValue(false);
         parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp.mockResolvedValue([]);
-        profileServiceMocks.loadProfileDocument.mockResolvedValue({});
+        profileServiceMocks.hydrateParentAccessUser.mockResolvedValue(user);
     });
 
     it('regenerates even a trusted stored Stripe destination through the same-payer callable', async () => {
@@ -205,41 +190,18 @@ describe('parentFeesService checkout destinations', () => {
             .rejects.toThrow('checkout unavailable');
     });
 
-    it('does not pass a revoked snapshot-only child to fee lookup (#5252)', async () => {
-        profileServiceMocks.loadProfileDocument.mockResolvedValue({
-            parentOf: [{ teamId: 'team-1', playerId: 'player-2' }],
-            parentTeamIds: ['team-1'],
-            parentPlayerKeys: ['team-1::player-2']
-        });
+    it('shows a server-authorized fee without relying on a readable roster or passing snapshot links', async () => {
+        profileServiceMocks.hydrateParentAccessUser.mockRejectedValue(Object.assign(
+            new Error('Roster read denied'), { code: 'permission-denied' }
+        ));
+        parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp.mockResolvedValue([payableFee()]);
 
-        await loadParentFeesForApp({
-            uid: 'parent-1',
-            parentOf: [
-                { teamId: 'team-1', playerId: 'player-1' },
-                { teamId: 'team-1', playerId: 'player-2' }
-            ],
-            parentPlayerKeys: ['team-1::player-1', 'team-1::player-2']
-        } as any);
+        await expect(loadParentFeesForApp({
+            uid: user.uid,
+            parentOf: [{ teamId: 'team-1', playerId: 'player-1' }]
+        } as any)).resolves.toMatchObject([{ recipientId: 'recipient-1' }]);
 
-        expect(parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp).toHaveBeenCalledWith(
-            'parent-1',
-            [{ teamId: 'team-1', playerId: 'player-2' }]
-        );
-    });
-
-    it('passes a child linked in the profile after sign-in to the fee lookup (#5246)', async () => {
-        profileServiceMocks.loadProfileDocument.mockResolvedValue({
-            parentOf: [{ teamId: 'team-2', teamName: 'Hawks', playerId: 'player-2', playerName: 'Will Player' }],
-            parentTeamIds: ['team-2'],
-            parentPlayerKeys: ['team-2::player-2']
-        });
-
-        await loadParentFeesForApp(user);
-
-        expect(profileServiceMocks.loadProfileDocument).toHaveBeenCalledWith('parent-1');
-        expect(parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp).toHaveBeenCalledWith(
-            'parent-1',
-            [expect.objectContaining({ teamId: 'team-2', playerId: 'player-2', playerName: 'Will Player' })]
-        );
+        expect(profileServiceMocks.hydrateParentAccessUser).not.toHaveBeenCalled();
+        expect(parentFeeRecipientMocks.listParentTeamFeeRecipientsForApp).toHaveBeenCalledWith(user.uid);
     });
 });

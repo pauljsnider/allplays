@@ -512,7 +512,7 @@ describe('React app parent tools service', () => {
 
         const fees = await loadParentFeesForApp(user);
 
-        expect(dbMocks.listParentTeamFeeRecipients).toHaveBeenCalledWith('user-1', user.parentOf);
+        expect(dbMocks.listParentTeamFeeRecipients).toHaveBeenCalledWith('user-1', []);
         expect(fees.map((fee) => fee.title)).toEqual(['Dues', 'Offline fee', 'Uniform']);
         expect(fees[0]).toMatchObject({
             amountLabel: '$120',
@@ -684,7 +684,18 @@ describe('React app parent tools service', () => {
         vi.useRealTimers();
     });
 
-    it('loads fees and certificates for the private sibling after unlinking a player (#5252)', async () => {
+    it('returns direct fee assignments even when the legacy linked roster read is denied', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({ parentOf: user.parentOf });
+        firebaseMocks.getDoc.mockRejectedValue(Object.assign(new Error('Denied'), { code: 'permission-denied' }));
+        dbMocks.listParentTeamFeeRecipients.mockResolvedValue([{ id: 'fee-assigned' }]);
+
+        await expect(loadParentFeesForApp(user)).resolves.toMatchObject([{ id: 'fee-assigned' }]);
+
+        expect(firebaseMocks.getDoc).not.toHaveBeenCalled();
+        expect(dbMocks.listParentTeamFeeRecipients).toHaveBeenCalledWith(user.uid, []);
+    });
+
+    it('loads certificates for the private sibling after unlinking a player (#5252)', async () => {
         const current = { teamId: 'team-1', playerId: 'player-2', playerName: 'Sam' };
         const stale = { uid: 'parent-1', parentOf: [{ teamId: 'team-1', playerId: 'player-1' }, current] };
         dbMocks.getUserProfile.mockResolvedValue({
@@ -694,17 +705,13 @@ describe('React app parent tools service', () => {
             if (id === 'player-1') throw Object.assign(new Error('Denied'), { code: 'permission-denied' });
             return { id, exists: () => true, data: () => ({ active: true }) };
         });
-        dbMocks.listParentTeamFeeRecipients.mockResolvedValue([]);
-
-        await loadParentFeesForApp(stale);
         await loadParentCertificates(stale);
 
-        expect(dbMocks.listParentTeamFeeRecipients).toHaveBeenCalledWith(stale.uid, [expect.objectContaining(current)]);
         expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledTimes(1);
         expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledWith('team-1', 'player-2', { status: 'published', limit: 25 });
     });
 
-    it('applies current parent scope across fees, shares, certificates, registrations, and media (#5252)', async () => {
+    it('applies current parent scope across shares, certificates, registrations, and media (#5252)', async () => {
         const staleUser = {
             uid: 'parent-1',
             parentOf: [
@@ -734,7 +741,6 @@ describe('React app parent tools service', () => {
         dbMocks.getTeam.mockResolvedValue({ id: 'team-revoked', name: 'Former Team' });
         dbMocks.getTeamMediaFolders.mockResolvedValue([]);
 
-        await loadParentFeesForApp(staleUser);
         await createParentFamilyShare(staleUser, 'Family', []);
         await loadParentCertificates(staleUser);
         await expect(loadParentRegistrationDetail(staleUser, 'team-revoked', 'form-1'))
@@ -742,7 +748,6 @@ describe('React app parent tools service', () => {
         await loadTeamMediaForApp(staleUser, 'team-revoked');
 
         const currentLink = expect.objectContaining({ teamId: 'team-current', playerId: 'player-2' });
-        expect(dbMocks.listParentTeamFeeRecipients).toHaveBeenCalledWith('parent-1', [currentLink]);
         expect(dbMocks.createFamilyShareToken).toHaveBeenCalledWith('parent-1', [currentLink], 'Family', []);
         expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledTimes(1);
         expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledWith(
@@ -1050,7 +1055,11 @@ describe('React app parent tools service', () => {
         await expect(loadPublicRegistrationDetail('team-1', 'form-1')).rejects.toThrow('This registration form is not available right now.');
     });
 
-    it('loads published certificates for linked players', async () => {
+    it('loads published certificates for inactive linked players without roster reads', async () => {
+        dbMocks.getUserProfile.mockResolvedValue({
+            parentOf: user.parentOf, parentTeamIds: [], parentPlayerKeys: ['team-1::player-1']
+        });
+        firebaseMocks.getDoc.mockResolvedValue({ id: 'player-1', exists: () => true, data: () => ({ active: false }) });
         dbMocks.getTeam.mockResolvedValue({ id: 'team-1', name: 'Bears' });
         dbMocks.listCertificatesForPlayer.mockResolvedValue([
             { id: 'cert-1', title: 'Hustle Award', recipientName: 'Pat Star', updatedAt: new Date('2100-01-01T00:00:00Z') }
@@ -1066,6 +1075,7 @@ describe('React app parent tools service', () => {
                 url: 'https://allplays.ai/certificates.html#teamId=team-1&certificateId=cert-1'
             }
         ]);
+        expect(firebaseMocks.getDoc).not.toHaveBeenCalled();
         expect(dbMocks.listCertificatesForPlayer).toHaveBeenCalledWith('team-1', 'player-1', { status: 'published', limit: 25 });
     });
 

@@ -1,5 +1,6 @@
 import { getCertificate, getTeam, listCertificatesForPlayer } from './adapters/legacyParentTools';
-import { hydrateParentAccessUser } from './profileService';
+import { getParentLinkKey, mergeParentOfLinks, mergeParentScopeStrings, parseParentPlayerKey, withParentAccessRetry } from './parentAccessScope';
+import { loadProfileDocument } from './profileService';
 import type { AuthUser } from './types';
 
 const legacyOrigin = 'https://allplays.ai';
@@ -19,10 +20,7 @@ export type LoadParentCertificatesOptions = {
 };
 
 export async function loadParentCertificates(user: AuthUser | null, options: LoadParentCertificatesOptions = {}): Promise<ParentCertificateCard[]> {
-    // Hydrate from the Firestore profile (#5246): the in-memory auth user is
-    // a sign-in snapshot and misses parent links created after sign-in.
-    const accessUser = (await hydrateParentAccessUser(user)) || user;
-    const children = normalizeFamilyChildren(accessUser?.parentOf || []);
+    const children = await loadParentCertificateChildren(user);
     const teamReads = new Map<string, Promise<any>>();
     const readTeam = (teamId: string) => {
         if (!teamReads.has(teamId)) {
@@ -67,11 +65,9 @@ export async function loadParentCertificate(
 ): Promise<ParentCertificateCard | null> {
     const teamId = compactString(requestedTeamId);
     const certificateId = compactString(requestedCertificateId);
-    // Hydrate from the Firestore profile (#5246).
-    const accessUser = (await hydrateParentAccessUser(user)) || user;
-    const linkedChildren = normalizeFamilyChildren(accessUser?.parentOf || [])
-        .filter((child) => child.teamId === teamId);
-    if (!teamId || !certificateId || !linkedChildren.length) return null;
+    if (!teamId || !certificateId) return null;
+    const linkedChildren = (await loadParentCertificateChildren(user)).filter((child) => child.teamId === teamId);
+    if (!linkedChildren.length) return null;
 
     const certificate = await Promise.resolve(getCertificate(teamId, certificateId));
     if (!certificate || compactString(certificate.status) !== 'published') return null;
@@ -108,17 +104,18 @@ function getCertificateUrl(teamId: string, certificateId: string) {
     return getLegacyUrl('certificates.html', { teamId, certificateId });
 }
 
-function normalizeFamilyChildren(children: any[]) {
-    return (Array.isArray(children) ? children : [])
-        .filter((child) => child?.teamId && child?.playerId)
-        .map((child) => ({
-            teamId: compactString(child.teamId),
-            teamName: compactString(child.teamName),
-            playerId: compactString(child.playerId),
-            playerName: compactString(child.playerName),
-            playerNumber: compactString(child.playerNumber || child.number),
-            playerPhotoUrl: child.playerPhotoUrl || null
-        }));
+export async function loadParentCertificateChildren(user: AuthUser | null) {
+    if (!user?.uid) return [];
+    // Published certificate rules use the current profile's player keys, even
+    // for inactive players. Use parentOf only for display names, never access.
+    const profile = await withParentAccessRetry(() => loadProfileDocument(user.uid, { verifyParentAccess: true })) as Record<string, unknown>;
+    const labels = new Map(mergeParentOfLinks([], profile.parentOf).map((link) => [getParentLinkKey(link), link]));
+    return mergeParentScopeStrings([], profile.parentPlayerKeys).flatMap((key) => {
+        const pair = parseParentPlayerKey(key);
+        if (!pair) return [];
+        const link = labels.get(getParentLinkKey(pair));
+        return [{ ...pair, teamName: compactString(link?.teamName), playerName: compactString(link?.playerName) }];
+    });
 }
 
 function toDate(value: unknown): Date | null {
