@@ -818,7 +818,7 @@ describe('React app TeamDetail page', () => {
         [0, '0 eligible parent/guardian emails.'],
         [1, '1 eligible parent/guardian email.'],
         [4, '4 eligible parent/guardian emails.']
-    ])('loads only the selected RSVP reminder and explains the email preview when the count is %i', async (previewCount, previewCopy) => {
+    ])('loads RSVP reminder previews only when a manager opens a specific schedule row action (preview count: %i)', async (previewCount, previewCopy) => {
         const managerAuth = {
             ...auth,
             user: { uid: 'coach-1', email: 'coach@example.com', displayName: 'Coach', roles: ['coach'] },
