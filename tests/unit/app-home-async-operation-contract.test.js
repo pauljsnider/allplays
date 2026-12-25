@@ -95,7 +95,7 @@ describe('Home async operation contract', () => {
         expect(homeServiceSource).toContain("logger.warn('Fees failed.', { error: appError });");
         expect(homeServiceSource).toContain("const failedSlice = results.find((result) => result.status === 'rejected');");
         expect(homeServiceSource).toContain('throw failedSlice.reason;');
-        expect(homeServiceSource).toContain('onPartial?.(buildParentHomeModel(partialState));');
+        expect(homeServiceSource).toMatch(/onPartial\?\.\(buildParentHomeModel\(\{\s*\.\.\.partialState,[^}]*\bisPartial:\s*true\s*\}\)\);/);
     });
 
     it('treats schedule and callable fee loader failures as real secondary failures', () => {
