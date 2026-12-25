@@ -67,6 +67,7 @@ function createFixture() {
     'teams/team-a/players/child-a': { name: 'Child A', active: true, userId: 'player-a' },
     'teams/team-a/players/sibling': { name: 'Sibling A', active: true },
     'teams/team-a/players/child-b': { name: 'Child B', active: true },
+    'teams/team-b/players/child-a': { name: 'Different child with the same ID', active: true },
     'teams/team-b/players/other-team-child': { name: 'Team B Child', active: true },
     [`${ROOT}/team-a/tasks/${childATask}`]: {
       teamId: 'team-a', assignmentId: 'packet-1', playerId: 'child-a', title: 'Child A Packet', withdrawn: false
@@ -136,6 +137,10 @@ test('cross-team family packet read access is rejected', async () => {
   const { service, ctx } = createFixture();
   await assert.rejects(
     () => service.query({ view: 'family', teamId: 'team-b', playerId: 'other-team-child', assignmentId: 'packet-2' }, ctx('parent-a')),
+    (error) => error.code === 'permission-denied'
+  );
+  await assert.rejects(
+    () => service.query({ view: 'family', teamId: 'team-b', playerId: 'child-a', assignmentId: 'packet-1' }, ctx('parent-a')),
     (error) => error.code === 'permission-denied'
   );
   await assert.rejects(
