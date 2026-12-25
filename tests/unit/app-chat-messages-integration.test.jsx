@@ -138,7 +138,9 @@ const mountedRoots = new Set();
 
 vi.mock('@capacitor/core', () => ({
     Capacitor: {
-        isNativePlatform: () => nativeMocks.isNativePlatform
+        isNativePlatform: () => nativeMocks.isNativePlatform,
+        // This fixture simulates native dictation, not the App lifecycle plugin.
+        isPluginAvailable: () => false
     }
 }));
 vi.mock('@capgo/capacitor-speech-recognition', () => ({
