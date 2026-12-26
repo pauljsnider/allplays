@@ -106,7 +106,10 @@ describe('Messages decomposition initiative source contract', () => {
         expect(useStateCount).toBeLessThan(10);
         expect(messagesSource.split('\n').length).toBeLessThan(1600);
         expect(chatWindowSource).toContain('const visibleMessages = useMemo(');
-        expect(teamEmailSheetSource).toContain('const emailAudienceMetadata = useMemo(() => buildEmailAudienceMetadata({');
+        expect(chatWindowSource).toContain('const emailAudience = useMemo<ChatAudienceMetadata>(() => {');
+        expect(chatWindowSource).toContain('const metadata = buildEmailAudienceMetadata({');
+        expect(chatWindowSource).toContain('emailAudienceMetadata={emailAudience}');
+        expect(teamEmailSheetSource).not.toMatch(/buildEmailAudienceMetadata|switchConversation/);
         expect(chatWindowSource).toContain('const mediaEntries = useMemo(() => collectThreadMedia(visibleMessages), [visibleMessages]);');
     });
 });
