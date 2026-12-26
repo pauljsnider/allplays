@@ -104,7 +104,7 @@ async function waitForTeamsRoute(page, readyLocator) {
     }).toPass({ timeout: 45000 });
 }
 
-async function mockHomePlayerModules(page, { switchableSocialTargets = false, failSocialPost = false, unsafeSocialTarget = false, failHomeAfterPreview = false } = {}) {
+async function mockHomePlayerModules(page, { switchableSocialTargets = false, failSocialPost = false, unsafeSocialTarget = false, failHomeAfterPreview = false, avatarUrls = {} } = {}) {
     await page.route('https://img.example.test/**', async (route) => {
         await route.fulfill({
             status: 200,
@@ -254,6 +254,10 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                         hasPassword: true,
                         updatedAt: new Date('2100-06-01T12:00:00Z')
                     };
+                }
+
+                export async function hydrateParentAccessUser(user) {
+                    return user;
                 }
 
                 export async function saveProfileDocument() {
@@ -892,6 +896,10 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                 export async function submitParentAccessRequest() {
                     return { id: 'request-new', status: 'pending' };
                 }
+
+                export async function cancelParentAccessRequest(_teamId, requestId) {
+                    return { success: true, requestId };
+                }
             `
         });
     });
@@ -953,7 +961,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                             userId: 'friend-1',
                             name: 'Jamie Friend',
                             email: 'jamie@example.com',
-                            photoUrl: null,
+                            photoUrl: ${JSON.stringify(avatarUrls.friend || null)},
                             sharedTeamIds: ['team-1'],
                             sharedTeamNames: ['Bears'],
                             status: 'accepted',
@@ -965,7 +973,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                             userId: 'friend-2',
                             name: 'Morgan Parent',
                             email: 'morgan@example.com',
-                            photoUrl: null,
+                            photoUrl: ${JSON.stringify(avatarUrls.suggestion || null)},
                             sharedTeamIds: ['team-1'],
                             sharedTeamNames: ['Bears'],
                             status: 'none',
@@ -1017,6 +1025,19 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                         commentCount: 0,
                         viewerHasLiked: false,
                         createdAt: new Date()
+                    };
+                }
+                export async function loadFriendProfile(user, userId) {
+                    return {
+                        userId,
+                        name: 'Jamie Friend',
+                        photoUrl: ${JSON.stringify(avatarUrls.profile || null)},
+                        sharedTeamNames: [],
+                        publicTeams: [],
+                        publicChildren: [],
+                        posts: [],
+                        postsError: null,
+                        isSelf: false
                     };
                 }
                 export async function reactToSocialPost() {}
@@ -1169,7 +1190,8 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                             gameId: 'game-final',
                             gameLabel: 'vs. Falcons',
                             gameDate: 'Jun 1, 2000',
-                            events: [{ id: 'evt-1', statKey: 'pts', value: 2, period: 'Q4', clock: '1:22', description: 'Pat Star layup', timestampMs: 960000000000 }]
+                            events: window.__previewClips || [{ id: 'evt-1', statKey: 'pts', value: 2, period: 'Q4', clock: '1:22', description: 'Pat Star layup', timestampMs: 960000000000,
+                                highlightRole: 'Scorer', replay: Promise.resolve({ play: '/live-game-overlay.html?actionMode=play', share: '/live-game-overlay.html?actionMode=clip' }) }]
                         }]
                     };
                 }
@@ -1210,6 +1232,8 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamStreamUrl() { return null; }
+
                 export async function inviteTeamAdminForApp() {
                     return { status: 'sent', email: 'coach@example.com' };
                 }
@@ -1319,6 +1343,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                     return [];
                 }
 
+                export async function loadTeamScorePreviews() { return window.__teamScores || []; }
                 export async function loadParentTeamDetailBootstrap(teamId) {
                     return loadParentTeamDetail(teamId);
                 }
@@ -1452,13 +1477,13 @@ test('home dashboard drills into player detail with section submenus', async ({ 
     await expect(page.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => page.evaluate(() => window.__playerLoads[0])).toEqual({ teamId: 'team-1', playerId: 'player-1' });
 
+    await page.getByRole('button', { name: 'Saved Clips' }).click();
+    await expect(page.getByText('Fast break')).toBeVisible();
     await page.getByRole('button', { name: 'Reports' }).click();
     await expect(page.getByText('Player reports')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Game Stats' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Season Averages' })).toBeVisible();
     await expect(page.getByText('Bring ball')).toBeVisible();
-    await page.getByRole('button', { name: 'Video Clips' }).click();
-    await expect(page.getByText('Fast break')).toBeVisible();
 
     await page.getByRole('button', { name: 'Profile' }).click();
     await expect(page.getByRole('button', { name: 'Edit Profile' })).toHaveAttribute('aria-pressed', 'true');
@@ -2166,3 +2191,109 @@ test.describe('desktop Home workspace', () => {
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     });
 });
+
+test('mobile player reports show the same jump and share controls on scores and actions', async ({ page, baseURL }) => {
+    await mockHomePlayerModules(page);
+    const player = appUrl(baseURL, '/players/team-1/player-1');
+    await page.goto(player, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: 'Reports' }).click();
+    await page.getByRole('button', { name: 'Game Events' }).click();
+    await expect(page.getByRole('heading', { name: 'Scoring Highlights' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Share clip' })).toHaveCount(2);
+    const links = page.getByRole('link', { name: 'Jump to replay' });
+    await expect(links).toHaveCount(2);
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.route('**/live-game-overlay.html?*', route => route.fulfill({ body: 'Replay' }));
+    await links.first().click();
+    await page.goBack();
+    await expect(page).toHaveURL(player + '?section=performance&panel=events');
+    await expect(page.getByRole('heading', { name: 'Scoring Highlights' })).toBeVisible();
+});
+
+test('mobile overview shows playable scoring previews before opening reports', async ({ page, baseURL }) => {
+    await mockHomePlayerModules(page);
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-basketball.jpg' }));
+    await page.addInitScript(() => {
+        window.__previewClips = Array.from({ length: 7 }, (_, index) => ({
+            id: 'event-' + index, statKey: 'pts', period: 'Q4', clock: '0' + (7 - index) + ':12',
+            timestampMs: 1772400100000 + index * 60000, highlightRole: index === 4 ? 'Assist' : 'Scorer',
+            replay: Promise.resolve({ play: '/play/' + index, share: '/clip/' + index, poster: 'https://i.ytimg.com/vi/example/mqdefault.jpg' })
+        }));
+    });
+    await page.goto(appUrl(baseURL, '/players/team-1/player-1'), { waitUntil: 'domcontentloaded' });
+    const gallery = page.getByRole('region', { name: 'Videos', exact: true });
+    const links = gallery.getByRole('link');
+    await expect(links).toHaveCount(5);
+    await expect(links.first()).toHaveAttribute('href', '/play/6');
+    await expect(links.first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: 'Video Clips' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Saved Clips' }).click();
+    await expect(page.getByText('Fast break', { exact: true })).toBeVisible();
+    await expect(page.getByText('Assist vs. Falcons')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await gallery.getByRole('button', { name: 'Show all 7' }).click();
+    await expect(links).toHaveCount(7);
+});
+
+test('mobile team overview features five scores and expands the remaining videos', async ({ page, baseURL }) => {
+    await mockHomePlayerModules(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route('https://i.ytimg.com/**', route => route.fulfill({ path: 'img/ai-basketball.jpg' }));
+    await page.addInitScript(() => {
+        window.__teamScores = Array.from({ length: 6 }, (_, i) => ({
+            key: String(i), gameLabel: 'vs. Owls', role: 'Basket', gameDate: 'Dec 19, 2026', clock: 'Q4 0' + i + ':21',
+            play: '/play/' + i, share: '/share/' + i, poster: 'https://i.ytimg.com/vi/example/mqdefault.jpg'
+        }));
+    });
+    await page.goto(appUrl(baseURL, '/teams/team-1'), { waitUntil: 'domcontentloaded' });
+    const gallery = page.getByRole('region', { name: 'Team scoring highlights' });
+    await gallery.scrollIntoViewIfNeeded();
+    await expect(gallery.getByRole('link')).toHaveCount(5);
+    await expect(gallery.getByRole('link').first()).toHaveAttribute('href', '/play/0');
+    await expect(gallery.getByRole('button', { name: 'Share clip' })).toHaveCount(5);
+    await gallery.getByRole('button', { name: 'Show all 6' }).click();
+    await expect(gallery.getByRole('link')).toHaveCount(6);
+    await gallery.getByRole('button', { name: 'Show fewer' }).click();
+    await expect(gallery.getByRole('link')).toHaveCount(5);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+    test(`guards account avatar requests at ${viewport.width}px`, async ({ page, baseURL }) => {
+        await page.setViewportSize(viewport);
+        const bad = 'https://unapproved.example/legacy-avatar.png';
+        const good = 'https://allplays.ai/img/avatar-test.png';
+        const unexpected = [];
+        const approved = [];
+        await page.route(bad, async (route) => {
+            unexpected.push(route.request().url());
+            await route.abort();
+        });
+        await page.route(good, async (route) => {
+            approved.push(await route.request().allHeaders());
+            await route.fulfill({
+                contentType: 'image/svg+xml',
+                body: '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>'
+            });
+        });
+        await mockHomePlayerModules(page, { avatarUrls: { friend: bad, suggestion: good, profile: bad } });
+        await page.goto(appUrl(baseURL, '/home?section=friends'));
+        const friendAvatar = page.getByRole('link', { name: "View Jamie Friend's profile", exact: true });
+        await waitForHomeRoute(page, friendAvatar);
+        await expect(friendAvatar.getByText('JF')).toBeVisible();
+        await expect(friendAvatar.locator('img')).toHaveCount(0);
+        const suggestion = page.locator(`img[src="${good}"]`);
+        await suggestion.scrollIntoViewIfNeeded();
+        await expect(suggestion).toHaveAttribute('referrerpolicy', 'no-referrer');
+        await expect.poll(() => approved.length).toBeGreaterThan(0);
+        expect(approved[0]).not.toHaveProperty('referer');
+
+        await friendAvatar.click();
+        await expect(page.getByRole('heading', { name: 'Jamie Friend' })).toBeVisible();
+        await expect(page.getByText('JF', { exact: true })).toBeVisible();
+        await expect(page.locator(`img[src="${bad}"]`)).toHaveCount(0);
+        expect(unexpected).toEqual([]);
+    });
+}

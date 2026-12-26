@@ -8,6 +8,7 @@ const {
   isPublicProjectionItemAfterCursor,
   serializePublicGame
 } = require('../public-team-api-core.cjs');
+const { createBatchedDocumentReader } = require('../public-read-efficiency-core.cjs');
 
 const source = readFileSync(join(__dirname, '..', 'index.js'), 'utf8');
 const firestoreIndexes = JSON.parse(readFileSync(join(__dirname, '..', '..', 'firestore.indexes.json'), 'utf8'));
@@ -30,6 +31,7 @@ function loadPublicTeamDataAccess(firestore) {
     'isPublicProjectionItemAfterCursor',
     'serializePublicGame',
     'loadServerReplayProjection',
+    'createBatchedDocumentReader',
     implementation
   )(
     firestore,
@@ -37,7 +39,8 @@ function loadPublicTeamDataAccess(firestore) {
     normalizeTeamId,
     isPublicProjectionItemAfterCursor,
     serializePublicGame,
-    async (game) => game
+    async (game) => game,
+    createBatchedDocumentReader
   );
 }
 
@@ -322,9 +325,12 @@ test('public team handlers define public cache, CORS, method, and rate-limit beh
 });
 
 test('listPublicTeams uses limited indexed ranges for search and preserves bounded browse', () => {
-  const start = source.indexOf('exports.listPublicTeams = functions');
-  const end = source.indexOf('exports.getPublicTeamGamesProjection', start);
-  const handlerSource = source.slice(start, end);
+  assert.match(source, /exports\.listPublicTeams = functions\.https\.onCall\(listPublicTeams\)/);
+  const discovery = readFileSync(join(__dirname, '..', 'team-discovery-core.cjs'), 'utf8');
+  const handlerSource = discovery.slice(
+    discovery.indexOf('async function listPublicTeamsHandler('),
+    discovery.indexOf('return listPublicTeamsHandler;')
+  );
 
   assert.match(handlerSource, /searchDatastorePublicTeamPage\(loadSearchPage/);
   assert.match(handlerSource, /query = query\.where\(strategy\.stateField, '==', strategy\.state\)/);
@@ -439,4 +445,10 @@ test('public game projections load opponent stat keys from authoritative tracker
 
   assert.deepEqual(new Set(keysByGame.get('game-1')), new Set(['pts', 'custom_wins']));
   assert.equal(keysByGame.has('game-without-config'), false);
+});
+
+test('checks that the team is still public before using cached games', () => {
+  const handler = source.slice(source.indexOf('exports.getPublicTeamGamesProjection'));
+  const check = handler.indexOf('await getStrictPublicTeam(teamId)');
+  assert.ok(check > 0 && check < handler.indexOf('loadCachedPublicTeamGames('));
 });

@@ -1,3 +1,4 @@
+import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import {
     db,
@@ -129,7 +130,7 @@ import {
 import {
     FRIEND_INVITE_TYPE,
     buildFriendInviteAccessCodeData
-} from './friend-invite.js?v=1';
+} from './friend-invite.js?v=2';
 import { commitCertificateDefaults } from './certificates/persistence.js?v=9';
 
 export async function normalizeParentScopeLinks(parentLinks = []) {
@@ -256,7 +257,7 @@ import {
     loadVolunteerScreeningTargetRegistrations
 } from './volunteer-screening-access.js?v=2';
 import { buildTournamentGroupOverrideKey, buildTournamentPoolOverrideKey, matchesTournamentStandingsGroup } from './tournament-standings.js?v=4';
-import { buildBulkDeleteUpdates, buildMoveUpdates, buildReorderUpdates, isSafeTeamMediaUrl, isSupportedTeamMediaDocument, isSupportedTeamMediaImage, normalizeTeamMediaFolderDraft, normalizeTeamMediaVideoDraft, normalizeAlbumVisibility, sortByMediaOrder } from './team-media-utils.js?v=44340';
+import { buildBulkDeleteUpdates, buildMoveUpdates, buildReorderUpdates, isSafeTeamMediaUrl, isSupportedTeamMediaDocument, isSupportedTeamMediaImage, normalizeTeamMediaFolderDraft, normalizeTeamMediaVideoDraft, normalizeAlbumVisibility, sortByMediaOrder } from './team-media-utils.js?v=44341';
 import { getApp } from './vendor/firebase-app.js';
 import {
     computeOfficiatingCoverageStatus,
@@ -620,7 +621,6 @@ export async function uploadUserPhoto(file, uid = '', options = {}) {
         contentType: file.type || 'application/octet-stream'
     });
     const downloadURL = await getDownloadUrlOrDeleteUpload(snapshot.ref);
-    console.log('User photo URL:', downloadURL);
 
     return { url: downloadURL, path };
 }
@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443393'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443398'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -1134,17 +1134,23 @@ export async function getTeams(options = {}) {
     return filterTeamsByActive(teams, includeInactive);
 }
 
+function isPublicProjectionTransportFallbackError(error) {
+    const code = String(error?.code || '').toLowerCase();
+    return (
+        code === 'functions/internal'
+        || code === 'internal'
+        || code === 'functions/unavailable'
+        || code === 'unavailable'
+        || code === 'functions/unknown'
+        || code === 'unknown'
+        || code === 'functions/deadline-exceeded'
+        || code === 'deadline-exceeded'
+    );
+}
+
 export async function getTeam(teamId, options = {}) {
     const includeInactive = !!options.includeInactive;
-    const docRef = doc(db, "teams", teamId);
-    try {
-        const docSnap = await getDoc(docRef);
-        if (!docSnap.exists()) return null;
-        const team = { id: docSnap.id, ...docSnap.data() };
-        if (!includeInactive && !isTeamActive(team)) return null;
-        return team;
-    } catch (error) {
-        if (!isPermissionDeniedError(error)) throw error;
+    const readPublicProfile = async () => {
         const callable = httpsCallable(functions, 'getPublicTeamProfile');
         try {
             const response = await callable({ teamId });
@@ -1157,6 +1163,29 @@ export async function getTeam(teamId, options = {}) {
             }
             throw projectionError;
         }
+    };
+    let preferredProjectionError = null;
+    if (options?.preferPublicProjection === true) {
+        try {
+            return await readPublicProfile();
+        } catch (projectionError) {
+            if (!isPublicProjectionTransportFallbackError(projectionError)) {
+                throw projectionError;
+            }
+            preferredProjectionError = projectionError;
+        }
+    }
+    const docRef = doc(db, "teams", teamId);
+    try {
+        const docSnap = await getDoc(docRef);
+        if (!docSnap.exists()) return null;
+        const team = { id: docSnap.id, ...docSnap.data() };
+        if (!includeInactive && !isTeamActive(team)) return null;
+        return team;
+    } catch (error) {
+        if (!isPermissionDeniedError(error)) throw error;
+        if (preferredProjectionError) throw preferredProjectionError;
+        return readPublicProfile();
     }
 }
 
@@ -2110,7 +2139,7 @@ async function buildPublicUserProfilePresentationPayload(userData = {}) {
     return {
         displayName: displayName || null,
         fullName: fullName || null,
-        photoUrl: compactPublicProfileString(userData.photoUrl) || null,
+        photoUrl: resolveSafeProfilePhotoWriteUrl(userData.photoUrl) || null,
         updatedAt: Timestamp.now()
     };
 }
@@ -2148,8 +2177,14 @@ async function syncPublicUserProfile(userId, userData = null) {
 
 export async function updateUserProfile(userId, profile) {
     const docRef = doc(db, "users", userId);
-    profile.updatedAt = Timestamp.now();
-    await setDoc(docRef, profile, { merge: true });
+    const payload = { ...profile, updatedAt: Timestamp.now() };
+    if (Object.prototype.hasOwnProperty.call(profile, 'photoUrl')) {
+        payload.photoUrl = resolveSafeProfilePhotoWriteUrl(profile.photoUrl) || null;
+    }
+    if (payload.photoPath && !payload.photoUrl) {
+        throw new Error('Profile photo URL is invalid. Please try uploading again.');
+    }
+    await setDoc(docRef, payload, { merge: true });
     await syncPublicUserProfile(userId);
 }
 
@@ -4556,6 +4591,17 @@ export async function getGames(teamId, options = {}) {
     const requireCompleteSharedGames = options?.requireCompleteSharedGames === true;
     const tournamentGroups = normalizeTournamentStandingsGroups(options);
     const hasTournamentGroup = tournamentGroups.length > 0;
+    let preferredProjectionError = null;
+    if (options?.preferPublicProjection === true && !hasTournamentGroup && !requireCompleteSharedGames) {
+        try {
+            return await getPublicGamesProjection(teamId, options);
+        } catch (projectionError) {
+            if (!isPublicProjectionTransportFallbackError(projectionError)) {
+                throw projectionError;
+            }
+            preferredProjectionError = projectionError;
+        }
+    }
     const gamesRef = getTeamGameCollectionRef(teamId);
     let teamGames = [];
     const rangeConstraints = [];
@@ -4591,6 +4637,7 @@ export async function getGames(teamId, options = {}) {
     } catch (error) {
         if (requireCompleteSharedGames && isGameInventoryCacheOnlyError(error)) throw error;
         if (isPermissionDeniedError(error)) {
+            if (preferredProjectionError) throw preferredProjectionError;
             return getPublicGamesProjection(teamId, options);
         }
         // Tournament group equality queries use single fields and need no
@@ -4732,12 +4779,24 @@ export async function getAggregatedStatsDocumentForPlayer(teamId, gameId, player
 }
 
 export async function getGame(teamId, gameId, options = {}) {
+    let preferredProjectionError = null;
+    if (options?.preferPublicProjection === true) {
+        try {
+            return await getPublicGameProjection(teamId, gameId);
+        } catch (projectionError) {
+            if (!isPublicProjectionTransportFallbackError(projectionError)) {
+                throw projectionError;
+            }
+            preferredProjectionError = projectionError;
+        }
+    }
     const docRef = getGameDocRef(teamId, gameId);
     let docSnap;
     try {
         docSnap = await getDoc(docRef);
     } catch (error) {
         if (isPermissionDeniedError(error)) {
+            if (preferredProjectionError) throw preferredProjectionError;
             return getPublicGameProjection(teamId, gameId);
         }
         throw error;
@@ -9184,18 +9243,29 @@ export function subscribeLiveEvents(teamId, gameId, callback, onError) {
 /**
  * Get all live events (for replay)
  */
-export async function getLiveEvents(teamId, gameId) {
+export async function getLiveEvents(teamId, gameId, { completed = false } = {}) {
     const eventsRef = getGameSubcollectionRef(teamId, gameId, 'liveEvents');
     const events = [];
     let cursor = null;
     // Active games permit at most 20 events per read, including manager reads.
+    // Rules lift that bound once a game is completed, so callers that know the
+    // game is over can avoid one sequential round trip per 20 events.
+    let pageSize = completed ? 1000 : 20;
     // Use the document cursor so events sharing a timestamp are not skipped.
     while (true) {
-        const constraints = [orderBy('createdAt', 'asc'), limit(20)];
+        const constraints = [orderBy('createdAt', 'asc'), limit(pageSize)];
         if (cursor) constraints.push(startAfter(cursor));
-        const snapshot = await getDocs(query(eventsRef, ...constraints));
+        let snapshot;
+        try {
+            snapshot = await getDocs(query(eventsRef, ...constraints));
+        } catch (error) {
+            // The caller's game may be stale, for example after a reopen.
+            if (pageSize === 20 || !isPermissionDeniedError(error)) throw error;
+            pageSize = 20;
+            continue;
+        }
         events.push(...snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() })));
-        if (snapshot.docs.length < 20) return events;
+        if (snapshot.docs.length < pageSize) return events;
         cursor = snapshot.docs[snapshot.docs.length - 1];
     }
 }

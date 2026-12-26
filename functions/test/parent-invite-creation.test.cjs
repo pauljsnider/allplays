@@ -2,7 +2,11 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createParentInviteHandler } = require('../parent-invite-creation-core.cjs');
+const {
+  PARENT_INVITE_RECIPIENT_MAX_INVITES,
+  PARENT_INVITE_SENDER_MAX_INVITES,
+  createParentInviteHandler
+} = require('../parent-invite-creation-core.cjs');
 const { createInviteEmailOnCreateHandler } = require('../invite-email-trigger-core.cjs');
 
 class TestHttpsError extends Error {
@@ -119,6 +123,7 @@ function createHarness({
   initialDocs = {},
   createInviteCode = () => 'PARENT12',
   senderMaxInvites = 10,
+  globalSenderMaxInvites,
   recipientMaxInvites = 3
 } = {}) {
   let nowMillis = NOW_MILLIS;
@@ -145,6 +150,7 @@ function createHarness({
     HttpsError: TestHttpsError,
     createInviteCode,
     senderMaxInvites,
+    globalSenderMaxInvites,
     recipientMaxInvites,
     ...overrides
   });
@@ -182,6 +188,24 @@ function inviteInput(overrides = {}) {
     relation: 'Guardian',
     ...overrides
   };
+}
+
+for (const [role, uid, email, team] of [
+  ['owner', 'owner-1', 'owner@example.com', { ownerId: 'owner-1' }],
+  ['team admin', 'unrelated-1', 'admin@example.com', { adminEmails: ['admin@example.com'] }],
+  ['legacy owner', 'unrelated-1', 'owner@example.com', { ownerEmail: 'owner@example.com' }]
+]) {
+  test(`rejects a shareable invite from an unverified ${role} without writes`, async () => {
+    const harness = createHarness({ initialDocs: { 'teams/team-1': team } });
+
+    await assert.rejects(
+      harness.handler(inviteInput({ email: '' }), {
+        auth: { uid, token: { email, email_verified: false } }
+      }),
+      (error) => error.code === 'failed-precondition'
+    );
+    assert.deepEqual(harness.writes, []);
+  });
 }
 
 test('rejects unverified managers without persisting invite, limiter, or mail state', async () => {
@@ -264,7 +288,7 @@ test('normalizes the recipient and reuses one active team, player, and recipient
     reused: true
   });
   assert.equal(getDocsWithPrefix(harness.docs, 'accessCodes/').length, 1);
-  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 2);
+  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 3);
 });
 
 test('replays the completed auto-linked outcome for the same operation without quota or mail duplication', async () => {
@@ -404,7 +428,7 @@ test('sender exhaustion creates no access code, mail, or partial recipient reser
   assert.deepEqual([...harness.docs.entries()], before);
   assert.equal(getDocsWithPrefix(harness.docs, 'accessCodes/').length, 1);
   assert.equal(getDocsWithPrefix(harness.docs, 'mail/').length, 0);
-  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 2);
+  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 3);
 });
 
 test('normalized-recipient exhaustion creates no access code, mail, or partial sender reservation', async () => {
@@ -428,7 +452,7 @@ test('normalized-recipient exhaustion creates no access code, mail, or partial s
   assert.deepEqual([...harness.docs.entries()], before);
   assert.equal(getDocsWithPrefix(harness.docs, 'accessCodes/').length, 1);
   assert.equal(getDocsWithPrefix(harness.docs, 'mail/').length, 0);
-  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 2);
+  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 3);
 });
 
 test('one callable creation triggers one initial mail while reuse and rejection add nothing', async () => {
@@ -505,6 +529,129 @@ test('manual share invites remain bounded and reusable without creating mail', a
   assert.equal(first.created, true);
   assert.equal(repeated.reused, true);
   assert.equal(getDocsWithPrefix(harness.docs, 'accessCodes/').length, 1);
-  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 1);
+  assert.equal(getDocsWithPrefix(harness.docs, 'parentInviteRateLimits/').length, 2);
   assert.equal(getDocsWithPrefix(harness.docs, 'mail/').length, 0);
+});
+
+function createDefaultLimitHarness(initialDocs) {
+  let counter = 0;
+  const harness = createHarness({
+    initialDocs,
+    createInviteCode: () => `C${String(counter++).padStart(7, '0')}`
+  });
+  // Production defaults: no sender/recipient overrides.
+  return { ...harness, handler: harness.createHandler({ senderMaxInvites: undefined, recipientMaxInvites: undefined }) };
+}
+
+test('default limits let one coach invite two contacts for every player on a 20-player roster', async () => {
+  const players = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [
+    `teams/team-1/players/roster-${index}`,
+    { name: `Player ${index}`, number: String(index) }
+  ]));
+  const harness = createDefaultLimitHarness(players);
+
+  for (let index = 0; index < 20; index += 1) {
+    for (const contact of ['a', 'b']) {
+      const result = await harness.handler(
+        inviteInput({ playerId: `roster-${index}`, email: `family${index}${contact}@example.com` }),
+        harness.ownerContext
+      );
+      assert.equal(result.created, true);
+    }
+  }
+
+  assert.equal(getDocsWithPrefix(harness.docs, 'accessCodes/').length, 40);
+  assert.equal(PARENT_INVITE_SENDER_MAX_INVITES, 40);
+  await assert.rejects(
+    harness.handler(inviteInput(), harness.ownerContext),
+    { code: 'resource-exhausted' }
+  );
+});
+
+test('default limits let one family email be invited for several children on the same day', async () => {
+  const harness = createDefaultLimitHarness({
+    'teams/team-1/players/player-3': { name: 'Jo', number: '10' },
+    'teams/team-1/players/player-4': { name: 'Max', number: '11' },
+    'teams/team-1/players/player-5': { name: 'Lee', number: '12' },
+    'teams/team-1/players/player-6': { name: 'Kit', number: '13' }
+  });
+
+  for (const playerId of ['player-1', 'player-2', 'player-3', 'player-4', 'player-5']) {
+    const result = await harness.handler(inviteInput({ playerId }), harness.ownerContext);
+    assert.equal(result.created, true);
+  }
+  assert.equal(PARENT_INVITE_RECIPIENT_MAX_INVITES, 5);
+  await assert.rejects(
+    harness.handler(inviteInput({ playerId: 'player-6' }), harness.ownerContext),
+    { code: 'resource-exhausted' }
+  );
+});
+
+test('the sender budget is counted per team', async () => {
+  const codes = ['TEAMONE1', 'TEAMTWO2', 'TEAMONE3'];
+  const harness = createHarness({
+    createInviteCode: () => codes.shift(),
+    senderMaxInvites: 1,
+    globalSenderMaxInvites: 3,
+    recipientMaxInvites: 10,
+    initialDocs: {
+      'teams/team-2': { name: 'Lions', ownerId: 'owner-1', adminEmails: [] },
+      'teams/team-2/players/player-9': { name: 'Kit', number: '4' }
+    }
+  });
+
+  await harness.handler(inviteInput({ email: 'first@example.com' }), harness.ownerContext);
+  const otherTeam = await harness.handler(
+    inviteInput({ teamId: 'team-2', playerId: 'player-9', email: 'second@example.com' }),
+    harness.ownerContext
+  );
+  assert.equal(otherTeam.created, true);
+
+  await assert.rejects(
+    harness.handler(inviteInput({ playerId: 'player-2', email: 'third@example.com' }), harness.ownerContext),
+    (error) => error.code === 'resource-exhausted'
+  );
+});
+
+test('two full team budgets exhaust the same sender across teams without partial writes', async () => {
+  const harness = createDefaultLimitHarness({
+    'teams/team-2': { ownerId: 'owner-1' },
+    'teams/team-2/players/player-1': { name: 'Kit' },
+    'teams/team-3': { ownerId: 'owner-1' },
+    'teams/team-3/players/player-1': { name: 'Jo' }
+  });
+  for (const teamId of ['team-1', 'team-2']) {
+    for (let i = 0; i < 40; i += 1) {
+      const input = inviteInput({ teamId, email: `family${i}@example.com` });
+      assert.equal((await harness.handler(input, harness.ownerContext)).created, true);
+    }
+  }
+
+  const before = clone([...harness.docs.entries()]);
+  const third = inviteInput({ teamId: 'team-3' });
+  await assert.rejects(harness.handler(third, harness.ownerContext), {
+    code: 'resource-exhausted',
+    details: { retryAfterSeconds: 86400 }
+  });
+  const retry = await harness.handler(inviteInput({ email: 'family0@example.com' }), harness.ownerContext);
+  assert.equal(retry.reused, true);
+  assert.deepEqual([...harness.docs.entries()], before);
+
+  harness.setNowMillis(NOW_MILLIS + 86400000);
+  assert.equal((await harness.handler(third, harness.ownerContext)).created, true);
+});
+
+test('an existing sender override still limits new invites across teams', async () => {
+  const harness = createHarness({
+    senderMaxInvites: '1',
+    initialDocs: {
+      'teams/team-2': { ownerId: 'owner-1' },
+      'teams/team-2/players/player-1': { name: 'Kit' }
+    }
+  });
+  await harness.handler(inviteInput(), harness.ownerContext);
+  await assert.rejects(
+    harness.handler(inviteInput({ teamId: 'team-2' }), harness.ownerContext),
+    { code: 'resource-exhausted' }
+  );
 });

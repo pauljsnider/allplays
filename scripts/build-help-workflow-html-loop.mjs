@@ -195,32 +195,14 @@ function buildRoleBadges(roles) {
         .join(' ');
 }
 
-function primaryTailwindConfig() {
-    return `<script>
-      tailwind.config = {
-        theme: {
-          extend: {
-            colors: {
-              primary: {
-                50: '#eef2ff',
-                100: '#e0e7ff',
-                500: '#6366f1',
-                600: '#4f46e5',
-                700: '#4338ca',
-                800: '#3730a3',
-                900: '#312e81'
-              }
-            }
-          }
-        }
-      }
-    </script>`;
+function legacyTailwindLink() {
+    return '<link rel="stylesheet" href="css/tailwind.generated.css?v=1">';
 }
 
 function standardChromeScript() {
     return `<script type="module">
-      import { checkAuth } from './js/auth.js?v=4433222';
-      import { renderHeader, renderFooter } from './js/utils.js?v=443393';
+      import { checkAuth } from './js/auth.js?v=4433227';
+      import { renderHeader, renderFooter } from './js/utils.js?v=443398';
       renderHeader(document.getElementById('header-container'), null);
       renderFooter(document.getElementById('footer-container'));
       checkAuth((user) => {
@@ -237,9 +219,8 @@ function renderArticle({ title, roles, bodyHtml, summary, readTimeMin }) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>${escapeHtml(title)} - ALL PLAYS Help</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    ${legacyTailwindLink()}
     <link rel="stylesheet" href="css/styles.css">
-    ${primaryTailwindConfig()}
     <style>
       :root {
         --wf-bg: #f8fafc;
@@ -648,9 +629,8 @@ function renderIndex(manifest) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Help Center - Workflows</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    ${legacyTailwindLink()}
     <link rel="stylesheet" href="css/styles.css">
-    ${primaryTailwindConfig()}
     <style>
       :root {
         --wf-bg: #f8fafc;

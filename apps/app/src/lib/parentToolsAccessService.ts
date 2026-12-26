@@ -1,4 +1,14 @@
-import { createParentMembershipRequest, discoverPublicTeams, getPlayers, getTeam, listMyParentMembershipRequests } from './adapters/legacyParentTools';
+import {
+    createParentMembershipRequest,
+    db,
+    discoverPublicTeams,
+    doc,
+    getPlayers,
+    getTeam,
+    listMyParentMembershipRequests,
+    runTransaction
+} from './adapters/legacyParentTools';
+import { firebaseAuth } from './authService';
 import type { AuthUser } from './types';
 
 export type ParentAccessTeam = {
@@ -82,6 +92,36 @@ export async function loadParentAccessTeam(teamId: string): Promise<ParentAccess
 
 export async function submitParentAccessRequest(teamId: string, playerId: string, relation: string) {
     return createParentMembershipRequest(teamId, playerId, relation || 'Parent');
+}
+
+export async function cancelParentAccessRequest(teamId: string, requestId: string, userId?: string | null) {
+    const normalizedTeamId = compactString(teamId);
+    const normalizedRequestId = compactString(requestId);
+    const currentUid = compactString(userId || firebaseAuth?.currentUser?.uid);
+    if (!currentUid) {
+        throw new Error('Sign in to cancel an access request.');
+    }
+    if (!normalizedTeamId || !normalizedRequestId) {
+        throw new Error('Team and access request are required.');
+    }
+
+    const requestRef = doc(db, `teams/${normalizedTeamId}/membershipRequests`, normalizedRequestId);
+    await runTransaction(db, async (transaction: any) => {
+        const snapshot = await transaction.get(requestRef);
+        if (!snapshot?.exists?.()) {
+            throw new Error('Access request not found.');
+        }
+        const data = snapshot.data?.() || {};
+        if (compactString(data.requesterUserId) !== currentUid) {
+            throw new Error('You can only cancel your own access requests.');
+        }
+        if (compactString(data.status).toLowerCase() !== 'pending') {
+            throw new Error('Only pending access requests can be cancelled.');
+        }
+        transaction.delete(requestRef);
+    });
+
+    return { success: true, requestId: normalizedRequestId };
 }
 
 function normalizeAccessTeams(teams: any[]): ParentAccessTeam[] {

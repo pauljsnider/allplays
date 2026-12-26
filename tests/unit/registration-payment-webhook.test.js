@@ -38,6 +38,12 @@ function currentCheckout(overrides = {}) {
 }
 
 describe('registration paid webhook guard', () => {
+    it('detects historical reminder links for scrubbing without importing them into private state', () => {
+        const registration = { paymentReminder: { retryUrl: 'https://example.invalid' } };
+        expect(hasLegacyReadableRegistrationCheckoutState(registration)).toBe(true);
+        expect(buildLegacyReadableRegistrationCheckoutAttempt({ registration })).not.toHaveProperty('paymentRetryUrl');
+    });
+
     it('recognizes and moves every historical readable checkout field while private state wins', () => {
         const registration = {
             checkoutUrl: 'https://checkout.stripe.com/c/pay/legacy',
