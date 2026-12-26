@@ -343,12 +343,13 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'restoreHouseholdAccess', phase: 'cleanup', actor: 'primary' }
     ],
     P28: [
+        { action: 'goto', actor: 'primary', route: /^\/parent-tools\/share/ },
         { action: 'fill', actor: 'primary', target: /^Label, like Grandma or babysitter$/, value: /\{RUN_MARKER\}/ },
-        { action: 'click', actor: 'primary', target: /create share/i },
+        { action: 'click', actor: 'primary', target: /^create share link$/i },
         { action: 'openRunScopedShareLink', actor: 'anonymous', option: 'primary' },
         { actions: ['expectVisible', 'expectText'], actor: 'anonymous', target: /family|shared|privacy/i },
         { actions: ['expectHidden', 'expectNoText'], actor: 'anonymous', target: /private|email|phone|edit/i },
-        { action: 'click', phase: 'cleanup', actor: 'primary', target: /revoke share/i }
+        { action: 'click', phase: 'cleanup', actor: 'primary', target: /^revoke$/i }
     ],
     P29: [
         { action: 'clickAndExpectDownload', actor: 'primary', target: /^Download \.ics$/ },
@@ -426,7 +427,7 @@ const reversibleClickInversePairs = new Map(Object.entries({
     P24: [['send', 'delete message'], ['upload', 'remove attachment']],
     P25: [['send message', 'delete message']],
     P26: [['add friend', 'remove friend'], ['accept', 'remove friend'], ['send', 'delete message']],
-    P28: [['create share', 'revoke share']],
+    P28: [['create share link', 'revoke']],
     P33: [['upload', 'remove media']], P34: [
         ['upload', 'remove image'], ['publish', 'delete post'], ['send', 'delete comment'], ['like', 'unlike'],
         ['reaction', 'unlike'], ['moderate', 'unhide post'], ['hide post', 'unhide post']
@@ -476,7 +477,7 @@ const mutationTargetCapabilities = new Map(Object.entries({
         primary: /^(?:household|invite|email|relation|create invite|send invite|revoke (?:invite|access) for \{LIFECYCLE_EMAIL\})$/i,
         lifecycle: /^(?:invite code|accept invite|continue)$/i
     },
-    P28: { primary: /^(?:label, like grandma or babysitter|create share|revoke share)$/i },
+    P28: { primary: /^(?:label, like grandma or babysitter|create share link|revoke|revoke link)$/i },
     P33: { primary: /^(?:media|photo|image|upload|title|caption|share|remove media|delete media)$/i },
     P34: {
         primary: /^(?:social|post|write one short note|image|photo|upload|reaction|like|unlike|comment|moderate|hide post|unhide post|delete post|delete comment|remove image|send|publish)$/i,

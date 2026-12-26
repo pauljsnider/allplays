@@ -100,7 +100,7 @@ async function locatorFor(page, descriptor, variables, scope = '') {
     const anchor = anchors;
     await expect(anchor).toBeVisible({ timeout: 20_000 });
     const container = anchor.locator(
-        'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid][1]'
+        'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid or (self::section and contains(concat(" ", normalize-space(@class), " "), " app-card "))][1]'
     );
     if (await container.count() !== 1) {
         throw new Error('run-scoped mutation container is unavailable');
@@ -315,21 +315,38 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
         });
     }
 
-    async function clickCleanupTarget(page, target) {
+    async function clickCleanupTarget(page, target, workflowId = '') {
         const acceptDialog = (dialog) => dialog.accept().catch(() => {});
         page.once('dialog', acceptDialog);
         try {
             await target.click();
+            if (workflowId === 'P28') {
+                const confirmRevoke = page.getByRole('button', { name: 'Revoke link', exact: true });
+                if (await confirmRevoke.isVisible({ timeout: 3_000 }).catch(() => false)) {
+                    await confirmRevoke.click();
+                    await expect(confirmRevoke).toBeHidden({ timeout: 20_000 });
+                }
+            }
         } finally {
             page.off('dialog', acceptDialog);
         }
     }
 
     async function assertCleanupClickPersisted(page, target, workflowId) {
-        await expect(target).toBeHidden({ timeout: 20_000 });
+        const assertInactive = async () => {
+            if (workflowId === 'P28') {
+                await expect.poll(
+                    async () => (await target.count()) === 0 || !(await target.isVisible()) || (await target.isDisabled()),
+                    { timeout: 20_000 }
+                ).toBe(true);
+                return;
+            }
+            await expect(target).toBeHidden({ timeout: 20_000 });
+        };
+        await assertInactive();
         await withControlledNavigation(page, () => page.reload({ waitUntil: 'domcontentloaded' }));
         await assertAllowedPage(page, appBaseUrl, workflowId);
-        await expect(target).toBeHidden({ timeout: 20_000 });
+        await assertInactive();
     }
 
     async function countVisibleRestorationTargets(page, email, names) {
@@ -561,7 +578,7 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
         switch (step.action) {
         case 'click':
             await assertClickNavigationAllowed(target, page, appBaseUrl, contract.workflowId);
-            if (phase === 'cleanup') await clickCleanupTarget(page, target);
+            if (phase === 'cleanup') await clickCleanupTarget(page, target, contract.workflowId);
             else if (controlledLifecycleClickWorkflows.has(contract.workflowId)) {
                 await withControlledNavigation(page, async () => {
                     await target.click();

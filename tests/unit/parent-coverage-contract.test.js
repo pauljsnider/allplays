@@ -159,6 +159,7 @@ function validP28Contract() {
         workflowId: 'P28', title: catalog.workflows[27].title, actors: ['primary', 'anonymous'],
         mutatesProduction: true, cleanupRequired: true,
         steps: [
+            { action: 'goto', actor: 'primary', route: '/parent-tools/share' },
             {
                 action: 'fill', actor: 'primary',
                 target: { kind: 'placeholder', name: 'Label, like Grandma or babysitter', exact: true },
@@ -166,7 +167,7 @@ function validP28Contract() {
             },
             {
                 action: 'click', actor: 'primary',
-                target: { kind: 'role', role: 'button', name: 'Create share', exact: true },
+                target: { kind: 'role', role: 'button', name: 'Create share link', exact: true },
                 mutationId: 'family-share', commitMutation: true
             },
             { action: 'openRunScopedShareLink', actor: 'anonymous', option: 'primary' },
@@ -181,7 +182,7 @@ function validP28Contract() {
         ],
         cleanupSteps: [{
             action: 'click', actor: 'primary',
-            target: { kind: 'role', role: 'button', name: 'Revoke share', exact: true },
+            target: { kind: 'role', role: 'button', name: 'Revoke', exact: true },
             mutationId: 'family-share', scope: '{RUN_MARKER}'
         }]
     });
