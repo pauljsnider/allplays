@@ -2134,6 +2134,181 @@ describe('React app messages integration', () => {
         }));
     }, 10000);
 
+    it('keeps the team chat and pending send unchanged when editing Team Email recipients', async () => {
+        const { container } = await renderMessages('/messages/team-1');
+        const composer = container.querySelector('.chat-composer-textarea');
+        await setFieldValue(composer, 'Unsent team update');
+
+        await click(container, 'Team Email');
+        await waitForTeamEmailDialog(container);
+        await click(container, 'Edit audience');
+        await click(container, 'Selected members');
+        const player = await waitForRecipientCheckbox(container, 'Pat');
+        await act(async () => player.click());
+        expect(container.textContent).not.toContain('Direct message · Bears');
+        expect(container.textContent).toContain('Bring both jerseys.');
+        expect(composer.value).toBe('Unsent team update');
+        await click(container, 'Done');
+        expect((await waitForTeamEmailDialog(container)).textContent).toContain('Audience: Pat (#9)');
+        await click(container, 'Close Team Email');
+        await click(container, 'Bears Team Chat');
+        await click(container.querySelector('[aria-label="Conversations"]'), 'Bears Team Chat');
+        if (container.querySelector('[aria-label="Conversations"]')) await click(container, 'Close Conversations');
+        await click(container, 'Open staff actions');
+        expect(container.querySelector('[role="menu"]').textContent).toContain('Current: Full team');
+        await click(container, 'Audience: Full team');
+        expect(container.querySelector('[aria-label="Message audience"] input:checked')).toBeNull();
+        await click(container, 'Close Message audience');
+
+        await click(container, 'Send message');
+        expect(chatMocks.sendTeamChatMessage).toHaveBeenCalledTimes(1);
+        expect(chatMocks.sendTeamChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+            text: 'Unsent team update',
+            selectedConversationId: 'team',
+            selectedRecipientTarget: 'full_team',
+            selectedRecipientIds: []
+        }));
+        expect(chatMocks.sendTeamEmailMessage).not.toHaveBeenCalled();
+        expect(chatMocks.saveTeamEmailDraft).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['staff', 'Staff only', 'Staff only', []],
+        ['direct', 'Coach Jamie (Staff)', 'Direct message · Bears', []],
+        ['team', 'Coach Jamie (Staff), Pat (#9)', 'Coach Jamie (Staff), Pat (#9)', ['user:coach-1', 'player:player-1']]
+    ])('isolates email edits and draft restore from %s chat', async (thread, initialSummary, chatSummary, chatIds) => {
+        chatMocks.loadChatConversations.mockResolvedValue([
+            { id: 'team', type: 'team', name: 'Bears Team Chat', participantIds: [], participantRoles: ['team'] },
+            { id: 'staff', type: 'group', name: 'Staff only', participantIds: ['user-1'], participantRoles: ['staff'] },
+            { id: 'direct', type: 'direct', name: 'Direct conversation', participantIds: ['user-1', 'coach-1'] }
+        ]);
+        chatMocks.loadChatRecipientOptions.mockResolvedValue([
+            { id: 'user:coach-1', name: 'Coach Jamie', detail: 'Staff' },
+            { id: 'player:player-1', name: 'Pat', detail: '#9' },
+            { id: 'player:player-2', name: 'Roster fixture', detail: '#8' }
+        ]);
+        chatMocks.loadTeamEmailDrafts.mockResolvedValue({
+            items: [{ id: 'draft-1', subject: 'Restored email', body: 'Restored message', recipientIds: ['player:player-1'], recipients: [] }],
+            nextCursor: null
+        });
+        const { container } = await renderMessages(`/messages/team-1?conversationId=${thread}`);
+        if (thread === 'team') {
+            await click(container, 'Audience: Full team');
+            await click(container, 'Selected members');
+            for (const name of ['Coach Jamie', 'Pat']) {
+                const checkbox = await waitForRecipientCheckbox(container, name);
+                await act(async () => checkbox.click());
+            }
+            await click(container, 'Done');
+        }
+        const composer = container.querySelector('.chat-composer-textarea');
+        await setFieldValue(composer, 'Unsent thread message');
+        const subscriptions = chatMocks.subscribeToTeamChatMessages.mock.calls.length;
+        await click(container, 'Team Email');
+        const email = await waitForTeamEmailDialog(container);
+        expect(email.textContent).toContain(`Audience: ${initialSummary}`);
+        await click(container, 'Edit audience');
+        await click(container, 'Selected members');
+        for (const checkbox of container.querySelectorAll('[aria-label="Message audience"] input:checked')) {
+            await act(async () => checkbox.click());
+        }
+        const differentPlayer = await waitForRecipientCheckbox(container, 'Roster fixture');
+        await act(async () => differentPlayer.click());
+        await click(container, 'Done');
+        const targeted = await waitForTeamEmailDialog(container);
+        expect(targeted.textContent).toContain('Audience: Roster fixture (#8)');
+        await setFieldValue(targeted.querySelector('input[placeholder="Team update"]'), 'Targeted update');
+        await setFieldValue(targeted.querySelector('textarea'), 'Targeted message');
+        await click(container, 'Send email');
+        expect(chatMocks.sendTeamEmailMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+            targetType: 'individuals', recipientIds: ['player:player-2'], postToTeamChat: false
+        }));
+
+        await click(container, 'Edit audience');
+        await click(container, 'Full team');
+        const full = await waitForTeamEmailDialog(container);
+        expect(full.textContent).toContain('Audience: Full team');
+        const post = full.querySelector('[aria-label="Also post to team chat"]');
+        for (const shouldPost of [true, false]) {
+            if (post.checked !== shouldPost) await act(async () => post.click());
+            await setFieldValue(full.querySelector('input[placeholder="Team update"]'), 'Full update');
+            await setFieldValue(full.querySelector('textarea'), 'Full message');
+            await click(container, 'Send email');
+            expect(chatMocks.sendTeamEmailMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+                targetType: 'full_team', recipientIds: [], postToTeamChat: shouldPost
+            }));
+        }
+
+        await click(container, 'Restored email');
+        expect(full.textContent).toContain('Audience: Pat (#9)');
+        expect(full.querySelector('[aria-label="Also post to team chat"]')).toBeNull();
+        await click(container, 'Save draft');
+        const payload = { subject: 'Restored email', body: 'Restored message', recipientIds: ['player:player-1'] };
+        expect(chatMocks.saveTeamEmailDraft).toHaveBeenCalledWith(expect.objectContaining(payload));
+        expect(chatMocks.sendTeamEmailMessage).toHaveBeenCalledTimes(3);
+        await click(container, 'Send email');
+        expect(chatMocks.sendTeamEmailMessage).toHaveBeenLastCalledWith(expect.objectContaining({
+            ...payload, targetType: 'individuals', postToTeamChat: false
+        }));
+        await click(container, 'Close Team Email');
+        expect(composer.value).toBe('Unsent thread message');
+        expect(container.textContent).toContain('Bring both jerseys.');
+        expect(chatMocks.subscribeToTeamChatMessages).toHaveBeenCalledTimes(subscriptions);
+        await click(container, 'Open staff actions');
+        if (thread === 'team') {
+            expect(container.querySelector('[role="menu"]').textContent).toContain(`Current: ${chatSummary}`);
+        } else {
+            expect(container.textContent).toContain(chatSummary);
+            expect(container.querySelector('[role="menu"]').textContent).not.toContain('Message audience');
+        }
+        await click(container, 'Open staff actions');
+        await click(container, 'Send message');
+        expect(chatMocks.sendTeamChatMessage).toHaveBeenCalledWith(expect.objectContaining({
+            text: 'Unsent thread message', selectedConversationId: thread, selectedRecipientIds: chatIds
+        }));
+    }, 10000);
+
+    it.each([true, false])('waits for direct email recipients on retry (matching options: %s)', async (matching) => {
+        chatMocks.loadChatConversations.mockResolvedValue([
+            { id: 'direct', type: 'direct', name: 'Direct conversation', participantIds: ['user-1', 'coach-1'] }
+        ]);
+        const firstLoad = createDeferred();
+        chatMocks.loadChatRecipientOptions
+            .mockImplementationOnce(() => firstLoad.promise)
+            .mockResolvedValueOnce(matching ? [{ id: 'user:coach-1', name: 'Coach Jamie' }] : []);
+        const { container } = await renderMessages('/messages/team-1?conversationId=direct');
+        await click(container, 'Team Email');
+        await waitForTeamEmailDialog(container);
+        await click(container, 'Edit audience');
+        expect(container.textContent).toContain('Loading recipient options...');
+        expect(buttonByText(container, 'Done').disabled).toBe(true);
+        await act(async () => firstLoad.reject(new Error('Recipient options offline')));
+        await click(container, 'Retry recipient load');
+        if (matching) {
+            expect((await waitForRecipientCheckbox(container, 'Coach Jamie')).checked).toBe(true);
+            await click(container, 'Done');
+        } else {
+            expect(buttonByText(container, 'Done').disabled).toBe(true);
+            await click(container, 'Close Message audience');
+        }
+        const email = await waitForTeamEmailDialog(container);
+        await setFieldValue(email.querySelector('input[placeholder="Team update"]'), 'Direct update');
+        await setFieldValue(email.querySelector('textarea'), 'Direct message');
+        if (matching) {
+            await click(container, 'Send email');
+            expect(chatMocks.sendTeamEmailMessage).toHaveBeenCalledWith(expect.objectContaining({
+                targetType: 'individuals', recipientIds: ['user:coach-1']
+            }));
+        } else {
+            expect(email.textContent).toContain('Choose at least one selected member before saving or sending email.');
+            expect(buttonByText(email, 'Save draft').disabled).toBe(true);
+            expect(buttonByText(email, 'Send email').disabled).toBe(true);
+            expect(chatMocks.sendTeamEmailMessage).not.toHaveBeenCalled();
+            expect(chatMocks.saveTeamEmailDraft).not.toHaveBeenCalled();
+        }
+        expect(chatMocks.subscribeToTeamChatMessages).toHaveBeenCalledTimes(1);
+    }, 10000);
+
     it('shows Team Email only to moderators and queues email with the selected audience', async () => {
         const { container } = await renderMessages('/messages/team-1');
 
@@ -3318,6 +3493,22 @@ describe('React app messages integration', () => {
         await click(container, 'Team Email');
         expect(chatMocks.loadTeamEmailDrafts).toHaveBeenCalledTimes(1);
         expect(chatMocks.loadTeamEmailDrafts).toHaveBeenCalledWith('team-1', { cursor: null });
+        const original = await waitForTeamEmailDialog(container);
+        await setFieldValue(original.querySelector('input[placeholder="Team update"]'), 'Unsent subject');
+        await setFieldValue(original.querySelector('textarea'), 'Unsent email body');
+        await click(container, 'Edit audience');
+        await click(container, 'Selected members');
+        const player = await waitForRecipientCheckbox(container, 'Pat');
+        await act(async () => player.click());
+        await click(container, 'Done');
+        for (let reopen = 0; reopen < 2; reopen++) {
+            await click(container, 'Close Team Email');
+            await click(container, 'Team Email');
+            const email = await waitForTeamEmailDialog(container);
+            expect(email.textContent).toContain('Audience: Pat (#9)');
+            expect(email.querySelector('input[placeholder="Team update"]').value).toBe('Unsent subject');
+            expect(email.querySelector('textarea').value).toBe('Unsent email body');
+        }
         await click(container, 'Close Team Email');
 
         // Switch to team-2 via the inbox pane.
@@ -3331,5 +3522,16 @@ describe('React app messages integration', () => {
         await click(container, 'Team Email');
         expect(chatMocks.loadTeamEmailDrafts).toHaveBeenCalledTimes(2);
         expect(chatMocks.loadTeamEmailDrafts).toHaveBeenLastCalledWith('team-2', { cursor: null });
+        expect((await waitForTeamEmailDialog(container)).textContent).toContain('Audience: Full team');
+        await click(container, 'Close Team Email');
+        await act(async () => {
+            container.querySelector('a[href="/messages/team-1"]').dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+        });
+        await flush();
+        await click(container, 'Team Email');
+        const fresh = await waitForTeamEmailDialog(container);
+        expect(fresh.textContent).toContain('Audience: Full team');
+        expect(fresh.querySelector('input[placeholder="Team update"]').value).toBe('');
+        expect(fresh.querySelector('textarea').value).toBe('');
     });
 });

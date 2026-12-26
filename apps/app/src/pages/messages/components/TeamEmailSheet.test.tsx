@@ -57,17 +57,12 @@ function renderTeamEmailSheet(overrides: Record<string, unknown> = {}) {
     auth,
     teamId: 'team-1',
     profile: {},
-    selectedConversation: null,
-    selectedConversationId: 'team',
-    selectedRecipientTarget: 'full_team' as const,
-    selectedRecipientIds: [] as string[],
+    emailAudienceMetadata: { targetType: 'full_team' as const, recipientIds: [] as string[], targetRole: null },
     recipientOptions: [{ id: 'user:parent-1', name: 'Parent One', email: 'parent@example.com' }],
     recipientOptionsLoading: false,
     recipientOptionsError: null,
     ensureRecipientOptionsLoaded: vi.fn().mockResolvedValue([]),
-    setSelectedRecipientTarget: vi.fn(),
-    setSelectedRecipientIds: vi.fn(),
-    switchConversation: vi.fn(),
+    onAudienceChange: vi.fn(),
     onEditAudience: vi.fn(),
     onClose: vi.fn(),
     ...overrides
@@ -130,8 +125,7 @@ describe('TeamEmailSheet compose-first workflow', () => {
     fireEvent.click(draftButton);
     expect(subject).toHaveValue('Practice reminder');
     expect(message).toHaveValue('Bring shoes and water.');
-    expect(props.setSelectedRecipientTarget).toHaveBeenCalledWith('individuals');
-    expect(props.setSelectedRecipientIds).toHaveBeenCalledWith(['user:parent-1']);
+    expect(props.onAudienceChange).toHaveBeenCalledWith('individuals', ['user:parent-1']);
 
     fireEvent.change(screen.getByLabelText('Saved template'), { target: { value: 'template-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply template' }));
@@ -141,8 +135,7 @@ describe('TeamEmailSheet compose-first workflow', () => {
 
   it('keeps recipient errors and selected-member validation before disabled save/send actions', async () => {
     renderTeamEmailSheet({
-      selectedRecipientTarget: 'individuals',
-      selectedRecipientIds: [],
+      emailAudienceMetadata: { targetType: 'individuals', recipientIds: [], targetRole: null },
       recipientOptionsError: 'Could not load team recipients.'
     });
 
@@ -178,8 +171,7 @@ describe('TeamEmailSheet compose-first workflow', () => {
       <TeamEmailSheet
         {...view.props}
         open
-        selectedRecipientTarget="individuals"
-        selectedRecipientIds={['user:parent-1']}
+        emailAudienceMetadata={{ targetType: 'individuals', recipientIds: ['user:parent-1'], targetRole: null }}
       />
     );
 
@@ -271,8 +263,7 @@ describe('TeamEmailSheet compose-first workflow', () => {
       body: 'Current body'
     });
     renderTeamEmailSheet({
-      selectedRecipientTarget: 'individuals',
-      selectedRecipientIds: ['user:parent-1']
+      emailAudienceMetadata: { targetType: 'individuals', recipientIds: ['user:parent-1'], targetRole: null }
     });
 
     await screen.findByText('Saved drafts');
@@ -336,8 +327,7 @@ describe('TeamEmailSheet compose-first workflow', () => {
 
   it('keeps selected-member email private from full-team chat', async () => {
     renderTeamEmailSheet({
-      selectedRecipientTarget: 'individuals',
-      selectedRecipientIds: ['user:parent-1']
+      emailAudienceMetadata: { targetType: 'individuals', recipientIds: ['user:parent-1'], targetRole: null }
     });
 
     await screen.findByText('Saved drafts');
