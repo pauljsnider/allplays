@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RegistrationDetail } from './RegistrationDetail';
@@ -19,7 +19,9 @@ const parentRegistrationsServiceMocks = vi.hoisted(() => ({
   loadTeamRegistrationQueuePage: vi.fn(),
   loadTeamRegistrationRosterPlayers: vi.fn(),
   rejectTeamRegistrationForApp: vi.fn(),
-  submitOfflineRegistration: vi.fn()
+  submitOfflineRegistration: vi.fn(),
+  loadRegistrationScreeningForApp: vi.fn(),
+  updateRegistrationScreeningForApp: vi.fn()
 }));
 const openPublicUrlMock = vi.hoisted(() => vi.fn());
 
@@ -33,7 +35,11 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-vi.mock('../lib/parentRegistrationsService', () => parentRegistrationsServiceMocks);
+vi.mock('../lib/parentRegistrationsService', () => ({
+  ...parentRegistrationsServiceMocks,
+  VOLUNTEER_SCREENING_STATUSES: ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'],
+  normalizeVolunteerScreeningStatus: (value: string | undefined) => value || 'pending'
+}));
 vi.mock('../lib/publicActions', () => ({
   openPublicUrl: openPublicUrlMock
 }));
@@ -793,5 +799,242 @@ describe('RegistrationDetail payment notice', () => {
     expect(screen.getByText('Alex Applicant')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Wendy Waitlist' })).toBeTruthy();
     expect(parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage).toHaveBeenNthCalledWith(4, 'team-1', 'form-1', { status: 'waitlisted', afterDoc: 'waitlist-cursor-1' });
+  });
+
+  it('displays and updates volunteer screening status and reference while refreshing review state and hiding controls when not required', async () => {
+    parentRegistrationsServiceMocks.loadStaffRegistrationDetail.mockResolvedValue(buildDetail());
+    parentRegistrationsServiceMocks.loadTeamRegistrationRosterPlayers.mockResolvedValue([{ id: 'player-existing', name: 'Existing Player' }]);
+    const screeningReview = buildReview({
+      id: 'review-screened',
+      participantName: 'Volunteer Casey',
+      screeningRequired: true,
+      screeningProvider: 'Sterling Volunteers',
+      screeningStatus: 'cleared',
+      screeningProviderReference: 'SV-100',
+      screeningUpdatedByName: 'Admin Jordan',
+      screeningUpdatedAt: '2026-04-02T15:00:00Z'
+    });
+    const plainReview = buildReview({
+      id: 'review-plain',
+      participantName: 'Player Riley',
+      screeningRequired: false, screeningStatus: 'flagged', screeningProviderReference: 'STALE'
+    });
+    const refreshedScreeningReview = {
+      screeningRequired: true,
+      screeningProvider: 'Sterling Volunteers',
+      screeningStatus: 'flagged',
+      screeningProviderReference: 'SV-200',
+      screeningUpdatedByName: 'Staff Reviewer',
+      screeningUpdatedAt: { toDate: () => new Date('2026-04-03T18:00:00Z') }
+    };
+
+    parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage
+      .mockResolvedValueOnce({ reviews: [plainReview], lastDoc: 'main-cursor', hasMore: true })
+      .mockResolvedValueOnce({ reviews: [], lastDoc: null, hasMore: false })
+      .mockResolvedValueOnce({ reviews: [screeningReview], lastDoc: 'next-cursor', hasMore: true })
+      .mockResolvedValueOnce({ reviews: [], lastDoc: null, hasMore: false });
+    parentRegistrationsServiceMocks.loadRegistrationScreeningForApp
+      .mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValueOnce(refreshedScreeningReview);
+
+    const deferredSave = createDeferred<{ screeningStatus: string; screeningProviderReference: string }>();
+    parentRegistrationsServiceMocks.updateRegistrationScreeningForApp.mockReturnValueOnce(deferredSave.promise);
+
+    renderStaffRegistrationReview();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Volunteer Casey/ }));
+    const merge = screen.getByLabelText('Merge into existing roster player');
+    fireEvent.change(merge, { target: { value: 'player-existing' } });
+    const screeningPanel = await screen.findByTestId('registration-screening-panel');
+    expect(within(screeningPanel).getByText('Provider: Sterling Volunteers')).toBeTruthy();
+    expect(within(screeningPanel).getByText(/Updated by Admin Jordan on Apr 2, 2026/)).toBeTruthy();
+
+    const statusSelect = within(screeningPanel).getByLabelText('Screening status') as HTMLSelectElement;
+    const referenceInput = within(screeningPanel).getByLabelText('Screening provider reference') as HTMLInputElement;
+    expect([...statusSelect.options].map((option) => option.value)).toEqual(['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected']);
+    expect(statusSelect.value).toBe('cleared');
+    expect(referenceInput.value).toBe('SV-100');
+
+    fireEvent.change(statusSelect, { target: { value: 'flagged' } });
+    fireEvent.change(referenceInput, { target: { value: '  SV-200  ' } });
+
+    const saveButton = within(screeningPanel).getByRole('button', { name: 'Save screening' });
+    fireEvent.click(saveButton);
+    // Duplicate click while saving should be ignored.
+    fireEvent.click(within(screeningPanel).getByRole('button', { name: /Saving screening/i }));
+    expect(parentRegistrationsServiceMocks.updateRegistrationScreeningForApp).toHaveBeenCalledTimes(1);
+    expect(parentRegistrationsServiceMocks.updateRegistrationScreeningForApp).toHaveBeenCalledWith(
+      expect.objectContaining({ uid: 'parent-1' }),
+      'team-1',
+      'form-1',
+      'review-screened',
+      {
+        status: 'flagged', providerReference: '  SV-200  ',
+        original: { status: 'cleared', providerReference: 'SV-100', updatedAt: '2026-04-02T15:00:00Z' }
+      }
+    );
+
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Load more' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Player Riley/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Approve application' })).toBeDisabled();
+    deferredSave.resolve({ screeningStatus: 'flagged', screeningProviderReference: 'SV-200' });
+
+    expect(await screen.findByText(/screening was saved, but/)).toBeTruthy();
+    expect(within(screeningPanel).getByRole('button', { name: 'Save screening' })).toBeDisabled();
+    expect(merge).toHaveValue('player-existing');
+    expect(within(screeningPanel).getByText('flagged', { exact: false, selector: 'span' })).toBeTruthy();
+    expect(within(screeningPanel).queryByText(/Updated by Admin Jordan/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Player Riley/ }));
+    expect(screen.queryByTestId('registration-screening-panel')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Volunteer Casey/ }));
+    const reopenedPanel = screen.getByTestId('registration-screening-panel');
+    expect(within(reopenedPanel).getByLabelText('Screening status')).toHaveValue('flagged');
+    expect(within(reopenedPanel).getByLabelText('Screening provider reference')).toHaveValue('SV-200');
+    expect(within(reopenedPanel).getByLabelText('Screening provider reference')).toBeDisabled();
+    const reopenedSave = within(reopenedPanel).getByRole('button', { name: 'Save screening' });
+    expect(reopenedSave).toBeDisabled();
+    fireEvent.click(reopenedSave);
+    expect(parentRegistrationsServiceMocks.updateRegistrationScreeningForApp).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('Merge into existing roster player'), { target: { value: 'player-existing' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading screening details' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Volunteer screening updated.')).toBeTruthy();
+      expect(within(screen.getByTestId('registration-screening-panel')).getByText(/Updated by Staff Reviewer on Apr 3, 2026/)).toBeTruthy();
+    });
+
+    expect(parentRegistrationsServiceMocks.updateRegistrationScreeningForApp).toHaveBeenCalledTimes(1);
+    expect(parentRegistrationsServiceMocks.loadRegistrationScreeningForApp).toHaveBeenCalledTimes(2);
+    expect(parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole('heading', { name: 'Volunteer Casey' })).toBeTruthy();
+    expect(merge).toHaveValue('player-existing');
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => expect(parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage)
+      .toHaveBeenLastCalledWith('team-1', 'form-1', { afterDoc: 'next-cursor' }));
+
+    // Switching to an application that does not require screening hides screening controls.
+    fireEvent.click(screen.getByRole('button', { name: /Player Riley/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Player Riley' })).toBeTruthy();
+      expect(screen.queryByTestId('registration-screening-panel')).toBeNull();
+    });
+  });
+
+  it('refreshes a later-page applicant present in both queues without reloading either queue', async () => {
+    const applicant = buildReview({
+      id: 'review-shared', participantName: 'Fixture Volunteer', status: 'waitlisted',
+      screeningRequired: true, screeningStatus: 'pending', screeningProviderReference: 'REF-1'
+    });
+    parentRegistrationsServiceMocks.loadStaffRegistrationDetail.mockResolvedValue(buildDetail());
+    parentRegistrationsServiceMocks.loadTeamRegistrationRosterPlayers.mockResolvedValue([]);
+    parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage
+      .mockResolvedValueOnce({ reviews: [buildReview()], lastDoc: 'all-1', hasMore: true })
+      .mockResolvedValueOnce({
+        reviews: [buildReview({ id: 'other-waitlist', status: 'waitlisted', participantName: 'Fixture Waitlist' })],
+        lastDoc: 'waitlist-1', hasMore: true
+      })
+      .mockResolvedValueOnce({ reviews: [applicant], lastDoc: 'all-2', hasMore: true })
+      .mockResolvedValueOnce({ reviews: [applicant], lastDoc: 'waitlist-2', hasMore: true })
+      .mockResolvedValue({ reviews: [], lastDoc: null, hasMore: false });
+    parentRegistrationsServiceMocks.loadRegistrationScreeningForApp.mockResolvedValue({
+      screeningRequired: true, screeningStatus: 'pending', screeningProviderReference: ''
+    });
+
+    parentRegistrationsServiceMocks.updateRegistrationScreeningForApp.mockResolvedValueOnce({
+      screeningStatus: 'pending', screeningProviderReference: ''
+    });
+
+    renderStaffRegistrationReview();
+    fireEvent.click(await screen.findByRole('button', { name: 'Load more' }));
+    await screen.findByRole('button', { name: /Fixture Volunteer/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Load more waitlisted applicants' }));
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /Fixture Volunteer/ })).toHaveLength(2));
+    fireEvent.click(screen.getAllByRole('button', { name: /Fixture Volunteer/ })[0]);
+    fireEvent.change(await screen.findByLabelText('Screening provider reference'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save screening' }));
+
+    await screen.findByText('Volunteer screening updated.');
+    expect(parentRegistrationsServiceMocks.updateRegistrationScreeningForApp).toHaveBeenCalledWith(
+      expect.anything(), 'team-1', 'form-1', 'review-shared', {
+        status: 'pending', providerReference: '',
+        original: { status: 'pending', providerReference: 'REF-1', updatedAt: null }
+      }
+    );
+    expect(screen.getByRole('heading', { name: 'Fixture Volunteer' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /Fixture Volunteer/ })).toHaveLength(2);
+    expect(screen.getByLabelText('Screening provider reference')).toHaveValue('');
+    expect(parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage).toHaveBeenCalledTimes(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Load more waitlisted applicants' }));
+    await waitFor(() => expect(parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage)
+      .toHaveBeenLastCalledWith('team-1', 'form-1', { status: 'waitlisted', afterDoc: 'waitlist-2' }));
+  });
+
+  it('ignores an in-flight screening write result after changing teams, even when IDs repeat', async () => {
+    const write = createDeferred<void>();
+    parentRegistrationsServiceMocks.loadStaffRegistrationDetail.mockResolvedValue(buildDetail());
+    parentRegistrationsServiceMocks.loadTeamRegistrationRosterPlayers.mockResolvedValue([]);
+    parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage.mockImplementation(async (teamId, _formId, options) => ({
+      reviews: options?.status ? [] : [buildReview({
+        id: 'same-id', participantName: teamId, screeningRequired: true,
+        screeningStatus: 'pending', screeningProviderReference: teamId
+      })],
+      lastDoc: null, hasMore: false
+    }));
+    parentRegistrationsServiceMocks.updateRegistrationScreeningForApp.mockReturnValue(write.promise);
+
+    renderStaffRegistrationReviewWithRouteSwap();
+    await screen.findByRole('heading', { name: 'team-1' });
+    fireEvent.change(screen.getByLabelText('Screening status'), { target: { value: 'flagged' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save screening' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Swap route' }));
+    await screen.findByRole('heading', { name: 'team-2' });
+    await act(async () => write.resolve());
+
+    expect(screen.getByLabelText('Screening status')).toHaveValue('pending');
+    expect(screen.getByLabelText('Screening provider reference')).toHaveValue('team-2');
+    expect(parentRegistrationsServiceMocks.loadRegistrationScreeningForApp).not.toHaveBeenCalled();
+    expect(screen.queryByText('Volunteer screening updated.')).toBeNull();
+  });
+
+  it.each([
+    'Unable to save screening right now.',
+    'Volunteer screening changed since you opened this application. Use Refresh to review the latest details before saving.'
+  ])('preserves the screening draft when save fails: %s', async (errorMessage) => {
+    parentRegistrationsServiceMocks.loadStaffRegistrationDetail.mockResolvedValue(buildDetail());
+    parentRegistrationsServiceMocks.loadTeamRegistrationRosterPlayers.mockResolvedValue([]);
+    parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage
+      .mockResolvedValueOnce({
+        reviews: [buildReview({
+          id: 'review-screened',
+          participantName: 'Volunteer Casey',
+          screeningRequired: true,
+          screeningProvider: 'Sterling Volunteers',
+          screeningStatus: 'pending',
+          screeningProviderReference: ''
+        })],
+        lastDoc: null,
+        hasMore: false
+      })
+      .mockResolvedValueOnce({ reviews: [], lastDoc: null, hasMore: false });
+    parentRegistrationsServiceMocks.updateRegistrationScreeningForApp.mockRejectedValueOnce(
+      new Error(errorMessage)
+    );
+
+    renderStaffRegistrationReview();
+
+    const screeningPanel = await screen.findByTestId('registration-screening-panel');
+    const statusSelect = within(screeningPanel).getByLabelText('Screening status') as HTMLSelectElement;
+    const referenceInput = within(screeningPanel).getByLabelText('Screening provider reference') as HTMLInputElement;
+
+    fireEvent.change(statusSelect, { target: { value: 'flagged' } });
+    fireEvent.change(referenceInput, { target: { value: 'CASE-99' } });
+    fireEvent.click(within(screeningPanel).getByRole('button', { name: 'Save screening' }));
+
+    expect(await within(screeningPanel).findByText(errorMessage)).toBeTruthy();
+    expect(statusSelect.value).toBe('flagged');
+    expect(referenceInput.value).toBe('CASE-99');
   });
 });

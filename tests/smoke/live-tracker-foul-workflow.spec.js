@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { AUTH_SESSION_CACHE_KEY, buildAuthSessionSnapshot } from '../../js/auth-session-cache.js';
 
 const STORE_KEY = '__liveTrackerSmokeStore';
 const LOCAL_STATE_KEY = 'liveTrackerState:team-1:game-1';
@@ -159,7 +160,21 @@ async function installModuleMocks(page) {
             return null;
         }
 
+        export function getUserProfile() {
+            window.__delayedProfile = new Promise((resolve) => { window.__finishProfile = resolve; });
+            return window.__delayedProfile;
+        }
+        export async function getUserTeams() { return [{ id: 'team-1' }]; }
+        export async function listMyParentMembershipRequests() { return []; }
+        export async function normalizeParentScopeLinks() { return { parentTeamIds: [], parentPlayerKeys: [] }; }
+        export async function updateUserProfile() {}
+        function unused() { throw new Error('Unexpected database call'); }
+        export { unused as validateAccessCode, unused as markAccessCodeAsUsed, unused as redeemParentInvite,
+            unused as redeemHouseholdInvite, unused as redeemCoParentInvite, unused as redeemFriendInvite,
+            unused as rollbackParentInviteRedemption };
+
         export async function getGameDayTeamContext() {
+            window.__trackerStarts = (window.__trackerStarts || 0) + 1;
             return clone(loadStore().team);
         }
 
@@ -272,6 +287,17 @@ async function installModuleMocks(page) {
         }
 
         export const db = {};
+        export const auth = {};
+        export const functions = {};
+        export function onAuthStateChanged(_auth, handler) {
+            void handler({ uid: 'coach-1', email: 'coach@example.com' });
+            return () => {};
+        }
+        function unused() { throw new Error('Unexpected Firebase call'); }
+        export { unused as signInWithEmailAndPassword, unused as createUserWithEmailAndPassword, unused as signOut,
+            unused as GoogleAuthProvider, unused as signInWithPopup, unused as signInWithRedirect,
+            unused as getRedirectResult, unused as isSignInWithEmailLink, unused as signInWithEmailLink,
+            unused as updatePassword, unused as httpsCallable };
 
         export function doc(_db, ...segments) {
             return { path: segments.filter((segment) => segment != null && segment !== '').join('/') };
@@ -484,6 +510,45 @@ async function setConfirmResponses(page, responses) {
 
 test.beforeEach(async ({ page }) => {
     await installModuleMocks(page);
+});
+
+test('a warm session and delayed role change initialize the live tracker once', async ({ page, baseURL }) => {
+    const errors = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript(({ key, snapshot, storeKey, scenario }) => {
+        window.tailwind ??= {};
+        sessionStorage.setItem(key, JSON.stringify(snapshot));
+        localStorage.setItem(storeKey, JSON.stringify(scenario));
+    }, {
+        key: AUTH_SESSION_CACHE_KEY,
+        snapshot: buildAuthSessionSnapshot({
+            uid: 'coach-1', profile: { roles: ['coach'], coachOf: ['team-1'] }, coachOf: ['team-1']
+        }),
+        storeKey: STORE_KEY,
+        scenario: createScenario()
+    });
+    // Exercise the real checkAuth callback and the production tracker entry point.
+    await page.unroute(/\/js\/auth\.js\?v=\d+$/);
+    await page.route(/\/js\/auth-profile-rest\.js\?v=\d+$/, (route) => route.fulfill({
+        contentType: 'application/javascript',
+        body: 'export function loadAuthProfileViaRest() { return window.__delayedProfile; }'
+    }));
+    await page.goto(buildUrl(baseURL, '/live-tracker.html#teamId=team-1&gameId=game-1'), {
+        waitUntil: 'domcontentloaded'
+    });
+    expect(errors).toEqual([]);
+    await page.waitForFunction(() => typeof window.__finishProfile === 'function');
+    const prematureStarts = await page.evaluate(() => window.__trackerStarts || 0);
+    await page.evaluate(() => window.__finishProfile({
+        roles: ['coach', 'parent'], coachOf: ['team-1'], parentOf: [{ teamId: 'team-2', playerId: 'p2' }]
+    }));
+    await expect(page.locator('#score-line')).toHaveText('0 — 0');
+    expect(prematureStarts).toBe(0);
+    await page.locator('#start-stop').click();
+    await page.locator('#live-players button[data-stat="pts"][data-delta="2"]').click();
+    await expect(page.locator('#score-line')).toHaveText('2 — 0');
+    expect(await page.evaluate(() => window.__trackerStarts)).toBe(1);
+    expect(errors).toEqual([]);
 });
 
 test('unlocks basketball scoring at first clock start and keeps it unlocked through a quarter break', async ({ page, baseURL }) => {

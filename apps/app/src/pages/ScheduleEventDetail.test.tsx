@@ -3247,7 +3247,7 @@ describe('ScheduleEventDetail assignments', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Permission denied.');
     expect(screen.getByTestId('event-route')).toHaveTextContent('/schedule/team-1/game-1');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete game permanently' }));
-    await waitFor(() => expect(screen.getByTestId('event-route')).toHaveTextContent(/^\/schedule$/));
+    await waitFor(() => expect(screen.getByTestId('event-route').textContent).toBe('/schedule'));
     expect(screen.getByText('Schedule', { exact: true })).toBeInTheDocument();
   });
 

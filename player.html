@@ -35,28 +35,9 @@
     <link rel="modulepreload" href="./js/firebase.js?v=4433197">
     <link rel="modulepreload" href="./js/vendor/firebase-auth.js">
     <link rel="modulepreload" href="./js/vendor/firebase-firestore.js">
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
     <link rel="stylesheet" href="css/team-banner.css?v=1">
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eef2ff',
-                            100: '#e0e7ff',
-                            500: '#6366f1',
-                            600: '#4f46e5',
-                            700: '#4338ca',
-                            800: '#3730a3',
-                            900: '#312e81'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
   <script type="module" src="/js/telemetry.js?v=4"></script>
 </head>
 
@@ -274,19 +255,19 @@
     </div>
 
     <script type="module">
-        import { playerActions, playerHighlightPreviews, sharePlayerClip } from './js/player-replay.js?v=7';
-        import { renderVideoCards } from './js/video-gallery.js?v=3';
-        import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433220';
+        import { playerActions, playerHighlightPreviews, sharePlayerClip } from './js/player-replay.js?v=9';
+        import { renderVideoCards } from './js/video-gallery.js?v=5';
+        import { getTeam, getGame, getPlayers, getGames, getConfigs, getLiveEvents, updatePlayerProfile, updatePlayerPrivateProfile, getPlayerPrivateProfile, uploadPlayerPhoto, deleteLegacyImageUpload, getUnreadChatCounts, getUserProfile, getRosterFieldDefinitions } from './js/db.js?v=4433222';
         import { collectRosterProfileValues, getRosterProfileValues, normalizeRosterFieldDefinitions, renderRosterProfileFields, validateRosterProfileValues } from './js/roster-profile-fields.js?v=2';
         import { generatePlayerGameInsights } from './js/post-game-insights.js?v=3';
         import { filterPlayingTimeStatEntries, isPlayingTimeExcluded, isPlayingTimeStatKey } from './js/playing-time-visibility.js?v=1';
         import { hasPlayerProfileParticipation, collectPlayerVideoClips } from './js/player-profile-stats.js?v=4';
         import { buildPlayerLeaderboardSnapshot, selectAnalyticsConfig, summarizePlayerTopStats } from './js/stat-leaderboards.js?v=4';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443396';
-        import { checkAuth } from './js/auth.js?v=4433225';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443398';
+        import { checkAuth } from './js/auth.js?v=4433227';
         import { collection, functions, getDocs, doc, getDoc, httpsCallable, query, orderBy } from "./js/firebase.js?v=4433197";
         import { db } from './js/firebase.js?v=4433197';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443371';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443373';
         import { hasFullTeamAccess } from './js/team-access.js?v=44339';
         import { getVisibleRosterFieldValues } from './js/roster-field-privacy.js';
         import { readAccountPremiumEntitlement, renderPremiumGateState } from './js/premium-entitlements.js?v=10';
@@ -294,7 +275,7 @@
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=6';
+        import { cleanPlayByPlayText, formatStatColumnHeader, formatStatLabelForCount, getInitials, renderPlayerTrendChartMarkup } from './js/public-page-ux.js?v=8';
         import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;

@@ -1,4 +1,8 @@
-const { buildRegistrationAppUrl } = require('./app-links-core.cjs');
+const {
+  ALLPLAYS_ORIGIN,
+  buildRegistrationAppUrl,
+  normalizeOrigin
+} = require('./app-links-core.cjs');
 
 const REGISTRATION_PAYMENT_REMINDER_CADENCE_DAYS = 3;
 
@@ -47,16 +51,45 @@ function escapeHtml(value) {
   }[char]));
 }
 
-function sanitizeHttpUrl(value) {
+function sanitizeRegistrationPaymentRetryUrl(
+  value,
+  appUrl = ALLPLAYS_ORIGIN,
+  { teamId = '', formId = '' } = {}
+) {
   const trimmedValue = String(value || '').trim();
-  if (!trimmedValue) {
+  if (!trimmedValue || trimmedValue.length > 2048 || /[\s<>"'`\\\u0000-\u001f\u007f]/.test(trimmedValue)) {
     return '';
   }
   try {
+    const expectedOrigin = normalizeOrigin(appUrl || ALLPLAYS_ORIGIN);
     const parsedUrl = new URL(trimmedValue);
-    return parsedUrl.protocol === 'https:' || parsedUrl.protocol === 'http:'
-      ? parsedUrl.toString()
-      : '';
+    if (!['https:', 'http:'].includes(parsedUrl.protocol)) return '';
+    if (parsedUrl.username || parsedUrl.password) return '';
+    if (parsedUrl.origin !== expectedOrigin) return '';
+    if (parsedUrl.pathname !== '/app/' || parsedUrl.search) return '';
+
+    const rawHash = parsedUrl.hash.replace(/^#/, '');
+    if (!rawHash || rawHash.startsWith('//') || rawHash.includes('\\')) return '';
+    const [hashRoute, hashQuery = ''] = rawHash.split('?', 2);
+    if (hashRoute !== '/registration') return '';
+
+    const params = new URLSearchParams(hashQuery);
+    if (params.get('retryPayment') !== '1') return '';
+    const urlTeamId = String(params.get('teamId') || '').trim();
+    const urlFormId = String(params.get('formId') || '').trim();
+    const capability = String(params.get('publicCheckoutCapability') || '').trim();
+    if (!urlTeamId || !urlFormId || !capability) return '';
+
+    const expectedTeamId = String(teamId || '').trim();
+    const expectedFormId = String(formId || '').trim();
+    if (expectedTeamId && urlTeamId !== expectedTeamId) return '';
+    if (expectedFormId && urlFormId !== expectedFormId) return '';
+
+    // Round-trip through the sole producer to reject duplicate or extra route parameters.
+    const canonical = buildRegistrationPaymentRetryUrl(expectedOrigin, {
+      teamId: urlTeamId, formId: urlFormId, publicCheckoutCapability: capability
+    });
+    return trimmedValue === canonical ? canonical : '';
   } catch (error) {
     return '';
   }
@@ -83,11 +116,14 @@ function buildRegistrationPaymentReminderMessage({
   amountDueCents = 0,
   currency = 'USD',
   retryUrl = '',
+  appUrl = ALLPLAYS_ORIGIN,
+  teamId = '',
+  formId = '',
   reminderLabel = 'We could not process your registration payment.'
 } = {}) {
   const safeProgramName = String(programName || 'your registration').trim() || 'your registration';
   const amountLabel = formatRegistrationReminderAmount(amountDueCents, currency);
-  const safeRetryUrl = sanitizeHttpUrl(retryUrl);
+  const safeRetryUrl = sanitizeRegistrationPaymentRetryUrl(retryUrl, appUrl, { teamId, formId });
   return {
     subject: `Payment reminder: ${safeProgramName}`,
     text: [
@@ -111,6 +147,7 @@ ${safeRetryUrl ? `<p><a href="${escapeHtml(safeRetryUrl)}" style="display:inline
 function buildRegistrationFailedPaymentReminderState({
   registration = {},
   input = {},
+  recipientEmail = '',
   eventId = '',
   appUrl = '',
   queuedAtIso = '',
@@ -125,9 +162,7 @@ function buildRegistrationFailedPaymentReminderState({
     status: 'active',
     cadenceDays,
     reminderCount: 1,
-    recipientEmail: String(
-      registration.guardian?.email || registration.guardian?.guardianEmail || registration.guardian?.parentEmail || ''
-    ).trim().toLowerCase() || null,
+    recipientEmail: String(recipientEmail || '').trim().toLowerCase() || null,
     amountDueCents,
     currency: String(registration.currency || 'USD').trim().toUpperCase() || 'USD',
     retryUrl: buildRegistrationPaymentRetryUrl(appUrl, {
@@ -150,6 +185,19 @@ function buildRegistrationFailedPaymentReminderState({
   };
 }
 
+function getVerifiedRegistrationReminder(registration, checkoutAttempt) {
+  // The registration is only an index for the due query. Historical rows, even
+  // those with a private retry URL, predate this webhook-only delivery record.
+  const reminder = checkoutAttempt.paymentReminder;
+  if (checkoutAttempt.checkoutStatus !== 'payment_failed'
+      || !reminder?.lastEventId || reminder.lastEventId !== checkoutAttempt.stripeEventId
+      || reminder.lastEventId !== registration.paymentReminder?.lastEventId
+      || !reminder.nextReminderAt || reminder.nextReminderAt !== registration.paymentReminder?.nextReminderAt
+      || !Number.isSafeInteger(reminder.reminderCount) || reminder.reminderCount < 0
+      || !reminder.recipientEmail) return null;
+  return reminder;
+}
+
 function shouldStopRegistrationPaymentReminders(registration = {}) {
   const paymentStatus = String(registration.paymentStatus || '').trim().toLowerCase();
   const status = String(registration.status || '').trim().toLowerCase();
@@ -168,5 +216,7 @@ module.exports = {
   buildRegistrationPaymentReminderMessage,
   buildRegistrationPaymentRetryUrl,
   formatRegistrationReminderAmount,
+  getVerifiedRegistrationReminder,
+  sanitizeRegistrationPaymentRetryUrl,
   shouldStopRegistrationPaymentReminders
 };

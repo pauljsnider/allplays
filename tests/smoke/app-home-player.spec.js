@@ -104,7 +104,7 @@ async function waitForTeamsRoute(page, readyLocator) {
     }).toPass({ timeout: 45000 });
 }
 
-async function mockHomePlayerModules(page, { switchableSocialTargets = false, failSocialPost = false, unsafeSocialTarget = false, failHomeAfterPreview = false } = {}) {
+async function mockHomePlayerModules(page, { switchableSocialTargets = false, failSocialPost = false, unsafeSocialTarget = false, failHomeAfterPreview = false, avatarUrls = {} } = {}) {
     await page.route('https://img.example.test/**', async (route) => {
         await route.fulfill({
             status: 200,
@@ -961,7 +961,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                             userId: 'friend-1',
                             name: 'Jamie Friend',
                             email: 'jamie@example.com',
-                            photoUrl: null,
+                            photoUrl: ${JSON.stringify(avatarUrls.friend || null)},
                             sharedTeamIds: ['team-1'],
                             sharedTeamNames: ['Bears'],
                             status: 'accepted',
@@ -973,7 +973,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                             userId: 'friend-2',
                             name: 'Morgan Parent',
                             email: 'morgan@example.com',
-                            photoUrl: null,
+                            photoUrl: ${JSON.stringify(avatarUrls.suggestion || null)},
                             sharedTeamIds: ['team-1'],
                             sharedTeamNames: ['Bears'],
                             status: 'none',
@@ -1025,6 +1025,19 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                         commentCount: 0,
                         viewerHasLiked: false,
                         createdAt: new Date()
+                    };
+                }
+                export async function loadFriendProfile(user, userId) {
+                    return {
+                        userId,
+                        name: 'Jamie Friend',
+                        photoUrl: ${JSON.stringify(avatarUrls.profile || null)},
+                        sharedTeamNames: [],
+                        publicTeams: [],
+                        publicChildren: [],
+                        posts: [],
+                        postsError: null,
+                        isSelf: false
                     };
                 }
                 export async function reactToSocialPost() {}
@@ -2245,3 +2258,42 @@ test('mobile team overview features five scores and expands the remaining videos
     await expect(gallery.getByRole('link')).toHaveCount(5);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+    test(`guards account avatar requests at ${viewport.width}px`, async ({ page, baseURL }) => {
+        await page.setViewportSize(viewport);
+        const bad = 'https://unapproved.example/legacy-avatar.png';
+        const good = 'https://allplays.ai/img/avatar-test.png';
+        const unexpected = [];
+        const approved = [];
+        await page.route(bad, async (route) => {
+            unexpected.push(route.request().url());
+            await route.abort();
+        });
+        await page.route(good, async (route) => {
+            approved.push(await route.request().allHeaders());
+            await route.fulfill({
+                contentType: 'image/svg+xml',
+                body: '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"/>'
+            });
+        });
+        await mockHomePlayerModules(page, { avatarUrls: { friend: bad, suggestion: good, profile: bad } });
+        await page.goto(appUrl(baseURL, '/home?section=friends'));
+        const friendAvatar = page.getByRole('link', { name: "View Jamie Friend's profile", exact: true });
+        await waitForHomeRoute(page, friendAvatar);
+        await expect(friendAvatar.getByText('JF')).toBeVisible();
+        await expect(friendAvatar.locator('img')).toHaveCount(0);
+        const suggestion = page.locator(`img[src="${good}"]`);
+        await suggestion.scrollIntoViewIfNeeded();
+        await expect(suggestion).toHaveAttribute('referrerpolicy', 'no-referrer');
+        await expect.poll(() => approved.length).toBeGreaterThan(0);
+        expect(approved[0]).not.toHaveProperty('referer');
+
+        await friendAvatar.click();
+        await expect(page.getByRole('heading', { name: 'Jamie Friend' })).toBeVisible();
+        await expect(page.getByText('JF', { exact: true })).toBeVisible();
+        await expect(page.locator(`img[src="${bad}"]`)).toHaveCount(0);
+        expect(unexpected).toEqual([]);
+    });
+}
