@@ -1435,7 +1435,7 @@ describe('parent schedule child scope', () => {
     const coachUser = { ...parentUser, roles: ['coach'], coachOf: ['team-a'] };
     const teamA = { id: 'team-a', name: 'Vipers', active: true };
     const teamB = { id: 'team-b', name: 'Bears', active: true };
-    vi.mocked(loadProfileDocument).mockResolvedValue({ coachOf: ['team-a'] });
+    vi.mocked(loadProfileDocument).mockResolvedValue({ displayName: 'Coach' });
     vi.mocked(getGames).mockResolvedValue([]);
     vi.mocked(getPracticeSessions).mockResolvedValue([]);
     const setTeams = (teams: typeof teamA[]) => {
