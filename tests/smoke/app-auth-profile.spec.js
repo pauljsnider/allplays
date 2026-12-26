@@ -11,7 +11,7 @@ test.skip(!appBaseUrl, 'SMOKE_APP_BASE_URL is required for React app smoke tests
 
 const mockAvatarPath = 'profile-photos/users/user-1/profile/avatar.png';
 const mockAvatarUrl = `https://firebasestorage.googleapis.com/v0/b/game-flow-c6311.firebasestorage.app/o/${encodeURIComponent(mockAvatarPath)}?alt=media&token=smoke-test`;
-const mockAvatarBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO9W6l8AAAAASUVORK5CYII=', 'base64');
+const mockAvatarBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQrJgGAAHVASijfq9bAAAAAElFTkSuQmCC', 'base64');
 
 function appUrl(baseURL, hashPath) {
     const url = new URL('/', appBaseUrl || baseURL);

@@ -610,6 +610,10 @@ export async function saveProfileDocument(userId: string, profile: ProfileDocume
   const payload = Object.prototype.hasOwnProperty.call(profile, 'photoUrl')
     ? { ...profile, photoUrl: resolveTrustedAvatarUrl(profile.photoUrl) }
     : profile;
+  // Reject before either writer runs so the caller can roll back the new upload.
+  if (payload.photoPath && !payload.photoUrl) {
+    throw new Error('Profile photo URL is invalid. Please try uploading again.');
+  }
   try {
     await withTimeout(Promise.resolve(updateUserProfile(userId, payload)), 'Profile save', primaryDataTimeoutMs);
   } catch (error) {

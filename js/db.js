@@ -621,7 +621,6 @@ export async function uploadUserPhoto(file, uid = '', options = {}) {
         contentType: file.type || 'application/octet-stream'
     });
     const downloadURL = await getDownloadUrlOrDeleteUpload(snapshot.ref);
-    console.log('User photo URL:', downloadURL);
 
     return { url: downloadURL, path };
 }
@@ -2181,6 +2180,9 @@ export async function updateUserProfile(userId, profile) {
     const payload = { ...profile, updatedAt: Timestamp.now() };
     if (Object.prototype.hasOwnProperty.call(profile, 'photoUrl')) {
         payload.photoUrl = resolveSafeProfilePhotoWriteUrl(profile.photoUrl) || null;
+    }
+    if (payload.photoPath && !payload.photoUrl) {
+        throw new Error('Profile photo URL is invalid. Please try uploading again.');
     }
     await setDoc(docRef, payload, { merge: true });
     await syncPublicUserProfile(userId);

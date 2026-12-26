@@ -317,6 +317,17 @@ describe('public user profile sync', () => {
         expect(harness.callable).toHaveBeenCalledWith({ userId: 'owner-1' });
     });
 
+    it('does not replace the current photo with a path when the uploaded URL fails validation', async () => {
+        const harness = loadPublicUserProfileSyncHarness();
+        const photoPath = 'profile-photos/users/owner-1/avatar.png';
+        for (const photoUrl of ['https://unapproved.example/avatar.png', null, undefined]) {
+            await expect(harness.updateUserProfile('owner-1', { photoUrl, photoPath }))
+                .rejects.toThrow('Profile photo URL');
+        }
+        expect(harness.setDoc).not.toHaveBeenCalled();
+        expect(harness.callable).not.toHaveBeenCalled();
+    });
+
     it('sanitizes legacy public projections and preserves omitted private photo fields', async () => {
         const getUserProfile = vi.fn().mockResolvedValue({ photoUrl: 'https://unapproved.example/avatar.png' });
         const harness = loadPublicUserProfileSyncHarness({ getUserProfile });
