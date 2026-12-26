@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Schedule, getGenericEventDetailPath } from './Schedule';
 import type { ParentScheduleEvent } from '../lib/scheduleLogic';
+import type { ParentScheduleLoadResult } from '../lib/scheduleService';
 import type { AuthState } from '../lib/types';
 
 const scheduleServiceMocks = vi.hoisted(() => ({
@@ -30,8 +31,8 @@ const appDataCacheMocks = vi.hoisted(() => ({
   getParentScheduleSummaryCacheKey: vi.fn(() => 'parent-schedule:test-user'),
   loadCachedAppData: vi.fn(async (
     _key: string,
-    loader: () => Promise<unknown>,
-    _options?: { force?: boolean; shouldCache?: (value: { isPartial?: boolean }) => boolean }
+    loader: () => Promise<ParentScheduleLoadResult>,
+    _options?: { ttlMs?: number; force?: boolean; shouldCache?: (value: ParentScheduleLoadResult) => boolean }
   ) => loader())
 }));
 
@@ -285,7 +286,7 @@ describe('Schedule', () => {
     appDataCacheMocks.getCachedAppData.mockReturnValue(null);
     appDataCacheMocks.loadCachedAppData.mockImplementation(async (
       _key: string,
-      loader: () => Promise<unknown>
+      loader: () => Promise<ParentScheduleLoadResult>
     ) => loader());
     scheduleServiceMocks.loadParentScheduleScope.mockResolvedValue({
       profile: {},

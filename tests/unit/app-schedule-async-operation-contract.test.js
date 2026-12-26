@@ -39,7 +39,8 @@ describe('Schedule async operation contract', () => {
         expect(refreshScheduleSource).toContain("getScheduleLoadErrorMessage(toAppServiceError(loadError, 'Unable to load schedule.'), hasExistingSchedule)");
         expect(refreshScheduleSource).toContain("const mappedError = toAppServiceError(loadError, 'Unable to load schedule.');");
         expect(refreshScheduleSource).toContain('if (!hasExistingSchedule) {');
-        expect(refreshScheduleSource).toContain('applyScheduleResult({ children: [], events: [] });');
+        expect(refreshScheduleSource).toContain("const fallback = mappedError.type === 'network'");
+        expect(refreshScheduleSource).toContain('applyScheduleResult(fallback ? reconcileScope(fallback) : { children: [], events: [] });');
         expect(refreshScheduleSource).toContain('setLoadedScheduleUserId(auth.user?.uid || null);');
     });
 
