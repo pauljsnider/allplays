@@ -1492,7 +1492,7 @@ describe('parent schedule child scope', () => {
     vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({ teams, isPartial: false });
     vi.mocked(getTeam).mockResolvedValue({ id: 'team-b', name: 'Bears', active: true });
     vi.mocked(getDoc).mockImplementation(async (ref: { path: string }) =>
-      playerSnapshot(ref.path.split('/').at(-1)!, { name: 'Linked child', active: true }));
+      playerSnapshot(ref.path.slice(ref.path.lastIndexOf('/') + 1), { name: 'Linked child', active: true }));
     vi.mocked(getGames).mockResolvedValue([]);
     vi.mocked(getPracticeSessions).mockResolvedValue([]);
     const cacheKey = cache.getParentScheduleSummaryCacheKey(user.uid);
