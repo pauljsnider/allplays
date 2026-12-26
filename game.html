@@ -476,15 +476,15 @@
     <script type="module">
         import { getTeamScorePair } from './js/season-record.js';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
-        import { getTeam, getDelegatedTeamContext, getGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGame, setCompletedGameTeamStats } from './js/db.js?v=4433221';
+        import { getTeam, getDelegatedTeamContext, getGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGame, setCompletedGameTeamStats } from './js/db.js?v=4433222';
         import { generateGameInsights } from './js/post-game-insights.js?v=3';
         import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443397';
-        import { checkAuth } from './js/auth.js?v=4433226';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443398';
+        import { checkAuth } from './js/auth.js?v=4433227';
         import { collection, deleteField, doc, functions, getDocs, httpsCallable, query, orderBy, runTransaction } from "./js/firebase.js?v=4433197";
         import { db } from './js/firebase.js?v=4433197';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443372';
-        import { resolveLiveStatConfig } from './js/live-game-state.js?v=69';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443373';
+        import { resolveLiveStatConfig } from './js/live-game-state.js?v=70';
         import { splitPlayerStatsByVisibility } from './js/stat-leaderboards.js?v=4';
         import { formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns } from './js/game-report-stats.js?v=8';
         import { normalizeStatKey, resolvePostGameStatFields, resolvePostGameTeamStatFields, resolvePostGameEditorDidNotPlay, buildCompletedGamePlayerStatsPayload, buildCompletedGameTeamStatsPayload, getPostGameEditorNextIndex } from './js/post-game-stat-editor.js?v=11';

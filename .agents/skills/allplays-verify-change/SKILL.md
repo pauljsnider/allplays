@@ -28,7 +28,10 @@ ALL PLAYS has no repository-wide numeric coverage threshold; green runs do not p
 | `.github/workflows/` or `scripts/` | YAML/shell syntax + referenced script tests + permissions/trust review |
 | Agent instructions or skills (`AGENTS.md`, `.agents/`, `.claude/`) | `npx vitest run tests/unit/agent-skills.test.js tests/unit/agent-guidance.test.js tests/unit/agent-regression-guidance.test.js` |
 | Persisted fields | Trace changed writes through adapters to the final saved data; mocks can hide defaults or overwrites. |
+| Positive read fixtures | For current data, trace the real writer and seed required related records. Keep the assertions and test missing records separately; check supported legacy formats before treating an omission as invalid. |
+| Reads of editable published data | Publish to A, save a draft for B without publishing, then republish. Before and after republishing, check draft, live and historical results separately with and without recipient filters. |
 | Bounded lists | Verify a fully populated valid list saves at the limit and fails with one extra item. Use the emulator when rules enforce the limit. |
+| Navigation tests | Wait for the exact destination route or a destination-only marker before checking text shared with the outgoing page. Keep both denial and destination assertions. |
 | Any bug fix | A regression test that **fails before the fix** and **passes after** |
 
 ## Step-by-Step Verification Workflow

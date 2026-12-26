@@ -41,6 +41,10 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+The public live overlay treats displayed times of six hours or more as
+unavailable without changing clock anchors or shared clock calculations.
+The ceiling only affects the live scoreboard, not completed games, demo, or replay.
+
 Firebase Auth, Firestore, and scheduled Functions provide event-driven
 background work for notifications, email, cleanup, and synchronization. No
 independent application message queue or worker service was found.
@@ -86,6 +90,8 @@ it must not become an application-data bypass.
 | Stable aggregate CI job | `mobile-build.yml`, `preview-smoke.yml` | Give branch protection one context despite path-filtered subjobs |
 | Build-then-trust handoff | preview and production workflow pairs | Keep PR code credential-free and bind deployment to verified input |
 | Exact-head controller handoff | `docs/landing-process.md`, `AGENTS.md` | Prevent concurrent producer/remediator/merger writes |
+
+Private web team-detail recovery verifies the current Firebase session and exact team, then reads every roster page before building the model. Recovery reads and hydrated contacts bypass the shared team-detail caches.
 
 ## 5) Deployment and Trust Flow
 

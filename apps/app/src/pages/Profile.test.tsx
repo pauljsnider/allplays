@@ -45,7 +45,7 @@ const profilePhotoServiceMocks = vi.hoisted(() => ({
   deleteProfilePhoto: vi.fn(async () => undefined),
   normalizeProfilePhoto: vi.fn(async (file: File) => file),
   uploadProfilePhoto: vi.fn(async () => ({
-    url: 'https://example.test/profile-photo.jpg',
+    url: 'https://allplays.ai/profile-photo.jpg',
     path: 'profile-photos/users/user-1/new.jpg'
   }))
 }));
@@ -212,7 +212,7 @@ describe('Profile', () => {
     profileServiceMocks.saveProfileDocument.mockResolvedValue(undefined);
     profilePhotoServiceMocks.normalizeProfilePhoto.mockImplementation(async (file: File) => file);
     profilePhotoServiceMocks.uploadProfilePhoto.mockResolvedValue({
-      url: 'https://example.test/profile-photo.jpg',
+      url: 'https://allplays.ai/profile-photo.jpg',
       path: 'profile-photos/users/user-1/new.jpg'
     });
     profilePhotoServiceMocks.deleteProfilePhoto.mockResolvedValue(undefined);
@@ -258,7 +258,7 @@ describe('Profile', () => {
       ...auth,
       profile: {
         fullName: 'Hydrated Parent',
-        photoUrl: 'https://example.test/hydrated-parent.jpg'
+        photoUrl: 'https://allplays.ai/hydrated-parent.jpg'
       },
       profileHydration: 'success'
     };
@@ -268,7 +268,7 @@ describe('Profile', () => {
     const accountHeader = screen.getByRole('heading', { name: 'Your Account' }).parentElement?.parentElement;
     expect(accountHeader?.querySelector('.animate-spin')).toBeNull();
     expect(await screen.findByDisplayValue('Hydrated Parent')).toBeTruthy();
-    expect(document.querySelector('img[src="https://example.test/hydrated-parent.jpg"]')).toBeTruthy();
+    expect(document.querySelector('img[src="https://allplays.ai/hydrated-parent.jpg"]')).toBeTruthy();
     expect(profileServiceMocks.loadProfileDocument).not.toHaveBeenCalled();
     expect(initialLoadTelemetryMocks.start).toHaveBeenCalledWith('profile', {
       route: 'profile',
@@ -505,8 +505,7 @@ describe('Profile', () => {
     await waitFor(() => {
       expect(profileServiceMocks.saveProfileDocument).toHaveBeenCalledWith('user-1', {
         fullName: 'Pat Parent Updated',
-        phone: '555-0100',
-        photoUrl: null
+        phone: '555-0100'
       });
     });
     expect(await screen.findByText('Profile saved.')).toBeTruthy();
@@ -550,7 +549,7 @@ describe('Profile', () => {
       profile: {
         fullName: 'Pat Parent',
         phone: '555-0100',
-        photoUrl: 'https://example.test/old.jpg',
+        photoUrl: 'https://allplays.ai/old.jpg',
         photoPath: 'profile-photos/users/user-1/old.jpg'
       },
       profileHydration: 'success'
@@ -564,7 +563,7 @@ describe('Profile', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
 
     await waitFor(() => expect(profileServiceMocks.saveProfileDocument).toHaveBeenCalledWith('user-1', expect.objectContaining({
-      photoUrl: 'https://example.test/profile-photo.jpg',
+      photoUrl: 'https://allplays.ai/profile-photo.jpg',
       photoPath: 'profile-photos/users/user-1/new.jpg'
     })));
     expect(profilePhotoServiceMocks.deleteProfilePhoto).toHaveBeenCalledWith('profile-photos/users/user-1/old.jpg');
@@ -579,7 +578,7 @@ describe('Profile', () => {
       profile: {
         fullName: 'Pat Parent',
         phone: '555-0100',
-        photoUrl: 'https://example.test/old.jpg',
+        photoUrl: 'https://allplays.ai/old.jpg',
         photoPath: 'profile-photos/users/user-1/old.jpg'
       },
       profileHydration: 'success'
@@ -651,8 +650,7 @@ describe('Profile', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
     await waitFor(() => expect(profileServiceMocks.saveProfileDocument).toHaveBeenCalledWith('user-1', {
       fullName: 'Pat Updated',
-      phone: '555-0100',
-      photoUrl: null
+      phone: '555-0100'
     }));
     expect(profilePhotoServiceMocks.normalizeProfilePhoto).not.toHaveBeenCalled();
     expect(profilePhotoServiceMocks.uploadProfilePhoto).not.toHaveBeenCalled();
