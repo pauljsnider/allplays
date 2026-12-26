@@ -75,6 +75,24 @@ describe('legacy image upload rollback contracts', () => {
         expect(source).toContain('Player was added, but the photo could not be saved. Edit the player to try the photo again.');
     });
 
+    it('distinguishes legacy roster photo upload failures from rejected writes after reconciliation', () => {
+        const source = read('edit-roster.html');
+        const submitStart = source.indexOf("document.getElementById('add-player-form').addEventListener('submit'");
+        const submitEnd = source.indexOf('// ===== BULK AI UPDATE FUNCTIONALITY =====', submitStart);
+        const submit = source.slice(submitStart, submitEnd);
+
+        expect(submit).toContain('const editingPlayerPhoto = Boolean(editingPlayerId && (selectedPhotoFile || removePhoto));');
+        expect(submit).toMatch(/let playerPhotoUploadInProgress = false;/);
+        expect(submit).toMatch(/playerPhotoUploadInProgress = true;\s+const uploadedPhoto = await uploadPlayerPhoto\(selectedPhotoFile, \{[^}]+\}\);\s+playerPhotoUploadInProgress = false;/);
+        expect(submit).toMatch(/if \(editingPlayerPhoto && playerPhotoUploadInProgress\) \{\s+alert\('Photo upload failed\. The player was not saved\.'\);\s+\} else if \(editingPlayerPhoto && playerPhotoWriteAttempted && !playerPhotoPersisted\) \{\s+alert\('Roster save failed\. The photo was not changed\.'\);\s+\} else \{\s+alert\('Error saving player\.'\);/);
+
+        const unknown = submit.indexOf("if (persistenceState === 'unknown')");
+        const fallback = submit.indexOf('if (editingPlayerPhoto && playerPhotoUploadInProgress)');
+        expect(unknown).toBeGreaterThan(-1);
+        expect(fallback).toBeGreaterThan(unknown);
+        expect(submit.slice(unknown, fallback)).toMatch(/The player may have saved\.[^']*refresh the roster before retrying\.'\);\s+\}\s+return;/);
+    });
+
     it('validates player edits before uploading and keeps an already referenced photo on private-save failure', () => {
         const source = read('player.html');
         const validationIndex = source.indexOf('const validationErrors = validateRosterProfileValues');
