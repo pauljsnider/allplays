@@ -39,7 +39,13 @@ test('real outbox and Auth deletion triggers use isolated sinks', async () => {
   assert.deepEqual((await sink.get()).docs.map(doc => doc.id), ['trigger-parent']);
   await outbox.ref.update({ replayTest: true });
   await command('trigger-parent', { action: 'report', assignmentId: 'packet', version: 1, playerId: 'child', resourceId: 'resource', kind: 'practiced', value: true });
-  assert.equal((await db.collection('resourcePacketTeams/trigger-team/evidence').get()).size, 1);
+  const evidence = await db.collection('resourcePacketTeams/trigger-team/evidence').get();
+  assert.equal(evidence.size, 1);
+  const entry = evidence.docs[0].data();
+  assert.equal(entry.actorUid, 'trigger-parent');
+  assert.equal(entry.playerId, 'child');
+  assert.equal(entry.kind, 'practiced');
+  assert.equal(entry.verifiedPlayback, false);
   await admin.auth().deleteUser('trigger-parent');
   await eventually(async () => (await db.doc(`resourcePacketAccountBarriers/${accountBarrierId('trigger-parent')}`).get()).exists && (await db.collection('resourcePacketTeams/trigger-team/evidence').get()).empty);
   assert.equal((await db.collection('resourcePacketActors/trigger-parent/records').get()).size, 0);

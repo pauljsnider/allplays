@@ -78,6 +78,37 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     const playerOwner = player.userId ?? player.authUid ?? player.accountUserId;
     if (!isGuardian(profile, teamId, playerId) && !(profile.playerKeys || []).includes(`${teamId}::${playerId}`) && playerOwner !== principal.uid) fail('permission-denied', 'This player is not linked to your account.');
   }
+  async function authorizeReportTarget(tx, scope, principal, teamId, input) {
+    const assignmentId = id(input.assignmentId); const playerId = id(input.playerId);
+    await family(tx, scope.profile, principal, teamId, playerId);
+    const assignmentRef = ref(teamId, 'assignments', assignmentId);
+    const taskRef = ref(teamId, 'tasks', taskId(assignmentId, playerId));
+    const [assignmentDoc, taskDoc] = await Promise.all([tx.get(assignmentRef), tx.get(taskRef)]);
+    const assignment = assignmentDoc.data();
+    const task = taskDoc.data();
+    if (!task || task.withdrawn || task.version !== input.version) {
+      fail('failed-precondition', 'This packet changed. Refresh before reporting.');
+    }
+    if (!assignment || assignment.assignmentId !== assignmentId || (assignment.teamId !== undefined && assignment.teamId !== teamId)
+        || !Number.isSafeInteger(task.version) || task.version < 1 || task.version !== assignment.publishedVersion
+        || task.teamId !== teamId || task.assignmentId !== assignmentId || task.playerId !== playerId) {
+      fail('permission-denied', 'This packet does not match the authorized team and player.');
+    }
+    // saveDraft replaces playerIds and items before publish changes the live audience.
+    const published = (await tx.get(assignmentRef.collection('versions').doc(String(task.version)))).data();
+    if (!published || published.assignmentId !== assignmentId || published.version !== task.version
+        || (published.teamId !== undefined && published.teamId !== teamId)
+        || !Array.isArray(published.playerIds) || !published.playerIds.includes(playerId)) {
+      fail('permission-denied', 'This packet is not assigned to this player.');
+    }
+    const item = task.items.find((entry) => entry.resourceId === input.resourceId);
+    if (!item) fail('invalid-argument', 'This resource is not assigned to this player.');
+    if (!Array.isArray(published.items) || !published.items.some((entry) => entry.resourceId === item.resourceId
+        && entry.resourceVersion === item.resourceVersion && entry.url === item.url)) {
+      fail('permission-denied', 'This resource does not match the published packet.');
+    }
+    return { taskRef, task, item, assignmentId, playerId };
+  }
   async function command(input, context) {
     const principal = await caller(context);
     const teamId = id(input.teamId); const requestId = id(input.requestId);
@@ -87,29 +118,18 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     return db.runTransaction(async (tx) => {
       const scope = await access(tx, teamId, principal);
       const existing = await tx.get(operation);
-      if (existing.exists) {
-        if (existing.data().requestHash !== requestHash) fail('already-exists', 'This retry identifier belongs to a different change.');
-        // Re-authorize every replay, including after guardian/staff access changes.
-        if (input.action === 'report') {
-          await family(tx, scope.profile, principal, teamId, id(input.playerId));
-          const currentTask = (await tx.get(ref(teamId, 'tasks', taskId(id(input.assignmentId), input.playerId)))).data();
-          if (!currentTask || currentTask.withdrawn || currentTask.version !== input.version) fail('failed-precondition', 'This packet changed. Refresh before reporting.');
-        } else if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
-        return existing.data().result;
-      }
+      if (existing.exists && existing.data().requestHash !== requestHash) fail('already-exists', 'This retry identifier belongs to a different change.');
+      // Authorize before returning a cached result, including an opened link.
+      const report = input.action === 'report' ? await authorizeReportTarget(tx, scope, principal, teamId, input) : null;
+      if (!report && !scope.staff) fail('permission-denied', 'Team staff access is required.');
+      if (existing.exists) return existing.data().result;
       const at = now().toISOString();
       const remember = (document) => tx.set(db.doc(`resourcePacketActors/${principal.uid}/records/${digest(document.path)}`), { path: document.path });
       let result;
-      if (input.action === 'report') {
-        const playerId = id(input.playerId); const assignmentId = id(input.assignmentId);
-        await family(tx, scope.profile, principal, teamId, playerId);
-        const taskRef = ref(teamId, 'tasks', taskId(assignmentId, playerId));
-        const taskDoc = await tx.get(taskRef); const task = taskDoc.data();
-        if (!task || task.version !== input.version || task.withdrawn) fail('failed-precondition', 'This packet changed. Refresh before reporting.');
-        const item = task.items.find((entry) => entry.resourceId === input.resourceId);
-        if (!item) fail('invalid-argument', 'This resource is not assigned to this player.');
+      if (report) {
+        const { taskRef, task, item, assignmentId, playerId } = report;
         if (!['opened', 'watched', 'practiced'].includes(input.kind) || (input.kind !== 'opened' && typeof input.value !== 'boolean')) fail('invalid-argument', 'Choose a valid progress report.');
-        const evidence = { schemaVersion: 1, teamId, assignmentId, version: task.version, playerId, resourceId: item.resourceId, resourceVersion: item.resourceVersion, actorUid: principal.uid, kind: input.kind, value: input.kind === 'opened' ? true : input.value, at };
+        const evidence = { schemaVersion: 1, teamId, assignmentId, version: task.version, playerId, resourceId: item.resourceId, resourceVersion: item.resourceVersion, actorUid: principal.uid, kind: input.kind, value: input.kind === 'opened' ? true : input.value, verifiedPlayback: false, at };
         const signals = { ...(task.signals || {}) };
         signals[item.resourceId] = { ...(signals[item.resourceId] || {}), [input.kind]: { value: evidence.value, at, actorUid: principal.uid } };
         const evidenceRef = ref(teamId, 'evidence', operationId);
@@ -118,7 +138,6 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
         remember(evidenceRef); remember(taskRef);
         result = { recorded: true, at, ...(input.kind === 'opened' ? { url: item.url } : {}) };
       } else {
-        if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
         if (input.action === 'retryNotification') {
           if (input.confirm !== true) fail('failed-precondition', 'Confirm notification recovery.');
           const deliveryRef = ref(teamId, 'outbox', id(input.deliveryId));
