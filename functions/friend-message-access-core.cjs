@@ -45,7 +45,7 @@ function isAcceptedFriendshipForTeam(friendship, senderId, recipientId, teamId) 
     sharedTeamIds.has(teamId);
 }
 
-function hasCurrentTeamAccess({ team, user, userId, email }) {
+function hasCurrentTeamAccess({ team, user, userId, email, allowGlobalAdmin = true }) {
   // parentTeamIds is the normalized, revocable source of truth. Fall back to
   // parentOf only for legacy profiles that have not received that field yet.
   const parentTeamIds = getParentTeamIds(user);
@@ -55,7 +55,7 @@ function hasCurrentTeamAccess({ team, user, userId, email }) {
   // Email-based authority must come from a current Auth token/server Auth
   // record. Never restore it from mutable users/{uid} profile fields.
   const normalizedUserEmail = normalizeEmail(email);
-  return user?.isAdmin === true ||
+  return (allowGlobalAdmin && user?.isAdmin === true) ||
     team?.ownerId === userId ||
     parentTeamIds.has(String(team?.id || '').trim()) ||
     Boolean(normalizedUserEmail && adminEmails.has(normalizedUserEmail));
@@ -143,6 +143,7 @@ function createCheckAcceptedFriendMessageAccessHandler({ firestore, auth, HttpsE
 module.exports = {
   canMessageAcceptedFriendForTeam,
   createCheckAcceptedFriendMessageAccessHandler,
+  getParentTeamIds,
   hasCurrentTeamAccess,
   isAcceptedFriendshipForTeam,
   normalizeTeamId,

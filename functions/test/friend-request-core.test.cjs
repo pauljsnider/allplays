@@ -78,10 +78,12 @@ function createHandler(firestore, overrides = {}) {
     firestore,
     HttpsError: FakeHttpsError,
     assertEmailVerified: overrides.assertEmailVerified || (async () => {}),
+    loadPublicUserProfileAuthIdentity: async () => ({ emailVerified: true }),
     Timestamp: FakeTimestamp,
     nowMsFn: overrides.nowMsFn || (() => 1_700_000_000_000),
     requesterMaxRequests: overrides.requesterMaxRequests ?? 20,
-    recipientMaxRequests: overrides.recipientMaxRequests ?? 30
+    recipientMaxRequests: overrides.recipientMaxRequests ?? 30,
+    ...overrides
   });
 }
 
@@ -91,7 +93,7 @@ test('creates canonical pending friendship with server-derived shared teams and 
     'publicUserProfiles/user-a': { discoveryTeamIds: ['team-1'] },
     'users/user-b': { coachOf: ['team-2', 'team-3'] },
     'publicUserProfiles/user-b': { discoveryTeamIds: ['team-2'] },
-    'teams/team-2': { name: 'Wildcats' },
+    'teams/team-2': { name: 'Wildcats', ownerId: 'user-b' },
     'teams/team-9': { name: 'Forged Team' }
   });
   const handler = createHandler(firestore);
@@ -104,8 +106,7 @@ test('creates canonical pending friendship with server-derived shared teams and 
 
   assert.equal(result.friendshipId, 'user-a__user-b');
   assert.equal(result.status, 'pending');
-  assert.deepEqual(result.sharedTeamIds, ['team-2']);
-  assert.deepEqual(result.sharedTeamNames, ['Wildcats']);
+  assert.deepEqual(result, { friendshipId: 'user-a__user-b', status: 'pending' });
 
   const stored = firestore.store.get('friendships/user-a__user-b');
   assert.deepEqual(Object.keys(stored).sort(), [
@@ -148,6 +149,7 @@ test('returns identical generic error for cross-team, nonexistent, deleted, malf
     { recipientId: 'user-deleted' },
     { recipientId: 'user-a' },
     { recipientId: 'bad/id' },
+    { recipientId: 'a'.repeat(129) },
     { recipientId: 'user-blocked' }
   ];
 
@@ -186,19 +188,28 @@ test('re-requesting after declined or removed resets to pending while already-pe
   });
   const handler = createHandler(firestore);
 
-  const first = await handler({ recipientId: 'user-b' }, { auth: { uid: 'user-a', token: { email_verified: true } } });
-  assert.equal(first.status, 'pending');
-  const updated = firestore.store.get('friendships/user-a__user-b');
-  assert.equal(updated.requesterId, 'user-a');
-  assert.equal(updated.recipientId, 'user-b');
-  assert.equal(updated.respondedAt, null);
-  assert.equal(updated.createdAt, originalCreatedAt);
+  const ctx = (uid) => ({ auth: { uid } });
+  const ref = 'friendships/user-a__user-b';
+  const aToB = () => handler({ recipientId: 'user-b' }, ctx('user-a'));
+  const bToA = () => handler({ recipientId: 'user-a' }, ctx('user-b'));
+  for (const status of ['declined', 'removed']) {
+    firestore.store.set(ref, { ...firestore.store.get(ref), status });
+    await assert.rejects(aToB, { code: 'failed-precondition', message: GENERIC_FRIEND_REQUEST_ERROR });
+    assert.equal((await bToA()).status, 'pending');
+    const updated = firestore.store.get(ref);
+    assert.equal(updated.requesterId, 'user-b');
+    assert.equal(updated.recipientId, 'user-a');
+    assert.equal(updated.respondedAt, null);
+    assert.equal(updated.createdAt, originalCreatedAt);
+    assert.equal((await bToA()).status, 'pending');
+    await assert.rejects(aToB, { code: 'failed-precondition', message: GENERIC_FRIEND_REQUEST_ERROR });
+    assert.equal(firestore.store.get(ref), updated);
+  }
 
-  // Repeating while pending does not overwrite requester or timestamps
-  const laterHandler = createHandler(firestore, { nowMsFn: () => 1_700_000_099_000 });
-  const repeat = await laterHandler({ recipientId: 'user-a' }, { auth: { uid: 'user-b', token: { email_verified: true } } });
-  assert.equal(repeat.status, 'pending');
-  assert.equal(firestore.store.get('friendships/user-a__user-b').requesterId, 'user-a');
+  const accepted = { ...firestore.store.get(ref), status: 'accepted' };
+  firestore.store.set(ref, accepted);
+  assert.deepEqual(await aToB(), { friendshipId: 'user-a__user-b', status: 'accepted' });
+  assert.equal(firestore.store.get(ref), accepted);
 });
 
 test('enforces persistent requester and recipient quotas across fresh handler instances', async () => {
@@ -232,7 +243,7 @@ test('enforces persistent requester and recipient quotas across fresh handler in
   assert.equal(firestore.store.has('friendships/rec-1__req-2'), false);
 });
 
-test('helper exports canonicalize friendship ids and extract team ids from all server membership fields', () => {
+test('candidate IDs honor explicit parent scope and are not authority', () => {
   assert.equal(buildCanonicalFriendshipId('z-user', 'a-user'), 'a-user__z-user');
   assert.equal(buildCanonicalFriendshipId('same', 'same'), '');
   assert.deepEqual(
@@ -245,6 +256,68 @@ test('helper exports canonicalize friendship ids and extract team ids from all s
       },
       { discoveryTeamIds: ['team-e', 'team-a'] }
     ),
-    ['team-a', 'team-b', 'team-c', 'team-d', 'team-e']
+    ['team-a', 'team-b', 'team-e']
   );
+});
+
+test('requires an active team and current access on both sides, not stale discovery or global privilege', async () => {
+  const caller = { parentTeamIds: ['t'] };
+  const verified = { emailVerified: true, email: 'staff@example.test' };
+  const cases = [
+    { user: { parentTeamIds: [], parentOf: [{ teamId: 't' }] }, team: {} },
+    { user: { coachOf: ['t'], email: verified.email }, team: { adminEmails: [] } },
+    { user: { coachOf: ['t'], email: verified.email }, identity: { ...verified, email: 'new@example.test' }, team: { adminEmails: [verified.email] } },
+    { user: { parentPlayerKeys: ['t::p'], isAdmin: true }, team: {} },
+    { user: { parentTeamIds: ['t'] } },
+    { user: { parentTeamIds: ['t'] }, team: { archived: true } },
+    { user: { parentTeamIds: ['t'] }, team: {}, identity: { ...verified, userDisabled: true } },
+    { user: { parentTeamIds: ['t'] }, team: {}, identity: { ...verified, emailVerified: false } },
+    { user: { parentTeamIds: ['t'] }, team: {}, callerIdentity: { ...verified, userDisabled: true } }
+  ];
+  for (const { user, team, identity = verified, callerIdentity = verified } of cases) {
+    const db = createFakeFirestore({
+      'users/a': caller, 'users/b': user, 'publicUserProfiles/b': { discoveryTeamIds: ['t'] },
+      ...(team ? { 'teams/t': team } : {})
+    });
+    const handler = createHandler(db, {
+      loadPublicUserProfileAuthIdentity: async (uid) => uid === 'b' ? identity : callerIdentity
+    });
+    await assert.rejects(() => handler({ recipientId: 'b' }, { auth: { uid: 'a' } }),
+      { code: 'failed-precondition', message: GENERIC_FRIEND_REQUEST_ERROR });
+    assert.equal(db.store.has('friendships/a__b'), false);
+  }
+
+  const db = createFakeFirestore({
+    'users/a': caller, 'users/b': { coachOf: ['t'] },
+    'teams/t': { adminEmails: ['STAFF@example.test'], name: 'Staff team' }
+  });
+  const handler = createHandler(db, { loadPublicUserProfileAuthIdentity: async () => verified });
+  assert.deepEqual(await handler({ recipientId: 'b' }, { auth: { uid: 'a' } }),
+    { friendshipId: 'a__b', status: 'pending' });
+});
+
+test('fails closed on excessive overlap and refuses malformed existing relationships before returning', async () => {
+  const teams = Array.from({ length: 11 }, (_, i) => `t-${i}`);
+  const db = createFakeFirestore({
+    'users/a': { parentTeamIds: teams }, 'users/b': { parentTeamIds: teams },
+    'teams/t-0': {}
+  });
+  const handler = createHandler(db);
+  const send = () => handler({ recipientId: 'b' }, { auth: { uid: 'a' } });
+  const rejection = { code: 'failed-precondition', message: GENERIC_FRIEND_REQUEST_ERROR };
+  await assert.rejects(send, rejection);
+  assert.equal(db.store.has('friendships/a__b'), false);
+  db.store.set('users/b', { parentTeamIds: ['t-0'] });
+  for (const changes of [
+    { memberIds: ['a', 'c'] },
+    { requesterId: 'c' },
+    { blockedBy: ['a'] },
+    { blockedBy: null },
+    { status: 'unknown' }
+  ]) {
+    const existing = { requesterId: 'a', recipientId: 'b', memberIds: ['a', 'b'], status: 'pending', ...changes };
+    db.store.set('friendships/a__b', existing);
+    await assert.rejects(send, rejection);
+    assert.equal(db.store.get('friendships/a__b'), existing);
+  }
 });

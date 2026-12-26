@@ -5606,6 +5606,7 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
 
 const handleSendFriendRequest = createSendFriendRequestHandler({
   firestore,
+  loadPublicUserProfileAuthIdentity,
   HttpsError: functions.https.HttpsError,
   assertEmailVerified: assertSensitiveEmailVerified,
   Timestamp: admin.firestore.Timestamp

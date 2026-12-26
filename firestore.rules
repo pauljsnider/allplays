@@ -2206,12 +2206,30 @@ service cloud.firestore {
         : secondUserId + "__" + firstUserId;
     }
 
+    function isFriendshipCreatePayloadValid(friendshipId, data) {
+      return isSignedIn() &&
+             data.get('requesterId', '') == request.auth.uid &&
+             data.get('recipientId', '') is string &&
+             data.get('recipientId', '') != request.auth.uid &&
+             data.get('memberIds', []) is list &&
+             data.get('memberIds', []).size() == 2 &&
+             request.auth.uid in data.get('memberIds', []) &&
+             data.get('recipientId', '') in data.get('memberIds', []) &&
+             friendshipId == buildFriendshipId(request.auth.uid, data.get('recipientId', '')) &&
+             data.get('status', '') == 'pending';
+    }
+
     function isFriendshipMemberUpdatePayloadValid() {
       return canAccessFriendship(resource.data) &&
              resource.data.get('status', '') != 'blocked' &&
              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-               'status', 'blockedBy', 'respondedAt', 'updatedAt'
+               'requesterId', 'recipientId', 'memberIds', 'status',
+               'sharedTeamIds', 'sharedTeamNames', 'blockedBy',
+               'respondedAt', 'createdAt', 'updatedAt'
              ]) &&
+             request.resource.data.get('requesterId', '') == resource.data.get('requesterId', '') &&
+             request.resource.data.get('recipientId', '') == resource.data.get('recipientId', '') &&
+             request.resource.data.get('memberIds', []) == resource.data.get('memberIds', []) &&
              isFriendshipStatusTransitionValid() &&
              (
                (
@@ -2235,8 +2253,11 @@ service cloud.firestore {
               nextStatus in ['accepted', 'declined']) ||
              (previousStatus == 'pending' &&
               request.auth.uid == resource.data.get('requesterId', '') &&
-              nextStatus == 'removed') ||
-             (previousStatus == 'accepted' && nextStatus == 'removed');
+              nextStatus in ['pending', 'removed']) ||
+             (previousStatus == 'accepted' && nextStatus == 'removed') ||
+             (previousStatus in ['declined', 'removed'] &&
+              request.auth.uid == resource.data.get('requesterId', '') &&
+              nextStatus == 'pending');
     }
 
 
@@ -3189,7 +3210,8 @@ service cloud.firestore {
                     canAccessFriendship(resource.data) ||
                     isGlobalAdmin();
       allow list: if canListFriendship(resource.data) || isGlobalAdmin();
-      allow create: if false;
+      allow create: if isVerifiedForSensitiveWrite() &&
+                       isFriendshipCreatePayloadValid(friendshipId, request.resource.data);
       allow update: if (isVerifiedForSensitiveWrite() &&
                      (isFriendshipMemberUpdatePayloadValid() ||
                       (isGlobalAdmin() &&

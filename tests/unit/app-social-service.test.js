@@ -335,7 +335,7 @@ describe('React app social service', () => {
     });
 
     it('routes friend requests through the authoritative callable and keeps member decisions on updateDoc', async () => {
-        const callable = vi.fn().mockResolvedValue({ data: { friendshipId: 'friend-1__user-1' } });
+        const callable = vi.fn().mockResolvedValue({ data: { friendshipId: 'friend-1__user-1', status: 'pending' } });
         firebaseMocks.httpsCallable.mockReturnValue(callable);
         nativeRuntimeMocks.isNativeRuntime.mockReturnValue(false);
 
@@ -371,7 +371,7 @@ describe('React app social service', () => {
         expect(firebaseMocks.updateDoc).toHaveBeenCalledWith(expect.objectContaining({ path: ['friendships', 'friend-1__user-1'] }), expect.objectContaining({ status: 'blocked', blockedBy: ['user-1'] }));
 
         nativeRuntimeMocks.isNativeRuntime.mockReturnValue(true);
-        nativeCallableMocks.callNativeFirebaseFunction.mockResolvedValueOnce({ friendshipId: 'friend-2__user-1' });
+        nativeCallableMocks.callNativeFirebaseFunction.mockResolvedValueOnce({ friendshipId: 'friend-2__user-1', status: 'pending' });
         await expect(sendFriendRequest(user, {
             id: 'friendship-2',
             userId: 'friend-2',
@@ -385,6 +385,25 @@ describe('React app social service', () => {
             recipientId: 'friend-2'
         })).resolves.toBe('friend-2__user-1');
         expect(nativeCallableMocks.callNativeFirebaseFunction).toHaveBeenCalledWith('sendFriendRequest', { recipientId: 'friend-2' });
+    });
+
+    it.each([false, true])('requires confirmed pending and the matching ID (native=%s)', async (native) => {
+        const callable = vi.fn();
+        firebaseMocks.httpsCallable.mockReturnValue(callable);
+        nativeRuntimeMocks.isNativeRuntime.mockReturnValue(native);
+        const transport = native ? nativeCallableMocks.callNativeFirebaseFunction : callable;
+        const { sendFriendRequest } = await import('../../apps/app/src/lib/socialService.ts');
+        const send = () => sendFriendRequest(user, { userId: 'friend-1' });
+
+        for (const result of [undefined, { status: 'pending', friendshipId: 'other' },
+            { status: 'accepted', friendshipId: 'friend-1__user-1' }]) {
+            transport.mockResolvedValueOnce(native ? result : { data: result });
+            await expect(send()).rejects.toThrow('Unable to send friend request right now.');
+        }
+        transport.mockRejectedValueOnce(new Error('internal transport detail'));
+        await expect(send()).rejects.toThrow('Unable to send friend request right now.');
+        expect(firebaseMocks.setDoc).not.toHaveBeenCalled();
+        expect(firebaseMocks.updateDoc).not.toHaveBeenCalled();
     });
 
     it('loads only persisted visible posts, friendships, and suggestions into the social home model', async () => {
