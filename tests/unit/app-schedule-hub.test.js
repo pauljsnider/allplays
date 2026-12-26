@@ -70,7 +70,7 @@ describe('React app schedule More tab hub helpers', () => {
     });
 
     it('switches the first game destination to live viewing while a game is live', () => {
-        const destinations = buildGameHubDestinations(event({ liveStatus: 'live' }));
+        const destinations = buildGameHubDestinations(event({ date: new Date(), liveStatus: 'live' }));
 
         expect(destinations.map((destination) => destination.id)).toEqual(['watch-live', 'match-report']);
         expect(destinations[0]).toMatchObject({

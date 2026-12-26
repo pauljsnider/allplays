@@ -12,6 +12,8 @@ const scheduleServiceMocks = vi.hoisted(() => ({
   deleteScheduledPracticeForApp: vi.fn(),
   cancelPracticeOccurrenceForApp: vi.fn(),
   cancelScheduledGameForApp: vi.fn(),
+  isGameLiveStatusStuck: vi.fn(() => false),
+  repairStuckLiveGameStatusForApp: vi.fn(),
   claimParentScheduleAssignmentSlot: vi.fn(),
   createScheduleAssignment: vi.fn(),
   createParentScheduleRideOffer: vi.fn(),
@@ -1004,7 +1006,7 @@ describe('ScheduleEventDetail loading states', () => {
   it('shows the live score label for games that are currently live', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
-        date: new Date('2099-11-15T18:00:00.000Z'),
+        date: new Date(Date.now() - 30 * 60 * 1000),
         homeScore: 3,
         awayScore: 2,
         status: 'live',
@@ -2255,12 +2257,30 @@ describe('ScheduleEventDetail assignments', () => {
     cleanup();
   });
 
+  it.each([true, false])('only attempts premature stamp cleanup for team admins (admin: %s)', async (isTeamAdmin) => {
+    scheduleServiceMocks.isGameLiveStatusStuck.mockReturnValue(true);
+    scheduleServiceMocks.repairStuckLiveGameStatusForApp.mockResolvedValue(false);
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({
+        isTeamAdmin, canUpdateScore: true, date: new Date(Date.now() + 86400000),
+        status: 'scheduled', liveStatus: 'live',
+        rawReplayLifecycle: { type: 'game', status: 'scheduled', liveStatus: 'live' }
+      })],
+      children: []
+    });
+    renderScheduleEventDetailWithRouteControls();
+    await screen.findByTestId('live-score-editor');
+    expect(screen.queryByText('Live now')).toBeNull();
+    expect(scheduleServiceMocks.repairStuckLiveGameStatusForApp).toHaveBeenCalledTimes(isTeamAdmin ? 1 : 0);
+    scheduleServiceMocks.isGameLiveStatusStuck.mockReturnValue(false);
+  });
+
   const scoreSaveLockNotice = 'Saving score. Taps now won’t count. Tap again when enabled.';
 
   it('saves accepted burst taps once, blocks taps during a delayed save, and reopens with the saved score', async () => {
     let persistedScore = { homeScore: 12, awayScore: 10 };
     scheduleServiceMocks.loadParentScheduleEventDetail.mockImplementation(async () => ({
-      events: [buildEvent({ liveStatus: 'live', status: 'live', canUpdateScore: true, ...persistedScore })],
+      events: [buildEvent({ date: new Date(), liveStatus: 'live', status: 'live', canUpdateScore: true, ...persistedScore })],
       children: []
     }));
     let releaseSave!: () => void;
@@ -2270,7 +2290,7 @@ describe('ScheduleEventDetail assignments', () => {
       persistedScore = score;
       return persistedScore;
     });
-    scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({});
+    scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({ committedLifecycle: { liveStatus: 'live' } });
 
     const rendered = renderScheduleEventDetailWithRouteControls();
     const tray = within(await screen.findByTestId('mobile-live-score-tray'));
@@ -2347,7 +2367,7 @@ describe('ScheduleEventDetail assignments', () => {
     fireEvent.click(within(tray).getByRole('button', { name: 'Sticky home score up' }));
 
     expect(within(tray).getByText('42-38')).toBeTruthy();
-    expect(within(tray).getByText('Autosaving manual score change…')).toBeTruthy();
+    expect(within(tray).getByText('Autosaving score change…')).toBeTruthy();
     await waitFor(() => {
       expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledWith('team-1', 'game-1', { homeScore: 42, awayScore: 38 }, auth.user);
     }, { timeout: 2000 });
@@ -2546,7 +2566,7 @@ describe('ScheduleEventDetail assignments', () => {
     expect(retryButton).toHaveProperty('disabled', false);
     fireEvent.click(retryButton);
 
-    await tray.findByText('Score saved and posted to live play-by-play.');
+    await tray.findByText('Score autosaved.');
     expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
     expect(scheduleServiceMocks.updateGameScore).toHaveBeenLastCalledWith('team-1', 'game-1', { homeScore: 12, awayScore: 15 }, auth.user);
   });
@@ -3385,11 +3405,10 @@ describe('ScheduleEventDetail assignments', () => {
 
     const liveScoreEditor = await screen.findByTestId('live-score-editor');
     fireEvent.click(within(liveScoreEditor).getByRole('button', { name: 'Home score up' }));
-    fireEvent.click(within(liveScoreEditor).getByRole('button', { name: 'Save score' }));
 
     await waitFor(() => {
       expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledWith('team-1', 'game-1', { homeScore: 1, awayScore: 0 }, auth.user);
-    });
+    }, { timeout: 2000 });
     expect((screen.getByLabelText('Location') as HTMLInputElement).value).toBe('Aux Gym');
 
     fireEvent.click(screen.getByRole('button', { name: 'Save game' }));
@@ -3539,6 +3558,7 @@ describe('ScheduleEventDetail assignments', () => {
       });
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
+        date: new Date(),
         liveStatus: 'scheduled',
         rawReplayLifecycle: { type: 'game', status: 'scheduled', liveStatus: 'scheduled' },
         canUpdateScore: true,
@@ -4246,7 +4266,7 @@ describe('ScheduleEventDetail assignments', () => {
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Home score up' }));
-    expect(within(screen.getByTestId('live-score-editor')).getByText('Autosaving manual score change…')).toBeTruthy();
+    expect(within(screen.getByTestId('live-score-editor')).getByText('Autosaving score change…')).toBeTruthy();
     expect(scheduleServiceMocks.updateGameScore).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: '#1 Avery Smith plus 2 points' })).toHaveProperty('disabled', true);
 
@@ -4262,7 +4282,7 @@ describe('ScheduleEventDetail assignments', () => {
     });
     expect(chatServiceMocks.sendTeamChatMessage).not.toHaveBeenCalled();
     expect(screen.queryByText('Loading lineup builder…')).toBeNull();
-    expect(within(screen.getByTestId('live-score-editor')).getByText('Score autosaved and posted to live play-by-play.')).toBeTruthy();
+    expect(within(screen.getByTestId('live-score-editor')).getByText('Score autosaved.')).toBeTruthy();
   });
 
   it('keeps report sections mounted during live score updates', async () => {

@@ -723,6 +723,9 @@ async function mockScheduleModules(page, options = {}) {
                     return { homeScore: delta.homeScore, awayScore: delta.awayScore, shared: false };
                 }
 
+                export function isGameLiveStatusStuck() { return false; }
+                export async function repairStuckLiveGameStatusForApp() { return false; }
+
                 export async function publishLiveScoreUpdateEvent(teamId, gameId, score, user, previousScore) {
                     const payload = {
                         homeScore: Number(score?.homeScore ?? 0),
@@ -732,7 +735,7 @@ async function mockScheduleModules(page, options = {}) {
                         userId: user?.uid || null
                     };
                     window.__scheduleCalls.liveScoreEvents = (window.__scheduleCalls.liveScoreEvents || []).concat({ teamId, gameId, payload });
-                    return { type: 'score_update', ...payload };
+                    return { type: 'score_update', ...payload, committedLifecycle: ${JSON.stringify(options.committedLifecycle ?? null)} };
                 }
 
                 export function buildLiveGameClockPeriods(game = {}) {
@@ -1764,6 +1767,8 @@ test('mobile game-day score tray stays above the bottom nav while deeper panels 
     await mockScheduleModules(page, {
         isCoach: true,
         staffManageable: true,
+        gameDate: new Date().toISOString(),
+        committedLifecycle: { liveStatus: 'live' },
         gameStatus: 'live',
         gameLiveStatus: 'live',
         gameHomeScore: 4,
@@ -1791,7 +1796,8 @@ test('mobile game-day score tray stays above the bottom nav while deeper panels 
     await homeIncrease.click();
 
     await expect(tray.getByText('5-2')).toBeVisible();
-    await expect(tray.getByText('Autosaving manual score change…')).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Save score/ })).toHaveCount(0);
+    await expect(tray.getByText('Autosaving score change…')).toBeVisible();
     await expect(tray.getByText('Score autosaved and posted to live play-by-play.')).toBeVisible({ timeout: 3000 });
     expect(await page.evaluate(() => window.__scheduleCalls.scoreUpdates)).toEqual([
         { teamId: 'team-1', gameId: 'game-1', payload: { homeScore: 5, awayScore: 2, scoreUpdatedBy: 'user-1' } }

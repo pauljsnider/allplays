@@ -169,6 +169,7 @@ import { mapFirestoreDocument, mapScheduleEventDocument, mapScheduleEventDocumen
 import type { FirestoreDecodedDocument, FirestoreDocument as NativeFirestoreDocument, ScheduleEventFirestoreRecord } from './firestore/types';
 import type { AuthUser } from './types';
 import {
+  isLiveGameTimeWindowCurrent, LIVE_STATUS_PRE_START_GRACE_MS, LIVE_STATUS_MAX_AGE_MS, toLiveStatusDate,
   getReplayArchiveState,
   getReplayTimestampComponents,
   hasReplayArchiveEvidence,
@@ -6634,6 +6635,16 @@ export async function updateLiveGameClockState(teamId: string, gameId: string, c
   const periods = buildLiveGameClockPeriods({ ...(clock.currentGame || {}), liveClockPeriod: clock.liveClockPeriod });
   const requestedPeriod = compactString(clock.liveClockPeriod) || compactString(clock.currentGame?.liveClockPeriod) || compactString(clock.currentGame?.period) || periods[0] || 'H1';
   const period = periods.includes(requestedPeriod) ? requestedPeriod : periods[0] || requestedPeriod;
+  // The flip decision sees the incoming clock state (#5321): starting the
+  // clock is the clock-started signal, so a start inside the pre-start grace
+  // window flips the game live, while a start well before the game only
+  // persists the clock state.
+  const effectiveGameForLiveFlip = {
+    ...(clock.currentGame || {}),
+    ...(clock.liveClockMs !== undefined ? { liveClockMs: clock.liveClockMs } : {}),
+    ...(clock.liveClockRunning !== undefined ? { liveClockRunning: clock.liveClockRunning } : {}),
+    ...(clock.liveClockPeriod !== undefined && clock.liveClockPeriod !== null ? { liveClockPeriod: clock.liveClockPeriod } : {})
+  };
   const payload: Record<string, unknown> = {
     liveClockMs: normalizeClockMs(clock.liveClockMs),
     liveClockRunning: clock.liveClockRunning === true,
@@ -6641,7 +6652,7 @@ export async function updateLiveGameClockState(teamId: string, gameId: string, c
     liveClockUpdatedAt: now,
     liveClockUpdatedBy: user.uid,
     period,
-    ...buildLiveTrackingGamePatch(clock.currentGame, user, now)
+    ...buildLiveTrackingGamePatch(effectiveGameForLiveFlip, user, now)
   };
 
   try {
@@ -6673,7 +6684,7 @@ function isFinalLiveTrackingStatus(value: unknown) {
 // scheduled date is well past so a stray late score update can't flip a stale game
 // to liveStatus: 'live' and leave it stuck there (#2022). Finalizing still happens
 // through Game Wrapup (completeGameWrapupForApp writes liveStatus: 'completed').
-const liveTrackingMaxStalenessMs = 3 * 24 * 60 * 60 * 1000;
+const liveTrackingMaxStalenessMs = LIVE_STATUS_MAX_AGE_MS;
 
 function assertGameAllowsLivePublishing(game: Record<string, any> | null | undefined) {
   if (isFinalLiveTrackingStatus(game?.status) || isFinalLiveTrackingStatus(game?.liveStatus)) {
@@ -6687,11 +6698,33 @@ function assertGameAllowsLivePublishing(game: Record<string, any> | null | undef
   }
 }
 
+// Legacy score writes set liveStartedAt even when the clock never ran.
+export function isLiveClockStarted(game: Record<string, any> | null | undefined): boolean {
+  return game?.liveClockRunning === true || normalizeClockMs(game?.liveClockMs ?? game?.gameClockMs) > 0;
+}
+
+export function gameAllowsLiveFlip(game: Record<string, any> | null | undefined, now: Date = new Date()): boolean {
+  return Boolean(game && !isFinalLiveTrackingStatus(game.status) && !isFinalLiveTrackingStatus(game.liveStatus)
+    && toLiveStatusDate(game.date) && isLiveGameTimeWindowCurrent(game.date, now) && isLiveClockStarted(game));
+}
+
 function buildLiveTrackingGamePatch(game: Record<string, any> | null | undefined, _user: AuthUser, now: Date) {
-  const payload: Record<string, unknown> = {};
-  if (game?.liveStatus !== 'live') {
-    payload.liveStatus = 'live';
+  if (!game || !isLiveGameTimeWindowCurrent(game.date, now)) return {};
+  const storedLive = String(game?.liveStatus || '').trim().toLowerCase() === 'live';
+  if (storedLive) {
+    // Already live: only canonicalize a padded/cased stored status, without
+    // re-stamping liveStartedAt (#5321).
+    const payload: Record<string, unknown> = {};
+    if (game?.liveStatus !== 'live') {
+      payload.liveStatus = 'live';
+    }
+    if (game?.liveHasData !== true) {
+      payload.liveHasData = true;
+    }
+    return payload;
   }
+  if (!gameAllowsLiveFlip(game, now)) return {};
+  const payload: Record<string, unknown> = { liveStatus: 'live' };
   if (game?.liveHasData !== true) {
     payload.liveHasData = true;
   }
@@ -6699,6 +6732,55 @@ function buildLiveTrackingGamePatch(game: Record<string, any> | null | undefined
     payload.liveStartedAt = now;
   }
   return payload;
+}
+
+/**
+ * The live status a publish actually committed (#5321): 'live' when the game
+ * was already live or this publish flipped it, otherwise null so callers do
+ * not treat a deferred flip as a live game.
+ */
+function resolveCommittedLiveStatus(game: Record<string, any> | null | undefined, liveGamePatch: Record<string, unknown>): { liveStatus: 'live' } | null {
+  if (!isLiveGameTimeWindowCurrent(game?.date)) return null;
+  if (liveGamePatch.liveStatus === 'live') return { liveStatus: 'live' };
+  if (String(game?.liveStatus || '').trim().toLowerCase() === 'live') return { liveStatus: 'live' };
+  return null;
+}
+
+// Only unambiguously premature stamps are safe to clear. Old games may need wrapup.
+export function isGameLiveStatusStuck(game: Record<string, any> | null | undefined, now: Date = new Date()): boolean {
+  if (!game || game.status !== 'scheduled' || String(game.liveStatus).trim().toLowerCase() !== 'live') return false;
+  if ((game.type !== undefined && game.type !== 'game') || game.isCancelled || game.cancelled || game.deleted || game.isDeleted
+    || game.trackingEngine === 'diamond-v2' || game.badgeScoreControl || isLiveClockStarted(game)) return false;
+  const start = toLiveStatusDate(game.date);
+  return Boolean(start && start.getTime() - now.getTime() > LIVE_STATUS_PRE_START_GRACE_MS);
+}
+
+export async function repairStuckLiveGameStatusForApp(teamId: string, gameId: string, game: Record<string, any> | null | undefined, user: AuthUser): Promise<boolean> {
+  if (!teamId || !gameId || !user?.uid || !game?.isTeamAdmin || !isGameLiveStatusStuck(game)) return false;
+  const path = `teams/${teamId}/games/${gameId}`;
+  const patch = { liveStatus: 'scheduled', liveStartedAt: null };
+  if (isNativeRuntime()) {
+    const snapshot = await nativeGetDocumentSnapshot(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(gameId)}`);
+    if (!snapshot.updateTime || !isGameLiveStatusStuck(snapshot.document)) return false;
+    try {
+      await nativeCommitWrites([{
+        update: { name: getFirestoreDocumentName(path), fields: buildFirestoreFields(patch) },
+        updateMask: { fieldPaths: Object.keys(patch) },
+        currentDocument: { updateTime: snapshot.updateTime }
+      }]);
+      return true;
+    } catch (error) {
+      if (isNativeConflictError(error)) return false;
+      throw error;
+    }
+  }
+  return withTimeout(runTransaction(db, async (transaction: any) => {
+    const ref = doc(db, path);
+    const snapshot = await transaction.get(ref);
+    if (!snapshot.exists() || !isGameLiveStatusStuck(snapshot.data())) return false;
+    transaction.set(ref, patch, { merge: true });
+    return true;
+  }), 'Live status repair');
 }
 
 async function runNativeScoreUpdatePublish(
@@ -6765,7 +6847,7 @@ async function runNativeScoreUpdatePublish(
       invalidateParentScheduleCaches(user, { teamId, id: gameId });
       return {
         ...payload,
-        committedLifecycle: { liveStatus: 'live' as const }
+        committedLifecycle: resolveCommittedLiveStatus(currentGame, liveGamePatch)
       };
     } catch (error) {
       if (isNativeConflictError(error) && attempt < 2) continue;
@@ -6852,7 +6934,7 @@ export async function publishLiveScoreUpdateEvent(teamId: string, gameId: string
       }
 
       const gamePath = `teams/${teamId}/games/${gameId}`;
-      const payload = await withTimeout(runTransaction(db, async (transaction: any) => {
+      const { payload, committedLifecycle } = await withTimeout(runTransaction(db, async (transaction: any) => {
         const gameRef = doc(db, gamePath);
         const gameSnap = await transaction.get(gameRef);
         const gameData = (gameSnap.exists?.() ? gameSnap.data() || {} : {}) as Record<string, unknown>;
@@ -6880,8 +6962,8 @@ export async function publishLiveScoreUpdateEvent(teamId: string, gameId: string
           ...liveGamePatch
         }, { merge: true });
         transaction.set(doc(db, `${gamePath}/liveEvents/${nextPayload.eventId}`), nextPayload);
-        return nextPayload;
-      }) as Promise<LiveScoreEventPayload>, 'Live score event');
+        return { payload: nextPayload, committedLifecycle: resolveCommittedLiveStatus(gameData, liveGamePatch) };
+      }) as Promise<{ payload: LiveScoreEventPayload; committedLifecycle: { liveStatus: 'live' } | null }>, 'Live score event');
       updateLocalLiveGameSnapshot(teamId, gameId, (local) => ({
         ...local,
         homeScore: payload.homeScore,
@@ -6890,7 +6972,7 @@ export async function publishLiveScoreUpdateEvent(teamId: string, gameId: string
       invalidateParentScheduleCaches(user, { teamId, id: gameId });
       return {
         ...payload,
-        committedLifecycle: { liveStatus: 'live' as const }
+        committedLifecycle
       };
     } catch (error) {
       if (!isNativeRuntime()) throw error;
@@ -7280,7 +7362,7 @@ async function runNativePlayerGameStatWrite(
           eventId: liveEventId,
           createdAt: scoreUpdatedAt
         },
-        committedLifecycle: { liveStatus: 'live' }
+        committedLifecycle: resolveCommittedLiveStatus(gameDoc, liveGamePatch)
       };
     } catch (error) {
       if (isNativeConflictError(error) && attempt < 2) continue;
@@ -7393,7 +7475,7 @@ export async function recordPlayerGameStat(teamId: string, gameId: string, playe
         trackerEventId,
         liveEventId,
         liveEvent,
-        committedLifecycle: { liveStatus: 'live' }
+        committedLifecycle: resolveCommittedLiveStatus(gameData, liveGamePatch)
       };
     }) as Promise<PlayerGameStatResult>, 'Player game stat');
 

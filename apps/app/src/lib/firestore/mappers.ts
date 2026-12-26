@@ -485,7 +485,7 @@ export function mapScheduleEventRecord(value: unknown, fallbackId = ''): Schedul
     isCancelled: decoded.isCancelled === true,
     deleted: decoded.deleted === true,
     isDeleted: decoded.isDeleted === true,
-    liveClockMs: asOptionalNumber(decoded.liveClockMs),
+    liveClockMs: asOptionalNumber(decoded.liveClockMs ?? decoded.gameClockMs),
     liveClockRunning: asOptionalBoolean(decoded.liveClockRunning),
     liveClockPeriod: asTrimmedString(decoded.liveClockPeriod),
     liveClockUpdatedAt: asOptionalDate(decoded.liveClockUpdatedAt),

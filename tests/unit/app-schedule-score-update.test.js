@@ -126,6 +126,7 @@ beforeEach(() => {
         liveStatus: 'scheduled',
         liveHasData: false,
         period: 'Q2',
+        date: new Date(),
         liveClockMs: 321000
     };
     dbMocks.getGame.mockResolvedValue(gameSnapshot);

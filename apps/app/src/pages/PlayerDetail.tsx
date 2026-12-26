@@ -1,3 +1,4 @@
+import { isActiveGameForLive } from '../lib/youtubeReplay';
 import { VideoGallery } from '../components/VideoGallery';
 import { getHighlightPreviews, sharePlayerClip, type HighlightPreview } from '../lib/adapters/legacyPlayerReplay';
 import { resourcePacketsAvailable } from '../lib/resourcePacketsService';
@@ -4210,7 +4211,7 @@ function PlayerEventCard({ event, featured = false }: { event: ParentScheduleEve
             >
               {event.type}
             </span>
-            {String(event.liveStatus || '').toLowerCase() === 'live' || String(event.status || '').toLowerCase() === 'live' ? (
+            {isActiveGameForLive({ status: event.status, liveStatus: event.liveStatus, date: event.date, type: event.type, isCancelled: event.isCancelled, rawReplayLifecycle: event.rawReplayLifecycle }) ? (
               <span className="flex-none rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-700 uppercase">Live</span>
             ) : null}
           </div>

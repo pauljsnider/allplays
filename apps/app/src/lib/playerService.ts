@@ -1,3 +1,4 @@
+import { isActiveGameForLive } from './youtubeReplay';
 import { playerActions } from './adapters/legacyPlayerReplay';
 import {
   collectRosterParentContacts,
@@ -3267,5 +3268,5 @@ function isPastOrCompleted(event: ParentScheduleEvent) {
 // recent (#5319). The same check covers raw game records, which also carry
 // liveHasData.
 function isLiveScheduleEvent(event: ParentScheduleEvent | Record<string, any>) {
-  return String(event?.status || '').toLowerCase() === 'live' || String(event?.liveStatus || '').toLowerCase() === 'live';
+  return isActiveGameForLive({ status: event.status, liveStatus: event.liveStatus, date: event.date, type: event.type, isCancelled: event.isCancelled, rawReplayLifecycle: event.rawReplayLifecycle });
 }

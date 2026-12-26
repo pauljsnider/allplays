@@ -302,6 +302,11 @@ function queryButtonByText(container, text) {
     )) || null;
 }
 
+async function waitForScoreAutosave() {
+    // Allow the editor's 700 ms debounce to fire and React to flush the result.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 750)); });
+}
+
 async function clickButton(container, text) {
     await act(async () => {
         buttonByText(container, text).dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -383,7 +388,7 @@ beforeEach(() => {
     });
     scheduleMocks.updateGameScore.mockResolvedValue({ homeScore: 5, awayScore: 2, scoreUpdatedAt: new Date('2026-05-25T08:00:00Z'), scoreUpdatedBy: 'user-1' });
     scheduleMocks.updateScheduledGameForApp.mockResolvedValue({ updated: true, eventId: 'game-1' });
-    scheduleMocks.publishLiveScoreUpdateEvent.mockResolvedValue({ type: 'score_update', homeScore: 5, awayScore: 2 });
+    scheduleMocks.publishLiveScoreUpdateEvent.mockResolvedValue({ committedLifecycle: { liveStatus: 'live' }, type: 'score_update', homeScore: 5, awayScore: 2 });
     scheduleMocks.markParentPracticePacketComplete.mockResolvedValue({
         id: 'user-1__player-1',
         parentUserId: 'user-1',
@@ -875,6 +880,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         scheduleMocks.loadParentSchedule.mockResolvedValue({
             events: [
                 event({
+                    date: new Date(),
                     liveStatus: 'live',
                     homeScore: 4,
                     awayScore: 2,
@@ -934,7 +940,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
 
         await clickButton(container, 'Home score up');
         expect(container.textContent).toContain('Unsaved score changes');
-        await clickButton(container, 'Save score');
+        await waitForScoreAutosave();
 
         expect(scheduleMocks.updateGameScore).toHaveBeenCalledWith(
             'team-1',
@@ -949,7 +955,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
             auth.user,
             { homeScore: 4, awayScore: 2 }
         );
-        await waitForText(container, 'Score saved and posted to live play-by-play.');
+        await waitForText(container, 'Score autosaved and posted to live play-by-play.');
         expect(container.textContent).toContain('5-2');
     });
 
@@ -969,11 +975,11 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await clickButton(container, 'Game');
         await waitForText(container, 'Live score');
 
-        expect(buttonByText(container, 'Save score').disabled).toBe(true);
+        expect(container.textContent).not.toContain('Save score');
         await clickButton(container, 'Home score up');
-        await clickButton(container, 'Save score');
+        await waitForScoreAutosave();
 
-        await waitForText(container, 'Score saved.');
+        await waitForText(container, 'Score autosaved.');
         expect(scheduleMocks.publishLiveScoreUpdateEvent).not.toHaveBeenCalled();
     });
 
@@ -1002,14 +1008,14 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await clickButton(container, 'Home score up');
         expect(container.textContent).toContain('5-2');
         expect(container.textContent).toContain('Undo last score change');
-        await clickButton(container, 'Save score');
-        await waitForText(container, 'Score saved and posted to live play-by-play.');
+        await waitForScoreAutosave();
+        await waitForText(container, 'Score autosaved and posted to live play-by-play.');
 
         await clickButton(container, 'Undo last score change');
         expect(container.textContent).toContain('4-2');
         expect(container.textContent).toContain('Unsaved score changes');
-        expect(container.textContent).not.toContain('Score saved.');
-        await clickButton(container, 'Save score');
+        expect(container.textContent).not.toContain('Score autosaved.');
+        await waitForScoreAutosave();
 
         expect(scheduleMocks.updateGameScore).toHaveBeenLastCalledWith(
             'team-1',
@@ -1017,7 +1023,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
             { homeScore: 4, awayScore: 2 },
             auth.user
         );
-        await waitForText(container, 'Score saved and posted to live play-by-play.');
+        await waitForText(container, 'Score autosaved and posted to live play-by-play.');
     });
 
     it('keeps a saved score when live play-by-play posting fails', async () => {
@@ -1037,9 +1043,9 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await waitForText(container, 'Live score');
 
         await clickButton(container, 'Away score up');
-        await clickButton(container, 'Save score');
+        await waitForScoreAutosave();
 
-        await waitForText(container, 'Score saved. Live play-by-play post failed.');
+        await waitForText(container, 'Score autosaved. Live play-by-play post failed.');
         expect(container.textContent).toContain('4-3');
         expect(container.textContent).toContain('Saved score controls');
     });
@@ -1060,7 +1066,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await waitForText(container, 'Live score');
 
         await clickButton(container, 'Away score up');
-        await clickButton(container, 'Save score');
+        await waitForScoreAutosave();
         expect(buttonByText(container, 'Undo last score change').disabled).toBe(true);
 
         await act(async () => {
@@ -1198,7 +1204,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await waitForText(container, 'Live score');
 
         await clickButton(container, 'Away score up');
-        await clickButton(container, 'Save score');
+        await waitForScoreAutosave();
 
         await waitForText(container, 'Permission denied');
         expect(container.textContent).toContain('4-3');
