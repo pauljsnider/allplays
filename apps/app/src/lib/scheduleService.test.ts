@@ -247,7 +247,12 @@ vi.mock('./authService', () => ({
   getNativeAuthIdToken: vi.fn()
 }));
 vi.mock('./uxTiming', () => ({ startUxTimer: vi.fn(() => ({ end: vi.fn() })) }));
-vi.mock('./chatService', () => ({ sendTeamChatMessage: vi.fn() }));
+vi.mock('./chatService', () => ({
+  sendTeamChatMessage: vi.fn(),
+  loadChatInbox: vi.fn(async () => ({ teams: [] }))
+}));
+vi.mock('./adapters/legacyHomeFees', () => ({ normalizeParentFeeRecord: vi.fn() }));
+vi.mock('./parentFeeRecipientsService', () => ({ listParentTeamFeeRecipientsForApp: vi.fn() }));
 vi.mock('./chatLogic', () => ({ DEFAULT_TEAM_CONVERSATION_ID: 'team' }));
 vi.mock('./appDataCache', async (importOriginal) => ({
   ...await importOriginal<typeof import('./appDataCache')>(),
@@ -1422,6 +1427,52 @@ describe('parent schedule child scope', () => {
     expect(loadProfileDocument).toHaveBeenCalledTimes(5);
     expect(getStaffTeams).toHaveBeenCalledTimes(2);
     expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps newly discovered staff teams in My Teams and the shared Home summary after Schedule refresh', async () => {
+    const cache = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
+    const home = await import('./homeService');
+    const coachUser = { ...parentUser, roles: ['coach'], coachOf: ['team-a'] };
+    const teamA = { id: 'team-a', name: 'Vipers', active: true };
+    const teamB = { id: 'team-b', name: 'Bears', active: true };
+    vi.mocked(loadProfileDocument).mockResolvedValue({ coachOf: ['team-a'] });
+    vi.mocked(getGames).mockResolvedValue([]);
+    vi.mocked(getPracticeSessions).mockResolvedValue([]);
+    const setTeams = (teams: typeof teamA[]) => {
+      vi.mocked(getStaffTeams).mockResolvedValue({ teams, isPartial: false });
+      vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({ teams, isPartial: false });
+    };
+    const cacheKey = cache.getParentScheduleSummaryCacheKey(coachUser.uid);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await vi.mocked(loadCachedAppData).withImplementation(cache.loadCachedAppData, () =>
+        vi.mocked(getCachedAppData).withImplementation(cache.getCachedAppData, () =>
+          vi.mocked(invalidateCachedAppData).withImplementation(cache.invalidateCachedAppData, async () => {
+            setTeams([teamA]);
+            const initial = await home.loadParentTeamsSummaryBootstrap(coachUser);
+            expect(initial.home.teams.map(({ teamId }) => teamId)).toEqual(['team-a']);
+            await home.loadParentHomeSummary(coachUser, { scheduleScope: initial.scheduleScope });
+
+            vi.setSystemTime(Date.now() + 60_000);
+            setTeams([teamA, teamB]);
+            const scope = await loadParentScheduleScope(coachUser, { force: true });
+            const refreshed = await cache.loadCachedAppData(cacheKey, () => loadParentSchedule(coachUser, {
+              force: true, hydrateDetails: false, expandStaffPlayers: false, parentScope: scope
+            }), { force: true, shouldCache: (result) => !result.isPartial });
+            expect(refreshed.staffTeams?.map(({ teamId }) => teamId)).toEqual(['team-a', 'team-b']);
+
+            const returned = await home.loadParentTeamsSummaryBootstrap(coachUser);
+            await home.loadParentHomeSummary(coachUser, { scheduleScope: returned.scheduleScope });
+            expect(returned.home.teams.map(({ teamId }) => teamId).sort()).toEqual(['team-a', 'team-b']);
+            expect(cache.getCachedAppData<typeof refreshed>(cacheKey)?.staffTeams?.map(({ teamId }) => teamId))
+              .toEqual(['team-a', 'team-b']);
+            expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
+          })
+        )
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(['parent', 'coach'] as const)('reuses Home staff discovery on Schedule reads for a %s until expiry', async (role) => {

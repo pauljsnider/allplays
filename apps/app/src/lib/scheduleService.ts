@@ -3748,6 +3748,10 @@ function staffProfileCoachLinks(profile: Record<string, unknown>) {
     : []);
 }
 
+function staffMembershipKey(ids: unknown[]) {
+  return JSON.stringify([...new Set(ids.map(compactString).filter(Boolean))].sort());
+}
+
 function loadSharedVerifiedStaffTeams(
   user: AuthUser,
   profilePromise: Promise<Record<string, unknown> | null>,
@@ -3790,6 +3794,18 @@ function loadSharedVerifiedStaffTeams(
       const result = profile ? await resolveScopeStaffTeams(user, profile, initial, force) : initial;
       if (profile && !result.isPartial && result.verifiedByHttp === true
         && verifiedStaffDiscovery.get(user) === entry && getStaffDiscoveryToken(user) === token) {
+        const bootstrapKey = getTeamsSummaryBootstrapCacheKey(user.uid);
+        const bootstrap = getCachedAppData<{ scheduleScope: ParentScheduleScope }>(bootstrapKey);
+        const membership = staffMembershipKey(result.teams.map((team) => team.id));
+        const previousMembership = entry.cached && staffMembershipKey(entry.cached.result.teams.map((team) => team.id));
+        const bootstrapMembership = bootstrap ? staffMembershipKey(bootstrap.scheduleScope.staffTeams?.map((team) => team.teamId) ?? []) : undefined;
+        if ((previousMembership !== undefined && previousMembership !== membership)
+          || (bootstrapMembership !== undefined && bootstrapMembership !== membership)) {
+          // My Teams passes its bootstrap scope into the shared Home/Schedule
+          // summary loader. Retire the old bootstrap without evicting this refresh.
+          invalidateCachedAppData(bootstrapKey);
+          entry.token = getStaffDiscoveryToken(user);
+        }
         entry.cached = { result, expiresAt: Date.now() + verifiedStaffTtlMs, coachLinks: staffProfileCoachLinks(profile) };
       }
       return result;
