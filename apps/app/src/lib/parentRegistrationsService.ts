@@ -26,8 +26,8 @@ import {
     normalizeRegistrationForm,
     normalizeRegistrationStatus,
     rejectTeamRegistration,
-    serverTimestamp,
-    updateDoc
+    runTransaction,
+    serverTimestamp
 } from './adapters/legacyParentTools';
 import { formatCurrencyFromCents as formatCurrency } from './money';
 import { hydrateParentAccessUser } from './profileService';
@@ -308,20 +308,44 @@ export async function updateRegistrationScreeningForApp(
     teamId: string,
     formId: string,
     registrationId: string,
-    options: { status: string; providerReference?: string }
+    options: {
+        status: string;
+        providerReference?: string;
+        original: { status: VolunteerScreeningStatus; providerReference: string; updatedAt: unknown };
+    }
 ): Promise<{ screeningStatus: VolunteerScreeningStatus; screeningProviderReference: string }> {
     const registrationRef = getScreeningRegistrationRef(user, teamId, formId, registrationId);
     const screeningStatus = normalizeVolunteerScreeningStatus(options?.status);
     const screeningProviderReference = compactString(options?.providerReference);
-    await updateDoc(registrationRef, {
-        screeningStatus,
-        screeningProviderReference,
-        screeningUpdatedAt: serverTimestamp(),
-        screeningUpdatedBy: compactString(user?.uid),
-        screeningUpdatedByName: compactString(user?.displayName || user?.email) || 'Admin',
-        updatedAt: serverTimestamp()
+    await runTransaction(db, async (transaction: any) => {
+        const snapshot = await transaction.get(registrationRef);
+        const current = snapshot.exists() ? toVolunteerScreeningFields(snapshot.data()) : null;
+        const { original } = options;
+        if (!current?.screeningRequired
+            || current.screeningStatus !== original.status
+            || current.screeningProviderReference !== original.providerReference
+            || !sameScreeningTimestamp(current.screeningUpdatedAt, original.updatedAt)) {
+            throw new Error('Volunteer screening changed since you opened this application. Use Refresh to review the latest details before saving.');
+        }
+        transaction.update(registrationRef, {
+            screeningStatus,
+            screeningProviderReference,
+            screeningUpdatedAt: serverTimestamp(),
+            screeningUpdatedBy: compactString(user?.uid),
+            screeningUpdatedByName: compactString(user?.displayName || user?.email) || 'Admin',
+            updatedAt: serverTimestamp()
+        });
     });
     return { screeningStatus, screeningProviderReference };
+}
+
+function sameScreeningTimestamp(current: unknown, original: unknown): boolean {
+    if (current === original) return true;
+    // Firestore reads return distinct Timestamp instances for the same stored value.
+    return current !== null && typeof current === 'object'
+        && original !== null && typeof original === 'object'
+        && 'isEqual' in current && typeof current.isEqual === 'function'
+        && current.isEqual(original);
 }
 
 function getScreeningRegistrationRef(user: AuthUser | null, teamId: string, formId: string, registrationId: string) {

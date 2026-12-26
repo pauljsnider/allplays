@@ -869,7 +869,10 @@ describe('RegistrationDetail payment notice', () => {
       'team-1',
       'form-1',
       'review-screened',
-      { status: 'flagged', providerReference: '  SV-200  ' }
+      {
+        status: 'flagged', providerReference: '  SV-200  ',
+        original: { status: 'cleared', providerReference: 'SV-100', updatedAt: '2026-04-02T15:00:00Z' }
+      }
     );
 
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
@@ -955,7 +958,10 @@ describe('RegistrationDetail payment notice', () => {
 
     await screen.findByText('Volunteer screening updated.');
     expect(parentRegistrationsServiceMocks.updateRegistrationScreeningForApp).toHaveBeenCalledWith(
-      expect.anything(), 'team-1', 'form-1', 'review-shared', { status: 'pending', providerReference: '' }
+      expect.anything(), 'team-1', 'form-1', 'review-shared', {
+        status: 'pending', providerReference: '',
+        original: { status: 'pending', providerReference: 'REF-1', updatedAt: null }
+      }
     );
     expect(screen.getByRole('heading', { name: 'Fixture Volunteer' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: /Fixture Volunteer/ })).toHaveLength(2);
@@ -993,7 +999,10 @@ describe('RegistrationDetail payment notice', () => {
     expect(screen.queryByText('Volunteer screening updated.')).toBeNull();
   });
 
-  it('preserves unsaved screening selection and shows error when screening update fails', async () => {
+  it.each([
+    'Unable to save screening right now.',
+    'Volunteer screening changed since you opened this application. Use Refresh to review the latest details before saving.'
+  ])('preserves the screening draft when save fails: %s', async (errorMessage) => {
     parentRegistrationsServiceMocks.loadStaffRegistrationDetail.mockResolvedValue(buildDetail());
     parentRegistrationsServiceMocks.loadTeamRegistrationRosterPlayers.mockResolvedValue([]);
     parentRegistrationsServiceMocks.loadTeamRegistrationQueuePage
@@ -1011,7 +1020,7 @@ describe('RegistrationDetail payment notice', () => {
       })
       .mockResolvedValueOnce({ reviews: [], lastDoc: null, hasMore: false });
     parentRegistrationsServiceMocks.updateRegistrationScreeningForApp.mockRejectedValueOnce(
-      new Error('Unable to save screening right now.')
+      new Error(errorMessage)
     );
 
     renderStaffRegistrationReview();
@@ -1024,7 +1033,7 @@ describe('RegistrationDetail payment notice', () => {
     fireEvent.change(referenceInput, { target: { value: 'CASE-99' } });
     fireEvent.click(within(screeningPanel).getByRole('button', { name: 'Save screening' }));
 
-    expect(await within(screeningPanel).findByText('Unable to save screening right now.')).toBeTruthy();
+    expect(await within(screeningPanel).findByText(errorMessage)).toBeTruthy();
     expect(statusSelect.value).toBe('flagged');
     expect(referenceInput.value).toBe('CASE-99');
   });

@@ -10,7 +10,8 @@ const legacyParentToolsMocks = vi.hoisted(() => ({
   normalizeRegistrationStatus: vi.fn((value: unknown) => String(value || 'pending')),
   serverTimestamp: vi.fn(() => ({ __serverTimestamp: true })),
   getDoc: vi.fn(),
-  updateDoc: vi.fn(),
+  runTransaction: vi.fn(),
+  transactionUpdate: vi.fn(),
   calculateRegistrationFeeSnapshot: vi.fn(() => ({ finalAmountDueCents: 0 })),
   getActiveRegistrationOptions: vi.fn(() => []),
   getRegistrationPaymentNotice: vi.fn(() => ''),
@@ -133,8 +134,17 @@ describe('parent registration application history', () => {
 });
 
 describe('volunteer screening controls for registration review', () => {
+  const originalPending = { status: 'pending', providerReference: 'OLD', updatedAt: null } as const;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    legacyParentToolsMocks.runTransaction.mockImplementation(async (_db, action) => action({
+      get: async () => ({
+        exists: () => true,
+        data: () => ({ screeningRequired: true, screeningStatus: 'pending', screeningProviderReference: 'OLD' })
+      }),
+      update: legacyParentToolsMocks.transactionUpdate
+    }));
   });
 
   it('normalizes allowed screening statuses and defaults unsupported values to pending', () => {
@@ -200,7 +210,6 @@ describe('volunteer screening controls for registration review', () => {
   });
 
   it('writes normalized screening status, provider reference, and audit fields for authorized managers', async () => {
-    legacyParentToolsMocks.updateDoc.mockResolvedValue(undefined);
     const coach = parentUser({
       uid: 'coach-1',
       displayName: 'Coach Taylor',
@@ -210,6 +219,7 @@ describe('volunteer screening controls for registration review', () => {
     });
 
     const result = await updateRegistrationScreeningForApp(coach, 'team-1', 'form-1', 'reg-1', {
+      original: originalPending,
       status: 'CLEARED',
       providerReference: '  BG-90210  '
     });
@@ -227,7 +237,7 @@ describe('volunteer screening controls for registration review', () => {
       'registrations',
       'reg-1'
     );
-    expect(legacyParentToolsMocks.updateDoc).toHaveBeenCalledWith(
+    expect(legacyParentToolsMocks.transactionUpdate).toHaveBeenCalledWith(
       { path: 'teams/team-1/registrationForms/form-1/registrations/reg-1' },
       {
         screeningStatus: 'cleared',
@@ -240,6 +250,73 @@ describe('volunteer screening controls for registration review', () => {
     );
   });
 
+  it('preserves a newer flag and audit when another manager saves a stale reference edit', async () => {
+    let record = {
+      screeningRequired: true,
+      screeningStatus: 'cleared',
+      screeningProviderReference: 'REF-1',
+      screeningUpdatedAt: null as unknown,
+      screeningUpdatedBy: 'original-manager',
+      screeningUpdatedByName: 'Original Manager'
+    };
+    const update = vi.fn((_ref, patch) => { record = { ...record, ...patch }; });
+    legacyParentToolsMocks.runTransaction.mockImplementation(async (_db, action) => action({
+      get: async () => ({ exists: () => true, data: () => ({ ...record }) }),
+      update
+    }));
+
+    const managerA = parentUser({ uid: 'manager-a', roles: ['admin'] });
+    const managerB = parentUser({ uid: 'manager-b', displayName: 'Manager B', roles: ['admin'] });
+    const original = { status: 'cleared', providerReference: 'REF-1', updatedAt: null } as const;
+    await updateRegistrationScreeningForApp(managerB, 'team-1', 'form-1', 'reg-1', {
+      original, status: 'flagged', providerReference: 'REF-1'
+    });
+    const newerScreening = { ...record };
+    await expect(updateRegistrationScreeningForApp(managerA, 'team-1', 'form-1', 'reg-1', {
+      original, status: 'cleared', providerReference: 'REF-2'
+    })).rejects.toThrow(/Use Refresh/);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(record).toEqual(newerScreening);
+    expect(record).toMatchObject({
+      screeningStatus: 'flagged',
+      screeningProviderReference: 'REF-1',
+      screeningUpdatedBy: 'manager-b',
+      screeningUpdatedByName: 'Manager B',
+      screeningUpdatedAt: { __serverTimestamp: true }
+    });
+  });
+
+  it('compares screening audit timestamps by value and rejects an intervening audit-only update', async () => {
+    const timestamp = (nanoseconds: number) => ({
+      seconds: 1775131200,
+      nanoseconds,
+      isEqual: (other: { seconds: number; nanoseconds: number }) =>
+        other.seconds === 1775131200 && other.nanoseconds === nanoseconds
+    });
+    let currentUpdatedAt = timestamp(100);
+    legacyParentToolsMocks.runTransaction.mockImplementation(async (_db, action) => action({
+      get: async () => ({
+        exists: () => true,
+        data: () => ({
+          screeningRequired: true, screeningStatus: 'pending', screeningProviderReference: 'OLD',
+          screeningUpdatedAt: currentUpdatedAt
+        })
+      }),
+      update: legacyParentToolsMocks.transactionUpdate
+    }));
+    const manager = parentUser({ roles: ['admin'] });
+    const options = {
+      original: { ...originalPending, updatedAt: timestamp(100) },
+      status: 'pending', providerReference: ''
+    };
+    await updateRegistrationScreeningForApp(manager, 'team-1', 'form-1', 'reg-1', options);
+
+    currentUpdatedAt = timestamp(200);
+    await expect(updateRegistrationScreeningForApp(manager, 'team-1', 'form-1', 'reg-1', options))
+      .rejects.toThrow(/Use Refresh/);
+    expect(legacyParentToolsMocks.transactionUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects signed-out, guardian, coach-label-only, wrong-team, and UID-less users before reading or writing', async () => {
     const deniedUsers = [
       null,
@@ -249,32 +326,37 @@ describe('volunteer screening controls for registration review', () => {
       parentUser({ uid: '', roles: ['admin'] })
     ];
     for (const user of deniedUsers) {
-      await expect(updateRegistrationScreeningForApp(user, 'team-1', 'form-1', 'reg-1', { status: 'cleared' }))
+      await expect(updateRegistrationScreeningForApp(user, 'team-1', 'form-1', 'reg-1', { original: originalPending, status: 'cleared' }))
         .rejects.toThrow('Admin access is required');
       await expect(loadRegistrationScreeningForApp(user, 'team-1', 'form-1', 'reg-1'))
         .rejects.toThrow('Admin access is required');
     }
     expect(legacyParentToolsMocks.doc).not.toHaveBeenCalled();
     expect(legacyParentToolsMocks.getDoc).not.toHaveBeenCalled();
-    expect(legacyParentToolsMocks.updateDoc).not.toHaveBeenCalled();
+    expect(legacyParentToolsMocks.runTransaction).not.toHaveBeenCalled();
+    expect(legacyParentToolsMocks.transactionUpdate).not.toHaveBeenCalled();
   });
 
   it('rejects invalid path segments before constructing a document reference', async () => {
     const manager = parentUser({ roles: ['admin'] });
     for (const [teamId, formId, id] of [['team-1/forms', 'form-1', 'reg-1'], ['team-1', '..', 'reg-1'], ['team-1', 'form-1', ' ']]) {
-      await expect(updateRegistrationScreeningForApp(manager, teamId, formId, id, { status: 'cleared' }))
+      await expect(updateRegistrationScreeningForApp(manager, teamId, formId, id, { original: originalPending, status: 'cleared' }))
         .rejects.toThrow('Valid team, form, and registration IDs are required');
     }
     expect(legacyParentToolsMocks.doc).not.toHaveBeenCalled();
   });
 
-  it('clears a reference and propagates rules denial without reading or retrying', async () => {
+  it('attempts to clear a reference and propagates rules denial without a follow-up read', async () => {
     const denied = new Error('Permission denied');
-    legacyParentToolsMocks.updateDoc.mockRejectedValueOnce(denied);
+    const runTransaction = legacyParentToolsMocks.runTransaction.getMockImplementation()!;
+    legacyParentToolsMocks.runTransaction.mockImplementationOnce(async (...args) => {
+      await runTransaction(...args);
+      throw denied;
+    });
     await expect(updateRegistrationScreeningForApp(parentUser({ roles: ['admin'], displayName: '', email: '' }),
-      'team-1', 'form-1', 'reg-1', { status: 'pending', providerReference: '  ' })).rejects.toBe(denied);
-    expect(legacyParentToolsMocks.updateDoc).toHaveBeenCalledTimes(1);
-    expect(legacyParentToolsMocks.updateDoc).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      'team-1', 'form-1', 'reg-1', { original: originalPending, status: 'pending', providerReference: '  ' })).rejects.toBe(denied);
+    expect(legacyParentToolsMocks.transactionUpdate).toHaveBeenCalledTimes(1);
+    expect(legacyParentToolsMocks.transactionUpdate).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       screeningStatus: 'pending', screeningProviderReference: '', screeningUpdatedByName: 'Admin'
     }));
     expect(legacyParentToolsMocks.getDoc).not.toHaveBeenCalled();

@@ -278,7 +278,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
     setSelectedMergePlayerId(linkedPlayerId || '');
   }, [reviewId, linkedPlayerId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setScreeningStatus(normalizeVolunteerScreeningStatus(savedScreeningStatus));
     setScreeningProviderReference(savedScreeningReference || '');
     setScreeningError('');
@@ -557,7 +557,12 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
       if (!retryRead) {
         const saved = await updateRegistrationScreeningForApp(auth.user, teamId, formId, id, {
           status: screeningStatus,
-          providerReference: screeningProviderReference
+          providerReference: screeningProviderReference,
+          original: {
+            status: normalizeVolunteerScreeningStatus(savedScreeningStatus),
+            providerReference: savedScreeningReference || '',
+            updatedAt: screeningUpdatedAt ?? null
+          }
         });
         if (screeningOperationRef.current !== operation) return;
         written = true;
