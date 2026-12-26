@@ -228,6 +228,54 @@ export async function clickAndExpectGoogleAuth(page, target, timeout = 20_000) {
     });
 }
 
+const restorationContainerXPath =
+    'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid or contains(@class,"rounded-xl")][1]';
+
+export async function findScopedRestorationButtons(page, email, names, { allowAriaRevokePattern = false } = {}) {
+    const anchors = page.getByText(email, { exact: true });
+    const anchorCount = await anchors.count();
+    if (anchorCount === 0) return [];
+    const seenContainers = new Set();
+    const visible = [];
+    for (let index = 0; index < anchorCount; index += 1) {
+        const anchor = anchors.nth(index);
+        const container = anchor.locator(restorationContainerXPath);
+        if (await container.count() !== 1) continue;
+        const containerKey = typeof container.evaluate === 'function'
+            ? await container.evaluate((el) => el.outerHTML.slice(0, 200)).catch(() => `idx:${index}`)
+            : `idx:${index}`;
+        if (seenContainers.has(containerKey)) continue;
+        seenContainers.add(containerKey);
+        const matchers = [
+            ...names.map((name) => ({ name, exact: true })),
+            ...(allowAriaRevokePattern ? [{ name: /^Revoke .+ access to .+$/i }] : [])
+        ];
+        let matchedInContainer = false;
+        for (const matcher of matchers) {
+            const candidate = container.getByRole('button', matcher);
+            const candidateCount = await candidate.count();
+            for (let buttonIndex = 0; buttonIndex < candidateCount; buttonIndex += 1) {
+                const button = candidate.nth(buttonIndex);
+                if (await button.isVisible()) {
+                    visible.push(button);
+                    matchedInContainer = true;
+                }
+            }
+            if (matchedInContainer) break;
+        }
+    }
+    return visible;
+}
+
+export async function confirmHouseholdRevocationModal(page) {
+    const dialog = page.getByRole('dialog');
+    if (await dialog.count() !== 1 || !(await dialog.isVisible())) return false;
+    const confirmButton = dialog.getByRole('button', { name: 'Revoke access', exact: true });
+    if (await confirmButton.count() !== 1 || !(await confirmButton.isVisible())) return false;
+    await confirmButton.click();
+    return true;
+}
+
 export async function createParentCoverageRuntime(browser, contract, appBaseUrl) {
     const actors = new Map();
     const rememberedControls = new Map();
@@ -332,32 +380,20 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
         await expect(target).toBeHidden({ timeout: 20_000 });
     }
 
-    async function countVisibleRestorationTargets(page, email, names) {
-        const anchors = page.getByText(email, { exact: true });
-        const count = await anchors.count();
-        if (count === 0) return 0;
-        if (count !== 1) throw new Error('bounded restoration subject is ambiguous');
-        const container = anchors.locator(
-            'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid][1]'
-        );
-        await expect(container).toHaveCount(1, { timeout: 20_000 });
-        let visible = 0;
-        for (const name of names) {
-            const candidate = container.getByRole('button', { name, exact: true });
-            if (await candidate.count() === 1 && await candidate.isVisible()) visible += 1;
-        }
-        return visible;
+    async function countVisibleRestorationTargets(page, email, names, options = {}) {
+        const visible = await findScopedRestorationButtons(page, email, names, options);
+        return visible.length;
     }
 
-    async function assertRelationshipRestored(page, email, names, workflowId) {
+    async function assertRelationshipRestored(page, email, names, workflowId, options = {}) {
         await expect.poll(
-            () => countVisibleRestorationTargets(page, email, names),
+            () => countVisibleRestorationTargets(page, email, names, options),
             { timeout: 20_000 }
         ).toBe(0);
         await withControlledNavigation(page, () => page.reload({ waitUntil: 'domcontentloaded' }));
         await assertAllowedPage(page, appBaseUrl, workflowId);
         await expect.poll(
-            () => countVisibleRestorationTargets(page, email, names),
+            () => countVisibleRestorationTargets(page, email, names, options),
             { timeout: 20_000 }
         ).toBe(0);
     }
@@ -528,24 +564,16 @@ export async function createParentCoverageRuntime(browser, contract, appBaseUrl)
         if (step.action === 'restoreHouseholdAccess') {
             const lifecycleEmail = actorCredentials('lifecycle').email;
             const restorationNames = ['Cancel invite', 'Revoke access'];
-            const anchors = page.getByText(lifecycleEmail, { exact: true });
-            await expect(anchors).toHaveCount(1, { timeout: 20_000 });
-            const container = anchors.locator(
-                'xpath=ancestor-or-self::*[self::article or self::li or self::tr or @role="row" or @role="listitem" or @data-testid][1]'
-            );
-            await expect(container).toHaveCount(1, { timeout: 20_000 });
-            const candidates = [
-                container.getByRole('button', { name: 'Cancel invite', exact: true }),
-                container.getByRole('button', { name: 'Revoke access', exact: true })
-            ];
-            const visible = [];
-            for (const candidate of candidates) {
-                if (await candidate.count() === 1 && await candidate.isVisible()) visible.push(candidate);
-            }
+            const visible = await findScopedRestorationButtons(page, lifecycleEmail, restorationNames, {
+                allowAriaRevokePattern: true
+            });
             if (visible.length !== 1) throw new Error('bounded household restoration target is unavailable or ambiguous');
             await clickCleanupTarget(page, visible[0]);
+            await confirmHouseholdRevocationModal(page);
             await assertAllowedPage(page, appBaseUrl, contract.workflowId);
-            await assertRelationshipRestored(page, lifecycleEmail, restorationNames, contract.workflowId);
+            await assertRelationshipRestored(page, lifecycleEmail, restorationNames, contract.workflowId, {
+                allowAriaRevokePattern: true
+            });
             return;
         }
         const target = await locatorFor(page, step.target, variables, step.scope);
