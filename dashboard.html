@@ -92,10 +92,10 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { deleteTeam, getUnreadChatCounts } from './js/db.js?v=4433221';
+        import { deleteTeam, getUnreadChatCounts } from './js/db.js?v=4433222';
         import { loadDashboardTeams } from './js/dashboard-team-load.js?v=8';
-        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443397';
-        import { checkAuth } from './js/auth.js?v=4433226';
+        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443398';
+        import { checkAuth } from './js/auth.js?v=4433227';
         import { startBoundedRetry } from './js/bounded-retry.js?v=2';
 
         renderFooter(document.getElementById('footer-container'));
@@ -112,6 +112,7 @@
                 let cleanupRequestedBeforeSubscribeReturned = false;
                 let settled = false;
                 let initialParentAccessFingerprint = '';
+                let initialAdminAccess = false;
 
                 function parentAccessFingerprint(user) {
                     return JSON.stringify((Array.isArray(user?.parentOf) ? user.parentOf : [])
@@ -134,13 +135,14 @@
                 window.addEventListener('pagehide', cleanup, { once: true });
                 unsubscribe = checkAuth((user) => {
                     const nextParentAccessFingerprint = parentAccessFingerprint(user);
+                    const nextAdminAccess = user?.isAdmin === true;
                     if (settled) {
                         if (!user) {
                             cleanup();
                             window.location.href = '/app/#/auth';
                             return;
                         }
-                        if (nextParentAccessFingerprint !== initialParentAccessFingerprint) {
+                        if (nextParentAccessFingerprint !== initialParentAccessFingerprint || nextAdminAccess !== initialAdminAccess) {
                             cleanup();
                             window.dispatchEvent(new window.CustomEvent('allplays-dashboard-parent-access-enriched'));
                         }
@@ -148,6 +150,7 @@
                     }
                     settled = true;
                     initialParentAccessFingerprint = nextParentAccessFingerprint;
+                    initialAdminAccess = nextAdminAccess;
                     if (user) {
                         resolve(user);
                     } else {
@@ -155,7 +158,7 @@
                         window.location.href = '/app/#/auth';
                         reject('Not authenticated');
                     }
-                });
+                }, { useSessionCache: true });
 
                 if (cleanupRequestedBeforeSubscribeReturned) {
                     cleanup();
