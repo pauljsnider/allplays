@@ -489,6 +489,8 @@ export type ParentScheduleScopeLoadOptions = {
   force?: boolean;
   /** Request-scoped native loaders shared with chat to avoid duplicate profile/access reads. */
   nativeProfileLoader?: () => Promise<Record<string, unknown>>;
+  /** Home may show verified children while staff verification is still pending. */
+  onVerifiedChildren?: (children: ParentScheduleChild[]) => void;
 };
 
 export type ParentScheduleLoadOptions = {
@@ -3677,7 +3679,7 @@ export async function loadParentScheduleScope(
   return loadCachedAppData(
     key,
     async () => {
-      const scope = await loadParentScheduleScopeAttempt(user, true, force, options.nativeProfileLoader);
+      const scope = await loadParentScheduleScopeAttempt(user, true, force, options);
       scopeOwners.set(scope, user);
       return scope;
     },
@@ -3695,7 +3697,7 @@ async function loadParentScheduleScopeAttempt(
   user: AuthUser,
   retry: boolean,
   force: boolean,
-  nativeProfileLoader?: ParentScheduleScopeLoadOptions['nativeProfileLoader']
+  { nativeProfileLoader, onVerifiedChildren }: ParentScheduleScopeLoadOptions
 ): Promise<ParentScheduleScope> {
   const initialStaff = discoverStaffTeams(user, force).catch(() => ({
     teams: [], isPartial: true, verifiedByHttp: false, httpAttempted: true
@@ -3708,15 +3710,18 @@ async function loadParentScheduleScopeAttempt(
   // no scope fields. That fallback could restore a revoked sign-in link.
   if (!profile) {
     await initialStaff;
-    if (retry) return loadParentScheduleScopeAttempt(user, false, true);
+    if (retry) return loadParentScheduleScopeAttempt(user, false, true, { onVerifiedChildren });
     throw incompleteParentScheduleAccess();
   }
   const [childResult, staffTeamResult] = await Promise.all([
-    resolveParentScheduleChildren(user, profile as Record<string, unknown>),
+    resolveParentScheduleChildren(user, profile as Record<string, unknown>).then((result) => {
+      if (result.children.length) onVerifiedChildren?.(result.children);
+      return result;
+    }),
     initialStaff.then((result) => resolveScopeStaffTeams(user, profile, result, force))
   ]);
   if (retry && childResult.isPartial && !childResult.children.length) {
-    return loadParentScheduleScopeAttempt(user, false, true);
+    return loadParentScheduleScopeAttempt(user, false, true, { onVerifiedChildren });
   }
   return {
     profile: profile as Record<string, unknown>,
@@ -5795,7 +5800,7 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
       && options.parentScope.staffTeamsPartial !== true
       ? options.parentScope
       : undefined;
-    const cachedParentScope = !options.parentScope && !options.targetTeamId
+    const cachedParentScope = !options.previewParentChildren && !options.parentScope && !options.targetTeamId
       && options.force !== true && options.forceStaffDiscovery !== true
       ? getCachedAppData<ParentScheduleScope>(getParentScheduleScopeCacheKey(user.uid), { maxStaleMs: 0 })
       : null;
@@ -5807,23 +5812,33 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
         ? cachedParentScope
         : undefined
     );
-    const canReuseParentScope = Boolean(reusableParentScope);
-    const profile = canReuseParentScope
-      ? reusableParentScope!.profile
-      : options.nativeProfileLoader
-        ? await options.nativeProfileLoader()
-        : await loadProfileDocument(user.uid, { verifyParentAccess: true });
+    const onVerifiedChildren = options.previewParentChildren && options.onPartial
+      ? (verifiedChildren: ParentScheduleChild[]) => {
+        try {
+          options.onPartial?.({ children: verifiedChildren, events: [], staffTeams: [], isPartial: true });
+        } catch (error) {
+          logScheduleWarning('Parent schedule partial callback failed.', 'parent-schedule-partial-callback', error);
+        }
+      }
+      : undefined;
+    // Home produces the same verified scope that Schedule and My Teams read.
+    // Keep partial results usable in this load without storing them as complete.
+    const homeScope = options.previewParentChildren && !options.targetTeamId && !options.parentScope
+      ? await loadParentScheduleScope(user, {
+        force: options.force === true || options.forceStaffDiscovery === true,
+        nativeProfileLoader: options.nativeProfileLoader,
+        onVerifiedChildren
+      })
+      : undefined;
+    const scheduleScope = homeScope || reusableParentScope;
+    const profile = scheduleScope?.profile ?? (options.nativeProfileLoader
+      ? await options.nativeProfileLoader()
+      : await loadProfileDocument(user.uid, { verifyParentAccess: true }));
     const { children, byTeam, staffTeams, isParentScopePartial, targetAccessVerified } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       ...options,
       expandStaffPlayers,
-      parentScope: reusableParentScope
-    }, options.previewParentChildren && options.onPartial ? (verifiedChildren) => {
-      try {
-        options.onPartial?.({ children: verifiedChildren, events: [], staffTeams: [], isPartial: true });
-      } catch (error) {
-        logScheduleWarning('Parent schedule partial callback failed.', 'parent-schedule-partial-callback', error);
-      }
-    } : undefined);
+      parentScope: scheduleScope
+    }, homeScope ? undefined : onVerifiedChildren);
     if (options.targetTeamId && !targetAccessVerified) {
       throw new Error('The requested team schedule could not be verified. Retry before showing events.');
     }

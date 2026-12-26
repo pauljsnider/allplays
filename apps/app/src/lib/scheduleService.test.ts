@@ -6729,8 +6729,14 @@ describe('partial parent schedule team failures (#3021)', () => {
     ]
   } as any;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.clearAllMocks();
+    const actualCache = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
+    actualCache.clearAppDataCache();
+    vi.mocked(loadCachedAppData).mockReset().mockImplementation((...args) => actualCache.loadCachedAppData(...args));
+    vi.mocked(getCachedAppData).mockReset().mockImplementation((...args) => actualCache.getCachedAppData(...args));
+    vi.mocked(getStaffTeams).mockReset().mockResolvedValue({ teams: [], isPartial: false });
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockReset().mockResolvedValue({ teams: [], isPartial: false });
     capacitorCoreMock.isNativePlatform.mockReturnValue(false);
     (globalThis as any).window = { location: { protocol: 'https:' }, setTimeout, clearTimeout } as any;
     vi.mocked(loadProfileDocument).mockResolvedValue({
@@ -6744,6 +6750,13 @@ describe('partial parent schedule team failures (#3021)', () => {
       if (ref?.path?.includes('team-2/players/p2')) return playerSnapshot('p2', { id: 'p2', name: 'Kid Two', active: true }) as any;
       return playerSnapshot('missing', null) as any;
     });
+  });
+
+  afterEach(async () => {
+    const actualCache = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
+    actualCache.clearAppDataCache();
+    vi.mocked(loadCachedAppData).mockReset();
+    vi.mocked(getCachedAppData).mockReset();
   });
 
   it('starts a direct calendar read while stored games and practices are still loading', async () => {
@@ -7056,6 +7069,39 @@ describe('partial parent schedule team failures (#3021)', () => {
     });
   });
 
+  it('reuses completed Home discovery when opening Schedule directly', async () => {
+    capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+    vi.mocked(getGames).mockResolvedValue([]);
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false });
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({
+      teams: [{ id: 'http-only-team', name: 'Verified Staff Team', active: true }],
+      isPartial: false
+    });
+
+    const home = await loadParentSchedule(parentUser, {
+      hydrateDetails: false, expandStaffPlayers: false, previewParentChildren: true
+    });
+    const scope = await loadParentScheduleScope(parentUser);
+    await loadParentSchedule(parentUser, {
+      hydrateDetails: false, expandStaffPlayers: false, parentScope: scope
+    });
+
+    expect(scope.isPartial).toBe(false);
+    expect(scope.children).toEqual(home.children);
+    expect(home.staffTeams).toEqual(scope.staffTeams);
+    expect(scope.staffTeams).toEqual([{ teamId: 'http-only-team', teamName: 'Verified Staff Team' }]);
+    expect(loadProfileDocument).toHaveBeenCalledTimes(1);
+    expect(getStaffTeams).toHaveBeenCalledTimes(1);
+    expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(1);
+
+    await loadParentSchedule(parentUser, {
+      hydrateDetails: false, expandStaffPlayers: false, previewParentChildren: true, force: true
+    });
+    await loadParentScheduleScope(parentUser);
+    expect(getStaffTeams).toHaveBeenCalledTimes(2);
+    expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
+  });
+
   it('shares an in-flight Home staff read with the Teams and Schedule scope loader', async () => {
     capacitorCoreMock.isNativePlatform.mockReturnValue(false);
     vi.mocked(getGames).mockResolvedValue([]);
@@ -7093,6 +7139,7 @@ describe('partial parent schedule team failures (#3021)', () => {
 
     try {
       await vi.waitFor(() => expect(getStaffTeams).toHaveBeenCalled());
+      await vi.waitFor(() => expect(onPartial).toHaveBeenCalledTimes(1));
       expect(settled).toBe(false);
       expect(onPartial).toHaveBeenCalledWith({
         children: [
@@ -7138,7 +7185,7 @@ describe('partial parent schedule team failures (#3021)', () => {
     const pending = loadParentSchedule(parentUser, { hydrateDetails: false, expandStaffPlayers: false, onPartial, previewParentChildren: true });
     try {
       await vi.waitFor(() => expect(getStaffTeams).toHaveBeenCalled());
-      expect(onPartial).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(onPartial).toHaveBeenCalledTimes(1));
       expect(onPartial.mock.calls[0][0]).toMatchObject({
         children: [expect.objectContaining({ teamId: 'team-2', playerId: 'p2' })],
         staffTeams: [],
@@ -7164,7 +7211,7 @@ describe('partial parent schedule team failures (#3021)', () => {
     const pending = loadParentSchedule(parentUser, { hydrateDetails: false, expandStaffPlayers: false, previewParentChildren, onPartial });
     try {
       await vi.waitFor(() => expect(getStaffTeams).toHaveBeenCalled());
-      expect(onPartial).toHaveBeenCalledTimes(previewParentChildren ? 1 : 0);
+      await vi.waitFor(() => expect(onPartial).toHaveBeenCalledTimes(previewParentChildren ? 1 : 0));
     } finally {
       finishStaff({ teams: [], isPartial: false });
       await pending;
@@ -7185,6 +7232,7 @@ describe('partial parent schedule team failures (#3021)', () => {
     });
     try {
       await vi.waitFor(() => expect(getStaffTeams).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(onPartial).toHaveBeenCalledTimes(1));
       expect(nativeProfileLoader).toHaveBeenCalledTimes(1);
       expect(loadProfileDocument).not.toHaveBeenCalled();
       expect(onPartial.mock.calls[0][0]).toMatchObject({ children: [expect.objectContaining({ playerId: 'p1' }), expect.objectContaining({ playerId: 'p2' })], staffTeams: [], isPartial: true });
@@ -7197,11 +7245,6 @@ describe('partial parent schedule team failures (#3021)', () => {
   });
 
   it('retries a failed shared native profile read with live verification and never caches the failure', async () => {
-    const actualCache = await vi.importActual<typeof import('./appDataCache')>('./appDataCache');
-    actualCache.clearAppDataCache();
-    for (let call = 0; call < 3; call += 1) {
-      vi.mocked(loadCachedAppData).mockImplementationOnce((...args) => actualCache.loadCachedAppData(...args));
-    }
     (globalThis as any).window.location.protocol = 'capacitor:';
     capacitorCoreMock.isNativePlatform.mockReturnValue(true);
     const nativeProfileLoader = vi.fn().mockRejectedValue(new Error('Shared profile unavailable'));
@@ -7246,8 +7289,8 @@ describe('partial parent schedule team failures (#3021)', () => {
   });
 
   it('keeps every preview and the final result incomplete when both staff discovery transports fail', async () => {
-    vi.mocked(getStaffTeams).mockRejectedValueOnce(new Error('SDK unavailable'));
-    vi.mocked(loadManagedTeamsFromNativeCallable).mockRejectedValueOnce(new Error('HTTP unavailable'));
+    vi.mocked(getStaffTeams).mockRejectedValue(new Error('SDK unavailable'));
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockRejectedValue(new Error('HTTP unavailable'));
     vi.mocked(getGames).mockResolvedValue([] as any);
     const onPartial = vi.fn();
     const result = await loadParentSchedule(parentUser, { hydrateDetails: false, expandStaffPlayers: false, previewParentChildren: true, onPartial });
@@ -7255,6 +7298,15 @@ describe('partial parent schedule team failures (#3021)', () => {
     expect(onPartial.mock.calls.every(([preview]) => preview.isPartial === true)).toBe(true);
     expect(result).toMatchObject({ isPartial: true, staffTeams: [] });
     expect(result.children).toHaveLength(2);
+
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({
+      teams: [{ id: 'recovered-team', name: 'Recovered Team', active: true }],
+      isPartial: false
+    });
+    await expect(loadParentScheduleScope(parentUser)).resolves.toMatchObject({
+      isPartial: false,
+      staffTeams: [{ teamId: 'recovered-team', teamName: 'Recovered Team' }]
+    });
   });
 
   it.each([false, true])('reuses only complete parent scopes and filters the early preview to the target (partial=%s)', async (isPartial) => {
