@@ -206,15 +206,16 @@ describe('gameDayLineupBuilder', () => {
     expect(plan[getLineupSlotKey('Q2', 'pg')]).toBe('p2');
   });
 
-  it('preserves exact RSVP statuses and sorts Going players ahead of non-Going players', () => {
+  it('preserves exact RSVP statuses without changing the substitution roster order', () => {
     const players = buildLineupEditorPlayers(
       [
         { id: 'p4', name: 'Devon Out', number: '4', rsvpStatus: 'not_going' },
         { id: 'p3', name: 'Casey Silent', number: '3', rsvpStatus: 'not_responded' },
         { id: 'p2', name: 'Blake Maybe', number: '2', rsvpStatus: 'maybe' },
-        { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' }
+        { id: 'p1', name: 'Avery Going', number: '1' },
+        { id: 'p5', name: 'Legacy' }
       ],
-      [{ id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' }]
+      [{ id: 'p1', name: 'Avery Going', number: '1' }]
     );
 
     expect(players.map((player) => ({
@@ -224,9 +225,10 @@ describe('gameDayLineupBuilder', () => {
       label: getLineupPlayerRsvpLabel(player.rsvpStatus)
     }))).toEqual([
       { id: 'p1', availability: 'going', rsvpStatus: 'going', label: 'Going' },
-      { id: 'p2', availability: 'available', rsvpStatus: 'maybe', label: 'Maybe' },
+      { id: 'p4', availability: 'available', rsvpStatus: 'not_going', label: "Can't go" },
       { id: 'p3', availability: 'available', rsvpStatus: 'not_responded', label: 'No response' },
-      { id: 'p4', availability: 'available', rsvpStatus: 'not_going', label: "Can't go" }
+      { id: 'p2', availability: 'available', rsvpStatus: 'maybe', label: 'Maybe' },
+      { id: 'p5', availability: 'available', rsvpStatus: 'not_responded', label: 'No response' }
     ]);
   });
 
@@ -245,7 +247,10 @@ describe('gameDayLineupBuilder', () => {
       'Q1-pg': 'p1',
       'Q1-sg': 'p2',
       'Q1-sf': 'p3',
-      'Q2-pg': 'p4'
+      'Q2-pg': 'p4',
+      'Q2-sg': 'p2',
+      'Q2-sf': 'unknown',
+      'Q2-pf': ''
     }, editorPlayers)).toEqual([
       {
         slotKey: 'Q1-sg',
@@ -279,8 +284,16 @@ describe('gameDayLineupBuilder', () => {
         playerNumber: '4',
         rsvpStatus: 'not_responded',
         rsvpLabel: 'No response'
-      }
+      },
+      expect.objectContaining({ slotKey: 'Q2-sg', playerId: 'p2', rsvpStatus: 'maybe' })
     ]);
+    expect(findStaleLineupAssignments('basketball-5v5', null, editorPlayers)).toEqual([]);
+  });
+
+  it('returns no automatic fallback or parsed AI picks when the Going pool is empty', () => {
+    const { positions } = LINEUP_FORMATIONS['basketball-5v5'];
+    expect(buildRoundRobinLineup(['Q1'], positions, [])).toEqual({});
+    expect(parseAiLineupPlan('{"Q1":{"pg":"p2"}}', ['Q1'], positions, [])).toBeNull();
   });
 });
 

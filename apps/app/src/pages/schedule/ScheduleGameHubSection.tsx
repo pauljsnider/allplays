@@ -2801,6 +2801,8 @@ function GameDaySubstitutionPanel({ auth, event }: { auth: AuthState; event: Par
   );
 }
 
+const LINEUP_PICKER_RSVP_ORDER = { going: 0, maybe: 1, not_responded: 2, not_going: 3 };
+
 function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: AuthState; event: ParentScheduleEvent; onGamePlanSaved: (gamePlan: Record<string, any>) => void }) {
   const eventRef = useRef(event);
   const [gameDayService, setGameDayService] = useState<ScheduleGameDayServiceModule | null>(null);
@@ -2830,6 +2832,9 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
   const editorPlayers = useMemo(() => (
     lineupBuilderModule ? lineupBuilderModule.buildLineupEditorPlayers(preview?.availablePlayers || [], preview?.goingPlayers || []) : []
   ), [lineupBuilderModule, preview?.availablePlayers, preview?.goingPlayers]);
+  const pickerPlayers = useMemo(() => [...editorPlayers].sort((left, right) =>
+    LINEUP_PICKER_RSVP_ORDER[left.rsvpStatus] - LINEUP_PICKER_RSVP_ORDER[right.rsvpStatus]
+  ), [editorPlayers]);
   const playerById = useMemo(() => new Map(editorPlayers.map((player) => [player.id, player])), [editorPlayers]);
   const staleAssignments = useMemo(() => (
     lineupBuilderModule ? lineupBuilderModule.findStaleLineupAssignments(formationId, draftLineups, editorPlayers) : []
@@ -3073,7 +3078,7 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
               <div className="text-xs font-semibold text-gray-500">Tap a player, then tap a slot. Drag and drop also works.</div>
             </div>
             <div className="mt-3 flex flex-wrap gap-2">
-              {editorPlayers.map((player) => {
+              {pickerPlayers.map((player) => {
                 const selected = selectedPlayerId === player.id;
                 const rsvpLabel = lineupBuilderModule?.getLineupPlayerRsvpLabel(player.rsvpStatus) || (player.availability === 'going' ? 'Going' : 'No response');
                 const badgeClassName = player.rsvpStatus === 'going'
@@ -3103,25 +3108,27 @@ function GameHubLineupBuilderPanel({ auth, event, onGamePlanSaved }: { auth: Aut
           </div>
           {staleAssignments.length ? (
             <div
-              role="status"
               data-testid="lineup-stale-warning"
               className="mt-3 rounded-2xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
             >
               <div className="text-xs font-black uppercase tracking-[0.04em] text-amber-800">
                 Lineup availability warning
               </div>
-              <div className="mt-1 font-semibold">
+              <div role="status" className="mt-1 font-semibold">
                 {staleAssignments.length === 1
                   ? '1 assigned slot includes a player not marked Going. Replace them or keep the manual override before saving or publishing.'
                   : `${staleAssignments.length} assigned slots include players not marked Going. Replace them or keep the manual overrides before saving or publishing.`}
               </div>
-              <ul className="mt-2 space-y-1 text-xs font-semibold text-amber-900">
-                {staleAssignments.map((item) => (
-                  <li key={item.slotKey}>
-                    {item.playerNumber ? `#${item.playerNumber} ` : ''}{item.playerName} — {item.period} {item.positionName} ({item.rsvpLabel})
-                  </li>
-                ))}
-              </ul>
+              <details className="mt-2 text-xs font-semibold text-amber-900">
+                <summary className="cursor-pointer">View affected slots</summary>
+                <ul className="mt-2 space-y-1">
+                  {staleAssignments.map((item) => (
+                    <li key={item.slotKey}>
+                      {item.playerNumber ? `#${item.playerNumber} ` : ''}{item.playerName} — {item.period} {item.positionName} ({item.rsvpLabel})
+                    </li>
+                  ))}
+                </ul>
+              </details>
             </div>
           ) : null}
           <div className="mt-3 overflow-x-auto rounded-2xl border border-white/80 bg-white p-3">

@@ -157,7 +157,7 @@ import {
   parseRecurringPracticeOccurrenceId,
 } from './scheduleLogic';
 export { parseRecurringPracticeOccurrenceId } from './scheduleLogic';
-import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput } from './gameDayLineupPublish';
+import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput, LineupPlayerRsvpStatus } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
 import { getAppDataCacheInvalidationToken, getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
 import { toAppServiceError } from './appErrors';
@@ -825,23 +825,14 @@ function buildLineupPlayersWithRsvpStatus(players: any[], rsvps: any[]): {
     fallbackByUser: playerIdsByParentUserId
   });
 
-  const statusByPlayerId = new Map<string, 'going' | 'maybe' | 'not_going' | 'not_responded'>();
-  (breakdown?.grouped?.not_responded || []).forEach((row) => {
-    const playerId = compactString(row?.playerId);
-    if (playerId) statusByPlayerId.set(playerId, 'not_responded');
-  });
-  (breakdown?.grouped?.not_going || []).forEach((row) => {
-    const playerId = compactString(row?.playerId);
-    if (playerId) statusByPlayerId.set(playerId, 'not_going');
-  });
-  (breakdown?.grouped?.maybe || []).forEach((row) => {
-    const playerId = compactString(row?.playerId);
-    if (playerId) statusByPlayerId.set(playerId, 'maybe');
-  });
-  (breakdown?.grouped?.going || []).forEach((row) => {
-    const playerId = compactString(row?.playerId);
-    if (playerId) statusByPlayerId.set(playerId, 'going');
-  });
+  const statusByPlayerId = new Map<string, LineupPlayerRsvpStatus>();
+  const statuses: LineupPlayerRsvpStatus[] = ['not_responded', 'not_going', 'maybe', 'going'];
+  for (const status of statuses) {
+    for (const row of breakdown.grouped[status] || []) {
+      const playerId = compactString(row?.playerId);
+      if (playerId) statusByPlayerId.set(playerId, status);
+    }
+  }
 
   const availablePlayers: AutoFilledLineupPlayer[] = activePlayers
     .map((player: any) => {

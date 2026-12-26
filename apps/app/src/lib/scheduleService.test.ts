@@ -1,3 +1,4 @@
+import { buildGameDayRsvpBreakdown } from '@legacy/game-day-rsvp-breakdown.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -162,41 +163,7 @@ vi.mock('./adapters/legacyScheduleHelpers', () => ({
       return acc;
     }, {})
   )),
-  buildGameDayRsvpBreakdown: vi.fn(({ players, rsvps, fallbackByUser }: any) => {
-    const byPlayer = new Map<string, any>();
-    (Array.isArray(rsvps) ? rsvps : []).forEach((rsvp: any, sequence: number) => {
-      const directIds = [...(Array.isArray(rsvp?.playerIds) ? rsvp.playerIds : []), rsvp?.playerId, rsvp?.childId]
-        .map((value) => String(value || '').trim())
-        .filter(Boolean);
-      const playerIds = directIds.length ? [...new Set(directIds)] : (fallbackByUser.get(String(rsvp?.userId || '')) || []);
-      playerIds.forEach((playerId: string) => {
-        const userId = String(rsvp?.userId || '').trim();
-        const playerSpecific = String(rsvp?.id || '') === `${userId}__${playerId}`;
-        const respondedAtMillis = new Date(rsvp?.respondedAt || 0).getTime() || 0;
-        const existing = byPlayer.get(playerId);
-        if (existing?.userId === userId && existing.playerSpecific !== playerSpecific && existing.playerSpecific) return;
-        if (existing?.userId === userId && existing.playerSpecific !== playerSpecific && playerSpecific
-          || !existing
-          || respondedAtMillis > existing.respondedAtMillis
-          || respondedAtMillis === existing.respondedAtMillis && sequence >= existing.sequence) {
-          byPlayer.set(playerId, { response: rsvp?.response, userId, playerSpecific, respondedAtMillis, sequence });
-        }
-      });
-    });
-    const roster = Array.isArray(players) ? players : [];
-    const grouped: Record<string, Array<{ playerId: string }>> = {
-      going: [],
-      maybe: [],
-      not_going: [],
-      not_responded: []
-    };
-    roster.forEach((player: any) => {
-      const response = byPlayer.get(player.id)?.response;
-      const bucket = response === 'going' || response === 'maybe' || response === 'not_going' ? response : 'not_responded';
-      grouped[bucket].push({ playerId: player.id });
-    });
-    return { grouped, counts: {} };
-  }),
+  buildGameDayRsvpBreakdown: vi.fn((input) => buildGameDayRsvpBreakdown(input)),
   getPeriodsForFormation: vi.fn(() => []),
   getEventRideshareSummary: vi.fn(),
   mergeAssignmentsWithClaims: vi.fn(),
@@ -5111,25 +5078,52 @@ describe('mobile lineup draft creation', () => {
       { id: 'p1', name: 'Avery Going', number: '1', parentUserId: 'parent-1' },
       { id: 'p2', name: 'Blake Maybe', number: '2', parentUserId: 'parent-1' },
       { id: 'p3', name: 'Casey Out', number: '3', parentUserId: 'parent-2' },
-      { id: 'p4', name: 'Devon Silent', number: '4', parentUserId: 'parent-3' }
+      { id: 'p4', name: 'Devon Silent', number: '4', parentUserId: 'parent-3' },
+      { id: 'p5', name: 'Archived', active: false, parentUserId: 'parent-1' }
     ] as any);
-    vi.mocked(getRsvps).mockResolvedValue([
-      { id: 'parent-1', userId: 'parent-1', playerIds: ['p1', 'p2'], response: 'going', respondedAt: '2026-03-01T10:05:00Z' },
+    const initialRsvps = [
+      { id: 'parent-1', userId: 'parent-1', response: 'going', note: 'Private family note', respondedAt: '2026-03-01T10:05:00Z' },
       { id: 'parent-1__p2', userId: 'parent-1', playerIds: ['p2'], response: 'maybe', respondedAt: '2026-03-01T10:00:00Z' },
       { id: 'parent-2', userId: 'parent-2', response: 'not_going', respondedAt: '2026-03-01T10:00:00Z' }
-    ] as any);
+    ] as any;
+    vi.mocked(getRsvps).mockResolvedValueOnce(initialRsvps);
 
     const preview = await loadAutoFilledLineupDraftPreviewForApp(event, user, 'basketball-5v5');
 
-    expect(preview.availablePlayers).toEqual([
+    const expectedPlayers = [
       { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' },
       { id: 'p2', name: 'Blake Maybe', number: '2', rsvpStatus: 'maybe' },
       { id: 'p3', name: 'Casey Out', number: '3', rsvpStatus: 'not_going' },
       { id: 'p4', name: 'Devon Silent', number: '4', rsvpStatus: 'not_responded' }
-    ]);
+    ];
+    expect(preview.availablePlayers).toEqual(expectedPlayers);
     expect(preview.goingPlayers).toEqual([
       { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' }
     ]);
+
+    // A new response arrives after load; save must read it without persisting RSVP metadata.
+    vi.mocked(getRsvps).mockResolvedValueOnce([
+      ...initialRsvps,
+      { userId: 'parent-3', response: 'going' }
+    ] as any);
+    const result = await saveScheduledGameLineupDraftForApp(event, user, 'basketball-5v5', {
+      lineups: { 'Q1-pg': 'p2' }
+    });
+    const refreshed = expectedPlayers.map((player) => player.id === 'p4' ? { ...player, rsvpStatus: 'going' } : player);
+    expect(result.availablePlayers).toEqual(refreshed);
+    expect(result.goingPlayers).toEqual([refreshed[0], refreshed[3]]);
+    expect(updateGame).toHaveBeenCalledWith('team-1', 'game-1', { gamePlan: result.gamePlan });
+    expect(result.gamePlan?.lineups).toEqual({ 'Q1-pg': 'p2' });
+    expect(JSON.stringify(result.gamePlan)).not.toContain('rsvpStatus');
+  });
+
+  it('refuses lineup preview and save for non-staff before reading the roster or RSVPs', async () => {
+    const nonStaffEvent = { ...event, isTeamStaff: false };
+    await expect(loadAutoFilledLineupDraftPreviewForApp(nonStaffEvent, user, 'basketball-5v5')).rejects.toThrow('Only team coaches and admins');
+    await expect(saveScheduledGameLineupDraftForApp(nonStaffEvent, user, 'basketball-5v5')).rejects.toThrow('Only team coaches and admins');
+    expect(getPlayers).not.toHaveBeenCalled();
+    expect(getRsvps).not.toHaveBeenCalled();
+    expect(updateGame).not.toHaveBeenCalled();
   });
 });
 

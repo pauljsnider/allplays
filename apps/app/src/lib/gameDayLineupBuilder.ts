@@ -34,13 +34,6 @@ export type StaleLineupAssignment = {
   rsvpLabel: string;
 };
 
-const RSVP_STATUS_SORT_ORDER: Record<LineupPlayerRsvpStatus, number> = {
-  going: 0,
-  maybe: 1,
-  not_responded: 2,
-  not_going: 3
-};
-
 export function normalizeLineupPlayerRsvpStatus(status: unknown): LineupPlayerRsvpStatus {
   const normalized = compactString(status).toLowerCase();
   if (normalized === 'going' || normalized === 'maybe' || normalized === 'not_going' || normalized === 'not_responded') {
@@ -84,36 +77,17 @@ export function buildLineupEditorPlayers(availablePlayers: AutoFilledLineupPlaye
     if (!id || !player?.rsvpStatus) return;
     statusById.set(id, normalizeLineupPlayerRsvpStatus(player.rsvpStatus));
   });
-  (Array.isArray(goingPlayers) ? goingPlayers : []).forEach((player) => {
-    const id = compactString(player?.id);
-    if (!id) return;
-    statusById.set(id, 'going');
-  });
-
   const allPlayers = dedupePlayers([
     ...(Array.isArray(goingPlayers) ? goingPlayers : []),
     ...(Array.isArray(availablePlayers) ? availablePlayers : [])
   ]);
 
-  return allPlayers
-    .map((player, index) => {
-      const rsvpStatus: LineupPlayerRsvpStatus = goingIds.has(player.id)
-        ? 'going'
-        : (statusById.get(player.id) || (player.rsvpStatus ? normalizeLineupPlayerRsvpStatus(player.rsvpStatus) : 'not_responded'));
-      return {
-        player: {
-          ...player,
-          availability: rsvpStatus === 'going' ? 'going' as const : 'available' as const,
-          rsvpStatus
-        },
-        index
-      };
-    })
-    .sort((left, right) => (
-      RSVP_STATUS_SORT_ORDER[left.player.rsvpStatus] - RSVP_STATUS_SORT_ORDER[right.player.rsvpStatus]
-      || left.index - right.index
-    ))
-    .map(({ player }) => player);
+  return allPlayers.map((player) => {
+    const rsvpStatus = goingIds.has(player.id)
+      ? 'going'
+      : statusById.get(player.id) ?? player.rsvpStatus ?? 'not_responded';
+    return { ...player, availability: rsvpStatus === 'going' ? 'going' : 'available', rsvpStatus };
+  });
 }
 
 export function findStaleLineupAssignments(
