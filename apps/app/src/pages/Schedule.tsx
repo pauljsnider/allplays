@@ -594,7 +594,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     }
   }, [isDesktopWeb, searchParams]);
 
-  const refreshSchedule = async (force = false) => {
+  const refreshSchedule = async (force = false, { forceStaffDiscovery = force } = {}) => {
     if (!auth.user) return null;
     rsvpHydrationScopeVersionRef.current += 1;
     lastRsvpHydrationScopeRef.current = '';
@@ -624,7 +624,8 @@ export function Schedule({ auth }: { auth: AuthState }) {
     let refreshedStaffTeams: ParentScheduleStaffTeam[] | null = null;
     let partialScopeChildren: ParentScheduleChild[] = [];
     let partialScopeStaffTeams: ParentScheduleStaffTeam[] = [];
-    const parentScopePromise = loadParentScheduleScope(auth.user, { force }).catch(() => null);
+    // Event freshness is independent of the verified staff discovery TTL.
+    const parentScopePromise = loadParentScheduleScope(auth.user, { force: forceStaffDiscovery }).catch(() => null);
     void parentScopePromise
       .then((parentScope) => {
         if (!parentScope) return;
@@ -705,7 +706,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
             return loadParentSchedule(auth.user, {
               hydrateDetails: false,
               expandStaffPlayers: false,
-              force,
+              force: forceStaffDiscovery,
               ...(parentScope && parentScope.isPartial !== true && parentScope.staffTeamsPartial !== true ? { parentScope } : {}),
               onPartial: (partialResult) => {
                 if (activeUserIdRef.current !== requestedUserId) return;
@@ -840,7 +841,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
       return;
     }
     hasStartedInitialScheduleLoadRef.current = true;
-    void refreshSchedule(true);
+    void refreshSchedule(true, { forceStaffDiscovery: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 
@@ -867,7 +868,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, hasLoadedSchedule]);
 
-  useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid), staleAfterMs: 0 });
+  useRefreshOnResume(() => refreshSchedule(true, { forceStaffDiscovery: false }), { enabled: Boolean(auth.user?.uid), staleAfterMs: 0 });
 
   useEffect(() => {
     if (!hasStartedInitialScheduleLoadRef.current || scheduleReadLoading || isInitialScheduleLoad) {

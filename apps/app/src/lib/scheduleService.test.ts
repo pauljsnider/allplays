@@ -1382,6 +1382,50 @@ describe('parent schedule child scope', () => {
     expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
   });
 
+  it.each(['parent', 'coach'])('reuses Home staff discovery on Schedule reads for a %s until expiry', async (role) => {
+    const coachOf = role === 'coach' ? ['team-owned'] : [];
+    const teams = coachOf.map((id) => ({ id, name: 'Vipers', active: true }));
+    const user = { uid: `home-to-schedule-${role}`, email: 'staff@example.test', roles: [role], coachOf } as any;
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    vi.mocked(loadProfileDocument).mockResolvedValue({ parentOf: [], coachOf });
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams, isPartial: false } as any);
+    vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({ teams, isPartial: false });
+    vi.mocked(getGames).mockResolvedValue([]);
+    vi.mocked(getPracticeSessions).mockResolvedValue([]);
+
+    try {
+      const home = await loadParentSchedule(user, {
+        hydrateDetails: false,
+        expandStaffPlayers: false,
+        previewParentChildren: true
+      });
+      expect(home.isPartial).not.toBe(true);
+      expect(home.staffTeams).toHaveLength(teams.length);
+      expect(getStaffTeams).toHaveBeenCalledTimes(1);
+      expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(now + 10_000);
+      for (let read = 0; read < 2; read += 1) {
+        const parentScope = await loadParentScheduleScope(user, { force: false });
+        expect(parentScope.staffTeams).toEqual(home.staffTeams);
+        await loadParentSchedule(user, { hydrateDetails: false, expandStaffPlayers: false, parentScope });
+      }
+      expect(loadProfileDocument).toHaveBeenCalledTimes(3);
+      expect(getGames).toHaveBeenCalledTimes(teams.length * 3);
+      expect(getStaffTeams).toHaveBeenCalledTimes(1);
+      expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(now + 5 * 60 * 1000);
+      const expired = await loadParentScheduleScope(user, { force: false });
+      expect(expired.staffTeams).toEqual(home.staffTeams);
+      expect(getStaffTeams).toHaveBeenCalledTimes(2);
+      expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('never caches partial scope results, recovers on a later unforced load, and preserves last complete state on partial forced refresh', async () => {
     const coachUser = { uid: 'coach-scope-partial', email: 'coach@example.com', roles: ['coach'], coachOf: [] } as any;
     vi.mocked(loadProfileDocument).mockResolvedValue({ parentOf: [], coachOf: [] } as any);

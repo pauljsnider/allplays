@@ -588,7 +588,7 @@ describe('React app desktop Schedule controls', () => {
         expect(scheduleMocks.loadParentSchedule).toHaveBeenNthCalledWith(1, auth.user, {
             hydrateDetails: false,
             expandStaffPlayers: false,
-            force: true,
+            force: false,
             onPartial: expect.any(Function)
         });
         expect(scheduleMocks.loadParentSchedule).toHaveBeenNthCalledWith(2, auth.user, {
@@ -784,7 +784,7 @@ describe('React app desktop Schedule controls', () => {
         expect(scheduleMocks.loadParentSchedule).toHaveBeenNthCalledWith(1, auth.user, {
             hydrateDetails: false,
             expandStaffPlayers: false,
-            force: true,
+            force: false,
             onPartial: expect.any(Function)
         });
         expect(scheduleMocks.loadParentSchedule).toHaveBeenNthCalledWith(2, auth.user, {

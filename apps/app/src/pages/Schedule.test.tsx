@@ -3592,7 +3592,7 @@ describe('Schedule', () => {
     expect(screen.getByLabelText('Tracker config')).not.toBeDisabled();
   });
 
-  it('forces scope and summary reloads despite a warm cache on entry, resume and explicit refresh', async () => {
+  it('refreshes events on entry and quick resume without forcing staff discovery until explicit refresh', async () => {
     const cachedSummary = {
       children: [],
       events: [],
@@ -3609,11 +3609,12 @@ describe('Schedule', () => {
     await waitFor(() => {
       expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(1);
     });
-    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: true });
-    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1);
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: false });
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1));
+    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenLastCalledWith(auth.user, expect.objectContaining({ force: false }));
 
-    // Foreground resume after the 5-minute staleness window also forces fresh data.
-    const resumeAt = Date.now() + (6 * 60 * 1000);
+    // Foreground resume refreshes events even within the staff cache TTL.
+    const resumeAt = Date.now() + 10_000;
     const dateNow = vi.spyOn(Date, 'now').mockReturnValue(resumeAt);
     try {
       await act(async () => {
@@ -3626,15 +3627,16 @@ describe('Schedule', () => {
     await waitFor(() => {
       expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(2);
     });
-    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: true });
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: false });
     expect(appDataCacheMocks.loadCachedAppData).toHaveBeenLastCalledWith(
       'parent-schedule:test-user',
       expect.any(Function),
       expect.objectContaining({ force: true })
     );
-    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
+    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenLastCalledWith(auth.user, expect.objectContaining({ force: false }));
 
-    // Explicit Refresh schedule forces both scope and summary reloads.
+    // Explicit Refresh schedule forces both staff discovery and event reads.
     fireEvent.click(await screen.findByRole('button', { name: 'Refresh schedule' }));
 
     await waitFor(() => {
@@ -3642,6 +3644,7 @@ describe('Schedule', () => {
       expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(3);
     });
     expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: true });
+    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenLastCalledWith(auth.user, expect.objectContaining({ force: true }));
     expect(appDataCacheMocks.loadCachedAppData).toHaveBeenLastCalledWith(
       'parent-schedule:test-user',
       expect.any(Function),
