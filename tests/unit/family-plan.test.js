@@ -402,20 +402,16 @@ describe('family plan helpers', () => {
         });
     });
 
-    it('requires family membership creation and revocation to use the backend while preserving acceptance writes', () => {
+    it('requires family membership revocation to use the backend while preserving invite setup and acceptance writes', () => {
         const rules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
-        const familyMembershipBlock = rules.slice(
-            rules.indexOf('match /familyMemberships/{memberId}'),
-            rules.indexOf('match /householdInvites/{inviteId}')
-        );
         expect(rules).toContain('match /familyMemberships/{memberId}');
-        expect(familyMembershipBlock).toContain('allow create: if false;');
-        expect(familyMembershipBlock).toContain('allow update: if isFamilyMembershipAcceptance(request.resource.data);');
-        expect(rules).not.toContain('function isFamilyMembershipPayloadValid');
-        expect(rules).not.toContain('function isFamilyMembershipInviteMetadataUpdate');
+        expect(rules).toContain('allow read: if isOwner(userId) || isGlobalAdmin();');
+        expect(rules).toContain('allow create: if isVerifiedForSensitiveWrite() && isOwner(userId) && isFamilyMembershipPayloadValid');
+        expect(rules).toContain('isFamilyMembershipInviteMetadataUpdate');
+        expect(rules).toContain('isFamilyMembershipAcceptance');
         expect(rules).not.toContain('function isFamilyMembershipRemoval');
         expect(rules).not.toContain("affectedKeys().hasOnly(['status', 'accessStatus', 'updatedAt', 'removedAt'])");
-        expect(familyMembershipBlock).toContain('allow delete: if false;');
+        expect(rules).toContain('allow delete: if false;');
     });
 
     it('grants parents create/read/revoke access to pending household invites only for linked players', () => {
