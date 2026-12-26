@@ -287,11 +287,13 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'click', phase: 'cleanup', actor: 'primary', target: /close offer|cancel/i }
     ],
     P22: [
+        { action: 'goto', actor: 'peer', route: /schedule\/\{TEAM_ID\}\/\{EVENT_ID\}\?section=rideshare/ },
         { action: 'click', actor: 'peer', target: /^request spot$/i },
-        { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /ride request|pending|peer/i },
+        { action: 'goto', actor: 'primary', route: /schedule\/\{TEAM_ID\}\/\{EVENT_ID\}\?section=rideshare/ },
+        { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /requests|ride request|pending|peer/i },
         { action: 'click', actor: 'primary', target: /^confirm$/i },
         { actions: ['expectVisible', 'expectText'], actor: 'peer', target: /confirmed/i, value: /confirmed/i },
-        { action: 'click', phase: 'cleanup', actor: 'peer', target: /cancel/i }
+        { action: 'click', phase: 'cleanup', actor: 'peer', target: /^cancel$/i }
     ],
     P23: [
         { action: 'fill', actor: 'primary', target: /^message$/i, value: /\{RUN_MARKER\}/ },
@@ -453,8 +455,8 @@ const mutationTargetCapabilities = new Map(Object.entries({
     },
     P21: { primary: /^(?:ride|rideshare|seat|address|note|offer ride|create offer|close offer|reopen offer|save|cancel)$/i },
     P22: {
-        primary: /^(?:confirm|waitlist|decline|cancel)$/i,
-        peer: /^(?:request spot|cancel)$/i
+        primary: /^(?:rideshare|confirm|waitlist|decline|cancel)$/i,
+        peer: /^(?:rideshare|request spot|cancel)$/i
     },
     P23: {
         primary: /^(?:message|send message|delete)$/i,
@@ -849,8 +851,13 @@ function isBoundedRelationshipLifecycle(workflowId, executionGroup, cleanupGroup
 }
 
 function isNonProductionReversibleInteraction(workflowId, step) {
-    return workflowId === 'P16' && step.action === 'select' &&
-        /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''));
+    if (workflowId === 'P16' && step.action === 'select') {
+        return /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''));
+    }
+    if (workflowId === 'P22' && step.action === 'click') {
+        return /^rideshare$/i.test(String(step.target?.name || ''));
+    }
+    return false;
 }
 
 export function workflowRouteAllowed(workflowId, route, resolved = false) {
