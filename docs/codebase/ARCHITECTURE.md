@@ -41,6 +41,11 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+Public team discovery uses one lookahead row per datastore query. Its cursors
+resume after the last consumed raw row, not the lookahead. An empty page with a
+cursor still has unchecked candidates, so listings keep pagination available
+until the cursor is null.
+
 The public live overlay treats displayed times of six hours or more as
 unavailable without changing clock anchors or shared clock calculations.
 The ceiling only affects the live scoreboard, not completed games, demo, or replay.

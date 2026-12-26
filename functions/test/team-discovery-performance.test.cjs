@@ -450,6 +450,64 @@ test('FUNCTION_TARGET=listPublicTeams uses lightweight fast path, projects field
   });
 });
 
+test('public browse consumes one lookahead per query and resumes after the last consumed ID', async () => {
+  for (const [pageSize, extra] of [[12, 2], [24, 2], [12, 0]]) {
+    const ids = Array.from({ length: pageSize + extra }, (_, i) => `team-${String(i).padStart(2, '0')}`);
+    await withLoadedIndex({
+      env: { FUNCTION_TARGET: 'listPublicTeams' },
+      seed: {
+        'teams/archived': { isPublic: true, archived: true },
+        'teams/private': { isPublic: false },
+        ...Object.fromEntries(ids.map((id) => [`teams/${id}`, {
+          name: id, isPublic: true, ownerId: 'synthetic-owner', players: ['synthetic-player']
+        }]))
+      }
+    }, async ({ mod, firestore }) => {
+      const first = await mod.listPublicTeams({ pageSize }, {});
+      assert.deepEqual(first.items.map(({ id }) => id), ids.slice(0, pageSize));
+      assert.deepEqual(firestore._queryLog.map(({ limitCount }) => limitCount), [pageSize + 1, 2]);
+      assert.ok(first.items.every((item) => !('ownerId' in item) && !('players' in item)));
+      if (!extra) {
+        assert.equal(first.nextCursor, null);
+        return;
+      }
+      assert.ok(first.nextCursor);
+      const second = await mod.listPublicTeams({ pageSize, cursor: first.nextCursor }, { auth: { uid: 'synthetic-viewer' } });
+      assert.deepEqual(second.items.map(({ id }) => id), ids.slice(pageSize));
+      assert.equal(second.nextCursor, null);
+    });
+  }
+});
+
+test('public search advances through filtered tied rows and deduplicates overlapping strategies', async () => {
+  const record = { name: 'Harbor', publicSearchName: 'harbor', city: 'Harbor', publicSearchCity: 'harbor', isPublic: true };
+  await withLoadedIndex({
+    env: { FUNCTION_TARGET: 'listPublicTeams' },
+    seed: {
+      'teams/01': { ...record, archived: true },
+      'teams/02': { ...record, active: false },
+      'teams/03': { ...record, status: 'inactive' },
+      'teams/04': { ...record, isPublic: false },
+      'teams/05': { ...record, ownerId: 'synthetic-owner' }
+    }
+  }, async ({ mod, firestore }) => {
+    const searchText = 'Harbor';
+    const first = await mod.listPublicTeams({ searchText, pageSize: 12 });
+    assert.deepEqual(first.items, []);
+    assert.ok(first.nextCursor);
+    assert.deepEqual(firestore._queryLog.map(({ limitCount }) => limitCount), [4, 4, 4, 4]);
+
+    const next = await mod.listPublicTeams({ searchText, pageSize: 12, cursor: first.nextCursor });
+    assert.deepEqual(next.items.map(({ id }) => id), ['05']);
+    assert.equal('ownerId' in next.items[0], false);
+    assert.equal(next.nextCursor, null);
+
+    const browse = await mod.listPublicTeams({ pageSize: 1 });
+    assert.deepEqual(browse.items.map(({ id }) => id), ['05']);
+    assert.equal(browse.nextCursor, null);
+  });
+});
+
 test('FUNCTION_TARGET=listManagedTeams runs user and team queries in parallel, projects dashboard fields, and preserves access checks', async () => {
   let resolveUserDoc;
   const userDocGate = new Promise((resolve) => { resolveUserDoc = resolve; });

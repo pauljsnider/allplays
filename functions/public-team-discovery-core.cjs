@@ -158,14 +158,17 @@ async function searchDatastorePublicTeamPage(loadStrategyRecords, options = {}) 
       strategy,
       strategyIndex: index,
       cursor: strategyCursors[index],
-      limit: limits[index]
+      limit: limits[index] + 1
     });
-    return Array.isArray(loaded?.records) ? loaded.records.slice(0, limits[index]) : [];
+    return Array.isArray(loaded?.records) ? loaded.records : [];
   }));
 
   const teamsById = new Map();
-  loadedPages.forEach((records, strategyIndex) => {
-    if (!records) return;
+  loadedPages.forEach((loadedRecords, strategyIndex) => {
+    if (!loadedRecords) return;
+    const quota = limits[strategyIndex];
+    // The lookahead proves continuation but is not consumed by this page.
+    const records = loadedRecords.slice(0, quota);
     const strategy = strategies[strategyIndex];
     records.forEach((record) => {
       const data = record?.data || {};
@@ -178,7 +181,7 @@ async function searchDatastorePublicTeamPage(loadStrategyRecords, options = {}) 
       teamsById.set(item.id, item);
     });
     const lastRecord = records[records.length - 1];
-    strategyCursors[strategyIndex] = records.length < limits[strategyIndex]
+    strategyCursors[strategyIndex] = loadedRecords.length <= quota
       ? { done: true }
       : {
           value: String(lastRecord?.value || lastRecord?.data?.[strategy.field] || ''),
@@ -283,10 +286,8 @@ function buildDatastorePublicTeamPage(records = [], options = {}) {
     }
   }
 
-  const scannedAllLoadedRecords = lastScannedIndex === boundedRecords.length - 1;
-  const hasMore = items.length === pageSize
-    ? lastScannedIndex < records.length - 1
-    : options.hasMore === true || !scannedAllLoadedRecords;
+  const hasMore = options.hasMore === true || lastScannedIndex < boundedRecords.length - 1
+    || boundedRecords.length < records.length;
 
   return {
     items,
@@ -311,7 +312,7 @@ async function scanDatastorePublicTeamPage(loadRecords, options = {}) {
       afterId,
       limit: searchText
         ? PUBLIC_TEAM_DISCOVERY_MAX_SCAN_DOCUMENTS + 1
-        : (pageSize - items.length) + 1
+        : pageSize - items.length
     });
     const records = Array.isArray(loaded?.records) ? loaded.records : [];
     const page = buildDatastorePublicTeamPage(records, {

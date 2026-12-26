@@ -58,6 +58,12 @@ export function PublicTeamSearch({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [publicTeams, setPublicTeams] = useState<ParentHomeTeam[]>(() => initialCachedPage?.teams ?? []);
   const [loading, setLoading] = useState<boolean>(false);
+  const [appending, setAppending] = useState(false);
+  const [pageNotice, setPageNotice] = useState(
+    initialCachedPage?.nextCursor && !initialCachedPage.teams.length
+      ? 'No matches on this page. Keep looking.'
+      : ''
+  );
   const [error, setError] = useState<string>('');
   const [activeSearchQuery, setActiveSearchQuery] = useState<string | null>(null);
   const [pendingSearchQuery, setPendingSearchQuery] = useState<string | null>(null);
@@ -75,6 +81,7 @@ export function PublicTeamSearch({
   const latestRequestIdRef = useRef(0);
   const rosterHydrationGenerationRef = useRef(0);
   const rosterHydrationAbortControllerRef = useRef<AbortController | null>(null);
+  const appendPendingRef = useRef(false);
   const pendingRequestKeyRef = useRef<string | null>(null);
 
   const applyTeamsPage = useCallback((
@@ -101,6 +108,7 @@ export function PublicTeamSearch({
     setHasSearched(true);
     setPublicTeams((current) => append ? [...current, ...result.teams] : result.teams);
     setNextCursor(result.nextCursor);
+    setPageNotice(result.nextCursor && !result.teams.length ? 'No matches on this page. Keep looking.' : '');
     setActiveSearchQuery(submittedSearchText || null);
     if (showRosterCounts) void hydratePublicTeamRosterCounts(result.teams, {
       signal: rosterHydrationAbortController?.signal
@@ -133,10 +141,14 @@ export function PublicTeamSearch({
   const fetchPublicTeams = useCallback(async ({ searchText, cursor = null, append = false }: { searchText?: string; cursor?: unknown | null; append?: boolean } = {}) => {
     const submittedSearchText = searchText?.trim() || undefined;
     const requestKey = publicTeamRequestKey(submittedSearchText);
-    if (!append && pendingRequestKeyRef.current === requestKey) {
+    if (append ? appendPendingRef.current || pendingRequestKeyRef.current !== null
+      : pendingRequestKeyRef.current === requestKey) {
       return;
     }
 
+    appendPendingRef.current = append;
+    setAppending(append);
+    setPageNotice('');
     const requestId = latestRequestIdRef.current + 1;
     latestRequestIdRef.current = requestId;
     const startRosterHydration = (isAppend: boolean) => {
@@ -232,13 +244,17 @@ export function PublicTeamSearch({
       if (requestId !== latestRequestIdRef.current) {
         return;
       }
-      if (!append) {
+      if (append) {
+        setPageNotice('Could not load more teams. Try again.');
+      } else {
         setError(err?.message || 'Failed to fetch public teams.');
         setPublicTeams([]);
         setNextCursor(null);
       }
     } finally {
       if (requestId === latestRequestIdRef.current) {
+        appendPendingRef.current = false;
+        setAppending(false);
         setLoading(false);
         setPendingSearchQuery(null);
         setPendingMode(null);
@@ -271,6 +287,9 @@ export function PublicTeamSearch({
 
   const handleClear = () => {
     latestRequestIdRef.current += 1;
+    appendPendingRef.current = false;
+    setAppending(false);
+    setPageNotice('');
     rosterHydrationGenerationRef.current += 1;
     rosterHydrationAbortControllerRef.current?.abort();
     rosterHydrationAbortControllerRef.current = null;
@@ -294,6 +313,9 @@ export function PublicTeamSearch({
     }
     previousViewerUserIdRef.current = normalizedViewerUserId;
     latestRequestIdRef.current += 1;
+    appendPendingRef.current = false;
+    setAppending(false);
+    setPageNotice('');
     rosterHydrationGenerationRef.current += 1;
     rosterHydrationAbortControllerRef.current?.abort();
     rosterHydrationAbortControllerRef.current = null;
@@ -324,6 +346,8 @@ export function PublicTeamSearch({
 
   useEffect(() => () => {
     latestRequestIdRef.current += 1;
+    autoBrowseTriggeredRef.current = false;
+    pendingRequestKeyRef.current = null;
     rosterHydrationGenerationRef.current += 1;
     rosterHydrationAbortControllerRef.current?.abort();
     rosterHydrationAbortControllerRef.current = null;
@@ -417,7 +441,7 @@ export function PublicTeamSearch({
             Browse all public teams
           </button>
         </div>
-      ) : loading && !publicTeams.length ? (
+      ) : loading && !appending && !publicTeams.length ? (
         <div className="app-card p-6 text-center">
           <Loader2 className="mx-auto h-8 w-8 animate-spin text-primary-600" aria-hidden="true" />
           <div className="mt-3 text-sm font-black text-gray-900">Loading public teams</div>
@@ -438,23 +462,8 @@ export function PublicTeamSearch({
               </div>
             </div>
           ))}
-          {nextCursor ? (
-            <div className="flex justify-center">
-              <button
-                type="button"
-                className="ghost-button !min-h-10 !px-4 text-sm"
-                onClick={handleLoadMore}
-                disabled={loading}
-              >
-                {loading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                ) : null}
-                <span>Load more teams</span>
-              </button>
-            </div>
-          ) : null}
         </div>
-      ) : (
+      ) : !nextCursor ? (
         <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-center">
           <div className="text-sm font-semibold text-gray-500">
             No public teams found {activeSearchQuery ? `for "${activeSearchQuery}"` : ''}. Try a different search or browse all public teams.
@@ -477,7 +486,23 @@ export function PublicTeamSearch({
             </button>
           </div>
         </div>
-      )}
+      ) : null}
+      <p role="status" className={pageNotice ? 'mt-4 text-center text-sm font-semibold text-gray-700' : 'sr-only'}>
+        {pageNotice}
+      </p>
+      {nextCursor && !error ? (
+        <div className="mt-4 flex justify-center">
+          <button
+            type="button"
+            className="ghost-button !min-h-10 !px-4 text-sm"
+            onClick={handleLoadMore}
+            disabled={loading}
+          >
+            {appending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+            <span>Load more teams</span>
+          </button>
+        </div>
+      ) : null}
     </section>
   );
 }

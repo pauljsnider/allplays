@@ -82,13 +82,13 @@ function createPublicTeamDiscovery({ firestore, documentId, assertBrowseRateLimi
         query = query.select(...PUBLIC_TEAM_DISCOVERY_FIELD_PATHS);
       }
       if (afterId) query = query.startAfter(afterId);
-      const teamsSnap = await query.limit(queryLimit).get();
+      const teamsSnap = await query.limit(queryLimit + 1).get();
       return {
-        records: teamsSnap.docs.map((teamSnap) => ({
+        records: teamsSnap.docs.slice(0, queryLimit).map((teamSnap) => ({
           id: teamSnap.id,
           item: serializePublicTeamDiscovery(teamSnap.id, teamSnap.data() || {})
         })),
-        hasMore: teamsSnap.size === queryLimit
+        hasMore: teamsSnap.size > queryLimit
       };
     };
     const loadSearchPage = async ({ strategy, cursor, limit: queryLimit }) => {

@@ -742,6 +742,14 @@ async function mockPublicTeamsBrowseModule(page, { slowSearch = false } = {}) {
                     if (searchText === 'atlanta' && cursor === 'search-page-2') {
                         return { teams: secondPage, nextCursor: null };
                     }
+                    if (searchText === 'harbor') {
+                        if (!cursor) return { teams: [], nextCursor: 'harbor-next' };
+                        await new Promise((resolve) => setTimeout(resolve, 200));
+                        if (window.__publicTeamSearchCalls.filter((call) => call.cursor === cursor).length === 1) {
+                            throw new Error('Synthetic append failure');
+                        }
+                        return { teams: firstPage, nextCursor: null };
+                    }
                     return { teams: [], nextCursor: null };
                 }
 
@@ -987,6 +995,39 @@ test.describe('mobile My Teams', () => {
         await expect(page.getByRole('link', { name: 'Sign in' })).toHaveCount(0);
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
     });
+
+    for (const width of [390, 1280]) {
+        test(`public search retries an empty partial page at ${width}px`, async ({ page, baseURL }) => {
+            await page.setViewportSize({ width, height: 844 });
+            await mockTeamsModules(page, { scenario: 'empty' });
+            await mockPublicTeamsBrowseModule(page);
+            await page.goto(appUrl(baseURL, '/teams/browse'), { waitUntil: 'domcontentloaded' });
+
+            const input = page.getByPlaceholder('Search by team, city, state, or zip');
+            await input.fill('harbor');
+            await input.press('Enter');
+            const more = page.getByRole('button', { name: 'Load more teams' });
+            const notice = page.getByRole('status').filter({ hasText: 'No matches on this page' });
+            await expect(notice).toBeVisible();
+            await expect(page.getByText(/No public teams found/)).toHaveCount(0);
+            await input.fill('unsubmitted');
+            await more.focus();
+            await expect(more).toBeFocused();
+            await more.press('Enter');
+            await expect(more).toBeDisabled();
+            await expect(page.getByText('Could not load more teams. Try again.')).toBeVisible();
+            await expect(more).toBeEnabled();
+            await more.click();
+            await expect(page.getByText('Atlanta Fire', { exact: true })).toBeVisible();
+            await expect(more).toHaveCount(0);
+            await expect(page.getByText('Could not load more teams. Try again.')).toHaveCount(0);
+            await expect.poll(() => page.evaluate(() => window.__publicTeamSearchCalls.slice(-3))).toEqual([
+                { searchText: 'harbor', cursor: null },
+                { searchText: 'harbor', cursor: 'harbor-next' },
+                { searchText: 'harbor', cursor: 'harbor-next' },
+            ]);
+        });
+    }
 
     test('shows load failures without trapping the user in loading state', async ({ page, baseURL }) => {
         await mockTeamsModules(page, { scenario: 'error' });
