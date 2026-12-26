@@ -93,6 +93,11 @@ it must not become an application-data bypass.
 
 Private web team-detail recovery verifies the current Firebase session and exact team, then reads every roster page before building the model. Recovery reads and hydrated contacts bypass the shared team-detail caches.
 
+In the React/Capacitor chat, Team Email uses the current chat audience only as
+a contextual default. The first email audience edit or draft restore creates a
+team-scoped override shared by the email picker, preview, draft save and send;
+it never changes the active conversation or chat composer recipients.
+
 My Teams computes card totals separately from family summaries: only complete current roster and schedule reads can publish numbers, and those numbers are scoped to the current viewer and chooser load.
 
 ## 5) Deployment and Trust Flow
