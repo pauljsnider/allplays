@@ -119,8 +119,8 @@ export async function sharePublicUrl(input: SharePublicUrlInput): Promise<ShareP
   if (!input.url && !input.text) return 'failed';
   const shareText = input.clipboardText || appendUrlToShareText(input.text, input.url || '');
 
-  try {
-    if (isNativePluginAvailable('Share')) {
+  if (isNativePluginAvailable('Share')) {
+    try {
       await Share.share({
         title: input.title,
         text: shareText,
@@ -128,26 +128,27 @@ export async function sharePublicUrl(input: SharePublicUrlInput): Promise<ShareP
         dialogTitle: input.title
       });
       return 'shared';
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return 'cancelled';
+      return 'failed';
     }
+  }
 
-    if (navigator.share) {
+  if (navigator.share) {
+    try {
       await navigator.share({
         title: input.title,
         text: shareText,
         ...(input.url ? { url: input.url } : {})
       });
       return 'shared';
+    } catch (error: any) {
+      if (error?.name === 'AbortError') return 'cancelled';
+      // Fall through to the robust copy fallback for non-cancellation browser share errors.
     }
-
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(shareText);
-      return 'copied';
-    }
-  } catch (error: any) {
-    if (error?.name === 'AbortError') return 'cancelled';
   }
 
-  return 'failed';
+  return copyPublicText(shareText);
 }
 
 export async function exportCalendarIcsFile(filename: string, icsText: string): Promise<ExportCalendarIcsResult> {

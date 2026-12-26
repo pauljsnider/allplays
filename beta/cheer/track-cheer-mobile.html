@@ -16,31 +16,19 @@
   <meta name="robots" content="noindex,nofollow">
   <title>Cheer Track (Beta) - ALL PLAYS</title>
   <link rel="icon" type="image/png" href="../img/logo_small.png">
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      theme: {
-        extend: {
-          colors: {
-            ink: '#0b1021',
-            steel: '#1d2738',
-            mint: '#4de1c1',
-            coral: '#f4667c',
-            sand: '#f6f0e8',
-            slate: '#60708a'
-          },
-          fontFamily: {
-            display: ['"Sora"', 'ui-sans-serif'],
-            body: ['"Manrope"', 'ui-sans-serif']
-          }
-        }
-      }
-    }
-  </script>
+  <link rel="stylesheet" href="../../css/tailwind.generated.css?v=1">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600&family=Sora:wght@600;700&display=swap" rel="stylesheet">
   <style>
+    :root {
+      --color-ink: #0b1021;
+      --color-coral: #f4667c;
+      --color-sand: #f6f0e8;
+      --color-slate: #60708a;
+      --font-display: "Sora", ui-sans-serif;
+      --font-body: "Manrope", ui-sans-serif;
+    }
     body { background: radial-gradient(circle at 20% 20%, rgba(77, 225, 193, 0.12), transparent 32%), #0b1021; }
     .card { background: rgba(255,255,255,0.96); backdrop-filter: blur(8px); }
     .pill { border-radius: 999px; }

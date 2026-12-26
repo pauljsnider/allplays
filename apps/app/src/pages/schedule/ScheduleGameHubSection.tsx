@@ -11,6 +11,7 @@ import {
   updateScheduledGameForApp,
   updateScheduledPracticeForApp,
   revertScheduledPracticeOccurrenceForApp,
+  type DeleteScheduledEventResult,
   type ScheduleGameFormInput,
   type SchedulePracticeFormInput,
   type PracticeRecurrenceFormInput,
@@ -41,6 +42,7 @@ import {
 } from '../../lib/scheduleHub';
 import { useShellLayout } from '../../lib/useShellLayout';
 import { CompactMeta } from '../../components/schedule/CompactMeta';
+import { EventDeleteControl } from '../../components/schedule/EventDeleteControl';
 import { Modal } from '../../components/Modal';
 import { GameReplayEditor, canManageGameReplay } from '../../components/schedule/GameReplayEditor';
 import {
@@ -425,7 +427,7 @@ function buildGameFormResetKey(event: ParentScheduleEvent) {
   ].join('\u001f');
 }
 
-function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: ParentScheduleEvent }) {
+function GameScheduleEditPanel({ auth, event, onEventRefresh, onDeleted }: { auth: AuthState; event: ParentScheduleEvent; onEventRefresh?: () => Promise<void> | void; onDeleted?: (result: DeleteScheduledEventResult) => void }) {
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<ScheduleGameFormInput>(() => buildGameFormFromEvent(event));
   const [configs, setConfigs] = useState<ScheduleStatTrackerConfigOption[]>([]);
@@ -439,7 +441,6 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
 
   useEffect(() => {
     setForm(buildGameFormFromEvent(eventRef.current));
-    setStatus(null);
   }, [formResetKey]);
 
   useEffect(() => {
@@ -460,11 +461,12 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
 
   const updateField = (field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => {
     setForm((current) => ({ ...current, [field]: value }));
+    setStatus(null);
   };
 
   const saveGame = async (submitEvent: FormEvent<HTMLFormElement>) => {
     submitEvent.preventDefault();
-    if (!auth.user) return;
+    if (!auth.user || saving) return;
     setSaving(true);
     setStatus(null);
     try {
@@ -472,6 +474,15 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
         await updateScheduledGameForApp(event.teamId, event.id, form, auth.user, { preservePinnedDiamondFields: true });
       } else {
         await updateScheduledGameForApp(event.teamId, event.id, form, auth.user);
+      }
+      // Refresh the parent's event state before announcing success, so the
+      // game header shows the saved gym/location instead of the stale one
+      // until reload (#5311). A refresh failure must not mask the save.
+      try {
+        await onEventRefresh?.();
+      } catch {
+        // The save landed; the event-details cache was invalidated, so the
+        // next load still shows the saved values.
       }
       setStatus({ tone: 'success', message: 'Game schedule was updated.' });
     } catch (error: any) {
@@ -492,6 +503,7 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
             : 'Update opponent, timing, location, home/away, and tracker config without touching score data.'}</p>
         </div>
         <button type="button" className="secondary-button" onClick={() => setOpen((current) => !current)}>{open ? 'Hide editor' : 'Edit game'}</button>
+        <EventDeleteControl event={event} auth={auth} onDeleted={onDeleted} />
       </div>
       {canManageGameReplay(event, auth) ? (
         <button type="button" className="secondary-button mt-3" onClick={() => {
@@ -501,22 +513,24 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
         }}>Edit recording link</button>
       ) : null}
       {open ? (
-        <form className="mt-3 space-y-3" onSubmit={saveGame}>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<input className="auth-input mt-1" value={form.opponent} onChange={(e) => updateField('opponent', e.target.value)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(e) => updateField('location', e.target.value)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(e) => updateField('startDate', new Date(e.target.value))} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(e) => updateField('endDate', e.target.value ? new Date(e.target.value) : null)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(e) => updateField('arrivalTime', e.target.value ? new Date(e.target.value) : null)} /></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Home / away<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.isHome === false ? 'away' : form.isHome === true ? 'home' : 'neutral'} onChange={(e) => updateField('isHome', e.target.value === 'neutral' ? null : e.target.value === 'home')} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="home">Home</option><option value="away">Away</option><option value="neutral">Neutral</option></select></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.statTrackerConfigId || ''} onChange={(e) => updateField('statTrackerConfigId', e.target.value)} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="">No tracker config</option>{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
-            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Competition<select className="auth-input mt-1" value={form.competitionType || 'league'} onChange={(e) => updateField('competitionType', e.target.value)}><option value="league">League</option><option value="tournament">Tournament</option><option value="scrimmage">Scrimmage</option><option value="friendly">Friendly</option></select></label>
-          </div>
-          {hasPinnedDiamondFields ? <p id="diamond-pinned-game-fields-note" className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800">Home/away and tracker config are locked after Diamond activation.</p> : null}
-          <label className="flex items-center gap-2 text-sm font-black text-gray-800"><input type="checkbox" checked={form.countsTowardSeasonRecord !== false} onChange={(e) => updateField('countsTowardSeasonRecord', e.target.checked)} /> Counts toward season record</label>
-          <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(e) => updateField('notes', e.target.value)} /></label>
-          <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Saving' : 'Save game'}</button>
-          {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
+        <form className="mt-3" onSubmit={saveGame}>
+          <fieldset className="min-w-0 space-y-3" disabled={saving}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<input className="auth-input mt-1" value={form.opponent} onChange={(e) => updateField('opponent', e.target.value)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(e) => updateField('location', e.target.value)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(e) => updateField('startDate', new Date(e.target.value))} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(e) => updateField('endDate', e.target.value ? new Date(e.target.value) : null)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(e) => updateField('arrivalTime', e.target.value ? new Date(e.target.value) : null)} /></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Home / away<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.isHome === false ? 'away' : form.isHome === true ? 'home' : 'neutral'} onChange={(e) => updateField('isHome', e.target.value === 'neutral' ? null : e.target.value === 'home')} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="home">Home</option><option value="away">Away</option><option value="neutral">Neutral</option></select></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.statTrackerConfigId || ''} onChange={(e) => updateField('statTrackerConfigId', e.target.value)} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="">No tracker config</option>{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Competition<select className="auth-input mt-1" value={form.competitionType || 'league'} onChange={(e) => updateField('competitionType', e.target.value)}><option value="league">League</option><option value="tournament">Tournament</option><option value="scrimmage">Scrimmage</option><option value="friendly">Friendly</option></select></label>
+            </div>
+            {hasPinnedDiamondFields ? <p id="diamond-pinned-game-fields-note" className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800">Home/away and tracker config are locked after Diamond activation.</p> : null}
+            <label className="flex items-center gap-2 text-sm font-black text-gray-800"><input type="checkbox" checked={form.countsTowardSeasonRecord !== false} onChange={(e) => updateField('countsTowardSeasonRecord', e.target.checked)} /> Counts toward season record</label>
+            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(e) => updateField('notes', e.target.value)} /></label>
+            <button type="submit" className="primary-button">{saving ? 'Saving' : 'Save game'}</button>
+            {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
+          </fieldset>
         </form>
       ) : null}
       {status ? <div className={`mt-3 rounded-2xl border px-3 py-2 text-sm font-bold ${status.tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>{status.message}</div> : null}
@@ -524,7 +538,7 @@ function GameScheduleEditPanel({ auth, event }: { auth: AuthState; event: Parent
   );
 }
 
-function PracticeScheduleEditPanel({ auth, event }: { auth: AuthState; event: ParentScheduleEvent }) {
+function PracticeScheduleEditPanel({ auth, event, onDeleted }: { auth: AuthState; event: ParentScheduleEvent; onDeleted?: (result: DeleteScheduledEventResult) => void }) {
   const [open, setOpen] = useState(false);
   const [scope, setScope] = useState<'occurrence' | 'series'>(event.id.includes('__') ? 'occurrence' : 'series');
   const [form, setForm] = useState<SchedulePracticeFormInput>(() => buildPracticeFormFromEvent(event));
@@ -602,9 +616,14 @@ function PracticeScheduleEditPanel({ auth, event }: { auth: AuthState; event: Pa
         <div>
           <div className="text-xs font-black uppercase tracking-[0.04em] text-primary-700">Schedule management</div>
           <h2 className="mt-1 text-base font-black text-gray-950">Edit practice</h2>
-          <p className="mt-1 text-sm font-semibold text-gray-500">Update this occurrence or the full recurring series using the same backend semantics as the website.</p>
+          <p className="mt-1 text-sm font-semibold text-gray-500">
+            {event.id.includes('__')
+              ? 'Change just this practice or the whole weekly series. Saved changes show up on the team schedule for coaches and families.'
+              : 'Change the time, location, or notes. Saved changes show up on the team schedule for coaches and families.'}
+          </p>
         </div>
         <button type="button" className="secondary-button" onClick={() => setOpen((current) => !current)}>{open ? 'Hide editor' : 'Edit practice'}</button>
+        <EventDeleteControl event={event} auth={auth} onDeleted={onDeleted} />
       </div>
       {open ? (
         <form className="mt-3 space-y-3" onSubmit={savePractice}>
@@ -1293,7 +1312,7 @@ function DiamondActivationCard({ event, canUpdateScore, diamondScorebookUiEnable
   );
 }
 
-export function ScheduleGameHubSection({ auth, event, childEvents, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh }: {
+export function ScheduleGameHubSection({ auth, event, childEvents, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh, onEventDeleted }: {
   auth: AuthState;
   event: ParentScheduleEvent;
   childEvents: ParentScheduleEvent[];
@@ -1308,6 +1327,7 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
   onGamePlanPublished: (gamePlan: Record<string, any>) => void;
   onReplayVideoUpdated: (replayVideo: YouTubeReplayVideo | null, replayState: ReplayArchiveState) => void;
   onEventRefresh: () => Promise<void> | void;
+  onEventDeleted?: (result: DeleteScheduledEventResult) => void;
 }) {
   const { isDesktopWeb } = useShellLayout();
   const [shareStatus, setShareStatus] = useState<string | null>(null);
@@ -1340,10 +1360,10 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
   const repairedStuckLiveStatusRef = useRef<string | null>(null);
   useEffect(() => {
     // Repair path (#5321): a game stamped live by an early score/stat write
-    // shows as live before it starts. When a score keeper opens the hub,
+    // shows as live before it starts. When a team admin opens the hub,
     // reset it to scheduled once and refresh; the display guard already
     // hides the false live label everywhere else.
-    if (!auth.user || !canUpdateScore || isPractice) return;
+    if (!auth.user || !canUpdateScore || !event.isTeamAdmin || !event.isDbGame || isPractice) return;
     if (repairedStuckLiveStatusRef.current === event.eventKey) return;
     if (!isGameLiveStatusStuck(event as Record<string, any>)) return;
     repairedStuckLiveStatusRef.current = event.eventKey;
@@ -1496,10 +1516,12 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
   return (
     <section className={`space-y-3 ${canUseLegacyScoring && !isDesktopWeb ? 'mobile-live-score-tray-offset' : ''}`}>
       {showNonAdminPracticePacketFirst ? <PracticePacketSection auth={auth} event={event} childEvents={childEvents} /> : null}
-      {showAdminPracticeTimeline ? <PracticeTimelineSection auth={auth} event={event} /> : null}
-      {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <GameScheduleEditPanel auth={auth} event={event} /> : null}
+      {showAdminPracticeTimeline ? <PracticeTimelineSection key={`${event.teamId}/${event.id}`} auth={auth} event={event} /> : null}
+      {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? (
+        <GameScheduleEditPanel key={`${event.teamId}/${event.id}`} auth={auth} event={event} onEventRefresh={onEventRefresh} onDeleted={onEventDeleted} />
+      ) : null}
       {!isPractice ? <GameReplayEditor auth={auth} event={event} onReplayVideoUpdated={onReplayVideoUpdated} /> : null}
-      {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <PracticeScheduleEditPanel auth={auth} event={event} /> : null}
+      {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <PracticeScheduleEditPanel auth={auth} event={event} onDeleted={onEventDeleted} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <StaffPracticePacketEditor auth={auth} event={event} childEvents={childEvents} /> : null}
       {isPractice && !showNonAdminPracticePacketFirst ? <PracticePacketSection auth={auth} event={event} childEvents={childEvents} /> : null}
       <div className="app-card overflow-hidden p-0">
@@ -1539,7 +1561,7 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
           <LiveGameClockTickerProvider event={event}>
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <div className="text-sm font-black text-gray-950">{isPractice ? event.title || 'Practice' : getScheduleTitle(event)}</div>
+                <div className="text-sm font-black text-gray-950">{getScheduleTitle(event)}</div>
                 <div className="mt-1 flex min-w-0 flex-wrap gap-x-2 gap-y-1 text-xs font-semibold text-gray-500">
                   <span>{formatEventDateLabel(event.date)} · {formatEventTimeLabel(event.date)}</span>
                   <span className="min-w-0 truncate">{getScheduleLocationLabel(event, 'Location TBD')}</span>
@@ -3191,8 +3213,7 @@ function LiveGameClockPanel({ auth, event, onLiveClockUpdated }: { auth: AuthSta
   const activePeriod = periods[activePeriodIndex] || clockState.period;
   const hasNextPeriod = activePeriodIndex < periods.length - 1;
   const liveClockView = getLiveClockViewModel({
-    type: event.type,
-    liveStatus: event.liveStatus,
+    ...event,
     liveClockMs: clockState.persistedClockMs,
     liveClockRunning: clockState.running,
     liveClockPeriod: activePeriod,
@@ -3408,7 +3429,7 @@ function LiveScoreEditor({ auth, event, homePlayers, loadingHomePlayers, showSti
         const { publishLiveScoreUpdateEvent } = await loadScheduleGameDayService();
         const published = await publishLiveScoreUpdateEvent(event.teamId, event.id, { homeScore: nextHomeScore, awayScore: nextAwayScore }, auth.user, previousScore);
         if (published?.committedLifecycle?.liveStatus === 'live') onLiveStatusUpdated();
-        setStatus({ tone: 'success', message: 'Score autosaved and posted to live play-by-play.' });
+        setStatus({ tone: 'success', message: published?.committedLifecycle ? 'Score autosaved and posted to live play-by-play.' : 'Score autosaved.' });
       } catch (publishError) {
         logger.warn('Score saved but live play-by-play posting failed.', { error: publishError });
         setStatus({ tone: 'warning', message: 'Score autosaved. Live play-by-play post failed.' });
@@ -3766,19 +3787,27 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
   const [sessionId, setSessionId] = useState<string | null>(event.practiceSessionId || null);
   const [blocks, setBlocks] = useState<PracticeTimelineBlock[]>([]);
   const [drillOptions, setDrillOptions] = useState<PracticeTimelineDrillOption[]>([]);
+  const [teamSport, setTeamSport] = useState('Soccer');
   const [selectedDrillId, setSelectedDrillId] = useState('');
   const [activeDrillIndex, setActiveDrillIndex] = useState(0);
   const [liveNote, setLiveNote] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
+  // A failed drill-library load is tracked separately from an empty library
+  // (#5320): a load failure keeps the previous options and shows a retry,
+  // while an empty library invites the coach to create a drill inline.
+  const [timelineLoadError, setTimelineLoadError] = useState<string | null>(null);
+  const [showCreateDrill, setShowCreateDrill] = useState(false);
+  const [newDrillTitle, setNewDrillTitle] = useState('');
+  const [newDrillType, setNewDrillType] = useState('Technical');
+  const [newDrillDuration, setNewDrillDuration] = useState('10');
+  const [newDrillDescription, setNewDrillDescription] = useState('');
+  const [creatingDrill, setCreatingDrill] = useState(false);
   const canManageTimeline = Boolean(auth.user && event.isDbGame && event.isTeamAdmin && !event.isCancelled);
+  const timelineEditsDisabled = !canManageTimeline || loading || Boolean(timelineLoadError) || saving || creatingDrill;
   const totalMinutes = timelineModule ? timelineModule.getPracticeTimelineTotalMinutes(blocks) : blocks.reduce((sum, block) => sum + (Number(block.duration) || 0), 0);
   const activeBlock = blocks[activeDrillIndex] || null;
-
-  useEffect(() => {
-    void loadPracticeTimelineServiceModule().then(setTimelineModule);
-  }, []);
 
   const refreshTimeline = useCallback(async () => {
     if (!auth.user || !event.isTeamAdmin) {
@@ -3790,18 +3819,21 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
     }
     setLoading(true);
     setStatus(null);
+    setTimelineLoadError(null);
     try {
-      const { loadPracticeTimelineModel } = await loadPracticeTimelineServiceModule();
-      const model = await loadPracticeTimelineModel(event.teamId, event.id, auth.user);
+      const service = await loadPracticeTimelineServiceModule();
+      const model = await service.loadPracticeTimelineModel(event.teamId, event.id, auth.user);
+      setTimelineModule(service);
       setSessionId(model.sessionId);
       setBlocks(model.blocks);
       setDrillOptions(model.drillOptions);
+      setTeamSport(model.teamSport || 'Soccer');
       setSelectedDrillId((current) => current || model.drillOptions[0]?.id || '');
       setActiveDrillIndex((current) => Math.min(current, Math.max(0, model.blocks.length - 1)));
     } catch (error: any) {
-      setBlocks([]);
-      setDrillOptions([]);
-      setStatus({ tone: 'error', message: error?.message || 'Unable to load the practice timeline.' });
+      // Keep the previous blocks/options: a failed load must not look like
+      // an empty drill library.
+      setTimelineLoadError(error?.message || 'Unable to load the practice timeline.');
     } finally {
       setLoading(false);
     }
@@ -3839,13 +3871,50 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
     }
   };
 
-  const addDrill = async () => {
-    const option = drillOptions.find((candidate) => candidate.id === selectedDrillId) || drillOptions[0];
-    if (!option) return;
-    const { createPracticeTimelineBlockFromOption } = await loadPracticeTimelineServiceModule();
+  const appendDrill = async (option: PracticeTimelineDrillOption) => {
+    if (!timelineModule) return;
+    const { createPracticeTimelineBlockFromOption } = timelineModule;
     const nextBlocks = [...blocks, createPracticeTimelineBlockFromOption(option, blocks.length)];
     setActiveDrillIndex(nextBlocks.length - 1);
     await persistTimeline(nextBlocks, `${option.title} added to the practice timeline.`);
+  };
+
+  const addDrill = async () => {
+    if (timelineEditsDisabled) return;
+    const option = drillOptions.find((candidate) => candidate.id === selectedDrillId) || drillOptions[0];
+    if (option) await appendDrill(option);
+  };
+
+  const createAndAddDrill = async () => {
+    if (!auth.user || timelineEditsDisabled || !timelineModule) return;
+    const title = newDrillTitle.trim();
+    if (!title) {
+      setStatus({ tone: 'error', message: 'Enter a drill name.' });
+      return;
+    }
+    setCreatingDrill(true);
+    setStatus(null);
+    try {
+      const option = await timelineModule.createTeamDrillForApp({
+        teamId: event.teamId,
+        user: auth.user,
+        title,
+        type: newDrillType,
+        duration: newDrillDuration,
+        description: newDrillDescription,
+        sport: teamSport
+      });
+      setDrillOptions((current) => [...current, option]);
+      setSelectedDrillId(option.id);
+      setNewDrillTitle('');
+      setNewDrillDescription('');
+      setShowCreateDrill(false);
+      await appendDrill(option);
+    } catch (error: any) {
+      setStatus({ tone: 'error', message: error?.message || 'Unable to create the drill.' });
+    } finally {
+      setCreatingDrill(false);
+    }
   };
 
   const updateBlock = (index: number, updater: (block: PracticeTimelineBlock) => PracticeTimelineBlock) => {
@@ -3855,6 +3924,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
   };
 
   const commitBlock = async (index: number, updater: (block: PracticeTimelineBlock) => PracticeTimelineBlock, successMessage: string) => {
+    if (timelineEditsDisabled) return;
     const nextBlocks = blocks.map((block, currentIndex) => (
       currentIndex === index ? { ...updater(block), order: currentIndex } : block
     ));
@@ -3879,7 +3949,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
   };
 
   const saveLiveNote = async () => {
-    if (!auth.user || !activeBlock || !liveNote.trim()) return;
+    if (!auth.user || timelineEditsDisabled || !activeBlock || !liveNote.trim()) return;
     setSaving(true);
     setStatus(null);
     try {
@@ -3927,6 +3997,14 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
         {status ? <Status tone={status.tone} message={status.message} /> : null}
         {canManageTimeline ? (
           <div className="rounded-2xl border border-violet-100 bg-violet-50/70 p-3">
+            {timelineLoadError ? (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700" role="alert">
+                <span>{timelineLoadError}</span>
+                <button type="button" className="secondary-button !min-h-9 px-3 text-xs" onClick={() => void refreshTimeline()} disabled={loading || saving || creatingDrill}>
+                  Retry loading drills
+                </button>
+              </div>
+            ) : null}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <label className="min-w-0 flex-1 text-xs font-black uppercase tracking-[0.04em] text-violet-700">
                 Add drill
@@ -3934,21 +4012,91 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                   className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
                   value={selectedDrillId}
                   onChange={(changeEvent) => setSelectedDrillId(changeEvent.target.value)}
-                  disabled={saving || loading || !drillOptions.length}
+                  disabled={timelineEditsDisabled || !drillOptions.length}
                 >
                   {drillOptions.length ? drillOptions.map((option) => (
                     <option key={option.id} value={option.id}>{option.title} · {option.duration} min</option>
-                  )) : <option value="">No drills available</option>}
+                  )) : <option value="">{timelineLoadError ? 'Drills could not load' : `No ${teamSport} drills yet`}</option>}
                 </select>
               </label>
               <button
                 type="button"
                 className="primary-button min-h-11 px-4 text-sm disabled:opacity-60"
-                onClick={addDrill}
-                disabled={saving || loading || !drillOptions.length}
+                onClick={() => void addDrill()}
+                disabled={timelineEditsDisabled || !drillOptions.length}
               >
                 {saving ? 'Saving drill' : 'Add drill'}
               </button>
+            </div>
+            {!loading && !timelineLoadError && !drillOptions.length ? (
+              <p className="mt-2 text-xs font-semibold text-gray-600">No {teamSport} drills in the library yet — create one for this team below.</p>
+            ) : null}
+            <div className="mt-2">
+              <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => setShowCreateDrill((current) => !current)} disabled={timelineEditsDisabled}>
+                {showCreateDrill ? 'Close new drill form' : 'Create a new drill'}
+              </button>
+              {showCreateDrill ? (
+                <div className="mt-2 space-y-2 rounded-xl border border-violet-200 bg-white p-3">
+                  <label className="block text-xs font-black uppercase tracking-[0.04em] text-violet-700">
+                    Drill name
+                    <input
+                      className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
+                      value={newDrillTitle}
+                      onChange={(changeEvent) => setNewDrillTitle(changeEvent.target.value)}
+                      placeholder="e.g. Three-man weave"
+                      disabled={timelineEditsDisabled}
+                      aria-label="New drill name"
+                    />
+                  </label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <label className="min-w-0 flex-1 text-xs font-black uppercase tracking-[0.04em] text-violet-700">
+                      Type
+                      <select
+                        className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
+                        value={newDrillType}
+                        onChange={(changeEvent) => setNewDrillType(changeEvent.target.value)}
+                        disabled={timelineEditsDisabled}
+                        aria-label="New drill type"
+                      >
+                        {(timelineModule?.PRACTICE_TIMELINE_DRILL_TYPES ?? ['Technical']).map((type) => (
+                          <option key={type} value={type}>{type}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="w-full text-xs font-black uppercase tracking-[0.04em] text-violet-700 sm:w-28">
+                      Minutes
+                      <input
+                        type="number"
+                        min={1}
+                        className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
+                        value={newDrillDuration}
+                        onChange={(changeEvent) => setNewDrillDuration(changeEvent.target.value)}
+                        disabled={timelineEditsDisabled}
+                        aria-label="New drill duration in minutes"
+                      />
+                    </label>
+                  </div>
+                  <label className="block text-xs font-black uppercase tracking-[0.04em] text-violet-700">
+                    Description <span className="font-semibold normal-case text-gray-500">(optional)</span>
+                    <input
+                      className="mt-1 min-h-11 w-full rounded-xl border border-violet-200 bg-white px-3 text-sm font-semibold text-gray-900"
+                      value={newDrillDescription}
+                      onChange={(changeEvent) => setNewDrillDescription(changeEvent.target.value)}
+                      placeholder="What should players practice?"
+                      disabled={timelineEditsDisabled}
+                      aria-label="New drill description"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="primary-button min-h-11 px-4 text-sm disabled:opacity-60"
+                    onClick={() => void createAndAddDrill()}
+                    disabled={timelineEditsDisabled || !newDrillTitle.trim()}
+                  >
+                    {creatingDrill ? 'Creating drill…' : 'Create and add drill'}
+                  </button>
+                </div>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -3979,15 +4127,15 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                           value={block.duration}
                           onChange={(changeEvent) => updateBlock(index, (current) => ({ ...current, duration: Math.max(1, Number.parseInt(changeEvent.target.value, 10) || 1) }))}
                           onBlur={(blurEvent) => { void commitBlock(index, (current) => ({ ...current, duration: Math.max(1, Number.parseInt(blurEvent.target.value, 10) || 1) }), 'Practice duration updated.'); }}
-                          disabled={!canManageTimeline || saving}
+                          disabled={timelineEditsDisabled}
                           aria-label={`Minutes for ${block.drillTitle}`}
                         />
                       </label>
                       {canManageTimeline ? (
                         <>
-                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, -1); }} disabled={saving || index === 0}>Up</button>
-                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, 1); }} disabled={saving || index === blocks.length - 1}>Down</button>
-                          <button type="button" className="ghost-button min-h-9 px-3 text-xs text-rose-700" onClick={() => { void removeBlock(index); }} disabled={saving}>Remove</button>
+                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, -1); }} disabled={timelineEditsDisabled || index === 0}>Up</button>
+                          <button type="button" className="ghost-button min-h-9 px-3 text-xs" onClick={() => { void moveBlock(index, 1); }} disabled={timelineEditsDisabled || index === blocks.length - 1}>Down</button>
+                          <button type="button" className="ghost-button min-h-9 px-3 text-xs text-rose-700" onClick={() => { void removeBlock(index); }} disabled={timelineEditsDisabled}>Remove</button>
                         </>
                       ) : null}
                     </div>
@@ -3999,7 +4147,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                       value={block.notes}
                       onChange={(changeEvent) => updateBlock(index, (current) => ({ ...current, notes: changeEvent.target.value }))}
                       onBlur={(blurEvent) => { if (canManageTimeline) void commitBlock(index, (current) => ({ ...current, notes: blurEvent.target.value }), 'Practice notes updated.'); }}
-                      disabled={!canManageTimeline || saving}
+                      disabled={timelineEditsDisabled}
                     />
                   </label>
                   {block.notesLog.length ? (
@@ -4018,7 +4166,7 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
               );
             })}
           </div>
-        ) : !loading ? (
+        ) : !loading && !timelineLoadError ? (
           <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm font-semibold text-gray-500">
             No practice timeline yet. Add drills above to build this practice plan.
           </div>
@@ -4044,12 +4192,12 @@ function PracticeTimelineSection({ auth, event }: { auth: AuthState; event: Pare
                 value={liveNote}
                 onChange={(changeEvent) => setLiveNote(changeEvent.target.value)}
                 placeholder="Capture what changed at the field."
-                disabled={!canManageTimeline || saving}
+                disabled={timelineEditsDisabled}
               />
             </label>
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-semibold text-gray-500">Saved to the same practice session the web command center reads.</div>
-              <button type="button" className="primary-button min-h-11 px-4 text-sm" onClick={saveLiveNote} disabled={!canManageTimeline || saving || !liveNote.trim()}>
+              <button type="button" className="primary-button min-h-11 px-4 text-sm" onClick={saveLiveNote} disabled={timelineEditsDisabled || !liveNote.trim()}>
                 {saving ? 'Saving note' : 'Save live note'}
               </button>
             </div>

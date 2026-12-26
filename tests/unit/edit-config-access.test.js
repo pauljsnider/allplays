@@ -11,7 +11,7 @@ const TEAM = {
 
 // Mock user data
 const PARENT_USER = { uid: 'parent-1', parentOf: [{ teamId: TEAM.id, playerId: 'child-1' }], email: 'parent@example.com' };
-const STREAM_USER = { uid: 'streamer-1', email: 'streamer@example.com' };
+const STREAM_USER = { uid: 'streamer-1', email: 'streamer@example.com', emailVerified: true };
 const REGULAR_USER = { uid: 'member-1', email: 'member@example.com' };
 
 

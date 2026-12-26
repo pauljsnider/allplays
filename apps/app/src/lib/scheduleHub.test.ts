@@ -15,7 +15,7 @@ function buildGame(overrides: Partial<ParentScheduleEvent> = {}): ParentSchedule
     teamId: 'team-1',
     teamName: 'Vipers',
     type: 'game',
-    date: new Date('2026-08-29T18:00:00.000Z'),
+    date: new Date(),
     location: 'Main Field',
     opponent: 'Wolves',
     childId: 'player-1',

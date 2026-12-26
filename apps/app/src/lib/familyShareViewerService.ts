@@ -606,7 +606,7 @@ export function resolveFamilyShareWatchCta(event: FamilyShareEvent): FamilyShare
     };
   }
 
-  if (isActiveGameForLive(lifecycle)) {
+  if (isActiveGameForLive({ ...lifecycle, date: event.date })) {
     return {
       kind: 'live',
       label: 'Watch Live',

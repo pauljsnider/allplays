@@ -1,8 +1,11 @@
 import {
     addGame as legacyAddGame,
-    addPractice as legacyAddPractice,
+    addEvent as legacyAddEvent,
     broadcastLiveEvent as legacyBroadcastLiveEvent,
     cancelOccurrence as legacyCancelOccurrence,
+    deleteEvent as legacyDeleteEvent,
+    deleteGame as legacyDeleteGame,
+    deleteSeries as legacyDeleteSeries,
     clearOccurrenceOverride as legacyClearOccurrenceOverride,
     cancelRideRequest as legacyCancelRideRequest,
     claimAssignmentSlot as legacyClaimAssignmentSlot,
@@ -65,6 +68,8 @@ import {
     where as legacyFirebaseWhere
 } from '@legacy/firebase.js';
 
+import { waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
+
 export const db = legacyFirebaseDb;
 export const doc = legacyFirebaseDoc;
 export const collection = legacyFirebaseCollection;
@@ -92,6 +97,7 @@ export async function getGame(teamId: string, gameId: string) {
 }
 
 export type GamesQueryOptions = {
+    requireCompleteSharedGames?: boolean;
     startDate?: Date | null;
     endDate?: Date | null;
     tournamentGroup?: { poolName: string; divisionName: string } | null;
@@ -99,6 +105,7 @@ export type GamesQueryOptions = {
 };
 
 export async function getGames(teamId: string, options: GamesQueryOptions = {}) {
+    if (options.requireCompleteSharedGames) await waitForPendingWrites(legacyFirebaseDb);
     return await Promise.resolve(legacyGetGames(teamId, options));
 }
 
@@ -122,6 +129,17 @@ export type PracticeSessionsQueryOptions = { startDate?: Date | null; endDate?: 
 
 export async function getPracticeSessions(teamId: string, options: PracticeSessionsQueryOptions = {}) {
     return await Promise.resolve(legacyGetPracticeSessions(teamId, options));
+}
+
+// The chooser needs the full practice inventory and must not interpret a
+// cache-only or optimistic snapshot as an authorized empty schedule.
+export async function getCurrentPracticeSessions(teamId: string) {
+    const ref = legacyFirebaseCollection(legacyFirebaseDb, `teams/${teamId}/practiceSessions`);
+    const snapshot = await legacyFirebaseGetDocs(legacyFirebaseQuery(ref, legacyFirebaseOrderBy('date', 'desc')));
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+        throw new Error('The practice schedule could not be verified.');
+    }
+    return snapshot.docs.map((row: { id: string; data: () => Record<string, unknown> }) => ({ id: row.id, ...row.data() }));
 }
 
 export async function getPublicTeamCalendarEvents(
@@ -330,7 +348,8 @@ export async function addGame(teamId: string, payload: Record<string, unknown>) 
 }
 
 export async function addPractice(teamId: string, payload: Record<string, unknown>) {
-    return await Promise.resolve(legacyAddPractice(teamId, payload));
+    // Legacy addPractice replaces null scores with 0-0. The app already builds a complete practice.
+    return legacyAddEvent(teamId, { ...payload, type: 'practice' });
 }
 
 export async function createRideOffer(teamId: string, gameId: string, payload: Record<string, unknown>) {
@@ -440,6 +459,18 @@ export async function cancelOccurrence(teamId: string, masterId: string, instanc
     return await Promise.resolve(payload === undefined
         ? legacyCancelOccurrence(teamId, masterId, instanceDate)
         : legacyCancelOccurrence(teamId, masterId, instanceDate, payload));
+}
+
+export async function deleteGame(teamId: string, gameId: string) {
+    return await Promise.resolve(legacyDeleteGame(teamId, gameId));
+}
+
+export async function deleteEvent(teamId: string, eventId: string) {
+    return await Promise.resolve(legacyDeleteEvent(teamId, eventId));
+}
+
+export async function deleteSeries(teamId: string, masterId: string) {
+    return await Promise.resolve(legacyDeleteSeries(teamId, masterId));
 }
 
 export async function updateEvent(teamId: string, eventId: string, payload: Record<string, unknown>) {

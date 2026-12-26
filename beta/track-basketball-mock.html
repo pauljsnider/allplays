@@ -16,36 +16,16 @@
   <meta name="robots" content="noindex,nofollow">
     <title>Track Basketball (Mock) - ALL PLAYS</title>
     <link rel="icon" type="image/png" href="../img/logo_small.png">
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: {
-                        display: ['"Bai Jamjuree"', 'ui-sans-serif', 'system-ui'],
-                        body: ['"Work Sans"', 'ui-sans-serif', 'system-ui']
-                    },
-                    colors: {
-                        court: {
-                            900: '#0b132b',
-                            800: '#1c2541',
-                            700: '#3a506b',
-                            500: '#5bc0be',
-                            300: '#a6f0ed'
-                        },
-                        accent: '#ffa33c'
-                    },
-                    boxShadow: {
-                        glass: '0 12px 40px rgba(0,0,0,0.16)'
-                    }
-                }
-            }
-        }
-    </script>
+    <link rel="stylesheet" href="../css/tailwind.generated.css?v=1">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Bai+Jamjuree:wght@600;700&family=Work+Sans:wght@400;500;600&display=swap" rel="stylesheet">
     <style>
+        :root {
+            --color-accent: #ffa33c;
+            --font-display: "Bai Jamjuree", ui-sans-serif, system-ui;
+            --font-body: "Work Sans", ui-sans-serif, system-ui;
+        }
         body {
             font-family: 'Work Sans', 'Segoe UI', sans-serif;
             background: radial-gradient(circle at 20% 20%, rgba(91,192,190,0.12), transparent 32%), radial-gradient(circle at 80% 10%, rgba(255,163,60,0.08), transparent 30%), #0b132b;

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 
 const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
 const teamPlayersMatch = rules.match(/match \/teams\/\{teamId\} \{[\s\S]*?match \/players\/\{playerId\} \{[\s\S]*?match \/private\/profile \{/);
@@ -237,5 +237,90 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('player privacy rules engi
             doc(managerDb, 'teams/team-1/players/player-1/private/profile'),
             { parents: [{ userId: 'manager-approved', email: 'approved@example.com' }] }
         ));
+    });
+});
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('private team detail authority', () => {
+    let env;
+    const team = (id) => `teams/${id}`;
+    const player = (id, row) => `${team(id)}/players/${row}`;
+    const listedEmail = ['fixture-admin', 'example.invalid'].join('@');
+
+    beforeAll(async () => {
+        env = await initializeTestEnvironment({
+            projectId: 'demo-allplays',
+            firestore: { rules: rules }
+        });
+        await env.withSecurityRulesDisabled(async (context) => {
+            const db = context.firestore();
+            const parent = (row) => ({
+                parentTeamIds: ['detail-a', 'detail-b'],
+                parentPlayerKeys: [`detail-a::${row}`, `detail-b::${row}`]
+            });
+            const docs = {
+                [team('detail-a')]: { ownerId: 'fixture-owner', adminEmails: [listedEmail], isPublic: false },
+                [team('detail-b')]: { ownerId: 'fixture-other-coach', isPublic: false },
+                'users/fixture-platform': { isAdmin: true },
+                'users/fixture-helper': { roles: ['coach'], coachOf: ['detail-a'] },
+                'users/fixture-other-coach': { roles: ['coach'], coachOf: ['detail-b'] },
+                'users/fixture-parent': parent('first'),
+                'users/fixture-second-parent': parent('second'),
+                'users/fixture-self': { parentPlayerKeys: ['detail-a::first'] }
+            };
+            for (const id of ['detail-a', 'detail-b']) {
+                for (const row of ['first', 'second']) {
+                    docs[player(id, row)] = { active: true };
+                    docs[`${player(id, row)}/private/profile`] = { contacts: [] };
+                }
+            }
+            await Promise.all(Object.entries(docs).map(([path, data]) => setDoc(doc(db, path), data)));
+        });
+    });
+
+    afterAll(async () => env?.cleanup());
+
+    const assertTeamAndRoster = async (db, id, result) => {
+        await result(getDoc(doc(db, team(id))));
+        await result(getDocs(collection(db, `${team(id)}/players`)));
+        await result(getDoc(doc(db, `${player(id, 'first')}/private/profile`)));
+    };
+
+    it('allows the exact owner, verified listed admin and platform admin, not a coach label or other team ownership', async () => {
+        for (const db of [
+            env.authenticatedContext('fixture-owner').firestore(),
+            env.authenticatedContext('fixture-platform').firestore(),
+            env.authenticatedContext('fixture-listed', { email: listedEmail, email_verified: true }).firestore()
+        ]) await assertTeamAndRoster(db, 'detail-a', assertSucceeds);
+
+        const other = env.authenticatedContext('fixture-other-coach').firestore();
+        await assertTeamAndRoster(other, 'detail-b', assertSucceeds);
+        for (const db of [
+            other,
+            env.authenticatedContext('fixture-newcomer').firestore(),
+            env.authenticatedContext('fixture-helper').firestore(),
+            env.authenticatedContext('fixture-listed', { email: listedEmail, email_verified: false }).firestore(),
+            env.unauthenticatedContext().firestore()
+        ]) await assertTeamAndRoster(db, 'detail-a', assertFails);
+    });
+
+    it('preserves exact verified links without authorizing roster lists', async () => {
+        for (const [uid, allowed, denied] of [
+            ['fixture-parent', 'first', 'second'],
+            ['fixture-second-parent', 'second', 'first']
+        ]) {
+            const db = env.authenticatedContext(uid).firestore();
+            for (const id of ['detail-a', 'detail-b']) {
+                await assertSucceeds(getDoc(doc(db, team(id))));
+                await assertFails(getDocs(collection(db, `${team(id)}/players`)));
+                for (const suffix of ['', '/private/profile']) {
+                    await assertSucceeds(getDoc(doc(db, player(id, allowed) + suffix)));
+                    await assertFails(getDoc(doc(db, player(id, denied) + suffix)));
+                }
+            }
+        }
+        const self = env.authenticatedContext('fixture-self').firestore();
+        await assertFails(getDocs(collection(self, 'teams/detail-a/players')));
+        await assertSucceeds(getDoc(doc(self, player('detail-a', 'first'))));
+        await assertFails(getDoc(doc(self, player('detail-a', 'second'))));
     });
 });

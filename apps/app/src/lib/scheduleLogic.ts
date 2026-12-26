@@ -1,6 +1,7 @@
+import type { AuthUser } from './types';
 import { formatLongDate, formatShortDate, formatTimeOfDay } from './datetime';
 import type { ReplayArchiveState, YouTubeReplayVideo } from './youtubeReplay';
-import { isLiveGameTimeWindowCurrent } from './youtubeReplay';
+import { isActiveGameForLive } from './youtubeReplay';
 
 export type ParentScheduleFilter = 'upcoming-all' | 'upcoming-games' | 'upcoming-practices' | 'availability' | 'recent-results' | 'past-all';
 export type ScheduleViewMode = 'list' | 'compact' | 'calendar' | 'packets';
@@ -164,6 +165,8 @@ export type ParentScheduleEvent = {
   childId: string;
   childName: string;
   isLinkedParentChild?: boolean;
+  /** True when this row stands in for a whole staff team, not one player (#5322). */
+  isStaffTeamScope?: boolean;
   isDbGame: boolean;
   isCancelled: boolean;
   status?: string | null;
@@ -280,7 +283,7 @@ export type ParentScheduleEvent = {
 export type CalendarScheduleEntry = ParentScheduleEvent & {
   childIds: string[];
   childNames: string[];
-  childRsvps: Array<{ childId: string; childName: string; myRsvp: RsvpResponse }>;
+  childRsvps: Array<Pick<ParentScheduleEvent, 'childId' | 'childName' | 'myRsvpNoteHydrated' | 'isLinkedParentChild'> & { myRsvp: RsvpResponse }>;
 };
 
 export type ParentScheduleTeamOption = {
@@ -385,11 +388,7 @@ function formatLiveClockMs(clockMs: number) {
  * start is not live either.
  */
 export function isScheduleEventLiveNow(event: Pick<ParentScheduleEvent, 'status' | 'liveStatus' | 'date'>, now: Date = new Date()): boolean {
-  const statuses = [event.status, event.liveStatus]
-    .map((value) => String(value || '').trim().toLowerCase())
-    .filter(Boolean);
-  if (!statuses.some((status) => status === 'live' || status === 'in_progress' || status === 'in-progress')) return false;
-  return isLiveGameTimeWindowCurrent(event.date, now);
+  return isActiveGameForLive(event, now);
 }
 
 export function getLiveClockViewModel(event: Pick<ParentScheduleEvent, 'type' | 'liveStatus' | 'status' | 'date' | 'liveClockMs' | 'liveClockRunning' | 'liveClockPeriod' | 'liveClockUpdatedAt'> & { liveStartedAt?: unknown }, now: Date = new Date()): LiveClockViewModel | null {
@@ -398,12 +397,7 @@ export function getLiveClockViewModel(event: Pick<ParentScheduleEvent, 'type' | 
   const period = String(event.liveClockPeriod || '').trim();
   const hasClockData = clockMs !== null;
   const isLive = isScheduleEventLiveNow(event, now);
-  // Never render a manufactured clock (#5321): a defaulted H1/00:00 with no
-  // clock data, no running clock, and no live start is not a live clock.
-  const hasClockEvidence = hasClockData
-    || event.liveClockRunning === true
-    || Boolean(event.liveStartedAt);
-  if (!hasClockEvidence) return null;
+  if (!clockMs && event.liveClockRunning !== true) return null;
 
   let displayClockMs = clockMs ?? 0;
   const updatedAtMs = event.liveClockUpdatedAt instanceof Date ? event.liveClockUpdatedAt.getTime() : NaN;
@@ -432,11 +426,27 @@ export function formatEventTimeLabel(date: Date) {
   return formatTimeOfDay(date);
 }
 
-export function getScheduleTitle(event: Pick<ParentScheduleEvent, 'type' | 'title' | 'opponent'>) {
+export function getScheduleTitle(event: Pick<ParentScheduleEvent, 'type' | 'title' | 'opponent' | 'date'>) {
   if (event.type === 'practice') {
-    return event.title || 'Practice';
+    return normalizePracticeTitle(event.title, event.date);
   }
   return `vs. ${event.opponent || 'TBD'}`;
+}
+
+/**
+ * Distinguishing title for a practice (#5317). A stored title of exactly
+ * "Practice" (or no title at all) says nothing about which practice this is,
+ * so fall back to the date/time instead of repeating the bare word.
+ */
+export function getPracticeTitleFallback(date: Date | null | undefined) {
+  if (!date || Number.isNaN(date.getTime())) return 'Practice';
+  return `Practice · ${formatShortDate(date)}, ${formatTimeOfDay(date)}`;
+}
+
+export function normalizePracticeTitle(title: string | null | undefined, date: Date | null | undefined) {
+  const normalized = compactString(title);
+  if (normalized && normalized.toLowerCase() !== 'practice') return normalized;
+  return getPracticeTitleFallback(date);
 }
 
 export function getScheduleLocationLabel(
@@ -500,23 +510,84 @@ export function normalizeRsvpResponse(response: unknown): RsvpResponse {
   return 'not_responded';
 }
 
-export type ScheduleEventRsvpCapability = 'editable' | 'calendar_only' | 'locked' | 'cancelled' | 'untracked';
+export type ScheduleEventRsvpCapability = 'editable' | 'ended' | 'calendar_only' | 'locked' | 'cancelled' | 'untracked';
 
-export function getScheduleEventRsvpCapability(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType'>): ScheduleEventRsvpCapability {
+type RsvpCapabilityEvent = Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType'>
+  & Partial<Pick<ParentScheduleEvent, 'date' | 'endDate'>>;
+
+// When an event has no end time, keep availability open this long after the start.
+export const RSVP_OPEN_AFTER_START_WITHOUT_END_MS = 3 * 60 * 60 * 1000;
+
+function toValidTime(value: unknown) {
+  if (!(value instanceof Date)) return null;
+  const time = value.getTime();
+  return Number.isFinite(time) ? time : null;
+}
+
+// An event is over once its end time has passed (or, with no end time, a few hours after it starts).
+// Past events no longer ask for availability (#5419).
+export function hasScheduleEventEnded(event: Partial<Pick<ParentScheduleEvent, 'date' | 'endDate'>>, now: Date = new Date()) {
+  const start = toValidTime(event.date);
+  if (start === null) return false;
+  const end = toValidTime(event.endDate);
+  const closesAt = end !== null && end > start ? end : start + RSVP_OPEN_AFTER_START_WITHOUT_END_MS;
+  return now.getTime() > closesAt;
+}
+
+export function getScheduleEventRsvpCapability(event: RsvpCapabilityEvent, now: Date = new Date()): ScheduleEventRsvpCapability {
   if (event.isCancelled) return 'cancelled';
   if (!event.isDbGame) {
     return event.isImported && event.sourceType === 'calendar' ? 'calendar_only' : 'untracked';
   }
   if (event.availabilityLocked) return 'locked';
+  if (hasScheduleEventEnded(event, now)) return 'ended';
   return 'editable';
 }
 
-export function canSubmitScheduleEventRsvp(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType'>) {
-  return getScheduleEventRsvpCapability(event) === 'editable';
+export function canSubmitScheduleEventRsvp(event: RsvpCapabilityEvent, now: Date = new Date()) {
+  return getScheduleEventRsvpCapability(event, now) === 'editable';
 }
 
-export function isScheduleEventAvailabilityNeeded(event: Pick<ParentScheduleEvent, 'isDbGame' | 'isCancelled' | 'availabilityLocked' | 'isImported' | 'sourceType' | 'myRsvp'>) {
-  return canSubmitScheduleEventRsvp(event) && normalizeRsvpResponse(event.myRsvp) === 'not_responded';
+/**
+ * The single RSVP-needed definition shared by the Schedule header count, the
+ * bulk-RSVP launcher, and Home: a response is only "needed" once the private
+ * note has actually been read and no response exists. Before hydration the
+ * stored default is `not_responded`, which must not be counted as a real
+ * missing response — counting it is what made the three on-screen numbers
+ * disagree. Each caller labels its own scope; the gate is the same.
+ */
+export function isScheduleEventAvailabilityNeeded(event: RsvpCapabilityEvent & Pick<ParentScheduleEvent, 'myRsvp' | 'myRsvpNoteHydrated'>, now: Date = new Date()) {
+  return canSubmitScheduleEventRsvp(event, now)
+    && normalizeRsvpResponse(event.myRsvp) === 'not_responded'
+    && event.myRsvpNoteHydrated === true;
+}
+
+export function parseRecurringPracticeOccurrenceId(eventId: string) {
+  const normalizedEventId = compactString(eventId);
+  if (!normalizedEventId || !normalizedEventId.includes('__')) return null;
+  const [masterId, instanceDate] = normalizedEventId.split(/__(.+)/).filter(Boolean);
+  if (!masterId || !instanceDate || !/^\d{4}-\d{2}-\d{2}$/.test(instanceDate)) return null;
+  return { masterId, instanceDate };
+}
+
+export function isScheduleDocumentId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 1500
+    && id === id.trim() && id !== '.' && id !== '..' && !id.includes('/');
+}
+
+export function isTeamScheduleGameId(id: unknown): id is string {
+  return isScheduleDocumentId(id) && !/^(shared_|sharedh_|shared::)/.test(id);
+}
+
+/** Visibility and write preflight share the same checks; Firestore authorizes the write. */
+export function getScheduledEventDeleteKind(event: ParentScheduleEvent, user: AuthUser | null | undefined) {
+  if (!user?.uid || !event?.isDbGame || event.isTeamAdmin !== true || event.isImported || event.isSharedGame
+    || (event.sourceType && event.sourceType !== 'db')
+    || !isScheduleDocumentId(event.teamId) || !isTeamScheduleGameId(event.id)) return null;
+  const occurrence = parseRecurringPracticeOccurrenceId(event.id);
+  if (event.type === 'game') return occurrence ? null : 'game';
+  if (event.type !== 'practice') return null;
+  return occurrence ? (isTeamScheduleGameId(occurrence.masterId) ? 'series' : null) : 'practice';
 }
 
 function compactString(value: unknown) {
@@ -1445,7 +1516,9 @@ export function getCalendarScheduleEntries(events: ParentScheduleEvent[]): Calen
       entry.childRsvps.push({
         childId: event.childId,
         childName: event.childName,
-        myRsvp: normalizeRsvpResponse(event.myRsvp)
+        myRsvp: normalizeRsvpResponse(event.myRsvp),
+        myRsvpNoteHydrated: event.myRsvpNoteHydrated,
+        isLinkedParentChild: event.isLinkedParentChild
       });
     }
     entry.openAssignmentCount = getEventOpenAssignmentCount(entry);
@@ -1521,7 +1594,9 @@ export function getWindowedCalendarScheduleEntries(events: ParentScheduleEvent[]
       entry.childRsvps.push({
         childId: event.childId,
         childName: event.childName,
-        myRsvp: normalizeRsvpResponse(event.myRsvp)
+        myRsvp: normalizeRsvpResponse(event.myRsvp),
+        myRsvpNoteHydrated: event.myRsvpNoteHydrated,
+        isLinkedParentChild: event.isLinkedParentChild
       });
     }
     entry.openAssignmentCount = getEventOpenAssignmentCount(entry);
@@ -1566,11 +1641,11 @@ export function buildScheduleIcs(events: ParentScheduleEvent[], now = new Date()
       ? event.endDate
       : new Date(event.date.getTime() + 60 * 60 * 1000);
     const summary = event.type === 'practice'
-      ? `${event.childName} - ${event.title || 'Practice'}`
-      : `${event.childName} vs ${event.opponent || 'TBD'}`;
+      ? `${event.isStaffTeamScope ? event.teamName : event.childName} - ${getScheduleTitle(event)}`
+      : `${event.isStaffTeamScope ? event.teamName : event.childName} vs ${event.opponent || 'TBD'}`;
     const uid = `${event.teamId}-${event.id || eventKey}-${event.date.getTime()}@allplays`;
     const description = [
-      `For ${event.childName}`,
+      `For ${event.isStaffTeamScope ? event.teamName : event.childName}`,
       event.teamName ? `Team: ${event.teamName}` : '',
       event.myRsvp ? `Availability: ${normalizeRsvpResponse(event.myRsvp)}` : '',
       event.arrivalTime ? `Arrival: ${formatEventTimeLabel(event.arrivalTime)}` : '',
@@ -1597,7 +1672,9 @@ export function buildScheduleIcs(events: ParentScheduleEvent[], now = new Date()
 
 export function buildScheduleAgendaText(events: ParentScheduleEvent[]) {
   return getCalendarScheduleEntries(events).map((event) => {
-    const childLabel = event.childNames.length ? `For ${event.childNames.join(', ')}` : `For ${event.childName}`;
+    const childLabel = event.isStaffTeamScope
+      ? `For ${event.teamName}`
+      : event.childNames.length ? `For ${event.childNames.join(', ')}` : `For ${event.childName}`;
     return [
       `${formatEventDateLabel(event.date)} ${formatEventTimeLabel(event.date)}`,
       getScheduleTitle(event),
@@ -1608,9 +1685,18 @@ export function buildScheduleAgendaText(events: ParentScheduleEvent[]) {
   }).join('\n');
 }
 
+// Free text is valid for scheduling. Require more than a word count, comma or digit
+// before offering to send it to an external search.
+export function looksLikeVenueLocation(location: string | null | undefined) {
+  const normalized = String(location || '').trim();
+  if (!normalized || /^tbd\b/i.test(normalized)) return false;
+  if (/^\d+[a-z]?\s+\p{L}/iu.test(normalized)) return true;
+  return /\b(gym|gymnasium|fields?|fieldhouse|courts?|park|center|centre|school|stadium|arena|complex|dome|rink|pool|track|diamond|pavilion|hall|club|sportsplex|turf)\b(?!['’])/i.test(normalized);
+}
+
 export function getScheduleMapHref(location: string | null | undefined) {
   const normalized = String(location || '').trim();
-  if (!normalized || normalized.toLowerCase() === 'tbd') return '';
+  if (!looksLikeVenueLocation(normalized)) return '';
   const url = new URL('https://www.google.com/maps/search/');
   url.searchParams.set('api', '1');
   url.searchParams.set('query', normalized);
@@ -1619,7 +1705,7 @@ export function getScheduleMapHref(location: string | null | undefined) {
 
 export function getScheduleForecastHref(location: string | null | undefined, date?: Date | null) {
   const normalizedLocation = String(location || '').trim();
-  if (!normalizedLocation || normalizedLocation.toLowerCase() === 'tbd') return '';
+  if (!looksLikeVenueLocation(normalizedLocation)) return '';
 
   let query = `weather in ${normalizedLocation}`;
   if (date) {

@@ -31,6 +31,42 @@ export function getSafeAuthNextRoute(value: string | null | undefined) {
   }
 }
 
+const verifyPendingPathname = '/verify-pending';
+const acceptInvitePathname = '/accept-invite';
+
+function getAuthRoutePathname(route: string) {
+  if (!route) return '';
+  // Match the router's case-insensitive, decoded paths and optional trailing slash.
+  const pathname = new URL(route, authRouteOrigin).pathname;
+  try {
+    return decodeURIComponent(pathname).toLowerCase().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+// A verification continuation that points back at the verification screen is
+// not a destination: following it bounces a verified user to the same page.
+export function getVerificationContinuationRoute(value: string | null | undefined) {
+  const route = getSafeAuthNextRoute(value);
+  return getAuthRoutePathname(route) === verifyPendingPathname ? '' : route;
+}
+
+export function isAcceptInviteRoute(value: string | null | undefined) {
+  return getAuthRoutePathname(getSafeAuthNextRoute(value)) === acceptInvitePathname;
+}
+
+export function buildPendingInviteRoute(code: string, type: string, nextRoute = '') {
+  const normalizedCode = String(code || '')
+    .trim()
+    .toUpperCase();
+  if (!normalizedCode) return '';
+  const next = getVerificationContinuationRoute(nextRoute);
+  const route = `${acceptInvitePathname}?code=${encodeURIComponent(normalizedCode)}&type=${encodeURIComponent(type || 'parent')}`;
+  const withNext = next && !isAcceptInviteRoute(next) ? `${route}&next=${encodeURIComponent(next)}` : route;
+  return getSafeAuthNextRoute(withNext) || route;
+}
+
 export function getDocumentAuthNextRoute(value: string | null | undefined) {
   const route = getSafeAuthNextRoute(value);
   if (!route) return '';

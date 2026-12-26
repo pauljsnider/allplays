@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, KeyRound, Loader2, RefreshCw, Search, Shield, Users } from 'lucide-react';
 import { redeemSignedInInvite } from '../../lib/inviteRedemption';
 import { toAppServiceError, type AppServiceError } from '../../lib/appErrors';
 import {
+    cancelParentAccessRequest,
     loadParentAccessModel,
     loadParentAccessTeam,
     loadParentAccessPlayers,
@@ -45,11 +46,14 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
     const playerLoadOperation = useParentToolAsyncOperation();
     const submitOperation = useParentToolAsyncOperation();
     const redeemOperation = useParentToolAsyncOperation();
+    const cancelOperation = useParentToolAsyncOperation();
+    const [cancellingRequestId, setCancellingRequestId] = useState('');
     const runAccessLoad = accessLoadOperation.run;
     const runTeamLoad = teamLoadOperation.run;
     const runPlayerLoad = playerLoadOperation.run;
     const runSubmit = submitOperation.run;
     const runRedeem = redeemOperation.run;
+    const runCancel = cancelOperation.run;
     const clearAccessLoadError = accessLoadOperation.clearError;
     const clearTeamLoadError = teamLoadOperation.clearError;
     const clearPlayerLoadError = playerLoadOperation.clearError;
@@ -57,6 +61,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
     const invalidatePlayerLoad = playerLoadOperation.invalidate;
     const clearSubmitError = submitOperation.clearError;
     const clearRedeemError = redeemOperation.clearError;
+    const clearCancelError = cancelOperation.clearError;
     const setSubmitError = submitOperation.setError;
     const setRedeemError = redeemOperation.setError;
 
@@ -65,13 +70,15 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
     const loadingPlayers = playerLoadOperation.loading;
     const saving = submitOperation.loading;
     const redeeming = redeemOperation.loading;
+    const cancelling = cancelOperation.loading;
     const { error: loadError } = accessLoadOperation;
     const { error: teamLoadError } = teamLoadOperation;
     const { error: playerLoadError } = playerLoadOperation;
     const { error: submitError } = submitOperation;
     const { error: redeemError } = redeemOperation;
+    const { error: cancelError } = cancelOperation;
     const manualLookupError = teamLoadError ?? playerLoadError;
-    const actionError = submitError ?? redeemError;
+    const actionError = submitError ?? redeemError ?? cancelError;
     const normalizedRedeemCode = redeemCode.trim().toUpperCase();
     const redeemCodeReady = normalizedRedeemCode.length === 8;
 
@@ -83,6 +90,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         clearPlayerLoadError();
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setTeamDiscoveryStarted(true);
         return runTeamLoad(
             () => discoverParentAccessTeams({ searchText: normalizedSearchText, cursor, pageSize: 20 }),
@@ -108,7 +116,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
                 }
             }
         );
-    }, [clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad, teamSearchText]);
+    }, [clearCancelError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad, teamSearchText]);
 
     const loadDeepLinkedTeam = useCallback(async (teamId: string) => {
         const requestId = teamSearchRequestRef.current + 1;
@@ -117,6 +125,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         clearPlayerLoadError();
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setTeamDiscoveryStarted(true);
         return runTeamLoad(
             () => loadParentAccessTeam(teamId),
@@ -139,7 +148,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
                 }
             }
         );
-    }, [clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad]);
+    }, [clearCancelError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runTeamLoad]);
 
     const openManualRequest = useCallback(() => {
         setManualRequestOpen(true);
@@ -172,6 +181,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         clearPlayerLoadError();
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setMessage('');
         return runAccessLoad(
             () => loadParentAccessModel(auth.user),
@@ -182,7 +192,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
                 }
             }
         );
-    }, [auth.user, clearAccessLoadError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runAccessLoad]);
+    }, [auth.user, clearAccessLoadError, clearCancelError, clearPlayerLoadError, clearRedeemError, clearSubmitError, clearTeamLoadError, runAccessLoad]);
 
     useEffect(() => {
         void refresh();
@@ -289,6 +299,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
 
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setMessage('');
         await runRedeem(
             () => redeemSignedInInvite({
@@ -317,6 +328,7 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         }
         clearSubmitError();
         clearRedeemError();
+        clearCancelError();
         setMessage('');
         await runSubmit(
             () => submitParentAccessRequest(selectedTeamId, selectedPlayerId, relation),
@@ -331,10 +343,34 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
         );
     };
 
+    const cancelRequest = async (request: ParentAccessRequest) => {
+        if (!request.teamId || !request.id) return;
+        clearSubmitError();
+        clearRedeemError();
+        clearCancelError();
+        setMessage('');
+        setCancellingRequestId(request.id);
+        try {
+            await runCancel(
+                () => cancelParentAccessRequest(request.teamId, request.id, auth.user?.uid),
+                'Unable to cancel access request.',
+                {
+                    onSuccess: async () => {
+                        await refresh();
+                        onAccessChanged();
+                        setMessage('Access request cancelled.');
+                    }
+                }
+            );
+        } finally {
+            setCancellingRequestId('');
+        }
+    };
+
     return (
         <div className="space-y-3">
             <section className="app-card p-4">
-                <ToolHeader icon={Shield} title="Request player access" detail="Use this when you do not have an invite code." action={<button type="button" className="ghost-button !min-h-9 text-xs" onClick={refresh} disabled={loading || redeeming}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />Refresh</button>} />
+                <ToolHeader icon={Shield} title="Request player access" detail="Use this when you do not have an invite code." action={<button type="button" className="ghost-button !min-h-9 text-xs" onClick={refresh} disabled={loading || redeeming || cancelling}><RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />Refresh</button>} />
                 {loadError ? <RetryableStatus error={loadError} fallbackMessage="Unable to load team access." onRetry={refresh} retrying={loading} /> : null}
                 {actionError ? <Status tone="error" message={getParentToolErrorMessage(actionError, 'Unable to complete that action.')} /> : null}
                 {message ? <Status tone="success" message={message} /> : null}
@@ -456,7 +492,15 @@ export function AccessTool({ auth, onAccessChanged }: { auth: AuthState; onAcces
             <section className="app-card p-4">
                 <ToolHeader icon={Users} title="Access requests" detail="Pending and decided requests from your account." action={<Link to="/accept-invite" className="secondary-button !min-h-9 text-xs">Open join-code flow</Link>} />
                 <div className="mt-3 grid gap-2 md:grid-cols-2">
-                    {requests.length ? requests.map((request) => <AccessRequestCard key={request.id || `${request.teamId}-${request.playerId}`} request={request} />) : (
+                    {requests.length ? requests.map((request) => (
+                        <AccessRequestCard
+                            key={request.id || `${request.teamId}-${request.playerId}`}
+                            request={request}
+                            cancelling={cancelling && cancellingRequestId === request.id}
+                            disabled={cancelling || loading || saving || redeeming}
+                            onCancel={cancelRequest}
+                        />
+                    )) : (
                         <EmptyState icon={Shield} title="No requests yet" detail="Invite codes can be redeemed here, or you can open the full invite flow." />
                     )}
                 </div>
@@ -470,23 +514,52 @@ function formatTeamOption(team: ParentAccessTeam) {
     return details.length ? `${team.name} - ${details.join(' - ')}` : team.name;
 }
 
-function AccessRequestCard({ request }: { request: ParentAccessRequest }) {
+function AccessRequestCard({
+    request,
+    cancelling,
+    disabled,
+    onCancel
+}: {
+    request: ParentAccessRequest;
+    cancelling: boolean;
+    disabled: boolean;
+    onCancel: (request: ParentAccessRequest) => void;
+}) {
+    const contextId = useId();
+    const playerNameId = `${contextId}-player`;
+    const teamRelationId = `${contextId}-team-relation`;
+    const requestContextIds = `${playerNameId} ${teamRelationId}`;
     const status = String(request.status || 'pending').toLowerCase();
+    const canCancel = status === 'pending' && Boolean(request.teamId && request.id);
     const statusClass = status === 'approved'
         ? 'bg-emerald-50 text-emerald-700'
         : status === 'denied' || status === 'rejected'
             ? 'bg-rose-50 text-rose-700'
             : 'bg-amber-50 text-amber-700';
     return (
-        <div className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+        <article aria-labelledby={requestContextIds} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
             <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                    <div className="truncate text-sm font-black text-gray-950">{request.playerName}</div>
-                    <div className="mt-0.5 truncate text-xs font-semibold text-gray-500">{request.teamName} - {request.relation}</div>
+                    <div id={playerNameId} className="truncate text-sm font-black text-gray-950">{request.playerName}</div>
+                    <div id={teamRelationId} className="mt-0.5 truncate text-xs font-semibold text-gray-500">{request.teamName} - {request.relation}</div>
                 </div>
                 <span className={`rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${statusClass}`}>{request.status}</span>
             </div>
             {request.decisionNote ? <div className="mt-2 text-xs font-semibold text-gray-600">{request.decisionNote}</div> : null}
-        </div>
+            {canCancel ? (
+                <div className="mt-3 flex justify-end">
+                    <button
+                        type="button"
+                        className="ghost-button !min-h-9 text-xs text-rose-700"
+                        onClick={() => onCancel(request)}
+                        disabled={disabled}
+                        aria-describedby={requestContextIds}
+                    >
+                        {cancelling ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+                        {cancelling ? 'Cancelling...' : 'Cancel request'}
+                    </button>
+                </div>
+            ) : null}
+        </article>
     );
 }

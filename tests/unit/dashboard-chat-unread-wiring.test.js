@@ -40,11 +40,14 @@ describe('dashboard chat unread wiring', () => {
     it('keeps Firebase Auth email authoritative for dashboard team access', () => {
         const html = readRepoFile('dashboard.html');
         const authJs = readRepoFile('js/auth.js');
+        const authSessionCacheJs = readRepoFile('js/auth-session-cache.js');
 
-        // checkAuth() (js/auth.js) is the sole place that merges profile.email onto
-        // the user object now — dashboard.html no longer refetches the profile
-        // itself, so it must not reintroduce a competing assignment.
-        expect(authJs).toContain('user.profileEmail = profile.email;');
+        // checkAuth() (js/auth.js + js/auth-session-cache.js) is the sole place
+        // that merges profile.email onto user.profileEmail — dashboard.html no
+        // longer refetches the profile itself, and neither module overwrites user.email.
+        expect(authJs).toContain('applyHydratedAuthState(');
+        expect(authSessionCacheJs).toContain('user.profileEmail = state.profileEmail;');
+        expect(authSessionCacheJs).not.toMatch(/\buser\.email\s*=(?!=)/);
         expect(html).not.toContain('profile.email');
         expect(html).not.toContain('user.email = profile.email;');
         expect(html).toContain("import { loadDashboardTeams } from './js/dashboard-team-load.js?v=8';");

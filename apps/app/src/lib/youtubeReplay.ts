@@ -468,7 +468,7 @@ export const LIVE_STATUS_PRE_START_GRACE_MS = 60 * 60 * 1000;
 /** A game still stamped live this long after its scheduled start is stale, not live. */
 export const LIVE_STATUS_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 
-function toLiveStatusDate(value: unknown): Date | null {
+export function toLiveStatusDate(value: unknown): Date | null {
   if (!value) return null;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
   if (typeof (value as { toDate?: unknown }).toDate === 'function') {
