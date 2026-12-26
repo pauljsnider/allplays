@@ -2078,6 +2078,20 @@
                 return;
             }
 
+            const teamHeader = document.getElementById('team-header');
+            let headerRendered = false;
+            teamHeader.innerHTML = '<p role="status" class="text-gray-600">Loading team…</p>';
+
+            function renderTeamUnavailable() {
+                const recoveryLink = expectedUid
+                    ? '<a href="dashboard.html" class="text-primary-700 underline">Back to Dashboard</a>'
+                    : '<a href="teams.html" class="text-primary-700 underline">Browse Teams</a>';
+                teamHeader.innerHTML = `
+                    <p role="alert" class="mb-2 font-semibold text-gray-900">This team is unavailable.</p>
+                    ${recoveryLink}
+                `;
+            }
+
             try {
                 const preferPublicProjection = !currentUser;
                 const [team, players, dbGames] = await Promise.all([
@@ -2086,6 +2100,10 @@
                     getGames(teamId, { preferPublicProjection })
                 ]);
                 if (!isCurrentLoad()) return;
+                if (!team) {
+                    renderTeamUnavailable();
+                    return;
+                }
                 const completedGames = dbGames.filter(g => g.status === 'completed');
                 const initialConfigLoadPromise = (completedGames.some(isDiamondV2Game)
                     ? loadRawDiamondStatConfigs(teamId).then(({ configs }) => ({ configs, error: null }))
@@ -2442,11 +2460,6 @@
                 });
                 latestGameId = sortedGames[0]?.id || null;
 
-                if (!team) {
-                    document.querySelector('main').innerHTML = '<div class="text-center py-12 text-red-500">Team not found</div>';
-                    return;
-                }
-
                 currentTeam = team;
 
                 // Render team navigation banner if user has access
@@ -2505,16 +2518,6 @@
 
                 const pendingAdminInvites = canManageTeamAvailability() ? await loadPendingAdminInvites(teamId) : [];
                 if (!isCurrentLoad()) return;
-                renderScorekeeperGrantControls(team, players);
-                renderAvailabilitySettings(team);
-                renderStaffPermissionsSection(team, pendingAdminInvites);
-                renderTeamPassCard(document.getElementById('team-pass-container'), {
-                    user: currentUser,
-                    team: { ...team, id: teamId }
-                });
-                renderScoreboardWidgetTools();
-                setTeamPageControlsEnabled(true, { canSync: currentTeamAccessInfo.hasAccess === true });
-
                 const seasonLabels = listSeasonLabels(dbGames);
                 if (!seasonLabels.length) {
                     seasonLabels.push(String(new Date().getFullYear()));
@@ -2525,12 +2528,8 @@
                 }
                 const seasonMeta = getSeasonRecordMeta(dbGames, seasonFilterLabel);
 
-                // Update Breadcrumb
-                const breadcrumbNameEl = document.getElementById('team-breadcrumb-name');
-                if (breadcrumbNameEl) breadcrumbNameEl.textContent = team.name || 'Team';
-
                 // Render Header inside Hero Banner
-                document.getElementById('team-header').innerHTML = `
+                teamHeader.innerHTML = `
                     <div class="flex flex-col md:flex-row items-start md:items-center gap-5 md:gap-6">
                         ${team.photoUrl
                         ? `<img decoding="async" src="${escapeHtml(team.photoUrl)}" alt="${escapeHtml(team.name)}" class="ap-team-logo w-20 h-20 md:w-28 md:h-28 rounded-2xl object-cover ring-4 ring-white shadow-lg flex-shrink-0">`
@@ -2572,7 +2571,22 @@
                         </div>
                     </div>
                 `;
-                prependTeamBanner(document.getElementById('team-header'), team);
+                headerRendered = true;
+                setTeamPageControlsEnabled(true, { canSync: currentTeamAccessInfo.hasAccess === true });
+                prependTeamBanner(teamHeader, team);
+
+                // Update Breadcrumb
+                const breadcrumbNameEl = document.getElementById('team-breadcrumb-name');
+                if (breadcrumbNameEl) breadcrumbNameEl.textContent = team.name || 'Team';
+
+                renderScorekeeperGrantControls(team, players);
+                renderAvailabilitySettings(team);
+                renderStaffPermissionsSection(team, pendingAdminInvites);
+                renderTeamPassCard(document.getElementById('team-pass-container'), {
+                    user: currentUser,
+                    team: { ...team, id: teamId }
+                });
+                renderScoreboardWidgetTools();
 
                 // Render Roster immediately using already-loaded players
                 const rosterBody = document.getElementById('roster-list');
@@ -3074,6 +3088,7 @@
             } catch (error) {
                 if (!isCurrentLoad()) return;
                 console.error(error);
+                if (!headerRendered) renderTeamUnavailable();
                 if (error?.code === 'allplays/diamond-stat-config-unavailable') renderDiamondConfigRetryState();
             }
         }
