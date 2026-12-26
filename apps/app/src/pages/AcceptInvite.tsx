@@ -182,8 +182,11 @@ export function AcceptInvite({ auth }: { auth: AuthState }) {
     }
   };
 
+  const showInvitePanel = Boolean(code && !auth.user && state !== 'email-link');
+  const inviteLoginUrl = `${authUrl}&mode=login`;
+
   return (
-    <AuthFrame eyebrow="Join with code" backTo="/auth" backLabel="Back to sign in">
+    <AuthFrame eyebrow="Join with code" backTo={showInvitePanel ? inviteLoginUrl : '/auth'} backLabel="Back to sign in">
       <div className="flex items-start gap-3">
         <div className="bg-primary-50 text-primary-700 flex h-11 w-11 flex-none items-center justify-center rounded-xl">
           <UserPlus className="h-6 w-6" aria-hidden="true" />
@@ -196,13 +199,13 @@ export function AcceptInvite({ auth }: { auth: AuthState }) {
         </div>
       </div>
 
-      {code && !auth.user && state !== 'email-link' ? (
+      {showInvitePanel ? (
         <div className="border-primary-100 bg-primary-50 mt-4 rounded-xl border p-3">
           <div className="text-primary-700 text-xs font-extrabold tracking-[0.04em] uppercase">Join code entered</div>
           <div className="text-primary-900 mt-1 font-mono text-lg font-black tracking-widest">{code}</div>
           <p className="text-primary-800 mt-1 text-sm font-semibold">We’ll verify this code after you sign in or create your account.</p>
           <div className="mt-3 grid gap-2">
-            <Link to={`${authUrl}&mode=login`} className="primary-button justify-center">
+            <Link to={inviteLoginUrl} className="primary-button justify-center">
               <LogIn className="h-4 w-4" aria-hidden="true" />
               Sign in to accept
             </Link>

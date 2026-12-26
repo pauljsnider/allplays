@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { HashRouter, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInviteProcessor } from '@legacy/accept-invite-flow.js';
@@ -54,11 +54,11 @@ const auth: AuthState = {
   signOut: vi.fn().mockResolvedValue(undefined)
 };
 
-function renderAcceptInvite(path = '/accept-invite?code=ABCDEFGH&type=parent') {
+function renderAcceptInvite(path = '/accept-invite?code=ABCDEFGH&type=parent', inviteAuth = auth) {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/accept-invite" element={<AcceptInvite auth={auth} />} />
+        <Route path="/accept-invite" element={<AcceptInvite auth={inviteAuth} />} />
         <Route path="/home" element={<div>Home route</div>} />
         <Route path="/teams" element={<div>Requested destination</div>} />
         <Route path="/verify-pending" element={<div>Verify route</div>} />
@@ -99,10 +99,55 @@ describe('AcceptInvite', () => {
     window.location.hash = '';
   });
 
+  it.each([
+    ['/accept-invite?code=abcdefgh&type=parent&next=%2Fteams%3Ftab%3Droster', '', '', 'ABCDEFGH', 'parent', '/teams?tab=roster'],
+    ['/accept-invite', ' saved123 ', 'parent', 'SAVED123', 'parent', null],
+    ['/accept-invite?code=fresh123&type=FRIEND&next=https%3A%2F%2Fexample.com', 'STALE123', 'parent', 'FRESH123', 'friend', null]
+  ])('uses the displayed invite for both sign-in links at %s', (path, savedCode, savedType, code, type, next) => {
+    authServiceMocks.readPendingInvite.mockReturnValue({ code: savedCode, type: savedType });
+    renderAcceptInvite(path, { ...auth, user: null });
+
+    expect(screen.getByText('Join code entered')).toBeVisible();
+    expect(screen.getByText(code)).toBeVisible();
+    const header = screen.getByRole('link', { name: 'Back to sign in' });
+    const primary = screen.getByRole('link', { name: 'Sign in to accept' });
+    expect(header.getAttribute('href')).toBe(primary.getAttribute('href'));
+
+    for (const [link, mode] of [
+      [primary, 'login'],
+      [screen.getByRole('link', { name: 'Create account with code' }), 'signup']
+    ] as const) {
+      const destination = new URL(link.getAttribute('href') ?? '', 'https://example.test');
+      expect(destination.pathname).toBe('/auth');
+      expect(Object.fromEntries(destination.searchParams)).toEqual({ code, type, mode, ...(next ? { next } : {}) });
+    }
+  });
+
+  it('keeps plain sign-in when a manually entered code has not been submitted', () => {
+    renderAcceptInvite('/accept-invite', { ...auth, user: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Join code' }), { target: { value: 'UNSENT12' } });
+
+    expect(screen.queryByText('Join code entered')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/auth');
+    expect(authServiceMocks.rememberPendingInvite).not.toHaveBeenCalled();
+    expect(inviteRedemptionMocks.redeemSignedInInvite).not.toHaveBeenCalled();
+  });
+
+  it('keeps plain sign-in on the email-link completion form even with a code', async () => {
+    authServiceMocks.isEmailLink.mockReturnValueOnce(true);
+    renderAcceptInvite('/accept-invite?code=ABCDEFGH&type=parent', { ...auth, user: null });
+
+    expect(await screen.findByRole('button', { name: /^Continue$/ })).toBeVisible();
+    expect(screen.queryByText('Join code entered')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/auth');
+  });
+
   it('shows signed-in invite success before redirecting to the destination route', async () => {
     renderAcceptInvite();
 
     expect(await screen.findByText('Invite accepted.')).toBeTruthy();
+    expect(screen.queryByText('Join code entered')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/auth');
     expect(screen.getByRole('status')).toHaveTextContent('Invite accepted.');
     expect(screen.queryByText('Home route')).toBeNull();
 
