@@ -215,8 +215,22 @@ const parentRegistrationsServiceMock = `
     export async function loadStaffRegistrationDetail() {
         return buildRegistrationDetail();
     }
-    export async function loadTeamRegistrationQueuePage() {
-        return { reviews: [], lastDoc: null, hasMore: false, totalWaitlisted: 0 };
+    export const VOLUNTEER_SCREENING_STATUSES = ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'];
+    export function normalizeVolunteerScreeningStatus(value) {
+        return VOLUNTEER_SCREENING_STATUSES.includes(value) ? value : 'pending';
+    }
+    let screening = {
+        screeningRequired: true,
+        screeningProvider: 'Fixture provider',
+        screeningStatus: 'pending',
+        screeningProviderReference: 'FIXTURE-1'
+    };
+    export async function loadTeamRegistrationQueuePage(_teamId, _formId, options) {
+        const reviews = options?.status === 'waitlisted' ? [] : [{
+            id: 'review-1', status: 'pending', participantName: 'Fixture Volunteer',
+            participant: {}, guardian: {}, ...screening
+        }];
+        return { reviews, lastDoc: null, hasMore: false, totalWaitlisted: 0 };
     }
     export async function loadTeamRegistrationRosterPlayers() {
         return [];
@@ -234,10 +248,15 @@ const parentRegistrationsServiceMock = `
         return { success: true };
     }
     export async function updateRegistrationScreeningForApp(_user, _teamId, _formId, _registrationId, options) {
-        return {
-            screeningStatus: options?.status || 'pending',
-            screeningProviderReference: options?.providerReference || ''
+        screening = {
+            ...screening,
+            screeningStatus: options.status,
+            screeningProviderReference: options.providerReference,
+            screeningUpdatedByName: 'Fixture Manager'
         };
+    }
+    export async function loadRegistrationScreeningForApp() {
+        return screening;
     }
 `;
 
@@ -261,7 +280,7 @@ const parentCertificatesServiceMock = `
     }
 `;
 
-async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
+async function mockParentToolsModules(page, { paymentsEnabled = false, staff = false } = {}) {
     await page.addInitScript(({ paymentsEnabled }) => {
         if (paymentsEnabled) {
             window.__ALLPLAYS_CONFIG__ = {
@@ -317,7 +336,8 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                         uid: 'user-1',
                         email: 'parent@example.com',
                         displayName: 'Pat Parent',
-                        roles: ['parent'],
+                        roles: ${staff ? "['coach']" : "['parent']"},
+                        coachOf: ${staff ? "['team-1']" : '[]'},
                         parentOf: [{ teamId: 'team-1', playerId: 'player-1', playerName: 'Pat Star', teamName: 'Bears' }]
                     };
                     return {
@@ -326,8 +346,8 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                         loading: false,
                         error: null,
                         roles: user.roles,
-                        isParent: true,
-                        isCoach: false,
+                        isParent: ${!staff},
+                        isCoach: ${staff},
                         isAdmin: false,
                         isPlatformAdmin: false,
                         refresh: async () => {},
@@ -650,6 +670,22 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
         });
     });
 }
+
+test('mobile registration review saves volunteer screening and refreshes the same applicant', async ({ page, baseURL }) => {
+    await mockParentToolsModules(page, { staff: true });
+    await page.goto(appUrl(baseURL, '/teams/team-1/registrations/form-1'), { waitUntil: 'domcontentloaded' });
+
+    const panel = page.getByTestId('registration-screening-panel');
+    await expect(panel.getByText('Provider: Fixture provider')).toBeVisible();
+    await panel.getByLabel('Screening status').selectOption('cleared');
+    await panel.getByLabel('Screening provider reference').fill('');
+    await panel.getByRole('button', { name: 'Save screening' }).click();
+
+    await expect(panel.getByText('Updated by Fixture Manager')).toBeVisible();
+    await expect(panel.getByText('cleared', { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(panel.getByLabel('Screening provider reference')).toHaveValue('');
+    await expect(page.getByRole('heading', { name: 'Fixture Volunteer' })).toBeVisible();
+});
 
 test('parent tools hub completes access, fees, calendars, share, registration, and awards flows', async ({ page, baseURL }) => {
     await mockParentToolsModules(page, { paymentsEnabled: true });

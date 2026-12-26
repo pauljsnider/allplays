@@ -310,19 +310,10 @@ export async function updateRegistrationScreeningForApp(
     registrationId: string,
     options: { status: string; providerReference?: string }
 ): Promise<{ screeningStatus: VolunteerScreeningStatus; screeningProviderReference: string }> {
-    if (!canManageTeamRegistrations(user, teamId)) {
-        throw new Error('Admin access is required to update volunteer screening.');
-    }
-    const safeTeamId = compactString(teamId);
-    const safeFormId = compactString(formId);
-    const safeRegistrationId = compactString(registrationId);
-    if (!safeTeamId || !safeFormId || !safeRegistrationId) {
-        throw new Error('Team, form, and registration are required.');
-    }
-
+    const registrationRef = getScreeningRegistrationRef(user, teamId, formId, registrationId);
     const screeningStatus = normalizeVolunteerScreeningStatus(options?.status);
     const screeningProviderReference = compactString(options?.providerReference);
-    await updateDoc(doc(db, 'teams', safeTeamId, 'registrationForms', safeFormId, 'registrations', safeRegistrationId), {
+    await updateDoc(registrationRef, {
         screeningStatus,
         screeningProviderReference,
         screeningUpdatedAt: serverTimestamp(),
@@ -331,6 +322,28 @@ export async function updateRegistrationScreeningForApp(
         updatedAt: serverTimestamp()
     });
     return { screeningStatus, screeningProviderReference };
+}
+
+function getScreeningRegistrationRef(user: AuthUser | null, teamId: string, formId: string, registrationId: string) {
+    const [safeTeamId, safeFormId, safeRegistrationId] = [teamId, formId, registrationId].map(compactString);
+    if (![safeTeamId, safeFormId, safeRegistrationId].every((id) => id && !id.includes('/') && id !== '.' && id !== '..')) {
+        throw new Error('Valid team, form, and registration IDs are required.');
+    }
+    if (!compactString(user?.uid) || !canManageTeamRegistrations(user, safeTeamId)) {
+        throw new Error('Admin access is required to update volunteer screening.');
+    }
+    return doc(db, 'teams', safeTeamId, 'registrationForms', safeFormId, 'registrations', safeRegistrationId);
+}
+
+export async function loadRegistrationScreeningForApp(
+    user: AuthUser | null,
+    teamId: string,
+    formId: string,
+    registrationId: string
+) {
+    const snapshot = await getDoc(getScreeningRegistrationRef(user, teamId, formId, registrationId));
+    if (!snapshot.exists()) throw new Error('Registration not found.');
+    return toVolunteerScreeningFields(snapshot.data());
 }
 
 export async function loadParentRegistrationDetail(
@@ -580,13 +593,20 @@ function toTeamRegistrationReviewCard(review: any): TeamRegistrationReviewCard {
         ),
         linkedPlayerId: compactString(review?.linkedPlayerId),
         decisionNote: compactString(review?.decisionNote),
-        screeningRequired: review?.screeningRequired === true,
-        screeningProvider: review?.screeningRequired === true ? compactString(review?.screeningProvider) : '',
-        screeningStatus: review?.screeningRequired === true ? normalizeVolunteerScreeningStatus(review?.screeningStatus) : '',
-        screeningProviderReference: review?.screeningRequired === true ? compactString(review?.screeningProviderReference) : '',
-        screeningUpdatedAt: review?.screeningRequired === true ? (review?.screeningUpdatedAt ?? null) : null,
-        screeningUpdatedBy: review?.screeningRequired === true ? compactString(review?.screeningUpdatedBy) : '',
-        screeningUpdatedByName: review?.screeningRequired === true ? compactString(review?.screeningUpdatedByName) : ''
+        ...toVolunteerScreeningFields(review)
+    };
+}
+
+function toVolunteerScreeningFields(review: any) {
+    const required = review?.screeningRequired === true;
+    return {
+        screeningRequired: required,
+        screeningProvider: required ? compactString(review?.screeningProvider) : '',
+        screeningStatus: required ? normalizeVolunteerScreeningStatus(review?.screeningStatus) : '' as const,
+        screeningProviderReference: required ? compactString(review?.screeningProviderReference) : '',
+        screeningUpdatedAt: required ? (review?.screeningUpdatedAt ?? null) : null,
+        screeningUpdatedBy: required ? compactString(review?.screeningUpdatedBy) : '',
+        screeningUpdatedByName: required ? compactString(review?.screeningUpdatedByName) : ''
     };
 }
 

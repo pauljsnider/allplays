@@ -37,6 +37,7 @@ vi.mock('./profileService', () => profileServiceMocks);
 
 import {
   loadParentRegistrationApplicationsPage,
+  loadRegistrationScreeningForApp,
   loadTeamRegistrationQueuePage,
   normalizeVolunteerScreeningStatus,
   updateRegistrationScreeningForApp,
@@ -203,7 +204,7 @@ describe('volunteer screening controls for registration review', () => {
     const coach = parentUser({
       uid: 'coach-1',
       displayName: 'Coach Taylor',
-      email: 'coach@example.com',
+      email: '',
       roles: ['coach'],
       coachOf: ['team-1']
     });
@@ -239,14 +240,57 @@ describe('volunteer screening controls for registration review', () => {
     );
   });
 
-  it('rejects screening updates from users without team registration management access', async () => {
-    await expect(
-      updateRegistrationScreeningForApp(parentUser({ coachOf: ['other-team'] }), 'team-1', 'form-1', 'reg-1', {
-        status: 'cleared',
-        providerReference: 'BG-1'
-      })
-    ).rejects.toThrow('Admin access is required to update volunteer screening.');
+  it('rejects signed-out, guardian, coach-label-only, wrong-team, and UID-less users before reading or writing', async () => {
+    const deniedUsers = [
+      null,
+      parentUser(),
+      parentUser({ roles: ['coach'] }),
+      parentUser({ coachOf: ['other-team'] }),
+      parentUser({ uid: '', roles: ['admin'] })
+    ];
+    for (const user of deniedUsers) {
+      await expect(updateRegistrationScreeningForApp(user, 'team-1', 'form-1', 'reg-1', { status: 'cleared' }))
+        .rejects.toThrow('Admin access is required');
+      await expect(loadRegistrationScreeningForApp(user, 'team-1', 'form-1', 'reg-1'))
+        .rejects.toThrow('Admin access is required');
+    }
+    expect(legacyParentToolsMocks.doc).not.toHaveBeenCalled();
+    expect(legacyParentToolsMocks.getDoc).not.toHaveBeenCalled();
     expect(legacyParentToolsMocks.updateDoc).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid path segments before constructing a document reference', async () => {
+    const manager = parentUser({ roles: ['admin'] });
+    for (const [teamId, formId, id] of [['team-1/forms', 'form-1', 'reg-1'], ['team-1', '..', 'reg-1'], ['team-1', 'form-1', ' ']]) {
+      await expect(updateRegistrationScreeningForApp(manager, teamId, formId, id, { status: 'cleared' }))
+        .rejects.toThrow('Valid team, form, and registration IDs are required');
+    }
+    expect(legacyParentToolsMocks.doc).not.toHaveBeenCalled();
+  });
+
+  it('clears a reference and propagates rules denial without reading or retrying', async () => {
+    const denied = new Error('Permission denied');
+    legacyParentToolsMocks.updateDoc.mockRejectedValueOnce(denied);
+    await expect(updateRegistrationScreeningForApp(parentUser({ roles: ['admin'], displayName: '', email: '' }),
+      'team-1', 'form-1', 'reg-1', { status: 'pending', providerReference: '  ' })).rejects.toBe(denied);
+    expect(legacyParentToolsMocks.updateDoc).toHaveBeenCalledTimes(1);
+    expect(legacyParentToolsMocks.updateDoc).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      screeningStatus: 'pending', screeningProviderReference: '', screeningUpdatedByName: 'Admin'
+    }));
+    expect(legacyParentToolsMocks.getDoc).not.toHaveBeenCalled();
+  });
+
+  it('reloads only screening fields from the requested document and preserves the audit timestamp', async () => {
+    const timestamp = { toDate: () => new Date('2026-04-10T12:00:00Z') };
+    legacyParentToolsMocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      data: () => ({ status: 'approved', screeningRequired: true, screeningStatus: 'unknown', screeningUpdatedAt: timestamp })
+    });
+    const result = await loadRegistrationScreeningForApp(parentUser({ coachOf: ['team-1'] }), 'team-1', 'form-1', 'reg-1');
+    expect(legacyParentToolsMocks.getDoc).toHaveBeenCalledWith({ path: 'teams/team-1/registrationForms/form-1/registrations/reg-1' });
+    expect(result.screeningStatus).toBe('pending');
+    expect(result.screeningUpdatedAt).toBe(timestamp);
+    expect(result).not.toHaveProperty('status');
   });
 });
 

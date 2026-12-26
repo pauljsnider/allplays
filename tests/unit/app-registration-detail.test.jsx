@@ -19,6 +19,7 @@ const parentRegistrationsServiceMocks = vi.hoisted(() => ({
   extendTeamRegistrationOfferForApp: vi.fn(),
   rejectTeamRegistrationForApp: vi.fn(),
   cancelRegistrationCheckout: vi.fn(),
+  loadRegistrationScreeningForApp: vi.fn(),
   updateRegistrationScreeningForApp: vi.fn(),
 }));
 
@@ -65,7 +66,11 @@ const registrationFlowMocks = vi.hoisted(() => ({
   hasQuantityDiscountRule: vi.fn(() => false), // Default mock for new helper
 }));
 
-vi.mock('../../apps/app/src/lib/parentRegistrationsService.ts', () => parentRegistrationsServiceMocks);
+vi.mock('../../apps/app/src/lib/parentRegistrationsService.ts', () => ({
+  ...parentRegistrationsServiceMocks,
+  VOLUNTEER_SCREENING_STATUSES: ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'],
+  normalizeVolunteerScreeningStatus: (value) => value || 'pending'
+}));
 vi.mock('../../apps/app/src/lib/publicActions.ts', () => publicActionsMocks);
 vi.mock('@legacy/registration-flow.js', () => registrationFlowMocks);
 
