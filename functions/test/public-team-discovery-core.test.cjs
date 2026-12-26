@@ -101,6 +101,20 @@ test('public team discovery remains available beyond the per-request scan bounda
   assert.equal(second.nextCursor, null);
 });
 
+test('browse resumes an existing v2 cursor and can finish on a filtered tail', async () => {
+  const cursor = Buffer.from(JSON.stringify({ v: 2, s: '', i: 'a' })).toString('base64url');
+  const load = async ({ afterId, limit }) => {
+    const candidates = [{ id: 'b', item: { id: 'b' } }, { id: 'c', item: null }]
+      .filter(({ id }) => id > afterId);
+    return { records: candidates.slice(0, limit), hasMore: candidates.length > limit };
+  };
+  const first = await scanDatastorePublicTeamPage(load, { cursor, pageSize: 1 });
+  assert.deepEqual(first.items.map(({ id }) => id), ['b']);
+  assert.equal(decodeDatastoreCursor(first.nextCursor, '').i, 'b');
+  const next = await scanDatastorePublicTeamPage(load, { cursor: first.nextCursor, pageSize: 1 });
+  assert.deepEqual(next, { items: [], nextCursor: null });
+});
+
 function makeIndexedSearchLoader(teams, calls) {
   return async ({ strategy, cursor, limit }) => {
     calls.push({ field: strategy.field, stateField: strategy.stateField, state: strategy.state, cursor, limit });
@@ -145,7 +159,7 @@ test('indexed search uses fixed query and read budgets for a large zero-match ca
   assert.deepEqual(page.items, []);
   assert.equal(page.nextCursor, null);
   assert.equal(calls.length, 4);
-  assert.equal(calls.reduce((sum, call) => sum + call.limit, 0), 24);
+  assert.equal(calls.reduce((sum, call) => sum + call.limit, 0), 28);
   assert.deepEqual(calls.map((call) => call.field), [
     'publicSearchName', 'name', 'publicSearchCity', 'city'
   ]);
@@ -173,7 +187,7 @@ test('indexed search builds bounded name, city/state, state, and ZIP strategies'
   ]);
 });
 
-test('indexed city/state, state, and ZIP searches return matches with advancing cursors', async () => {
+test('indexed city/state, state, and ZIP single-hit searches end without continuation', async () => {
   const cases = [
     {
       searchText: 'Austin, tx',
@@ -209,8 +223,7 @@ test('indexed city/state, state, and ZIP searches return matches with advancing 
     );
     assert.deepEqual(page.items.map((team) => team.id), [searchCase.team.id]);
     assert.equal(calls.some((call) => call.field === searchCase.expectedField), true);
-    const decoded = decodeSearchCursor(page.nextCursor, searchCase.searchText, 4);
-    assert.equal(decoded.strategyCursors.every((cursor) => cursor?.done || cursor?.id), true);
+    assert.equal(page.nextCursor, null);
   }
 });
 
@@ -277,7 +290,7 @@ test('indexed search deduplicates strategies and advances every strategy cursor'
   assert.equal(typeof first.nextCursor, 'string');
   const decoded = decodeSearchCursor(first.nextCursor, 'alpha', 4);
   assert.equal(decoded.strategyCursors.every((cursor) => cursor?.done || cursor?.id), true);
-  assert.equal(firstCalls.reduce((sum, call) => sum + call.limit, 0), 4);
+  assert.equal(firstCalls.reduce((sum, call) => sum + call.limit, 0), 8);
 
   const secondCalls = [];
   const second = await searchDatastorePublicTeamPage(makeIndexedSearchLoader(teams, secondCalls), {
@@ -295,13 +308,44 @@ test('indexed search deduplicates strategies and advances every strategy cursor'
     cursor: second.nextCursor
   });
   assert.deepEqual(third.items.map((team) => team.id), ['legacy-city']);
-  const fourth = await searchDatastorePublicTeamPage(makeIndexedSearchLoader(teams, []), {
-    searchText: 'alpha',
-    pageSize: 4,
-    cursor: third.nextCursor
-  });
-  assert.deepEqual(fourth.items, []);
-  assert.equal(fourth.nextCursor, null);
+  assert.equal(third.nextCursor, null);
   const allItems = [...first.items, ...second.items, ...third.items];
   assert.equal(new Set(allItems.map((team) => team.id)).size, 4);
+});
+
+for (const pageSize of [1, 2, 12]) {
+  test(`search preserves tied IDs and pending strategies at page size ${pageSize}`, async () => {
+    const teams = [
+      ...['a', 'b', 'c'].map((id) => ({ id, name: 'Harbor', publicSearchName: 'harbor' })),
+      { id: 'd', name: 'Boats', city: 'Harbor' }
+    ];
+    const seen = [];
+    let cursor = null;
+    for (let pageIndex = 0; pageIndex < 12; pageIndex += 1) {
+      const calls = [];
+      const page = await searchDatastorePublicTeamPage(makeIndexedSearchLoader(teams, calls), {
+        searchText: 'Harbor', pageSize, cursor
+      });
+      assert.ok(calls.length <= 4);
+      assert.ok(calls.reduce((sum, call) => sum + call.limit, 0) <= pageSize + calls.length);
+      seen.push(...page.items.map(({ id }) => id));
+      assert.ok(!page.nextCursor || page.nextCursor !== cursor);
+      cursor = page.nextCursor;
+      if (!cursor) break;
+    }
+    assert.equal(cursor, null);
+    assert.deepEqual(seen.sort(), ['a', 'b', 'c', 'd']);
+  });
+}
+
+test('search resumes a saved v3 cursor after a consumed tied value', async () => {
+  const cursor = Buffer.from(JSON.stringify({
+    v: 3, s: 'harbor', r: 0, c: [{ v: 'harbor', i: 'a' }, { d: true }, { d: true }, { d: true }]
+  })).toString('base64url');
+  const teams = ['a', 'b'].map((id) => ({ id, name: 'Harbor', publicSearchName: 'harbor' }));
+  const page = await searchDatastorePublicTeamPage(makeIndexedSearchLoader(teams, []), {
+    cursor, searchText: 'Harbor', pageSize: 1
+  });
+  assert.deepEqual(page.items.map(({ id }) => id), ['b']);
+  assert.equal(page.nextCursor, null);
 });

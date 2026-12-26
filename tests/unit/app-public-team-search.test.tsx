@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { ComponentProps } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import {
     PublicTeamSearch,
@@ -295,6 +295,42 @@ describe('PublicTeamSearch', () => {
         expect(screen.getByText('Kansas City Current')).toBeTruthy();
         expect(screen.getAllByRole('heading', { level: 3 }).length).toBe(2);
         expect(screen.queryByRole('button', { name: /Load more teams/i })).toBeNull();
+    });
+
+    it('keeps an empty partial search pageable through retry and repeated empty pages', async () => {
+        let failAppend!: (error: Error) => void;
+        const failedAppend = new Promise<Awaited<ReturnType<typeof getPublicTeamsPage>>>((_resolve, reject) => { failAppend = reject; });
+        vi.mocked(getPublicTeamsPage)
+            .mockResolvedValueOnce({ teams: [], nextCursor: 'partial-1' })
+            .mockReturnValueOnce(failedAppend)
+            .mockResolvedValueOnce({ teams: [], nextCursor: 'partial-2' })
+            .mockResolvedValueOnce({ teams: [], nextCursor: null });
+        renderSearch({ pageSize: 12, showRosterCounts: false });
+        const input = screen.getByPlaceholderText('Search by team, city, state, or zip');
+        fireEvent.change(input, { target: { value: 'Harbor' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Search public teams' }));
+
+        const more = await screen.findByRole('button', { name: 'Load more teams' });
+        expect(screen.getByRole('status').textContent).toContain('No matches on this page');
+        expect(screen.queryByText(/No public teams found/)).toBeNull();
+
+        fireEvent.change(input, { target: { value: 'Unsubmitted' } });
+        fireEvent.click(more);
+        fireEvent.click(more);
+        expect((more as HTMLButtonElement).disabled).toBe(true);
+        expect(getPublicTeamsPage).toHaveBeenCalledTimes(2);
+        failAppend(new Error('Offline'));
+
+        await screen.findByText('Could not load more teams. Try again.');
+        expect((more as HTMLButtonElement).disabled).toBe(false);
+        fireEvent.click(more);
+        await screen.findByText('No matches on this page. Keep looking.');
+        expect(getPublicTeamsPage).toHaveBeenLastCalledWith(expect.objectContaining({ searchText: 'Harbor', cursor: 'partial-1' }));
+
+        fireEvent.click(more);
+        await screen.findByText(/No public teams found for "Harbor"/);
+        expect(getPublicTeamsPage).toHaveBeenLastCalledWith(expect.objectContaining({ searchText: 'Harbor', cursor: 'partial-2' }));
+        expect(screen.queryByRole('button', { name: 'Load more teams' })).toBeNull();
     });
 
     it('clears a filtered search back to the empty state without browsing all', async () => {
@@ -760,6 +796,23 @@ describe('PublicTeamSearch', () => {
         expect(screen.getByText('Search for public teams near you')).toBeTruthy();
         capturedBackgroundRefresh?.({ teams: [mockTeams[0]], nextCursor: null });
         expect(screen.queryByText('Atlanta United')).toBeNull();
+    });
+
+    it('ignores the cached-page refresh after appending and keeps cards on an empty final page', async () => {
+        const cached = { teams: [mockTeams[0]], nextCursor: 'cached-next' };
+        const append = deferred<Awaited<ReturnType<typeof getPublicTeamsPage>>>();
+        vi.mocked(getCachedPublicTeamsPage).mockReturnValue(cached);
+        vi.mocked(getPublicTeamsPage).mockResolvedValueOnce(cached).mockReturnValueOnce(append.promise);
+        renderSearch({ autoBrowseOnMount: true, showRosterCounts: false });
+
+        const refresh = vi.mocked(getPublicTeamsPage).mock.calls[0][0]?.onBackgroundRefresh;
+        expect(refresh).toBeTypeOf('function');
+        fireEvent.click(screen.getByRole('button', { name: 'Load more teams' }));
+        act(() => refresh?.({ teams: [mockTeams[1]], nextCursor: 'stale-next' }));
+        expect(screen.queryByText('New York Knicks')).toBeNull();
+        await act(async () => append.resolve({ teams: [], nextCursor: null }));
+        expect(screen.getByText('Atlanta United')).toBeTruthy();
+        expect(screen.queryByRole('button', { name: 'Load more teams' })).toBeNull();
     });
 
     it('re-fetches with the updated viewerUserId when the signed-in account changes', async () => {

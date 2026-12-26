@@ -39,6 +39,13 @@ export async function discoverPublicTeams(options = {}) {
     }
     return { teams: pages.browse, nextCursor: 'page-2' };
   }
+  if (filter === 'harbor') {
+    if (!options.cursor) return { teams: [], nextCursor: 'harbor-2' };
+    if (options.cursor === 'harbor-2') {
+      return { teams: [{ id: 'hidden', isPublic: false }], nextCursor: 'harbor-3' };
+    }
+    return { teams: [], nextCursor: null };
+  }
   if (filter.includes('kansas')) {
     if (options.cursor === 'search-page-2') {
       if (window.__teamFailures.search) {
@@ -101,13 +108,13 @@ test('browse teams location search paginates filtered results and clear restores
 
     await page.getByRole('button', { name: 'Load more teams' }).click();
     await expect(page.getByText('Alpha Soccer')).toBeVisible();
-    await expect(page.getByText('Unable to load more teams. Please try again.')).toBeVisible();
+    await expect(page.getByText('Could not load more teams. Try again.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Retry loading teams' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Load more teams' })).toBeVisible();
     await page.getByRole('button', { name: 'Retry loading teams' }).click();
     await expect(page.getByText('Kansas City Current')).toBeVisible();
     await expect(page.getByText('Alpha Soccer')).toBeVisible();
-    await expect(page.getByText('Unable to load more teams. Please try again.')).toHaveCount(0);
+    await expect(page.getByText('Could not load more teams. Try again.')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Retry loading teams' })).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__teamSearchCalls.at(-1))).toEqual({ cursor: 'page-2', pageSize: 24 });
 
@@ -123,16 +130,16 @@ test('browse teams location search paginates filtered results and clear restores
     await page.getByRole('button', { name: 'Load more teams' }).click();
 
     await expect(page.getByText('Kansas City Current')).toBeVisible();
-    await expect(page.getByText('Unable to load more teams. Please try again.')).toBeVisible();
+    await expect(page.getByText('Could not load more teams. Try again.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Retry loading teams' })).toBeVisible();
     await page.getByRole('button', { name: 'Retry loading teams' }).evaluate((button) => {
       button.click();
-      button.click();
+      document.querySelector('#load-more-public-teams button').click();
     });
     await expect(page.getByText('KC Wave')).toBeVisible();
     await expect(page.getByText('Kansas City Current')).toHaveCount(1);
     await expect(page.getByText('KC Wave')).toHaveCount(1);
-    await expect(page.getByText('Unable to load more teams. Please try again.')).toHaveCount(0);
+    await expect(page.getByText('Could not load more teams. Try again.')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Retry loading teams' })).toHaveCount(0);
     await expect(page.getByText('Alpha Soccer')).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__teamSearchCalls.filter((call) => call.cursor === 'search-page-2').length)).toBe(2);
@@ -145,6 +152,27 @@ test('browse teams location search paginates filtered results and clear restores
     await expect(page.getByText('Alpha Soccer')).toBeVisible();
     await expect(page.getByText('Kansas City Current')).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__teamSearchCalls.at(-1))).toEqual({ cursor: null, pageSize: 24 });
+});
+
+test('legacy search progresses through empty and client-filtered pages before showing no results', async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route('**/js/auth.js?v=*', (route) => route.fulfill({ contentType: 'application/javascript', body: AUTH_STUB }));
+    await page.route('**/js/db.js?v=*', (route) => route.fulfill({ contentType: 'application/javascript', body: DB_STUB }));
+    await page.route('**/js/telemetry.js?v=*', (route) => route.fulfill({ contentType: 'application/javascript', body: '' }));
+    await page.route('**/js/utils.js?v=*', (route) => route.fulfill({ contentType: 'application/javascript', body: UTILS_STUB }));
+    await page.goto(`${baseURL}/teams.html`, { waitUntil: 'domcontentloaded' });
+
+    await page.locator('#location-search-input').fill('Harbor');
+    await page.locator('#search-button').click();
+    const more = page.getByRole('button', { name: 'Load more teams' });
+    for (const cursor of ['harbor-2', 'harbor-3']) {
+        await expect(page.getByRole('status')).toHaveText('No matches on this page. Keep looking.');
+        await expect(page.getByText('No public teams found', { exact: false })).toHaveCount(0);
+        await more.press('Enter');
+        await expect.poll(() => page.evaluate(() => window.__teamSearchCalls.at(-1).cursor)).toBe(cursor);
+    }
+    await expect(page.getByText('No public teams found for "Harbor".')).toBeVisible();
+    await expect(more).toHaveCount(0);
 });
 
 test('browse teams renders cards immediately while ZIP lookups resolve in background and preserves focus', async ({ page, baseURL }) => {

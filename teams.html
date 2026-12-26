@@ -90,6 +90,7 @@
             <p>Loading teams...</p>
           </div>
         </div>
+        <p id="teams-page-status" role="status" class="text-center text-sm font-semibold text-gray-700"></p>
       </div>
     </section>
   </main>
@@ -124,6 +125,8 @@
     const requestGenerationGuard = createBrowseGenerationGuard();
     const renderGenerationGuard = createBrowseGenerationGuard();
     const zipResolver = createZipLocationResolver(resolveZip);
+    const pageStatus = document.getElementById('teams-page-status');
+    let requestPending = false;
     let browseCursor = null;
     let activeLocationFilter = '';
     let renderedTeams = [];
@@ -132,15 +135,15 @@
       return locationSearchInput.value.trim();
     }
 
-    function setSearchPending(isPending) {
-      searchButton.disabled = isPending;
-      clearSearchButton.disabled = isPending;
-      searchButton.classList.toggle('opacity-70', isPending);
-      clearSearchButton.classList.toggle('opacity-70', isPending);
-      const loadMoreButton = document.querySelector('#load-more-public-teams button');
-      if (loadMoreButton) {
-        loadMoreButton.disabled = isPending;
-        loadMoreButton.classList.toggle('opacity-70', isPending);
+    function setSearchPending(isPending, { append = false } = {}) {
+      requestPending = isPending;
+      searchButton.disabled = isPending && !append;
+      clearSearchButton.disabled = searchButton.disabled;
+      searchButton.classList.toggle('opacity-70', searchButton.disabled);
+      clearSearchButton.classList.toggle('opacity-70', clearSearchButton.disabled);
+      for (const button of document.querySelectorAll('#load-more-public-teams button, #teams-pagination-error button')) {
+        button.disabled = isPending;
+        button.classList.toggle('opacity-70', isPending);
       }
     }
 
@@ -201,26 +204,12 @@
       wrapper.id = 'teams-pagination-error';
       wrapper.className = 'col-span-full flex flex-col items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-center';
       wrapper.innerHTML = `
-        <p class="text-red-600">Unable to load more teams. Please try again.</p>
         <button type="button" class="rounded-lg border border-red-300 bg-white px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-100 transition">
           Retry loading teams
         </button>
       `;
       const retryButton = wrapper.querySelector('button');
-      let retryPending = false;
-      retryButton?.addEventListener('click', async () => {
-        if (retryPending) return;
-        retryPending = true;
-        retryButton.disabled = true;
-        try {
-          await onRetry();
-        } finally {
-          if (wrapper.isConnected) {
-            retryPending = false;
-            retryButton.disabled = false;
-          }
-        }
-      });
+      retryButton?.addEventListener('click', onRetry);
       const loadMore = document.getElementById('load-more-public-teams');
       if (loadMore) {
         loadMore.before(wrapper);
@@ -321,12 +310,15 @@
     }
 
     async function loadTeams(locationFilter = '', { cursor = null, append = false } = {}) {
+      if (append && requestPending) return;
+      pageStatus.textContent = '';
+      if (!append) document.getElementById('teams-pagination-error')?.remove();
       const container = document.getElementById('teams-list');
       const requestGeneration = requestGenerationGuard.next();
       const renderGeneration = append
         ? renderGenerationGuard.current()
         : renderGenerationGuard.next();
-      setSearchPending(true);
+      setSearchPending(true, { append });
       try {
         const discovery = await discoverPublicTeams(locationFilter
           ? { searchText: locationFilter, cursor, pageSize: 24 }
@@ -339,8 +331,9 @@
         // private teams hidden if a stale helper or local test double returns one.
         const teams = allTeams.filter(t => t.isPublic === true);
 
-        if (teams.length === 0 && !append) {
-          renderedTeams = [];
+        const previousCount = append ? renderedTeams.length : 0;
+        renderedTeams = mergePublicTeams(renderedTeams, teams, { append });
+        if (renderedTeams.length === 0 && !browseCursor) {
           const emptyMessage = locationFilter
             ? `No public teams found for "${escapeHtml(locationFilter)}".`
             : 'No teams found yet.';
@@ -363,8 +356,9 @@
         const activeRenderGeneration = append
           ? renderGenerationGuard.next()
           : renderGeneration;
-        renderedTeams = mergePublicTeams(renderedTeams, teams, { append });
-
+        if (browseCursor && renderedTeams.length === previousCount) {
+          pageStatus.textContent = 'No matches on this page. Keep looking.';
+        }
         document.getElementById('teams-pagination-error')?.remove();
         renderTeamsList(container, { reuseExistingCards: append, updateLoadMore: true });
         scheduleBackgroundZipResolution(container, activeRenderGeneration);
@@ -372,6 +366,7 @@
         if (!requestGenerationGuard.isCurrent(requestGeneration)) return;
         console.error("Error loading teams:", error);
         if (append) {
+          pageStatus.textContent = 'Could not load more teams. Try again.';
           renderPaginationError(container, {
             onRetry: async () => {
               await loadTeams(locationFilter, { cursor, append: true });
