@@ -254,6 +254,10 @@ const parentRegistrationsServiceMock = `
             screeningProviderReference: options.providerReference,
             screeningUpdatedByName: 'Fixture Manager'
         };
+        return {
+            screeningStatus: screening.screeningStatus,
+            screeningProviderReference: screening.screeningProviderReference
+        };
     }
     export async function loadRegistrationScreeningForApp() {
         return screening;

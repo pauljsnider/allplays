@@ -23,6 +23,7 @@ import {
   type ParentRegistrationCard,
   type ParentRegistrationDetailModel,
   type TeamRegistrationQueueModel,
+  type TeamRegistrationReviewCard,
   type TeamRegistrationRosterPlayer
 } from '../lib/parentRegistrationsService';
 import {
@@ -44,6 +45,12 @@ import {
 type FieldErrors = Record<string, string>;
 type FeeSummaryLine = { label: string; amountCents: number; strong?: boolean };
 type FieldInputHints = Pick<InputHTMLAttributes<HTMLInputElement>, 'inputMode' | 'autoComplete' | 'enterKeyHint'>;
+
+type ScreeningReviewCard = TeamRegistrationReviewCard & { screeningDetailsPending?: boolean };
+type ScreeningReviewQueue = Omit<TeamRegistrationQueueModel, 'reviews' | 'waitlistedReviews'> & {
+  reviews: ScreeningReviewCard[];
+  waitlistedReviews?: ScreeningReviewCard[];
+};
 
 export function selectInitialRegistrationOption(form: ParentRegistrationCard | null, options: any[]) {
   if (!form || !Array.isArray(options) || !options.length) return '';
@@ -92,7 +99,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
   const [quantity, setQuantity] = useState(1);
   const [selectedPaymentPlanId, setSelectedPaymentPlanId] = useState('pay_full');
   const [currentPublicCheckoutCapability, setCurrentPublicCheckoutCapability] = useState(returnPublicCheckoutCapability);
-  const [queue, setQueue] = useState<TeamRegistrationQueueModel | null>(null);
+  const [queue, setQueue] = useState<ScreeningReviewQueue | null>(null);
   const [rosterPlayers, setRosterPlayers] = useState<TeamRegistrationRosterPlayer[]>([]);
   const [rosterLoading, setRosterLoading] = useState(staffReview && Boolean(teamId));
   const [selectedReviewId, setSelectedReviewId] = useState('');
@@ -101,7 +108,6 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
   const [screeningProviderReference, setScreeningProviderReference] = useState('');
   const [savingScreening, setSavingScreening] = useState(false);
   const [screeningError, setScreeningError] = useState('');
-  const [screeningRefreshFailed, setScreeningRefreshFailed] = useState(false);
   const [lastDoc, setLastDoc] = useState<any>(null);
   const [hasMore, setHasMore] = useState(false);
   const [waitlistedLastDoc, setWaitlistedLastDoc] = useState<any>(null);
@@ -170,7 +176,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
             loadTeamRegistrationQueuePage(teamId, formId, { status: 'waitlisted' })
           ]);
           if (cancelled) return;
-          const nextQueue: TeamRegistrationQueueModel = {
+          const nextQueue: ScreeningReviewQueue = {
             reviews: nextPage.reviews,
             rosterPlayers: [],
             waitlistedReviews: waitlistedPage.reviews,
@@ -241,6 +247,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
     const allReviews = [...(queue?.reviews || []), ...(queue?.waitlistedReviews || [])];
     return allReviews.find((review) => review.id === selectedReviewId) || allReviews[0] || null;
   }, [queue, selectedReviewId]);
+  const screeningDetailsPending = selectedReview?.screeningDetailsPending === true;
   const waitlistedReviews = useMemo(() => queue?.waitlistedReviews || (queue?.reviews || []).filter((review) => review.status === 'waitlisted'), [queue]);
   const totalWaitlisted = queue?.totalWaitlisted ?? waitlistedReviews.length;
   const canApproveSelectedReview = selectedReview ? ['pending', 'offer-accepted'].includes(selectedReview.status) : false;
@@ -275,7 +282,6 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
     setScreeningStatus(normalizeVolunteerScreeningStatus(savedScreeningStatus));
     setScreeningProviderReference(savedScreeningReference || '');
     setScreeningError('');
-    setScreeningRefreshFailed(false);
   }, [reviewId, savedScreeningStatus, savedScreeningReference, screeningUpdatedAt]);
 
   useEffect(() => {
@@ -529,6 +535,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
 
   const handleScreening = async (retryRead = false) => {
     if (!selectedReview || selectedReview.screeningRequired !== true || staffBusyRef.current || loading) return;
+    if (screeningDetailsPending !== retryRead) return;
     const id = selectedReview.id;
     const operation = {};
     staffBusyRef.current = true;
@@ -537,33 +544,40 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
     setScreeningError('');
     setError('');
     setMessage('');
+    const applyScreening = (fields: Partial<ScreeningReviewCard>) => {
+      const patchReview = (review: ScreeningReviewCard) => review.id === id ? { ...review, ...fields } : review;
+      setQueue((current) => current && {
+        ...current,
+        reviews: current.reviews.map(patchReview),
+        waitlistedReviews: current.waitlistedReviews?.map(patchReview)
+      });
+    };
     let written = retryRead;
     try {
       if (!retryRead) {
-        await updateRegistrationScreeningForApp(auth.user, teamId, formId, id, {
+        const saved = await updateRegistrationScreeningForApp(auth.user, teamId, formId, id, {
           status: screeningStatus,
           providerReference: screeningProviderReference
         });
+        if (screeningOperationRef.current !== operation) return;
         written = true;
+        applyScreening({
+          ...saved,
+          screeningUpdatedAt: null,
+          screeningUpdatedBy: '',
+          screeningUpdatedByName: '',
+          screeningDetailsPending: true
+        });
       }
-      if (screeningOperationRef.current !== operation) return;
       const screening = await loadRegistrationScreeningForApp(auth.user, teamId, formId, id);
       if (screeningOperationRef.current !== operation) return;
-      setQueue((current) => current && {
-        ...current,
-        reviews: current.reviews.map((review) => review.id === id ? { ...review, ...screening } : review),
-        waitlistedReviews: current.waitlistedReviews?.map((review) => review.id === id ? { ...review, ...screening } : review)
-      });
+      applyScreening({ ...screening, screeningDetailsPending: false });
       setScreeningStatus(normalizeVolunteerScreeningStatus(screening.screeningStatus));
       setScreeningProviderReference(screening.screeningProviderReference);
-      setScreeningRefreshFailed(false);
       setMessage('Volunteer screening updated.');
     } catch (screeningSaveError: any) {
       if (screeningOperationRef.current !== operation) return;
-      setScreeningRefreshFailed(written);
-      setScreeningError(written
-        ? 'Volunteer screening was saved, but the latest details could not be loaded.'
-        : screeningSaveError?.message || 'Volunteer screening could not be updated.');
+      if (!written) setScreeningError(screeningSaveError?.message || 'Volunteer screening could not be updated.');
     } finally {
       if (screeningOperationRef.current === operation) {
         screeningOperationRef.current = null;
@@ -580,7 +594,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
     setError('');
     try {
       const nextPage = await loadTeamRegistrationQueuePage(teamId, formId, { afterDoc: lastDoc });
-      setQueue((current: TeamRegistrationQueueModel | null) => current ? { ...current, reviews: [...current.reviews, ...nextPage.reviews] } : { reviews: nextPage.reviews, rosterPlayers: [] });
+      setQueue((current: ScreeningReviewQueue | null) => current ? { ...current, reviews: [...current.reviews, ...nextPage.reviews] } : { reviews: nextPage.reviews, rosterPlayers: [] });
       setLastDoc(nextPage.lastDoc);
       setHasMore(nextPage.hasMore);
     } catch (loadError: any) {
@@ -598,7 +612,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
     setError('');
     try {
       const nextPage = await loadTeamRegistrationQueuePage(teamId, formId, { status: 'waitlisted', afterDoc: waitlistedLastDoc });
-      setQueue((current: TeamRegistrationQueueModel | null) => current ? {
+      setQueue((current: ScreeningReviewQueue | null) => current ? {
         ...current,
         waitlistedReviews: [...(current.waitlistedReviews || []), ...nextPage.reviews]
       } : { reviews: [], rosterPlayers: [], waitlistedReviews: nextPage.reviews });
@@ -749,7 +763,7 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
                           aria-label="Screening status"
                           value={screeningStatus}
                           onChange={(event) => setScreeningStatus(event.target.value)}
-                          disabled={savingScreening || saving || screeningRefreshFailed}
+                          disabled={savingScreening || saving || screeningDetailsPending}
                         >
                           {VOLUNTEER_SCREENING_STATUSES.map((option) => (
                             <option key={option} value={option}>{option}</option>
@@ -765,24 +779,26 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
                           placeholder="Provider reference"
                           value={screeningProviderReference}
                           onChange={(event) => setScreeningProviderReference(event.target.value)}
-                          disabled={savingScreening || saving || screeningRefreshFailed}
+                          disabled={savingScreening || saving || screeningDetailsPending}
                         />
                       </label>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="text-xs font-semibold text-amber-800">
-                        {selectedReview.screeningUpdatedByName
-                          ? `Updated by ${selectedReview.screeningUpdatedByName}${selectedReview.screeningUpdatedAt ? ` on ${formatScreeningAuditDate(selectedReview.screeningUpdatedAt)}` : ''}`
-                          : selectedReview.screeningUpdatedAt
-                            ? `Updated on ${formatScreeningAuditDate(selectedReview.screeningUpdatedAt)}`
-                            : 'No screening update recorded.'}
+                        {screeningDetailsPending
+                          ? 'Screening audit details unavailable.'
+                          : selectedReview.screeningUpdatedByName
+                            ? `Updated by ${selectedReview.screeningUpdatedByName}${selectedReview.screeningUpdatedAt ? ` on ${formatScreeningAuditDate(selectedReview.screeningUpdatedAt)}` : ''}`
+                            : selectedReview.screeningUpdatedAt
+                              ? `Updated on ${formatScreeningAuditDate(selectedReview.screeningUpdatedAt)}`
+                              : 'No screening update recorded.'}
                       </div>
                       <button
                         type="button"
                         className="secondary-button !min-h-9 !border-amber-300 !bg-white !text-amber-950 hover:!bg-amber-100 text-xs"
                         onClick={() => void handleScreening()}
-                        disabled={savingScreening || saving || screeningRefreshFailed}
+                        disabled={savingScreening || saving || screeningDetailsPending}
                       >
                         {savingScreening ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
                         {savingScreening ? 'Saving screening…' : 'Save screening'}
@@ -790,10 +806,13 @@ function RegistrationDetailPage({ auth, publicAccess = false, staffReview = fals
                     </div>
 
                     {screeningError ? <Status tone="error" message={screeningError} /> : null}
-                    {screeningRefreshFailed ? (
-                      <button type="button" className="secondary-button" disabled={savingScreening || saving} onClick={() => void handleScreening(true)}>
-                        Retry loading screening details
-                      </button>
+                    {screeningDetailsPending && !savingScreening ? (
+                      <>
+                        <Status tone="error" message="Volunteer screening was saved, but the latest details could not be loaded." />
+                        <button type="button" className="secondary-button" disabled={saving} onClick={() => void handleScreening(true)}>
+                          Retry loading screening details
+                        </button>
+                      </>
                     ) : null}
                   </div>
                 ) : null}

@@ -809,7 +809,7 @@ describe('RegistrationDetail payment notice', () => {
       participantName: 'Volunteer Casey',
       screeningRequired: true,
       screeningProvider: 'Sterling Volunteers',
-      screeningStatus: 'submitted',
+      screeningStatus: 'cleared',
       screeningProviderReference: 'SV-100',
       screeningUpdatedByName: 'Admin Jordan',
       screeningUpdatedAt: '2026-04-02T15:00:00Z'
@@ -822,7 +822,7 @@ describe('RegistrationDetail payment notice', () => {
     const refreshedScreeningReview = {
       screeningRequired: true,
       screeningProvider: 'Sterling Volunteers',
-      screeningStatus: 'cleared',
+      screeningStatus: 'flagged',
       screeningProviderReference: 'SV-200',
       screeningUpdatedByName: 'Staff Reviewer',
       screeningUpdatedAt: { toDate: () => new Date('2026-04-03T18:00:00Z') }
@@ -853,11 +853,11 @@ describe('RegistrationDetail payment notice', () => {
     const statusSelect = within(screeningPanel).getByLabelText('Screening status') as HTMLSelectElement;
     const referenceInput = within(screeningPanel).getByLabelText('Screening provider reference') as HTMLInputElement;
     expect([...statusSelect.options].map((option) => option.value)).toEqual(['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected']);
-    expect(statusSelect.value).toBe('submitted');
+    expect(statusSelect.value).toBe('cleared');
     expect(referenceInput.value).toBe('SV-100');
 
-    fireEvent.change(statusSelect, { target: { value: 'cleared' } });
-    fireEvent.change(referenceInput, { target: { value: 'SV-200' } });
+    fireEvent.change(statusSelect, { target: { value: 'flagged' } });
+    fireEvent.change(referenceInput, { target: { value: '  SV-200  ' } });
 
     const saveButton = within(screeningPanel).getByRole('button', { name: 'Save screening' });
     fireEvent.click(saveButton);
@@ -869,17 +869,33 @@ describe('RegistrationDetail payment notice', () => {
       'team-1',
       'form-1',
       'review-screened',
-      { status: 'cleared', providerReference: 'SV-200' }
+      { status: 'flagged', providerReference: '  SV-200  ' }
     );
 
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Load more' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /Player Riley/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Approve application' })).toBeDisabled();
-    deferredSave.resolve({ screeningStatus: 'cleared', screeningProviderReference: 'SV-200' });
+    deferredSave.resolve({ screeningStatus: 'flagged', screeningProviderReference: 'SV-200' });
 
     expect(await screen.findByText(/screening was saved, but/)).toBeTruthy();
     expect(within(screeningPanel).getByRole('button', { name: 'Save screening' })).toBeDisabled();
+    expect(merge).toHaveValue('player-existing');
+    expect(within(screeningPanel).getByText('flagged', { exact: false, selector: 'span' })).toBeTruthy();
+    expect(within(screeningPanel).queryByText(/Updated by Admin Jordan/)).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /Player Riley/ }));
+    expect(screen.queryByTestId('registration-screening-panel')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Volunteer Casey/ }));
+    const reopenedPanel = screen.getByTestId('registration-screening-panel');
+    expect(within(reopenedPanel).getByLabelText('Screening status')).toHaveValue('flagged');
+    expect(within(reopenedPanel).getByLabelText('Screening provider reference')).toHaveValue('SV-200');
+    expect(within(reopenedPanel).getByLabelText('Screening provider reference')).toBeDisabled();
+    const reopenedSave = within(reopenedPanel).getByRole('button', { name: 'Save screening' });
+    expect(reopenedSave).toBeDisabled();
+    fireEvent.click(reopenedSave);
+    expect(parentRegistrationsServiceMocks.updateRegistrationScreeningForApp).toHaveBeenCalledTimes(1);
+    fireEvent.change(screen.getByLabelText('Merge into existing roster player'), { target: { value: 'player-existing' } });
     fireEvent.click(screen.getByRole('button', { name: 'Retry loading screening details' }));
 
     await waitFor(() => {
@@ -922,6 +938,10 @@ describe('RegistrationDetail payment notice', () => {
       .mockResolvedValue({ reviews: [], lastDoc: null, hasMore: false });
     parentRegistrationsServiceMocks.loadRegistrationScreeningForApp.mockResolvedValue({
       screeningRequired: true, screeningStatus: 'pending', screeningProviderReference: ''
+    });
+
+    parentRegistrationsServiceMocks.updateRegistrationScreeningForApp.mockResolvedValueOnce({
+      screeningStatus: 'pending', screeningProviderReference: ''
     });
 
     renderStaffRegistrationReview();
