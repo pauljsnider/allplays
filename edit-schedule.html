@@ -17,27 +17,8 @@
   <meta name="robots" content="noindex,nofollow">
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Edit Schedule - ALL PLAYS</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eef2ff',
-                            100: '#e0e7ff',
-                            500: '#6366f1',
-                            600: '#4f46e5',
-                            700: '#4338ca',
-                            800: '#3730a3',
-                            900: '#312e81'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
   <script type="module" src="/js/telemetry.js?v=4"></script>
 </head>
 
@@ -962,16 +943,16 @@
     </div>
 
     <script type="module">
-        import { getTeam, getTeams, getGames, getEvents, addGame, updateGame, updateTeam, deleteGame, addPractice, updateEvent, deleteEvent, getConfigs, addCalendarToTeam, removeCalendarFromTeam, getTrackedCalendarEventUids, cancelOccurrence, updateOccurrence, restoreOccurrence, clearOccurrenceOverride, updateSeries, deleteSeries, getUnreadChatCount, getPracticeSessions, cancelGame, getLatestGameAssignments, postChatMessage, getRsvpBreakdownByPlayer, getPlayers, getRsvps, applyTournamentAdvancementPatches, saveTournamentPoolOverride, clearTournamentPoolOverride, getOfficials, addOfficial, updateOfficial, deleteOfficial, createOfficiatingAssignmentNotificationRecords } from './js/db.js?v=4433221';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, formatTime, formatTimeRange, getDefaultEndTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, getCalendarEventStatus, getCalendarEventTrackingId, isTrackedCalendarEvent, generateSeriesId, expandRecurrence, formatRecurrence, shareOrCopy, escapeHtml } from './js/utils.js?v=443397';
+        import { getTeam, getTeams, getGames, getEvents, addGame, updateGame, updateTeam, deleteGame, addPractice, updateEvent, deleteEvent, getConfigs, addCalendarToTeam, removeCalendarFromTeam, getTrackedCalendarEventUids, cancelOccurrence, updateOccurrence, restoreOccurrence, clearOccurrenceOverride, updateSeries, deleteSeries, getUnreadChatCount, getPracticeSessions, cancelGame, getLatestGameAssignments, postChatMessage, getRsvpBreakdownByPlayer, getPlayers, getRsvps, applyTournamentAdvancementPatches, saveTournamentPoolOverride, clearTournamentPoolOverride, getOfficials, addOfficial, updateOfficial, deleteOfficial, createOfficiatingAssignmentNotificationRecords } from './js/db.js?v=4433222';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, formatTime, formatTimeRange, getDefaultEndTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, getCalendarEventStatus, getCalendarEventTrackingId, isTrackedCalendarEvent, generateSeriesId, expandRecurrence, formatRecurrence, shareOrCopy, escapeHtml } from './js/utils.js?v=443398';
         import { mergeCalendarImportEvents, validateCalendarImportUrl } from './js/edit-schedule-calendar-import.js?v=2';
         import { materializeCalendarGame } from './js/calendar-game-materialization.js?v=6';
-        import { checkAuth } from './js/auth.js?v=4433226';
-        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443372';
+        import { checkAuth } from './js/auth.js?v=4433227';
+        import { renderTeamAdminBanner } from './js/team-admin-banner.js?v=443373';
         import { computeOfficiatingCoverageStatus, flagRescheduledOfficiatingSlots, getOfficiatingAssignmentConflictWarnings, normalizeOfficiatingSlots as normalizeAssignmentOfficiatingSlots } from './js/officiating-utils.js?v=4';
         import { buildOfficiatingAssignmentNotificationRecords } from './js/officiating-notifications.js?v=3';
         import { getTeamAccessInfo } from './js/team-access.js?v=44339';
-        import { resolvePreferredStatConfigId } from './js/live-game-state.js?v=69';
+        import { resolvePreferredStatConfigId } from './js/live-game-state.js?v=70';
         import { getGoalSportProfile } from './js/live-sport-config.js?v=3';
         import { cancelScheduledGame } from './js/edit-schedule-cancel-game.js?v=5';
         import { applyPracticeRecurrenceFields } from './js/edit-schedule-practice-payload.js?v=1';
@@ -1004,6 +985,7 @@
         let selectedCalendarEvent = null;
         let allConfigs = [];
         let practicePlansByEventId = {};
+        let practiceWeekdaysEdited = false;
         let editingPracticeId = null; // For editing existing practice
         let editingSeriesId = null; // For editing existing recurring series
         let editingOccurrence = null; // { masterId, isoDate, master } for recurring practice editing
@@ -3626,8 +3608,25 @@
 
         // ===== PRACTICE FORM HANDLERS =====
 
+        function syncPracticeWeekdayDefault() {
+            if (editingPracticeId || practiceWeekdaysEdited || !document.getElementById('practiceRecurring').checked
+                || document.getElementById('recurrenceFreq').value !== 'weekly') return;
+
+            const start = new Date(document.getElementById('practiceStart').value);
+            const dayCode = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'][start.getDay()];
+            document.querySelectorAll('.day-checkbox').forEach(cb => { cb.checked = cb.value === dayCode; });
+        }
+
+        function syncPracticeFrequencyDisplay() {
+            const daily = document.getElementById('recurrenceFreq').value === 'daily';
+            document.getElementById('interval-label').textContent = daily ? 'day(s)' : 'week(s)';
+            document.getElementById('day-selector').classList.toggle('hidden', daily);
+        }
+
         function resetPracticeForm() {
             document.getElementById('add-practice-form').reset();
+            practiceWeekdaysEdited = false;
+            syncPracticeFrequencyDisplay();
             document.getElementById('practiceTitle').value = 'Practice';
             document.getElementById('practiceRecurring').checked = false;
             document.getElementById('recurrence-builder').classList.add('hidden');
@@ -3700,6 +3699,7 @@
                 document.getElementById('recurrenceInterval').value = '1';
             }
 
+            syncPracticeFrequencyDisplay();
             document.getElementById('submit-practice-btn').textContent = 'Update Practice';
             document.getElementById('cancel-edit-practice-btn').classList.remove('hidden');
         }
@@ -3799,9 +3799,14 @@
 
         // ===== OCCURRENCE MODAL HANDLERS (Phase 2) =====
 
+        function formatOccurrenceDate(isoDate) {
+            // A recurrence key is a local calendar day, not a UTC instant.
+            return new Date(isoDate + 'T00:00:00').toLocaleDateString();
+        }
+
         function showOccurrenceChoiceModal(masterId, isoDate, master) {
             editingOccurrence = { masterId, isoDate, master };
-            const dateText = new Date(isoDate).toLocaleDateString();
+            const dateText = formatOccurrenceDate(isoDate);
             const dateEl = document.getElementById('occurrence-choice-date');
             if (dateEl) {
                 dateEl.textContent = dateText;
@@ -3825,7 +3830,7 @@
             // Populate occurrence form
             document.getElementById('occurrence-master-id').value = masterId;
             document.getElementById('occurrence-iso-date').value = isoDate;
-            document.getElementById('occurrence-date-display').textContent = new Date(isoDate).toLocaleDateString();
+            document.getElementById('occurrence-date-display').textContent = formatOccurrenceDate(isoDate);
             document.getElementById('occurrence-title').value = override.title || master.title || 'Practice';
             document.getElementById('occurrence-start-time').value = override.startTime || master.startTime || '';
             document.getElementById('occurrence-end-time').value = override.endTime || master.endTime || '';
@@ -3863,7 +3868,7 @@
         document.getElementById('cancel-this-occurrence-btn').addEventListener('click', async () => {
             const { masterId, isoDate } = editingOccurrence;
 
-            if (confirm(`Cancel practice on ${new Date(isoDate).toLocaleDateString()}? This occurrence will be removed from the schedule.`)) {
+            if (confirm(`Cancel practice on ${formatOccurrenceDate(isoDate)}? This occurrence will be removed from the schedule.`)) {
                 try {
                     await cancelOccurrence(currentTeamId, masterId, isoDate);
                     document.getElementById('occurrence-choice-modal').classList.add('hidden');
@@ -4227,28 +4232,18 @@
         window.addEventListener('hashchange', switchTabFromHash);
         switchTabFromHash();
 
-        // Recurrence builder toggle
+        // Recurrence builder
+        document.getElementById('practiceStart').addEventListener('input', syncPracticeWeekdayDefault);
+        document.querySelectorAll('.day-checkbox').forEach(cb => cb.addEventListener('change', () => {
+            practiceWeekdaysEdited = true;
+        }));
         document.getElementById('practiceRecurring').addEventListener('change', (e) => {
-            const builder = document.getElementById('recurrence-builder');
-            const daySelector = document.getElementById('day-selector');
-            if (e.target.checked) {
-                builder.classList.remove('hidden');
-            } else {
-                builder.classList.add('hidden');
-            }
+            document.getElementById('recurrence-builder').classList.toggle('hidden', !e.target.checked);
+            syncPracticeWeekdayDefault();
         });
-
-        // Update interval label based on frequency
-        document.getElementById('recurrenceFreq').addEventListener('change', (e) => {
-            const label = document.getElementById('interval-label');
-            const daySelector = document.getElementById('day-selector');
-            if (e.target.value === 'daily') {
-                label.textContent = 'day(s)';
-                daySelector.classList.add('hidden');
-            } else {
-                label.textContent = 'week(s)';
-                daySelector.classList.remove('hidden');
-            }
+        document.getElementById('recurrenceFreq').addEventListener('change', () => {
+            syncPracticeFrequencyDisplay();
+            syncPracticeWeekdayDefault();
         });
 
         // Image upload, paste, drop, and preview handlers

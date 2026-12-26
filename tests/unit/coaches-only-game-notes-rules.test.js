@@ -7,13 +7,16 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
     collection,
+    collectionGroup,
     deleteDoc,
     doc,
     getDoc,
     getDocs,
+    query,
     serverTimestamp,
     setDoc,
-    Timestamp
+    Timestamp,
+    where
 } from 'firebase/firestore';
 
 const rules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
@@ -253,6 +256,17 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('coaches-only game note Fi
         await assertSucceeds(getDoc(doc(parentDb, 'organizations/org-1/sharedGames/shared-game-1')));
         await assertFails(getDoc(directNoteRef(parentDb)));
         await assertFails(getDoc(sharedNoteRef(parentDb)));
+    });
+
+    it('authorizes both shared schedule queries only for viewers with team-wide access', async () => {
+        for (const uid of ['owner-1', 'parent-1']) {
+            const db = authedDb(uid);
+            for (const field of ['homeTeamId', 'awayTeamId']) {
+                await assertSucceeds(getDocs(query(collectionGroup(db, 'sharedGames'), where(field, '==', 'team-1'))));
+            }
+        }
+        const db = authedDb('scorekeeper-1');
+        await assertFails(getDocs(query(collectionGroup(db, 'sharedGames'), where('homeTeamId', '==', 'team-1'))));
     });
 
     it('denies note collection listing while allowing an exact missing note only beneath an existing game', async () => {

@@ -465,6 +465,7 @@ export function mapScheduleEventRecord(value: unknown, fallbackId = ''): Schedul
     endDate: asOptionalDate(decoded.endDate),
     end: asOptionalDate(decoded.end),
     endTime: asOptionalDate(decoded.endTime),
+    recurrenceEndTime: decoded.isSeriesMaster === true ? asTrimmedString(decoded.endTime) : null,
     opponent: asTrimmedString(decoded.opponent),
     title: asTrimmedString(decoded.title),
     location: asTrimmedString(decoded.location),

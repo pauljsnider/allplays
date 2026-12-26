@@ -43,6 +43,13 @@ describe('canonical app links', () => {
         expect(new URLSearchParams(hashQuery).get('next')).toBe('/verify-pending');
     });
 
+    it('preserves the canonical verification continuation through startup normalization', () => {
+        const next = '/accept-invite?code=ABCD1234&type=parent&next=%2Fhome%3Fsection%3Dfamily';
+        const canonical = buildAppUrl('/reset-password', { mode: 'verifyEmail', oobCode: 'verify-code', next });
+
+        expect(normalizeFirebaseActionHref(canonical)).toBe(canonical);
+    });
+
     it('recognizes Firebase action parameters already placed in the hash query', () => {
         const reset = new URL(normalizeFirebaseActionHref(
             'https://allplays.ai/app/#/auth?mode=resetPassword&oobCode=hash-reset&lang=en'

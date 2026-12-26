@@ -12,27 +12,8 @@
     </script>
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Login - ALL PLAYS</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eef2ff',
-                            100: '#e0e7ff',
-                            500: '#6366f1',
-                            600: '#4f46e5',
-                            700: '#4338ca',
-                            800: '#3730a3',
-                            900: '#312e81'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
 </head>
 
 <body class="bg-gray-50 flex flex-col min-h-screen">
@@ -101,9 +82,9 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { login, signup, checkAuth, loginWithGoogle, handleGoogleRedirectResult, resetPassword, getRedirectUrl } from './js/auth.js?v=4433226';
-        import { getUserProfile } from './js/db.js?v=4433221';
-        import { renderHeader, renderFooter } from './js/utils.js?v=443397';
+        import { login, signup, checkAuth, loginWithGoogle, handleGoogleRedirectResult, resetPassword, getRedirectUrl } from './js/auth.js?v=4433227';
+        import { getUserProfile } from './js/db.js?v=4433222';
+        import { renderHeader, renderFooter } from './js/utils.js?v=443398';
         import { getPostAuthRedirectUrl } from './js/invite-redirect.js?v=4';
         import * as loginPageModule from './js/login-page.js?v=13';
 

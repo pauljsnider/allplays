@@ -62,6 +62,7 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
         window.__teamsScenario = scenarioName;
         window.__managedTeam = shouldManageTeam;
         window.__teamRosterPlayerCount = teamRosterPlayerCount;
+        window.__cardUpcomingCount = 3;
         window.__canUsePrivateCalendarSync = canUsePrivateCalendarSync;
     }, { scenarioName: scenario, shouldManageTeam: managedTeam, teamRosterPlayerCount: rosterPlayerCount, canUsePrivateCalendarSync: privateCalendarEligible });
 
@@ -71,14 +72,15 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
             contentType: 'application/javascript',
             body: `
                 export function useAuth() {
+                    const coachOnly = window.__teamsScenario === 'coach-only';
                     const user = {
                         uid: 'user-1',
                         email: 'parent@example.com',
                         displayName: 'Pat Parent',
                         emailVerified: true,
-                        roles: ['parent', 'coach'],
-                        parentTeamIds: ['team-1'],
-                        parentOf: [
+                        roles: coachOnly ? ['coach'] : ['parent', 'coach'],
+                        parentTeamIds: coachOnly ? [] : ['team-1'],
+                        parentOf: coachOnly ? [] : [
                             { teamId: 'team-1', playerId: 'player-1', playerName: 'Pat Star', teamName: 'Bears' },
                             { teamId: 'team-1', playerId: 'player-2', playerName: 'Sam Wing', teamName: 'Bears' },
                             { teamId: 'team-single', playerId: 'player-9', playerName: 'Riley Guard', teamName: 'Rockets' }
@@ -90,7 +92,7 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                         loading: false,
                         error: null,
                         roles: user.roles,
-                        isParent: true,
+                        isParent: !coachOnly,
                         isCoach: true,
                         isAdmin: false,
                         isPlatformAdmin: false,
@@ -226,6 +228,24 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                             metrics: { players: 0, teams: 0, rsvpNeeded: 0, unreadMessages: 0, packetsReady: 0 }
                         };
                     }
+                    if (window.__teamsScenario === 'coach-only') {
+                        return {
+                            players: [],
+                            teams: [{
+                                teamId: 'team-1',
+                                teamName: 'Bears',
+                                role: 'Coach',
+                                sport: 'Basketball',
+                                players: [],
+                                unreadCount: 0,
+                                openActions: 0
+                            }],
+                            upcomingEvents: [],
+                            actionItems: [],
+                            fees: [],
+                            metrics: { players: 0, teams: 1, rsvpNeeded: 0, unreadMessages: 0, packetsReady: 0 }
+                        };
+                    }
                     const bearsNext = event();
                     const rocketsNext = event({
                         eventKey: 'team-single::game-next::player-9',
@@ -298,6 +318,12 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamRosterCount(teamId) {
+                    if (window.__teamsScenario === 'card-counts' && teamId === 'team-staff') return null;
+                    if (teamId === 'team-1') return window.__teamRosterPlayerCount;
+                    return teamId === 'team-staff' ? 0 : 1;
+                }
+
                 export async function loadTeamStreamUrl() { return null; }
 
                 export async function inviteTeamAdminForApp() {
@@ -564,6 +590,11 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
             status: 200,
             contentType: 'application/javascript',
             body: `
+                export async function loadTeamUpcomingCount(teamId) {
+                    if (window.__teamsScenario === 'card-counts' && teamId === 'team-1') return window.__cardUpcomingCount;
+                    return teamId === 'team-staff' ? 0 : 1;
+                }
+
                 export function createStaffRsvpReminderPreviewLoader() {
                     return async () => ({
                         eligibleRecipients: [],
@@ -825,6 +856,60 @@ async function mockTeamCreationModule(page) {
     });
 }
 
+for (const width of [390, 1280]) {
+    test(`distinguishes linked players from the roster at ${width}px`, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 844 });
+        const url = appUrl(baseURL, '/teams');
+        await installVisualNetworkGuard(page, url);
+        await mockTeamsModules(page, { scenario: 'coach-only', managedTeam: true, rosterPlayerCount: 6 });
+        await page.goto(url);
+
+        const heading = page.getByRole('heading', { name: '1 team ready', exact: true });
+        const pill = page.locator('.teams-header span').filter({
+            has: page.getByText('Linked players', { exact: true })
+        }).filter({ has: page.getByText('0', { exact: true }) });
+        const card = page.getByRole('link', { name: 'Open Bears' });
+        await waitForTeamsRoute(page, heading);
+        await expect(card.getByText('6 players', { exact: true })).toBeVisible();
+        await expect(card).toHaveAccessibleDescription('6 players 1 upcoming');
+        await expect(pill).toBeInViewport({ ratio: 1 });
+        expect(await pill.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+
+        await card.click();
+        await expect(page).toHaveURL(/#\/teams\/team-1$/);
+        await waitForTeamDetailRoute(page, 'Bears');
+        await page.evaluate(() => { window.__teamRosterPlayerCount += 1; });
+        await page.goBack();
+        await expect(page).toHaveURL(/#\/teams$/);
+        await expect(card.getByText('7 players', { exact: true })).toBeVisible();
+        await expect(card).toHaveAccessibleDescription('7 players 1 upcoming');
+        await expect(pill).toBeVisible();
+    });
+
+    test(`rechecks card totals after returning to My Teams at ${width}px`, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 844 });
+        const url = appUrl(baseURL, '/teams');
+        await installVisualNetworkGuard(page, url);
+        await mockTeamsModules(page, { scenario: 'card-counts', managedTeam: true, rosterPlayerCount: 6 });
+        await page.goto(url);
+        const link = page.getByRole('link', { name: 'Open Bears' });
+        await expect(link).toHaveAccessibleDescription('6 players 3 upcoming');
+        await expect(page.getByRole('link', { name: 'Open Staff Wolves' })).toHaveAccessibleDescription('Players unavailable 0 upcoming');
+        await link.focus();
+        await page.keyboard.press('Enter');
+        await waitForTeamDetailRoute(page, 'Bears');
+        // Simulate independent successful data writes while the chooser is unmounted.
+        await page.evaluate(() => { window.__teamRosterPlayerCount += 1; });
+        await page.goBack();
+        await expect(link).toHaveAccessibleDescription('7 players 3 upcoming');
+        await link.click();
+        await waitForTeamDetailRoute(page, 'Bears');
+        await page.evaluate(() => { window.__cardUpcomingCount += 1; });
+        await page.goBack();
+        await expect(link).toHaveAccessibleDescription('7 players 4 upcoming');
+    });
+}
+
 test.describe('mobile My Teams', () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
 
@@ -839,6 +924,7 @@ test.describe('mobile My Teams', () => {
         await expect(teamsReadyHeading).toBeVisible();
         await expect(page.getByText('Choose a team', { exact: true })).toBeVisible();
         await expect(page.getByPlaceholder('Search teams or players')).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Open Staff Wolves' })).toHaveAccessibleDescription('Currently selected team 0 players 0 upcoming');
         await expectVisualSnapshot(page, 'my-teams-mobile.png', { fullPage: false, maxDiffPixels: 500 });
         await page.getByPlaceholder('Search teams or players').fill('Riley');
         await expect(page.getByRole('link', { name: 'Open Rockets' }).first()).toBeVisible();
@@ -847,7 +933,7 @@ test.describe('mobile My Teams', () => {
         await page.getByPlaceholder('Search teams or players').fill('zzz');
         await expect(page.getByText('No teams match that search.')).toBeVisible();
         await page.getByPlaceholder('Search teams or players').fill('Staff Wolves');
-        await expect(page.getByRole('link', { name: 'Open Staff Wolves' }).first()).toHaveAttribute('aria-describedby', 'selected-team-team-staff');
+        await expect(page.getByRole('link', { name: 'Open Staff Wolves' }).first()).toHaveAccessibleDescription('Currently selected team 0 players 0 upcoming');
         const staffLauncherRow = page.locator('article.team-launcher-row');
         await expect(staffLauncherRow.locator('a')).toHaveCount(1);
         await expect(staffLauncherRow.locator('a[href*="/messages/"], a[href*="/schedule"]')).toHaveCount(0);
@@ -859,7 +945,7 @@ test.describe('mobile My Teams', () => {
         await page.goto(appUrl(baseURL, '/teams?selectedTeamId=team-1&from=home'), { waitUntil: 'domcontentloaded' });
         await waitForTeamsRoute(page, teamsReadyHeading);
         await page.getByPlaceholder('Search teams or players').fill('');
-        await expect(page.getByRole('link', { name: 'Open Bears' }).first()).toHaveAttribute('aria-describedby', 'selected-team-team-1');
+        await expect(page.getByRole('link', { name: 'Open Bears' }).first()).toHaveAccessibleDescription('Currently selected team 2 players 1 upcoming');
         await expect(page.getByText('Pat Star, Sam Wing')).toBeVisible();
         await expect(page.getByText('Coach/admin tools')).toHaveCount(0);
         await expect(page.getByRole('link', { name: /Team drills/ })).toHaveCount(0);

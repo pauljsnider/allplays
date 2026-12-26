@@ -337,6 +337,26 @@ createRoot(document.getElementById('root')).render(<App />);
     await parent.page.screenshot({ path: join(process.env.RESOURCE_PACKET_QA_ARTIFACT_DIR, 'family-resources.png'), fullPage: true });
     await playerSession.page.screenshot({ path: join(process.env.RESOURCE_PACKET_QA_ARTIFACT_DIR, 'player-resources.png'), fullPage: true });
   }
+  // Standalone legacy tasks have no staff assignment document until archived.
+  const { taskId } = require('../functions/resource-packets-core.cjs');
+  const legacyId = 'standalone-legacy';
+  const legacyTask = db.doc(`resourcePacketTeams/web-team/tasks/${taskId(legacyId, 'web-child')}`);
+  await legacyTask.set({
+    teamId: 'web-team', assignmentId: legacyId, playerId: 'web-child',
+    resourceId: 'legacy-resource', url: 'https://example.com/legacy'
+  });
+  const archived = await staff.page.evaluate(async (assignmentId) => {
+    const { functions, httpsCallable } = await import('/firebase.ts');
+    const { data } = await httpsCallable(functions, 'resourcePacketsCommand')({
+      action: 'archive', teamId: 'web-team', assignmentId, expectedRevision: 0, requestId: 'archive-standalone-legacy'
+    });
+    return data;
+  }, legacyId);
+  assert.equal(archived.withdrawnCount, 1);
+  const afterArchive = await session('web-staff');
+  await expect(afterArchive.page.getByRole('heading', { name: 'Assignments', exact: true })).toBeVisible();
+  await expect(afterArchive.page.getByRole('button', { name: 'View progress', exact: true })).toHaveCount(1);
+  console.log('PASS: staff assignments render after archiving a standalone legacy task.');
   assert.deepEqual(errors, []);
   console.log('PASS: real-component desktop coach and mobile family flow; draft/publish/click/self-report/sibling isolation/outsider denial; no external network.');
 } catch (error) {

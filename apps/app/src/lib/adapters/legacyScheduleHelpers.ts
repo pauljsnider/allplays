@@ -202,8 +202,8 @@ export function extractOpponent(summary: unknown, teamName: unknown): string {
     return String(legacyExtractOpponent(summary, teamName) || '').trim();
 }
 
-export async function fetchAndParseCalendar(url: string): Promise<LegacyCalendarEvent[]> {
-    return normalizeArray<LegacyCalendarEvent>(await Promise.resolve(legacyFetchAndParseCalendar(url)) as LegacyCalendarEvent[]);
+export async function fetchAndParseCalendar(url: string, options?: { forceRefresh?: boolean }): Promise<LegacyCalendarEvent[]> {
+    return normalizeArray<LegacyCalendarEvent>(await Promise.resolve(options ? legacyFetchAndParseCalendar(url, options) : legacyFetchAndParseCalendar(url)) as LegacyCalendarEvent[]);
 }
 
 export function getCalendarEventTrackingId(event: unknown): string {

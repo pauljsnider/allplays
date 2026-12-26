@@ -3333,7 +3333,6 @@ function LiveScoreEditor({ auth, event, homePlayers, loadingHomePlayers, showSti
   const pendingLocalSaveRef = useRef<ScoreSnapshot | null>(null);
   const autosaveTimeoutRef = useRef<number | null>(null);
   const lastAutosaveFailureRef = useRef<ScoreSnapshot | null>(null);
-  const activeSaveModeRef = useRef<'manual' | 'autosave'>('manual');
 
   useEffect(() => {
     const pendingLocalSave = pendingLocalSaveRef.current;
@@ -3393,7 +3392,6 @@ function LiveScoreEditor({ auth, event, homePlayers, loadingHomePlayers, showSti
       autosaveTimeoutRef.current = null;
     }
     setAutosaveScheduled(false);
-    activeSaveModeRef.current = mode;
     const previousScore = { homeScore: savedHomeScore, awayScore: savedAwayScore };
     setSaving(true);
     setStatus(null);
@@ -3451,19 +3449,15 @@ function LiveScoreEditor({ auth, event, homePlayers, loadingHomePlayers, showSti
   }, [auth.user, awayScore, dirty, homeScore, playerScoringId, saveScore, saving]);
 
   const manualScoreSaveLabel = status?.tone === 'error' && dirty ? 'Retry save' : (saving ? 'Saving score' : 'Save score');
+  const scoreSaveLockNotice = 'Saving score. Taps now won’t count. Tap again when enabled.';
   const helperText = autosaveScheduled
     ? 'Autosaving manual score change…'
-    : (saving && activeSaveModeRef.current === 'autosave')
-      ? 'Saving manual score change…'
-      : 'Save or undo manual score changes before recording player stats.';
-  const stickyStatusMessage = status?.message
-    || (autosaveScheduled
+    : 'Save or undo manual score changes before recording player stats.';
+  const stickyStatusMessage = saving
+    ? scoreSaveLockNotice
+    : status?.message || (autosaveScheduled
       ? 'Autosaving manual score change…'
-      : saving
-        ? (activeSaveModeRef.current === 'autosave' ? 'Saving manual score change…' : 'Saving score…')
-        : dirty
-          ? 'Unsaved score changes.'
-          : 'Score saved.');
+      : dirty ? 'Unsaved score changes.' : 'Score saved.');
 
   const recordPlayerTwo = async (player: ScheduleHomeScoringPlayer) => {
     if (!auth.user || saving || playerScoringId || dirty) return;
@@ -3509,6 +3503,9 @@ function LiveScoreEditor({ auth, event, homePlayers, loadingHomePlayers, showSti
         <ScoreStepper label="Home" value={homeScore} onDecrease={() => adjust('home', -1)} onIncrease={() => adjust('home', 1)} disabled={saving || Boolean(playerScoringId)} />
         <ScoreStepper label="Away" value={awayScore} onDecrease={() => adjust('away', -1)} onIncrease={() => adjust('away', 1)} disabled={saving || Boolean(playerScoringId)} />
       </div>
+      <div aria-live={showStickyControls ? undefined : 'polite'} className={saving ? 'mt-2 text-xs font-bold text-gray-700' : undefined}>
+        {saving ? scoreSaveLockNotice : null}
+      </div>
       {hasBasketballGameTools ? <div className="mt-3 rounded-xl border border-gray-200 bg-white p-3">
         <div className="flex items-center justify-between gap-2">
           <div>
@@ -3538,7 +3535,7 @@ function LiveScoreEditor({ auth, event, homePlayers, loadingHomePlayers, showSti
             })}
           </div>
         ) : !loadingHomePlayers ? <div className="mt-2 text-xs font-semibold text-gray-500">No active team roster players found.</div> : null}
-        {dirty ? <div className="mt-2 text-xs font-semibold text-amber-700">{helperText}</div> : null}
+        {dirty && !saving ? <div className="mt-2 text-xs font-semibold text-amber-700">{helperText}</div> : null}
       </div> : null}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -3576,7 +3573,7 @@ function LiveScoreEditor({ auth, event, homePlayers, loadingHomePlayers, showSti
             <ScoreStepper compact label="Away" controlLabel="Sticky away" value={awayScore} onDecrease={() => adjust('away', -1)} onIncrease={() => adjust('away', 1)} disabled={saving || Boolean(playerScoringId)} />
           </div>
           <div className="mt-2 flex min-h-11 items-center justify-between gap-2 px-1">
-            <span className={`min-w-0 text-xs font-bold ${status?.tone === 'error' ? 'text-rose-700' : status?.tone === 'warning' || dirty ? 'text-amber-700' : 'text-emerald-700'}`} aria-live="polite">
+            <span className={`min-w-0 text-xs font-bold ${saving ? 'text-gray-700' : status?.tone === 'error' ? 'text-rose-700' : status?.tone === 'warning' || dirty ? 'text-amber-700' : 'text-emerald-700'}`} aria-live="polite">
               {stickyStatusMessage}
             </span>
             <button

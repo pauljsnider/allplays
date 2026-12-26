@@ -95,6 +95,8 @@ Private web team-detail recovery verifies the current Firebase session and exact
 
 The React Standard tracker shows a server aggregate of the game’s typed `stat` event documents. The score-matched local session still owns undo history; the aggregate never restores undo or reconstructs events from score or tally totals.
 
+My Teams computes card totals separately from family summaries: only complete current roster and schedule reads can publish numbers, and those numbers are scoped to the current viewer and chooser load.
+
 ## 5) Deployment and Trust Flow
 
 ```text
