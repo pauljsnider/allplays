@@ -167,7 +167,8 @@ test('allows household invite creation when premium is closed and account has a 
       status: 'active',
       scope: 'account',
       userId: 'parent-1',
-      expiresAt: '2026-12-31T00:00:00.000Z'
+      expiresAt: '2026-12-31T00:00:00.000Z',
+      validUntil: '2028-02-29'
     }
   });
   const handler = createHandlerForTest(firestore, {
@@ -199,6 +200,9 @@ test('rejects household invite creation when premium is closed and no valid enti
     ['revokedAt timestamp', { status: 'active', userId: 'parent-1', revokedAt: '2026-05-01T00:00:00.000Z' }],
     ['inactive status', { status: 'canceled', userId: 'parent-1' }],
     ['malformed expiry', { status: 'active', userId: 'parent-1', expiresAt: 'not-a-date' }],
+    ['impossible date-only expiry', { status: 'active', expiresAt: '2027-02-30' }],
+    ['impossible datetime expiry', { status: 'active', expiresAt: '2027-04-31T00:30:00+02:00' }],
+    ['non-leap February expiry', { status: 'active', expiresAt: '2100-02-29T00:00:00Z' }],
     ['different user binding', { status: 'active', userId: 'other-user', expiresAt: '2026-12-31T00:00:00.000Z' }],
     ['team-scoped entitlement', { status: 'active', scope: 'team', tier: 'team-pass', userId: 'parent-1' }]
   ];

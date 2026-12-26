@@ -55,7 +55,16 @@ function parseTimestampValue(value) {
     const converted = new Date(value.seconds * 1000 + (value.nanoseconds || 0) / 1e6);
     return Number.isNaN(converted.getTime()) ? undefined : converted;
   }
-  if (Number.isFinite(value) || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value))) {
+  if (typeof value === 'string') {
+    const datePart = /^(\d{4}-\d{2}-\d{2})(?:T.*)?$/.exec(value)?.[1];
+    if (!datePart) return undefined;
+    // Validate the calendar date independently of the time and UTC offset.
+    const calendarDate = new Date(datePart);
+    if (Number.isNaN(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== datePart) {
+      return undefined;
+    }
+  }
+  if (Number.isFinite(value) || typeof value === 'string') {
     const converted = new Date(value);
     return Number.isNaN(converted.getTime()) ? undefined : converted;
   }
