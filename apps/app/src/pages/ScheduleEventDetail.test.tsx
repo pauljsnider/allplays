@@ -6948,6 +6948,127 @@ describe('ScheduleEventDetail lineup builder', () => {
       );
     });
   });
+
+  it('displays exact RSVP status badges and highlights stale non-Going assignments while preserving manual edits', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({
+        isTeamStaff: true,
+        gamePlan: {
+          formationId: 'basketball-5v5',
+          lineups: {
+            'Q1-pg': 'p1',
+            'Q1-sg': 'p3'
+          },
+          publishedLineups: {},
+          publishedVersion: 0
+        }
+      })],
+      children: []
+    });
+    const previewPlayers = [
+      { id: 'p3', name: 'Casey Out', number: '3', rsvpStatus: 'not_going' as const },
+      { id: 'p4', name: 'Devon Silent', number: '4', rsvpStatus: 'not_responded' as const },
+      { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' as const },
+      { id: 'p5', name: 'Jamie Maybe', number: '5', rsvpStatus: 'maybe' as const },
+      { id: 'p2', name: 'Blake Maybe', number: '2', rsvpStatus: 'maybe' as const }
+    ];
+    scheduleServiceMocks.loadAutoFilledLineupDraftPreviewForApp.mockResolvedValue({
+      formationId: 'basketball-5v5',
+      formationName: 'Basketball 5v5',
+      numPeriods: 4,
+      positions: [],
+      availablePlayers: previewPlayers,
+      goingPlayers: [previewPlayers[2]],
+      gamePlan: {
+        formationId: 'basketball-5v5',
+        lineups: {
+          'Q1-pg': 'p1',
+          'Q1-sg': 'p3'
+        },
+        publishedLineups: {},
+        publishedVersion: 0
+      }
+    });
+    scheduleServiceMocks.saveScheduledGameLineupDraftForApp.mockImplementation(async (_event, _user, _formationId, options) => ({
+      formationId: 'basketball-5v5',
+      formationName: 'Basketball 5v5',
+      numPeriods: 4,
+      positions: [],
+      availablePlayers: previewPlayers,
+      goingPlayers: [previewPlayers[2]],
+      gamePlan: {
+        formationId: 'basketball-5v5',
+        lineups: options?.lineups || {},
+        publishedLineups: {},
+        publishedVersion: 0
+      }
+    }));
+
+    scheduleServiceMocks.publishGamePlanForApp.mockImplementationOnce(async (event) => ({
+      gamePlan: { ...event.gamePlan, publishedVersion: 1, publishedLineups: { ...event.gamePlan.lineups } }
+    }));
+
+    renderScheduleEventDetail();
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Game' }).length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Game' })[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Lineup builder' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lineup-stale-warning')).toBeTruthy();
+    });
+
+    expect(screen.getByRole('button', { name: /#1 Avery Going\s+Going/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /#2 Blake Maybe\s+Maybe/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /#3 Casey Out\s+Can't go/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /#4 Devon Silent\s+No response/i })).toBeTruthy();
+    expect(screen.queryByText('Roster')).toBeNull();
+
+    expect(screen.getAllByRole('button', { name: /#\d (Avery|Jamie|Blake|Devon|Casey)/i })
+      .map((button) => button.textContent?.match(/#\d/)?.[0]))
+      .toEqual(['#1', '#5', '#2', '#4', '#3']);
+
+    const warning = screen.getByTestId('lineup-stale-warning');
+    const disclosure = warning.querySelector('details');
+    expect(disclosure?.open).toBe(false);
+    fireEvent.click(screen.getByText('View affected slots'));
+    expect(disclosure?.open).toBe(true);
+    expect(warning.textContent).toContain('#3 Casey Out');
+    expect(warning.textContent).toContain('Q1 Shooting Guard');
+    expect(warning.textContent).toContain("Can't go");
+    expect(screen.getByTestId('lineup-slot-Q1-sg').getAttribute('data-stale-assignment')).toBe('true');
+    expect(screen.getByTestId('lineup-slot-Q1-pg').getAttribute('data-stale-assignment')).toBeNull();
+
+    fireEvent.doubleClick(screen.getByTestId('lineup-slot-Q1-sg'));
+    expect(screen.queryByTestId('lineup-stale-warning')).toBeNull();
+    expect(screen.getByTestId('lineup-slot-Q1-sg').getAttribute('data-stale-assignment')).toBeNull();
+
+    // Coach can still intentionally assign a Maybe player manually without being blocked.
+    fireEvent.click(screen.getByRole('button', { name: /#2 Blake Maybe/i }));
+    fireEvent.click(screen.getByTestId('lineup-slot-Q1-sf'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lineup-stale-warning').textContent).toContain('#2 Blake Maybe');
+      expect(screen.getByTestId('lineup-slot-Q1-sf').getAttribute('data-stale-assignment')).toBe('true');
+    });
+
+    const lineups = { 'Q1-pg': 'p1', 'Q1-sf': 'p2' };
+    await screen.findByText('Lineup draft autosaved.', {}, { timeout: 3000 });
+    expect(scheduleServiceMocks.saveScheduledGameLineupDraftForApp).toHaveBeenCalledWith(
+      expect.any(Object), auth.user, 'basketball-5v5', { lineups }
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Publish lineup' }));
+    await screen.findByText('Lineup published as v1. Team chat notified.');
+    expect(scheduleServiceMocks.publishGamePlanForApp).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ gamePlan: expect.objectContaining({ lineups }) }),
+      auth.user
+    );
+    expect(JSON.stringify(scheduleServiceMocks.publishGamePlanForApp.mock.calls[0][0].gamePlan)).not.toContain('rsvpStatus');
+  });
 });
 
 describe('ScheduleEventDetail statsheet import', () => {
