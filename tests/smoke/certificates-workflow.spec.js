@@ -22,6 +22,31 @@ async function stubCertificateBrowserApis(page) {
     });
 }
 
+for (const width of [390, 1280]) {
+    test(`certificate panels stay mutually exclusive at ${width}px`, async ({ page, baseURL }) => {
+        const pageErrors = [];
+        page.on('pageerror', (error) => pageErrors.push(error.message));
+        await page.setViewportSize({ width, height: 844 });
+        await stubCertificateBrowserApis(page);
+        await page.goto(`${baseURL}/certificates.html?demo=1#teamId=demo-junior-current`, { waitUntil: 'networkidle' });
+        expect(pageErrors).toEqual([]);
+
+        const setup = page.locator('#cert-setup-layout');
+        const saved = page.locator('#cert-review-layout');
+        await expect(setup).toBeVisible();
+        await expect(saved).toHaveCSS('display', 'none');
+
+        await page.getByRole('button', { name: 'View saved work' }).click();
+        await expect(saved).toBeVisible();
+        await expect(setup).toHaveCSS('display', 'none');
+
+        await page.getByRole('button', { name: 'Start new run' }).click();
+        await expect(setup).toBeVisible();
+        await expect(saved).toHaveCSS('display', 'none');
+        expect(pageErrors).toEqual([]);
+    });
+}
+
 test('certificates demo workflow creates, edits, exports, and prints', async ({ page, baseURL }) => {
     await stubCertificateBrowserApis(page);
     const pageErrors = [];

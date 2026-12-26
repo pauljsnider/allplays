@@ -21,14 +21,14 @@ export function TeamAvatar({ name, photoUrl, large = false }: { name: string; ph
   return initialsBadge;
 }
 
-export function TeamLauncherChip({ label, tone = 'gray' }: { label: string; tone?: 'gray' | 'primary' | 'amber' }) {
+export function TeamLauncherChip({ id, label, tone = 'gray' }: { id?: string; label: string; tone?: 'gray' | 'primary' | 'amber' }) {
   const toneClass = tone === 'primary'
     ? 'bg-primary-50 text-primary-700'
     : tone === 'amber'
       ? 'bg-amber-50 text-amber-700'
       : 'bg-gray-100 text-gray-600';
 
-  return <span className={`rounded-full px-2 py-0.5 text-[10px] font-black ${toneClass}`}>{label}</span>;
+  return <span id={id} className={`rounded-full px-2 py-0.5 text-[10px] font-black ${toneClass}`}>{label}</span>;
 }
 
 export function Status({ tone, message }: { tone: 'error' | 'success'; message: string }) {

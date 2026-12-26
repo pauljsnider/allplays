@@ -9,14 +9,14 @@ function read(relativePath) {
 describe('player profile cache delivery', () => {
     it('bumps externally loaded entry modules whose Firebase imports changed', () => {
         const entryModules = {
-            'admin.html': 'js/admin.js?v=443372',
-            'certificates.html': 'js/certificates/studio.js?v=443391',
-            'live-game.html': 'js/live-game.js?v=443387',
-            'live-tracker.html': 'js/live-tracker.js?v=443348',
-            'team-fees.html': 'js/team-fees-admin.js?v=443387',
-            'team-media.html': 'js/team-media.js?v=44554',
-            'track-basketball.html': 'js/track-basketball.js?v=443342',
-            'tracking-items.html': 'js/tracking-items-admin.js?v=443385'
+            'admin.html': 'js/admin.js?v=443374',
+            'certificates.html': 'js/certificates/studio.js?v=443392',
+            'live-game.html': 'js/live-game.js?v=443389',
+            'live-tracker.html': 'js/live-tracker.js?v=443350',
+            'team-fees.html': 'js/team-fees-admin.js?v=443388',
+            'team-media.html': 'js/team-media.js?v=44556',
+            'track-basketball.html': 'js/track-basketball.js?v=443344',
+            'tracking-items.html': 'js/tracking-items-admin.js?v=443386'
         };
 
         for (const [pagePath, expectedEntryModule] of Object.entries(entryModules)) {
@@ -25,10 +25,10 @@ describe('player profile cache delivery', () => {
     });
 
     it('delivers updated shared utility and nested entry-module imports', () => {
-        expect(read('js/utils.js')).toContain("import('./global-search.js?v=443378')");
-        expect(read('drills.html')).toContain('js/team-admin-banner.js?v=443372');
-        expect(read('game-day.html')).toContain('js/team-admin-banner.js?v=443372');
-        expect(read('js/certificates/studio.js')).toContain('team-admin-banner.js?v=443372');
-        expect(read('team.html')).toContain('js/team-staff-permissions.js?v=443370');
+        expect(read('js/utils.js')).toContain("import('./global-search.js?v=443379')");
+        expect(read('drills.html')).toContain('js/team-admin-banner.js?v=443373');
+        expect(read('game-day.html')).toContain('js/team-admin-banner.js?v=443373');
+        expect(read('js/certificates/studio.js')).toContain('team-admin-banner.js?v=443373');
+        expect(read('team.html')).toContain('js/team-staff-permissions.js?v=443371');
     });
 });

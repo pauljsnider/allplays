@@ -8,6 +8,14 @@ import { Teams } from './Teams';
 import type { ParentHomeModel } from '../lib/homeLogic';
 import type { AuthState } from '../lib/types';
 
+const countMocks = vi.hoisted(() => ({
+  loadTeamRosterCount: vi.fn(async (_teamId: string, _user: unknown): Promise<number | null> => null),
+  loadTeamUpcomingCount: vi.fn(async (_teamId: string, _user: unknown): Promise<number | null> => null)
+}));
+
+vi.mock('../lib/teamDetailService', () => ({ loadTeamRosterCount: countMocks.loadTeamRosterCount }));
+vi.mock('../lib/scheduleService', () => ({ loadTeamUpcomingCount: countMocks.loadTeamUpcomingCount }));
+
 const homeServiceMocks = vi.hoisted(() => ({
   loadParentHomeSummary: vi.fn(),
   loadParentTeamsSummaryBootstrap: vi.fn()
@@ -148,6 +156,8 @@ function makeTeamSummaryBootstrap(home: ParentHomeModel) {
 describe('Teams empty state', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    countMocks.loadTeamRosterCount.mockReset();
+    countMocks.loadTeamUpcomingCount.mockReset();
     Object.defineProperty(window, 'scrollTo', {
       value: vi.fn(),
       writable: true
@@ -533,6 +543,8 @@ describe('Teams launcher navigation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    countMocks.loadTeamRosterCount.mockReset();
+    countMocks.loadTeamUpcomingCount.mockReset();
     Object.defineProperty(window, 'scrollTo', { value: vi.fn(), writable: true });
     homeServiceMocks.loadParentTeamsSummaryBootstrap.mockResolvedValue(makeTeamSummaryBootstrap(twoTeamHome));
     homeServiceMocks.loadParentHomeSummary.mockResolvedValue(twoTeamHome);
@@ -551,8 +563,8 @@ describe('Teams launcher navigation', () => {
     expect(slowSharks.getAttribute('href')).toBe('/teams/team-slow');
     expect(fastFalcons.getAttribute('title')).toBe('Open Fast Falcons');
     expect(slowSharks.getAttribute('title')).toBe('Open Slow Sharks');
-    expect(fastFalcons.hasAttribute('aria-describedby')).toBe(false);
-    expect(slowSharks.hasAttribute('aria-describedby')).toBe(false);
+    expect(fastFalcons).toHaveAccessibleDescription(/Players .* Upcoming /);
+    expect(slowSharks).toHaveAccessibleDescription(/Players .* Upcoming /);
     expect(screen.getByText('Choose a team to open its page and tools.')).toBeTruthy();
 
     const fastFalconsRow = fastFalcons.closest<HTMLElement>('.team-launcher-row');
@@ -594,10 +606,60 @@ describe('Teams launcher navigation', () => {
     expect(screen.getByText('2 teams')).toBeTruthy();
   });
 
+  it('shows independently confirmed counts instead of family-summary placeholders', async () => {
+    const roster = deferred<number>();
+    countMocks.loadTeamRosterCount.mockImplementationOnce(() => roster.promise);
+    countMocks.loadTeamUpcomingCount.mockResolvedValueOnce(3);
+    renderTeams({ initialEntry: '/teams?selectedTeamId=team-fast' });
+
+    const link = await screen.findByRole('link', { name: 'Open Fast Falcons' });
+    await waitFor(() => expect(link).toHaveAccessibleDescription('Currently selected team Players loading… 3 upcoming'));
+    expect(within(link).queryByText('1 player')).toBeNull();
+
+    roster.resolve(6);
+    await waitFor(() => expect(link).toHaveAccessibleDescription('Currently selected team 6 players 3 upcoming'));
+    expect(countMocks.loadTeamRosterCount.mock.calls.filter(([id]) => id === 'team-fast')).toHaveLength(1);
+  });
+
+  it('refreshes both metrics and ignores a late result from an older refresh', async () => {
+    const old = deferred<number>();
+    countMocks.loadTeamRosterCount.mockImplementation((id) => id === 'team-fast' ? old.promise : Promise.resolve(0));
+    countMocks.loadTeamUpcomingCount.mockImplementation(async (id) => id === 'team-fast' ? null : 0);
+    renderTeams();
+
+    const link = await screen.findByRole('link', { name: 'Open Fast Falcons' });
+    const empty = screen.getByRole('link', { name: 'Open Slow Sharks' });
+    await waitFor(() => expect(link).toHaveAccessibleDescription('Players loading… Upcoming unavailable'));
+    await waitFor(() => expect(empty).toHaveAccessibleDescription('0 players 0 upcoming'));
+
+    countMocks.loadTeamRosterCount.mockResolvedValue(7);
+    countMocks.loadTeamUpcomingCount.mockResolvedValue(4);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh teams' }));
+    await waitFor(() => expect(link).toHaveAccessibleDescription('7 players 4 upcoming'));
+    old.resolve(99);
+    await old.promise;
+    expect(link).toHaveAccessibleDescription('7 players 4 upcoming');
+  });
+
+  it('clears the previous viewer counts on an account switch', async () => {
+    const next = { ...auth, user: { ...auth.user!, uid: 'parent-2' } };
+    const route = (viewer: AuthState) => <MemoryRouter><Teams auth={viewer} /></MemoryRouter>;
+    countMocks.loadTeamRosterCount.mockImplementation(async (_id, user) => user && (user as { uid: string }).uid === 'parent-1' ? 6 : 1);
+    const view = render(route(auth));
+
+    const getCard = () => screen.getByRole('link', { name: 'Open Fast Falcons' });
+    await waitFor(() => expect(getCard()).toHaveAccessibleDescription('6 players Upcoming unavailable'));
+    view.rerender(route(next));
+    expect(screen.queryByText('6 players')).toBeNull();
+    await waitFor(() => expect(getCard()).toHaveAccessibleDescription('1 player Upcoming unavailable'));
+  });
+
   it('keeps team stats informational on launcher rows', async () => {
+    countMocks.loadTeamRosterCount.mockImplementation(async (id) => id === 'team-fast' ? 1 : 0);
+    countMocks.loadTeamUpcomingCount.mockImplementation(async (id) => id === 'team-fast' ? 2 : 0);
     renderTeamsWithNav();
 
-    await screen.findByRole('heading', { name: '2 teams ready' });
+    await screen.findByText('2 upcoming');
     const fastFalcons = screen.getByRole('link', { name: 'Open Fast Falcons' });
     const selectedRow = fastFalcons.closest('article');
     expect(selectedRow).not.toBeNull();
@@ -606,7 +668,7 @@ describe('Teams launcher navigation', () => {
     expect(within(selectedRow!).getByText('2 upcoming')).toBeTruthy();
     expect(within(selectedRow!).getByText('1 unread')).toBeTruthy();
     expect(within(selectedRow!).getAllByRole('link')).toEqual([fastFalcons]);
-    expect(within(screen.getByRole('link', { name: 'Open Slow Sharks' }).closest('article')!).getByText('0 upcoming')).toBeTruthy();
+    expect(await within(screen.getByRole('link', { name: 'Open Slow Sharks' }).closest('article')!).findByText('0 upcoming')).toBeTruthy();
   });
 });
 
@@ -636,6 +698,8 @@ describe('Teams single-team navigation', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    countMocks.loadTeamRosterCount.mockReset();
+    countMocks.loadTeamUpcomingCount.mockReset();
     Object.defineProperty(window, 'scrollTo', { value: vi.fn(), writable: true });
     homeServiceMocks.loadParentTeamsSummaryBootstrap.mockResolvedValue(makeTeamSummaryBootstrap(singleTeamHome));
     homeServiceMocks.loadParentHomeSummary.mockResolvedValue(singleTeamHome);

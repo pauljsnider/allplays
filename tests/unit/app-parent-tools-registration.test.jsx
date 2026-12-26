@@ -18,6 +18,8 @@ const serviceMocks = vi.hoisted(() => ({
     loadTeamRegistrationRosterPlayers: vi.fn(),
     rejectTeamRegistrationForApp: vi.fn(),
     submitOfflineRegistration: vi.fn(),
+    loadRegistrationScreeningForApp: vi.fn(),
+  updateRegistrationScreeningForApp: vi.fn(),
 }));
 
 const publicActionMocks = vi.hoisted(() => ({
@@ -60,7 +62,11 @@ const registrationFlowMocks = vi.hoisted(() => ({
   ])),
 }));
 
-vi.mock('../../apps/app/src/lib/parentRegistrationsService.ts', () => serviceMocks);
+vi.mock('../../apps/app/src/lib/parentRegistrationsService.ts', () => ({
+  ...serviceMocks,
+  VOLUNTEER_SCREENING_STATUSES: ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'],
+  normalizeVolunteerScreeningStatus: (value) => value || 'pending'
+}));
 vi.mock('../../apps/app/src/lib/publicActions.ts', () => publicActionMocks);
 vi.mock('../../js/registration-flow.js', () => registrationFlowMocks);
 

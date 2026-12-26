@@ -3,7 +3,7 @@ require('./resource-packets-network-guard.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
-const { ROOT } = require('../resource-packets-core.cjs');
+const { ROOT, taskId } = require('../resource-packets-core.cjs');
 const { createResourcePacketDelivery } = require('../resource-packets-delivery.cjs');
 const { cleanupResourcePacketAccount } = require('../resource-packets-deletion.cjs');
 const projectId = 'demo-allplays-resource';
@@ -57,13 +57,23 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     for (const url of ['javascript:alert(1)', 'http://example.com', 'https://localhost/x', 'https://127.0.0.1', 'https://user:pass@example.com', 'https://example.com:444']) await denied(command('staff', { ...resource, expectedRevision: 1, url }), 'INVALID_ARGUMENT');
     await denied(command('staff', resource), 'ABORTED');
   });
-  await command('staff', { action: 'saveDraft', assignmentId: 'packet-1', expectedRevision: 0, title: 'Practice at home', resourceIds: ['resource-1'], playerIds: ['child-a', 'sibling'] });
+  const draft = { action: 'saveDraft', assignmentId: 'packet-1', expectedRevision: 0, title: 'Practice at home', resourceIds: ['resource-1'], playerIds: ['child-a', 'sibling'] };
+  const [saved, retried] = await Promise.all([command('staff', draft), command('staff', { ...draft, playerIds: ['sibling', 'child-a'] })]);
+  assert.deepEqual(saved, retried);
+  assert.equal(saved.revision, 1);
+  assert.equal(saved.lastMutation, undefined);
+  await denied(command('staff', { ...draft, title: 'Different intent' }), 'ABORTED');
   await t.test('drafts invisible, explicit publish, durable duplicate protection', async () => {
     assert.deepEqual((await call('parent-a', { teamId: 'team-a', view: 'family', playerId: 'child-a' }, 'query')).tasks, []);
     await denied(command('staff', { action: 'publish', assignmentId: 'packet-1', expectedRevision: 1, notify: true }), 'FAILED_PRECONDITION');
     const publication = { action: 'publish', assignmentId: 'packet-1', expectedRevision: 1, notify: true, confirm: true, requestId: 'publish-once' };
-    assert.deepEqual(await command('staff', publication), await command('staff', publication));
+    const [first, retry] = await Promise.all([command('staff', publication), command('staff', { ...publication, requestId: 'publish-other' })]);
+    assert.deepEqual(first, retry);
+    assert.deepEqual(first, await command('staff', publication));
+    assert.equal(first.revision, 2);
     assert.equal((await db.collection(`${ROOT}/team-a/outbox`).get()).size, 1);
+    assert.equal((await db.collection(`${ROOT}/team-a/assignments/packet-1/versions`).get()).size, 1);
+    assert.equal((await db.collection(`${ROOT}/team-a/tasks`).get()).size, 2);
     await denied(command('staff', { ...publication, notify: false }), 'ALREADY_EXISTS');
   });
   await t.test('family isolation, sibling attribution, deliberate open and distinct reports', async () => {
@@ -114,12 +124,22 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     await db.doc('users/parent-a').update({ parentPlayerKeys: ['team-a::child-a', 'team-a::sibling'] });
     await outbox.ref.set({ ...outbox.data(), state: 'pending' });
     let gate = false;
-    const paused = createResourcePacketDelivery({ db, auth: admin.auth(), enabled: () => gate, resolveTargets: async () => [], dispatch: async () => { assert.fail('Disabled or empty recipients must not send'); } });
+    const recovered = [];
+    const paused = createResourcePacketDelivery({ db, auth: admin.auth(), enabled: () => gate,
+      resolveTargets: async () => [{ uid: 'parent-a' }],
+      dispatch: async ({ deliveryId, beforeEffects }) => {
+        assert.deepEqual((await beforeEffects()).allowedUserIds, ['parent-a']);
+        recovered.push(deliveryId);
+        return { failureCount: 0 };
+      }
+    });
     assert.equal((await paused('team-a', outbox.id)).state, 'disabled');
     assert.equal((await outbox.ref.get()).data().state, 'pending');
     gate = true;
     await command('staff', { action: 'retryNotification', deliveryId: outbox.id, confirm: true });
-    assert.equal((await paused('team-a', outbox.id)).state, 'suppressed');
+    await Promise.all([paused('team-a', outbox.id), paused('team-a', outbox.id)]);
+    assert.equal((await outbox.ref.get()).data().state, 'sent');
+    assert.deepEqual(recovered, [outbox.id]);
     await outbox.ref.set({ ...outbox.data(), state: 'dispatching', attemptedAt: '2020-01-01T00:00:00.000Z' });
     assert.deepEqual(await command('staff', { action: 'retryNotification', deliveryId: outbox.id, confirm: true }), { notification: 'uncertain', resent: false });
   });
@@ -158,6 +178,9 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     const beforeRepublish = await call('parent-a', { teamId: 'team-a', view: 'family', playerId: 'sibling' }, 'query');
     assert.deepEqual(beforeRepublish.tasks.map((task) => [task.assignmentId, task.version]), [['packet-1', 1]]);
     await command('staff', { action: 'publish', assignmentId: 'packet-1', expectedRevision: 3, confirm: true, notify: false });
+    assert.deepEqual((await call('parent-a', {
+      teamId: 'team-a', view: 'family', playerId: 'sibling', assignmentId: 'packet-1'
+    }, 'query')).tasks, []);
     await denied(command('parent-a', siblingReport), 'FAILED_PRECONDITION');
     await denied(command('parent-a', { ...siblingReport, requestId: 'after-withdrawal' }), 'FAILED_PRECONDITION');
     await denied(command('player', { action: 'report', assignmentId: 'packet-1', version: 1, playerId: 'child-a', resourceId: 'resource-1', kind: 'opened' }), 'FAILED_PRECONDITION');
@@ -207,6 +230,22 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     await denied(call('parent-a', { ...authorizedQuery, teamId: 'team-b' }, 'query'));
     await denied(call('parent-a', { teamId: 'team-b', view: 'family', playerId: 'child-a' }, 'query'));
     await db.doc('teams/team-b').update({ active: false });
+  });
+  await t.test('legacy item-array reports persist the default resource version in Firestore', async () => {
+    const assignmentId = 'legacy-items';
+    const playerId = 'child-a';
+    await db.doc(`${ROOT}/team-a/tasks/${taskId(assignmentId, playerId)}`).set({
+      teamId: 'team-a', assignmentId, playerId,
+      items: [{ resourceId: 'legacy-resource', url: 'https://example.com/practice' }]
+    });
+    const result = await command('parent-a', {
+      action: 'report', assignmentId, playerId, version: 1, resourceId: 'legacy-resource', kind: 'practiced', value: true
+    });
+    assert.equal(result.recorded, true);
+    assert.equal(result.verifiedPlayback, false);
+    const evidence = await db.collection(`${ROOT}/team-a/evidence`).where('assignmentId', '==', assignmentId).get();
+    assert.equal(evidence.size, 1);
+    assert.equal(evidence.docs[0].data().resourceVersion, 1);
   });
   await t.test('revoked guardians and account deletion requests block reads and retry', async () => {
     await db.doc('users/parent-a').update({ parentPlayerKeys: [] });
