@@ -334,8 +334,11 @@ const {
   serializePublicHomepageCandidates
 } = require('./public-homepage-games-core.cjs');
 const {
+  CALENDAR_FEED_MAX_RECURRING_MASTERS,
   buildCalendarFeedGamesQuery,
-  buildCalendarFeedRecurringMastersQuery
+  buildCalendarFeedRecurringMastersQuery,
+  buildRecurringMastersOverflowLogContext,
+  isCalendarFeedRecurringMastersOverflow
 } = require('./calendar-feed-window-core.cjs');
 const {
   buildPublicRsvpSummaryProjection,
@@ -4264,12 +4267,11 @@ const authEmailCallableHandlers = createAuthEmailCallableHandlers({
   isInviteInactive: isAccessCodeInactive
 });
 
-const { createWebSignInPilot, PILOT_RELEASE_APPROVED, PILOT_UID } = require('./web-sign-in-pilot.cjs');
+const { createWebSignInPilot, WEB_SIGN_IN_ENABLED } = require('./web-sign-in-pilot.cjs');
 const webSignInPilot = createWebSignInPilot({
   auth: admin.auth(), firestore, queueDelivery: queueAuthEmailDelivery,
   HttpsError: functions.https.HttpsError, logger: functions.logger,
-  enabled: PILOT_RELEASE_APPROVED,
-  pilotUid: PILOT_UID
+  enabled: WEB_SIGN_IN_ENABLED
 });
 exports.requestWebSignInEmail = functions.runWith({ secrets: ['RESEND_API_KEY'], maxInstances: 2 })
   .https.onCall(webSignInPilot.request);
@@ -4406,7 +4408,8 @@ const autoAcceptParentInviteHandler = createAutoAcceptParentInviteHandler({
   Timestamp: FirestoreTimestamp,
   HttpsError: functions.https.HttpsError,
   normalizeFirestoreId,
-  validateCode: validateAutoAcceptParentInviteCode
+  validateCode: validateAutoAcceptParentInviteCode,
+  getAuthUserByEmail: (email) => admin.auth().getUserByEmail(email)
 });
 
 const inviteEmailOnCreateHandler = createInviteEmailOnCreateHandler({
@@ -10355,6 +10358,18 @@ exports.teamCalendarFeed = functions.https.onRequest(async (req, res) => {
       getCalendarFeedGamesQuery(teamId).get(),
       getCalendarFeedRecurringMastersQuery(teamId).get()
     ]);
+    if (isCalendarFeedRecurringMastersOverflow(recurringMastersSnap)) {
+      console.error(
+        'Team calendar feed recurring-master scan budget exceeded',
+        buildRecurringMastersOverflowLogContext(teamId, {
+          maxRecurringMasters: CALENDAR_FEED_MAX_RECURRING_MASTERS,
+          returnedCount: recurringMastersSnap.docs.length
+        })
+      );
+      res.set('Cache-Control', 'no-store');
+      res.status(503).send('Calendar feed temporarily unavailable');
+      return;
+    }
     const recurringPracticeDocs = recurringMastersSnap.docs.filter((docSnap) => {
       const event = docSnap.data() || {};
       return event.type === 'practice' && event.isSeriesMaster === true && Boolean(event.recurrence);

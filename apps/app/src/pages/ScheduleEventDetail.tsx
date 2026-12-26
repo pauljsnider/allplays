@@ -1,5 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, ChevronDown, ChevronLeft, ClipboardCheck, Radio, Users } from 'lucide-react';
 import {
   loadParentScheduleEventDetail,
@@ -22,6 +22,7 @@ import { EventDetailPageSkeleton } from '../components/PageSkeletons';
 import { AssignmentsSection } from '../components/schedule/AssignmentsSection';
 import { CompactMeta } from '../components/schedule/CompactMeta';
 import { EventDetailsPanel } from '../components/schedule/EventDetailsPanel';
+import { EventDeleteControl } from '../components/schedule/EventDeleteControl';
 import { ScheduleEventHeader } from '../components/schedule/ScheduleEventHeader';
 import { EventSectionNav } from '../components/schedule/EventSectionNav';
 import { PlayerSwitcher } from '../components/schedule/PlayerSwitcher';
@@ -198,6 +199,9 @@ let LazyScheduleGameHubPrivateNotes = createLazyScheduleGameHubPrivateNotes();
 export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const { teamId = '', eventId = '' } = useParams();
   const navigate = useNavigate();
+  const { state } = useLocation();
+  const scope = state?.scheduleScope;
+  const schedulePath = scope === 'family' || scope === 'staff' ? `/schedule?scope=${scope}` : '/schedule';
   const [searchParams, setSearchParams] = useSearchParams();
   const decodedTeamId = decodeURIComponent(teamId);
   const decodedEventId = decodeURIComponent(eventId);
@@ -265,7 +269,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         nextParams.delete('panel');
       }
     }
-    setSearchParams(nextParams, { replace: true });
+    setSearchParams(nextParams, { replace: true, state });
   };
 
   const selectSection = (sectionId: EventDetailSectionId) => {
@@ -539,6 +543,10 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
     )));
   }, [decodedEventId, decodedTeamId]);
 
+  const handleEventDeleted = useCallback(() => {
+    navigate(schedulePath, { replace: true });
+  }, [navigate, schedulePath]);
+
   const handleGamePlanPublished = useCallback((gamePlan: Record<string, any>) => {
     setEvents((current) => current.map((event) => (
       event.teamId === decodedTeamId && event.id === decodedEventId
@@ -610,7 +618,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   if (!selectedEvent) {
     return (
       <div className="space-y-3">
-        <Link to="/schedule" className="ghost-button min-h-9 px-3 text-xs">
+        <Link to={schedulePath} className="ghost-button min-h-9 px-3 text-xs">
           <ChevronLeft className="h-4 w-4" aria-hidden="true" />
           Schedule
         </Link>
@@ -684,7 +692,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         <section className="event-summary-card app-card overflow-hidden p-0">
           <div className="event-summary-shell px-3 py-1.5 sm:p-4">
             <div className="flex items-center justify-between gap-2">
-              <Link to="/schedule" className="inline-flex min-h-8 w-fit items-center gap-1 rounded-full text-xs font-black text-gray-600 transition hover:text-primary-700">
+              <Link to={schedulePath} className="inline-flex min-h-8 w-fit items-center gap-1 rounded-full text-xs font-black text-gray-600 transition hover:text-primary-700">
                 <ChevronLeft className="h-4 w-4" aria-hidden="true" />
                 Schedule
               </Link>
@@ -697,6 +705,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
                 Details
                 <ChevronDown className={`h-3.5 w-3.5 transition ${detailsOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
               </button>
+              <EventDeleteControl event={selectedEvent} auth={auth} onDeleted={handleEventDeleted} buttonClassName="inline-flex min-h-8 flex-none items-center gap-1 rounded-full border border-rose-200 bg-white px-3 text-xs font-black text-rose-700 shadow-sm transition hover:bg-rose-50" />
             </div>
 
             <ScheduleEventHeader
@@ -836,6 +845,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
                 onStatsheetImported={handleStatsheetImported}
                 onGameCancelled={handleGameCancelled}
                 onPracticeOccurrenceCancelled={handlePracticeOccurrenceCancelled}
+                onEventDeleted={handleEventDeleted}
                 onGamePlanPublished={handleGamePlanPublished}
                 onReplayVideoUpdated={handleReplayVideoUpdated}
                 onEventRefresh={loadEvent}

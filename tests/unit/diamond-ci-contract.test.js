@@ -143,6 +143,39 @@ describe("Diamond scorebook CI contract", () => {
     );
   });
 
+  it("splits the production unit job into suites without losing a test", () => {
+    const { jobs } = loadWorkflow(".github/workflows/deploy-prod.yml").workflow;
+    const job = jobs["unit-tests"];
+    expect(job.strategy).toEqual({
+      "fail-fast": false,
+      matrix: { suite: ["diamond", "unit", "rules"] },
+    });
+    expect(job["continue-on-error"]).toBeUndefined();
+
+    const tests = job.steps.filter((step) => step.run?.startsWith("npm run "));
+    expect(tests.map((step) => [step.if, step.run])).toEqual([
+      ["matrix.suite == 'diamond'", "npm run test:diamond:ci"],
+      ["matrix.suite == 'unit'", "npm run test:unit -- --reporter=dot"],
+      ["matrix.suite == 'rules'", "npm run test:storage-rules:ci"],
+      ["matrix.suite == 'unit'", "npm run test:functions:auth-email"],
+    ]);
+    for (const step of job.steps) {
+      expect(step["continue-on-error"]).toBeUndefined();
+      if (!tests.includes(step)) expect(step.if).toBeUndefined();
+    }
+    // The two suites together are exactly what pull requests run as test:unit:ci.
+    expect(packageJson.scripts["test:unit:ci"]).toBe(
+      `${packageJson.scripts["test:unit"]} --reporter=dot && npm run test:storage-rules:ci`,
+    );
+
+    const gate = jobs["production-validation-gate"];
+    expect(gate.needs).toContain("unit-tests");
+    expect(gate.steps[0].env.UNIT_TEST_RESULT).toBe(
+      "${{ needs.unit-tests.result }}",
+    );
+    expect(gate.steps[0].run).toContain('"$UNIT_TEST_RESULT" != "success"');
+  });
+
   it("wires one default-dark Diamond UI variable through every web and Capacitor artifact", () => {
     const webWorkflowPaths = [
       ".github/workflows/deploy-prod.yml",
