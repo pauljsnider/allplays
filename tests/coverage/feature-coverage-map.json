@@ -267,6 +267,7 @@
                 "queueParentInviteEmail",
                 "reconcileLegacyTeamOwnership",
                 "reportSocialPostForCaller",
+                "sendFriendRequest",
                 "sweepIneligiblePublicUserProfiles",
                 "syncApprovedParentMembershipRequestUserLink",
                 "syncLegacyTeamOwnershipOnAuthCreate",
@@ -277,6 +278,7 @@
                 "toggleSocialPostReaction"
             ],
             "unitTests": [
+                "functions/test/friend-request-core.test.cjs",
                 "functions/test/parent-invite-creation.test.cjs",
                 "functions/test/player-share-preview-core.test.cjs",
                 "functions/test/public-opportunities-callables.test.cjs",

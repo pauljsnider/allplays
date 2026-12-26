@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
     assertFails,
@@ -1432,6 +1434,98 @@ describe('React app social Firestore rules', () => {
 
             await assertFails(getDoc(doc(authenticatedDb(attackerId), 'friendships', friendshipId)));
         });
+
+        it('keeps quotas private and preserves installed-client sends and verified decisions', async () => {
+            const requesterId = 'compat-sender';
+            const recipientId = 'compat-recipient';
+            const key = [requesterId, recipientId].sort().join('__');
+            const requester = authenticatedDb(requesterId, { verified: true });
+            const recipient = authenticatedDb(recipientId, { verified: true });
+            const outsider = authenticatedDb('compat-outsider', { verified: true });
+            const friendship = (db) => doc(db, 'friendships', key);
+
+            await testEnv.withSecurityRulesDisabled(async (context) => {
+                await setDoc(doc(context.firestore(), 'friendRequestRateLimits', 'existing'), { count: 1 });
+                await setDoc(doc(context.firestore(), 'securityPolicies/verifiedEmail'), {
+                    mode: 'enforce', exemptUserIds: []
+                });
+            });
+            await assertFails(getDoc(doc(requester, 'friendRequestRateLimits', 'existing')));
+            await assertFails(setDoc(doc(requester, 'friendRequestRateLimits', 'new'), { count: 1 }));
+            await assertFails(updateDoc(doc(requester, 'friendRequestRateLimits', 'existing'), { count: 0 }));
+
+            await assertSucceeds(setDoc(friendship(requester), {
+                requesterId, recipientId, memberIds: [requesterId, recipientId].sort(),
+                status: 'pending', sharedTeamIds: ['legacy-team'], blockedBy: []
+            }));
+            await assertFails(updateDoc(friendship(outsider), { status: 'accepted' }));
+            await assertFails(updateDoc(friendship(authenticatedDb(recipientId, { verified: false })), { status: 'accepted' }));
+            await assertSucceeds(updateDoc(friendship(recipient), { status: 'declined' }));
+            await assertSucceeds(updateDoc(friendship(requester), { status: 'pending' }));
+            await assertSucceeds(updateDoc(friendship(recipient), { status: 'accepted' }));
+            await assertSucceeds(updateDoc(friendship(requester), { status: 'removed' }));
+            await assertSucceeds(updateDoc(friendship(requester), { status: 'pending' }));
+            await assertSucceeds(updateDoc(friendship(recipient), { status: 'blocked', blockedBy: [recipientId] }));
+        });
+
+        it('atomically bounds friend request races and rolls over persistent limits in Firestore', async () => {
+            const require = createRequire(new URL('../../functions/package.json', import.meta.url));
+            const { initializeApp, deleteApp } = require('firebase-admin/app');
+            const { getFirestore, Timestamp: AdminTimestamp } = require('firebase-admin/firestore');
+            const { createSendFriendRequestHandler, GENERIC_FRIEND_REQUEST_ERROR } = require('./friend-request-core.cjs');
+            const app = initializeApp({ projectId: testEnv.projectId }, randomUUID());
+            const firestore = getFirestore(app);
+            let now = 1_700_000_000_000;
+            class HttpsError extends Error {
+                constructor(code, message) {
+                    super(message);
+                    this.code = code;
+                }
+            }
+            const send = (requester, recipient, opts = {}) => createSendFriendRequestHandler({
+                firestore, HttpsError, Timestamp: AdminTimestamp, nowMsFn: () => now,
+                assertEmailVerified: async () => {},
+                loadPublicUserProfileAuthIdentity: async () => ({ emailVerified: true }),
+                requesterMaxRequests: 4, recipientMaxRequests: 1, ...opts
+            })({ recipientId: recipient, sharedTeamIds: ['ignored-team'] }, { auth: { uid: requester } });
+            const rejection = { code: 'failed-precondition', message: GENERIC_FRIEND_REQUEST_ERROR };
+            try {
+                const batch = firestore.batch();
+                for (const id of ['alice', 'bob', 'casey', 'drew', 'elliot', 'fin']) {
+                    batch.set(firestore.doc(`users/${id}`), { parentTeamIds: ['shared'] });
+                }
+                batch.set(firestore.doc('teams/shared'), { name: 'Shared' });
+                await batch.commit();
+
+                const duplicates = await Promise.all([send('alice', 'bob'), send('alice', 'bob')]);
+                expect(duplicates).toEqual(Array(2).fill({ friendshipId: 'alice__bob', status: 'pending' }));
+                const first = (await firestore.doc('friendships/alice__bob').get()).data();
+                expect(first).toMatchObject({ requesterId: 'alice', sharedTeamIds: ['shared'], sharedTeamNames: ['Shared'] });
+
+                const opposite = await Promise.allSettled([send('casey', 'drew'), send('drew', 'casey')]);
+                expect(opposite.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+                expect(opposite.find(({ status }) => status === 'rejected').reason).toMatchObject(rejection);
+                const direction = (await firestore.doc('friendships/casey__drew').get()).data().requesterId;
+                expect(direction).toBe(opposite[0].status === 'fulfilled' ? 'casey' : 'drew');
+
+                const contenders = await Promise.allSettled([send('alice', 'elliot'), send('fin', 'elliot')]);
+                expect(contenders.filter(({ status }) => status === 'fulfilled')).toHaveLength(1);
+                expect(contenders.find(({ status }) => status === 'rejected').reason).toMatchObject(rejection);
+                const loser = contenders[0].status === 'rejected' ? 'alice' : 'fin';
+                const loserKey = ['elliot', loser].sort().join('__');
+                expect((await firestore.doc(`friendships/${loserKey}`).get()).exists).toBe(false);
+
+                await expect(send('alice', 'bob')).resolves.toMatchObject({ status: 'pending' });
+                await expect(send('alice', 'bob')).rejects.toMatchObject(rejection);
+                expect((await firestore.doc('friendships/alice__bob').get()).data()).toEqual(first);
+
+                now += 60 * 60 * 1000;
+                await expect(send(loser, 'elliot')).resolves.toEqual({ friendshipId: loserKey, status: 'pending' });
+            } finally {
+                await firestore.terminate();
+                await deleteApp(app);
+            }
+        }, 45_000);
 
         it('denies member updates that rewrite requester or recipient list keys', async () => {
             const requesterId = 'friend-key-requester';

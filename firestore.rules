@@ -3221,6 +3221,10 @@ service cloud.firestore {
                        (canAccessFriendship(resource.data) || isGlobalAdmin());
     }
 
+    match /friendRequestRateLimits/{limitId} {
+      allow read, write: if false;
+    }
+
     match /socialReports/{reportId} {
       allow create: if isVerifiedForSensitiveWrite() &&
                     request.resource.data.get('reporterId', '') == request.auth.uid &&
