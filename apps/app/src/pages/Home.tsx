@@ -140,6 +140,7 @@ const emptyHome = (): ParentHomeModel => ({
   players: [],
   teams: [],
   upcomingEvents: [],
+  upcomingEventCount: 0,
   feedGames: [],
   actionItems: [],
   fees: [],
@@ -224,9 +225,11 @@ export function Home({ auth }: { auth: AuthState }) {
       && homeLoadGenerationRef.current === loadGeneration
     );
     let secondaryLoadPromise: Promise<unknown> | null = null;
-    let receivedHomePreview = false;
+    let receivedHomePreview = preserveCurrentHome;
     let summaryResultReturned = false;
-    const hasExistingHome = loadedHomeDetailsUserId === user.uid;
+    // A summary refresh re-enters from this callback before React commits the
+    // cleared details marker. Its current Home is a preview, not loaded details.
+    const hasExistingHome = !preserveCurrentHome && loadedHomeDetailsUserId === user.uid;
     clearError();
     setHomeLoadError(null);
     setSocialStatus(null);
@@ -269,6 +272,7 @@ export function Home({ auth }: { auth: AuthState }) {
             }
             receivedHomePreview = true;
             setHome(refreshedSummary.home);
+            setLoadedHomeDetailsUserId(null);
             setSocial(emptySocialHome());
             setPreviewHomeUserId(user.uid);
             setHomeLoadError(null);
@@ -322,22 +326,37 @@ export function Home({ auth }: { auth: AuthState }) {
               onBackgroundError: handleBackgroundError,
               // Render each secondary slice (chat badges, fees, hydrated RSVP) as it
               // arrives instead of waiting for all of them (#2037).
-              onPartial: (partial) => {
+              onPartial: (model) => {
                 if (!isCurrentHomeLoad()) return;
-                latestSecondaryHome = partial;
-                if (!hasExistingHome) setHome(partial);
-                const partialTeamScope = getHomeTeamScope(partial);
-                if (secondaryResultReturned && partialTeamScope !== latestRequestedSocialScope) {
+                if (model.isPartial) {
+                  // Keep the complete model while the cache refresh streams slices.
+                  if (secondaryResultReturned) return;
+                  latestSecondaryHome = model;
+                  if (!hasExistingHome) setHome(model);
+                  return;
+                }
+                // Before the return, the awaited result handles the complete model.
+                if (!secondaryResultReturned) return;
+                latestSecondaryHome = model;
+                setHome(model);
+                setLoadedHomeDetailsUserId(user.uid);
+                setFailedHomeDetailsUserId(null);
+                setHomeLoadError(null);
+                if (getHomeTeamScope(model) !== latestRequestedSocialScope) {
                   // Do not retain social records authorized by the stale team
                   // scope while its background replacement is still loading.
                   setSocial(emptySocialHome());
-                  void loadAndApplySocial(partial).catch(handleBackgroundError);
+                  void loadAndApplySocial(model).catch(handleBackgroundError);
                 }
               }
             });
             if (!isCurrentHomeLoad()) return;
             secondaryResultReturned = true;
             latestSecondaryHome = secondaryHome;
+            if (secondaryHome.isPartial) {
+              if (!hasExistingHome) setHome(secondaryHome);
+              throw new Error("Home details are incomplete.");
+            }
             setHome(secondaryHome);
             setLoadedHomeDetailsUserId(user.uid);
             setFailedHomeDetailsUserId(null);
@@ -497,6 +516,7 @@ export function Home({ auth }: { auth: AuthState }) {
   const homeSectionReady = isHomeSectionReady(activeSection, { loading, socialLoading, hasLoadedHomeDetails, showBlockingErrorState });
   const canRenderFirstRunHome = !authUserId || hasLoadedHomeDetails;
   const homeDetailsPending = Boolean(authUserId) && !hasLoadedHomeDetails;
+  const socialCountsPending = homeDetailsPending || socialLoading;
   const homeDetailsRefreshFailed = Boolean(authUserId) && authUserId === failedHomeDetailsUserId;
   const showIncompleteHomeError = !hasLoadedHomeDetails && Boolean(homeLoadError);
   const canRenderFeed = canRenderHomeSections && !showBlockingErrorState && (!showIncompleteHomeError || social.feedItems.length > 0);
@@ -634,13 +654,13 @@ export function Home({ auth }: { auth: AuthState }) {
               Checking actions
             </div>
           ) : null}
-          <PulseChip icon={UserRound} label="Players" value={String(home.metrics.players)} to="/home?section=players" />
-          <PulseChip icon={Users} label="Teams" value={String(home.metrics.teams)} to="/home?section=teams" />
-          <PulseChip icon={ClipboardCheck} label="RSVP" value={String(home.metrics.rsvpNeeded)} to={home.metrics.rsvpNeeded > 1 ? '/schedule?bulkRsvp=1' : '/schedule'} urgent={home.metrics.rsvpNeeded > 0} />
-          <PulseChip icon={ClipboardCheck} label="Packets" value={String(home.metrics.packetsReady + (resourceOpenCount || 0))} to="/schedule?view=packets" urgent={home.metrics.packetsReady + (resourceOpenCount || 0) > 0} />
-          <PulseChip icon={MessageCircle} label="Unread" value={String(home.metrics.unreadMessages)} to="/messages" urgent={home.metrics.unreadMessages > 0} />
-          <PulseChip icon={Newspaper} label="Feed" value={String(social.metrics.feedItems)} to="/home?section=feed" />
-          <PulseChip icon={UserPlus} label="Requests" value={String(social.metrics.incomingRequests)} to="/home?section=friends" urgent={social.metrics.incomingRequests > 0} />
+          <PulseChip icon={UserRound} label="Players" value={homeDetailsPending ? '…' : String(home.metrics.players)} to="/home?section=players" />
+          <PulseChip icon={Users} label="Teams" value={homeDetailsPending ? '…' : String(home.metrics.teams)} to="/home?section=teams" />
+          <PulseChip icon={ClipboardCheck} label="RSVP" value={homeDetailsPending ? '…' : String(home.metrics.rsvpNeeded)} to={home.metrics.rsvpNeeded > 1 ? '/schedule?bulkRsvp=1' : '/schedule'} urgent={home.metrics.rsvpNeeded > 0} />
+          <PulseChip icon={ClipboardCheck} label="Packets" value={homeDetailsPending ? '…' : String(home.metrics.packetsReady + (resourceOpenCount || 0))} to="/schedule?view=packets" urgent={home.metrics.packetsReady + (resourceOpenCount || 0) > 0} />
+          <PulseChip icon={MessageCircle} label="Unread" value={homeDetailsPending ? '…' : String(home.metrics.unreadMessages)} to="/messages" urgent={home.metrics.unreadMessages > 0} />
+          <PulseChip icon={Newspaper} label="Feed" value={socialCountsPending ? '…' : String(social.metrics.feedItems)} to="/home?section=feed" />
+          <PulseChip icon={UserPlus} label="Requests" value={socialCountsPending ? '…' : String(social.metrics.incomingRequests)} to="/home?section=friends" urgent={social.metrics.incomingRequests > 0} />
         </div>
       </section>
 
@@ -819,7 +839,11 @@ function TodaySection({
     .sort((a, b) => Number(b.unreadCount || 0) - Number(a.unreadCount || 0));
   const packetAction = home.actionItems.find((action) => action.kind === 'packet') || null;
   const rsvpAction = home.actionItems.find((action) => action.kind === 'rsvp') || null;
-  const nextEvents = home.upcomingEvents.slice(0, 3);
+  const nextEvents = home.upcomingEvents;
+  const hiddenUpcomingCount = Math.max(
+    0,
+    (home.upcomingEventCount ?? home.upcomingEvents.length) - nextEvents.length
+  );
   const topAction = home.actionItems[0] || null;
   const firstUnreadTeam = unreadTeams[0] || null;
   const nextEvent = nextEvents[0] || null;
@@ -903,9 +927,22 @@ function TodaySection({
             View all
           </Link>
         </div>
-        {home.upcomingEvents.length ? nextEvents.map((event) => (
-          <HomeEventCard key={`${event.teamId}-${event.id}-${event.date.toISOString()}`} event={event} />
-        )) : !hasLoadedHomeDetails ? (
+        {home.upcomingEvents.length ? (
+          <>
+            {nextEvents.map((event) => (
+              <HomeEventCard key={`${event.teamId}-${event.id}-${event.date.toISOString()}`} event={event} />
+            ))}
+            {hiddenUpcomingCount > 0 ? (
+              <Link
+                to="/schedule"
+                className="block rounded-xl border border-gray-200 bg-gray-50 p-3 text-center text-sm font-black text-primary-700"
+                onClick={(event) => handleParentCoreDrillInClick(event, '/schedule', { trigger: 'upcoming_show_more' })}
+              >
+                +{hiddenUpcomingCount} more upcoming · View schedule
+              </Link>
+            ) : null}
+          </>
+        ) : !hasLoadedHomeDetails ? (
           <HomeDetailsLoadingState message="Checking upcoming events…" />
         ) : (
           <EmptyCard icon={CalendarDays} title="No upcoming events" detail="Your schedule is clear for the current filters." />
@@ -2042,13 +2079,13 @@ function FriendCard({
         {friend.status === 'accepted' ? (
           <Link to={`/people/${encodeURIComponent(friend.userId)}`} aria-label={`View ${friend.name}'s profile`} className="flex-none rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 focus-visible:ring-offset-2">
             {friend.photoUrl ? (
-              <AvatarImage src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 rounded-full object-cover" fallback={<div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
+              <AvatarImage account src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 rounded-full object-cover" fallback={<div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
             ) : (
               <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>
             )}
           </Link>
         ) : friend.photoUrl ? (
-          <AvatarImage src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 flex-none rounded-full object-cover" fallback={<div className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
+          <AvatarImage account src={friend.photoUrl} alt="" loading="lazy" decoding="async" className="h-10 w-10 flex-none rounded-full object-cover" fallback={<div className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>} />
         ) : (
           <div className="flex h-10 w-10 flex-none items-center justify-center rounded-full bg-gray-950 text-xs font-black text-white">{getFriendInitials(friend.name)}</div>
         )}
@@ -2641,7 +2678,7 @@ function TeamCard({ team, rsvpNeeded }: { team: ParentHomeTeam; rsvpNeeded: numb
           <div className="mt-0.5 truncate text-xs font-semibold text-gray-500">
             {team.players.length ? team.players.map((player) => player.playerName).join(', ') : `${team.role}${team.sport ? ` · ${team.sport}` : ''}`}
           </div>
-          <div className="mt-1 truncate text-xs font-bold text-gray-600">{team.nextEvent ? `${formatEventDateLabel(team.nextEvent.date)} · ${getScheduleTitle(team.nextEvent)}` : `${team.role} · ${team.eventCount} events`}</div>
+          <div className="mt-1 truncate text-xs font-bold text-gray-600">{team.nextEvent ? `${formatEventDateLabel(team.nextEvent.date)} · ${getScheduleTitle(team.nextEvent)}` : `${team.eventCount} ${team.eventCount === 1 ? 'event' : 'events'}`}</div>
         </div>
         <ChevronRight className="h-4 w-4 flex-none text-gray-400" aria-hidden="true" />
       </Link>

@@ -113,6 +113,7 @@ export type ScheduleEventFirestoreRecord = {
   endDate?: Date | null;
   end?: Date | null;
   endTime?: Date | null;
+  recurrenceEndTime?: string | null;
   opponent?: string | null;
   title?: string | null;
   location?: string | null;
@@ -241,4 +242,30 @@ export type GameReportEventFirestoreRecord = {
   clock: string;
   timestamp?: unknown;
   [key: string]: unknown;
+};
+
+export type ResourceAssignmentAuthorizationState = 'authorized' | 'unauthorized' | 'revoked';
+
+export type ResourceAssignmentHandoffState = 'pending' | 'handed_off' | 'failed';
+
+export type ResourceAssignmentStatus =
+  ResourceAssignmentAuthorizationState | 'handed_off' | 'opened' | 'practiced_self_reported' | 'legacy_open_complete';
+
+export type ResourceAssignmentItemSignalRecord = {
+  opened?: { value: boolean; at?: string; actorUid?: string };
+  watched?: { value: boolean; at?: string; actorUid?: string };
+  practiced?: { value: boolean; at?: string; actorUid?: string };
+  handoff?: { state?: ResourceAssignmentHandoffState; at?: string; actorUid?: string };
+};
+
+export type ResourceAssignmentFirestoreRecord = {
+  teamId: string;
+  assignmentId: string;
+  playerId: string;
+  version?: number;
+  authorizationState?: ResourceAssignmentAuthorizationState;
+  handoffState?: ResourceAssignmentHandoffState;
+  withdrawn?: boolean;
+  items: Array<{ resourceId: string; title?: string; url?: string }>;
+  signals?: Record<string, ResourceAssignmentItemSignalRecord>;
 };

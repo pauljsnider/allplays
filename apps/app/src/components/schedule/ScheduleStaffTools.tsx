@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link as LinkIcon } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 import {
@@ -14,9 +14,10 @@ import {
   type ScheduleStatTrackerConfigOption,
   type ScheduleTournamentCreateFormInput
 } from '../../lib/scheduleService';
-import { validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
+import { looksLikeVenueLocation, validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
 import type { AuthState } from '../../lib/types';
 import { WORKFLOW_TIMING, startWorkflowTimer } from '../../lib/workflowTiming';
+import { getScheduleBackdateWarning, type ScheduleBackdateWarning } from '../../lib/scheduleBackdate';
 
 type ScheduleTournamentGameFieldErrors = Partial<Record<'opponent' | 'startDate' | 'endDate' | 'arrivalTime', string>>;
 type ScheduleTournamentCreateFieldErrors = Partial<Record<'divisionName' | 'bracketName' | 'roundName' | 'games', string>> & {
@@ -57,8 +58,11 @@ export function ScheduleStaffTools({
   const [tournamentFormError, setTournamentFormError] = useState<string | null>(null);
   const [tournamentFormFieldErrors, setTournamentFormFieldErrors] = useState<ScheduleTournamentCreateFieldErrors>({});
   const [practiceForm, setPracticeForm] = useState<SchedulePracticeFormInput>(() => getDefaultSchedulePracticeForm());
+  const [practiceWeekdaysEdited, setPracticeWeekdaysEdited] = useState(false);
   const [savingPractice, setSavingPractice] = useState(false);
   const [practiceFormError, setPracticeFormError] = useState<string | null>(null);
+  const [practiceBackdateWarning, setPracticeBackdateWarning] = useState<ScheduleBackdateWarning | null>(null);
+  const [gameBackdateWarning, setGameBackdateWarning] = useState<ScheduleBackdateWarning | null>(null);
   const [scheduleStaffToolMode, setScheduleStaffToolMode] = useState<'menu' | 'tournament'>('menu');
   const trackerConfigCacheRef = useRef<Record<string, ScheduleStatTrackerConfigOption[]>>({});
   const trackerConfigRequestPromiseRef = useRef<Partial<Record<string, Promise<ScheduleStatTrackerConfigOption[]>>>>({});
@@ -213,11 +217,13 @@ export function ScheduleStaffTools({
             configsLoading={gameTrackerConfigsLoading}
             saving={savingGame}
             error={gameFormError}
+            backdateWarning={gameBackdateWarning}
             configError={gameTrackerConfigError}
             onStartUsing={requestTrackerConfigLoad}
             onChange={(nextForm) => {
               setGameForm(nextForm);
               if (gameFormError) setGameFormError(null);
+              if (gameBackdateWarning && getScheduleBackdateWarning('game', nextForm.startDate)?.key !== gameBackdateWarning.key) setGameBackdateWarning(null);
             }}
             onSubmit={handleCreateGame}
           />
@@ -273,9 +279,14 @@ export function ScheduleStaffTools({
             form={practiceForm}
             saving={savingPractice}
             error={practiceFormError}
-            onChange={(nextForm) => {
-              setPracticeForm(nextForm);
+            backdateWarning={practiceBackdateWarning}
+            onChange={(nextForm, weekdaysEdited) => {
+              if (weekdaysEdited) setPracticeWeekdaysEdited(true);
+              setPracticeForm(nextForm.recurrence && !practiceWeekdaysEdited && !weekdaysEdited
+                ? { ...nextForm, recurrence: { ...nextForm.recurrence, byDays: getPracticeStartWeekday(nextForm.startDate) } }
+                : nextForm);
               if (practiceFormError) setPracticeFormError(null);
+              if (practiceBackdateWarning && getScheduleBackdateWarning('practice', nextForm.startDate)?.key !== practiceBackdateWarning.key) setPracticeBackdateWarning(null);
             }}
             onSubmit={handleCreatePractice}
           />
@@ -326,6 +337,11 @@ export function ScheduleStaffTools({
   const handleCreateGame = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedCalendarTeam || !auth.user || savingGame) return;
+    const backdateWarning = getScheduleBackdateWarning('game', gameForm.startDate);
+    if (backdateWarning && gameBackdateWarning?.key !== backdateWarning.key) {
+      setGameBackdateWarning(backdateWarning);
+      return;
+    }
     setSavingGame(true);
     setGameFormError(null);
     onStatusMessage(null);
@@ -337,6 +353,7 @@ export function ScheduleStaffTools({
     try {
       await createScheduledGameForApp(selectedCalendarTeam.teamId, gameForm, auth.user);
       setGameForm(getDefaultScheduleGameForm());
+      setGameBackdateWarning(null);
       await onRefresh();
       onStatusMessage('Game created and schedule refreshed.');
       timer.end({ refreshed: true });
@@ -386,6 +403,11 @@ export function ScheduleStaffTools({
   const handleCreatePractice = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedCalendarTeam || !auth.user || savingPractice) return;
+    const backdateWarning = getScheduleBackdateWarning('practice', practiceForm.startDate);
+    if (backdateWarning && practiceBackdateWarning?.key !== backdateWarning.key) {
+      setPracticeBackdateWarning(backdateWarning);
+      return;
+    }
     setSavingPractice(true);
     setPracticeFormError(null);
     onStatusMessage(null);
@@ -397,6 +419,8 @@ export function ScheduleStaffTools({
     try {
       await createScheduledPracticeForApp(selectedCalendarTeam.teamId, practiceForm, auth.user);
       setPracticeForm(getDefaultSchedulePracticeForm());
+      setPracticeWeekdaysEdited(false);
+      setPracticeBackdateWarning(null);
       await onRefresh();
       onStatusMessage(practiceForm.recurrence?.isRecurring ? 'Recurring practice series created and schedule refreshed.' : 'Practice created and schedule refreshed.');
       timer.end({ refreshed: true });
@@ -506,6 +530,11 @@ function getDefaultScheduleTournamentForm(): ScheduleTournamentCreateFormInput {
   };
 }
 
+function ScheduleBackdateWarningNotice({ warning }: { warning: ScheduleBackdateWarning | null }) {
+  if (!warning) return null;
+  return <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-800">{warning.message}</div>;
+}
+
 function isValidScheduleDate(value: Date | string | number | null | undefined) {
   const date = value instanceof Date ? value : new Date(value || '');
   return !Number.isNaN(date.getTime());
@@ -567,23 +596,46 @@ function ScheduleRequiredHint() {
   return <span className="ml-1 text-rose-600" aria-hidden="true">*</span>;
 }
 
+function getPracticeStartWeekday(startDate: Date): string[] {
+  const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+  return Number.isNaN(startDate.getTime()) ? [] : [dayCodes[startDate.getDay()]];
+}
+
 function getDefaultSchedulePracticeForm(): SchedulePracticeFormInput {
   const startDate = new Date();
   startDate.setDate(startDate.getDate() + 1);
   startDate.setHours(18, 0, 0, 0);
   const endDate = new Date(startDate.getTime() + 90 * 60000);
-  const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
   return {
     title: 'Practice',
     startDate,
     endDate,
     location: '',
     notes: '',
-    recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: [dayCodes[startDate.getDay()]], endType: 'never', countValue: 10 }
+    recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: getPracticeStartWeekday(startDate), endType: 'never', countValue: 10 }
   };
 }
 
-function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, saving, error, configError, onStartUsing, onChange, onSubmit }: { teamName: string; form: ScheduleGameFormInput; configs: ScheduleStatTrackerConfigOption[]; configsLoading: boolean; saving: boolean; error: string | null; configError: string | null; onStartUsing?: () => void; onChange: (form: ScheduleGameFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+function ScheduleLocationField({ value, onChange, label }: {
+  value?: string | null;
+  onChange: (value: string) => void;
+  label?: string;
+}) {
+  const hintId = useId();
+  const showHint = value?.trim() && !looksLikeVenueLocation(value);
+  return (
+    <div>
+      <label className="text-xs font-bold uppercase tracking-wide text-gray-600">
+        Location
+        <input className="auth-input mt-1" aria-label={label} aria-describedby={showHint ? hintId : undefined}
+          value={value || ''} onChange={(event) => onChange(event.target.value)} />
+      </label>
+      {showHint ? <p id={hintId} className="mt-1 text-xs text-gray-600">Add a venue or street address to show Directions and Forecast. You can still save this location.</p> : null}
+    </div>
+  );
+}
+
+function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, saving, error, backdateWarning = null, configError, onStartUsing, onChange, onSubmit }: { teamName: string; form: ScheduleGameFormInput; configs: ScheduleStatTrackerConfigOption[]; configsLoading: boolean; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; configError: string | null; onStartUsing?: () => void; onChange: (form: ScheduleGameFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const updateField = (field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => onChange({ ...form, [field]: value });
   return (
     <section className="app-card p-3 sm:p-4" aria-label="Create game" onFocusCapture={onStartUsing}>
@@ -592,7 +644,7 @@ function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, savi
       <form className="mt-3 space-y-3" onSubmit={onSubmit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<input className="auth-input mt-1" value={form.opponent} onChange={(event) => updateField('opponent', event.target.value)} /></label>
-          <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(event) => updateField('location', event.target.value)} /></label>
+          <ScheduleLocationField value={form.location} onChange={(value) => updateField('location', value)} />
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(event) => updateField('startDate', new Date(event.target.value))} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(event) => updateField('endDate', event.target.value ? new Date(event.target.value) : null)} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(event) => updateField('arrivalTime', event.target.value ? new Date(event.target.value) : null)} /></label>
@@ -602,7 +654,8 @@ function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, savi
         </div>
         <label className="flex items-center gap-2 text-sm font-black text-gray-800"><input type="checkbox" checked={form.countsTowardSeasonRecord !== false} onChange={(event) => updateField('countsTowardSeasonRecord', event.target.checked)} /> Counts toward season record</label>
         <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(event) => updateField('notes', event.target.value)} /></label>
-        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating game' : 'Create game'}</button>
+        <ScheduleBackdateWarningNotice warning={backdateWarning} />
+        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating game' : backdateWarning ? 'Create game anyway' : 'Create game'}</button>
         {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
         {error ? <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold text-rose-700">{error}</div> : null}
       </form>
@@ -689,7 +742,7 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
                 </div>
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Opponent<ScheduleRequiredHint /><input aria-label={`Game ${gameNumber} opponent`} className={getScheduleInputClassName(Boolean(gameErrors.opponent))} aria-invalid={Boolean(gameErrors.opponent)} required value={game.opponent} onChange={(event) => updateGame(gameIndex, 'opponent', event.target.value)} /><ScheduleFieldError message={gameErrors.opponent} /></label>
-                  <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input aria-label={`Game ${gameNumber} location`} className="auth-input mt-1" value={game.location || ''} onChange={(event) => updateGame(gameIndex, 'location', event.target.value)} /></label>
+                  <ScheduleLocationField label={`Game ${gameNumber} location`} value={game.location} onChange={(value) => updateGame(gameIndex, 'location', value)} />
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<ScheduleRequiredHint /><input aria-label={`Game ${gameNumber} starts`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.startDate))} aria-invalid={Boolean(gameErrors.startDate)} required value={toDatetimeLocalInputValue(game.startDate)} onChange={(event) => updateGame(gameIndex, 'startDate', new Date(event.target.value))} /><ScheduleFieldError message={gameErrors.startDate} /></label>
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<ScheduleRequiredHint /><input aria-label={`Game ${gameNumber} ends`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.endDate))} aria-invalid={Boolean(gameErrors.endDate)} required value={toDatetimeLocalInputValue(game.endDate)} onChange={(event) => updateGame(gameIndex, 'endDate', event.target.value ? new Date(event.target.value) : null)} /><ScheduleFieldError message={gameErrors.endDate} /></label>
                   <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input aria-label={`Game ${gameNumber} arrival`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.arrivalTime))} aria-invalid={Boolean(gameErrors.arrivalTime)} value={toDatetimeLocalInputValue(game.arrivalTime)} onChange={(event) => updateGame(gameIndex, 'arrivalTime', event.target.value ? new Date(event.target.value) : null)} /><ScheduleFieldError message={gameErrors.arrivalTime} /></label>
@@ -713,7 +766,9 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
   );
 }
 
-function SchedulePracticeCreatePanel({ teamName, form, saving, error, onChange, onSubmit }: { teamName: string; form: SchedulePracticeFormInput; saving: boolean; error: string | null; onChange: (form: SchedulePracticeFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+type PracticeCreateChange = (form: SchedulePracticeFormInput, weekdaysEdited?: boolean) => void;
+
+function SchedulePracticeCreatePanel({ teamName, form, saving, error, backdateWarning = null, onChange, onSubmit }: { teamName: string; form: SchedulePracticeFormInput; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; onChange: PracticeCreateChange; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const updateField = (field: keyof SchedulePracticeFormInput, value: string | Date | PracticeRecurrenceFormInput) => onChange({ ...form, [field]: value });
   return (
     <section className="app-card p-3 sm:p-4" aria-label="Create practice">
@@ -722,22 +777,23 @@ function SchedulePracticeCreatePanel({ teamName, form, saving, error, onChange, 
       <form className="mt-3 space-y-3" onSubmit={onSubmit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Title<input className="auth-input mt-1" value={form.title} onChange={(event) => updateField('title', event.target.value)} /></label>
-          <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Location<input className="auth-input mt-1" value={form.location || ''} onChange={(event) => updateField('location', event.target.value)} /></label>
+          <ScheduleLocationField value={form.location} onChange={(value) => updateField('location', value)} />
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Starts<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.startDate)} onChange={(event) => updateField('startDate', new Date(event.target.value))} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(event) => updateField('endDate', new Date(event.target.value))} /></label>
         </div>
         <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(event) => updateField('notes', event.target.value)} /></label>
         <PracticeRecurrenceFields form={form} onChange={onChange} />
-        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating practice' : 'Create practice'}</button>
+        <ScheduleBackdateWarningNotice warning={backdateWarning} />
+        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating practice' : backdateWarning ? 'Create practice anyway' : 'Create practice'}</button>
         {error ? <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold text-rose-700">{error}</div> : null}
       </form>
     </section>
   );
 }
 
-function PracticeRecurrenceFields({ form, onChange }: { form: SchedulePracticeFormInput; onChange: (form: SchedulePracticeFormInput) => void }) {
+function PracticeRecurrenceFields({ form, onChange }: { form: SchedulePracticeFormInput; onChange: PracticeCreateChange }) {
   const recurrence = form.recurrence || { isRecurring: false, freq: 'weekly', interval: 1, byDays: [], endType: 'never', countValue: 10 };
-  const setRecurrence = (next: Partial<PracticeRecurrenceFormInput>) => onChange({ ...form, recurrence: { ...recurrence, ...next } });
+  const setRecurrence = (next: Partial<PracticeRecurrenceFormInput>) => onChange({ ...form, recurrence: { ...recurrence, ...next } }, next.byDays !== undefined);
   const byDays = new Set(recurrence.byDays || []);
   const days = [['MO', 'Mon'], ['TU', 'Tue'], ['WE', 'Wed'], ['TH', 'Thu'], ['FR', 'Fri'], ['SA', 'Sat'], ['SU', 'Sun']];
   return (

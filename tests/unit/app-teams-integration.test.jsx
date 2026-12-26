@@ -15,6 +15,12 @@ const publicActionMocks = vi.hoisted(() => ({
 
 vi.mock('../../apps/app/src/lib/homeService.ts', () => homeMocks);
 vi.mock('../../apps/app/src/lib/publicActions.ts', () => publicActionMocks);
+vi.mock('../../apps/app/src/lib/teamDetailService.ts', () => ({
+    loadTeamRosterCount: async () => 6
+}));
+vi.mock('../../apps/app/src/lib/scheduleService.ts', () => ({
+    loadTeamUpcomingCount: async () => 3
+}));
 
 import { Teams } from '../../apps/app/src/pages/Teams.tsx';
 
@@ -114,6 +120,17 @@ function linkByAriaLabel(container, label) {
         throw new Error(`Link not found: ${label}. Available links: ${labels.join(', ')}`);
     }
     return link;
+}
+
+async function expectSelectedTeamDescription(container) {
+    await waitForText(container, '6 players');
+    await waitForText(container, '3 upcoming');
+    const link = linkByAriaLabel(container, 'Open Staff Wolves');
+    const ids = link.getAttribute('aria-describedby').split(/\s+/);
+    expect(ids[0]).toBe('selected-team-team-staff');
+    expect(ids.map((id) => document.getElementById(id)?.textContent.trim())).toEqual([
+        'Currently selected team', '6 players', '3 upcoming'
+    ]);
 }
 
 async function clickLink(container, text) {
@@ -236,7 +253,7 @@ describe('React app Teams page', () => {
         expect(hrefs).not.toContain('/teams/team-staff/fees');
         expect(hrefs).not.toContain('https://allplays.ai/team-fees.html#teamId=team-staff');
         expect(container.textContent).not.toContain('Team drills');
-        expect(linkByAriaLabel(container, 'Open Staff Wolves').getAttribute('aria-describedby')).toBe('selected-team-team-staff');
+        await expectSelectedTeamDescription(container);
         expect(container.textContent).toContain('Currently selected team');
     });
 
@@ -525,6 +542,6 @@ describe('React app Teams page', () => {
         await waitForText(container, '2 teams ready');
         expect(container.textContent).toContain('Choose a team');
         expect(container.querySelector('[data-testid="team-hub"]')).toBeNull();
-        expect(linkByAriaLabel(container, 'Open Staff Wolves').getAttribute('aria-describedby')).toBe('selected-team-team-staff');
+        await expectSelectedTeamDescription(container);
     });
 });

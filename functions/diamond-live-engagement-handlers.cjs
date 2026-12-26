@@ -486,6 +486,7 @@ function hasAuthorizedGameAccess({
     access = resolveDelegatedAccess({
       uid: caller.uid,
       email: caller.email,
+      emailVerified: caller.authUser?.emailVerified === true,
       user: user || {},
       teamId,
       team,

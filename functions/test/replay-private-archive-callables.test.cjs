@@ -1960,6 +1960,50 @@ test('playback joins an exact shared-game child archive and fails closed on mark
   );
 });
 
+test('replay timing resolves a shared-game synthetic id to the shared document (#5546)', async () => {
+  const sharedPath = 'organizations/org-1/sharedGames/shared-1';
+  const syntheticId = `shared_${encodeURIComponent(sharedPath)}`;
+  const revision = 'r:11111111-1111-4111-8111-111111111111';
+  const { callables, firestore } = loadCallables({
+    'teams/team-1': { isPublic: true, active: true },
+    'teams/team-9': { isPublic: true, active: true },
+    [sharedPath]: {
+      type: 'game', status: 'completed', visibility: 'public', homeTeamId: 'team-1', awayTeamId: 'team-2',
+      hasRecordedReplay: true, replayArchiveRevision: revision
+    },
+    [`${sharedPath}/privateReplay/archive`]: readyArchive(revision)
+  });
+  const originalFetch = globalThis.fetch;
+  const originalKey = process.env.YOUTUBE_DATA_API_KEY;
+  const requested = [];
+  globalThis.fetch = async (url) => {
+    requested.push(new URL(url).searchParams.get('id'));
+    return { ok: true, json: async () => ({ items: [{
+      id: 'abcdefghijk',
+      liveStreamingDetails: { actualStartTime: '2026-12-19T14:16:20Z', actualEndTime: '2026-12-19T15:46:20Z' },
+      contentDetails: { duration: 'PT1H30M' }
+    }] }) };
+  };
+  process.env.YOUTUBE_DATA_API_KEY = 'test-key';
+  try {
+    const result = await callables.syncGameReplayTiming({ teamId: 'team-1', gameId: syntheticId }, {});
+    assert.equal(result.state, 'ready');
+    assert.equal(result.replayTiming.status, 'ready');
+    assert.deepEqual(requested, ['abcdefghijk']);
+    assert.equal(firestore.snapshot(sharedPath).replayTiming.status, 'ready');
+    assert.equal(JSON.stringify(firestore.snapshot(sharedPath).replayTiming).includes('abcdefghijk'), false);
+    // A team the shared game does not involve cannot reach it.
+    await assert.rejects(
+      callables.syncGameReplayTiming({ teamId: 'team-9', gameId: syntheticId }, {}),
+      (error) => error.code === 'not-found'
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.YOUTUBE_DATA_API_KEY;
+    else process.env.YOUTUBE_DATA_API_KEY = originalKey;
+  }
+});
+
 test('shared playback preserves owner access for an ownerId-less legacy team', async () => {
   const sharedPath = 'organizations/org-1/sharedGames/shared-1';
   const syntheticId = `shared_${encodeURIComponent(sharedPath)}`;

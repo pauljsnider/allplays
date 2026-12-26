@@ -25,11 +25,24 @@ import {
     listTeamRegistrationReviewsPage,
     normalizeRegistrationForm,
     normalizeRegistrationStatus,
-    rejectTeamRegistration
+    rejectTeamRegistration,
+    runTransaction,
+    serverTimestamp
 } from './adapters/legacyParentTools';
 import { formatCurrencyFromCents as formatCurrency } from './money';
+import { hydrateParentAccessUser } from './profileService';
 import { requireTrustedStripeCheckoutUrl } from './stripeCheckoutUrl';
 import type { AuthUser } from './types';
+
+export const VOLUNTEER_SCREENING_STATUSES = ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'] as const;
+export type VolunteerScreeningStatus = typeof VOLUNTEER_SCREENING_STATUSES[number];
+
+export function normalizeVolunteerScreeningStatus(value: unknown): VolunteerScreeningStatus {
+    const normalized = compactString(value || 'pending').toLowerCase().replace(/[ _]+/g, '-');
+    return (VOLUNTEER_SCREENING_STATUSES as readonly string[]).includes(normalized)
+        ? normalized as VolunteerScreeningStatus
+        : 'pending';
+}
 
 const legacyOrigin = 'https://allplays.ai';
 
@@ -134,6 +147,13 @@ export type TeamRegistrationReviewCard = Record<string, any> & {
     waiverAccepted: boolean;
     linkedPlayerId: string;
     decisionNote: string;
+    screeningRequired?: boolean;
+    screeningProvider?: string;
+    screeningStatus?: VolunteerScreeningStatus | '';
+    screeningProviderReference?: string;
+    screeningUpdatedAt?: unknown;
+    screeningUpdatedBy?: string;
+    screeningUpdatedByName?: string;
 };
 
 export type TeamRegistrationQueueModel = {
@@ -144,7 +164,8 @@ export type TeamRegistrationQueueModel = {
 };
 
 export async function loadParentRegistrations(user: AuthUser | null): Promise<ParentRegistrationCard[]> {
-    const teamIds = getLinkedTeamIds(user);
+    const accessUser = (await hydrateParentAccessUser(user)) || user;
+    const teamIds = getLinkedTeamIds(accessUser);
     const cards = await Promise.all(teamIds.map(async (teamId) => {
         const [team, forms] = await Promise.all([
             Promise.resolve(getTeam(teamId)).catch(() => null),
@@ -282,6 +303,73 @@ export async function acceptTeamRegistrationOfferForApp(
     return acceptTeamRegistrationOffer(teamId, formId, registrationId, decisionNote);
 }
 
+export async function updateRegistrationScreeningForApp(
+    user: AuthUser | null,
+    teamId: string,
+    formId: string,
+    registrationId: string,
+    options: {
+        status: string;
+        providerReference?: string;
+        original: { status: VolunteerScreeningStatus; providerReference: string; updatedAt: unknown };
+    }
+): Promise<{ screeningStatus: VolunteerScreeningStatus; screeningProviderReference: string }> {
+    const registrationRef = getScreeningRegistrationRef(user, teamId, formId, registrationId);
+    const screeningStatus = normalizeVolunteerScreeningStatus(options?.status);
+    const screeningProviderReference = compactString(options?.providerReference);
+    await runTransaction(db, async (transaction: any) => {
+        const snapshot = await transaction.get(registrationRef);
+        const current = snapshot.exists() ? toVolunteerScreeningFields(snapshot.data()) : null;
+        const { original } = options;
+        if (!current?.screeningRequired
+            || current.screeningStatus !== original.status
+            || current.screeningProviderReference !== original.providerReference
+            || !sameScreeningTimestamp(current.screeningUpdatedAt, original.updatedAt)) {
+            throw new Error('Volunteer screening changed since you opened this application. Use Refresh to review the latest details before saving.');
+        }
+        transaction.update(registrationRef, {
+            screeningStatus,
+            screeningProviderReference,
+            screeningUpdatedAt: serverTimestamp(),
+            screeningUpdatedBy: compactString(user?.uid),
+            screeningUpdatedByName: compactString(user?.displayName || user?.email) || 'Admin',
+            updatedAt: serverTimestamp()
+        });
+    });
+    return { screeningStatus, screeningProviderReference };
+}
+
+function sameScreeningTimestamp(current: unknown, original: unknown): boolean {
+    if (current === original) return true;
+    // Firestore reads return distinct Timestamp instances for the same stored value.
+    return current !== null && typeof current === 'object'
+        && original !== null && typeof original === 'object'
+        && 'isEqual' in current && typeof current.isEqual === 'function'
+        && current.isEqual(original);
+}
+
+function getScreeningRegistrationRef(user: AuthUser | null, teamId: string, formId: string, registrationId: string) {
+    const [safeTeamId, safeFormId, safeRegistrationId] = [teamId, formId, registrationId].map(compactString);
+    if (![safeTeamId, safeFormId, safeRegistrationId].every((id) => id && !id.includes('/') && id !== '.' && id !== '..')) {
+        throw new Error('Valid team, form, and registration IDs are required.');
+    }
+    if (!compactString(user?.uid) || !canManageTeamRegistrations(user, safeTeamId)) {
+        throw new Error('Admin access is required to update volunteer screening.');
+    }
+    return doc(db, 'teams', safeTeamId, 'registrationForms', safeFormId, 'registrations', safeRegistrationId);
+}
+
+export async function loadRegistrationScreeningForApp(
+    user: AuthUser | null,
+    teamId: string,
+    formId: string,
+    registrationId: string
+) {
+    const snapshot = await getDoc(getScreeningRegistrationRef(user, teamId, formId, registrationId));
+    if (!snapshot.exists()) throw new Error('Registration not found.');
+    return toVolunteerScreeningFields(snapshot.data());
+}
+
 export async function loadParentRegistrationDetail(
     user: AuthUser | null,
     teamId: string,
@@ -290,7 +378,8 @@ export async function loadParentRegistrationDetail(
     if (!user?.uid || !teamId || !formId) {
         throw new Error('Team and form are required.');
     }
-    if (!getLinkedTeamIds(user).includes(teamId)) {
+    const accessUser = (await hydrateParentAccessUser(user)) || user;
+    if (!getLinkedTeamIds(accessUser).includes(teamId)) {
         throw new Error('Registration is not linked to your family.');
     }
     return loadRegistrationDetailModel(teamId, formId);
@@ -527,7 +616,21 @@ function toTeamRegistrationReviewCard(review: any): TeamRegistrationReviewCard {
             ?? review?.waiver?.accepted
         ),
         linkedPlayerId: compactString(review?.linkedPlayerId),
-        decisionNote: compactString(review?.decisionNote)
+        decisionNote: compactString(review?.decisionNote),
+        ...toVolunteerScreeningFields(review)
+    };
+}
+
+function toVolunteerScreeningFields(review: any) {
+    const required = review?.screeningRequired === true;
+    return {
+        screeningRequired: required,
+        screeningProvider: required ? compactString(review?.screeningProvider) : '',
+        screeningStatus: required ? normalizeVolunteerScreeningStatus(review?.screeningStatus) : '' as const,
+        screeningProviderReference: required ? compactString(review?.screeningProviderReference) : '',
+        screeningUpdatedAt: required ? (review?.screeningUpdatedAt ?? null) : null,
+        screeningUpdatedBy: required ? compactString(review?.screeningUpdatedBy) : '',
+        screeningUpdatedByName: required ? compactString(review?.screeningUpdatedByName) : ''
     };
 }
 

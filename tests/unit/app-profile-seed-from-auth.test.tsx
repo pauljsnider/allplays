@@ -206,7 +206,7 @@ describe('Profile seed from auth.profile', () => {
             profile: {
                 fullName: 'Test User',
                 phone: '',
-                photoUrl: 'https://example.test/profile.png',
+                photoUrl: 'https://allplays.ai/profile.png',
                 email: 'test@example.com'
             }
         });
@@ -220,7 +220,7 @@ describe('Profile seed from auth.profile', () => {
         // Wait for the loading spinner to disappear and photo to appear
         await waitFor(() => {
             const img = container.querySelector('img') as HTMLImageElement | null;
-            expect(img?.getAttribute('src')).toBe('https://example.test/profile.png');
+            expect(img?.getAttribute('src')).toBe('https://allplays.ai/profile.png');
         });
 
         expect(profileServiceMocks.loadProfileDocument).not.toHaveBeenCalled();

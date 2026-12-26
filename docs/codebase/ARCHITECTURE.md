@@ -41,6 +41,10 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+The public live overlay treats displayed times of six hours or more as
+unavailable without changing clock anchors or shared clock calculations.
+The ceiling only affects the live scoreboard, not completed games, demo, or replay.
+
 Firebase Auth, Firestore, and scheduled Functions provide event-driven
 background work for notifications, email, cleanup, and synchronization. No
 independent application message queue or worker service was found.
@@ -69,7 +73,7 @@ it must not become an application-data bypass.
 | React legacy adapters | Compatibility translation | A second independent source of business truth | `apps/app/src/lib/adapters/` |
 | Firebase rules | Authorization and write validation | Presentation policy | `firestore.rules`, `storage.rules` |
 | Firebase Functions | Privileged triggers, email, payments, external services | Browser-only UI state | `functions/index.js` |
-| MCP service | Read-only user-scoped tools and OAuth grants | Service-credentialed app reads | `services/chatgpt-mcp/src/` |
+| MCP service | User-scoped read tools, app-confirmed write-review requests, and OAuth grants | Service-credentialed app reads or direct in-chat mutations | `services/chatgpt-mcp/src/`, `WRITE_WORKFLOWS.md` |
 | Staging scripts | Reproducible static/deploy artifacts | Production credential acquisition | `scripts/stage-pages-bundle.mjs` |
 | Trusted deploy jobs | Artifact verification, OIDC, exact-target deploy | Execution of untrusted PR code | Trusted workflow files |
 
@@ -86,6 +90,10 @@ it must not become an application-data bypass.
 | Stable aggregate CI job | `mobile-build.yml`, `preview-smoke.yml` | Give branch protection one context despite path-filtered subjobs |
 | Build-then-trust handoff | preview and production workflow pairs | Keep PR code credential-free and bind deployment to verified input |
 | Exact-head controller handoff | `docs/landing-process.md`, `AGENTS.md` | Prevent concurrent producer/remediator/merger writes |
+
+Private web team-detail recovery verifies the current Firebase session and exact team, then reads every roster page before building the model. Recovery reads and hydrated contacts bypass the shared team-detail caches.
+
+My Teams computes card totals separately from family summaries: only complete current roster and schedule reads can publish numbers, and those numbers are scoped to the current viewer and chooser load.
 
 ## 5) Deployment and Trust Flow
 

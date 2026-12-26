@@ -16,27 +16,8 @@
   <meta name="robots" content="noindex,nofollow">
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Calendar - ALL PLAYS</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eef2ff',
-                            100: '#e0e7ff',
-                            500: '#6366f1',
-                            600: '#4f46e5',
-                            700: '#4338ca',
-                            800: '#3730a3',
-                            900: '#312e81'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
     <style>
         .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); }
         .cal-cell { min-height: 90px; border: 1px solid #e5e7eb; padding: 4px; position: relative; }
@@ -184,15 +165,15 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { getUserTeamsWithAccess, getParentTeams, getGames, getTeam, getTrackedCalendarEventUids, getUserProfile, submitRsvp, submitRsvpForPlayer, getMyRsvp, getMyRsvps, getRsvpSummaries, getRsvps } from './js/db.js?v=4433217';
-        import { renderHeader, renderFooter, escapeHtml, formatDate, formatTime, fetchAndParseCalendar, expandRecurrence, buildGlobalCalendarIcsEvent, isTrackedCalendarEvent } from './js/utils.js?v=443393';
+        import { getUserTeamsWithAccess, getParentTeams, getGames, getTeam, getTrackedCalendarEventUids, getUserProfile, submitRsvp, submitRsvpForPlayer, getMyRsvp, getMyRsvps, getRsvpSummaries, getRsvps } from './js/db.js?v=4433222';
+        import { renderHeader, renderFooter, escapeHtml, formatDate, formatTime, fetchAndParseCalendar, expandRecurrence, buildGlobalCalendarIcsEvent, isTrackedCalendarEvent } from './js/utils.js?v=443398';
         import { mergeGlobalCalendarIcsEvents } from './js/calendar-ics-sync.js?v=1';
-        import { requireAuth, checkAuth } from './js/auth.js?v=4433222';
+        import { requireAuth, checkAuth } from './js/auth.js?v=4433227';
         import { buildLinkedPlayersByTeam, resolveCalendarRsvpSubmission } from './js/calendar-rsvp.js?v=1';
         import { applyRsvpHydration } from './js/rsvp-hydration.js?v=1';
         import { buildAvailabilityNoteRows, canViewAvailabilityNotes, formatAvailabilityCutoff, isAvailabilityLocked, normalizeAvailabilityPreferences } from './js/availability-preferences.js?v=1';
         import { getDefaultSchedulePrintOptions, printSchedule, promptSchedulePrintOptions } from './js/schedule-print.js?v=2';
-        import { addCalendarLoadedRange, createLatestCalendarRangeLoader, getMissingCalendarLoadRanges } from './js/calendar-load-window.js?v=2';
+        import { addCalendarLoadedRange, createLatestCalendarRangeLoader, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY, getMissingCalendarLoadRanges, mapWithConcurrency } from './js/calendar-load-window.js?v=4';
         import { fetchLegacyCalendarFeed } from './js/calendar-feed-loading.js?v=1';
         import { functions, httpsCallable } from './js/firebase.js?v=4433197';
 
@@ -689,7 +670,7 @@
 
         const loadCalendarRange = createLatestCalendarRangeLoader(async (requestedRange) => {
                 const isAllHistory = !requestedRange;
-                const loadPromises = calendarTeams.map(async (team) => {
+                await mapWithConcurrency(calendarTeams, async (team) => {
                     const teamId = team.id;
                     if (isAllHistory) {
                         if (fullyLoadedCalendarTeams.has(teamId)) return;
@@ -711,8 +692,7 @@
                             ));
                         });
                     }
-                });
-                await Promise.all(loadPromises);
+                }, DEFAULT_CALENDAR_GAME_LOAD_CONCURRENCY);
                 await Promise.all(calendarTeams.map(async (team) => {
                     const games = [...(calendarGamesByTeam.get(team.id)?.values() || [])];
                     return loadTeamEvents(team, games, (events) => {

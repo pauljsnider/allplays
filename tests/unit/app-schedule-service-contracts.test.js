@@ -29,7 +29,7 @@ const dbMocks = vi.hoisted(() => ({
     getTeams: vi.fn(),
     updateTeam: vi.fn(),
     addGame: vi.fn(),
-    addPractice: vi.fn(),
+    addEvent: vi.fn(),
     cancelOccurrence: vi.fn(),
     getTrackedCalendarEventUids: vi.fn(),
     createRideOffer: vi.fn(),
@@ -143,6 +143,11 @@ const utilsMocks = vi.hoisted(() => ({
 
 const rsvpMocks = vi.hoisted(() => ({
     resolveMyRsvpByChildForGame: vi.fn()
+}));
+
+vi.mock('../../apps/app/src/lib/adapters/parentAccessDb', async (importOriginal) => ({
+  ...await importOriginal(),
+  readParentTeam: (id) => dbMocks.getTeam(id)
 }));
 
 vi.mock('@capacitor/core', () => ({
@@ -618,14 +623,25 @@ describe('React app schedule service contract integration', () => {
         expect(detailSource).toContain('onSourcePartial: () => {');
         expect(detailSource).toContain('return { children, events, isPartial: sourcePartial };');
         expect(detailSource).toContain('events = teamEvents.filter((event) => event.id === requestedEventId);');
-        expect(scheduleServiceSource).toContain('const breakdown = buildGameDayRsvpBreakdown({');
-        expect(scheduleServiceSource).toContain('(breakdown.grouped.going || [])');
+    });
+
+    it('uses the shared RSVP breakdown for staff lineup preview and save while keeping auto-fill Going-only', () => {
+        const rosterSource = getScheduleServiceSlice('function buildLineupPlayersWithRsvpStatus', 'function hasLineupAssignments');
+        const previewSource = getScheduleServiceSlice('export async function loadAutoFilledLineupDraftPreviewForApp', 'export async function saveScheduledGameLineupDraftForApp');
+
+        expect(rosterSource).toContain('const breakdown = buildGameDayRsvpBreakdown({');
+        expect(rosterSource).toContain("['not_responded', 'not_going', 'maybe', 'going']");
+        expect(rosterSource).toContain('breakdown.grouped[status]');
+        expect(rosterSource).toContain("availablePlayers.filter((player) => player.rsvpStatus === 'going')");
+        expect(previewSource).toContain('buildLineupPlayersWithRsvpStatus(players, rsvps)');
+        expect(scheduleServiceSource.split('buildLineupPlayersWithRsvpStatus(players, rsvps)')).toHaveLength(3);
+        expect(scheduleServiceSource).toContain('buildAutoFilledLineupDraft({ formationId, goingPlayers, previousGamePlan:');
     });
 
     it('loads parent schedule data through existing site contracts without duplicating schemas', async () => {
         const result = await loadParentSchedule(user());
 
-        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1');
+        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1', { verifyParentAccess: true });
         expect(dbMocks.getTeam).toHaveBeenCalledWith('team-1');
         expect(dbMocks.getGames).toHaveBeenCalledWith('team-1', {
             startDate: expect.any(Date)
@@ -746,7 +762,7 @@ describe('React app schedule service contract integration', () => {
 
         const result = await loadParentPlayerSchedule(user(), { teamId: 'team-1', playerId: 'player-1' });
 
-        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1');
+        expect(profileMocks.loadProfileDocument).toHaveBeenCalledWith('user-1', { verifyParentAccess: true });
         expect(dbMocks.getTeams).not.toHaveBeenCalled();
         expect(dbMocks.getTeam).toHaveBeenCalledWith('team-1');
         expect(dbMocks.getGames).toHaveBeenCalledTimes(2);
@@ -918,7 +934,9 @@ describe('React app schedule service contract integration', () => {
         expect(result.events[0]).toMatchObject({
             id: 'game-1',
             childId: 'staff-team-team-1',
-            childName: 'Team schedule',
+            childName: 'Bears',
+            isStaffTeamScope: true,
+            isLinkedParentChild: false,
             teamNotificationEmail: 'team-notify@example.com'
         });
     });
@@ -1128,7 +1146,7 @@ describe('React app schedule service contract integration', () => {
             adminEmails: []
         });
         dbMocks.addGame.mockResolvedValue('game-new');
-        dbMocks.addPractice.mockResolvedValue('practice-new');
+        dbMocks.addEvent.mockResolvedValue('practice-new');
         const coach = { uid: 'coach-1', email: 'coach@example.com', displayName: 'Coach' };
 
         await expect(createScheduleImportGame('team-1', {
@@ -1186,9 +1204,11 @@ describe('React app schedule service contract integration', () => {
             }
         }, coach)).resolves.toBe('practice-new');
 
-        expect(dbMocks.addPractice).toHaveBeenCalledWith('team-1', expect.objectContaining({
+        expect(dbMocks.addEvent).toHaveBeenCalledWith('team-1', expect.objectContaining({
             type: 'practice',
             title: 'Speed Session',
+            homeScore: null,
+            awayScore: null,
             opponent: null,
             status: 'scheduled',
             createdBy: 'coach-1',
