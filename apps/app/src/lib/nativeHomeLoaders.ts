@@ -10,3 +10,8 @@ export function loadNativeHomeManagedTeams() {
     timeoutMs: 15000
   });
 }
+
+// Chat metadata also includes teams joined solely as a parent.
+export function loadNativeHomeStaffTeams() {
+  return loadManagedTeamsFromNativeCallable({ timeoutMs: 15000 });
+}

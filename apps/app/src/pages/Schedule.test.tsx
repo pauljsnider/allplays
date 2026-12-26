@@ -535,6 +535,45 @@ describe('Schedule', () => {
     }));
   });
 
+  it('bypasses the last complete scope when an explicit refresh discovers an additional team in a partial scope', async () => {
+    const cachedSchedule = buildScopedScheduleResult('team-1', 'Bears', 1);
+    const newTeamSchedule = buildScopedScheduleResult('team-2', 'Vipers', 2);
+    newTeamSchedule.events[0].opponent = 'Vipers opponent';
+    const cachedScope = {
+      profile: {},
+      children: cachedSchedule.children,
+      staffTeams: [],
+      isPartial: false
+    };
+    const partialScope = {
+      ...cachedScope,
+      children: [...cachedScope.children, ...newTeamSchedule.children],
+      isPartial: true
+    };
+    scheduleServiceMocks.loadParentScheduleScope
+      .mockResolvedValueOnce(cachedScope)
+      .mockResolvedValueOnce(partialScope);
+    scheduleServiceMocks.loadParentSchedule
+      .mockResolvedValueOnce(cachedSchedule)
+      .mockImplementationOnce(async (_user, options) => {
+        // Model the schedule service's cached scope fallback when scope is omitted.
+        return options.force && !options.parentScope
+          ? { children: partialScope.children, events: [...cachedSchedule.events, ...newTeamSchedule.events] }
+          : cachedSchedule;
+      });
+
+    renderSchedule();
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh schedule' }));
+
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: true });
+    const refreshOptions = scheduleServiceMocks.loadParentSchedule.mock.calls[1][1];
+    expect(refreshOptions.force).toBe(true);
+    expect(refreshOptions).not.toHaveProperty('parentScope');
+    expect((await screen.findAllByText(/Vipers opponent/)).length).toBeGreaterThan(0);
+  });
+
   it('progressively applies RSVP hydration after the fast schedule shell loads', async () => {
     const hydratedEvent = buildScheduleEvent(1);
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
@@ -3551,5 +3590,65 @@ describe('Schedule', () => {
 
     expect((await screen.findAllByRole('option', { name: 'Basketball Standard' })).length).toBeGreaterThan(0);
     expect(screen.getByLabelText('Tracker config')).not.toBeDisabled();
+  });
+
+  it('refreshes events on entry and quick resume without forcing staff discovery until explicit refresh', async () => {
+    const cachedSummary = {
+      children: [],
+      events: [],
+      staffTeams: [{ teamId: 'team-1', teamName: 'Bears' }]
+    };
+    appDataCacheMocks.getCachedAppData.mockReturnValue(cachedSummary as any);
+    appDataCacheMocks.loadCachedAppData.mockImplementation(async (_key, loader, options) => (
+      options?.force ? loader() : cachedSummary
+    ));
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValue(cachedSummary);
+
+    renderSchedule('/schedule?scope=staff');
+
+    await waitFor(() => {
+      expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(1);
+    });
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: false });
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1));
+    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenLastCalledWith(auth.user, expect.objectContaining({ force: false }));
+
+    // Foreground resume refreshes events even within the staff cache TTL.
+    const resumeAt = Date.now() + 10_000;
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(resumeAt);
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+
+    await waitFor(() => {
+      expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(2);
+    });
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: false });
+    expect(appDataCacheMocks.loadCachedAppData).toHaveBeenLastCalledWith(
+      'parent-schedule:test-user',
+      expect.any(Function),
+      expect.objectContaining({ force: true })
+    );
+    await waitFor(() => expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2));
+    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenLastCalledWith(auth.user, expect.objectContaining({ force: false }));
+
+    // Explicit Refresh schedule forces both staff discovery and event reads.
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh schedule' }));
+
+    await waitFor(() => {
+      expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenCalledTimes(3);
+      expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(3);
+    });
+    expect(scheduleServiceMocks.loadParentScheduleScope).toHaveBeenLastCalledWith(auth.user, { force: true });
+    expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenLastCalledWith(auth.user, expect.objectContaining({ force: true }));
+    expect(appDataCacheMocks.loadCachedAppData).toHaveBeenLastCalledWith(
+      'parent-schedule:test-user',
+      expect.any(Function),
+      expect.objectContaining({ force: true })
+    );
   });
 });

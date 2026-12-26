@@ -27,7 +27,7 @@ describe('Schedule async operation contract', () => {
         expect(refreshScheduleSource).toContain('() => loadCachedAppData(');
         expect(refreshScheduleSource).toContain('const parentScope = await parentScopePromise;');
         expect(refreshScheduleSource).toContain('return loadParentSchedule(auth.user, {');
-        expect(refreshScheduleSource).toContain('...(parentScope && parentScope.isPartial !== true ? { parentScope } : {})');
+        expect(refreshScheduleSource).toContain('...(parentScope && parentScope.isPartial !== true && parentScope.staffTeamsPartial !== true ? { parentScope } : {})');
         expect(refreshScheduleSource).toContain('{ ttlMs: scheduleCacheTtlMs, force }');
         expect(refreshScheduleSource).not.toContain('setLoading(');
     });
@@ -45,8 +45,8 @@ describe('Schedule async operation contract', () => {
     });
 
     it('forces entry and immediate resume refresh while preserving the loading state', () => {
-        expect(scheduleSource).toContain('hasStartedInitialScheduleLoadRef.current = true;\n    void refreshSchedule(true);');
-        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid), staleAfterMs: 0 });');
+        expect(scheduleSource).toContain('hasStartedInitialScheduleLoadRef.current = true;\n    void refreshSchedule(true, { forceStaffDiscovery: false });');
+        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(true, { forceStaffDiscovery: false }), { enabled: Boolean(auth.user?.uid), staleAfterMs: 0 });');
         expect(scheduleSource).toContain("recordFirstMeaningfulRender('schedule');");
         expect(scheduleSource).toContain('if (!hasStartedInitialScheduleLoadRef.current || scheduleReadLoading || isInitialScheduleLoad) {');
     });

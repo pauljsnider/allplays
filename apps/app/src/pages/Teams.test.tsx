@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -764,5 +764,76 @@ describe('Teams single-team navigation', () => {
     expect(screen.getByText('Choose a team')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Open Solo Bears' })).toHaveAttribute('href', '/teams/team-solo');
     expect(screen.queryByTestId('team-hub')).toBeNull();
+  });
+
+  it('revalidates My Teams from cache on foreground resume while keeping Refresh and Retry forced', async () => {
+    renderTeamsWithNav();
+
+    await waitFor(() => {
+      expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenCalledTimes(1);
+      expect(homeServiceMocks.loadParentHomeSummary).toHaveBeenCalledTimes(1);
+    });
+    expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenLastCalledWith(
+      auth.user,
+      expect.objectContaining({ force: false })
+    );
+
+    const resumeAt = Date.now() + (6 * 60 * 1000);
+    const dateNow = vi.spyOn(Date, 'now').mockReturnValue(resumeAt);
+    try {
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+    } finally {
+      dateNow.mockRestore();
+    }
+
+    await waitFor(() => {
+      expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenCalledTimes(2);
+      expect(homeServiceMocks.loadParentHomeSummary).toHaveBeenCalledTimes(2);
+    });
+    expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenLastCalledWith(
+      auth.user,
+      expect.objectContaining({ force: false })
+    );
+    expect(homeServiceMocks.loadParentHomeSummary).toHaveBeenLastCalledWith(
+      auth.user,
+      expect.objectContaining({ force: false })
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh teams' }));
+
+    await waitFor(() => {
+      expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenCalledTimes(3);
+      expect(homeServiceMocks.loadParentHomeSummary).toHaveBeenCalledTimes(3);
+    });
+    expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenLastCalledWith(
+      auth.user,
+      expect.objectContaining({ force: true })
+    );
+    expect(homeServiceMocks.loadParentHomeSummary).toHaveBeenLastCalledWith(
+      auth.user,
+      expect.objectContaining({ force: true })
+    );
+  });
+
+  it('forces fresh discovery when Retry team load is clicked after an initial load failure', async () => {
+    homeServiceMocks.loadParentTeamsSummaryBootstrap
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce(makeTeamSummaryBootstrap(singleTeamHome));
+
+    renderTeamsWithNav();
+
+    const retryButton = await screen.findByRole('button', { name: 'Retry team load' });
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenCalledTimes(2);
+    });
+    expect(homeServiceMocks.loadParentTeamsSummaryBootstrap).toHaveBeenLastCalledWith(
+      auth.user,
+      expect.objectContaining({ force: true })
+    );
+    expect(await screen.findByRole('link', { name: 'Open Solo Bears' })).toBeTruthy();
   });
 });

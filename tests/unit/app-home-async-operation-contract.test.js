@@ -61,8 +61,11 @@ describe('Home async operation contract', () => {
         expect(refreshHomeSource).toContain('setSocial(emptySocialHome());');
         expect(refreshHomeSource).toContain("getErrorMessage: (secondaryError) => getHomeSecondaryErrorMessage(toAppServiceError(secondaryError, 'Unable to refresh Home details.'))");
         expect(refreshHomeSource).toContain("const appError = toAppServiceError(secondaryError, 'Unable to refresh Home details.');");
-        expect(refreshHomeSource).toContain('const socialHomePromise = loadSocialHome(user, summary.home)');
-        expect(refreshHomeSource).toContain('? await socialHomePromise');
+        expect(refreshHomeSource).toContain('const socialResult = await loadSocialHome(user, targetHome)');
+        expect(refreshHomeSource).toContain('let socialRequest = loadAndApplySocial(summary.home);');
+        expect(refreshHomeSource.indexOf('let socialRequest = loadAndApplySocial(summary.home);'))
+            .toBeLessThan(refreshHomeSource.indexOf('secondaryLoadPromise = runSecondaryLoad('));
+        expect(refreshHomeSource).toContain('const socialHome = await socialForScope(secondaryHome);');
         expect(refreshHomeSource).toContain('const isCurrentHomeLoad = () => (');
         expect(refreshHomeSource).toContain('currentAuthUserIdRef.current === user.uid');
         expect(refreshHomeSource).toContain('if (!isCurrentHomeLoad()) return;');

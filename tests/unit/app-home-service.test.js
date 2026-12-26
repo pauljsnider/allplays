@@ -500,6 +500,7 @@ describe('React app Home service', () => {
         expect(scheduleMocks.loadParentSchedule).toHaveBeenCalledWith(user, {
             hydrateDetails: false,
             expandStaffPlayers: false,
+            force: true,
             previewParentChildren: true,
             forceStaffDiscovery: true,
             onPartial: expect.any(Function)
@@ -590,6 +591,7 @@ describe('React app Home service', () => {
         expect(scheduleMocks.loadParentSchedule).toHaveBeenCalledWith(user, {
             hydrateDetails: false,
             expandStaffPlayers: false,
+            force: true,
             previewParentChildren: true,
             forceStaffDiscovery: true,
             onPartial: expect.any(Function)

@@ -95,7 +95,7 @@ export function Teams({ auth }: { auth: AuthState }) {
   const refreshing = !loading && (teamSummaryLoading || teamEnrichmentLoading);
   const error = teamSummaryError || teamEnrichmentError || '';
 
-  const loadTeams = async ({ showLoading = false }: { showLoading?: boolean } = {}) => {
+  const loadTeams = async ({ showLoading = false, force }: { showLoading?: boolean; force?: boolean } = {}) => {
     const user = auth.user;
     if (!user) return;
     const loadId = activeLoadIdRef.current + 1;
@@ -145,6 +145,7 @@ export function Teams({ auth }: { auth: AuthState }) {
     clearTeamSummaryError();
     clearTeamEnrichmentError();
     setTeamsLoadError(null);
+    const forceLoad = force ?? !showLoading;
 
     let teamSummaryBootstrap: Awaited<ReturnType<typeof loadParentTeamsSummaryBootstrap>> | null = null;
     let hasStreamedTeams = false;
@@ -159,7 +160,7 @@ export function Teams({ auth }: { auth: AuthState }) {
     const fastHome = await runTeamSummaryLoad(
       async () => {
         teamSummaryBootstrap = await loadParentTeamsSummaryBootstrap(user, {
-          force: !showLoading,
+          force: forceLoad,
           onPartial: (partialHome) => applyTeamSummary(partialHome, true)
         });
         return teamSummaryBootstrap.home;
@@ -186,7 +187,7 @@ export function Teams({ auth }: { auth: AuthState }) {
     const hasFastTeams = fastHome.teams.length > 0;
     await runTeamEnrichmentLoad(
       () => loadParentHomeSummary(user, {
-        force: !showLoading,
+        force: forceLoad,
         scheduleScope: teamSummaryBootstrap?.scheduleScope
       }),
       {
@@ -231,7 +232,9 @@ export function Teams({ auth }: { auth: AuthState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 
-  useRefreshOnResume(() => loadTeams(), { enabled: Boolean(auth.user?.uid) });
+  // Foreground returns revalidate from cache instead of forcing a full reload:
+  // useRefreshOnResume already waits for the 5-minute staleness window.
+  useRefreshOnResume(() => loadTeams({ force: false }), { enabled: Boolean(auth.user?.uid) });
 
   const showBlockingErrorState = !loading && !hasLoadedTeamSummary && !hasLoadedTeamDetails && Boolean(teamsLoadError);
 
@@ -277,7 +280,7 @@ export function Teams({ auth }: { auth: AuthState }) {
           <div className="mt-1 text-xs font-semibold text-gray-500">Pulling team access, linked players, schedule, and chat counts.</div>
         </section>
       ) : showBlockingErrorState && teamsLoadError ? (
-        <TeamsLoadErrorState error={teamsLoadError} onRetry={() => loadTeams({ showLoading: true })} retrying={loading || refreshing} />
+        <TeamsLoadErrorState error={teamsLoadError} onRetry={() => loadTeams({ showLoading: true, force: true })} retrying={loading || refreshing} />
       ) : home.teams.length ? (
         isDesktopWeb ? (
           <div className="teams-web-workbench">
