@@ -236,7 +236,8 @@ describe('awards and certificates workflow wiring', () => {
         const firebaseConfig = readRepoFile('firebase.json');
         const packageJson = readRepoFile('package.json');
 
-        expect(html).toContain('<link rel="stylesheet" href="css/certificates.css?v=5">');
+        expect(html).toContain('<link rel="stylesheet" href="css/certificates.css?v=6">');
+        expect(css).toMatch(/\.cert-studio-shell\.hidden,\s*\.cert-review-shell\.hidden\s*\{\s*display:\s*none;\s*\}/);
         expect(html).toContain('id="cert-setup"');
         expect(html).toContain('id="cert-player-selection"');
         expect(html).toContain('id="cert-review-grid"');

@@ -29,10 +29,10 @@ describe('Firebase Hosting security headers', () => {
         expect(globalCsp).toContain('upgrade-insecure-requests');
     });
 
-    it('preserves Firebase Auth, App Check, AI, analytics, media, and legacy Tailwind dependencies', () => {
+    it('preserves Firebase Auth, App Check, AI, analytics, and media while removing Tailwind CDN script execution', () => {
         expect(globalCsp).toContain("script-src 'self' 'unsafe-inline'");
         expect(globalCsp).not.toContain("'unsafe-eval'");
-        expect(globalCsp).toContain('https://cdn.tailwindcss.com');
+        expect(globalCsp).not.toContain('https://cdn.tailwindcss.com');
         expect(globalCsp).toContain('https://www.gstatic.com');
         expect(globalCsp).toContain('https://www.google.com');
         expect(globalCsp).toContain('https://apis.google.com');
@@ -59,6 +59,7 @@ describe('Firebase Hosting security headers', () => {
         expect(widgetCsp).toContain('https://www.google.com');
         expect(widgetCsp).toContain('https://recaptcha.google.com');
         expect(widgetCsp).toContain('https://*.firebaseapp.com');
+        expect(widgetCsp).not.toContain('https://cdn.tailwindcss.com');
         expect(widgetCsp).not.toContain("'unsafe-eval'");
     });
 
