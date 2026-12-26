@@ -229,7 +229,7 @@
                         </div>
                     </div>
                     <div class="flex items-center">
-                        <input type="checkbox" id="sendEmailCheckbox" checked
+                        <input type="checkbox" id="sendEmailCheckbox"
                             class="h-4 w-4 text-blue-600 border-gray-300 rounded">
                         <label for="sendEmailCheckbox" class="ml-2 text-sm font-medium text-gray-700">Send game summary
                             email</label>
@@ -1252,6 +1252,14 @@ Write the match report now:`;
         const finishBtn = document.getElementById('finish-btn');
         const cancelBtn = document.getElementById('cancel-finish');
         const finishForm = document.getElementById('finish-form');
+        const saveFinishBtn = finishForm.querySelector('button[type="submit"]');
+        let finishSubmissionActive = false;
+
+        function setFinishSubmissionActive(active) {
+            finishSubmissionActive = active;
+            saveFinishBtn.disabled = active;
+            cancelBtn.disabled = active;
+        }
         const aiSummaryButton = document.getElementById('generateAISummary');
         const aiSummaryLoading = document.getElementById('aiSummaryLoading');
         const aiSummaryEnabled = isAISummaryEnabled();
@@ -1263,6 +1271,8 @@ Write the match report now:`;
         });
 
         finishBtn.addEventListener('click', () => {
+            if (finishSubmissionActive) return;
+            document.getElementById('sendEmailCheckbox').checked = false;
             document.getElementById('finalHomeScore').value = homeScore;
             document.getElementById('finalAwayScore').value = awayScore;
 
@@ -1292,15 +1302,18 @@ Write the match report now:`;
         }
 
         cancelBtn.addEventListener('click', () => {
+            if (finishSubmissionActive) return;
             modal.classList.add('hidden');
         });
 
         finishForm.addEventListener('submit', async (e) => {
             e.preventDefault();
+            if (finishSubmissionActive) return;
             const finalHome = parseInt(document.getElementById('finalHomeScore').value);
             const finalAway = parseInt(document.getElementById('finalAwayScore').value);
             const summary = document.getElementById('gameSummary').value;
             const sendEmail = document.getElementById('sendEmailCheckbox').checked;
+            setFinishSubmissionActive(true);
 
             try {
                 const latestGame = await getGame(currentTeamId, currentGameId);
@@ -1357,6 +1370,7 @@ Write the match report now:`;
             } catch (error) {
                 console.error('Error finishing game:', error);
                 alert('Error finishing game: ' + error.message);
+                if (!isFinishing) setFinishSubmissionActive(false);
             }
         });
 
