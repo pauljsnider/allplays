@@ -91,34 +91,69 @@ beforeEach(() => {
 });
 
 describe('React app public URL actions', () => {
-    it('opens public URLs in a new browser context for web builds', async () => {
+    it.each([
+        [' HTTPS://ALLPLAYS.AI/live-game.html?teamId=team-1&gameId=game-1&replay=true ',
+            'https://allplays.ai/live-game.html?teamId=team-1&gameId=game-1&replay=true'],
+        ['http://video.example.test/drill', 'http://video.example.test/drill']
+    ])('opens %s once in an isolated tab without navigating the source', async (input, destination) => {
         const { openPublicUrl } = await loadPublicActions();
-        const open = vi.fn(() => ({ closed: false }));
-        vi.stubGlobal('window', {
-            open,
-            location: { href: '' }
+        const source = { location: { href: 'https://allplays.ai/current' } };
+        const blankDocument = document.implementation.createHTMLDocument();
+        const tab = { opener: source, document: blankDocument, close: vi.fn() };
+        const link = blankDocument.createElement('a');
+        const click = vi.spyOn(link, 'click').mockImplementation(() => {
+            expect(tab.opener).toBeNull();
+            expect(link.ownerDocument).toBe(blankDocument);
+            expect(link.href).toBe(destination);
+            expect(link.target).toBe('_self');
+            expect(link.relList.contains('noopener')).toBe(true);
+            expect(link.relList.contains('noreferrer')).toBe(true);
+            expect(link.referrerPolicy).toBe('no-referrer');
         });
+        vi.spyOn(blankDocument, 'createElement').mockReturnValue(link);
+        const open = vi.fn(() => tab);
+        vi.stubGlobal('window', { ...source, open });
 
-        await openPublicUrl('https://allplays.ai/live-game.html?teamId=team-1&gameId=game-1&replay=true');
+        await openPublicUrl(input);
 
-        expect(open).toHaveBeenCalledWith(
-            'https://allplays.ai/live-game.html?teamId=team-1&gameId=game-1&replay=true',
-            '_blank',
-            'noopener,noreferrer'
-        );
+        expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank');
+        expect(blankDocument.createElement).toHaveBeenCalledExactlyOnceWith('a');
+        expect(click).toHaveBeenCalledTimes(1);
+        expect(tab.close).not.toHaveBeenCalled();
+        expect(source.location.href).toBe('https://allplays.ai/current');
     });
 
-    it('opens absolute HTTP URLs in a new browser context for web builds', async () => {
+    it('navigates the source once if the browser blocks the popup', async () => {
         const { openPublicUrl } = await loadPublicActions();
-        const open = vi.fn(() => ({ closed: false }));
-        vi.stubGlobal('window', {
-            open,
-            location: { href: '' }
-        });
+        const open = vi.fn(() => null);
+        const setHref = vi.fn();
+        vi.stubGlobal('window', { open, location: { set href(url) { setHref(url); } } });
 
-        await openPublicUrl('http://video.example.test/drill');
+        await openPublicUrl(' https://VIDEO.example.test/drill ');
 
-        expect(open).toHaveBeenCalledWith('http://video.example.test/drill', '_blank', 'noopener,noreferrer');
+        expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank');
+        expect(setHref).toHaveBeenCalledExactlyOnceWith('https://video.example.test/drill');
+    });
+
+    it.each(['opener isolation', 'anchor creation'])('closes the reserved tab and rejects if %s fails', async (failure) => {
+        const { openPublicUrl } = await loadPublicActions();
+        const location = { href: 'https://allplays.ai/current' };
+        const tab = {
+            opener: location,
+            document: { createElement: vi.fn(() => { throw new Error('Cannot create link'); }) },
+            close: vi.fn()
+        };
+        if (failure === 'opener isolation') {
+            Object.defineProperty(tab, 'opener', { get: () => location, set: () => {} });
+        }
+        const open = vi.fn(() => tab);
+        vi.stubGlobal('window', { open, location });
+
+        await expect(openPublicUrl('https://video.example.test/drill')).rejects.toThrow();
+        expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank');
+        expect(tab.close).toHaveBeenCalledTimes(1);
+        expect(tab.document.createElement).toHaveBeenCalledTimes(failure === 'opener isolation' ? 0 : 1);
+        expect(location.href).toBe('https://allplays.ai/current');
     });
 
     it.each([
