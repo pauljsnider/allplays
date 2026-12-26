@@ -1,3 +1,5 @@
+import { resolveTrustedAvatarUrl } from './adapters/legacyAvatarUrl';
+import { readParentPlayer, readParentProfile, readParentTeam } from './adapters/parentAccessDb';
 import {
   createAccessCode,
   createAccountMergeRequest,
@@ -18,10 +20,24 @@ import { CapacitorHttp } from '@capacitor/core';
 import { firebaseAuth, getNativeAuthIdToken } from './authService';
 import { createLogger } from './logger';
 import { getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
+import { isNativeRuntime } from './nativeRuntime';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
 import { captureHandledAppError, createAppTimer } from './telemetry';
 import { getFriendInviteTargetError } from './friendInviteCapabilities';
 import { raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
+import {
+  getParentLinkKey,
+  getParentScopeLinkKeys,
+  handleParentPlayerReadError,
+  isActiveParentPlayer,
+  mergeParentAccessUser,
+  mergeParentOfLinks,
+  mergeParentScopeStrings,
+  parseParentPlayerKey,
+  playerListsParent,
+  withParentAccessRetry
+} from './parentAccessScope';
+import type { AuthUser } from './types';
 
 export {
   acquireProfilePhoto,
@@ -179,11 +195,14 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}) {
     if (!response.ok) {
       const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`) as Error & { status?: number };
       error.status = response.status;
+      if (response.status === 403 && payload?.error?.status === 'PERMISSION_DENIED') {
+        Object.assign(error, { code: 'permission-denied' });
+      }
       throw error;
     }
     return payload;
   };
-  return shouldDedupNativeRestRequest(path, init)
+  return init.cache !== 'no-store' && shouldDedupNativeRestRequest(path, init)
     ? loadDedupedNativeRestRequest(getNativeRestDedupKey(url, init), runRequest)
     : runRequest();
 }
@@ -443,7 +462,7 @@ function buildNativeFriendInviteInviterProfile(profile: Record<string, any> = {}
   return {
     displayName: normalizeFriendInviteContact(profile.displayName || profile.fullName || profile.name),
     fullName: normalizeFriendInviteContact(profile.fullName || profile.displayName || profile.name),
-    photoUrl: normalizeFriendInviteContact(profile.photoUrl),
+    photoUrl: resolveTrustedAvatarUrl(profile.photoUrl),
     discoveryTeamIds: uniquePublicProfileStrings([...parentOfTeamIds, ...parentTeamIds])
   };
 }
@@ -558,7 +577,7 @@ function getMillis(value: any) {
   return 0;
 }
 
-export async function loadProfileDocument(userId: string): Promise<ProfileDocument> {
+export async function loadProfileDocument(userId: string, options: { verifyParentAccess?: boolean } = {}): Promise<ProfileDocument> {
   const timer = createAppTimer('profile document service load', {
     category: 'service_load',
     service: 'profile',
@@ -566,8 +585,8 @@ export async function loadProfileDocument(userId: string): Promise<ProfileDocume
   });
   try {
     const result = await raceFirstSuccessfulRead({
-      primary: () => Promise.resolve(getUserProfile(userId)),
-      fallback: () => nativeLoadProfileDocument(userId),
+      primary: () => options.verifyParentAccess ? readParentProfile(userId) : Promise.resolve(getUserProfile(userId)),
+      fallback: () => options.verifyParentAccess ? nativeParentDocument(['users', userId]) : nativeLoadProfileDocument(userId),
       label: 'Profile load',
       fallbackDelayMs: restReadHedgeDelayMs,
       primaryTimeoutMs: primaryDataTimeoutMs
@@ -588,12 +607,129 @@ export async function loadProfileDocument(userId: string): Promise<ProfileDocume
 }
 
 export async function saveProfileDocument(userId: string, profile: ProfileDocument) {
+  const payload = Object.prototype.hasOwnProperty.call(profile, 'photoUrl')
+    ? { ...profile, photoUrl: resolveTrustedAvatarUrl(profile.photoUrl) }
+    : profile;
+  // Reject before either writer runs so the caller can roll back the new upload.
+  if (payload.photoPath && !payload.photoUrl) {
+    throw new Error('Profile photo URL is invalid. Please try uploading again.');
+  }
   try {
-    await withTimeout(Promise.resolve(updateUserProfile(userId, profile)), 'Profile save', primaryDataTimeoutMs);
+    await withTimeout(Promise.resolve(updateUserProfile(userId, payload)), 'Profile save', primaryDataTimeoutMs);
   } catch (error) {
     logProfileWarning('Falling back to REST profile save.', 'profile-save', error, { userId });
-    await nativeSaveProfileDocument(userId, profile);
+    await nativeSaveProfileDocument(userId, payload);
   }
+}
+
+// Authorization needs the exact server document, not a display projection
+// that can treat malformed responses as absence or trust a stored id field.
+async function nativeParentDocument(path: string[]): Promise<Record<string, unknown> | null> {
+  if (path.some(part => !part || part === '.' || part === '..' || part.includes('/'))) {
+    throw new Error('Invalid linked document path.');
+  }
+  try {
+    const document = await nativeFirestoreRequest('/' + path.map(encodeURIComponent).join('/'), { cache: 'no-store' });
+    const expected = `projects/${getProjectId()}/databases/(default)/documents/${path.join('/')}`;
+    if (document?.name !== expected || !document.fields || typeof document.fields !== 'object' || Array.isArray(document.fields)) {
+      throw new Error('Invalid parent access document.');
+    }
+    return { ...decodeFirestoreFields(document.fields), id: path[path.length - 1] };
+  } catch (error) {
+    if ((error as { status?: number })?.status === 404) return null;
+    throw error;
+  }
+}
+
+async function readParentDocument(path: string[], primary: () => Promise<Record<string, unknown> | null>) {
+  if (!isNativeRuntime()) return primary();
+  const result = await raceFirstSuccessfulRead({
+    primary,
+    fallback: () => nativeParentDocument(path),
+    label: 'Parent access verification',
+    fallbackDelayMs: restReadHedgeDelayMs,
+    primaryTimeoutMs: primaryDataTimeoutMs
+  });
+  return result.value;
+}
+
+// No consumer of this API carries a completeness bit. Return a complete
+// result or reject so an unreadable document cannot become cached absence.
+export async function hydrateParentAccessUser(user: AuthUser | null): Promise<AuthUser | null> {
+  if (!user?.uid) return user;
+  return withParentAccessRetry(() => loadParentAccessUser(user));
+}
+
+async function loadParentAccessUser(user: AuthUser): Promise<AuthUser> {
+  const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true }) as Record<string, unknown>;
+  const profileKeys = getParentScopeLinkKeys(profile);
+  const canonicalKeys = getParentScopeLinkKeys({ parentPlayerKeys: profile.parentPlayerKeys });
+  const teamIds = new Set(mergeParentScopeStrings([], profile.parentTeamIds));
+  const links = new Map(mergeParentOfLinks(profile.parentOf, user.parentOf).map((link) => [getParentLinkKey(link), link]));
+  const legacyLinks = getParentScopeLinkKeys({ parentOf: profile.parentOf });
+  const candidates = [...new Set([...getParentScopeLinkKeys(user), ...profileKeys])].flatMap((key) => {
+    const pair = parseParentPlayerKey(key);
+    if (!pair) return [];
+    // A bare canonical key may belong to an inactive historical player.
+    if (profileKeys.has(key) && !legacyLinks.has(key) && !teamIds.has(pair.teamId)) return [];
+    return [{ key, ...pair }];
+  });
+  const candidateTeams = new Set(candidates.map(({ teamId }) => teamId));
+  const requested = [...new Set([...teamIds, ...candidateTeams])];
+  if (requested.some((id) => id.includes('/')) || candidates.some(({ playerId }) => playerId.includes('/'))) {
+    throw new Error('Invalid linked document path.');
+  }
+  const teams = new Map<string, Record<string, unknown>>();
+  for (let i = 0; i < requested.length; i += nativeBatchTeamLookupSize) {
+    const ids = requested.slice(i, i + nativeBatchTeamLookupSize);
+    const batch = await withTimeout(Promise.all(ids.map(id =>
+      readParentDocument(['teams', id], () => readParentTeam(id))
+    )), 'Parent team verification');
+    batch.forEach((team, index) => {
+      if (team && isTeamActive(team)) teams.set(ids[index], team);
+    });
+  }
+
+  const validatedSnapshotLinkKeys = new Set<string>();
+  const missing = new Set<string>();
+  const parentOf: Array<Record<string, unknown>> = [];
+  for (let i = 0; i < candidates.length; i += nativeBatchTeamLookupSize) {
+    const batch = candidates.slice(i, i + nativeBatchTeamLookupSize);
+    const players = await withTimeout(Promise.all(batch.map(({ teamId, playerId, key }) => {
+      if (!teams.has(teamId)) return null;
+      const onDenied = (error: unknown) => handleParentPlayerReadError(error, canonicalKeys.has(key));
+      // A definitive SDK denial without a current canonical key needs no fallback.
+      return readParentDocument(['teams', teamId, 'players', playerId], () =>
+        readParentPlayer(teamId, playerId).catch(onDenied)
+      ).catch(onDenied);
+    })), 'Parent player verification');
+    batch.forEach(({ teamId, playerId, key }, index) => {
+      const team = teams.get(teamId);
+      const player = players[index];
+      if (!team || !player) {
+        missing.add(key);
+        return;
+      }
+      if (!isActiveParentPlayer(player)) return;
+      if (!profileKeys.has(key)) {
+        if (!playerListsParent(player, user.uid)) return;
+        validatedSnapshotLinkKeys.add(key);
+      }
+      const child: Record<string, unknown> = { ...links.get(key), teamId, playerId };
+      if (team.name) child.teamName = team.name;
+      if (player.name) child.playerName = player.name;
+      if (player.number != null) child.playerNumber = String(player.number);
+      parentOf.push(child);
+    });
+  }
+  const merged = mergeParentAccessUser(user, profile, { validatedSnapshotLinkKeys })!;
+  const activeTeams = new Set(parentOf.map((link) => link.teamId));
+  return {
+    ...merged,
+    parentOf,
+    parentTeamIds: merged.parentTeamIds?.filter((id) => teams.has(id) && (!candidateTeams.has(id) || activeTeams.has(id))),
+    parentPlayerKeys: merged.parentPlayerKeys?.filter((key) => !missing.has(key))
+  };
 }
 
 export async function loadNotificationTeams(userId: string, email?: string | null): Promise<NotificationTeam[]> {

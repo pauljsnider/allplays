@@ -868,7 +868,7 @@ describe('React app social service', () => {
                 return {
                     id: 'friend-1',
                     exists: () => true,
-                    data: () => ({ displayName: 'Jamie Friend', photoUrl: 'https://img.example.test/friend.png' })
+                    data: () => ({ displayName: 'Jamie Friend', photoUrl: 'https://lh3.googleusercontent.com/a/friend-avatar' })
                 };
             }
             return {
@@ -891,7 +891,7 @@ describe('React app social service', () => {
         expect(profile).toMatchObject({
             userId: 'friend-1',
             name: 'Jamie Friend',
-            photoUrl: 'https://img.example.test/friend.png',
+            photoUrl: 'https://lh3.googleusercontent.com/a/friend-avatar',
             sharedTeamNames: ['Bears'],
             isSelf: false
         });

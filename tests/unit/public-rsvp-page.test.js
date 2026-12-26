@@ -36,8 +36,9 @@ describe('public RSVP page', () => {
         expect(source).toContain("new URLSearchParams(window.location.hash.replace(/^#/, ''))");
         expect(source).toContain("fragmentParams.get('token') || legacyParams.get('token')");
         expect(source).toContain('window.history.replaceState({}, document.title, window.location.pathname)');
+        expect(source).not.toContain('cdn.tailwindcss.com');
         expect(source.indexOf('window.history.replaceState'))
-            .toBeLessThan(source.indexOf('https://cdn.tailwindcss.com'));
+            .toBeLessThan(source.indexOf('css/tailwind.generated.css'));
     });
 
     it('accepts the temporary query links generated for the previously deployed client', () => {

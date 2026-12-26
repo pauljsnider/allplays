@@ -7,6 +7,7 @@ import {
 } from '@firebase/rules-unit-testing';
 import {
     collection,
+    deleteField,
     doc,
     documentId,
     getDoc,
@@ -670,7 +671,8 @@ describe('React app social Firestore rules', () => {
         expect(source).toContain("(isOwner(userId) && isOwnerUserUpdatePayloadValid())");
         expect(source).toContain('function isOwnerUserEmailAuthBound(data)');
         expect(source).toContain("data.email.lower() == request.auth.token.email.lower()");
-        expect(source).toContain("(!request.resource.data.diff(resource.data).affectedKeys().hasAny(['email']) ||");
+        expect(source).toContain('let data = request.resource.data;\n      let keys = data.diff(resource.data).affectedKeys();');
+        expect(source).toContain("(!keys.hasAny(['email']) ||");
         expect(source).toContain('allow get: if isGlobalAdmin() || isOwner(userId);');
         expect(source).toContain('allow list: if isBoundedGlobalAdminListQuery(100) || isOwner(userId);');
         expect(source).not.toContain('allow read: if true;  // Public profiles');
@@ -799,6 +801,79 @@ describe('React app social Firestore rules', () => {
                 displayName: 'Owner Updated',
                 updatedAt: serverTimestamp()
             }, { merge: true }));
+        });
+
+        it('denies arbitrary tracking photoUrl writes on users and publicUserProfiles while allowing null and approved URLs', async () => {
+            const owner = testEnv.authenticatedContext('owner-avatar', { email: 'owner-avatar@example.com', email_verified: true });
+            const ownerDb = owner.firestore();
+            const approvedGoogle = 'https://lh3.googleusercontent.com/a/owner-avatar';
+            const approvedStorage = 'https://firebasestorage.googleapis.com/v0/b/game-flow-c6311.firebasestorage.app/o/user-photos%2Fowner.jpg?alt=media';
+            const trackingUrl = 'https://tracker.evil.example/pixel.png';
+            const attackerBucket = 'https://firebasestorage.googleapis.com/v0/b/attacker.firebasestorage.app/o/pixel.png?alt=media';
+
+            // Reject untrusted photoUrl creates on users/{uid} and publicUserProfiles/{uid}
+            await assertFails(setDoc(doc(ownerDb, 'users', 'owner-avatar'), {
+                email: 'owner-avatar@example.com',
+                displayName: 'Owner',
+                photoUrl: trackingUrl
+            }));
+            await assertFails(setDoc(profileRef('owner-avatar', owner), {
+                displayName: 'Owner',
+                fullName: 'Owner Avatar',
+                photoUrl: trackingUrl,
+                updatedAt: serverTimestamp()
+            }));
+            await assertFails(setDoc(profileRef('owner-avatar', owner), {
+                displayName: 'Owner',
+                fullName: 'Owner Avatar',
+                photoUrl: attackerBucket,
+                updatedAt: serverTimestamp()
+            }));
+
+            // Allow approved canonical URLs and null on both collections
+            await assertSucceeds(setDoc(doc(ownerDb, 'users', 'owner-avatar'), {
+                email: 'owner-avatar@example.com',
+                displayName: 'Owner',
+                photoUrl: approvedGoogle
+            }));
+            await assertSucceeds(setDoc(profileRef('owner-avatar', owner), {
+                displayName: 'Owner',
+                fullName: 'Owner Avatar',
+                photoUrl: approvedStorage,
+                updatedAt: serverTimestamp()
+            }));
+
+            // Reject updates introducing untrusted photoUrl on either document
+            await assertFails(updateDoc(doc(ownerDb, 'users', 'owner-avatar'), {
+                photoUrl: trackingUrl
+            }));
+            await assertFails(updateDoc(profileRef('owner-avatar', owner), {
+                photoUrl: trackingUrl,
+                updatedAt: serverTimestamp()
+            }));
+
+            // Allow clearing photoUrl to null
+            await assertSucceeds(updateDoc(profileRef('owner-avatar', owner), {
+                photoUrl: null,
+                updatedAt: serverTimestamp()
+            }));
+        });
+
+        it('lets profile owners save unrelated fields with a legacy photo and clear it', async () => {
+            const uid = 'owner-old-avatar';
+            const owner = testEnv.authenticatedContext(uid, { email: 'old@example.com', email_verified: true });
+            const privateRef = doc(owner.firestore(), 'users', uid);
+            const publicRef = profileRef(uid, owner);
+            const photoUrl = 'https://unapproved.example/avatar.png';
+            await seedPublicProfile(uid, { photoUrl });
+            await testEnv.withSecurityRulesDisabled(async (context) => {
+                await setDoc(doc(context.firestore(), 'users', uid), { photoUrl });
+            });
+            for (const ref of [publicRef, privateRef]) {
+                await assertSucceeds(updateDoc(ref, { displayName: 'Updated' }));
+                await assertSucceeds(updateDoc(ref, { photoUrl: '' }));
+                await assertSucceeds(updateDoc(ref, { photoUrl: deleteField() }));
+            }
         });
 
         it('denies owner creates and merge updates that write trusted discovery fields', async () => {

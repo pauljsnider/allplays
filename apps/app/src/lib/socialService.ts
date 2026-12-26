@@ -37,6 +37,7 @@ import {
   getStoredSocialPostNavigation,
   normalizeSocialPostNavigationForCreate
 } from './socialNavigation';
+import { resolveTrustedAvatarUrl } from './adapters/legacyAvatarUrl';
 import {
   buildFriendshipId,
   buildSocialHomeModel,
@@ -897,7 +898,7 @@ export async function loadFriendProfile(user: AuthUser, profileUserId: string): 
   return {
     userId: targetUserId,
     name: compactString(profile.displayName || profile.fullName) || (isSelf ? getUserDisplayName(user) : '') || hydratedPosts[0]?.authorName || 'ALL PLAYS member',
-    photoUrl: compactString(profile.photoUrl) || null,
+    photoUrl: resolveTrustedAvatarUrl(profile.photoUrl),
     sharedTeamNames: isSelf ? [] : uniqueStrings(friendship?.sharedTeamNames || []),
     publicTeams,
     publicChildren,

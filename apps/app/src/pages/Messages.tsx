@@ -262,6 +262,16 @@ export function Messages({ auth }: { auth: AuthState }) {
   const initialRecipient = useMemo(() => getComposeRecipientFromSearch(location.search), [location.search]);
 
   const activeTeamId = selectedInquiryId ? undefined : teamId || (isDesktopWeb ? selectedDesktopTeamId : undefined);
+  // The open thread must match the filtered list (#5368). When a search hides the open team chat,
+  // follow the filter to the first match, or show why the pane is empty instead of a hidden thread.
+  const searchHidesActiveTeam = Boolean(query.trim())
+    && Boolean(activeTeamId)
+    && !filteredTeams.some((filteredTeam) => filteredTeam.id === activeTeamId);
+
+  useEffect(() => {
+    if (!isDesktopWeb || teamId || selectedInquiryId || !searchHidesActiveTeam) return;
+    if (filteredTeams.length) setSelectedDesktopTeamId(filteredTeams[0].id);
+  }, [filteredTeams, isDesktopWeb, searchHidesActiveTeam, selectedInquiryId, teamId]);
 
   if (isDesktopWeb) {
     return (
@@ -297,19 +307,31 @@ export function Messages({ auth }: { auth: AuthState }) {
                 onReplied={(updated) => setInquiries((current) => current.map((item) => item.id === updated.id ? updated : item))}
               />
             ) : activeTeamId ? (
-              <Suspense fallback={<MessagesPageSkeleton embedded />}>
-                <LazyChatWindow
-                  auth={auth}
-                  teamId={activeTeamId}
-                  inboxTeam={teams.find((team) => team.id === activeTeamId)}
-                  preferredConversationId={teamId === activeTeamId ? preferredConversationId : ''}
-                  initialRecipient={teamId === activeTeamId ? initialRecipient : null}
-                  onInboxMuteChange={(nextConversationId, nextIsMuted) => {
-                    setTeams((current) => updateInboxTeamMuteState(current, activeTeamId, nextConversationId, nextIsMuted));
-                  }}
-                  embedded
-                />
-              </Suspense>
+              <>
+                {/* Hiding the thread must not discard its composer draft or previews. */}
+                <div
+                  hidden={searchHidesActiveTeam}
+                  className={searchHidesActiveTeam ? 'hidden' : 'flex w-full min-w-0 [&>*]:w-full'}
+                >
+                  <Suspense fallback={<MessagesPageSkeleton embedded />}>
+                    <LazyChatWindow
+                      auth={auth}
+                      teamId={activeTeamId}
+                      inboxTeam={teams.find((team) => team.id === activeTeamId)}
+                      preferredConversationId={teamId === activeTeamId ? preferredConversationId : ''}
+                      initialRecipient={teamId === activeTeamId ? initialRecipient : null}
+                      onInboxMuteChange={(nextConversationId, nextIsMuted) => {
+                        setTeams((current) => updateInboxTeamMuteState(current, activeTeamId, nextConversationId, nextIsMuted));
+                      }}
+                      isPaneVisible={!searchHidesActiveTeam}
+                      embedded
+                    />
+                  </Suspense>
+                </div>
+                {searchHidesActiveTeam ? (
+                  <SearchHiddenChatSelection query={query} onClearSearch={() => setQuery('')} />
+                ) : null}
+              </>
             ) : (
               <EmptyChatSelection />
             )}
@@ -789,6 +811,21 @@ export function getInboxRowWindow({
   const startIndex = Math.max(0, firstVisibleIndex - safeOverscan);
   const endIndex = Math.min(safeItemCount, firstVisibleIndex + visibleRowCount + safeOverscan);
   return { startIndex, endIndex };
+}
+
+function SearchHiddenChatSelection({ query, onClearSearch }: { query: string; onClearSearch: () => void }) {
+  return (
+    <section className="app-card flex min-h-[520px] items-center justify-center p-6 text-center" role="status" aria-live="polite">
+      <div>
+        <Search className="mx-auto h-12 w-12 text-gray-300" aria-hidden="true" />
+        <div className="mt-3 text-lg font-black text-gray-950">No open chat matches &quot;{query.trim()}&quot;</div>
+        <div className="mt-1 text-sm font-semibold text-gray-500">Pick a chat from the results, or clear the search to go back to the chat you had open.</div>
+        <button type="button" className="secondary-button mx-auto mt-4 !min-h-11" onClick={onClearSearch}>
+          Clear search
+        </button>
+      </div>
+    </section>
+  );
 }
 
 function EmptyChatSelection() {

@@ -1,3 +1,5 @@
+import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
+
 export const FRIEND_INVITE_TYPE = 'friend_invite';
 export const FRIEND_INVITE_ROUTE_TYPE = 'friend';
 
@@ -42,7 +44,7 @@ export function buildFriendInviteInviterProfile(profile = {}) {
     return {
         displayName: normalizeFriendInviteContact(profile.displayName || profile.fullName || profile.name),
         fullName: normalizeFriendInviteContact(profile.fullName || profile.displayName || profile.name),
-        photoUrl: normalizeFriendInviteContact(profile.photoUrl),
+        photoUrl: resolveSafeProfilePhotoWriteUrl(profile.photoUrl) || null,
         discoveryTeamIds: Array.isArray(profile.discoveryTeamIds)
             ? profile.discoveryTeamIds.map(value => String(value || '').trim()).filter(Boolean)
             : []

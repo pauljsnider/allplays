@@ -154,17 +154,19 @@ describe('useChatMessages', () => {
         );
     });
 
-    it('unsubscribes when disabled, preserves cached messages, and resubscribes once when enabled', async () => {
+    it('unsubscribes when disabled, preserves cached messages without flashing loading, and resubscribes once when enabled', async () => {
         const { rerender } = render(<MessagesProbe conversationId="staff" />);
         act(() => {
             liveCallback?.([message('cached', 20)], { cursor: 'cached' });
         });
         await waitFor(() => expect(screen.getByTestId('message-ids').textContent).toBe('cached'));
+        expect(screen.getByTestId('loading').textContent).toBe('false');
 
         rerender(<MessagesProbe conversationId="staff" enabled={false} />);
 
         expect(unsubscribe).toHaveBeenCalledTimes(1);
         expect(screen.getByTestId('message-ids').textContent).toBe('cached');
+        expect(screen.getByTestId('loading').textContent).toBe('false');
         expect(subscribeToTeamChatMessages).toHaveBeenCalledTimes(1);
 
         rerender(<MessagesProbe conversationId="staff" />);
@@ -172,11 +174,32 @@ describe('useChatMessages', () => {
         await waitFor(() => expect(subscribeToTeamChatMessages).toHaveBeenCalledTimes(2));
         expect(subscribeToTeamChatMessages).toHaveBeenLastCalledWith('team-1', 'staff', expect.any(Function), expect.any(Function));
         expect(screen.getByTestId('message-ids').textContent).toBe('cached');
+        expect(screen.getByTestId('loading').textContent).toBe('false');
 
         act(() => {
             subscriptions[1]?.onMessages([message('updated', 30)], { cursor: 'updated' });
         });
         await waitFor(() => expect(screen.getByTestId('message-ids').textContent).toBe('updated'));
+    });
+
+    it('resets cached messages when switching conversations while paused and does not leak listeners on unmount', async () => {
+        const onMessagesReset = vi.fn();
+        const { rerender, unmount } = render(<MessagesProbe conversationId="team" onMessagesReset={onMessagesReset} />);
+        act(() => {
+            liveCallback?.([message('team-cached', 20)], { cursor: 'team' });
+        });
+        await waitFor(() => expect(screen.getByTestId('message-ids').textContent).toBe('team-cached'));
+
+        rerender(<MessagesProbe conversationId="team" enabled={false} onMessagesReset={onMessagesReset} />);
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('message-ids').textContent).toBe('team-cached');
+
+        rerender(<MessagesProbe conversationId="staff" enabled={false} onMessagesReset={onMessagesReset} />);
+        expect(subscribeToTeamChatMessages).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId('message-ids').textContent).toBe('');
+
+        unmount();
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
 
     it('resubscribes and clears messages when the selected conversation changes', async () => {

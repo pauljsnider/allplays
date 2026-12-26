@@ -56,7 +56,8 @@ const accessServiceMocks = vi.hoisted(() => ({
     loadParentAccessTeam: vi.fn(),
     discoverParentAccessTeams: vi.fn(),
     loadParentAccessPlayers: vi.fn(),
-    submitParentAccessRequest: vi.fn()
+    submitParentAccessRequest: vi.fn(),
+    cancelParentAccessRequest: vi.fn()
 }));
 
 const inviteRedemptionMocks = vi.hoisted(() => ({
@@ -396,7 +397,7 @@ describe('React app parent tools integration', () => {
         await waitForText(container, 'Calendar tools');
         await clickButton(container, 'Download .ics');
         expect(publicActionMocks.exportCalendarIcsFile).toHaveBeenCalledWith('all-plays-family-schedule.ics', 'BEGIN:VCALENDAR\r\nEND:VCALENDAR');
-        expect(container.textContent).toContain('Calendar file ready to share.');
+        expect(container.textContent).toContain('Calendar download started.');
         await clickButton(container, 'Copy agenda');
         expect(publicActionMocks.copyPublicText).toHaveBeenCalledWith('Bears Practice');
         await clickButton(container, 'Apple');

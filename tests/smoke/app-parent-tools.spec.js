@@ -215,8 +215,22 @@ const parentRegistrationsServiceMock = `
     export async function loadStaffRegistrationDetail() {
         return buildRegistrationDetail();
     }
-    export async function loadTeamRegistrationQueuePage() {
-        return { reviews: [], lastDoc: null, hasMore: false, totalWaitlisted: 0 };
+    export const VOLUNTEER_SCREENING_STATUSES = ['pending', 'submitted', 'cleared', 'flagged', 'expired', 'rejected'];
+    export function normalizeVolunteerScreeningStatus(value) {
+        return VOLUNTEER_SCREENING_STATUSES.includes(value) ? value : 'pending';
+    }
+    let screening = {
+        screeningRequired: true,
+        screeningProvider: 'Fixture provider',
+        screeningStatus: 'pending',
+        screeningProviderReference: 'FIXTURE-1'
+    };
+    export async function loadTeamRegistrationQueuePage(_teamId, _formId, options) {
+        const reviews = options?.status === 'waitlisted' ? [] : [{
+            id: 'review-1', status: 'pending', participantName: 'Fixture Volunteer',
+            participant: {}, guardian: {}, ...screening
+        }];
+        return { reviews, lastDoc: null, hasMore: false, totalWaitlisted: 0 };
     }
     export async function loadTeamRegistrationRosterPlayers() {
         return [];
@@ -232,6 +246,21 @@ const parentRegistrationsServiceMock = `
     }
     export async function acceptTeamRegistrationOfferForApp() {
         return { success: true };
+    }
+    export async function updateRegistrationScreeningForApp(_user, _teamId, _formId, _registrationId, options) {
+        screening = {
+            ...screening,
+            screeningStatus: options.status,
+            screeningProviderReference: options.providerReference,
+            screeningUpdatedByName: 'Fixture Manager'
+        };
+        return {
+            screeningStatus: screening.screeningStatus,
+            screeningProviderReference: screening.screeningProviderReference
+        };
+    }
+    export async function loadRegistrationScreeningForApp() {
+        return screening;
     }
 `;
 
@@ -255,7 +284,7 @@ const parentCertificatesServiceMock = `
     }
 `;
 
-async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
+async function mockParentToolsModules(page, { paymentsEnabled = false, staff = false } = {}) {
     await page.addInitScript(({ paymentsEnabled }) => {
         if (paymentsEnabled) {
             window.__ALLPLAYS_CONFIG__ = {
@@ -267,6 +296,7 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
         window.__teamFeeCheckoutCalls = [];
         window.__sharedUrls = [];
         window.__accessRequests = [];
+        window.__cancelledAccessRequests = [];
         window.__publicTeamLoads = 0;
         window.__playerLoads = [];
         window.__downloads = [];
@@ -310,7 +340,8 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                         uid: 'user-1',
                         email: 'parent@example.com',
                         displayName: 'Pat Parent',
-                        roles: ['parent'],
+                        roles: ${staff ? "['coach']" : "['parent']"},
+                        coachOf: ${staff ? "['team-1']" : '[]'},
                         parentOf: [{ teamId: 'team-1', playerId: 'player-1', playerName: 'Pat Star', teamName: 'Bears' }]
                     };
                     return {
@@ -319,8 +350,8 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                         loading: false,
                         error: null,
                         roles: user.roles,
-                        isParent: true,
-                        isCoach: false,
+                        isParent: ${!staff},
+                        isCoach: ${staff},
                         isAdmin: false,
                         isPlatformAdmin: false,
                         refresh: async () => {},
@@ -348,6 +379,10 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                     return 'shared';
                 }
                 export async function exportCalendarIcsFile(filename, text) {
+                    if (window.__failNextCalendarExport) {
+                        window.__failNextCalendarExport = false;
+                        throw new Error('Calendar download interrupted.');
+                    }
                     window.__downloads.push({ filename, text });
                     return 'downloaded';
                 }
@@ -360,10 +395,16 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
             status: 200,
             contentType: 'application/javascript',
             body: `
+                const playersByTeam = {
+                    'team-1': [{ id: 'player-1', name: 'Pat Star', number: '9', photoUrl: null }],
+                    'team-2': [
+                        { id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null },
+                        { id: 'player-3', name: 'Sam Comet', number: '31', photoUrl: null }
+                    ]
+                };
+                let requests = [{ id: 'user-1__player-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }];
                 export async function loadParentAccessModel() {
-                    return {
-                        requests: [{ id: 'request-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }]
-                    };
+                    return { requests };
                 }
                 export async function discoverParentAccessTeams(options = {}) {
                     window.__publicTeamLoads += 1;
@@ -377,17 +418,25 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                 }
                 export async function loadParentAccessPlayers(teamId) {
                     window.__playerLoads.push(String(teamId));
-                    if (String(teamId) === 'team-2') {
-                        return [
-                            { id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null },
-                            { id: 'player-3', name: 'Sam Comet', number: '31', photoUrl: null }
-                        ];
-                    }
-                    return [{ id: 'player-1', name: 'Pat Star', number: '9', photoUrl: null }];
+                    return playersByTeam[teamId] || [];
                 }
                 export async function submitParentAccessRequest(teamId, playerId, relation) {
                     window.__accessRequests.push({ teamId, playerId, relation });
+                    requests = [...requests, {
+                        id: 'user-1__' + playerId,
+                        teamId,
+                        teamName: teamId === 'team-2' ? 'Comets' : 'Bears',
+                        playerId,
+                        playerName: playersByTeam[teamId].find((player) => player.id === playerId).name,
+                        relation,
+                        status: 'pending'
+                    }];
                     return { success: true };
+                }
+                export async function cancelParentAccessRequest(teamId, requestId) {
+                    window.__cancelledAccessRequests.push({ teamId, requestId });
+                    requests = requests.filter((request) => request.teamId !== teamId || request.id !== requestId);
+                    return { success: true, requestId };
                 }
             `
         });
@@ -626,6 +675,22 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
     });
 }
 
+test('mobile registration review saves volunteer screening and refreshes the same applicant', async ({ page, baseURL }) => {
+    await mockParentToolsModules(page, { staff: true });
+    await page.goto(appUrl(baseURL, '/teams/team-1/registrations/form-1'), { waitUntil: 'domcontentloaded' });
+
+    const panel = page.getByTestId('registration-screening-panel');
+    await expect(panel.getByText('Provider: Fixture provider')).toBeVisible();
+    await panel.getByLabel('Screening status').selectOption('cleared');
+    await panel.getByLabel('Screening provider reference').fill('');
+    await panel.getByRole('button', { name: 'Save screening' }).click();
+
+    await expect(panel.getByText('Updated by Fixture Manager')).toBeVisible();
+    await expect(panel.getByText('cleared', { exact: true }).filter({ visible: true })).toBeVisible();
+    await expect(panel.getByLabel('Screening provider reference')).toHaveValue('');
+    await expect(page.getByRole('heading', { name: 'Fixture Volunteer' })).toBeVisible();
+});
+
 test('parent tools hub completes access, fees, calendars, share, registration, and awards flows', async ({ page, baseURL }) => {
     await mockParentToolsModules(page, { paymentsEnabled: true });
     await page.goto(appUrl(baseURL, '/parent-tools/access'), { waitUntil: 'domcontentloaded' });
@@ -635,7 +700,15 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect(page.getByRole('button', { name: 'Request access without a code' })).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(0);
     await expect.poll(() => page.evaluate(() => window.__playerLoads.length)).toBe(0);
-    await expect(page.getByText('Pat Star')).toBeVisible();
+    // P09 scopes cleanup to the nearest semantic container of the exact player text.
+    const requestCard = (playerName) => page.getByText(playerName, { exact: true })
+        .locator('xpath=ancestor-or-self::article[1]');
+    const existingRequest = requestCard('Pat Star');
+    const newRequest = requestCard('Sam Comet');
+    const cancelRequest = { name: 'Cancel request', exact: true };
+    await expect(existingRequest.getByText('pending', { exact: true })).toBeVisible();
+    await expect(newRequest).toHaveCount(0);
+
     await page.getByRole('button', { name: 'Request access without a code' }).click();
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(0);
     await page.getByRole('button', { name: 'Browse' }).click();
@@ -645,8 +718,8 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(2);
     await page.getByLabel('Team', { exact: true }).selectOption('team-2');
     await expect.poll(() => page.evaluate(() => window.__playerLoads)).toEqual(['team-2']);
-    const playerChooser = page.getByLabel('Player');
-    const sendRequestButton = page.getByRole('button', { name: /Send request/ });
+    const playerChooser = page.getByLabel('Player', { exact: true });
+    const sendRequestButton = page.getByRole('button', { name: 'Send request', exact: true });
     await expect(playerChooser).toBeVisible();
     await expect(playerChooser.getByRole('option', { name: '#22 Cam Comet' })).toHaveCount(1);
     await expect(playerChooser.getByRole('option', { name: '#31 Sam Comet' })).toHaveCount(1);
@@ -658,6 +731,13 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect.poll(() => page.evaluate(() => window.__accessRequests)).toEqual([]);
     await sendRequestButton.click();
     await expect.poll(() => page.evaluate(() => window.__accessRequests.at(-1))).toEqual({ teamId: 'team-2', playerId: 'player-3', relation: 'Parent' });
+    await expect(newRequest.getByText('pending', { exact: true })).toBeVisible();
+    await newRequest.getByRole('button', cancelRequest).click();
+    await expect.poll(() => page.evaluate(() => window.__cancelledAccessRequests)).toEqual([{ teamId: 'team-2', requestId: 'user-1__player-3' }]);
+    await expect(page.getByText('Access request cancelled.')).toBeVisible();
+    await expect(newRequest).toHaveCount(0);
+    await expect(existingRequest.getByText('pending', { exact: true })).toBeVisible();
+    await expect(existingRequest.getByRole('button', cancelRequest)).toBeEnabled();
 
     await page.getByRole('navigation', { name: 'Family tools' }).getByRole('link', { name: 'Fees' }).click();
     await expect(page.getByText('Team dues')).toBeVisible();
@@ -718,6 +798,27 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await page.getByRole('button', { name: 'Share' }).last().click();
     await expect.poll(() => page.evaluate(() => window.__sharedUrls.at(-1)?.url)).toBe('https://allplays.ai/certificates.html#teamId=team-1&certificateId=cert-1');
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
+});
+
+test('parent calendar Retry restarts an interrupted ICS export', async ({ page, baseURL }) => {
+    const pageErrors = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
+    await mockParentToolsModules(page);
+    await page.goto(appUrl(baseURL, '/parent-tools/calendar'), { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'Keep calendars updated' })).toBeVisible();
+    expect(pageErrors).toEqual([]);
+
+    await page.evaluate(() => { window.__failNextCalendarExport = true; });
+    await page.getByRole('button', { name: 'Download .ics', exact: true }).click();
+    await expect(page.getByText('Calendar download interrupted.')).toBeVisible();
+    const loadsBeforeRetry = await page.evaluate(() => window.__parentToolLoadCounts.calendar);
+    await page.getByRole('button', { name: 'Retry', exact: true }).click();
+
+    await expect.poll(() => page.evaluate(() => window.__downloads.map(({ filename }) => filename)))
+        .toEqual(['all-plays-family-schedule.ics']);
+    await expect(page.getByText('Calendar download started.')).toBeVisible();
+    expect(await page.evaluate(() => window.__parentToolLoadCounts.calendar)).toBe(loadsBeforeRetry);
+    expect(pageErrors).toEqual([]);
 });
 
 test('mobile household panel confirms revocation and removes the caregiver membership', async ({ page, baseURL }) => {
