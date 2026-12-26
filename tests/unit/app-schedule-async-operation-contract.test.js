@@ -43,8 +43,9 @@ describe('Schedule async operation contract', () => {
         expect(refreshScheduleSource).toContain('setLoadedScheduleUserId(auth.user?.uid || null);');
     });
 
-    it('keeps resume refresh and first meaningful render on the shared loading state', () => {
-        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid) });');
+    it('forces entry and immediate resume refresh while preserving the loading state', () => {
+        expect(scheduleSource).toContain('hasStartedInitialScheduleLoadRef.current = true;\n    void refreshSchedule(true);');
+        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid), staleAfterMs: 0 });');
         expect(scheduleSource).toContain("recordFirstMeaningfulRender('schedule');");
         expect(scheduleSource).toContain('if (!hasStartedInitialScheduleLoadRef.current || scheduleReadLoading || isInitialScheduleLoad) {');
     });

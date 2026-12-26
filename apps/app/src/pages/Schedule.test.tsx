@@ -31,7 +31,7 @@ const appDataCacheMocks = vi.hoisted(() => ({
   loadCachedAppData: vi.fn(async (
     _key: string,
     loader: () => Promise<unknown>,
-    _options?: { shouldCache?: (value: { isPartial?: boolean }) => boolean }
+    _options?: { force?: boolean; shouldCache?: (value: { isPartial?: boolean }) => boolean }
   ) => loader())
 }));
 
@@ -435,7 +435,7 @@ describe('Schedule', () => {
       expect.any(Function),
       expect.objectContaining({
         ttlMs: 60 * 1000 * 5,
-        force: false,
+        force: true,
         shouldCache: expect.any(Function)
       })
     );
@@ -445,10 +445,70 @@ describe('Schedule', () => {
       shouldCache: (value: { isPartial?: boolean }) => boolean;
     };
     expect(options.ttlMs).toBe(60 * 1000 * 5);
-    expect(options.force).toBe(false);
+    expect(options.force).toBe(true);
     expect(options.shouldCache({ isPartial: true })).toBe(false);
     expect(options.shouldCache({ isPartial: false })).toBe(true);
   });
+
+  it.each(['entry', 'quick tab return'] as const)(
+    'shows a legacy-finished game in Recent Results instead of All Upcoming on %s',
+    async (trigger) => {
+      const now = new Date(2026, 11, 25, 12);
+      vi.setSystemTime(now);
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      const upcomingDate = new Date(now.getTime() + 60 * 60_000);
+      const legacyGame = buildScheduleEvent(1, { date: upcomingDate, opponent: 'Legacy Opponent', status: 'scheduled' });
+      const unfinishedGame = buildScheduleEvent(2, { date: upcomingDate, opponent: 'Upcoming Opponent', status: 'scheduled' });
+      const appResult = buildScheduleEvent(3, {
+        date: now, opponent: 'App Opponent', status: 'completed', liveStatus: 'completed', homeScore: 3, awayScore: 1
+      });
+      const cachedSchedule = {
+        children: buildStaffScheduleResult().children,
+        events: [legacyGame, unfinishedGame, appResult]
+      };
+      const completedSchedule = {
+        ...cachedSchedule,
+        events: [{ ...legacyGame, status: 'completed', homeScore: 0, awayScore: 2 }, unfinishedGame, appResult]
+      };
+      let serverSchedule: typeof cachedSchedule = trigger === 'entry' ? completedSchedule : cachedSchedule;
+      appDataCacheMocks.loadCachedAppData.mockImplementation(async (_key, loader, options) =>
+        trigger === 'entry' && !options?.force ? cachedSchedule : loader()
+      );
+      scheduleServiceMocks.loadParentSchedule.mockImplementation(async () => serverSchedule);
+
+      try {
+        renderSchedule('/schedule?view=list&range=all&filter=upcoming-all');
+        const mobileHeading = { selector: '.schedule-event-row-mobile h2' };
+        await screen.findByText('vs. Upcoming Opponent', mobileHeading);
+
+        if (trigger === 'quick tab return') {
+          expect(screen.getByText('vs. Legacy Opponent', mobileHeading)).toBeTruthy();
+          visibility.mockReturnValue('hidden');
+          fireEvent(document, new Event('visibilitychange'));
+          expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1);
+          serverSchedule = completedSchedule;
+          vi.setSystemTime(now.getTime() + 10_000);
+          visibility.mockReturnValue('visible');
+          fireEvent(document, new Event('visibilitychange'));
+        }
+
+        await waitFor(() => expect(screen.queryByText('vs. Legacy Opponent', mobileHeading)).toBeNull());
+        expect(screen.getByText('vs. Upcoming Opponent', mobileHeading)).toBeTruthy();
+
+        fireEvent.change(screen.getAllByLabelText('Schedule filter')[0], { target: { value: 'recent-results' } });
+        expect(await screen.findByText('vs. Legacy Opponent', mobileHeading)).toBeTruthy();
+        expect(screen.getAllByText('0-2')).toHaveLength(1);
+        expect(screen.getByText('vs. App Opponent', mobileHeading)).toBeTruthy();
+        expect(screen.getByText('3-1')).toBeTruthy();
+        expect(screen.queryByText('vs. Upcoming Opponent', mobileHeading)).toBeNull();
+        expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(trigger === 'entry' ? 1 : 2);
+      } finally {
+        scheduleServiceMocks.loadParentSchedule.mockReset();
+        vi.useRealTimers();
+        visibility.mockRestore();
+      }
+    }
+  );
 
   it('reuses a complete staff scope when loading a fresh schedule summary', async () => {
     const parentScope = {

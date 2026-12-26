@@ -831,7 +831,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
       return;
     }
     hasStartedInitialScheduleLoadRef.current = true;
-    void refreshSchedule();
+    void refreshSchedule(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.user?.uid]);
 
@@ -858,7 +858,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filter, hasLoadedSchedule]);
 
-  useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid) });
+  useRefreshOnResume(() => refreshSchedule(true), { enabled: Boolean(auth.user?.uid), staleAfterMs: 0 });
 
   useEffect(() => {
     if (!hasStartedInitialScheduleLoadRef.current || scheduleReadLoading || isInitialScheduleLoad) {
