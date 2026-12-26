@@ -3599,7 +3599,7 @@ describe('Schedule', () => {
       staffTeams: [{ teamId: 'team-1', teamName: 'Bears' }]
     };
     appDataCacheMocks.getCachedAppData.mockReturnValue(cachedSummary as any);
-    appDataCacheMocks.loadCachedAppData.mockImplementation(async (_key: string, loader: () => Promise<unknown>, options: any = {}) => (
+    appDataCacheMocks.loadCachedAppData.mockImplementation(async (_key, loader, options) => (
       options?.force ? loader() : cachedSummary
     ));
     scheduleServiceMocks.loadParentSchedule.mockResolvedValue(cachedSummary);
