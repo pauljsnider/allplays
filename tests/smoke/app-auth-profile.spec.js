@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import authEmailCore from '../../functions/auth-email-core.cjs';
 import { expectVisualSnapshot, installVisualNetworkGuard } from './helpers/visual-regression.js';
 
 test.skip(
@@ -861,6 +862,34 @@ test('an unauthorized signed-in Diamond viewer can switch accounts and return to
     await expect(page.getByRole('heading', { name: 'Authorized Diamond viewer' })).toBeVisible();
     expect(await page.evaluate(() => window.sessionStorage.getItem('mock-last-sign-in-email'))).toBe('right@example.com');
     expect(pageErrors).toEqual([]);
+});
+
+test('canonical verification email preserves the parent invite on a fresh page load', async ({ page, baseURL }) => {
+    const parent = { uid: 'user-1', email: 'parent@example.com', emailVerified: true, roles: ['parent'] };
+    await mockAppModules(page, { signInUser: parent });
+
+    const { AUTH_EMAIL_TYPES, getAuthEmailActionSettings, buildCanonicalAuthActionUrl } = authEmailCore;
+    const type = AUTH_EMAIL_TYPES.VERIFICATION;
+    const origin = new URL(appBaseUrl || baseURL).origin;
+    const inviteRoute = '/accept-invite?code=AB12CD34&type=parent';
+    const actionUrl = new URL('https://example.test/__/auth/action?mode=verifyEmail&oobCode=verify-code');
+    actionUrl.searchParams.set('continueUrl', getAuthEmailActionSettings(type, inviteRoute, origin).url);
+    const emailUrl = buildCanonicalAuthActionUrl(actionUrl, type, origin);
+
+    await page.goto(emailUrl, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('link', { name: 'Continue after verification' }).click();
+    expect(await page.evaluate(() => window.__appAuthCalls.applyEmailActionCode)).toEqual(['verify-code']);
+
+    await waitForAuthRoute(page, page.getByRole('heading', { name: 'Sign in' }));
+    expect(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('next')).toBe(inviteRoute);
+    await page.getByLabel('Email').fill(parent.email);
+    await page.getByLabel('Password', { exact: true }).fill('password123');
+    await page.getByRole('button', { name: 'Sign in' }).last().click();
+
+    await expect(page.getByText('Invite accepted.')).toBeVisible();
+    expect(await page.evaluate(() => window.__appAuthCalls.redeemInviteForUser)).toEqual([
+        { userId: parent.uid, code: 'AB12CD34', authEmail: parent.email }
+    ]);
 });
 
 test('signed-in invite and account action routes process existing site flows', async ({ page, baseURL }) => {
