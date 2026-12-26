@@ -86,6 +86,8 @@ describe('parent coverage cleanup execution', () => {
         expect(runnerSource).toContain("actorCredentials('peer').email");
         expect(runnerSource).toContain("name: 'Cancel request', exact: true");
         expect(runnerSource).toContain("name: 'Remove friend', exact: true");
+        expect(runnerSource).toContain("name: 'Remove', exact: true");
+        expect(runnerSource).toContain('contains(@class,"rounded-xl")');
         expect(runnerSource).toContain('if (visible.length !== 1)');
     });
 
