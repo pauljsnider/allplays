@@ -164,6 +164,7 @@ describe('parent coverage cleanup execution', () => {
     it('reloads and verifies every generic or control cleanup postcondition', () => {
         expect(runnerSource).toContain('assertCleanupClickPersisted(page, target');
         expect(runnerSource).toContain('assertCleanupGroupPersisted(');
+        expect(runnerSource).toContain('message-bubble');
         expect(runnerSource).toContain('cleanupGroupHasStateCommit(step)');
         expect(runnerSource).toContain('pendingCleanupTargets.set(pendingKey, pending)');
         expect(runnerSource).toContain("page.once('dialog', acceptDialog)");
