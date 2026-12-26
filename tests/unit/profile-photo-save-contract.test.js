@@ -18,7 +18,7 @@ describe('legacy profile photo save contract', () => {
         expect(source).toContain("document.getElementById('photo-upload').disabled = true;");
         expect(source).toContain('profilePhotoOwnershipLoaded = true;');
         expect(source).toContain('if (photoChanged && !profilePhotoOwnershipLoaded)');
-        expect(source).toContain('if (profilePhotoOwnershipLoaded) {');
+        expect(source).toContain('if (photoChanged && profilePhotoOwnershipLoaded) {');
         expect(source).toContain('profileUpdate.photoUrl = currentPhotoUrl;');
         expect(source).toContain('Profile photo details could not be loaded. Refresh before changing the photo.');
     });

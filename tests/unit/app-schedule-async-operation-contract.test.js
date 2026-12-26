@@ -39,12 +39,14 @@ describe('Schedule async operation contract', () => {
         expect(refreshScheduleSource).toContain("getScheduleLoadErrorMessage(toAppServiceError(loadError, 'Unable to load schedule.'), hasExistingSchedule)");
         expect(refreshScheduleSource).toContain("const mappedError = toAppServiceError(loadError, 'Unable to load schedule.');");
         expect(refreshScheduleSource).toContain('if (!hasExistingSchedule) {');
-        expect(refreshScheduleSource).toContain('applyScheduleResult({ children: [], events: [] });');
+        expect(refreshScheduleSource).toContain("const fallback = mappedError.type === 'network'");
+        expect(refreshScheduleSource).toContain('applyScheduleResult(fallback ? reconcileScope(fallback) : { children: [], events: [] });');
         expect(refreshScheduleSource).toContain('setLoadedScheduleUserId(auth.user?.uid || null);');
     });
 
-    it('keeps resume refresh and first meaningful render on the shared loading state', () => {
-        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(), { enabled: Boolean(auth.user?.uid) });');
+    it('forces entry and immediate resume refresh while preserving the loading state', () => {
+        expect(scheduleSource).toContain('hasStartedInitialScheduleLoadRef.current = true;\n    void refreshSchedule(true, false);');
+        expect(scheduleSource).toContain('useRefreshOnResume(() => refreshSchedule(true, false), { enabled: Boolean(auth.user?.uid), staleAfterMs: 0 });');
         expect(scheduleSource).toContain("recordFirstMeaningfulRender('schedule');");
         expect(scheduleSource).toContain('if (!hasStartedInitialScheduleLoadRef.current || scheduleReadLoading || isInitialScheduleLoad) {');
     });

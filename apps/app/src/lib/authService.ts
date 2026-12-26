@@ -1629,7 +1629,7 @@ async function processGoogleResult(
       profileUpdate.fullName = result.user.displayName || '';
     }
     if (!options.preserveMissingProfileFields || result.user.photoURL) {
-      profileUpdate.photoUrl = result.user.photoURL || '';
+      profileUpdate.photoUrl = result.user.photoURL || null;
     }
     await dbModule.updateUserProfile(result.user.uid, profileUpdate).catch((error: unknown) => {
       logger.warn('Unable to update provider lastLogin; continuing sign-in.', { error });
@@ -1678,7 +1678,7 @@ async function processGoogleResult(
       .updateUserProfile(result.user.uid, {
         email: result.user.email || '',
         fullName: result.user.displayName || '',
-        photoUrl: result.user.photoURL || '',
+        photoUrl: result.user.photoURL || null,
         createdAt: new Date(),
         lastLogin: new Date()
       })

@@ -14,7 +14,7 @@ describe('primary-route resume refresh contracts', () => {
         expect(home).toContain('useRefreshOnResume(() => refreshHome()');
         expect(home).toContain('secondaryLoadPromise = runSecondaryLoad(');
         expect(home).toContain('await secondaryLoadPromise;');
-        expect(schedule).toContain('useRefreshOnResume(() => refreshSchedule()');
+        expect(schedule).toContain('useRefreshOnResume(() => refreshSchedule(true, false)');
         expect(messages).toContain('() => shouldLoadInbox ? refreshInbox() : undefined');
 
         expect(home).not.toContain('useRefreshOnResume(() => { void refreshHome');
