@@ -16,6 +16,7 @@ import {
   submitParentScheduleRsvp,
   submitParentScheduleRsvpForChildren,
   type ParentScheduleChild,
+  type ParentScheduleLoadResult,
   type ParentScheduleStaffTeam
 } from '../lib/scheduleService';
 import { getCachedAppData, getParentScheduleSummaryCacheKey, loadCachedAppData } from '../lib/appDataCache';
@@ -681,6 +682,21 @@ export function Schedule({ auth }: { auth: AuthState }) {
         }
       });
 
+    const reconcileScope = (result: ParentScheduleLoadResult) => refreshedStaffTeams === null
+      ? mergePartialScheduleScope(
+          result.children,
+          result.events,
+          result.staffTeams ?? [],
+          partialScopeChildren,
+          partialScopeStaffTeams
+        )
+      : {
+          ...result,
+          children: refreshedChildren!,
+          events: applyAuthoritativeScheduleScope(result.events, refreshedChildren!, refreshedStaffTeams),
+          staffTeams: refreshedStaffTeams
+        };
+
     return runScheduleRead(
       () => loadCachedAppData(
           cacheKey,
@@ -717,20 +733,7 @@ export function Schedule({ auth }: { auth: AuthState }) {
             initialLoadTimer?.cancel({ reason: 'superseded' });
             return;
           }
-          const authoritativeResult = refreshedStaffTeams === null
-            ? mergePartialScheduleScope(
-                result.children,
-                result.events,
-                result.staffTeams ?? [],
-                partialScopeChildren,
-                partialScopeStaffTeams
-              )
-            : {
-                ...result,
-                children: refreshedChildren!,
-                events: applyAuthoritativeScheduleScope(result.events, refreshedChildren!, refreshedStaffTeams),
-                staffTeams: refreshedStaffTeams
-              };
+          const authoritativeResult = reconcileScope(result);
           hasLoadedScheduleRef.current = true;
           setLoadedScheduleUserId(auth.user?.uid || null);
           setScheduleLoadError(null);
@@ -796,7 +799,12 @@ export function Schedule({ auth }: { auth: AuthState }) {
           const mappedError = toAppServiceError(loadError, 'Unable to load schedule.');
           setScheduleLoadError(mappedError);
           if (!hasExistingSchedule) {
-            applyScheduleResult({ children: [], events: [] });
+            // Read at failure time so an expired or invalidated snapshot cannot be restored.
+            const fallback = mappedError.type === 'network'
+              ? getCachedAppData<ParentScheduleLoadResult>(cacheKey)
+              : null;
+            hasLoadedScheduleRef.current = Boolean(fallback);
+            applyScheduleResult(fallback ? reconcileScope(fallback) : { children: [], events: [] });
           }
           setLoadedScheduleUserId(auth.user?.uid || null);
           setRsvpHydrationPending(false);

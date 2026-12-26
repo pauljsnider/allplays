@@ -26,7 +26,7 @@ const scheduleServiceMocks = vi.hoisted(() => ({
 }));
 
 const appDataCacheMocks = vi.hoisted(() => ({
-  getCachedAppData: vi.fn(() => null),
+  getCachedAppData: vi.fn<() => unknown>(() => null),
   getParentScheduleSummaryCacheKey: vi.fn(() => 'parent-schedule:test-user'),
   loadCachedAppData: vi.fn(async (
     _key: string,
@@ -1479,6 +1479,59 @@ describe('Schedule', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Review RSVPs' })).toBeEnabled());
     expect(screen.queryByRole('dialog', { name: 'Respond to multiple events' })).toBeNull();
   });
+
+  it.each(['offline', 'reduced scope', 'permission denied'] as const)(
+    'handles a cached Schedule remount when the fresh read fails with %s',
+    async (failure) => {
+      const cache = await vi.importActual<typeof import('../lib/appDataCache')>('../lib/appDataCache');
+      const cacheKey = 'parent-schedule:test-user';
+      cache.clearAppDataCache(cacheKey);
+      appDataCacheMocks.getCachedAppData.mockImplementation(() => cache.getCachedAppData(cacheKey));
+      appDataCacheMocks.loadCachedAppData.mockImplementation((key, loader, options) =>
+        cache.loadCachedAppData(key, loader, { ...options, persist: false })
+      );
+      const children = [
+        { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' },
+        { playerId: 'player-2', playerName: 'Sam', teamId: 'team-1', teamName: 'Bears' }
+      ];
+      const firstScope = { children, staffTeams: [], profile: {}, isPartial: false };
+      scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce(firstScope);
+      if (failure === 'reduced scope') {
+        scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce({ ...firstScope, children: [children[1]] });
+      } else {
+        scheduleServiceMocks.loadParentScheduleScope.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      }
+      scheduleServiceMocks.loadParentSchedule
+        .mockResolvedValueOnce({
+          children,
+          events: [
+            buildScheduleEvent(1, { opponent: 'Former' }),
+            buildScheduleEvent(2, {
+              eventKey: 'team-1::event-2::player-2', childId: 'player-2', childName: 'Sam', opponent: 'Current'
+            })
+          ]
+        })
+        .mockRejectedValueOnce(failure === 'permission denied'
+          ? new Error('Permission denied')
+          : new TypeError('Failed to fetch'));
+
+      try {
+        const first = renderSchedule('/schedule?scope=family');
+        expect(await screen.findAllByText('vs. Former')).not.toHaveLength(0);
+        first.unmount();
+
+        renderSchedule('/schedule?scope=family');
+        expect(await screen.findByText(failure === 'permission denied'
+          ? 'You do not have permission to load this schedule.'
+          : 'Unable to refresh schedule while offline. Showing the last loaded schedule.')).toBeTruthy();
+        expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
+        expect(screen.queryAllByText('vs. Current').length > 0).toBe(failure !== 'permission denied');
+        expect(screen.queryAllByText('vs. Former').length > 0).toBe(failure === 'offline');
+      } finally {
+        cache.clearAppDataCache(cacheKey);
+      }
+    }
+  );
 
   it.each([false, true])('removes a revoked sibling after a failed refresh even with team staff access %s', async (staff) => {
     const children = [
