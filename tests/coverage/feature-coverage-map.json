@@ -792,6 +792,7 @@
                 "notifyRideOfferCreated",
                 "getFamilyShareSchedule",
                 "getFamilyShareView",
+                "createHouseholdInvite",
                 "revokeHouseholdMemberAccess",
                 "resolveFamilyShareTokenChildren",
                 "sendPracticePacketDueTomorrowReminders"
@@ -799,6 +800,7 @@
             "unitTests": [
                 "functions/test/family-share-core.test.cjs",
                 "functions/test/household-access-core.test.cjs",
+                "functions/test/household-invite-creation.test.cjs",
                 "tests/unit/app-parent-tools-household-service.test.js",
                 "tests/unit/app-parent-tools-service.test.js",
                 "tests/unit/app-parent-tools-single-event-ics.test.ts",
@@ -811,6 +813,7 @@
                 "functions/test/family-share-view-core.test.cjs"
             ],
             "integrationTests": [
+                "functions/test/household-invite-creation.emulator.cjs",
                 "apps/app/src/pages/FamilyShare.test.tsx",
                 "apps/app/src/pages/ParentTools.test.tsx",
                 "apps/app/src/pages/parent-tools/async-pattern-regression.test.ts",
