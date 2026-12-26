@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStandardTrackerSessionKey } from '../lib/standardTrackerSession';
 import type { AuthState } from '../lib/types';
@@ -33,9 +33,10 @@ const statTrackingMocks = vi.hoisted(() => {
     return statKey === 'pts' || statKey === 'points' || statKey === 'goals' || statKey === 'goal';
   }
 
-  const createDefaultStatTrackingService = vi.fn((options: any = {}) => {
+  type TrackerOptions = Parameters<typeof import('../lib/statTrackingService').createDefaultStatTrackingService>[0];
+  const createDefaultStatTrackingService = vi.fn((options: TrackerOptions): unknown => {
     let currentScore = normalizeScore(options.initialScore);
-    const log = [...(Array.isArray(options.initialEventLog) ? options.initialEventLog : [])];
+    const log = [...(options.initialEventLog ?? [])];
     const service = {
       recordEvent: vi.fn(async (_teamId: string, _gameId: string, input: any, user: any) => {
         const statKey = normalizeStatKey(input?.undoData?.statKey);
@@ -53,7 +54,7 @@ const statTrackingMocks = vi.hoisted(() => {
             gameTime: input?.clock || '',
             period: input?.period || '',
             timestamp: input?.timestamp || 0,
-            type: 'stat',
+            type: 'stat' as const,
             playerId: input?.undoData?.playerId || '',
             statKey,
             value,
@@ -66,6 +67,9 @@ const statTrackingMocks = vi.hoisted(() => {
           aggregateDelta: value,
           aggregatePlayerId: input?.undoData?.playerId || null,
           isOpponent: input?.undoData?.isOpponent === true,
+          opponentStatsEntryId: null,
+          opponentStatsEntryBefore: null,
+          opponentStatsEntryAfter: null,
           playerName: input?.playerName || 'Player',
           playerNumber: input?.playerNumber || ''
         };
@@ -90,6 +94,9 @@ const statTrackingMocks = vi.hoisted(() => {
     getLastService: () => lastService
   };
 });
+
+const countStatEvents = vi.hoisted(() => vi.fn<(teamId: string, gameId: string) => Promise<number>>());
+vi.mock('../lib/adapters/legacyStatTrackingDb', () => ({ countStatEvents, splitPlayerStatsByVisibility: (_config: unknown, stats: unknown) => ({ publicStats: stats, privateStats: {} }) }));
 
 vi.mock('../lib/scheduleService', () => scheduleServiceMocks);
 vi.mock('../lib/statTrackingService', () => ({
@@ -140,6 +147,13 @@ function buildEvent(overrides: Record<string, unknown> = {}) {
     liveClockPeriod: 'H1',
     ...overrides
   } as any;
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
 }
 
 function configureDefaultMocks() {
@@ -199,6 +213,7 @@ function installTestLocalStorage() {
 describe('StandardTracker', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    countStatEvents.mockReset().mockResolvedValue(0);
     installTestLocalStorage();
     configureDefaultMocks();
   });
@@ -254,6 +269,182 @@ describe('StandardTracker', () => {
       expect(within(screen.getByTestId('standard-tracker-row-p1')).getByText('+1 / 0')).toBeTruthy();
       expect(screen.getByText('Undid #12 Avery Smith GOALS +1.')).toBeTruthy();
     });
+  });
+
+  it('shows saved events in a fresh session without making them undoable', async () => {
+    countStatEvents.mockResolvedValue(2);
+    renderTracker();
+    expect(await screen.findByText('2 events')).toHaveAttribute('role', 'status');
+    expect(countStatEvents).toHaveBeenCalledWith('team-1', 'game-1');
+    expect(screen.getByRole('button', { name: 'Undo last' })).toBeDisabled();
+  });
+
+  it.each([
+    ['create denied', 2],
+    ['cleanup succeeds', 2],
+    ['cleanup denied', 3]
+  ])('recounts persisted events after %s without adding undo history', async (outcome, remaining) => {
+    const { createStatTrackingService } = await vi.importActual<typeof import('../lib/statTrackingService')>(
+      '../lib/statTrackingService'
+    );
+    const events = new Set(['original-1', 'original-2']);
+    const aggregate = deferred<never>();
+    const compensation = deferred<void>();
+    let createdId = '';
+    const deleteDoc = vi.fn(async (id: unknown) => {
+      await compensation.promise;
+      events.delete(String(id));
+    });
+    statTrackingMocks.createDefaultStatTrackingService.mockImplementationOnce((options) =>
+      createStatTrackingService({
+        ...options,
+        dependencies: {
+          db: null,
+          doc: (_db, ...segments) => segments.join('/'),
+          setDoc: async (ref) => {
+            const path = String(ref);
+            if (!path.includes('/events/')) throw new Error('Unexpected document write');
+            if (outcome === 'create denied') throw new Error('Create denied');
+            createdId = path;
+            events.add(path);
+          },
+          deleteDoc,
+          runTransaction: () => aggregate.promise,
+          increment: vi.fn(),
+          adjustGameScore: vi.fn()
+        }
+      })
+    );
+    countStatEvents.mockImplementation(async () => events.size);
+    const tracker = renderTracker();
+    await screen.findByText('2 events');
+    fireEvent.click(screen.getByRole('button', { name: '#12 Avery Smith SHOTS add one' }));
+    if (outcome !== 'create denied') {
+      await waitFor(() => expect(events.size).toBe(3));
+      await act(async () => { aggregate.reject(new Error('Aggregate save denied')); });
+      expect(deleteDoc).toHaveBeenCalledWith(createdId);
+      expect(countStatEvents).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        if (outcome === 'cleanup denied') compensation.reject(new Error('Cleanup denied'));
+        else compensation.resolve();
+      });
+    } else {
+      expect(deleteDoc).not.toHaveBeenCalled();
+    }
+    expect(await screen.findByText(`${remaining} events`)).toBeVisible();
+    expect(screen.getByText(/^(Create|Aggregate save|Cleanup) denied$/)).toBeVisible();
+    expect([...events]).toEqual(remaining === 3 ? ['original-1', 'original-2', createdId] : ['original-1', 'original-2']);
+    expect(screen.getByRole('button', { name: 'Undo last' })).toBeDisabled();
+    expect(window.localStorage.setItem).not.toHaveBeenCalled();
+    tracker.unmount();
+    renderTracker();
+    expect(await screen.findByText(`${remaining} events`)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Undo last' })).toBeDisabled();
+  });
+
+  it.each(['success', 'error'])('ignores stale %s and keeps actions independent of count reads', async (outcome) => {
+    const initial = deferred<number>();
+    const offline = deferred<number>();
+    countStatEvents.mockReturnValueOnce(initial.promise).mockResolvedValueOnce(3)
+      .mockReturnValueOnce(offline.promise).mockResolvedValueOnce(2);
+    renderTracker();
+    expect(await screen.findByText('Counting events…')).toBeVisible();
+    const hit = screen.getByRole('button', { name: '#12 Avery Smith GOALS add one' });
+    fireEvent.click(hit);
+    expect(await screen.findByText('3 events')).toBeVisible();
+    await act(async () => {
+      if (outcome === 'success') initial.resolve(0);
+      else initial.reject(new Error('Old error'));
+    });
+    expect(screen.getByText('3 events')).toBeVisible();
+
+    const undo = screen.getByRole('button', { name: 'Undo last' });
+    const service = statTrackingMocks.getLastService();
+    service.undoLastEvent.mockRejectedValueOnce(new Error('Delete denied'));
+    fireEvent.click(undo);
+    expect(await screen.findByText('Delete denied')).toBeVisible();
+    expect(screen.getByText('3 events')).toBeVisible();
+    expect(screen.getByText('2-0')).toBeVisible();
+    await act(async () => { offline.reject(new Error('Offline')); });
+    expect(screen.getByText('Event count unavailable')).toBeVisible();
+    expect(screen.getByText('Delete denied')).toBeVisible();
+
+    fireEvent.click(undo);
+    expect(await screen.findByText('2 events')).toBeVisible();
+    expect(undo).toBeDisabled();
+  });
+
+  it.each(['user', 'game'])('isolates pending mutations across a %s change', async (scope) => {
+    countStatEvents.mockResolvedValueOnce(2);
+    if (scope === 'game') countStatEvents.mockResolvedValueOnce(3);
+    countStatEvents.mockResolvedValueOnce(8).mockResolvedValue(9);
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockImplementation(async (
+      _user: unknown, ids: { eventId: string }
+    ) => ({ events: [buildEvent({ id: ids.eventId })], children: [] }));
+    const renderScope = (authState: AuthState) => (
+      <MemoryRouter initialEntries={['/schedule/team-1/game-1/track']}>
+        <Link to="/schedule/team-1/game-2/track">Switch game</Link>
+        <Routes>
+          <Route path="/schedule/:teamId/:eventId/track" element={<StandardTracker auth={authState} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const view = render(renderScope(auth));
+    const hit = () => screen.getByRole('button', { name: '#12 Avery Smith GOALS add one' });
+    await screen.findByText('2 events');
+    const serviceA = statTrackingMocks.getLastService();
+    const previous = deferred<void>();
+    if (scope === 'user') {
+      const saveA = serviceA.recordEvent.getMockImplementation();
+      serviceA.recordEvent.mockImplementationOnce(async (...args: unknown[]) => {
+        await previous.promise;
+        return saveA(...args);
+      });
+      fireEvent.click(hit());
+      view.rerender(renderScope({ ...auth, user: { ...auth.user!, uid: 'coach-2' } }));
+    } else {
+      fireEvent.click(hit());
+      await screen.findByText('3 events');
+      vi.mocked(window.localStorage.setItem).mockClear();
+      const undoA = serviceA.undoLastEvent.getMockImplementation();
+      serviceA.undoLastEvent.mockImplementationOnce(async () => {
+        await previous.promise;
+        return undoA();
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Undo last' }));
+      fireEvent.click(screen.getByRole('link', { name: 'Switch game' }));
+    }
+    await screen.findByText('8 events');
+    const current = deferred<never>();
+    const serviceB = statTrackingMocks.getLastService();
+    serviceB.recordEvent.mockReturnValueOnce(current.promise);
+    fireEvent.click(hit());
+    expect(hit()).toBeDisabled();
+    await act(async () => { previous.resolve(); });
+    expect(countStatEvents).toHaveBeenCalledTimes(scope === 'game' ? 3 : 2);
+    expect(serviceB.getEventLog).not.toHaveBeenCalled();
+    expect(screen.queryByText(/recorded\./)).toBeNull();
+    expect(hit()).toBeDisabled();
+    expect(window.localStorage.setItem).not.toHaveBeenCalled();
+
+    await act(async () => { current.reject(new Error('Current save failed')); });
+    expect(await screen.findByText('9 events')).toBeVisible();
+    expect(screen.getByText('Current save failed')).toBeVisible();
+    expect(hit()).toBeEnabled();
+  });
+
+  it.each([
+    ['cancelled', { isCancelled: true }],
+    ['practice', { type: 'practice' }],
+    ['missing config', { statTrackerConfigId: 'unassigned' }],
+    ['different game', { id: 'other-game' }]
+  ])('does not count events for a %s detail', async (_label, overrides) => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent(overrides)], children: []
+    });
+    renderTracker();
+    expect(await screen.findByText(/Tracker access is limited|does not have an assigned tracker config/)).toBeVisible();
+    expect(countStatEvents).not.toHaveBeenCalled();
   });
 
   it('supports a local-only editable voice-note draft lifecycle without changing game data', async () => {
@@ -520,7 +711,9 @@ describe('StandardTracker', () => {
       updatedAt: Date.now()
     }));
 
-    renderTracker();
+    countStatEvents.mockResolvedValueOnce(2).mockResolvedValue(1);
+    const tracker = renderTracker();
+    expect(await screen.findByText('2 events')).toBeVisible();
 
     expect(await screen.findByTestId('standard-tracker-grid')).toBeTruthy();
     expect(statTrackingMocks.createDefaultStatTrackingService).toHaveBeenCalledWith(expect.objectContaining({
@@ -534,9 +727,19 @@ describe('StandardTracker', () => {
 
     await waitFor(() => {
       expect(screen.getByText('1-0')).toBeTruthy();
+      expect(screen.getByText('1 event')).toBeVisible();
       expect(within(screen.getByRole('button', { name: '#12 Avery Smith GOALS add one' })).getByText('+1 / 1')).toBeTruthy();
       expect(screen.getByText('Undid #12 Avery Smith GOALS +1.')).toBeTruthy();
     });
+
+    tracker.unmount();
+    window.localStorage.clear();
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ homeScore: 1, awayScore: 0 })], children: []
+    });
+    renderTracker();
+    expect(await screen.findByText('1 event')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Undo last' })).toBeDisabled();
   });
 
   it('discards restored tracker sessions when the saved score is behind the loaded game score', async () => {
@@ -608,6 +811,7 @@ describe('StandardTracker', () => {
     expect(scheduleServiceMocks.loadScorekeeperStatTrackerConfigsForApp).not.toHaveBeenCalled();
     expect(scheduleServiceMocks.loadHomeScoringPlayers).not.toHaveBeenCalled();
     expect(statTrackingMocks.createDefaultStatTrackingService).not.toHaveBeenCalled();
+    expect(countStatEvents).not.toHaveBeenCalled();
   });
 
   it('blocks parent-only access before loading tracker config or roster', async () => {
@@ -625,5 +829,6 @@ describe('StandardTracker', () => {
     expect(scheduleServiceMocks.loadHomeScoringPlayers).not.toHaveBeenCalled();
     expect(scheduleServiceMocks.loadOpponentScoringPlayers).not.toHaveBeenCalled();
     expect(statTrackingMocks.createDefaultStatTrackingService).not.toHaveBeenCalled();
+    expect(countStatEvents).not.toHaveBeenCalled();
   });
 });

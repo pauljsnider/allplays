@@ -1,4 +1,4 @@
-import { runTransaction as legacyRunTransaction, db as legacyDb, deleteDoc as legacyDeleteDoc, doc as legacyDoc, increment as legacyIncrement, setDoc as legacySetDoc } from '@legacy/firebase.js';
+import { collection, getCountFromServer, query, where, runTransaction as legacyRunTransaction, db as legacyDb, deleteDoc as legacyDeleteDoc, doc as legacyDoc, increment as legacyIncrement, setDoc as legacySetDoc } from '@legacy/firebase.js';
 import { splitPlayerStatsByVisibility as legacySplitPlayerStatsByVisibility } from '@legacy/stat-leaderboards.js';
 
 /**
@@ -18,3 +18,9 @@ export const splitPlayerStatsByVisibility = legacySplitPlayerStatsByVisibility a
 ) => { publicStats: Record<string, unknown>; privateStats: Record<string, unknown> };
 
 export const runTransaction = legacyRunTransaction as (db: unknown, callback: (transaction: any) => Promise<unknown>) => Promise<unknown>;
+
+export async function countStatEvents(teamId: string, gameId: string): Promise<number> {
+  const events = collection(legacyDb, 'teams', teamId, 'games', gameId, 'events');
+  const snapshot = await getCountFromServer(query(events, where('type', '==', 'stat')));
+  return snapshot.data().count;
+}
