@@ -72,7 +72,7 @@ const fullLint = ['run', 'lint', '--', '--quiet'];
 const strictLint = ['exec', '--', 'eslint', '--quiet', '--rule', 'react-hooks/exhaustive-deps:error'];
 
 describe('CI app lint comparison completeness', () => {
-    it.each([undefined, '', '0'])('rejects unavailable parent history for base %s', (base) => {
+    it.each([undefined, '', '0000000000000000000000000000000000000000'])('rejects unavailable parent history for base %s', (base) => {
         const result = fixture().run({ base });
         expect(result.status).not.toBe(0);
         expect(result.stderr).toContain('Cannot determine the app lint comparison base');
@@ -138,7 +138,7 @@ describe('CI app lint comparison completeness', () => {
         expect(result.calls).toEqual([fullLint]);
     });
 
-    it.each([undefined, '0'])('strictly checks changed sources using parent fallback for base %s', (base) => {
+    it.each([undefined, '0000000000000000000000000000000000000000'])('strictly checks changed sources using parent fallback for base %s', (base) => {
         const f = fixture();
         f.commit({ 'apps/app/src/pages/Changed.tsx': 'export {};\n' });
         const result = f.run({ base });
