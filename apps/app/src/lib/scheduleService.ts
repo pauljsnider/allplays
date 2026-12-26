@@ -3689,6 +3689,8 @@ async function loadParentScheduleScopeAttempt(
   options: ParentScheduleScopeLoadOptions,
   retry: boolean
 ): Promise<ParentScheduleScope> {
+  const scopeCacheKey = getParentScheduleScopeCacheKey(user.uid);
+  const scopeToken = getAppDataCacheInvalidationToken(scopeCacheKey);
   // Retry a failed request-scoped native profile loader with a fresh verified read.
   const profilePromise = (retry && options.nativeProfileLoader
     ? options.nativeProfileLoader()
@@ -3708,6 +3710,14 @@ async function loadParentScheduleScopeAttempt(
   ]);
   if (retry && childResult.isPartial && !childResult.children.length) {
     return loadParentScheduleScopeAttempt(user, options, false);
+  }
+  if (!staffTeamResult.isPartial && !childResult.isPartial
+    && getAppDataCacheInvalidationToken(scopeCacheKey) === scopeToken) {
+    const bootstrapKey = getTeamsSummaryBootstrapCacheKey(user.uid);
+    const bootstrap = getCachedAppData<{ scheduleScope: ParentScheduleScope }>(bootstrapKey);
+    if (bootstrap && parentLinkMembershipKey(bootstrap.scheduleScope.children) !== parentLinkMembershipKey(childResult.children)) {
+      invalidateTeamsSummaryBootstrap(user);
+    }
   }
   return {
     profile: profile as Record<string, unknown>,
@@ -3750,6 +3760,18 @@ function staffProfileCoachLinks(profile: Record<string, unknown>) {
 
 function staffMembershipKey(ids: unknown[]) {
   return JSON.stringify([...new Set(ids.map(compactString).filter(Boolean))].sort());
+}
+
+function parentLinkMembershipKey(children: ParentScheduleChild[]) {
+  return JSON.stringify([...new Set(children.map(({ teamId, playerId }) => JSON.stringify([teamId, playerId])))].sort());
+}
+
+function invalidateTeamsSummaryBootstrap(user: AuthUser) {
+  // My Teams passes its bootstrap scope into the shared Home/Schedule summary
+  // loader. Retire the old scope without discarding verified staff discovery.
+  const entry = getCurrentStaffDiscovery(user, getStaffDiscoveryToken(user));
+  invalidateCachedAppData(getTeamsSummaryBootstrapCacheKey(user.uid));
+  if (entry) entry.token = getStaffDiscoveryToken(user);
 }
 
 function loadSharedVerifiedStaffTeams(
@@ -3801,10 +3823,7 @@ function loadSharedVerifiedStaffTeams(
         const bootstrapMembership = bootstrap ? staffMembershipKey(bootstrap.scheduleScope.staffTeams?.map((team) => team.teamId) ?? []) : undefined;
         if ((previousMembership !== undefined && previousMembership !== membership)
           || (bootstrapMembership !== undefined && bootstrapMembership !== membership)) {
-          // My Teams passes its bootstrap scope into the shared Home/Schedule
-          // summary loader. Retire the old bootstrap without evicting this refresh.
-          invalidateCachedAppData(bootstrapKey);
-          entry.token = getStaffDiscoveryToken(user);
+          invalidateTeamsSummaryBootstrap(user);
         }
         entry.cached = { result, expiresAt: Date.now() + verifiedStaffTtlMs, coachLinks: staffProfileCoachLinks(profile) };
       }
