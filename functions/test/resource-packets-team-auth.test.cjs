@@ -119,7 +119,9 @@ test('fails closed when a stored assignment task record carries a mismatched tea
 });
 
 test('preserves staff reads and non-assignment family task-list reads (#5408)', async () => {
-  const service = makeFixture();
+  const service = makeFixture({
+    [`${ROOT}/team-a/assignments/assign-1`]: { assignmentId: 'assign-1', playerIds: ['player-1'] }
+  });
   const familyList = await service.query(
     { view: 'family', teamId: 'team-a', playerId: 'player-1' },
     { auth: { uid: 'parent-1', token: { email: 'parent-1@example.com' } } }

@@ -9,8 +9,9 @@ class PacketError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 function fail(code, message) { throw new PacketError(code, message); }
+function validId(value) { return typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value); }
 function id(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(value)) fail('invalid-argument', 'Invalid record identifier.');
+  if (!validId(value)) fail('invalid-argument', 'Invalid record identifier.');
   return value;
 }
 function text(value, max, label) {
@@ -287,17 +288,181 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     }
     if (input.view === 'staff') {
       if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
+      const requestedAssignmentId = input.assignmentId !== undefined ? id(input.assignmentId) : null;
+      if (input.playerId !== undefined && input.playerIds !== undefined) {
+        fail('invalid-argument', 'Choose one player selector.');
+      }
+      const selection = input.playerId !== undefined ? [input.playerId] : input.playerIds;
+      if (selection !== undefined && (!Array.isArray(selection) || !selection.length || selection.length > MAX_PLAYERS)) {
+        fail('invalid-argument', 'Choose between 1 and 100 players.');
+      }
+      const requested = selection && new Set(selection.map(id));
+      const scoped = Boolean(requestedAssignmentId || requested);
+      const empty = { docs: [], cursor: null };
+      function packetRows(collection) {
+        const source = db.collection(`${ROOT}/${teamId}/${collection}`);
+        return requestedAssignmentId ? source.where('assignmentId', '==', requestedAssignmentId) : source;
+      }
       const [resources, assignments, tasks, players, outbox, practices] = await Promise.all([
-        page('resources', db.collection(`${ROOT}/${teamId}/resources`)), page('assignments', db.collection(`${ROOT}/${teamId}/assignments`)), page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)), page('players', db.collection(`teams/${teamId}/players`)), page('deliveries', db.collection(`${ROOT}/${teamId}/outbox`)), page('practices', db.collection(`teams/${teamId}/games`).where('type', 'in', ['practice', 'Practice']))
+        scoped ? empty : page('resources', db.collection(`${ROOT}/${teamId}/resources`)),
+        page('assignments', packetRows('assignments')),
+        page('tasks', packetRows('tasks')),
+        scoped ? empty : page('players', db.collection(`teams/${teamId}/players`)),
+        page('deliveries', packetRows('outbox')),
+        scoped ? empty : page('practices', db.collection(`teams/${teamId}/games`).where('type', 'in', ['practice', 'Practice']))
       ]);
+
+      // Cursors control output only. Resolve missing references in this same read-only snapshot.
+      async function records(docs, keys, reference, keyOf = (doc) => doc.id) {
+        const rows = new Map(docs.map((doc) => [keyOf(doc), doc.data()]));
+        const missing = [...new Set(keys)].filter((key) => !rows.has(key));
+        for (let i = 0; i < missing.length; i += MAX_PLAYERS) {
+          const batch = missing.slice(i, i + MAX_PLAYERS);
+          const snapshots = batch.length === 1 ? [await tx.get(reference(batch[0]))] : await tx.getAll(...batch.map(reference));
+          for (const doc of snapshots) if (doc.exists) rows.set(keyOf(doc), doc.data());
+        }
+        return rows;
+      }
+      const sameTeam = (row) => row.teamId === undefined || row.teamId === teamId;
+      // When a roster is requested separately, find its publication references
+      // even if the corresponding task or delivery page has already been read.
+      const partial = (page, name) => page.cursor || input.cursors?.[name] !== undefined;
+      const taskRefs = [...tasks.docs];
+      const deliveryRefs = [...outbox.docs];
+      if (requested && (requestedAssignmentId || input.cursors?.players !== null)) {
+        await Promise.all([...requested].map(async (pid) => {
+          if (!requestedAssignmentId && partial(assignments, 'assignments') && partial(tasks, 'tasks')) {
+            const source = packetRows('tasks').where('playerId', '==', pid).where('withdrawn', '==', false);
+            taskRefs.push(...(await tx.get(source.limit(1))).docs);
+          }
+          if (partial(outbox, 'deliveries')) {
+            const source = packetRows('outbox').where('playerIds', 'array-contains', pid);
+            deliveryRefs.push(...(await tx.get(source.limit(1))).docs);
+          }
+        }));
+      }
+      const relatedIds = requestedAssignmentId ? [requestedAssignmentId] :
+        [...taskRefs, ...deliveryRefs].map((doc) => doc.data().assignmentId).filter(validId);
+      const packets = await records(assignments.docs, relatedIds, (key) => ref(teamId, 'assignments', key));
+      const validPacket = (key, packet) => validId(key) && packet.assignmentId === key && sameTeam(packet)
+        && Array.isArray(packet.playerIds) && packet.playerIds.length <= MAX_PLAYERS;
+      const selected = (ids) => ids.filter((pid) => validId(pid) && (!requested || requested.has(pid)));
+      const drafts = new Map();
+      for (const [key, packet] of packets) {
+        if (!validPacket(key, packet) || (requestedAssignmentId && key !== requestedAssignmentId)) continue;
+        drafts.set(key, selected(packet.playerIds));
+      }
+      if (requestedAssignmentId && !drafts.has(requestedAssignmentId)) {
+        fail('permission-denied', 'This packet is not authorized for the selected team.');
+      }
+
+      // saveDraft changes the editable audience, not the live tasks or past deliveries.
+      const versionPath = (key, version) => `${ROOT}/${teamId}/assignments/${key}/versions/${version}`;
+      const validVersion = (packet, version) => Number.isSafeInteger(packet.publishedVersion)
+        && Number.isSafeInteger(version) && version > 0 && version <= packet.publishedVersion;
+      const paths = new Map();
+      function includeVersion(key, version) {
+        if (drafts.has(key) && validVersion(packets.get(key), version)) paths.set(versionPath(key, version), { key, version });
+      }
+      for (const key of drafts.keys()) includeVersion(key, packets.get(key).publishedVersion);
+      for (const doc of deliveryRefs) includeVersion(doc.data().assignmentId, doc.data().version);
+      const versions = await records([], paths.keys(), (path) => db.doc(path), (doc) => doc.ref.path);
+      const audiences = new Map();
+      for (const [path, snapshot] of versions) {
+        const { key, version } = paths.get(path);
+        if (snapshot.version === version && validPacket(key, snapshot)) audiences.set(path, selected(snapshot.playerIds));
+      }
+      const rosterRows = await records(players.docs, requested || [...drafts.values(), ...audiences.values()].flat(),
+        (pid) => db.doc(`teams/${teamId}/players/${pid}`));
+      const activePlayer = (pid) => active(rosterRows.get(pid));
+      for (const rows of [drafts, audiences]) {
+        for (const [key, ids] of rows) rows.set(key, ids.filter(activePlayer));
+      }
+
+      function published(key, version) {
+        if (!drafts.has(key)) return [];
+        const packet = packets.get(key);
+        // Only legacy assignments without version metadata use a single audience.
+        if (packet.publishedVersion === undefined && packet.schemaVersion === undefined) return drafts.get(key);
+        if (!validVersion(packet, version)) return [];
+        return audiences.get(versionPath(key, version)) || [];
+      }
+      const live = new Map();
+      for (const key of drafts.keys()) live.set(key, published(key, packets.get(key).publishedVersion));
+      const targeted = new Set([...drafts.values(), ...live.values()].flat());
+      const authorizedDeliveries = [];
+      for (const [index, doc] of deliveryRefs.entries()) {
+        const delivery = doc.data();
+        if (!sameTeam(delivery)) continue;
+        const ids = published(delivery.assignmentId, delivery.version).filter((pid) =>
+          (delivery.playerId === undefined || delivery.playerId === pid)
+          && (delivery.playerIds === undefined || (Array.isArray(delivery.playerIds) && delivery.playerIds.includes(pid))));
+        if (!ids.length) continue;
+        for (const pid of ids) targeted.add(pid);
+        if (index < outbox.docs.length) {
+          authorizedDeliveries.push({ deliveryId: doc.id, assignmentId: delivery.assignmentId, version: delivery.version, state: delivery.state });
+        }
+      }
+      const matchesTask = (task, key, pid) => task.teamId === teamId && task.assignmentId === key && task.playerId === pid;
+      if (requested) {
+        for (const pid of requested) {
+          if (!activePlayer(pid) || (requestedAssignmentId && !targeted.has(pid))) {
+            fail('permission-denied', 'This player is not an authorized recipient.');
+          }
+        }
+        if (requestedAssignmentId) {
+          const keys = [...requested].map((pid) => taskId(requestedAssignmentId, pid));
+          const pairs = await records(tasks.docs, keys, (key) => ref(teamId, 'tasks', key));
+          for (const pid of requested) {
+            const task = pairs.get(taskId(requestedAssignmentId, pid));
+            if (task && !matchesTask(task, requestedAssignmentId, pid)) fail('permission-denied', 'Unauthorized packet task.');
+          }
+        }
+      }
+
+      const authorizedAssignments = assignments.docs.flatMap(({ id: key }) => {
+        const playerIds = drafts.get(key);
+        return playerIds && (!scoped || playerIds.length) ? [{ ...packets.get(key), playerIds }] : [];
+      });
+      const authorizedTasks = tasks.docs.filter((doc) => {
+        const task = doc.data();
+        const packet = packets.get(task.assignmentId);
+        if (!live.get(task.assignmentId)?.includes(task.playerId) || task.teamId !== teamId
+            || doc.id !== taskId(task.assignmentId, task.playerId)) return false;
+        return packet.publishedVersion === undefined
+          ? task.schemaVersion === undefined && !task.withdrawn
+          : !packet.archived && task.withdrawn === false && task.version === packet.publishedVersion;
+      }).map((doc) => doc.data());
+      // Do not expose a roster cursor for an unrelated player.
+      let playerIds = players.docs.map((doc) => doc.id).filter(activePlayer);
+      if (scoped && input.cursors?.players !== null) {
+        const after = input.cursors?.players ? id(input.cursors.players) : '';
+        if (requested && !requestedAssignmentId && partial(assignments, 'assignments')) {
+          // A player-only query can reach the roster after all other pages have finished.
+          await Promise.all([...requested].filter((pid) => !targeted.has(pid) && pid > after).map(async (pid) => {
+            const source = packetRows('assignments').where('playerIds', 'array-contains', pid).orderBy('__name__');
+            const first = await tx.get(source.limit(1));
+            if (!first.size) return;
+            const match = (doc) => validPacket(doc.id, doc.data());
+            if (match(first.docs[0])) return targeted.add(pid);
+            // A mismatched record must not mask a valid packet later in the index.
+            const rest = await tx.get(source.startAfter(first.docs[0].id).limit(MAX_PLAYERS));
+            if (rest.docs.some(match)) targeted.add(pid);
+            else if (rest.size === MAX_PLAYERS) fail('resource-exhausted', 'Unable to verify packet recipients safely.');
+          }));
+        }
+        playerIds = [...targeted].filter((pid) => pid > after).sort();
+      }
+      const scopedPlayers = playerIds.map((pid) => ({ id: pid, name: String(rosterRows.get(pid).name || 'Player') }));
       return {
         teamName: String(scope.team?.name || 'Team'),
         cursors: { resources: resources.cursor, assignments: assignments.cursor, tasks: tasks.cursor, players: players.cursor, deliveries: outbox.cursor, practices: practices.cursor },
         practices: practices.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, title: String(d.data().title || d.data().name || 'Practice') })),
-        resources: resources.docs.map((d) => d.data()), assignments: assignments.docs.map((d) => d.data()),
-        tasks: tasks.docs.filter((d) => !d.data().withdrawn).map((d) => d.data()),
-        players: players.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, name: String(d.data().name || 'Player') })),
-        deliveries: outbox.docs.map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }))
+        resources: resources.docs.map((d) => d.data()),
+        assignments: authorizedAssignments,
+        tasks: authorizedTasks,
+        players: scopedPlayers,
+        deliveries: authorizedDeliveries
       };
     }
     if (input.view !== 'family') fail('invalid-argument', 'Unknown packet view.');
