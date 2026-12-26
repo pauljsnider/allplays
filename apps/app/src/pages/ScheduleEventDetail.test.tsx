@@ -2255,6 +2255,73 @@ describe('ScheduleEventDetail assignments', () => {
     cleanup();
   });
 
+  const scoreSaveLockNotice = 'Saving score. Taps now won’t count. Tap again when enabled.';
+
+  it('saves accepted burst taps once, blocks taps during a delayed save, and reopens with the saved score', async () => {
+    let persistedScore = { homeScore: 12, awayScore: 10 };
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockImplementation(async () => ({
+      events: [buildEvent({ liveStatus: 'live', status: 'live', canUpdateScore: true, ...persistedScore })],
+      children: []
+    }));
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+    scheduleServiceMocks.updateGameScore.mockImplementation(async (_teamId, _gameId, score) => {
+      await saveGate;
+      persistedScore = score;
+      return persistedScore;
+    });
+    scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({});
+
+    const rendered = renderScheduleEventDetailWithRouteControls();
+    const tray = within(await screen.findByTestId('mobile-live-score-tray'));
+    const inline = within(screen.getByTestId('live-score-editor'));
+    const stickyUp = tray.getByRole('button', { name: 'Sticky away score up' });
+    const inlineUp = inline.getByRole('button', { name: 'Away score up' });
+
+    [stickyUp, inlineUp, stickyUp].forEach((button, index) => {
+      expect(button).toHaveProperty('disabled', false);
+      fireEvent.click(button);
+      expect(inline.getByText(`12-${11 + index}`)).toBeTruthy();
+      expect(tray.getByText(`12-${11 + index}`)).toBeTruthy();
+    });
+    expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    await waitFor(() => {
+      expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledExactlyOnceWith('team-1', 'game-1', { homeScore: 12, awayScore: 13 }, auth.user);
+    }, { timeout: 2000 });
+
+    expect(inline.getByText(scoreSaveLockNotice)).toBeTruthy();
+    expect(tray.getByText(scoreSaveLockNotice)).toBeTruthy();
+    expect([inline.getByText(scoreSaveLockNotice), tray.getByText(scoreSaveLockNotice)]
+      .filter((notice) => notice.getAttribute('aria-live') === 'polite')).toHaveLength(1);
+    [inlineUp, stickyUp].forEach((button) => {
+      expect(button).toHaveProperty('disabled', true);
+      fireEvent.click(button);
+    });
+    expect(inline.getByText('12-13')).toBeTruthy();
+    expect(tray.getByText('12-13')).toBeTruthy();
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(1);
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).not.toHaveBeenCalled();
+
+    await act(async () => releaseSave());
+    await tray.findByText('Score autosaved and posted to live play-by-play.');
+    expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).toHaveBeenCalledExactlyOnceWith(
+      'team-1', 'game-1', { homeScore: 12, awayScore: 13 }, auth.user, { homeScore: 12, awayScore: 10 }
+    );
+    expect(inlineUp).toHaveProperty('disabled', false);
+    fireEvent.click(inlineUp);
+    await tray.findByText('Score autosaved and posted to live play-by-play.', {}, { timeout: 2000 });
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenLastCalledWith('team-1', 'game-1', { homeScore: 12, awayScore: 14 }, auth.user);
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).toHaveBeenCalledTimes(2);
+
+    rendered.unmount();
+    renderScheduleEventDetailWithRouteControls();
+    expect(within(await screen.findByTestId('live-score-editor')).getByText('12-14')).toBeTruthy();
+    expect(within(screen.getByTestId('mobile-live-score-tray')).getByText('12-14')).toBeTruthy();
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps mobile sticky score controls synchronized with the existing autosave path', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
@@ -2439,32 +2506,49 @@ describe('ScheduleEventDetail assignments', () => {
     expect(screen.getByRole('button', { name: 'Sign up' })).toBeTruthy();
   });
 
-  it('surfaces sticky autosave failures and retries through the existing manual save path', async () => {
+  it('accepts five taps before debounce and replaces the saving notice with retry feedback on failure', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
-      events: [buildEvent({ liveStatus: 'live', status: 'live', canUpdateScore: true, homeScore: 12, awayScore: 9 })],
+      events: [buildEvent({ liveStatus: 'live', status: 'live', canUpdateScore: true, homeScore: 12, awayScore: 10 })],
       children: []
     });
+    let rejectSave!: (error: Error) => void;
+    const pendingSave = new Promise<never>((_resolve, reject) => { rejectSave = reject; });
     scheduleServiceMocks.updateGameScore
-      .mockRejectedValueOnce(new Error('Score service unavailable'))
-      .mockResolvedValueOnce({ homeScore: 12, awayScore: 10 });
+      .mockReturnValueOnce(pendingSave)
+      .mockResolvedValueOnce({ homeScore: 12, awayScore: 15 });
     scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({});
 
     renderScheduleEventDetailWithRouteControls();
 
-    const tray = await screen.findByRole('region', { name: 'Mobile live score controls' });
-    fireEvent.click(within(tray).getByRole('button', { name: 'Sticky away score up' }));
-
+    const tray = within(await screen.findByTestId('mobile-live-score-tray'));
+    const inline = within(screen.getByTestId('live-score-editor'));
+    const awayUp = tray.getByRole('button', { name: 'Sticky away score up' });
+    for (let score = 11; score <= 15; score++) {
+      expect(awayUp).toHaveProperty('disabled', false);
+      fireEvent.click(awayUp);
+      expect(tray.getByText(`12-${score}`)).toBeTruthy();
+      expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    }
+    expect(scheduleServiceMocks.updateGameScore).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(within(tray).getByText('Score service unavailable')).toBeTruthy();
+      expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledExactlyOnceWith('team-1', 'game-1', { homeScore: 12, awayScore: 15 }, auth.user);
     }, { timeout: 2000 });
-    const retryButton = within(tray).getByRole('button', { name: 'Retry save from sticky controls' });
+    expect(inline.getByText(scoreSaveLockNotice)).toBeTruthy();
+    expect(tray.getByText(scoreSaveLockNotice)).toBeTruthy();
+
+    await act(async () => rejectSave(new Error('Score service unavailable')));
+    expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    expect(inline.getByText('Score service unavailable')).toBeTruthy();
+    expect(tray.getByText('Score service unavailable')).toBeTruthy();
+    expect(awayUp).toHaveProperty('disabled', false);
+    expect(inline.getByRole('button', { name: 'Retry save' })).toHaveProperty('disabled', false);
+    const retryButton = tray.getByRole('button', { name: 'Retry save from sticky controls' });
     expect(retryButton).toHaveProperty('disabled', false);
     fireEvent.click(retryButton);
 
-    await waitFor(() => {
-      expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
-      expect(within(tray).getByText('Score saved and posted to live play-by-play.')).toBeTruthy();
-    });
+    await tray.findByText('Score saved and posted to live play-by-play.');
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenLastCalledWith('team-1', 'game-1', { homeScore: 12, awayScore: 15 }, auth.user);
   });
 
   it('streams and sends live game reactions from the game hub', async () => {
