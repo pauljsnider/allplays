@@ -155,6 +155,7 @@ export function FriendProfile({ auth, profileUserId }: { auth: AuthState; profil
           <div className="-mt-10 flex items-end justify-between gap-4">
             {profile.photoUrl ? (
               <AvatarImage
+                account
                 src={profile.photoUrl}
                 alt=""
                 className="h-20 w-20 rounded-2xl border-4 border-white bg-white object-cover shadow-sm sm:h-24 sm:w-24"

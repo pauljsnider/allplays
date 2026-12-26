@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { resolveSafeProfilePhotoWriteUrl } from '../../js/safe-image-url.js';
 import { readFileSync } from 'node:fs';
 
 const source = readFileSync(new URL('../../js/db.js', import.meta.url), 'utf8');
@@ -42,6 +43,7 @@ function loadPublicUserProfileSyncHarness(overrides = {}) {
         'httpsCallable',
         'functions',
         'console',
+        'resolveSafeProfilePhotoWriteUrl',
         `${implementation}; return { syncPublicUserProfile, updateUserProfile };`
     );
 
@@ -55,7 +57,8 @@ function loadPublicUserProfileSyncHarness(overrides = {}) {
             auth,
             httpsCallable,
             overrides.functions || { app: 'functions' },
-            harnessConsole
+            harnessConsole,
+            resolveSafeProfilePhotoWriteUrl
         ),
         Timestamp,
         setDoc,
@@ -312,6 +315,32 @@ describe('public user profile sync', () => {
             'syncPublicUserProfileProjection'
         );
         expect(harness.callable).toHaveBeenCalledWith({ userId: 'owner-1' });
+    });
+
+    it('does not replace the current photo with a path when the uploaded URL fails validation', async () => {
+        const harness = loadPublicUserProfileSyncHarness();
+        const photoPath = 'profile-photos/users/owner-1/avatar.png';
+        for (const photoUrl of ['https://unapproved.example/avatar.png', null, undefined]) {
+            await expect(harness.updateUserProfile('owner-1', { photoUrl, photoPath }))
+                .rejects.toThrow('Profile photo URL');
+        }
+        expect(harness.setDoc).not.toHaveBeenCalled();
+        expect(harness.callable).not.toHaveBeenCalled();
+    });
+
+    it('sanitizes legacy public projections and preserves omitted private photo fields', async () => {
+        const getUserProfile = vi.fn().mockResolvedValue({ photoUrl: 'https://unapproved.example/avatar.png' });
+        const harness = loadPublicUserProfileSyncHarness({ getUserProfile });
+        await harness.updateUserProfile('owner-1', { fullName: 'Owner' });
+        expect(harness.setDoc.mock.calls[0][1]).not.toHaveProperty('photoUrl');
+        expect(harness.setDoc.mock.calls[1][1]).toHaveProperty('photoUrl', null);
+
+        await harness.updateUserProfile('owner-1', { photoUrl: '' });
+        expect(harness.setDoc.mock.calls[2][1]).toHaveProperty('photoUrl', null);
+
+        const signedUrl = 'https://firebasestorage.googleapis.com/v0/b/game-flow-img.firebasestorage.app/o/avatar.jpg?alt=media&token=synthetic';
+        await harness.updateUserProfile('owner-1', { photoUrl: signedUrl });
+        expect(harness.setDoc.mock.calls[4][1]).toHaveProperty('photoUrl', signedUrl);
     });
 
     it('keeps awaited self-profile bootstrap successful when enforce mode defers the presentation projection', async () => {

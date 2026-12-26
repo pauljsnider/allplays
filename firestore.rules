@@ -2122,11 +2122,24 @@ service cloud.firestore {
              userId in get(friendshipPath).data.get('memberIds', []);
     }
 
+    function isTrustedProfilePhotoUrl(v) {
+      return v == null || v == '' ||
+             (v is string && v.size() <= 2048 &&
+              !v.matches('https://[^?#]*(/([.]|%2[eE]){1,2})([/#?].*)?') &&
+              (isAllowedFirebaseStorageImageUrl(v) ||
+               v.matches('https://((www[.])?allplays[.]ai|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+googleusercontent[.]com)/[A-Za-z0-9._~:/?#@!$&()*+,;=%-]*')));
+    }
+
+    function isChangedProfilePhotoValid() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['photoUrl']) ||
+             isTrustedProfilePhotoUrl(request.resource.data.get('photoUrl', null));
+    }
+
     function isPublicUserProfilePayloadValid(userId, data) {
       return data.keys().hasOnly(['displayName', 'fullName', 'photoUrl', 'discoveryTeamIds', 'emailHash', 'updatedAt']) &&
              (!data.keys().hasAny(['displayName']) || data.displayName == null || data.displayName is string) &&
              (!data.keys().hasAny(['fullName']) || data.fullName == null || data.fullName is string) &&
-             (!data.keys().hasAny(['photoUrl']) || data.photoUrl == null || data.photoUrl is string) &&
+             (data.get('photoUrl', null) == null || data.photoUrl is string) &&
              (!data.keys().hasAny(['emailHash']) || data.emailHash == null || data.emailHash is string) &&
              (!data.keys().hasAny(['discoveryTeamIds']) || data.discoveryTeamIds is list) &&
              !data.keys().hasAny(['email', 'phone', 'parentOf', 'parentTeamIds', 'parentPlayerKeys']);
@@ -2164,16 +2177,20 @@ service cloud.firestore {
              !data.keys().hasAny(userMembershipFields()) &&
              !data.keys().hasAny(teamMediaUploadGrantFields()) &&
              !data.keys().hasAny(serverManagedUserRoleGrantFields()) &&
+             isTrustedProfilePhotoUrl(data.get('photoUrl', null)) &&
              isOwnerUserEmailAuthBound(data);
     }
 
     function isOwnerUserUpdatePayloadValid() {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isAdmin', 'isPlatformAdmin']) &&
-             !request.resource.data.diff(resource.data).affectedKeys().hasAny(userMembershipFields()) &&
-             !request.resource.data.diff(resource.data).affectedKeys().hasAny(teamMediaUploadGrantFields()) &&
-             !request.resource.data.diff(resource.data).affectedKeys().hasAny(serverManagedUserRoleGrantFields()) &&
-             (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['email']) ||
-              isOwnerUserEmailAuthBound(request.resource.data));
+      let data = request.resource.data;
+      let keys = data.diff(resource.data).affectedKeys();
+      return !keys.hasAny(['isAdmin', 'isPlatformAdmin']) &&
+             !keys.hasAny(userMembershipFields()) &&
+             !keys.hasAny(teamMediaUploadGrantFields()) &&
+             !keys.hasAny(serverManagedUserRoleGrantFields()) &&
+             isChangedProfilePhotoValid() &&
+             (!keys.hasAny(['email']) ||
+              isOwnerUserEmailAuthBound(data));
     }
 
     function isOwnerUserEmailAuthBound(data) {
@@ -3238,8 +3255,9 @@ service cloud.firestore {
       allow read: if canReadPublicUserProfile(userId, resource.data);
       allow create: if isVerifiedForSensitiveWrite() &&
                        ((isGlobalAdmin() && isPublicUserProfilePayloadValid(userId, request.resource.data)) ||
-                        isOwnerPublicUserProfilePresentationCreateValid(userId));
-      allow update: if isVerifiedForSensitiveWrite() &&
+                        isOwnerPublicUserProfilePresentationCreateValid(userId)) &&
+                       isTrustedProfilePhotoUrl(request.resource.data.get('photoUrl', null));
+      allow update: if isVerifiedForSensitiveWrite() && isChangedProfilePhotoValid() &&
                        ((isGlobalAdmin() && isPublicUserProfilePayloadValid(userId, request.resource.data)) ||
                         isOwnerPublicUserProfilePresentationUpdateValid(userId));
       allow delete: if isVerifiedForSensitiveWrite() && (isGlobalAdmin() || isOwner(userId));

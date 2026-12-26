@@ -56,14 +56,14 @@ describe('friend invite helpers', () => {
         expect(buildFriendInviteInviterProfile({
             displayName: ' Sender ',
             fullName: 'Sender Full',
-            photoUrl: ' https://example.com/avatar.png ',
+            photoUrl: 'https://allplays.ai/avatar.png',
             email: 'private@example.com',
             parentOf: [{ teamId: 'secret-team' }],
             discoveryTeamIds: ['team-1', ' team-2 ']
         })).toEqual({
             displayName: 'Sender',
             fullName: 'Sender Full',
-            photoUrl: 'https://example.com/avatar.png',
+            photoUrl: 'https://allplays.ai/avatar.png',
             discoveryTeamIds: ['team-1', 'team-2']
         });
     });
