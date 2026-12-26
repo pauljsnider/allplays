@@ -861,6 +861,9 @@ for (const [device, viewport] of Object.entries({
         await pushClock(97249 * 60 * 1000, false);
         await expectUnavailable();
 
+        // Advance one scoreboard tick so the correction has a newer save
+        // timestamp even though Playwright is controlling the clock.
+        await page.clock.runFor(250);
         await pushClock(12000, true);
         await expect(gameClock).toHaveText('0:12');
         await expect(gameClock).not.toHaveAttribute('aria-hidden');

@@ -442,6 +442,99 @@ describe('live game overlay model', () => {
         });
     });
 
+    it.each(['event first', 'document first', 'initial load'])(
+        'keeps document clock changes and event scores together (%s)', (order) => {
+            const pause = {
+                liveClockMs: 9_000, liveClockRunning: false, liveClockUpdatedAt: new Date(2_000)
+            };
+            const state = createOverlayState({
+                game: { liveStatus: 'live', ...(order === 'initial load' ? pause : {}) }
+            });
+            const play = {
+                id: 'basket', type: 'stat', playerId: 'p1', statKey: 'pts', value: 2,
+                homeScore: 2, awayScore: 0, gameClockMs: 5_000, liveClockRunning: true,
+                period: 'H2', onCourt: ['p1'], createdAt: 1_500
+            };
+            const rebuild = (events = [play]) => reconcileOverlayLiveEvents(
+                state, events, stateTools, { useDocumentClock: true }
+            );
+            const refresh = (clock) => applyOverlayGame(state, clock, { preserveEventState: true });
+            const expectClock = (gameClockMs, clockRunning, clockSnapshotAt) => {
+                expect(state).toMatchObject({
+                    gameClockMs, clockRunning, clockSnapshotAt,
+                    homeScore: 2, awayScore: 0, period: 'H2', stats: { p1: { pts: 2 } }
+                });
+            };
+
+            if (order === 'event first') rebuild();
+            if (order !== 'initial load') refresh(pause);
+            if (order === 'event first') expectClock(9_000, false, 2_000);
+            rebuild();
+            rebuild();
+            expectClock(9_000, false, 2_000);
+
+            refresh({ ...pause, liveClockRunning: true, liveClockUpdatedAt: 3_000 });
+            expectClock(9_000, true, 3_000);
+            for (const stale of [
+                pause,
+                { liveClockMs: 100, liveClockRunning: false },
+                { liveClockMs: 100, liveClockUpdatedAt: 4_000 },
+                { liveClockMs: -1, liveClockRunning: false, liveClockUpdatedAt: 4_000 }
+            ]) {
+                refresh({ ...stale, homeScore: 0, period: 'H1', liveLineup: { onCourt: ['stale'] } });
+                rebuild();
+                expectClock(9_000, true, 3_000);
+                expect(state.onCourt).not.toContain('stale');
+            }
+
+            const trackerPause = { id: 'pause', type: 'clock_pause', gameClockMs: 16_000, createdAt: 3_500 };
+            refresh({ liveClockMs: 15_000, liveClockRunning: true, liveClockUpdatedAt: 3_500 });
+            rebuild([play, trackerPause]);
+            expectClock(16_000, false, 3_500);
+
+            refresh({ liveStatus: 'completed', liveClockMs: 17_000, liveClockRunning: true, liveClockUpdatedAt: 4_000 });
+            rebuild([play, trackerPause]);
+            expectClock(17_000, false, 4_000);
+            reconcileOverlayLiveEvents(state, [play, trackerPause], stateTools);
+            expectClock(16_000, false, 3_500);
+        }
+    );
+
+    it.each([true, false])('a play that samples elapsed time does not stop the running clock (play first: %s)', (playFirst) => {
+        const state = createOverlayState({ game: { liveStatus: 'live' } });
+        const play = { id: 'basket', type: 'score_update', homeScore: 2, gameClockMs: 5_000, createdAt: 6_000 };
+        const rebuild = () => reconcileOverlayLiveEvents(state, [play], stateTools, { useDocumentClock: true });
+        if (playFirst) rebuild();
+        applyOverlayGame(state, {
+            liveClockMs: 0, liveClockRunning: true, liveClockUpdatedAt: 1_000
+        }, { preserveEventState: playFirst });
+        if (!playFirst) rebuild();
+        expect(state).toMatchObject({ homeScore: 2, gameClockMs: 5_000, clockRunning: true, clockSnapshotAt: 6_000 });
+        rebuild();
+        expect(state).toMatchObject({ homeScore: 2, gameClockMs: 5_000, clockRunning: true, clockSnapshotAt: 6_000 });
+    });
+
+    it('discards prior document clock authority at reset and accepts a saved zero', () => {
+        const state = createOverlayState({
+            game: { liveStatus: 'live', liveClockMs: 9_000, liveClockRunning: true, liveClockUpdatedAt: 2_000 }
+        });
+        const rebuild = (events) => reconcileOverlayLiveEvents(
+            state, events, stateTools, { useDocumentClock: true }
+        );
+        const reset = { id: 'reset', type: 'reset', gameClockMs: 0, createdAt: 3_000 };
+        rebuild([reset]);
+        applyOverlayGame(state, {
+            liveClockMs: 9_000, liveClockRunning: true, liveClockUpdatedAt: 2_500
+        }, { preserveEventState: true });
+        rebuild([reset]);
+        expect(state).toMatchObject({ gameClockMs: 0, clockRunning: false, clockSnapshotAt: 3_000 });
+        applyOverlayGame(state, {
+            liveResetAt: 3_000, liveClockMs: 0, liveClockRunning: true, liveClockUpdatedAt: 4_000
+        }, { preserveEventState: true });
+        rebuild([reset]);
+        expect(state).toMatchObject({ gameClockMs: 0, clockRunning: true, clockSnapshotAt: 4_000 });
+    });
+
     it('keeps the event baseline stable when a stale game projection arrives before a correction', () => {
         const state = createOverlayState({
             game: {

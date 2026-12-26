@@ -1,4 +1,4 @@
-import { loadReplayActionSource } from './replay-action-source.js?v=1';
+import { loadReplayActionSource } from './replay-action-source.js?v=2';
 import {
     buildReplayActionUrl, createOverlayReplayActions,
     readReplayActionRequest, resolveReplayActionRequest
@@ -28,7 +28,7 @@ import {
     reconcileOverlayLiveEvents,
     resolvePublicProjectionVideoOptions,
     replaceOverlayChat
-} from './live-game-overlay-model.js?v=34';
+} from './live-game-overlay-model.js?v=35';
 import {
     buildReplaySessionState,
     collectReplayEventWindow,
@@ -1503,7 +1503,7 @@ function resetOverlayFromGame(game = {}, stateTools, message = 'Game reset. Wait
 
 function processLiveEventSnapshot(events = [], stateTools) {
     const previousClock = captureLiveClockState();
-    reconcileOverlayLiveEvents(uiState.game, events, stateTools);
+    reconcileOverlayLiveEvents(uiState.game, events, stateTools, { useDocumentClock: !uiState.isReplay });
     syncLiveClockAnchor(previousClock);
     renderAll();
 }
@@ -3173,10 +3173,9 @@ async function startRealMode(params) {
                 if (crossedResetBoundary && uiState.hasLiveEventSnapshot) {
                     processLiveEventSnapshot(uiState.lastLiveEvents, stateTools);
                 } else if (hasEventAuthority) {
-                    // The event listener already owns score, clock, period,
-                    // lineup, and stats. Rendering the safe game-document fields
-                    // directly avoids rebuilding event state from a stale public
-                    // projection poll.
+                    // Events still own score, period, lineup, and stats. The
+                    // game refresh can advance clock authority independently
+                    // without rebuilding those fields from a public projection.
                     renderAll();
                 } else if (uiState.hasLiveEventSnapshot) {
                     processLiveEventSnapshot(uiState.lastLiveEvents, stateTools);

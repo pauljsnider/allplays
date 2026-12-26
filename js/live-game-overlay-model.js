@@ -22,6 +22,28 @@ function getTimestampMs(value) {
     return Number.isFinite(parsed) ? parsed : 0;
 }
 
+function readDocumentClock(game) {
+    const clockSnapshotAt = getTimestampMs(game.liveClockUpdatedAt);
+    if (!Number.isFinite(game.liveClockMs) || game.liveClockMs < 0 ||
+        typeof game.liveClockRunning !== 'boolean' ||
+        !Number.isFinite(clockSnapshotAt) || clockSnapshotAt <= 0) return null;
+    return {
+        gameClockMs: game.liveClockMs,
+        clockRunning: game.liveClockRunning,
+        clockSnapshotAt
+    };
+}
+
+function discardPreResetDocumentClock(state, resetAt) {
+    if (state.documentClock?.clockSnapshotAt < resetAt) state.documentClock = null;
+}
+
+function stopTerminalClock(state) {
+    if (['completed', 'complete', 'final', 'finished', 'cancelled', 'canceled'].includes(String(state.liveStatus || '').toLowerCase())) {
+        state.clockRunning = false;
+    }
+}
+
 function sortNewestFirst(items = []) {
     return [...items].sort((left, right) => {
         const leftTime = Number.isFinite(left.createdAtMs)
@@ -534,7 +556,9 @@ export function createOverlayState({ team = {}, game = {}, players = [], events 
         lastRunAnnounced: 0,
         sport: game.sport || team.sport || null,
         periods: Array.isArray(game.periods) ? [...game.periods] : null,
-        liveBaseline
+        liveBaseline,
+        documentClock: readDocumentClock(game),
+        eventClockRunningAt: 0
     };
 }
 
@@ -571,12 +595,20 @@ export function applyOverlayGame(state, game = {}, { preserveEventState = false 
             )
         }
         : refreshedBaseline;
+    const resetAt = Math.max(state.lastResetAt || 0, state.liveBaseline.lastResetAt);
+    discardPreResetDocumentClock(state, resetAt);
+    const documentClock = readDocumentClock(game);
+    if (documentClock && documentClock.clockSnapshotAt >= resetAt &&
+        documentClock.clockSnapshotAt > (state.documentClock?.clockSnapshotAt || 0)) {
+        state.documentClock = documentClock;
+    }
+
     Object.assign(state, scoreboardNames(state.team || {}, state.game));
     if (!preserveEventState) {
         if (game.homeScore !== undefined) state.homeScore = toFiniteNumber(game.homeScore, state.homeScore);
         if (game.awayScore !== undefined) state.awayScore = toFiniteNumber(game.awayScore, state.awayScore);
         if (game.period) state.period = toText(game.period, state.period);
-        if (game.liveClockMs !== undefined || game.gameClockMs !== undefined) {
+        if (!state.documentClock && (game.liveClockMs !== undefined || game.gameClockMs !== undefined)) {
             state.gameClockMs = Math.max(0, toFiniteNumber(game.liveClockMs ?? game.gameClockMs, state.gameClockMs));
             state.clockSnapshotAt = getTimestampMs(game.liveClockUpdatedAt);
         }
@@ -589,13 +621,21 @@ export function applyOverlayGame(state, game = {}, { preserveEventState = false 
     if (!preserveEventState && Array.isArray(game.liveLineup?.bench)) state.bench = [...game.liveLineup.bench];
     if (game.sport) state.sport = game.sport;
     if (Array.isArray(game.periods)) state.periods = [...game.periods];
-    if (!preserveEventState && typeof game.liveClockRunning === 'boolean') {
+    if (!preserveEventState && !state.documentClock && typeof game.liveClockRunning === 'boolean') {
         state.clockRunning = game.liveClockRunning;
     }
+    if (state.documentClock &&
+        (!preserveEventState || state.documentClock.clockSnapshotAt > state.clockSnapshotAt)) {
+        Object.assign(state, state.documentClock);
+    } else if (state.documentClock?.clockSnapshotAt > (state.eventClockRunningAt || 0)) {
+        // A later play can sample elapsed time without changing run/pause.
+        state.clockRunning = state.documentClock.clockRunning;
+    }
+    stopTerminalClock(state);
     return state;
 }
 
-export function reconcileOverlayLiveEvents(state, incomingEvents = [], stateTools = {}) {
+export function reconcileOverlayLiveEvents(state, incomingEvents = [], stateTools = {}, { useDocumentClock = false } = {}) {
     if (!state) return { processedEventIds: [], newEventIds: [] };
     if (typeof stateTools.collectVisibleLiveEventsSequentially !== 'function' ||
         typeof stateTools.applyResetEventState !== 'function' ||
@@ -797,28 +837,50 @@ export function reconcileOverlayLiveEvents(state, incomingEvents = [], stateTool
         lastResetAt: resetBoundaryMs
     };
 
+    let eventClockAt = 0;
+    let eventClockRunningAt = 0;
     visibleEvents.forEach((event) => {
-        if (event.gameClockMs !== undefined) workingState.clockSnapshotAt = event.serverCreatedAtMs || event.createdAtMs || 0;
+        const eventAt = event.serverCreatedAtMs || event.createdAtMs || 0;
+        if (event.gameClockMs !== undefined) {
+            eventClockAt = eventAt;
+            workingState.clockSnapshotAt = eventClockAt;
+        }
         if (event.type === 'reset') {
             const resetAt = resetBoundaryMs || event.serverCreatedAtMs || event.createdAtMs || Date.now();
             workingState.lastResetAt = Math.max(workingState.lastResetAt || 0, resetAt);
             workingState = stateTools.applyResetEventState(workingState, event);
             workingState.eventIds = snapshotEventIds;
             workingState.clockRunning = false;
+            eventClockRunningAt = resetAt;
             return;
         }
 
         const transition = stateTools.applyViewerEventToState(workingState, event);
         workingState = transition.state;
         workingState.eventIds = snapshotEventIds;
-        if (event.type === 'clock_start') workingState.clockRunning = true;
-        if (event.type === 'clock_pause') workingState.clockRunning = false;
-        if (typeof event.liveClockRunning === 'boolean') workingState.clockRunning = event.liveClockRunning;
+        if (event.type === 'clock_start' || event.type === 'clock_pause' || typeof event.liveClockRunning === 'boolean') {
+            workingState.clockRunning = typeof event.liveClockRunning === 'boolean'
+                ? event.liveClockRunning
+                : event.type === 'clock_start';
+            eventClockRunningAt = eventAt;
+        }
     });
 
-    if (['completed', 'complete', 'final', 'finished', 'cancelled', 'canceled'].includes(String(state.liveStatus || '').toLowerCase())) {
-        workingState.clockRunning = false;
+    if (useDocumentClock) {
+        discardPreResetDocumentClock(workingState, Math.max(configuredResetBoundaryMs, resetBoundaryMs));
+        // Compare against the event clock, not the fallback baseline. Never
+        // rebuild score or other event-owned state from the clock projection.
+        workingState.eventClockRunningAt = eventClockRunningAt;
+        const documentClock = workingState.documentClock;
+        if (documentClock?.clockSnapshotAt > eventClockAt) {
+            workingState.gameClockMs = documentClock.gameClockMs;
+            workingState.clockSnapshotAt = documentClock.clockSnapshotAt;
+        }
+        if (documentClock?.clockSnapshotAt > eventClockRunningAt) {
+            workingState.clockRunning = documentClock.clockRunning;
+        }
     }
+    stopTerminalClock(workingState);
     workingState.events = sortNewestFirst(workingState.events.map(normalizeOverlayEvent));
     workingState.latestEvent = workingState.events[0] || null;
     Object.assign(state, workingState);
