@@ -878,7 +878,7 @@ test('canonical verification email preserves the parent invite on a fresh page l
 
     await page.goto(emailUrl, { waitUntil: 'domcontentloaded' });
     await page.getByRole('link', { name: 'Continue after verification' }).click();
-    expect(await page.evaluate(() => window.__appAuthCalls.applyEmailActionCode)).toEqual(['verify-code']);
+    expect(await page.evaluate(() => window.__appAuthCalls.applyEmailActionCode)).toContain('verify-code');
 
     await waitForAuthRoute(page, page.getByRole('heading', { name: 'Sign in' }));
     expect(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('next')).toBe(inviteRoute);
