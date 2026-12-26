@@ -24,7 +24,7 @@ async function waitForAuthRoute(page, readyLocator) {
     }).toPass({ timeout: 30000 });
 }
 
-async function mockAppModules(page, { user = null, signInUser = null, emailLink = false, friendInviteReplay = false, friendInviteVerification = false } = {}) {
+async function mockAppModules(page, { user = null, signInUser = null, emailLink = false, friendInviteReplay = false, friendInviteVerification = false, realPublicActions = false } = {}) {
     let friendInviteRedemptionAttempts = 0;
     if (friendInviteReplay) {
         await page.exposeFunction('mockFriendInviteRedemption', () => {
@@ -360,6 +360,10 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
                     };
                 }
 
+                export async function hydrateParentAccessUser(user) {
+                    return user;
+                }
+
                 export async function acquireProfilePhoto() {
                     return new File(['native-photo'], 'native-camera.jpg', { type: 'image/jpeg' });
                 }
@@ -666,6 +670,8 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
         });
     });
 
+    if (realPublicActions) return;
+
     await page.route(/\/src\/lib\/publicActions\.ts(\?.*)?$/, async (route) => {
         await route.fulfill({
             status: 200,
@@ -928,6 +934,38 @@ test('an unverified friend recipient verifies and resumes the original invitatio
     await expect(page.getByText('Invite accepted.')).toBeVisible();
     expect(await page.evaluate(() => window.__appAuthCalls.redeemInviteForUser.map(({ code }) => code))).toEqual(['FRIEND12', 'FRIEND12']);
     expect(await page.evaluate(() => window.localStorage.getItem('allplays-app-pending-invite-code'))).toBeNull();
+});
+
+test('profile Share invite copies the link when browser clipboard writes are denied', async ({ page, baseURL }) => {
+    await installVisualNetworkGuard(page, appUrl(baseURL, '/profile/settings'));
+    await mockAppModules(page, {
+        user: { uid: 'user-1', email: 'parent@example.com', emailVerified: true, roles: ['parent'] },
+        realPublicActions: true
+    });
+    await page.addInitScript(() => {
+        window.ALLPLAYS_FIREBASE_CONFIG = {
+            projectId: 'demo-allplays', apiKey: 'local-only', authDomain: 'localhost',
+            messagingSenderId: '123', appId: '1:123:web:abc'
+        };
+        Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async () => { throw new DOMException('Clipboard denied', 'NotAllowedError'); } }
+        });
+        document.addEventListener('copy', () => {
+            window.__inviteCopiedText = document.activeElement.value;
+        });
+    });
+
+    await page.goto(appUrl(baseURL, '/profile/settings'), { waitUntil: 'domcontentloaded' });
+    await page.getByRole('link', { name: 'Invites', exact: true }).click();
+    await page.getByLabel('Recipient email').fill('friend@example.com');
+    await page.getByRole('button', { name: 'Create invite' }).click();
+    await page.getByRole('button', { name: 'Share invite' }).click();
+    await expect(page.getByText('Invite link copied.')).toBeVisible();
+    expect(await page.evaluate(() => window.__inviteCopiedText)).toBe(
+        'https://allplays.ai/app/#/accept-invite?code=NEWMVP42&type=friend'
+    );
 });
 
 test('profile exposes account, notification, invite, verification, password, upload, and logout capabilities', async ({ page, baseURL }) => {

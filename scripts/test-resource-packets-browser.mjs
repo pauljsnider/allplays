@@ -55,7 +55,7 @@ import { getApp } from 'firebase/app';
 import { getFirestore, connectFirestoreEmulator, doc, getDoc, collection, query, where, getDocs } from 'firebase/firestore/lite';
 const db = getFirestore(getApp()); connectFirestoreEmulator(db, '127.0.0.1', 8280);
 export const DRILL_TYPES = []; export const DRILL_LEVELS = [];
-export { hasFullTeamAccess } from '@legacy/team-access.js?v=44338';
+export { hasFullTeamAccess } from '@legacy/team-access.js?v=44339';
 export const getTeam = async id => ({ id, ...(await getDoc(doc(db, 'teams', id))).data() });
 export const getDrill = async id => ({ id, ...(await getDoc(doc(db, 'drillLibrary', id))).data() });
 export const getDrillFavorites = async () => [];

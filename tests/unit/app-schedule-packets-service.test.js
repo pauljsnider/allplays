@@ -54,6 +54,7 @@ const firebaseMocks = vi.hoisted(() => {
 
     const makeSnapshot = (id, data = null) => ({
         id,
+        metadata: { fromCache: false, hasPendingWrites: false },
         exists: () => data !== null,
         data: () => data
     });
@@ -68,6 +69,7 @@ const firebaseMocks = vi.hoisted(() => {
         })),
         collectionGroup: vi.fn((_, name) => ({ id: name, path: name })),
         getDoc: vi.fn(async (ref) => {
+            if (ref?.path === 'teams/team-1') return makeSnapshot('team-1', { name: 'Bears', active: true });
             const playerId = String(ref?.path || '').split('/').filter(Boolean).pop() || '';
             return makeSnapshot(playerId, playersById[playerId] || null);
         }),
@@ -409,6 +411,7 @@ describe('React app practice packet service', () => {
         const result = await loadParentSchedule(user());
         const practice = result.events.find((event) => event.id === 'practice-1' && event.childId === 'player-1');
 
+        expect(firebaseMocks.getDoc).toHaveBeenCalledWith(expect.objectContaining({ path: 'teams/team-1' }));
         expect(practice).toMatchObject({
             practiceSessionId: 'session-1',
             practiceHomePacketSummary: '2 drills · 20 min'
