@@ -14,23 +14,8 @@
   <meta name="robots" content="noindex,nofollow">
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Practice Command Center - ALL PLAYS</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eef2ff', 100: '#e0e7ff', 200: '#c7d2fe', 300: '#a5b4fc',
-                            400: '#818cf8', 500: '#6366f1', 600: '#4f46e5', 700: '#4338ca',
-                            800: '#3730a3', 900: '#312e81'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
     <style>
         .type-warmup { background: #dcfce7; color: #166534; }
         .type-tactical { background: #dbeafe; color: #1e40af; }
@@ -614,10 +599,10 @@
             createPracticeSession, updatePracticeSession,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, updatePracticeAttendance, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433217';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443393';
-        import { requireAuth } from './js/auth.js?v=4433222';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443368';
+        } from './js/db.js?v=4433222';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443398';
+        import { requireAuth } from './js/auth.js?v=4433227';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443373';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';

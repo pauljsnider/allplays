@@ -236,7 +236,8 @@ describe('awards and certificates workflow wiring', () => {
         const firebaseConfig = readRepoFile('firebase.json');
         const packageJson = readRepoFile('package.json');
 
-        expect(html).toContain('<link rel="stylesheet" href="css/certificates.css?v=5">');
+        expect(html).toContain('<link rel="stylesheet" href="css/certificates.css?v=6">');
+        expect(css).toMatch(/\.cert-studio-shell\.hidden,\s*\.cert-review-shell\.hidden\s*\{\s*display:\s*none;\s*\}/);
         expect(html).toContain('id="cert-setup"');
         expect(html).toContain('id="cert-player-selection"');
         expect(html).toContain('id="cert-review-grid"');
@@ -245,14 +246,14 @@ describe('awards and certificates workflow wiring', () => {
         expect(html).toContain('Start new run');
         expect(html).toContain('View saved work');
         expect(html).toContain('Create one-off certificate');
-        expect(html).toContain('./js/certificates/studio.js?v=443387');
+        expect(html).toContain('./js/certificates/studio.js?v=443392');
         expect(studio).toContain("from './templates.js?v=2'");
         expect(studio).toContain("from './renderer.js?v=2'");
         expect(studio).toContain("from './aiDescriptions.js?v=6'");
         expect(studio).toContain("from './signers.js?v=2'");
         expect(studio).toContain("from './defaultsReconciliation.js?v=1'");
         expect(studio).toContain('if (!certificateDefaultsMatch(state.shared, authoritativeDefaults))');
-        expect(studio).toContain("from '../db.js?v=4433217'");
+        expect(studio).toContain("from '../db.js?v=4433222'");
         expect(db).toContain("from './certificates/persistence.js?v=9'");
         expect(db).toContain('return commitCertificateDefaults(teamId, defaults);');
         expect(studio).toContain("import('./assets.js?v=15')");

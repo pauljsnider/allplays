@@ -138,12 +138,59 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
         await testEnv?.cleanup();
     });
 
-    function authedDb(uid, email = `${uid}@example.com`, emailVerified = true) {
+    function fixtureEmail(uid) {
+        return `${uid}@example.com`;
+    }
+
+    function authedDb(uid, email = fixtureEmail(uid), emailVerified = true) {
         return testEnv.authenticatedContext(uid, {
             email,
             email_verified: emailVerified
         }).firestore();
     }
+
+    it('limits private recurring practice writes to managers of the selected team', async () => {
+        const teamPath = 'teams/practice-team';
+        const series = {
+            type: 'practice', visibility: 'private', isSeriesMaster: true,
+            date: new Date('2026-12-25T05:55Z'), end: new Date('2026-12-25T06:25Z'),
+            startTime: '23:55', endTime: '00:25', endDayOffset: 1,
+            recurrence: { freq: 'weekly', byDays: ['TH'], count: 3 },
+            overrides: {}, exDates: []
+        };
+        const roles = [
+            ['owner-1', true], ['team-admin-1', true], ['admin-1', true],
+            ['parent-1', false], ['self-player', false], ['second-parent', false],
+            ['scorekeeper-1', false], ['other-owner', false], ['newcomer', false], [null, false]
+        ];
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            const db = context.firestore();
+            await setDoc(doc(db, teamPath), {
+                ownerId: 'owner-1', isPublic: false, active: true, adminEmails: [fixtureEmail('team-admin-1')],
+                teamPermissions: { scorekeeping: { mode: 'selected', memberIds: ['scorekeeper-1'] } }
+            });
+            await setDoc(doc(db, 'teams/other-practice-team'), { ownerId: 'other-owner', isPublic: false, active: true });
+            for (const [uid, teamIds] of [
+                ['parent-1', ['practice-team']],
+                ['self-player', ['practice-team']],
+                ['second-parent', ['practice-team', 'other-practice-team']],
+                ['other-owner', []], ['newcomer', []]
+            ]) await setDoc(doc(db, `users/${uid}`), { parentTeamIds: teamIds }, { merge: true });
+            // Keep each role's updates meaningful after the authorized roles have written.
+            for (const [uid] of roles) await setDoc(doc(db, `${teamPath}/games/series-${uid || 'visitor'}`), series);
+        });
+
+        for (const [uid, manager] of roles) {
+            const db = uid ? authedDb(uid) : testEnv.unauthenticatedContext().firestore();
+            const assertAccess = manager ? assertSucceeds : assertFails;
+            await assertAccess(setDoc(doc(db, `${teamPath}/games/create-${uid || 'visitor'}`), series));
+            const existing = doc(db, `${teamPath}/games/series-${uid || 'visitor'}`);
+            await assertAccess(updateDoc(existing, { recurrence: { ...series.recurrence, count: 4 } }));
+            await assertAccess(updateDoc(existing, { overrides: { '2026-12-31': { endTime: '23:45', endDayOffset: 0 } } }));
+            await assertAccess(updateDoc(existing, { exDates: ['2027-01-07'] }));
+        }
+        await assertSucceeds(setDoc(doc(authedDb('other-owner'), 'teams/other-practice-team/games/series'), series));
+    });
 
     it('denies anonymous and unrelated reads of public canonical team and game documents', async () => {
         const anonymousDb = testEnv.unauthenticatedContext().firestore();

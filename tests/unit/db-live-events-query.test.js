@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const firebaseMocks = vi.hoisted(() => ({
     collection: vi.fn((_db, path) => ({ path })),
     getDocs: vi.fn(),
+    getDoc: vi.fn(),
+    deleteDoc: vi.fn(),
     onSnapshot: vi.fn(),
     orderBy: vi.fn((field, direction) => ({ type: 'orderBy', field, direction })),
     startAfter: vi.fn((cursor) => ({ type: 'startAfter', cursor })),
@@ -18,11 +20,11 @@ vi.mock('../../js/firebase.js?v=4433197', () => ({
     storage: {},
     collection: firebaseMocks.collection,
     getDocs: firebaseMocks.getDocs,
-    getDoc: vi.fn(),
+    getDoc: firebaseMocks.getDoc,
     doc: vi.fn((_db, ...segments) => ({ path: segments.join('/') })),
     addDoc: vi.fn(),
     updateDoc: vi.fn(),
-    deleteDoc: vi.fn(),
+    deleteDoc: firebaseMocks.deleteDoc,
     setDoc: vi.fn(),
     query: firebaseMocks.query,
     where: vi.fn(),
@@ -56,11 +58,12 @@ vi.mock('../../js/firebase-images.js?v=18', () => ({
 }));
 
 const {
+    deleteGame,
     subscribeLiveEvents,
     getLiveEvents,
     getLiveChatHistory,
     getLiveReactions
-} = await import('../../js/db.js?v=4433217-live-events');
+} = await import('../../js/db.js?v=4433222-live-events');
 
 function createEventDocs(count) {
     return Array.from({ length: count }, (_, index) => ({
@@ -135,6 +138,30 @@ describe('live event query bounds', () => {
         expect(events).toHaveLength(41);
     });
 
+    it('loads a completed game in one read instead of one per 20 events', async () => {
+        const allEvents = createEventDocs(739);
+        firebaseMocks.getDocs.mockResolvedValueOnce({ docs: allEvents });
+        const events = await getLiveEvents('team-1', 'game-1', { completed: true });
+        expect(events.map(({ id }) => id)).toEqual(allEvents.map(({ id }) => id));
+        expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(1);
+        expect(firebaseMocks.limit).toHaveBeenCalledWith(1000);
+    });
+
+    it('falls back to bounded reads when a supposedly completed game was reopened', async () => {
+        const allEvents = createEventDocs(41);
+        servePages(allEvents);
+        firebaseMocks.getDocs.mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'permission-denied' }));
+        await expect(getLiveEvents('team-1', 'game-1', { completed: true })).resolves.toHaveLength(41);
+        expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(4);
+    });
+
+    it('does not retry a completed-game read that failed for another reason', async () => {
+        const error = Object.assign(new Error('offline'), { code: 'unavailable' });
+        firebaseMocks.getDocs.mockReset().mockRejectedValueOnce(error);
+        await expect(getLiveEvents('team-1', 'game-1', { completed: true })).rejects.toBe(error);
+        expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(1);
+    });
+
     it('propagates later-page errors instead of returning partial resume history', async () => {
         servePages(createEventDocs(41));
         const error = Object.assign(new Error('denied'), { code: 'permission-denied' });
@@ -180,5 +207,35 @@ describe('classic replay engagement query bounds', () => {
         );
         expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(1);
         expect(firebaseMocks.startAfter).not.toHaveBeenCalled();
+    });
+});
+
+
+describe('legacy web shared game deletion', () => {
+    it.each([false, true])('deletes the source once, even when the counterpart is denied (%s)', async (denied) => {
+        firebaseMocks.getDoc.mockResolvedValueOnce({
+            exists: () => true,
+            id: 'game-1',
+            data: () => ({
+                sharedScheduleId: 'shared_team-1_game-1',
+                sharedScheduleOpponentTeamId: 'team-2',
+                sharedScheduleOpponentGameId: 'game-2'
+            })
+        });
+        firebaseMocks.deleteDoc.mockReset().mockResolvedValue(undefined);
+        if (denied) {
+            firebaseMocks.deleteDoc.mockResolvedValueOnce(undefined)
+                .mockRejectedValueOnce(Object.assign(new Error('Permission denied'), { code: 'permission-denied' }));
+        }
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await expect(deleteGame('team-1', 'game-1')).resolves.toBeUndefined();
+            expect(firebaseMocks.deleteDoc.mock.calls.map(([ref]) => ref.path)).toEqual([
+                'teams/team-1/games/game-1', 'teams/team-2/games/game-2'
+            ]);
+            expect(warn).toHaveBeenCalledTimes(denied ? 1 : 0);
+        } finally {
+            warn.mockRestore();
+        }
     });
 });

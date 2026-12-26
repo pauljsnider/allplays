@@ -267,7 +267,8 @@ describe('targeted team chat Firestore rules', () => {
         expect(rules).toContain('function serverManagedUserRoleGrantFields()');
         expect(rules).toContain("return ['roles'];");
         expect(rules).toContain('!data.keys().hasAny(serverManagedUserRoleGrantFields())');
-        expect(rules).toContain('!request.resource.data.diff(resource.data).affectedKeys().hasAny(serverManagedUserRoleGrantFields())');
+        expect(rules).toContain('let data = request.resource.data;\n      let keys = data.diff(resource.data).affectedKeys();');
+        expect(rules).toContain('!keys.hasAny(serverManagedUserRoleGrantFields())');
     });
 
     it('allows only team staff to repair legacy canonical staff metadata without exposing nested messages', () => {

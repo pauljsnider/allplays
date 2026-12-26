@@ -80,6 +80,7 @@ export const functions: unknown = legacyFirebase.functions;
 export const doc = (...args: any[]) => callLegacyFirebase('doc', args);
 export const collection = (...args: any[]) => callLegacyFirebase('collection', args);
 export const getDoc = (...args: any[]) => callLegacyFirebase('getDoc', args);
+export const updateDoc = (...args: any[]) => callLegacyFirebase('updateDoc', args);
 export const httpsCallable = (...args: any[]) => callLegacyFirebase('httpsCallable', args);
 export const serverTimestamp = (...args: any[]) => callLegacyFirebase('serverTimestamp', args);
 export const runTransaction = (...args: any[]) => callLegacyFirebase('runTransaction', args);

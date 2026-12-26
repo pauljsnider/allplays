@@ -185,7 +185,7 @@ describe('Profile invites', () => {
     profileServiceMocks.saveNotificationPreferences.mockResolvedValue({ liveChat: true, liveScore: false, schedule: true });
     profileServiceMocks.saveProfileDocument.mockResolvedValue(undefined);
     profilePhotoServiceMocks.uploadProfilePhoto.mockResolvedValue({
-      url: 'https://example.test/avatar.png',
+      url: 'https://allplays.ai/avatar.png',
       path: 'profile-photos/users/user-1/avatar.png'
     });
     profilePhotoServiceMocks.normalizeProfilePhoto.mockImplementation(async (file: File) => file);
@@ -352,7 +352,7 @@ describe('Profile invites', () => {
       .mockResolvedValueOnce({
         fullName: 'Pat Parent',
         phone: '555-0100',
-        photoUrl: 'https://example.test/original.png',
+        photoUrl: 'https://allplays.ai/original.png',
         signInMethod: 'emailLink',
         hasPassword: false,
         updatedAt: { seconds: 1717200000 }
@@ -369,12 +369,12 @@ describe('Profile invites', () => {
     await waitFor(() => expect(auth.refresh).toHaveBeenCalledTimes(1));
     expect(profileServiceMocks.loadProfileDocument).toHaveBeenCalledTimes(1);
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:saved.png');
-    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('https://example.test/original.png');
-    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('https://example.test/avatar.png');
-    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://example.test/avatar.png');
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('https://allplays.ai/original.png');
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('https://allplays.ai/avatar.png');
+    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://allplays.ai/avatar.png');
 
     unmount();
-    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('https://example.test/avatar.png');
+    expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('https://allplays.ai/avatar.png');
   });
 
   it('does not reload the profile document after a successful text-only save', async () => {
@@ -388,7 +388,6 @@ describe('Profile invites', () => {
     await waitFor(() => expect(profileServiceMocks.saveProfileDocument).toHaveBeenCalledWith('user-1', {
       fullName: 'Pat Parent Updated',
       phone: '555-0111',
-      photoUrl: null
     }));
     await screen.findByText('Profile saved.');
 
@@ -414,7 +413,7 @@ describe('Profile invites', () => {
 
     expect(await screen.findByText('Profile saved.')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Pat Parent Updated' })).toBeTruthy();
-    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://example.test/avatar.png');
+    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://allplays.ai/avatar.png');
     expect((screen.getByRole('button', { name: 'Save profile' }) as HTMLButtonElement).disabled).toBe(false);
     expect(profileServiceMocks.loadProfileDocument).toHaveBeenCalledTimes(1);
 
@@ -839,7 +838,7 @@ describe('Profile invites', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save profile' }));
 
     await waitFor(() => expect(profilePhotoServiceMocks.uploadProfilePhoto).toHaveBeenCalledTimes(1));
-    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://example.test/avatar.png');
+    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://allplays.ai/avatar.png');
   });
 
   it('shows an inline error and preserves the current photo when native camera permission is denied', async () => {
@@ -847,7 +846,7 @@ describe('Profile invites', () => {
     profileServiceMocks.loadProfileDocument.mockResolvedValue({
       fullName: 'Pat Parent',
       phone: '555-0100',
-      photoUrl: 'https://example.test/original.png',
+      photoUrl: 'https://allplays.ai/original.png',
       signInMethod: 'emailLink',
       hasPassword: false,
       updatedAt: { seconds: 1717200000 }
@@ -857,13 +856,13 @@ describe('Profile invites', () => {
     const { container } = renderProfile();
 
     await screen.findByRole('button', { name: 'Choose photo' });
-    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://example.test/original.png');
+    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://allplays.ai/original.png');
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose photo' }));
     fireEvent.click(screen.getByRole('button', { name: 'Take photo' }));
 
     expect(await screen.findByText('Camera permission was denied. Allow camera access to take a new profile photo.')).toBeTruthy();
-    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://example.test/original.png');
+    expect((container.querySelector('img') as HTMLImageElement | null)?.getAttribute('src')).toBe('https://allplays.ai/original.png');
     expect(profilePhotoServiceMocks.uploadProfilePhoto).not.toHaveBeenCalled();
   });
 });

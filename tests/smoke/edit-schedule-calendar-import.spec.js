@@ -67,6 +67,10 @@ export async function addPractice(teamId, practiceData) {
     const testState = state();
     testState.addPracticeCalls = testState.addPracticeCalls || [];
     testState.addPracticeCalls.push({ teamId, practiceData });
+    if (testState.persistPracticeCreates) {
+        if (testState.practiceSaveError) throw new Error(testState.practiceSaveError);
+        testState.dbEvents.push({ ...practiceData, id: 'practice-created' });
+    }
     return 'practice-created';
 }
 export async function updateEvent() {}
@@ -75,8 +79,14 @@ export async function getConfigs() { return state().configs || []; }
 export async function addCalendarToTeam() {}
 export async function removeCalendarFromTeam() {}
 export async function getTrackedCalendarEventUids() { return state().trackedUids || []; }
-export async function cancelOccurrence() {}
-export async function updateOccurrence() {}
+export async function cancelOccurrence(teamId, masterId, isoDate) {
+    const master = state().dbEvents.find(event => event.id === masterId);
+    (master.exDates ||= []).push(isoDate);
+}
+export async function updateOccurrence(teamId, masterId, isoDate, override) {
+    const master = state().dbEvents.find(event => event.id === masterId);
+    (master.overrides ||= {})[isoDate] = override;
+}
 export async function restoreOccurrence() {}
 export async function clearOccurrenceOverride() {}
 export async function updateSeries() {}
@@ -185,9 +195,7 @@ export function generateSeriesId() {
     return 'series-1';
 }
 
-export function expandRecurrence() {
-    return [];
-}
+export { expandRecurrence } from '/js/utils.js?recurrence-fixture';
 
 export function formatRecurrence() {
     return '';
@@ -418,7 +426,7 @@ async function stopStaticServer() {
     serverOrigin = null;
 }
 
-async function registerRoutes(page) {
+async function registerRoutes(page, { realPracticeSubmit = false } = {}) {
     await page.route('**/*', async (route) => {
         const url = new URL(route.request().url());
         if (url.origin === 'https://www.googletagmanager.com') {
@@ -436,6 +444,13 @@ async function registerRoutes(page) {
         }
         if (url.origin !== serverOrigin) return route.abort();
 
+        if (url.search === '?recurrence-fixture') return route.continue();
+        if (url.pathname === '/js/firebase-app-check-rest.js') {
+            return route.fulfill({ contentType: 'application/javascript', body: 'export const getPrimaryAppCheckHeaders = () => ({});' });
+        }
+        if (realPracticeSubmit && ['/js/edit-schedule-practice-submit.js', '/js/edit-schedule-practice-payload.js'].includes(url.pathname)) {
+            return route.continue();
+        }
         const source = moduleSources[url.pathname];
         if (!source) return route.continue();
         return route.fulfill({
@@ -935,5 +950,131 @@ test.describe('edit schedule Diamond pinned fields', () => {
             .then((handle) => handle.jsonValue());
         expect(updateCall.gameData.isHome).toBe(false);
         expect(updateCall.gameData.statTrackerConfigId).toBe('cfg-other');
+    });
+});
+
+test.describe('legacy weekly practice defaults and occurrence dates', () => {
+    for (const [timezoneId, width, clock] of [
+        ['America/Chicago', 390, '2026-12-24T23:59'],
+        ['America/Chicago', 1280, '2026-12-25T00:01'],
+        ['America/Los_Angeles', 1280, '2026-12-25T00:01']
+    ]) {
+        test.describe(`${timezoneId}, ${width}px at ${clock}`, () => {
+            test.use({ timezoneId, viewport: { width, height: 844 } });
+
+            test('shows the card date in Manage, edit, and cancel without changing the occurrence key', async ({ page }) => {
+                await registerRoutes(page);
+                await page.clock.setFixedTime(new Date(clock + (timezoneId === 'America/Chicago' ? '-06:00' : '-08:00')));
+                await page.addInitScript((state) => { window.__editScheduleTestState = state; }, buildState({
+                    dbEvents: [{
+                        id: 'overnight-series', type: 'practice', title: 'Overnight practice',
+                        date: '2026-12-24T23:55', end: '2026-12-25T00:25',
+                        startTime: '23:55', endTime: '00:25', endDayOffset: 1,
+                        seriesId: 'series-1', isSeriesMaster: true,
+                        recurrence: { freq: 'weekly', byDays: ['TH'], count: 3 }
+                    }]
+                }));
+                await page.goto(`${serverOrigin}/edit-schedule.html#teamId=team-1`);
+                await page.getByRole('button', { name: 'Upcoming Practices' }).click();
+                const manage = (key) => page.locator(`button[onclick="editOccurrence('overnight-series', '${key}')"]`);
+                for (const [key, label] of [
+                    ['2026-12-24', '12/24/2026'], ['2026-12-31', '12/31/2026'], ['2027-01-07', '1/7/2027']
+                ]) {
+                    await manage(key).click();
+                    await expect.soft(page.locator('#occurrence-choice-date')).toHaveText(label);
+                    const dialogPromise = page.waitForEvent('dialog');
+                    const click = page.locator('#cancel-this-occurrence-btn').click();
+                    const dialog = await dialogPromise;
+                    expect.soft(dialog.message()).toContain(label);
+                    await dialog.dismiss();
+                    await click;
+                    await page.locator('#edit-this-occurrence-btn').click();
+                    await expect.soft(page.locator('#occurrence-date-display')).toHaveText(label);
+                    await expect(page.locator('#occurrence-iso-date')).toHaveValue(key);
+                    await expect(page.locator('#occurrence-start-time')).toHaveValue('23:55');
+                    await expect(page.locator('#occurrence-end-time')).toHaveValue('00:25');
+                    await page.locator('#cancel-occurrence-edit-btn').click();
+                }
+
+                await manage('2026-12-31').click();
+                await page.locator('#edit-this-occurrence-btn').click();
+                await page.locator('#occurrence-start-time').fill('23:15');
+                await page.locator('#occurrence-end-time').fill('23:45');
+                await page.locator('#edit-occurrence-form button[type=submit]').click();
+                await manage('2026-12-31').click();
+                await page.locator('#edit-this-occurrence-btn').click();
+                await expect(page.locator('#occurrence-end-time')).toHaveValue('23:45');
+                await page.locator('#cancel-occurrence-edit-btn').click();
+
+                await manage('2026-12-31').click();
+                page.once('dialog', (dialog) => dialog.accept());
+                await page.locator('#cancel-this-occurrence-btn').click();
+                await expect(manage('2026-12-31')).toHaveCount(0);
+                await expect(manage('2026-12-24')).toBeVisible();
+                await expect(manage('2027-01-07')).toBeVisible();
+                const [master] = await page.evaluate(() => window.__editScheduleTestState.dbEvents);
+                expect(master).toMatchObject({
+                    date: '2026-12-24T23:55', end: '2026-12-25T00:25',
+                    exDates: ['2026-12-31'], overrides: { '2026-12-31': { startTime: '23:15', endTime: '23:45' } }
+                });
+            });
+        });
+    }
+
+    test.describe('create in Chicago', () => {
+        test.use({ timezoneId: 'America/Chicago' });
+        test('tracks the start until a weekday is deliberately changed, including across a failed save', async ({ page }) => {
+            await registerRoutes(page, { realPracticeSubmit: true });
+            await page.clock.setFixedTime(new Date('2026-12-20T12:00-06:00'));
+            await page.addInitScript((state) => { window.__editScheduleTestState = state; }, buildState({
+                persistPracticeCreates: true, practiceSaveError: 'Offline'
+            }));
+            await page.goto(`${serverOrigin}/edit-schedule.html#teamId=team-1`);
+            await page.locator('#tab-add-practice').click();
+            const starts = page.locator('#practiceStart');
+            const repeat = page.locator('#practiceRecurring');
+            const day = (code) => page.locator(`.day-checkbox[value="${code}"]`);
+            const selection = () => page.locator('.day-checkbox:checked').evaluateAll((boxes) => boxes.map((box) => box.value));
+            await starts.fill('2026-12-24T23:55');
+            await repeat.check();
+            expect.soft(await selection()).toEqual(['TH']);
+            await repeat.uncheck();
+            await starts.fill('');
+            await repeat.check();
+            expect(await selection()).toEqual([]);
+            for (const key of ['2026-12-24', '2026-12-31', '2027-01-07']) {
+                await starts.fill(key + 'T23:55');
+                expect.soft(await selection()).toEqual(['TH']);
+            }
+            await starts.fill('2027-01-08T23:55');
+            expect.soft(await selection()).toEqual(['FR']);
+            await day('FR').focus();
+            await day('FR').press('Space');
+            await expect(day('FR')).toBeFocused();
+            await starts.fill('2026-12-24T23:55');
+            await page.locator('#recurrenceFreq').selectOption('daily');
+            await page.locator('#recurrenceFreq').selectOption('weekly');
+            expect(await selection()).toEqual([]);
+            await day('TU').check();
+            await day('SA').check();
+            await repeat.uncheck();
+            await repeat.check();
+            expect(await selection()).toEqual(['TU', 'SA']);
+            await page.locator('#practiceEnd').fill('2026-12-25T00:25');
+            await page.locator('#practice-notify-team').uncheck();
+            const failure = page.waitForEvent('dialog');
+            const submit = page.locator('#submit-practice-btn').click();
+            const dialog = await failure;
+            expect(dialog.message()).toContain('Offline');
+            await dialog.dismiss();
+            await submit;
+            expect(await selection()).toEqual(['TU', 'SA']);
+            await page.evaluate(() => { window.__editScheduleTestState.practiceSaveError = null; });
+            await page.locator('#submit-practice-btn').click();
+            await expect(starts).toHaveValue('');
+            await starts.fill('2026-12-31T23:55');
+            await repeat.check();
+            expect.soft(await selection()).toEqual(['TH']);
+        });
     });
 });

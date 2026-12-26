@@ -17,27 +17,8 @@
   <meta name="robots" content="noindex,nofollow">
   <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Game Day Planner - ALL PLAYS</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eef2ff',
-                            100: '#e0e7ff',
-                            500: '#6366f1',
-                            600: '#4f46e5',
-                            700: '#4338ca',
-                            800: '#3730a3',
-                            900: '#312e81'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
     <style>
         .position-slot {
             transition: all 0.3s ease;
@@ -300,10 +281,10 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { getTeam, getPlayers, getGames, getGame, updateGame, getTrackedCalendarEventUids, getEvents } from './js/db.js?v=4433217';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, isTrackedCalendarEvent, escapeHtml } from './js/utils.js?v=443393';
-        import { checkAuth } from './js/auth.js?v=4433222';
-        import { getTeamAccessInfo } from './js/team-access.js?v=44338';
+        import { getTeam, getPlayers, getGames, getGame, updateGame, getTrackedCalendarEventUids, getEvents } from './js/db.js?v=4433222';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, isTrackedCalendarEvent, escapeHtml } from './js/utils.js?v=443398';
+        import { checkAuth } from './js/auth.js?v=4433227';
+        import { getTeamAccessInfo } from './js/team-access.js?v=44339';
         import { createAutoSaveController } from './js/game-plan-autosave.js?v=2';
         import { buildGamePlanIntervals } from './js/game-plan-intervals.js?v=2';
         import { normalizeLineupsForGamePlanPlanner } from './js/game-plan-interop.js?v=2';

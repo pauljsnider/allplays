@@ -9,7 +9,9 @@ test.skip(
 const appBaseUrl = process.env.SMOKE_APP_BASE_URL || '';
 test.skip(!appBaseUrl, 'SMOKE_APP_BASE_URL is required for React app smoke tests');
 
-const mockAvatarUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
+const mockAvatarPath = 'profile-photos/users/user-1/profile/avatar.png';
+const mockAvatarUrl = `https://firebasestorage.googleapis.com/v0/b/game-flow-c6311.firebasestorage.app/o/${encodeURIComponent(mockAvatarPath)}?alt=media&token=smoke-test`;
+const mockAvatarBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQrJgGAAHVASijfq9bAAAAAElFTkSuQmCC', 'base64');
 
 function appUrl(baseURL, hashPath) {
     const url = new URL('/', appBaseUrl || baseURL);
@@ -24,7 +26,11 @@ async function waitForAuthRoute(page, readyLocator) {
     }).toPass({ timeout: 30000 });
 }
 
-async function mockAppModules(page, { user = null, signInUser = null, emailLink = false, friendInviteReplay = false, friendInviteVerification = false } = {}) {
+async function mockAppModules(page, { user = null, signInUser = null, emailLink = false, friendInviteReplay = false, friendInviteVerification = false, realPublicActions = false } = {}) {
+    await page.route(mockAvatarUrl, (route) => route.fulfill({
+        contentType: 'image/png',
+        body: mockAvatarBytes
+    }));
     let friendInviteRedemptionAttempts = 0;
     if (friendInviteReplay) {
         await page.exposeFunction('mockFriendInviteRedemption', () => {
@@ -360,6 +366,10 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
                     };
                 }
 
+                export async function hydrateParentAccessUser(user) {
+                    return user;
+                }
+
                 export async function acquireProfilePhoto() {
                     return new File(['native-photo'], 'native-camera.jpg', { type: 'image/jpeg' });
                 }
@@ -462,7 +472,7 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
                     window.__appProfileCalls.uploads.push({ name: file.name, type: file.type });
                     return {
                         url: '${mockAvatarUrl}',
-                        path: 'profile-photos/users/user-1/profile/avatar.png'
+                        path: '${mockAvatarPath}'
                     };
                 }
 
@@ -665,6 +675,8 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
             `
         });
     });
+
+    if (realPublicActions) return;
 
     await page.route(/\/src\/lib\/publicActions\.ts(\?.*)?$/, async (route) => {
         await route.fulfill({
@@ -930,6 +942,38 @@ test('an unverified friend recipient verifies and resumes the original invitatio
     expect(await page.evaluate(() => window.localStorage.getItem('allplays-app-pending-invite-code'))).toBeNull();
 });
 
+test('profile Share invite copies the link when browser clipboard writes are denied', async ({ page, baseURL }) => {
+    await installVisualNetworkGuard(page, appUrl(baseURL, '/profile/settings'));
+    await mockAppModules(page, {
+        user: { uid: 'user-1', email: 'parent@example.com', emailVerified: true, roles: ['parent'] },
+        realPublicActions: true
+    });
+    await page.addInitScript(() => {
+        window.ALLPLAYS_FIREBASE_CONFIG = {
+            projectId: 'demo-allplays', apiKey: 'local-only', authDomain: 'localhost',
+            messagingSenderId: '123', appId: '1:123:web:abc'
+        };
+        Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: async () => { throw new DOMException('Clipboard denied', 'NotAllowedError'); } }
+        });
+        document.addEventListener('copy', () => {
+            window.__inviteCopiedText = document.activeElement.value;
+        });
+    });
+
+    await page.goto(appUrl(baseURL, '/profile/settings'), { waitUntil: 'domcontentloaded' });
+    await page.getByRole('link', { name: 'Invites', exact: true }).click();
+    await page.getByLabel('Recipient email').fill('friend@example.com');
+    await page.getByRole('button', { name: 'Create invite' }).click();
+    await page.getByRole('button', { name: 'Share invite' }).click();
+    await expect(page.getByText('Invite link copied.')).toBeVisible();
+    expect(await page.evaluate(() => window.__inviteCopiedText)).toBe(
+        'https://allplays.ai/app/#/accept-invite?code=NEWMVP42&type=friend'
+    );
+});
+
 test('profile exposes account, notification, invite, verification, password, upload, and logout capabilities', async ({ page, baseURL }) => {
     const user = {
         uid: 'user-1',
@@ -946,13 +990,15 @@ test('profile exposes account, notification, invite, verification, password, upl
     await page.locator('input[type="file"]').setInputFiles({
         name: 'avatar.png',
         mimeType: 'image/png',
-        buffer: Buffer.from([137, 80, 78, 71])
+        buffer: mockAvatarBytes
     });
     await page.getByLabel('Full name').fill('Pat Parent Updated');
     await page.getByRole('button', { name: 'Save profile' }).click();
     await expect(page.getByText('Profile saved.')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Pat Parent Updated' })).toBeVisible();
-    await expect(page.locator('.profile-summary-card img')).toHaveAttribute('src', mockAvatarUrl);
+    const savedAvatar = page.locator('.profile-summary-card img');
+    await expect(savedAvatar).toHaveAttribute('src', mockAvatarUrl);
+    await expect.poll(() => savedAvatar.evaluate((image) => image.naturalWidth)).toBe(1);
     await expect.poll(async () => page.evaluate(() => window.__appProfileCalls.profileLoads)).toBeGreaterThan(0);
 
     const alertsTab = page.getByRole('link', { name: 'Notifications', exact: true });

@@ -917,6 +917,23 @@ test('messages defer offscreen media requests until scroll or video interaction'
 test.describe('desktop messages workspace', () => {
     test.use({ viewport: { width: 1440, height: 900 }, hasTouch: false });
 
+    test('restores the pinned chat draft after clearing search', async ({ page, baseURL }) => {
+        await mockMessagesModules(page);
+        await page.goto(appUrl(baseURL, '/messages/team-1'), { waitUntil: 'domcontentloaded' });
+
+        const pane = page.locator('.messages-chat-pane');
+        const composer = pane.getByRole('textbox');
+        await composer.fill('Unsent practice update');
+
+        await page.getByPlaceholder('Search conversations').fill('Falcons');
+        await expect(pane.getByText('No open chat matches "Falcons"')).toBeVisible();
+        await expect(pane.locator('textarea')).toBeHidden();
+
+        await pane.getByRole('button', { name: 'Clear search' }).click();
+        await expect(composer).toBeVisible();
+        await expect(composer).toHaveValue('Unsent practice update');
+    });
+
     test('keeps inbox, thread, and composer inside the browser workspace', async ({ page, baseURL }) => {
         await mockMessagesModules(page);
         await page.goto(appUrl(baseURL, '/messages'), { waitUntil: 'domcontentloaded' });
