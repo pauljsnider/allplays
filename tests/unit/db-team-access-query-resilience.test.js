@@ -103,7 +103,7 @@ const {
   getGameDayTeamContext,
   getTeams,
   getUserTeamsWithAccess
-} = await import('../../js/db.js?v=4433217');
+} = await import('../../js/db.js?v=4433221');
 
 describe('team access query resilience', () => {
   beforeEach(() => {
@@ -1497,3 +1497,102 @@ it.each([
   const overlay = createOverlayState({ team: { name: 'Tigers' }, game: mapped });
   expect(overlay).toMatchObject({ homeName: 'Bears', awayName: 'Tigers', homeScore: 3, awayScore: 9 });
 });
+
+describe('preferPublicProjection fast path for anonymous public pages', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('calls getPublicTeamProfile directly without a Firestore getDoc round-trip', async () => {
+    firebaseMocks.getPublicTeamProfile.mockResolvedValue({
+      data: { item: { id: 'public-1', name: 'Tigers', active: true } }
+    });
+
+    const team = await getTeam('public-1', { preferPublicProjection: true });
+
+    expect(team).toEqual({ id: 'public-1', name: 'Tigers', active: true });
+    expect(firebaseMocks.getDoc).not.toHaveBeenCalled();
+    expect(firebaseMocks.getPublicTeamProfile).toHaveBeenCalledWith({ teamId: 'public-1' });
+  });
+
+  it('returns null from getTeam(preferPublicProjection) on functions/not-found', async () => {
+    firebaseMocks.getPublicTeamProfile.mockRejectedValue(
+      Object.assign(new Error('not found'), { code: 'functions/not-found' })
+    );
+
+    const team = await getTeam('missing-team', { preferPublicProjection: true });
+
+    expect(team).toBeNull();
+    expect(firebaseMocks.getDoc).not.toHaveBeenCalled();
+  });
+
+  it('calls getPublicTeamGamesProjection directly without a Firestore getDocs round-trip', async () => {
+    firebaseMocks.getPublicTeamGamesProjection.mockResolvedValue({
+      data: {
+        games: [{ id: 'g1', opponent: 'Rams', startsAt: '2026-10-12T18:00:00.000Z', status: 'completed' }],
+        nextCursor: null
+      }
+    });
+
+    const games = await getGames('public-1', { preferPublicProjection: true });
+
+    expect(games).toHaveLength(1);
+    expect(games[0]).toMatchObject({ id: 'g1', opponent: 'Rams', status: 'completed' });
+    expect(firebaseMocks.getDocs).not.toHaveBeenCalled();
+    expect(firebaseMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls getPublicGameProjection directly without a Firestore getDoc round-trip', async () => {
+    const item = serializePublicGame({
+      id: 'badge-game',
+      date: new Date('2026-10-31T12:00:00Z'),
+      isHome: true,
+      homeScore: 4,
+      awayScore: 2,
+      opponent: 'Bears'
+    });
+    firebaseMocks.getPublicGameProjection.mockResolvedValue({ data: { item } });
+
+    const game = await getGame('team-1', 'badge-game', { preferPublicProjection: true });
+
+    expect(game).toMatchObject({ id: 'badge-game', opponent: 'Bears', homeScore: 4, awayScore: 2 });
+    expect(firebaseMocks.getDoc).not.toHaveBeenCalled();
+    expect(firebaseMocks.getPublicGameProjection).toHaveBeenCalledWith({
+      teamId: 'team-1',
+      gameId: 'badge-game'
+    });
+  });
+
+  it('falls back to Firestore on callable transport errors without double-invoking the callable on permission-denied', async () => {
+    const transportError = Object.assign(new Error('internal'), { code: 'functions/internal' });
+    firebaseMocks.getPublicTeamProfile.mockRejectedValue(transportError);
+    firebaseMocks.getDoc.mockResolvedValue({
+      exists: () => true,
+      id: 'public-1',
+      data: () => ({ name: 'Fallback Tigers', active: true })
+    });
+
+    const team = await getTeam('public-1', { preferPublicProjection: true });
+    expect(team).toEqual({ id: 'public-1', name: 'Fallback Tigers', active: true });
+    expect(firebaseMocks.getPublicTeamProfile).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.getDoc).toHaveBeenCalledTimes(1);
+
+    vi.clearAllMocks();
+    firebaseMocks.getPublicGameProjection.mockRejectedValue(transportError);
+    firebaseMocks.getDoc.mockRejectedValue(Object.assign(new Error('denied'), { code: 'firestore/permission-denied' }));
+
+    await expect(getGame('team-1', 'g1', { preferPublicProjection: true })).rejects.toBe(transportError);
+    expect(firebaseMocks.getPublicGameProjection).toHaveBeenCalledTimes(1);
+    expect(firebaseMocks.getDoc).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not fall back to Firestore when the preferred callable rejects with a non-transport error', async () => {
+    const rateLimitError = Object.assign(new Error('rate limited'), { code: 'functions/resource-exhausted' });
+    firebaseMocks.getPublicTeamGamesProjection.mockRejectedValue(rateLimitError);
+
+    await expect(getGames('public-1', { preferPublicProjection: true })).rejects.toBe(rateLimitError);
+    expect(firebaseMocks.getDocs).not.toHaveBeenCalled();
+  });
+});
+
+

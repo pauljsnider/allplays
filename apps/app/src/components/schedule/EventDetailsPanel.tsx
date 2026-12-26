@@ -78,7 +78,7 @@ function getEventDetailRows(event: ParentScheduleEvent) {
       icon: MapPin,
       emphasis: Boolean(event.locationDetail)
     },
-    { label: 'Game info', value: formatGameInfo(event), icon: ClipboardCheck },
+    { label: event.type === 'practice' ? 'Practice info' : 'Game info', value: formatGameInfo(event), icon: ClipboardCheck },
     event.seasonLabel ? { label: 'Season', value: event.seasonLabel, icon: CalendarDays } : null,
     event.competitionType ? { label: 'Competition', value: event.competitionType, icon: ClipboardCheck } : null,
     event.sourceLabel ? { label: 'Source', value: event.sourceLabel, icon: ExternalLink } : null,
@@ -131,6 +131,7 @@ function formatTournamentStandingMeta(row: ScheduleTournamentStandingRow) {
 }
 
 function formatGameInfo(event: ParentScheduleEvent) {
+  if (event.type === 'practice') return event.isCancelled ? 'Cancelled' : 'Practice details';
   const pieces = [
     event.isHome === true ? 'Home' : event.isHome === false ? 'Away' : '',
     event.kitColor ? `${event.kitColor} kit` : '',

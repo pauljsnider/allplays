@@ -33,7 +33,7 @@ const dbMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../js/firebase.js?v=4433197', () => firebaseMocks);
-vi.mock('../../js/db.js?v=4433217', () => dbMocks);
+vi.mock('../../js/db.js?v=4433221', () => dbMocks);
 vi.mock('../../js/signup-flow.js?v=16', () => ({
     executeEmailPasswordSignup: vi.fn()
 }));
@@ -44,7 +44,7 @@ vi.mock('../../js/admin-invite.js?v=14', () => ({
 vi.mock('../../js/parent-membership-utils.js?v=3', () => ({
     mergeApprovedParentMembershipRequests: vi.fn()
 }));
-vi.mock('../../js/accept-invite-flow.js?v=443315', () => ({
+vi.mock('../../js/accept-invite-flow.js?v=443316', () => ({
     createInviteProcessor: vi.fn()
 }));
 vi.mock('../../js/auth-email.js?v=10', () => ({

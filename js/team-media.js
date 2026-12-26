@@ -1,4 +1,4 @@
-import { checkAuth } from './auth.js?v=4433222';
+import { checkAuth } from './auth.js?v=4433226';
 import {
     getDelegatedTeamContext,
     getTeamMediaFolders,
@@ -17,7 +17,7 @@ import {
     bulkDeleteTeamMediaItems,
     setTeamMediaAlbumCover,
     updateTeamMediaItem
-} from './db.js?v=4433217';
+} from './db.js?v=4433221';
 import {
     canContributeTeamMedia,
     canDeleteTeamMediaItem,
@@ -33,7 +33,7 @@ import {
     mergeFilteredMediaOrder,
     normalizeTeamMediaVideoDraft,
     sortByMediaOrder
-} from './team-media-utils.js?v=44340';
+} from './team-media-utils.js?v=44341';
 import { validateTeamMediaUploadBatch } from './team-media-upload-limits.js?v=44531';
 
 const state = {

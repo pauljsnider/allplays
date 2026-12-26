@@ -691,7 +691,7 @@ describe('React app desktop Schedule controls', () => {
         expect(publicActionMocks.openPublicUrl).toHaveBeenCalledTimes(1);
     });
 
-    it('reuses the cached schedule when the route remounts', async () => {
+    it('loads fresh schedule data when the route remounts despite a recent cache entry', async () => {
         const first = await renderSchedule();
         await waitForText(first.container, 'Main Gym');
 
@@ -699,12 +699,18 @@ describe('React app desktop Schedule controls', () => {
             first.root.unmount();
         });
         first.container.remove();
-        scheduleMocks.loadParentSchedule.mockRejectedValue(new Error('network should not be needed'));
+        scheduleMocks.loadParentSchedule.mockResolvedValueOnce({
+            children: [
+                { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }
+            ],
+            events: [event({ location: 'Fresh Field' })]
+        });
 
         const second = await renderSchedule();
-        await waitForText(second.container, 'Main Gym');
+        await waitForText(second.container, 'Fresh Field');
 
-        expect(scheduleMocks.loadParentSchedule).toHaveBeenCalledTimes(1);
+        expect(scheduleMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
+        expect(second.container.textContent).not.toContain('Main Gym');
         expect(second.container.textContent).not.toContain('Loading schedule');
     });
 

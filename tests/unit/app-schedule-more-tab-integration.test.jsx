@@ -415,6 +415,12 @@ afterEach(async () => {
     document.body.innerHTML = '';
 });
 
+function setClockBeforeRsvpFixtures() {
+    // Keep the May event open for RSVP without faking waitForText or React timers.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-05-20T12:00:00Z'));
+}
+
 describe('React app ScheduleEventDetail More tab integration', () => {
     it('parses only supported event detail sections and falls back to availability', () => {
         expect(parseEventDetailSection('game')).toBe('game');
@@ -440,6 +446,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('saves an edited RSVP note without reselecting the current response', async () => {
+        setClockBeforeRsvpFixtures();
         scheduleMocks.loadParentScheduleEventDetail.mockResolvedValue({
             events: [event({ myRsvp: 'going', myRsvpNote: 'Original note' })]
         });
@@ -587,6 +594,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('falls back to Availability when the route section is invalid', async () => {
+        setClockBeforeRsvpFixtures();
         scheduleMocks.loadParentScheduleEventDetail.mockResolvedValue({
             events: [event()]
         });
@@ -598,6 +606,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('keeps the requested section while falling back to the first event when the route childId is unknown', async () => {
+        setClockBeforeRsvpFixtures();
         scheduleMocks.loadParentScheduleEventDetail.mockResolvedValue({
             events: [
                 event({ childId: 'player-1', childName: 'Pat' }),

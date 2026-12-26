@@ -78,6 +78,101 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     const playerOwner = player.userId ?? player.authUid ?? player.accountUserId;
     if (!isGuardian(profile, teamId, playerId) && !(profile.playerKeys || []).includes(`${teamId}::${playerId}`) && playerOwner !== principal.uid) fail('permission-denied', 'This player is not linked to your account.');
   }
+  function legacyTask(task) {
+    return task.version === undefined && task.schemaVersion === undefined;
+  }
+  function liveTask(task) {
+    return task.withdrawn === false || (legacyTask(task) && task.withdrawn === undefined);
+  }
+  function archived(assignment) {
+    return assignment?.archived === true || assignment?.status === 'archived';
+  }
+  function taskView(task) {
+    const { resourceId, resourceVersion, url, ...fields } = task;
+    if (!legacyTask(task)) return fields;
+    let items = Array.isArray(task.items) ? task.items : [];
+    try {
+      if (resourceId !== undefined || url !== undefined) {
+        items = [{ resourceId: id(resourceId), resourceVersion: resourceVersion === undefined ? 1 : revision(resourceVersion),
+          title: text(task.title || resourceId, 160, 'title'), teachingPoint: '', url: externalUrl(url) }];
+        if (!items[0].resourceVersion) return null;
+      } else {
+        items = items.map((item) => ({ ...item, resourceId: id(item?.resourceId), url: externalUrl(item?.url) }));
+      }
+    } catch (error) {
+      if (error instanceof PacketError) return null;
+      throw error;
+    }
+    return { ...fields, title: task.title || items[0]?.title || 'Practice resource', notes: task.notes || '',
+      dueAt: task.dueAt ?? null, timeZone: task.timeZone ?? null,
+      items, signals: task.signals || {}, version: 1, withdrawn: task.withdrawn ?? false, verifiedPlayback: false };
+  }
+  function assignmentView(assignment) {
+    const { lastMutation, legacyAudience, legacyVersionFloor, mutationFingerprint, lastPublishFingerprint, ...view } = assignment;
+    return view;
+  }
+  function replay(assignment, action, baseRevision, actorUid, fingerprint) {
+    const last = assignment?.lastMutation;
+    return last?.action === action && last.baseRevision === baseRevision
+      && assignment.revision === baseRevision + 1 && last.actorUid === actorUid && last.fingerprint === fingerprint;
+  }
+  async function assignmentTasks(reader, teamId, assignmentId) {
+    const source = db.collection(`${ROOT}/${teamId}/tasks`).where('assignmentId', '==', assignmentId).orderBy('__name__');
+    const matches = [];
+    let cursor;
+    while (true) {
+      const page = await reader.get((cursor ? source.startAfter(cursor) : source).limit(100));
+      for (const doc of page.docs) {
+        const task = doc.data();
+        if (task.teamId !== teamId || !/^[A-Za-z0-9_-]{1,100}$/.test(task.playerId || '')
+            || doc.id !== taskId(assignmentId, task.playerId) || !liveTask(task)) continue;
+        matches.push(doc);
+        if (matches.length > MAX_PLAYERS) fail('failed-precondition', 'This assignment exceeds the supported roster size.');
+      }
+      if (page.size < 100) return matches;
+      cursor = page.docs.at(-1).id;
+    }
+  }
+  async function eligibleTask(reader, teamId, playerId, assignmentId, doc, strict = false) {
+    const raw = doc.data();
+    if (!raw || !liveTask(raw)) return null;
+    const denied = () => {
+      if (strict) fail('permission-denied', 'This packet does not match the authorized team, player or publication.');
+      return null;
+    };
+    if (raw.teamId !== teamId || raw.playerId !== playerId || raw.assignmentId !== assignmentId
+        || doc.id !== taskId(assignmentId, playerId)) return denied();
+    const parent = ref(teamId, 'assignments', assignmentId);
+    const assignment = (await reader.get(parent)).data();
+    if (archived(assignment) || (assignment && (assignment.assignmentId !== assignmentId
+        || (assignment.teamId !== undefined && assignment.teamId !== teamId)))) return denied();
+    if (legacyTask(raw)) {
+      const audience = assignment?.publishedVersion === undefined && assignment?.schemaVersion === undefined
+        ? assignment?.playerIds : assignment?.publishedVersion === 0 ? assignment.legacyAudience : null;
+      if (assignment && (!Array.isArray(audience) || !audience.includes(playerId))) return denied();
+      return taskView(raw) || denied();
+    }
+    const version = raw.version;
+    if (!Number.isSafeInteger(version) || version < 1 || assignment?.publishedVersion !== version) return denied();
+    const publication = (await reader.get(db.doc(`${parent.path}/versions/${version}`))).data();
+    if (publication?.assignmentId !== assignmentId || publication.version !== version
+        || (publication.teamId !== undefined && publication.teamId !== teamId)
+        || !Array.isArray(publication.playerIds) || !publication.playerIds.includes(playerId)) return denied();
+    if (raw.items !== undefined && (!Array.isArray(raw.items) || raw.items.some((item) =>
+      !Array.isArray(publication.items) || !publication.items.some((entry) => entry.resourceId === item?.resourceId
+        && entry.resourceVersion === item?.resourceVersion && entry.url === item?.url)))) return denied();
+    return taskView(raw);
+  }
+  async function authorizeReportTarget(tx, scope, principal, teamId, input) {
+    const assignmentId = id(input.assignmentId); const playerId = id(input.playerId);
+    await family(tx, scope.profile, principal, teamId, playerId);
+    const taskRef = ref(teamId, 'tasks', taskId(assignmentId, playerId));
+    const task = await eligibleTask(tx, teamId, playerId, assignmentId, await tx.get(taskRef), true);
+    if (!task || task.version !== input.version) fail('failed-precondition', 'This packet changed. Refresh before reporting.');
+    const item = task.items?.find((entry) => entry.resourceId === input.resourceId);
+    if (!item) fail('invalid-argument', 'This resource is not assigned to this player.');
+    return { taskRef, task, item, assignmentId, playerId };
+  }
   async function command(input, context) {
     const principal = await caller(context);
     const teamId = id(input.teamId); const requestId = id(input.requestId);
@@ -87,34 +182,24 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     return db.runTransaction(async (tx) => {
       const scope = await access(tx, teamId, principal);
       const existing = await tx.get(operation);
+      if (existing.exists && existing.data().requestHash !== requestHash) fail('already-exists', 'This retry identifier belongs to a different change.');
+      // Authorize before returning a cached result, including an opened link.
+      const report = input.action === 'report' ? await authorizeReportTarget(tx, scope, principal, teamId, input) : null;
+      if (!report && !scope.staff) fail('permission-denied', 'Team staff access is required.');
       if (existing.exists) {
-        if (existing.data().requestHash !== requestHash) fail('already-exists', 'This retry identifier belongs to a different change.');
-        // Re-authorize every replay, including after guardian/staff access changes.
-        if (input.action === 'report') {
-          await family(tx, scope.profile, principal, teamId, id(input.playerId));
-          const currentTask = (await tx.get(ref(teamId, 'tasks', taskId(id(input.assignmentId), input.playerId)))).data();
-          const currentVersion = Number.isSafeInteger(currentTask?.version) ? currentTask.version : 1;
-          if (!currentTask || currentTask.withdrawn === true || currentVersion !== input.version) fail('failed-precondition', 'This packet changed. Refresh before reporting.');
-        } else if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
-        return existing.data().result;
+        const cached = existing.data().result;
+        if (report && input.kind === 'opened' && cached.url !== report.item.url) {
+          fail('permission-denied', 'This resource does not match the current packet.');
+        }
+        return input.action === 'saveDraft' ? assignmentView(cached) : cached;
       }
       const at = now().toISOString();
       const remember = (document) => tx.set(db.doc(`resourcePacketActors/${principal.uid}/records/${digest(document.path)}`), { path: document.path });
       let result;
-      if (input.action === 'report') {
-        const playerId = id(input.playerId); const assignmentId = id(input.assignmentId);
-        await family(tx, scope.profile, principal, teamId, playerId);
-        const taskRef = ref(teamId, 'tasks', taskId(assignmentId, playerId));
-        const taskDoc = await tx.get(taskRef); const task = taskDoc.data();
-        const taskVersion = Number.isSafeInteger(task?.version) ? task.version : 1;
-        if (!task || taskVersion !== input.version || task.withdrawn === true) fail('failed-precondition', 'This packet changed. Refresh before reporting.');
-        const taskItems = Array.isArray(task.items) && task.items.length
-          ? task.items
-          : (task.resourceId && task.url ? [{ resourceId: task.resourceId, resourceVersion: Number.isSafeInteger(task.resourceVersion) ? task.resourceVersion : 1, url: task.url }] : []);
-        const item = taskItems.find((entry) => entry.resourceId === input.resourceId);
-        if (!item) fail('invalid-argument', 'This resource is not assigned to this player.');
+      if (report) {
+        const { taskRef, task, item, assignmentId, playerId } = report;
         if (!['opened', 'watched', 'practiced'].includes(input.kind) || (input.kind !== 'opened' && typeof input.value !== 'boolean')) fail('invalid-argument', 'Choose a valid progress report.');
-        const evidence = { schemaVersion: 1, teamId, assignmentId, version: taskVersion, playerId, resourceId: item.resourceId, resourceVersion: item.resourceVersion, actorUid: principal.uid, kind: input.kind, value: input.kind === 'opened' ? true : input.value, verifiedPlayback: false, at };
+        const evidence = { schemaVersion: 1, teamId, assignmentId, version: task.version, playerId, resourceId: item.resourceId, resourceVersion: item.resourceVersion, actorUid: principal.uid, kind: input.kind, value: input.kind === 'opened' ? true : input.value, verifiedPlayback: false, at };
         const signals = { ...(task.signals || {}) };
         signals[item.resourceId] = { ...(signals[item.resourceId] || {}), [input.kind]: { value: evidence.value, verifiedPlayback: false, at, actorUid: principal.uid } };
         const evidenceRef = ref(teamId, 'evidence', operationId);
@@ -123,7 +208,6 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
         remember(evidenceRef); remember(taskRef);
         result = { recorded: true, at, verifiedPlayback: false, ...(input.kind === 'opened' ? { url: item.url } : {}) };
       } else {
-        if (!scope.staff) fail('permission-denied', 'Team staff access is required.');
         if (input.action === 'retryNotification') {
           if (input.confirm !== true) fail('failed-precondition', 'Confirm notification recovery.');
           const deliveryRef = ref(teamId, 'outbox', id(input.deliveryId));
@@ -153,7 +237,7 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
           result = resource;
         } else if (input.action === 'saveDraft') {
           const assignmentId = id(input.assignmentId); const assignmentRef = ref(teamId, 'assignments', assignmentId);
-          const previous = await tx.get(assignmentRef); const prior = previous.data() || { revision: 0, publishedVersion: 0 };
+          const previous = await tx.get(assignmentRef); const prior = previous.data() || {};
           const expectedRev = revision(input.expectedRevision);
           if (!Array.isArray(input.resourceIds) || !input.resourceIds.length || input.resourceIds.length > MAX_ITEMS || new Set(input.resourceIds).size !== input.resourceIds.length) fail('invalid-argument', 'Choose 1 to 12 distinct resources.');
           const resources = await Promise.all(input.resourceIds.map((key) => tx.get(ref(teamId, 'resources', id(key)))));
@@ -188,71 +272,93 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
           const normalizedTitle = text(input.title, 160, 'packet title');
           const normalizedNotes = input.notes ? text(input.notes, 2000, 'packet notes') : '';
           const playerIdList = players.map((p) => p.id);
-          const mutationFingerprint = digest(JSON.stringify({ title: normalizedTitle, notes: normalizedNotes, items, playerIds: playerIdList, practiceId, dueAt, timeZone, reassign: input.reassign === true }));
-          if (expectedRev !== prior.revision) {
-            if (previous.exists && prior.revision === expectedRev + 1 && prior.mutationFingerprint === mutationFingerprint && prior.updatedBy === principal.uid) {
-              result = prior;
+          const mutationFingerprint = digest(JSON.stringify({ title: normalizedTitle, notes: normalizedNotes, items, playerIds: [...playerIdList].sort(), practiceId, dueAt, timeZone, reassign: input.reassign === true }));
+          if (expectedRev !== (prior.revision ?? 0)) {
+            if (replay(prior, 'saveDraft', expectedRev, principal.uid, mutationFingerprint)) {
+              result = assignmentView(prior);
             } else {
               fail('aborted', 'This draft changed. Refresh before saving.');
             }
           } else {
-            if ((prior.archived === true || prior.status === 'archived') && input.reassign !== true) {
+            if (archived(prior) && input.reassign !== true) {
               fail('failed-precondition', 'This assignment is archived. Reassign explicitly to reactivate it.');
             }
-            const assignment = { schemaVersion: 1, assignmentId, revision: prior.revision + 1, publishedVersion: prior.publishedVersion, status: 'draft', archived: false, title: normalizedTitle, notes: normalizedNotes, items, playerIds: playerIdList, practiceId, dueAt, timeZone, mutationFingerprint, updatedAt: at, updatedBy: principal.uid };
+            const legacyPlayers = prior.publishedVersion === undefined && !archived(prior)
+              ? (await assignmentTasks(tx, teamId, assignmentId)).map((doc) => doc.data())
+                .filter((task) => legacyTask(task) && (!previous.exists || (Array.isArray(prior.playerIds) && prior.playerIds.includes(task.playerId))))
+                .map((task) => task.playerId)
+              : prior.legacyAudience || [];
+            const assignment = { schemaVersion: 1, assignmentId, revision: expectedRev + 1, publishedVersion: prior.publishedVersion ?? 0,
+              legacyAudience: legacyPlayers, legacyVersionFloor: prior.legacyVersionFloor || (legacyPlayers.length ? 1 : 0), status: 'draft', archived: false, title: normalizedTitle, notes: normalizedNotes, items, playerIds: playerIdList, practiceId, dueAt, timeZone, lastMutation: { action: 'saveDraft', baseRevision: expectedRev, actorUid: principal.uid, fingerprint: mutationFingerprint }, updatedAt: at, updatedBy: principal.uid };
             tx.set(assignmentRef, assignment);
             remember(assignmentRef);
-            result = assignment;
+            result = assignmentView(assignment);
           }
         } else if (input.action === 'archive') {
           const assignmentId = id(input.assignmentId); const assignmentRef = ref(teamId, 'assignments', assignmentId);
-          const doc = await tx.get(assignmentRef); const draft = doc.data();
+          const doc = await tx.get(assignmentRef);
+          const draft = doc.data();
           const expectedRev = revision(input.expectedRevision);
-          if (!draft) fail('not-found', 'This assignment is unavailable.');
-          if (draft.revision !== expectedRev) {
-            if (draft.archived === true && draft.revision === expectedRev + 1 && draft.archivedBy === principal.uid) {
-              result = { archived: true, assignmentId, revision: draft.revision, withdrawnCount: 0 };
-            } else {
-              fail('aborted', 'This assignment changed. Refresh before archiving.');
-            }
+          const currentRevision = draft?.revision ?? 0;
+          if (replay(draft, 'archive', expectedRev, principal.uid, null)) {
+            result = { archived: true, assignmentId, revision: currentRevision, withdrawnCount: draft.lastMutation.withdrawnCount };
+          } else if (currentRevision !== expectedRev) {
+            fail('aborted', 'This assignment changed. Refresh before archiving.');
+          } else if (archived(draft)) {
+            const last = draft.lastMutation;
+            result = { archived: true, assignmentId, revision: currentRevision,
+              withdrawnCount: last?.action === 'archive' && last.actorUid === principal.uid ? last.withdrawnCount : 0 };
           } else {
-            const activeTasks = await tx.get(db.collection(`${ROOT}/${teamId}/tasks`).where('assignmentId', '==', assignmentId).where('withdrawn', '==', false).limit(MAX_PLAYERS + 1));
-            if (activeTasks.size > MAX_PLAYERS) fail('failed-precondition', 'This assignment exceeds the supported roster size.');
-            for (const taskDoc of activeTasks.docs) {
-              tx.update(taskDoc.ref, { withdrawn: true, updatedAt: at });
-            }
-            const nextRevision = draft.revision + 1;
-            tx.update(assignmentRef, { archived: true, status: 'archived', archivedAt: at, archivedBy: principal.uid, revision: nextRevision, updatedAt: at });
+            const activeTasks = await assignmentTasks(tx, teamId, assignmentId);
+            if (!draft && !activeTasks.some((doc) => legacyTask(doc.data()))) fail('not-found', 'This assignment is unavailable.');
+            for (const taskDoc of activeTasks) tx.update(taskDoc.ref, { withdrawn: true, updatedAt: at });
+            const nextRevision = currentRevision + 1;
+            const withdrawnCount = activeTasks.length;
+            tx.set(assignmentRef, { ...assignmentView(draft || {}), assignmentId, archived: true, status: 'archived', archivedAt: at, archivedBy: principal.uid,
+              revision: nextRevision, updatedAt: at, legacyAudience: [],
+              legacyVersionFloor: draft?.legacyVersionFloor || (activeTasks.some((doc) => legacyTask(doc.data())) ? 1 : 0),
+              lastMutation: { action: 'archive', baseRevision: expectedRev, actorUid: principal.uid, fingerprint: null, withdrawnCount } });
             remember(assignmentRef);
-            result = { archived: true, assignmentId, revision: nextRevision, withdrawnCount: activeTasks.docs.length };
+            result = { archived: true, assignmentId, revision: nextRevision, withdrawnCount };
           }
         } else if (input.action === 'publish') {
           if (input.confirm !== true || typeof input.notify !== 'boolean') fail('failed-precondition', 'Review and explicitly confirm publication and notification intent.');
           const assignmentId = id(input.assignmentId); const assignmentRef = ref(teamId, 'assignments', assignmentId);
           const doc = await tx.get(assignmentRef); const draft = doc.data();
           const expectedRev = revision(input.expectedRevision);
-          const publishFingerprint = digest(JSON.stringify({ assignmentId, expectedRevision: expectedRev, notify: input.notify, actorUid: principal.uid }));
-          if (!draft || draft.revision !== expectedRev) {
-            if (draft && draft.publishedVersion > 0 && draft.revision === expectedRev + 1 && draft.lastPublishFingerprint === publishFingerprint) {
+          const publishFingerprint = digest(JSON.stringify({ notify: input.notify }));
+          if (!draft) fail('aborted', 'The draft changed. Review it again.');
+          if (archived(draft) || !Number.isSafeInteger(draft.publishedVersion) || !Array.isArray(draft.items) || !draft.items.length) {
+            fail('failed-precondition', 'Review an active draft before publishing.');
+          }
+          const players = await roster(tx, teamId, draft.playerIds);
+          if (draft.revision !== expectedRev) {
+            if (replay(draft, 'publish', expectedRev, principal.uid, publishFingerprint)) {
               result = { published: true, assignmentId, version: draft.publishedVersion, revision: draft.revision, notification: input.notify ? 'pending' : 'not-requested' };
             } else {
               fail('aborted', 'The draft changed. Review it again.');
             }
           } else {
-            if (draft.archived === true || draft.status === 'archived') fail('failed-precondition', 'Archived assignments must be reassigned before publishing.');
-            const players = await roster(tx, teamId, draft.playerIds);
-            const oldTasks = await tx.get(db.collection(`${ROOT}/${teamId}/tasks`).where('assignmentId', '==', assignmentId).where('withdrawn', '==', false).limit(MAX_PLAYERS + 1));
-            if (oldTasks.size > MAX_PLAYERS) fail('failed-precondition', 'This assignment exceeds the supported roster size.');
-            const version = draft.publishedVersion + 1;
-            const publication = { ...draft, version, status: 'published', archived: false, publishedAt: at, publishedBy: principal.uid, notify: input.notify };
+            const oldTasks = await assignmentTasks(tx, teamId, assignmentId);
+            const version = Math.max(draft.publishedVersion || 0, draft.legacyVersionFloor || 0) + 1;
+            const publication = { ...assignmentView(draft), version, status: 'published', archived: false, publishedAt: at, publishedBy: principal.uid, notify: input.notify };
             // Publication attribution belongs to its publisher; do not copy another editor's UID.
             delete publication.updatedBy;
+            const reads = new Map([[assignmentRef.path, Promise.resolve(doc)]]);
+            const reader = { get(ref) {
+              if (!reads.has(ref.path)) reads.set(ref.path, tx.get(ref));
+              return reads.get(ref.path);
+            } };
+            const previousTasks = new Map(await Promise.all(oldTasks.filter((doc) => draft.playerIds.includes(doc.data().playerId)).map(async (doc) => {
+              const { playerId } = doc.data();
+              return [playerId, await eligibleTask(reader, teamId, playerId, assignmentId, doc)];
+            })));
             tx.create(assignmentRef.collection('versions').doc(String(version)), publication);
             remember(assignmentRef.collection('versions').doc(String(version)));
-            tx.update(assignmentRef, { publishedVersion: version, revision: draft.revision + 1, status: 'published', archived: false, lastPublishFingerprint: publishFingerprint });
-            for (const old of oldTasks.docs) if (!draft.playerIds.includes(old.data().playerId)) tx.update(old.ref, { withdrawn: true, updatedAt: at });
+            tx.update(assignmentRef, { publishedVersion: version, revision: draft.revision + 1, status: 'published', archived: false, legacyAudience: [], lastMutation: { action: 'publish', baseRevision: expectedRev, actorUid: principal.uid, fingerprint: publishFingerprint } });
+            for (const old of oldTasks) if (!draft.playerIds.includes(old.data().playerId)) tx.update(old.ref, { withdrawn: true, updatedAt: at });
             for (const player of players) {
-              const previousTask = oldTasks.docs.find((old) => old.data().playerId === player.id)?.data();
+              const previousTask = previousTasks.get(player.id);
               // Carry evidence only for the same item and exact destination. Text-only corrections
               // do not create new work; replacing media never inherits an old completion.
               const signals = {};
@@ -327,8 +433,8 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
         teamName: String(scope.team?.name || 'Team'),
         cursors: { resources: resources.cursor, assignments: assignments.cursor, tasks: tasks.cursor, players: players.cursor, deliveries: outbox.cursor, practices: practices.cursor },
         practices: practices.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, title: String(d.data().title || d.data().name || 'Practice') })),
-        resources: resources.docs.map((d) => d.data()), assignments: assignments.docs.map((d) => d.data()),
-        tasks: tasks.docs.filter((d) => !d.data().withdrawn).map((d) => d.data()),
+        resources: resources.docs.map((d) => d.data()), assignments: assignments.docs.map((d) => assignmentView(d.data())),
+        tasks: tasks.docs.map((d) => d.data()).filter(liveTask).map(taskView).filter(Boolean),
         players: players.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, name: String(d.data().name || 'Player') })),
         deliveries: outbox.docs.map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }))
       };
@@ -337,11 +443,26 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
     const playerId = id(input.playerId);
     await family(tx, scope.profile, principal, teamId, playerId);
     if (input.assignmentId) {
-      const task = await tx.get(ref(teamId, 'tasks', taskId(id(input.assignmentId), playerId)));
-      return { tasks: task.exists && !task.data().withdrawn ? [task.data()] : [], cursors: { tasks: null } };
+      const assignmentId = id(input.assignmentId);
+      const task = await tx.get(ref(teamId, 'tasks', taskId(assignmentId, playerId)));
+      const data = await eligibleTask(tx, teamId, playerId, assignmentId, task, true);
+      return { tasks: data ? [data] : [], cursors: { tasks: null } };
     }
-    const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`).where('playerId', '==', playerId));
-    return { tasks: tasks.docs.filter((d) => !d.data().withdrawn).map((d) => d.data()), cursors: { tasks: tasks.cursor } };
+    const matchesRecipient = (task) => task?.teamId === teamId && task.playerId === playerId;
+    const requestedCursor = input.cursors?.tasks;
+    if (requestedCursor != null) {
+      const cursor = await tx.get(ref(teamId, 'tasks', id(requestedCursor)));
+      if (!matchesRecipient(cursor.data())) fail('permission-denied', 'This packet cursor does not match the authorized player.');
+    }
+    // Scope before limiting so the next cursor also belongs to the authorized pair.
+    const tasks = await page('tasks', db.collection(`${ROOT}/${teamId}/tasks`)
+      .where('playerId', '==', playerId).where('teamId', '==', teamId));
+    const visible = await Promise.all(tasks.docs.map(async (doc) => {
+      const { assignmentId } = doc.data();
+      if (typeof assignmentId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(assignmentId)) return null;
+      return eligibleTask(tx, teamId, playerId, assignmentId, doc);
+    }));
+    return { tasks: visible.filter(Boolean), cursors: { tasks: tasks.cursor } };
     }, { readOnly: true });
   }
   return { command, query };

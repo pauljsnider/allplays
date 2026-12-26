@@ -25,7 +25,7 @@ describe('team management page access wiring', () => {
         expect(rules).toContain('function isOwnerUserCreatePayloadValid(data)');
         expect(rules).toContain('function isOwnerUserUpdatePayloadValid()');
         expect(rules).toContain("data.get('isPlatformAdmin', false) != true");
-        expect(rules).toContain("affectedKeys().hasAny(['isAdmin', 'isPlatformAdmin'])");
+        expect(rules).toContain("keys.hasAny(['isAdmin', 'isPlatformAdmin'])");
         expect(rules).toContain("(isOwner(userId) && isOwnerUserCreatePayloadValid(request.resource.data))");
         expect(rules).toContain("(isOwner(userId) && isOwnerUserUpdatePayloadValid())");
         expect(rules).toContain("(isOwner(userId) && resource.data.get('isAdmin', false) != true)");
@@ -47,13 +47,13 @@ describe('team management page access wiring', () => {
 
     it('uses shared full-access helper in edit roster page', () => {
         const html = readRepoFile('edit-roster.html');
-        expect(html).toContain("from './js/team-access.js?v=44338'");
+        expect(html).toContain("from './js/team-access.js?v=44339'");
         expect(html).toContain('hasFullTeamAccess(');
     });
 
     it('uses shared full-access helper in edit team page', () => {
         const html = readRepoFile('edit-team.html');
-        expect(html).toContain("from './js/team-access.js?v=44338'");
+        expect(html).toContain("from './js/team-access.js?v=44339'");
         expect(html).toContain('hasFullTeamAccess(');
     });
 
@@ -75,7 +75,7 @@ describe('team management page access wiring', () => {
 
     it('uses shared full-access helper in edit config page', () => {
         const html = readRepoFile('edit-config.html');
-        expect(html).toContain("from './js/edit-config-access.js?v=44335'");
+        expect(html).toContain("from './js/edit-config-access.js?v=44336'");
         expect(html).toContain('getEditConfigAccessDecision(');
     });
 });
