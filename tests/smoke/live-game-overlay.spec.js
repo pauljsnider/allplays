@@ -809,6 +809,79 @@ test('event corrections rebuild from a stable baseline after a stale public proj
     expect(pageErrors).toEqual([]);
 });
 
+for (const [device, viewport] of Object.entries({
+    phone: { width: 390, height: 844 },
+    desktop: { width: 1280, height: 720 }
+})) {
+    test(`signed-out live scoreboard hides an implausible clock on ${device} and recovers`, async ({ page, baseURL }) => {
+        const now = Date.UTC(2026, 11, 25, 12);
+        await page.setViewportSize(viewport);
+        await page.clock.install({ time: now - 1000 });
+        await page.clock.pauseAt(now);
+        await page.addInitScript(staleAnchor => {
+            window.__OVERLAY_AUTH_USER__ = null;
+            window.__OVERLAY_NO_PUBLIC_VIDEO__ = true;
+            window.__OVERLAY_NO_RESOLVED_VIDEO__ = true;
+            window.__OVERLAY_ACTION_TEST_GAME__ = {
+                homeScore: 1, awayScore: 1, period: 'H1',
+                liveClockMs: 0, liveClockUpdatedAt: staleAnchor, liveClockRunning: true
+            };
+        }, now - 67 * 24 * 60 * 60 * 1000);
+        await stubRealOverlayModules(page);
+        const errors = collectPageErrors(page);
+
+        await page.goto(`${baseURL}/live-game-overlay.html?teamId=team-1&gameId=game-1`, { waitUntil: 'domcontentloaded' });
+        const gameClock = page.locator('#game-clock');
+        const expectUnavailable = async () => {
+            await expect(gameClock).toHaveText('--:--');
+            await expect(page.locator('.clock-block')).toMatchAriaSnapshot('- text: H1 Clock unavailable');
+            await expect(gameClock).not.toHaveAttribute('datetime');
+        };
+        const pushClock = (ms, running) => page.evaluate(({ ms, running }) => window.__OVERLAY_GAME_CALLBACK__({
+            ...window.__OVERLAY_ACTION_TEST_GAME__,
+            liveClockMs: ms, liveClockRunning: running, liveClockUpdatedAt: Date.now()
+        }), { ms, running });
+
+        await expect(page.locator('#home-score')).toHaveText('1');
+        await expect(page.locator('#away-score')).toHaveText('1');
+        await expect(page.locator('#period')).toHaveText('H1');
+        await expectUnavailable();
+        await page.clock.runFor(2000);
+        await expectUnavailable();
+        await expect(page.locator('#home-score')).toBeVisible();
+        await expect(page.locator('#away-score')).toBeVisible();
+        await expect(page.locator('#period')).toBeVisible();
+        await expect(page.locator('#video-fallback-title')).toBeVisible();
+        await expect(page.locator('#video-fallback-title')).toHaveText('No stream for this game yet');
+        const layout = await getResponsiveLayout(page);
+        expect(layout.documentWidth).toBeLessThanOrEqual(viewport.width);
+        expect(layout.score.left).toBeGreaterThanOrEqual(0);
+        expect(layout.score.right).toBeLessThanOrEqual(viewport.width);
+
+        await pushClock(97249 * 60 * 1000, false);
+        await expectUnavailable();
+
+        await pushClock(12000, true);
+        await expect(gameClock).toHaveText('0:12');
+        await expect(gameClock).not.toHaveAttribute('aria-hidden');
+        await expect(page.locator('#clock-unavailable')).toBeHidden();
+        await expect(gameClock).toHaveAttribute('datetime', 'PT0M12S');
+        await page.clock.runFor(1000);
+        await expect(gameClock).toHaveText('0:13');
+        await expect(gameClock).toHaveAttribute('datetime', 'PT0M13S');
+
+        await pushClock(13000, false);
+        await page.clock.runFor(2000);
+        await expect(gameClock).toHaveText('0:13');
+
+        await pushClock((360 * 60 - 1) * 1000, true);
+        await expect(gameClock).toHaveText('359:59');
+        await page.clock.runFor(1000);
+        await expectUnavailable();
+        expect(errors).toEqual([]);
+    });
+}
+
 test('real mode follows canonical game, lineup, clock, reset, reaction, and passive video-failure behavior', async ({ page, baseURL }) => {
     const pageErrors = collectPageErrors(page);
     await stubRealOverlayModules(page);

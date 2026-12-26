@@ -1,3 +1,4 @@
+import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import {
     db,
@@ -129,7 +130,7 @@ import {
 import {
     FRIEND_INVITE_TYPE,
     buildFriendInviteAccessCodeData
-} from './friend-invite.js?v=1';
+} from './friend-invite.js?v=2';
 import { commitCertificateDefaults } from './certificates/persistence.js?v=9';
 
 export async function normalizeParentScopeLinks(parentLinks = []) {
@@ -620,7 +621,6 @@ export async function uploadUserPhoto(file, uid = '', options = {}) {
         contentType: file.type || 'application/octet-stream'
     });
     const downloadURL = await getDownloadUrlOrDeleteUpload(snapshot.ref);
-    console.log('User photo URL:', downloadURL);
 
     return { url: downloadURL, path };
 }
@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443397'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443398'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -2139,7 +2139,7 @@ async function buildPublicUserProfilePresentationPayload(userData = {}) {
     return {
         displayName: displayName || null,
         fullName: fullName || null,
-        photoUrl: compactPublicProfileString(userData.photoUrl) || null,
+        photoUrl: resolveSafeProfilePhotoWriteUrl(userData.photoUrl) || null,
         updatedAt: Timestamp.now()
     };
 }
@@ -2177,8 +2177,14 @@ async function syncPublicUserProfile(userId, userData = null) {
 
 export async function updateUserProfile(userId, profile) {
     const docRef = doc(db, "users", userId);
-    profile.updatedAt = Timestamp.now();
-    await setDoc(docRef, profile, { merge: true });
+    const payload = { ...profile, updatedAt: Timestamp.now() };
+    if (Object.prototype.hasOwnProperty.call(profile, 'photoUrl')) {
+        payload.photoUrl = resolveSafeProfilePhotoWriteUrl(profile.photoUrl) || null;
+    }
+    if (payload.photoPath && !payload.photoUrl) {
+        throw new Error('Profile photo URL is invalid. Please try uploading again.');
+    }
+    await setDoc(docRef, payload, { merge: true });
     await syncPublicUserProfile(userId);
 }
 

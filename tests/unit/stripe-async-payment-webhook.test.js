@@ -22,11 +22,12 @@ describe('Stripe async payment webhook handling (issue #2203)', () => {
     });
 
     it('sets checkoutStatus async_pending and paymentStatus pending_payment without releasing capacity when payment is still pending', () => {
-        expect(source).toContain('if (isAsyncPaymentPending(session)) {');
+        const pendingBranch = "if (event.type !== 'checkout.session.async_payment_failed' && isAsyncPaymentPending(session)) {";
+        expect(source).toContain(pendingBranch);
         expect(source).toContain("checkoutStatus: 'async_pending',");
         expect(source).toContain("paymentStatus: 'pending_payment',");
 
-        const asyncPendingStart = source.indexOf("if (isAsyncPaymentPending(session)) {");
+        const asyncPendingStart = source.indexOf(pendingBranch);
         const asyncPendingElseIndex = source.indexOf('} else {', asyncPendingStart);
         const asyncPendingBlock = source.slice(asyncPendingStart, asyncPendingElseIndex);
         expect(asyncPendingStart).toBeGreaterThanOrEqual(0);
@@ -44,11 +45,11 @@ describe('Stripe async payment webhook handling (issue #2203)', () => {
     });
 
     it('accepts public checkout capability metadata for non-paid webhook retries', () => {
-        expect(source).toContain('if (!registrationCheckoutAuthorityMatches(checkoutAuthority, registrationInput)) {');
+        expect(source).toContain('if (staleFailure || !registrationCheckoutAuthorityMatches(checkoutAuthority, registrationInput)) {');
         expect(source).not.toContain('if (!registrationCheckoutAttemptMatches(checkoutAuthority, registrationInput)) {');
     });
 
-    it('keeps existing async_payment_failed reminder email handling unchanged', () => {
+    it('queues an initial reminder for a verified async_payment_failed event', () => {
         expect(source).toContain("if (event.type === 'checkout.session.async_payment_failed') {");
         expect(source).toContain("reminderLabel: 'We could not process your registration payment.',");
         expect(source).toContain("sequence: 'initial'");

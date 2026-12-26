@@ -32,7 +32,13 @@ const pathAwareUploadMocks = [
 describe('agent regression guidance', () => {
     it('requires verification beyond focused tests and mocks', () => {
         const skill = readFileSync(new URL('../../.agents/skills/allplays-verify-change/SKILL.md', import.meta.url), 'utf8');
+        expect(skill).toContain('Wait for the exact destination route or a destination-only marker before checking text shared with the outgoing page. Keep both denial and destination assertions.');
         expect(skill).toContain('through adapters to the final saved data');
+        expect(skill).toContain('trace the real writer and seed required related records');
+        expect(skill).toContain('Publish to A, save a draft for B without publishing, then republish');
+        expect(skill).toContain('Before and after republishing, check draft, live and historical results separately with and without recipient filters');
+        expect(skill).toContain('Keep the assertions and test missing records separately');
+        expect(skill).toContain('check supported legacy formats before treating an omission as invalid');
         expect(skill).toContain('a fully populated valid list saves at the limit and fails with one extra item');
         expect(skill).toContain('Use the emulator when rules enforce the limit');
         expect(skill).toContain("each new regression's name in the normal suite output");

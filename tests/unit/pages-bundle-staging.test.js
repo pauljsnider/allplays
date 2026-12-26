@@ -352,9 +352,9 @@ describe('pages bundle staging', () => {
             .map((match) => match[1]);
 
         expect(dbModuleKeys).toHaveLength(40);
-        expect(new Set(dbModuleKeys)).toEqual(new Set(['4433221']));
+        expect(new Set(dbModuleKeys)).toEqual(new Set(['4433222']));
         expect(fs.readFileSync(path.join(destinationDir, 'js', 'team-fees-admin.js'), 'utf8')).toContain(
-            "import('./db.js?v=4433221')"
+            "import('./db.js?v=4433222')"
         );
         expect(fs.readFileSync(path.join(destinationDir, 'team.html'), 'utf8')).toContain(
             'getPublicTeamCalendarEvents, getConfigs'

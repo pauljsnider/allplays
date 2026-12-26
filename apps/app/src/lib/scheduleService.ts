@@ -38,6 +38,9 @@ import {
   submitRsvpForPlayer,
   broadcastLiveEvent,
   getLiveEvents,
+  deleteGame,
+  deleteEvent,
+  deleteSeries,
   updateGame,
   updatePracticeAttendance,
   updatePracticeSession,
@@ -147,8 +150,13 @@ import {
   type StaffRsvpReminderPreview,
   type ScheduleRsvpSummary,
   type ScheduleRideOffer,
-  type ScheduleRideSummary
+  type ScheduleRideSummary,
+  getScheduledEventDeleteKind,
+  isScheduleDocumentId,
+  isTeamScheduleGameId,
+  parseRecurringPracticeOccurrenceId,
 } from './scheduleLogic';
+export { parseRecurringPracticeOccurrenceId } from './scheduleLogic';
 import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
 import { getAppDataCacheInvalidationToken, getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
@@ -769,6 +777,11 @@ export type PlayerScoringStatResult = GameScoreSnapshot & {
 export type CancelScheduledGameResult = {
   cancelled: true;
   notificationError: string | null;
+};
+
+export type DeleteScheduledEventResult = {
+  deleted: true;
+  scope: 'game' | 'practice' | 'practice-series' | 'practice-occurrence';
 };
 
 export type CancelPracticeOccurrenceResult = {
@@ -1799,14 +1812,6 @@ function compactString(value: unknown) {
 function normalizeRsvpDisplayName(value: unknown) {
   const displayName = compactString(value).slice(0, 160);
   return displayName && !displayName.includes('@') ? displayName : null;
-}
-
-export function parseRecurringPracticeOccurrenceId(eventId: string) {
-  const normalizedEventId = compactString(eventId);
-  if (!normalizedEventId || !normalizedEventId.includes('__')) return null;
-  const [masterId, instanceDate] = normalizedEventId.split(/__(.+)/).filter(Boolean);
-  if (!masterId || !instanceDate || !/^\d{4}-\d{2}-\d{2}$/.test(instanceDate)) return null;
-  return { masterId, instanceDate };
 }
 
 async function mapWithConcurrency<T, R>(
@@ -8003,6 +8008,106 @@ export async function cancelPracticeOccurrenceForApp(event: ParentScheduleEvent,
     masterId: occurrence.masterId,
     instanceDate: occurrence.instanceDate
   };
+}
+
+function requireEventDeleteAccess(event: ParentScheduleEvent, user: AuthUser) {
+  if (!user?.uid) throw new Error('Sign in before deleting a scheduled event.');
+  if (!event?.isTeamAdmin) throw new Error('Team owner or admin access is required to delete this event.');
+  const kind = getScheduledEventDeleteKind(event, user);
+  if (!kind) throw new Error('This scheduled event cannot be deleted.');
+  return kind;
+}
+
+function deleteEventDocumentPath(teamId: string, eventId: string) {
+  return `teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(eventId)}`;
+}
+
+async function readPracticeDeleteTarget(teamId: string, id: string, isSeries: boolean) {
+  const record = isNativeRuntime()
+    ? await nativeGetDocument(deleteEventDocumentPath(teamId, id))
+    : await getGame(teamId, id);
+  if (!record || record.type !== 'practice' || (record.isSeriesMaster === true) !== isSeries
+    || (isSeries && !record.recurrence) || record.sourceMetadata
+    || record.source === 'calendar' || record.source === 'registration') {
+    throw new Error(isSeries ? 'Practice series master not found.' : 'Only a one-off scheduled practice can be deleted here.');
+  }
+}
+
+export async function deleteScheduledGameForApp(event: ParentScheduleEvent, user: AuthUser): Promise<DeleteScheduledEventResult> {
+  if (requireEventDeleteAccess(event, user) !== 'game') throw new Error('A scheduled game is required.');
+  const { teamId, id } = event;
+  let counterpart: { teamId: string; id: string } | null = null;
+  if (isNativeRuntime()) {
+    // Pick one write transport. Retrying a timed-out SDK delete over REST can
+    // replay a write whose outcome is unknown, or replay a permission denial.
+    const sourcePath = deleteEventDocumentPath(teamId, id);
+    const source = await nativeGetDocument(sourcePath);
+    if (!source) throw new Error('Scheduled game not found.');
+    await nativeDeleteDocument(sourcePath);
+    const { sharedScheduleId, sharedScheduleOpponentTeamId, sharedScheduleOpponentGameId } = source;
+    if (isScheduleDocumentId(sharedScheduleId)
+      && isScheduleDocumentId(sharedScheduleOpponentTeamId) && isTeamScheduleGameId(sharedScheduleOpponentGameId)
+      && sharedScheduleOpponentTeamId !== teamId) {
+      counterpart = { teamId: sharedScheduleOpponentTeamId, id: sharedScheduleOpponentGameId };
+      try {
+        await nativeDeleteDocumentIfExists(deleteEventDocumentPath(counterpart.teamId, counterpart.id));
+      } catch (error) {
+        logScheduleWarning('Unable to remove the linked game after deleting the source.', 'game-delete-counterpart', error);
+      }
+    }
+  } else {
+    await deleteGame(teamId, id);
+    if (event.sharedScheduleOpponentTeamId && event.sharedScheduleOpponentGameId) {
+      counterpart = { teamId: event.sharedScheduleOpponentTeamId, id: event.sharedScheduleOpponentGameId };
+    }
+  }
+  if (counterpart) invalidateParentScheduleCaches(user, counterpart);
+  invalidateParentScheduleCaches(user, event);
+  return { deleted: true, scope: 'game' };
+}
+
+export async function deleteScheduledPracticeForApp(event: ParentScheduleEvent, user: AuthUser): Promise<DeleteScheduledEventResult> {
+  if (requireEventDeleteAccess(event, user) !== 'practice') {
+    throw new Error('A recurring practice occurrence cannot be deleted as a one-off practice.');
+  }
+  await readPracticeDeleteTarget(event.teamId, event.id, false);
+  if (isNativeRuntime()) await nativeDeleteDocument(deleteEventDocumentPath(event.teamId, event.id));
+  else await deleteEvent(event.teamId, event.id);
+  invalidateParentScheduleCaches(user, event);
+  return { deleted: true, scope: 'practice' };
+}
+
+export async function deleteScheduledPracticeSeriesForApp(event: ParentScheduleEvent, user: AuthUser): Promise<DeleteScheduledEventResult> {
+  if (requireEventDeleteAccess(event, user) !== 'series') throw new Error('A recurring practice occurrence is required.');
+  const { masterId } = parseRecurringPracticeOccurrenceId(event.id)!;
+  await readPracticeDeleteTarget(event.teamId, masterId, true);
+  if (isNativeRuntime()) await nativeDeleteDocument(deleteEventDocumentPath(event.teamId, masterId));
+  else await deleteSeries(event.teamId, masterId);
+  invalidateParentScheduleCaches(user, event);
+  return { deleted: true, scope: 'practice-series' };
+}
+
+export async function removeScheduledPracticeDateForApp(event: ParentScheduleEvent, user: AuthUser): Promise<DeleteScheduledEventResult> {
+  if (requireEventDeleteAccess(event, user) !== 'series' || event.isCancelled) {
+    throw new Error('An active recurring practice occurrence is required.');
+  }
+  const { masterId, instanceDate } = parseRecurringPracticeOccurrenceId(event.id)!;
+  await readPracticeDeleteTarget(event.teamId, masterId, true);
+  if (isNativeRuntime()) {
+    // Use the same atomic array union as the legacy adapter so another date
+    // excluded concurrently is not lost.
+    await nativeCommitWrites([{
+      transform: {
+        document: getFirestoreDocumentName(`teams/${event.teamId}/games/${masterId}`),
+        fieldTransforms: [{ fieldPath: 'exDates', appendMissingElements: { values: [{ stringValue: instanceDate }] } }]
+      },
+      currentDocument: { exists: true }
+    }]);
+  } else {
+    await cancelOccurrence(event.teamId, masterId, instanceDate);
+  }
+  invalidateParentScheduleCaches(user, event);
+  return { deleted: true, scope: 'practice-occurrence' };
 }
 
 async function nativeClaimAssignment(event: ParentScheduleEvent, user: AuthUser, role: string, name: string) {

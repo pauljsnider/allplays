@@ -1,3 +1,4 @@
+import type { AuthUser } from './types';
 import { formatLongDate, formatShortDate, formatTimeOfDay } from './datetime';
 import type { ReplayArchiveState, YouTubeReplayVideo } from './youtubeReplay';
 
@@ -547,6 +548,34 @@ export function isScheduleEventAvailabilityNeeded(event: RsvpCapabilityEvent & P
   return canSubmitScheduleEventRsvp(event, now)
     && normalizeRsvpResponse(event.myRsvp) === 'not_responded'
     && event.myRsvpNoteHydrated === true;
+}
+
+export function parseRecurringPracticeOccurrenceId(eventId: string) {
+  const normalizedEventId = compactString(eventId);
+  if (!normalizedEventId || !normalizedEventId.includes('__')) return null;
+  const [masterId, instanceDate] = normalizedEventId.split(/__(.+)/).filter(Boolean);
+  if (!masterId || !instanceDate || !/^\d{4}-\d{2}-\d{2}$/.test(instanceDate)) return null;
+  return { masterId, instanceDate };
+}
+
+export function isScheduleDocumentId(id: unknown): id is string {
+  return typeof id === 'string' && id.length > 0 && id.length <= 1500
+    && id === id.trim() && id !== '.' && id !== '..' && !id.includes('/');
+}
+
+export function isTeamScheduleGameId(id: unknown): id is string {
+  return isScheduleDocumentId(id) && !/^(shared_|sharedh_|shared::)/.test(id);
+}
+
+/** Visibility and write preflight share the same checks; Firestore authorizes the write. */
+export function getScheduledEventDeleteKind(event: ParentScheduleEvent, user: AuthUser | null | undefined) {
+  if (!user?.uid || !event?.isDbGame || event.isTeamAdmin !== true || event.isImported || event.isSharedGame
+    || (event.sourceType && event.sourceType !== 'db')
+    || !isScheduleDocumentId(event.teamId) || !isTeamScheduleGameId(event.id)) return null;
+  const occurrence = parseRecurringPracticeOccurrenceId(event.id);
+  if (event.type === 'game') return occurrence ? null : 'game';
+  if (event.type !== 'practice') return null;
+  return occurrence ? (isTeamScheduleGameId(occurrence.masterId) ? 'series' : null) : 'practice';
 }
 
 function compactString(value: unknown) {
