@@ -67,23 +67,23 @@ describe('family plan helpers', () => {
         })).rejects.toThrow('valid email');
     });
 
-    it('writes a pending household invite and access code for an available slot', async () => {
-        const addDoc = vi.fn().mockResolvedValueOnce({ id: 'member-1' });
-        const transactionSet = vi.fn();
-        const runTransaction = vi.fn(async (_db, callback) => callback({
-            get: vi.fn().mockResolvedValue({ exists: () => false }),
-            set: transactionSet
-        }));
-        const updateDoc = vi.fn().mockResolvedValue();
+    it('routes pending household invite creation through the authoritative createHouseholdInvite callable', async () => {
+        const callable = vi.fn().mockResolvedValue({
+            data: {
+                code: 'HOME1234',
+                inviteUrl: 'https://allplays.ai/app/#/accept-invite?code=HOME1234&type=household',
+                membershipId: 'member-1'
+            }
+        });
+        const addDoc = vi.fn();
+        const runTransaction = vi.fn();
+        const updateDoc = vi.fn();
         const firebase = {
-            db: {},
-            collection: vi.fn((_db, path) => ({ path })),
-            doc: vi.fn((_db, ...parts) => ({ path: parts.join('/'), id: parts.at(-1) })),
+            functions: {},
+            httpsCallable: vi.fn(() => callable),
             addDoc,
             runTransaction,
-            updateDoc,
-            Timestamp: { fromMillis: (value) => ({ millis: value }) },
-            serverTimestamp: () => 'server-now'
+            updateDoc
         };
 
         const result = await addPendingFamilyMember('user-1', {
@@ -101,31 +101,25 @@ describe('family plan helpers', () => {
             entitlementReader: async () => ({ state: 'unlocked', reason: 'global-open' })
         });
 
-        expect(firebase.collection).toHaveBeenCalledWith({}, 'users/user-1/familyMemberships');
-        expect(addDoc).toHaveBeenCalledWith({ path: 'users/user-1/familyMemberships' }, expect.objectContaining({
+        expect(firebase.httpsCallable).toHaveBeenCalledWith(firebase.functions, 'createHouseholdInvite');
+        expect(callable).toHaveBeenCalledWith({
             email: 'new@example.com',
             displayName: 'New Person',
-            status: 'pending',
-            organizerUserId: 'user-1',
             teamId: 'team-1',
             playerId: 'player-1',
+            teamName: 'Tigers',
+            playerName: 'Sam',
+            playerNumber: '12',
+            playerPhotoUrl: '',
             relation: 'Guardian'
-        }));
-        expect(transactionSet).toHaveBeenCalledWith(expect.objectContaining({ path: expect.stringMatching(/^accessCodes\/[A-Z2-9]{8}$/) }), expect.objectContaining({
-            type: 'household_invite',
-            email: 'new@example.com',
-            organizerUserId: 'user-1',
-            familyMembershipId: 'member-1',
-            teamId: 'team-1',
-            playerId: 'player-1',
-            used: false,
-            revoked: false
-        }));
-        expect(updateDoc).toHaveBeenCalledWith(expect.objectContaining({ path: 'users/user-1/familyMemberships/member-1' }), expect.objectContaining({
-            accessCodeId: expect.stringMatching(/^[A-Z2-9]{8}$/),
-            inviteUrl: expect.stringContaining('/app/#/accept-invite?code=')
-        }));
-        expect(result.inviteUrl).toContain('/app/#/accept-invite?code=');
+        });
+        expect(addDoc).not.toHaveBeenCalled();
+        expect(runTransaction).not.toHaveBeenCalled();
+        expect(updateDoc).not.toHaveBeenCalled();
+        expect(result).toEqual({
+            code: 'HOME1234',
+            inviteUrl: 'https://allplays.ai/app/#/accept-invite?code=HOME1234&type=household'
+        });
     });
 
     it('requires a selected player before creating a household invite', async () => {

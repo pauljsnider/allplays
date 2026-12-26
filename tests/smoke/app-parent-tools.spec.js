@@ -47,7 +47,7 @@ const parentHouseholdServiceMock = `
         window.__parentToolLoadCounts.household += 1;
         return {
             linkedPlayers: [{ teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', playerNumber: '9' }],
-            members: window.__householdRevoked ? [] : [{
+            members: [...(window.__householdPending || []), ...(window.__householdRevoked ? [] : [{
                 id: 'member-1',
                 displayName: 'Casey Caregiver',
                 email: 'caregiver@example.com',
@@ -57,11 +57,19 @@ const parentHouseholdServiceMock = `
                 teamName: 'Bears',
                 playerName: 'Pat Star',
                 playerNumber: '9'
-            }]
+            }])]
         };
     }
-    export async function createParentHouseholdMemberInvite() {
-        return { code: 'HOUSE123', inviteUrl: 'https://allplays.ai/accept-invite.html?code=HOUSE123' };
+    export async function createParentHouseholdMemberInvite(_user, details) {
+        window.__householdCreates.push(details);
+        if (window.__householdIssueDenied) throw new Error('Premium access is required to issue this invite.');
+        const code = 'SAFE2345';
+        const inviteUrl = 'https://allplays.ai/app/#/accept-invite?code=SAFE2345&type=household';
+        window.__householdPending = [{
+            ...details, id: 'new-invite', status: 'pending', organizerUserId: 'user-1',
+            accessCode: code, inviteUrl
+        }];
+        return { code, inviteUrl, email: details.email, emailSent: false };
     }
     export async function revokeParentHouseholdMemberAccess() {
         window.__householdRevocations.push('member-1');
@@ -301,6 +309,7 @@ async function mockParentToolsModules(page, { paymentsEnabled = false, staff = f
         window.__playerLoads = [];
         window.__downloads = [];
         window.__familyCreates = [];
+        window.__householdCreates = [];
         window.__householdRevoked = false;
         window.__householdRevocations = [];
         window.__householdRevocationShouldFail = false;
@@ -1316,3 +1325,44 @@ test('registration history belongs to the current parent across account changes'
     await expect(page.getByText('Current family', { exact: true })).toBeVisible();
     expect(pageErrors).toEqual([]);
 });
+
+for (const state of ['locked', 'allowed', 'server denied']) {
+    test(`household issuance: ${state}`, async ({ page, baseURL }) => {
+        await mockParentToolsModules(page);
+        await page.addInitScript((denied) => { window.__householdIssueDenied = denied; }, state === 'server denied');
+        await page.route(/\/src\/lib\/usePremiumFeatureAccess\.ts(\?.*)?$/, (route) => route.fulfill({
+            contentType: 'application/javascript',
+            body: `export function usePremiumFeatureAccess() { return {
+                state: '${state === 'locked' ? 'locked' : 'unlocked'}', feature: 'family-plan'
+            }; }`
+        }));
+        await page.goto(appUrl(baseURL, '/parent-tools/household'), { waitUntil: 'domcontentloaded' });
+        const create = page.getByRole('button', { name: 'Create invite', exact: true });
+        await expect(page.getByText('No pending household invites')).toBeVisible();
+        if (state === 'locked') {
+            await expect(create).toBeDisabled();
+            expect(await page.evaluate(() => window.__householdCreates)).toEqual([]);
+            return;
+        }
+
+        await page.getByRole('textbox', { name: 'Email' }).fill('invitee@example.test');
+        await page.getByRole('textbox', { name: 'Relation' }).fill('Caregiver');
+        await create.click();
+        if (state === 'server denied') {
+            await expect(page.getByText('Premium access is required to issue this invite.')).toBeVisible();
+            await expect(page.getByText('No pending household invites')).toBeVisible();
+            await expect(page.getByText('Invite created.')).toHaveCount(0);
+        } else {
+            await expect(page.getByText('Invite created.')).toBeVisible();
+            await expect(page.getByText('No pending household invites')).toHaveCount(0);
+            await expect(page.getByText('SAFE2345', { exact: true }).first()).toBeVisible();
+            await page.getByRole('button', { name: 'Copy link' }).click();
+            await expect.poll(() => page.evaluate(() => window.__copiedText)).toBe(
+                'https://allplays.ai/app/#/accept-invite?code=SAFE2345&type=household'
+            );
+        }
+        expect(await page.evaluate(() => window.__householdCreates)).toEqual([
+            { playerKey: 'team-1::player-1', displayName: '', email: 'invitee@example.test', relation: 'Caregiver' }
+        ]);
+    });
+}

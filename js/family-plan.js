@@ -1,6 +1,6 @@
 import { readAccountPremiumEntitlement } from './premium-entitlements.js?v=10';
 import { PREMIUM_FEATURES } from './premium-access-core.js?v=1';
-import { buildAppJoinUrl, generateJoinCode } from './join-code.js?v=3';
+import { buildAppJoinUrl } from './join-code.js?v=3';
 
 export const MAX_FAMILY_PLAN_SLOTS = 4;
 
@@ -11,35 +11,6 @@ function normalizeString(value) {
 function normalizeStatus(value) {
     const status = normalizeString(value).toLowerCase();
     return ['pending', 'active', 'removed'].includes(status) ? status : 'pending';
-}
-
-function generateHouseholdInviteCode() {
-    return generateJoinCode();
-}
-
-async function createUniqueHouseholdAccessCode(firebase, accessCodeData) {
-    const { db, doc, runTransaction } = firebase;
-    if (typeof runTransaction !== 'function') {
-        throw new Error('Secure household invite creation is unavailable.');
-    }
-
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-        const code = generateHouseholdInviteCode();
-        const accessCodeRef = doc(db, 'accessCodes', code);
-        const created = await runTransaction(db, async (transaction) => {
-            const existing = await transaction.get(accessCodeRef);
-            if (existing.exists()) {
-                return false;
-            }
-            transaction.set(accessCodeRef, { ...accessCodeData, code });
-            return true;
-        });
-        if (created) {
-            return { accessCodeRef, code };
-        }
-    }
-
-    throw new Error('Could not generate a unique invite code. Please try again.');
 }
 
 function normalizePlayerLinks(playerLinks = []) {
@@ -396,55 +367,29 @@ export async function addPendingFamilyMember(userId, member, { deps = {}, existi
         throw new Error('Premium access is required to create a parent or caregiver invite.');
     }
 
-    const { db, collection, addDoc, updateDoc, doc, runTransaction, serverTimestamp, Timestamp } = await loadFirebase(deps);
-    const timestamp = typeof serverTimestamp === 'function' ? serverTimestamp() : new Date().toISOString();
-    const membershipRef = await addDoc(collection(db, `users/${userId}/familyMemberships`), {
+    const { functions, httpsCallable } = await loadFirebase(deps);
+    if (!functions || typeof httpsCallable !== 'function') {
+        throw new Error('Secure household invite creation is unavailable.');
+    }
+
+    const createInvite = httpsCallable(functions, 'createHouseholdInvite');
+    const result = await createInvite({
         email,
         displayName,
-        status: 'pending',
-        organizerUserId: userId,
         teamId,
         playerId,
         teamName: normalizeString(member?.teamName),
         playerName: normalizeString(member?.playerName),
         playerNumber: normalizeString(member?.playerNumber),
         playerPhotoUrl: normalizeString(member?.playerPhotoUrl),
-        relation: normalizeString(member?.relation) || 'Household contact',
-        invitedAt: timestamp,
-        updatedAt: timestamp,
+        relation: normalizeString(member?.relation) || 'Household contact'
     });
-
-    const expiresAt = Timestamp?.fromMillis
-        ? Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000)
-        : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
-    const { accessCodeRef, code } = await createUniqueHouseholdAccessCode({ db, doc, runTransaction }, {
-        type: 'household_invite',
-        email,
-        displayName,
-        generatedBy: userId,
-        organizerUserId: userId,
-        familyMembershipId: membershipRef.id,
-        teamId,
-        playerId,
-        teamName: normalizeString(member?.teamName),
-        playerName: normalizeString(member?.playerName),
-        playerNum: normalizeString(member?.playerNumber),
-        playerPhotoUrl: normalizeString(member?.playerPhotoUrl),
-        relation: normalizeString(member?.relation) || 'Household contact',
-        createdAt: timestamp,
-        expiresAt,
-        used: false,
-        usedBy: null,
-        usedAt: null,
-        revoked: false
-    });
-    const inviteUrl = buildAppJoinUrl(code, 'household');
-    await updateDoc(doc(db, 'users', userId, 'familyMemberships', membershipRef.id), {
-        accessCodeId: accessCodeRef.id,
-        accessCode: code,
-        inviteUrl,
-        updatedAt: timestamp
-    });
+    const payload = result?.data || result || {};
+    const code = normalizeString(payload.code).toUpperCase();
+    if (!code) {
+        throw new Error('Unable to create household invite.');
+    }
+    const inviteUrl = normalizeString(payload.inviteUrl) || buildAppJoinUrl(code, 'household');
 
     return { code, inviteUrl };
 }

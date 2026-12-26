@@ -126,7 +126,7 @@ export function getCapSetting() { return null; }
 export async function saveCapSetting() {}
 `;
 
-async function mockParentDashboardModules(page) {
+async function mockParentDashboardModules(page, { useFamilyPlan = false } = {}) {
     await page.addInitScript(() => {
         window.__familyShareWorkflow = { creates: [], listCalls: [], alerts: [], copied: [], createdToken: null };
         window.__registrationWorkflow = { bootstrapCalls: 0, pageCalls: [], results: [] };
@@ -185,7 +185,7 @@ export function resolveScheduleWatchCta(game = {}) {
     await page.route(/\/js\/rsvp-hydration\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: 'export function applyRsvpHydration() {}' }));
     await page.route(/\/js\/parent-dashboard-fees\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: 'export function handleParentTeamFeeCheckoutClick() {} export function renderParentTeamFees() { return ""; }' }));
     await page.route(/\/js\/stripe-service\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: 'export async function initiateTeamFeeCheckout() { return {}; }' }));
-    await page.route(/\/js\/family-plan\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: 'export async function renderFamilyPlanSection(el) { if (el) el.innerHTML = ""; }' }));
+    if (!useFamilyPlan) await page.route(/\/js\/family-plan\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: 'export async function renderFamilyPlanSection(el) { if (el) el.innerHTML = ""; }' }));
     await page.route(/\/js\/availability-preferences\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: 'export function buildAvailabilityNoteRows() { return []; } export function formatAvailabilityCutoff() { return ""; } export function isAvailabilityLocked() { return false; } export function normalizeAvailabilityPreferences(value = {}) { return value; }' }));
 }
 
@@ -332,3 +332,57 @@ test('parent dashboard preserves linked replay evidence while mapping a statshee
     );
     await expect(page.locator('#schedule-list').getByRole('link', { name: 'Watch Replay' })).toHaveCount(2);
 });
+
+for (const state of ['locked', 'allowed', 'server denied']) {
+    test(`legacy dashboard household issuance: ${state}`, async ({ page, baseURL }) => {
+        await mockParentDashboardModules(page, { useFamilyPlan: true });
+        await page.addInitScript(() => { window.__issuedInvites = []; });
+        await page.route(/\/js\/premium-entitlements\.js(\?.*)?$/, (route) => route.fulfill({
+            contentType: 'application/javascript',
+            body: `export async function readAccountPremiumEntitlement() {
+                return { state: '${state === 'locked' ? 'locked' : 'unlocked'}' };
+            }`
+        }));
+        await page.route(/\/js\/firebase\.js(\?.*)?$/, (route) => route.fulfill({
+            contentType: 'application/javascript',
+            body: `
+                export const db = {};
+                export const functions = {};
+                export const collection = (_db, path) => path;
+                export async function getDocs(path) {
+                    const members = path.endsWith('/familyMemberships') ? window.__issuedInvites : [];
+                    return { docs: members.map((member) => ({ id: 'member-1', data: () => member })) };
+                }
+                export function httpsCallable(_functions, name) {
+                    if (name !== 'createHouseholdInvite') throw new Error('Unexpected callable');
+                    return async (member) => {
+                        if (${state === 'server denied'}) throw new Error('Premium access is required to issue this invite.');
+                        const code = 'SAFE2345';
+                        const inviteUrl = 'https://allplays.ai/app/#/accept-invite?code=SAFE2345&type=household';
+                        window.__issuedInvites.push({ ...member, status: 'pending', accessCode: code, inviteUrl });
+                        return { data: { code, inviteUrl } };
+                    };
+                }`
+        }));
+        await page.goto(`${baseURL}/parent-dashboard.html`, { waitUntil: 'domcontentloaded' });
+        const card = page.locator('#family-plan-card');
+        const email = card.locator('#family-plan-member-email');
+        if (state === 'locked') {
+            await expect(card).toContainText('Premium');
+            await expect(email).toBeDisabled();
+            expect(await page.evaluate(() => window.__issuedInvites)).toEqual([]);
+            return;
+        }
+        await card.locator('#family-plan-player-link').selectOption('team-1::player-1');
+        await email.fill('invitee@example.test');
+        await card.locator('#family-plan-add-member-btn').click();
+        if (state === 'server denied') {
+            await expect(card.locator('#family-plan-validation')).toHaveText('Premium access is required to issue this invite.');
+            await expect(card.getByText('SAFE2345', { exact: true })).toHaveCount(0);
+            expect(await page.evaluate(() => window.__issuedInvites)).toEqual([]);
+        } else {
+            await expect(card).toContainText('SAFE2345');
+            await expect(card.getByText('https://allplays.ai/app/#/accept-invite?code=SAFE2345&type=household', { exact: true })).toBeVisible();
+        }
+    });
+}

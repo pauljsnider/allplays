@@ -367,6 +367,9 @@ const {
   isAcceptedHouseholdAccessCode
 } = require('./household-access-core.cjs');
 const {
+  createCreateHouseholdInviteHandler
+} = require('./household-invite-creation-core.cjs');
+const {
   createSendFriendRequestHandler
 } = require('./friend-request-core.cjs');
 const {
@@ -5602,6 +5605,17 @@ exports.redeemHouseholdInvite = functions.https.onCall(async (data, context) => 
   });
 
   return responsePayload;
+});
+
+const handleCreateHouseholdInvite = createCreateHouseholdInviteHandler({
+  firestore,
+  HttpsError: functions.https.HttpsError,
+  assertEmailVerified: assertSensitiveEmailVerified,
+  Timestamp: admin.firestore.Timestamp
+});
+
+exports.createHouseholdInvite = functions.https.onCall(async (data, context) => {
+  return handleCreateHouseholdInvite(data, context);
 });
 
 const handleSendFriendRequest = createSendFriendRequestHandler({
