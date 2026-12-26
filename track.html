@@ -643,11 +643,13 @@
                 currentConfig.columns.forEach(col => {
                     const isPoints = col.toUpperCase() === 'PTS' || col.toUpperCase() === 'POINTS';
                     const statKey = col.toLowerCase();
+                    const savedCount = gameState.opponentStats[opp.id]?.[statKey];
+                    const count = Number.isSafeInteger(savedCount) && savedCount >= 0 ? savedCount : 0;
 
                     if (isPoints) {
                         rowHTML += `<td class="stat-cell-wide p-1">
                             <div class="flex flex-col items-center gap-1">
-                                <div class="font-bold text-sm text-red-600" id="stat-${opp.id}-${statKey}">0</div>
+                                <div class="font-bold text-sm text-red-600" id="stat-${opp.id}-${statKey}">${count}</div>
                                 <div class="flex gap-0.5">
                                     <button class="stat-btn bg-red-50 text-red-600 border border-red-300 rounded w-5 h-5 text-xs font-bold hover:bg-red-100"
                                         onclick="incrementStat('${opp.id}', '${statKey}', 1, true)">1</button>
@@ -661,7 +663,7 @@
                     } else {
                         rowHTML += `<td class="stat-cell p-1">
                             <div class="flex flex-col items-center gap-1">
-                                <div class="font-bold text-sm text-red-600" id="stat-${opp.id}-${statKey}">0</div>
+                                <div class="font-bold text-sm text-red-600" id="stat-${opp.id}-${statKey}">${count}</div>
                                 <div class="flex gap-0.5">
                                     <button class="stat-btn bg-orange-50 text-orange-600 border border-orange-300 rounded w-5 h-5 text-xs font-bold hover:bg-orange-100"
                                         onclick="incrementStat('${opp.id}', '${statKey}', 1, true)">+</button>
