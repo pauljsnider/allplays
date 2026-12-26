@@ -1725,19 +1725,17 @@ export async function signInWithGoogleAccount(activationCode?: string | null) {
       code
     );
   } catch (error: any) {
+    // Fall back to redirect only when the popup cannot be used at all.
+    // User-cancelled or duplicate popup requests should stay on /auth.
     if (
       error?.code === 'auth/popup-blocked' ||
-      error?.code === 'auth/popup-closed-by-user' ||
-      error?.code === 'auth/cancelled-popup-request' ||
       error?.code === 'auth/operation-not-supported-in-this-environment'
     ) {
       await signInWithRedirect(auth, new GoogleAuthProvider());
       return null;
     }
 
-    if (!code) {
-      window.sessionStorage.removeItem(pendingActivationCodeKey);
-    }
+    window.sessionStorage.removeItem(pendingActivationCodeKey);
     throw error;
   }
 }
