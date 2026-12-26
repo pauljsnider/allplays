@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const firebaseMocks = vi.hoisted(() => ({
     collection: vi.fn((_db, path) => ({ path })),
     getDocs: vi.fn(),
+    getDoc: vi.fn(),
+    deleteDoc: vi.fn(),
     onSnapshot: vi.fn(),
     orderBy: vi.fn((field, direction) => ({ type: 'orderBy', field, direction })),
     startAfter: vi.fn((cursor) => ({ type: 'startAfter', cursor })),
@@ -18,11 +20,11 @@ vi.mock('../../js/firebase.js?v=4433197', () => ({
     storage: {},
     collection: firebaseMocks.collection,
     getDocs: firebaseMocks.getDocs,
-    getDoc: vi.fn(),
+    getDoc: firebaseMocks.getDoc,
     doc: vi.fn((_db, ...segments) => ({ path: segments.join('/') })),
     addDoc: vi.fn(),
     updateDoc: vi.fn(),
-    deleteDoc: vi.fn(),
+    deleteDoc: firebaseMocks.deleteDoc,
     setDoc: vi.fn(),
     query: firebaseMocks.query,
     where: vi.fn(),
@@ -56,6 +58,7 @@ vi.mock('../../js/firebase-images.js?v=18', () => ({
 }));
 
 const {
+    deleteGame,
     subscribeLiveEvents,
     getLiveEvents,
     getLiveChatHistory,
@@ -204,5 +207,35 @@ describe('classic replay engagement query bounds', () => {
         );
         expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(1);
         expect(firebaseMocks.startAfter).not.toHaveBeenCalled();
+    });
+});
+
+
+describe('legacy web shared game deletion', () => {
+    it.each([false, true])('deletes the source once, even when the counterpart is denied (%s)', async (denied) => {
+        firebaseMocks.getDoc.mockResolvedValueOnce({
+            exists: () => true,
+            id: 'game-1',
+            data: () => ({
+                sharedScheduleId: 'shared_team-1_game-1',
+                sharedScheduleOpponentTeamId: 'team-2',
+                sharedScheduleOpponentGameId: 'game-2'
+            })
+        });
+        firebaseMocks.deleteDoc.mockReset().mockResolvedValue(undefined);
+        if (denied) {
+            firebaseMocks.deleteDoc.mockResolvedValueOnce(undefined)
+                .mockRejectedValueOnce(Object.assign(new Error('Permission denied'), { code: 'permission-denied' }));
+        }
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await expect(deleteGame('team-1', 'game-1')).resolves.toBeUndefined();
+            expect(firebaseMocks.deleteDoc.mock.calls.map(([ref]) => ref.path)).toEqual([
+                'teams/team-1/games/game-1', 'teams/team-2/games/game-2'
+            ]);
+            expect(warn).toHaveBeenCalledTimes(denied ? 1 : 0);
+        } finally {
+            warn.mockRestore();
+        }
     });
 });

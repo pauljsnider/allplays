@@ -8,6 +8,8 @@ import type { SavedMobileVoiceNote } from '../lib/gameWrapupService';
 
 const scheduleServiceMocks = vi.hoisted(() => ({
   cancelParentScheduleRideRequest: vi.fn(),
+  deleteScheduledGameForApp: vi.fn(),
+  deleteScheduledPracticeForApp: vi.fn(),
   cancelPracticeOccurrenceForApp: vi.fn(),
   cancelScheduledGameForApp: vi.fn(),
   claimParentScheduleAssignmentSlot: vi.fn(),
@@ -3229,6 +3231,47 @@ describe('ScheduleEventDetail assignments', () => {
     expect(scheduleServiceMocks.loadHomeScoringPlayers).toHaveBeenNthCalledWith(2, 'team-1', 'game-2');
     expect(scheduleServiceMocks.loadGameDayLiveEventsForApp).toHaveBeenCalledTimes(1);
     expect(scheduleServiceMocks.loadGameDayLiveEventsForApp).toHaveBeenCalledWith('team-1', 'game-2', { fullHistory: true });
+  });
+
+  it('allows an admin to delete a cancelled game from detail without hub access and retains a denied confirmation', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ isTeamAdmin: true, canUpdateScore: false, isCancelled: true })], children: []
+    });
+    scheduleServiceMocks.deleteScheduledGameForApp
+      .mockRejectedValueOnce(new Error('Permission denied.'))
+      .mockResolvedValueOnce({ deleted: true, scope: 'game' });
+    renderScheduleEventDetailWithLocation();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete game' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this game?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete game permanently' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Permission denied.');
+    expect(screen.getByTestId('event-route')).toHaveTextContent('/schedule/team-1/game-1');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete game permanently' }));
+    expect(await screen.findByText('Schedule', { exact: true })).toBeInTheDocument();
+  });
+
+  it.each(['game', 'practice'] as const)('returns to the originating scope after deleting in the %s editor', async (type) => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ type, title: type === 'practice' ? 'Team practice' : null, isTeamAdmin: true, canUpdateScore: true })],
+      children: []
+    });
+    const deletion = type === 'game' ? scheduleServiceMocks.deleteScheduledGameForApp : scheduleServiceMocks.deleteScheduledPracticeForApp;
+    deletion.mockResolvedValueOnce({ deleted: true, scope: type });
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/schedule/team-1/game-1', search: '?section=game', state: { scheduleScope: 'staff' } }]}>
+        <LocationProbe />
+        <Routes>
+          <Route path="/schedule/:teamId/:eventId" element={<ScheduleEventDetail auth={auth} />} />
+          <Route path="/schedule" element={<div>Schedule</div>} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const editor = await screen.findByRole('region', { name: `Edit ${type} schedule` });
+    fireEvent.click(within(editor).getByRole('button', { name: `Delete ${type}` }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: `Delete ${type} permanently` }));
+    await waitFor(() => expect(screen.getByTestId('event-route')).toHaveTextContent('/schedule?scope=staff'));
+    expect(deletion).toHaveBeenCalledTimes(1);
   });
 
   it('preserves dirty game schedule edits when same-event score updates refresh the event object', async () => {
