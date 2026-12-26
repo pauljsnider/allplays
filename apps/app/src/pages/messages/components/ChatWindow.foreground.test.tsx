@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatConversation, ChatMessage } from '../../../lib/chatService';
 import type { AuthState } from '../../../lib/types';
+import type { AppForegroundStateDeps } from '../../../lib/useAppForegroundState';
 
 const foregroundMock = vi.hoisted(() => ({
   isForeground: true,
@@ -245,5 +246,75 @@ describe('ChatWindow foreground subscription lifecycle', () => {
     });
 
     expect(await screen.findByText('Bring water bottles')).toBeVisible();
+  });
+
+  it('pauses and resumes the selected chat once across repeated Capacitor lifecycle events', async () => {
+    const { useAppForegroundState } = await vi.importActual<
+      typeof import('../../../lib/useAppForegroundState')
+    >('../../../lib/useAppForegroundState');
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const addListener = vi.fn(
+      async (_event: 'appStateChange', _callback: (state: { isActive: boolean }) => void) => ({ remove })
+    );
+    const appPlugin = { addListener } as unknown as NonNullable<AppForegroundStateDeps['appPlugin']>;
+
+    foregroundMock.useAppForegroundState.mockImplementation(() =>
+      useAppForegroundState({
+        appPlugin,
+        isNativePlatform: () => true,
+        isPluginAvailable: (name) => name === 'App'
+      })
+    );
+    expect(document.visibilityState).toBe('visible');
+
+    const view = render(
+      <MemoryRouter>
+        <ChatWindow auth={authState} teamId="team-1" />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(addListener).toHaveBeenCalledTimes(1);
+      expect(chatServiceMocks.subscribeToTeamChatMessages).toHaveBeenCalledTimes(1);
+    });
+    expect(addListener).toHaveBeenCalledWith('appStateChange', expect.any(Function));
+    const emitAppState = addListener.mock.calls[0][1];
+    const [initial] = activeSubscriptions;
+    const selectedChat = { teamId: 'team-1', conversationId: 'team' };
+    expect(initial).toMatchObject(selectedChat);
+    expect(initial.unsubscribe).not.toHaveBeenCalled();
+
+    const cachedMessage = makeMessage('msg-1', 'Practice starts at 6 PM', 100);
+    act(() => initial.onMessages([cachedMessage], null));
+    expect(await screen.findByText('Practice starts at 6 PM')).toBeVisible();
+
+    const expectCachedThread = () => {
+      expect(screen.getByText('Practice starts at 6 PM')).toBeVisible();
+      expect(screen.queryByText('Loading messages...')).not.toBeInTheDocument();
+      expect(screen.queryByText('No messages yet')).not.toBeInTheDocument();
+    };
+
+    for (const isActive of [false, false, true, true]) {
+      act(() => emitAppState({ isActive }));
+
+      expect(initial.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(chatServiceMocks.subscribeToTeamChatMessages).toHaveBeenCalledTimes(isActive ? 2 : 1);
+      if (isActive) {
+        expect(activeSubscriptions[1]).toMatchObject(selectedChat);
+        expect(activeSubscriptions[1].unsubscribe).not.toHaveBeenCalled();
+      }
+      expectCachedThread();
+    }
+
+    const resumed = activeSubscriptions[1];
+    act(() => resumed.onMessages([cachedMessage, makeMessage('msg-2', 'Bring water bottles', 200)], null));
+    expect(await screen.findByText('Bring water bottles')).toBeVisible();
+    expectCachedThread();
+
+    view.unmount();
+    expect(addListener).toHaveBeenCalledTimes(1);
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(initial.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(resumed.unsubscribe).toHaveBeenCalledTimes(1);
   });
 });
