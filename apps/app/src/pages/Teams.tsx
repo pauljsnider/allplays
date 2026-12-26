@@ -415,7 +415,7 @@ function TeamsHeader({ loading, refreshing, teams, teamRoles, onRefresh }: {
         ) : (
           <>
             <MetricPill label="Teams" value={String(metrics.teams)} />
-            <MetricPill label="Players" value={String(metrics.players)} />
+            <MetricPill label="Linked players" value={String(metrics.players)} />
             <MetricPill label="Unread" value={String(metrics.unread)} />
             {teamRoles.map((role) => <RoleBadge key={role} role={role} />)}
           </>

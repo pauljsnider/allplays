@@ -72,14 +72,15 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
             contentType: 'application/javascript',
             body: `
                 export function useAuth() {
+                    const coachOnly = window.__teamsScenario === 'coach-only';
                     const user = {
                         uid: 'user-1',
                         email: 'parent@example.com',
                         displayName: 'Pat Parent',
                         emailVerified: true,
-                        roles: ['parent', 'coach'],
-                        parentTeamIds: ['team-1'],
-                        parentOf: [
+                        roles: coachOnly ? ['coach'] : ['parent', 'coach'],
+                        parentTeamIds: coachOnly ? [] : ['team-1'],
+                        parentOf: coachOnly ? [] : [
                             { teamId: 'team-1', playerId: 'player-1', playerName: 'Pat Star', teamName: 'Bears' },
                             { teamId: 'team-1', playerId: 'player-2', playerName: 'Sam Wing', teamName: 'Bears' },
                             { teamId: 'team-single', playerId: 'player-9', playerName: 'Riley Guard', teamName: 'Rockets' }
@@ -91,7 +92,7 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                         loading: false,
                         error: null,
                         roles: user.roles,
-                        isParent: true,
+                        isParent: !coachOnly,
                         isCoach: true,
                         isAdmin: false,
                         isPlatformAdmin: false,
@@ -225,6 +226,24 @@ async function mockTeamsModules(page, { scenario = '', managedTeam = false, rost
                             actionItems: [],
                             fees: [],
                             metrics: { players: 0, teams: 0, rsvpNeeded: 0, unreadMessages: 0, packetsReady: 0 }
+                        };
+                    }
+                    if (window.__teamsScenario === 'coach-only') {
+                        return {
+                            players: [],
+                            teams: [{
+                                teamId: 'team-1',
+                                teamName: 'Bears',
+                                role: 'Coach',
+                                sport: 'Basketball',
+                                players: [],
+                                unreadCount: 0,
+                                openActions: 0
+                            }],
+                            upcomingEvents: [],
+                            actionItems: [],
+                            fees: [],
+                            metrics: { players: 0, teams: 1, rsvpNeeded: 0, unreadMessages: 0, packetsReady: 0 }
                         };
                     }
                     const bearsNext = event();
@@ -838,6 +857,35 @@ async function mockTeamCreationModule(page) {
 }
 
 for (const width of [390, 1280]) {
+    test(`distinguishes linked players from the roster at ${width}px`, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 844 });
+        const url = appUrl(baseURL, '/teams');
+        await installVisualNetworkGuard(page, url);
+        await mockTeamsModules(page, { scenario: 'coach-only', managedTeam: true, rosterPlayerCount: 6 });
+        await page.goto(url);
+
+        const heading = page.getByRole('heading', { name: '1 team ready', exact: true });
+        const pill = page.locator('.teams-header span').filter({
+            has: page.getByText('Linked players', { exact: true })
+        }).filter({ has: page.getByText('0', { exact: true }) });
+        const card = page.getByRole('link', { name: 'Open Bears' });
+        await waitForTeamsRoute(page, heading);
+        await expect(card.getByText('6 players', { exact: true })).toBeVisible();
+        await expect(card).toHaveAccessibleDescription('6 players 1 upcoming');
+        await expect(pill).toBeInViewport({ ratio: 1 });
+        expect(await pill.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+
+        await card.click();
+        await expect(page).toHaveURL(/#\/teams\/team-1$/);
+        await waitForTeamDetailRoute(page, 'Bears');
+        await page.evaluate(() => { window.__teamRosterPlayerCount += 1; });
+        await page.goBack();
+        await expect(page).toHaveURL(/#\/teams$/);
+        await expect(card.getByText('7 players', { exact: true })).toBeVisible();
+        await expect(card).toHaveAccessibleDescription('7 players 1 upcoming');
+        await expect(pill).toBeVisible();
+    });
+
     test(`rechecks card totals after returning to My Teams at ${width}px`, async ({ page, baseURL }) => {
         await page.setViewportSize({ width, height: 844 });
         const url = appUrl(baseURL, '/teams');
