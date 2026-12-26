@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ChevronLeft, RotateCcw } from 'lucide-react';
 import {
@@ -12,6 +12,7 @@ import {
   type ScheduleOpponentStatsEntry,
   type ScheduleStatTrackerConfigOption
 } from '../lib/scheduleService';
+import { countStatEvents } from '../lib/adapters/legacyStatTrackingDb';
 import { type ParentScheduleEvent } from '../lib/scheduleLogic';
 import { createDefaultStatTrackingService, type TrackerLogEntry, type TrackerScoreState } from '../lib/statTrackingService';
 import {
@@ -235,6 +236,15 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
   const { teamId = '', eventId = '' } = useParams();
   const decodedTeamId = decodeURIComponent(teamId);
   const decodedEventId = decodeURIComponent(eventId);
+  const scope = JSON.stringify([auth.user?.uid, decodedTeamId, decodedEventId]);
+  return <StandardTrackerGame key={scope} auth={auth} decodedTeamId={decodedTeamId} decodedEventId={decodedEventId} />;
+}
+
+function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
+  auth: AuthState;
+  decodedTeamId: string;
+  decodedEventId: string;
+}) {
   const [event, setEvent] = useState<ParentScheduleEvent | null>(null);
   const [config, setConfig] = useState<ScheduleStatTrackerConfigOption | null>(null);
   const [players, setPlayers] = useState<ScheduleHomeScoringPlayer[]>([]);
@@ -248,7 +258,8 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
   const [savingCellId, setSavingCellId] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
   const [accessDenied, setAccessDenied] = useState(false);
-  const serviceRef = useRef<TrackerService | null>(null);
+  const [eventCount, setEventCount] = useState<number | 'unavailable' | null>(null);
+  const trackerRef = useRef<{ service: TrackerService; refreshCount: () => Promise<void>; busy: boolean } | null>(null);
 
   const backTarget = `/schedule/${encodeURIComponent(decodedTeamId)}/${encodeURIComponent(decodedEventId)}?section=game`;
 
@@ -269,8 +280,25 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
     });
   }, [config?.id, decodedEventId, decodedTeamId, event?.statTrackerConfigId]);
 
-  useEffect(() => {
+  // Invalidate the previous load at commit, before any late save can publish or recount.
+  useLayoutEffect(() => {
     let cancelled = false;
+    let latestCountRequest = 0;
+    setEventCount(null);
+    setSavingCellId(null);
+    setUndoing(false);
+
+    async function refreshCount() {
+      if (cancelled) return;
+      const request = ++latestCountRequest;
+      let result: number | 'unavailable';
+      try {
+        result = await countStatEvents(decodedTeamId, decodedEventId);
+      } catch {
+        result = 'unavailable';
+      }
+      if (!cancelled && request === latestCountRequest) setEventCount(result);
+    }
 
     async function loadTracker() {
       const signedInUser = auth.user;
@@ -283,7 +311,6 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
       setLoading(true);
       setStatus(null);
       setAccessDenied(false);
-      serviceRef.current = null;
       const timer = startWorkflowTimer(WORKFLOW_TIMING.standardTrackerLoad, {
         route: 'standard-tracker'
       });
@@ -294,15 +321,15 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
           timer.end({ cancelled: true });
           return;
         }
-        const loadedEvent = detail.events.find((candidate) => candidate.teamId === decodedTeamId && candidate.id === decodedEventId) || detail.events[0] || null;
+        const loadedEvent = detail.events.find((candidate) => candidate.teamId === decodedTeamId && candidate.id === decodedEventId) || null;
         // Only the established legacy aliases may use this mutable tracker.
         // Diamond and unknown future engines fail closed before state loads.
-        const canTrack = Boolean(loadedEvent
+        const canTrack = loadedEvent
           && loadedEvent.type === 'game'
           && loadedEvent.isDbGame
           && !loadedEvent.isCancelled
           && loadedEvent.canUpdateScore
-          && isLegacyTrackingEngine(loadedEvent.trackingEngine));
+          && isLegacyTrackingEngine(loadedEvent.trackingEngine);
         if (!canTrack) {
           setEvent(loadedEvent);
           setConfig(null);
@@ -343,12 +370,16 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
         const restoredOpponentTallies = canRestoreSession ? session?.opponentTallies || loadedOpponentTallies : loadedOpponentTallies;
         const restoredLog = canRestoreSession ? session?.eventLog || [] : [];
 
-        serviceRef.current = createDefaultStatTrackingService({
+        const service = createDefaultStatTrackingService({
           statConfig: trackerConfig || {},
           initialScore: restoredScore,
           initialEventLog: restoredLog,
           adjustGameScore: (nextTeamId, nextGameId, nextScoreDelta) => adjustGameScore(nextTeamId, nextGameId, nextScoreDelta, signedInUser)
         });
+        if (trackerConfig) {
+          trackerRef.current = { service, refreshCount, busy: false };
+          void refreshCount();
+        }
         setEvent(loadedEvent);
         setConfig(trackerConfig);
         setPlayers(roster);
@@ -378,6 +409,7 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
     void loadTracker();
     return () => {
       cancelled = true;
+      trackerRef.current = null;
     };
   }, [auth.user, decodedEventId, decodedTeamId]);
 
@@ -394,11 +426,13 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
   }), [config, opponentPlayers, opponentTallies]);
 
   const recordCell = async (cell: StandardTrackerCell, options: { isOpponent?: boolean; player?: StandardTrackerPlayer } = {}) => {
-    if (!auth.user || !event || !serviceRef.current || savingCellId || undoing) return;
+    const tracker = trackerRef.current;
+    if (!auth.user || !event || !tracker || tracker.busy) return;
     const isOpponent = options.isOpponent === true;
     const player = options.player;
     if (isOpponent && !player) return;
     const cellId = `${isOpponent ? 'opponent' : 'team'}:${cell.playerId}:${cell.column.key}`;
+    tracker.busy = true;
     setSavingCellId(cellId);
     setStatus(null);
     const timer = startWorkflowTimer(WORKFLOW_TIMING.standardTrackerRecordStat, {
@@ -428,7 +462,7 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
           tallies: nextOpponentTallies
         })
         : undefined;
-      const entry = await serviceRef.current.recordEvent(decodedTeamId, decodedEventId, {
+      const entry = await tracker.service.recordEvent(decodedTeamId, decodedEventId, {
         text: `${isOpponent ? 'Opponent ' : ''}${playerLabel} ${cell.column.label} +1`,
         period: getTrackerPeriod(event),
         timestamp: Date.now(),
@@ -449,8 +483,12 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
           isOpponent
         }
       }, auth.user);
+      if (tracker !== trackerRef.current) {
+        timer.end({ cancelled: true });
+        return;
+      }
       const nextScore = entry.scoreAfter;
-      const nextLog = serviceRef.current.getEventLog();
+      const nextLog = tracker.service.getEventLog();
       setScore(nextScore);
       setTallies(nextTallies);
       setOpponentTallies(nextOpponentTallies);
@@ -462,22 +500,33 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
         scoreChanged: nextScore.homeScore !== score.homeScore || nextScore.awayScore !== score.awayScore
       });
     } catch (error: any) {
-      setStatus({ tone: 'error', message: error?.message || 'Unable to record stat.' });
+      if (tracker === trackerRef.current) setStatus({ tone: 'error', message: error?.message || 'Unable to record stat.' });
       timer.end({ error });
     } finally {
-      setSavingCellId(null);
+      if (tracker === trackerRef.current) {
+        tracker.busy = false;
+        setSavingCellId(null);
+        // A rejected save may still leave an event if compensation failed.
+        void tracker.refreshCount();
+      }
     }
   };
 
   const undoLast = async () => {
-    if (!auth.user || !serviceRef.current || undoing || savingCellId) return;
+    const tracker = trackerRef.current;
+    if (!auth.user || !tracker || tracker.busy) return;
+    tracker.busy = true;
     setUndoing(true);
     setStatus(null);
     const timer = startWorkflowTimer(WORKFLOW_TIMING.standardTrackerUndoStat, {
       route: 'standard-tracker'
     });
     try {
-      const undone = await serviceRef.current.undoLastEvent(decodedTeamId, decodedEventId, auth.user);
+      const undone = await tracker.service.undoLastEvent(decodedTeamId, decodedEventId, auth.user);
+      if (tracker !== trackerRef.current) {
+        timer.end({ cancelled: true });
+        return;
+      }
       if (!undone) {
         setStatus({ tone: 'info', message: 'No tracker events to undo.' });
         timer.end({ undone: false });
@@ -490,7 +539,7 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
       const nextOpponentTallies = undone.isOpponent && undone.aggregatePlayerId && undone.aggregateStatKey
         ? applyStandardTrackerTallyDelta(opponentTallies, undone.aggregatePlayerId, undone.aggregateStatKey, -undone.aggregateDelta)
         : opponentTallies;
-      const nextLog = serviceRef.current.getEventLog();
+      const nextLog = tracker.service.getEventLog();
       setScore(nextScore);
       setTallies(nextTallies);
       setOpponentTallies(nextOpponentTallies);
@@ -502,10 +551,14 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
         eventLogCount: nextLog.length
       });
     } catch (error: any) {
-      setStatus({ tone: 'error', message: error?.message || 'Unable to undo last stat.' });
+      if (tracker === trackerRef.current) setStatus({ tone: 'error', message: error?.message || 'Unable to undo last stat.' });
       timer.end({ error });
     } finally {
-      setUndoing(false);
+      if (tracker === trackerRef.current) {
+        tracker.busy = false;
+        setUndoing(false);
+        void tracker.refreshCount();
+      }
     }
   };
 
@@ -553,9 +606,12 @@ export function StandardTracker({ auth }: { auth: AuthState }) {
           <VoiceNoteDraftPanel key={`${auth.user?.uid || 'anonymous'}:${decodedTeamId}:${decodedEventId}`} teamId={decodedTeamId} gameId={decodedEventId} userId={auth.user?.uid || ''} />
           <section className="app-card p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
                 <div className="text-xs font-black uppercase tracking-[0.04em] text-gray-500">{config.name}</div>
-                <div className="mt-1 text-sm font-semibold text-gray-900">{eventLog.length} events</div>
+                <div role="status" className="mt-1 text-sm font-semibold text-gray-900">
+                  {eventCount === null ? 'Counting events…' : eventCount === 'unavailable'
+                    ? 'Event count unavailable' : `${eventCount} ${eventCount === 1 ? 'event' : 'events'}`}
+                </div>
               </div>
               <button
                 type="button"
