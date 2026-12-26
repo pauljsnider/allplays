@@ -30,19 +30,19 @@ function createFakeDb(initialDocs = {}) {
     };
   }
 
-  function makeQuery(basePath, filters = [], max = Infinity) {
+  function makeQuery(basePath, filters = [], max = Infinity, cursor = null) {
     return {
       where(field, op, value) {
-        return makeQuery(basePath, [...filters, { field, op, value }], max);
+        return makeQuery(basePath, [...filters, { field, op, value }], max, cursor);
       },
       orderBy() {
-        return makeQuery(basePath, filters, max);
+        return makeQuery(basePath, filters, max, cursor);
       },
-      startAfter() {
-        return makeQuery(basePath, filters, max);
+      startAfter(key) {
+        return makeQuery(basePath, filters, max, key);
       },
       limit(count) {
-        return makeQuery(basePath, filters, count);
+        return makeQuery(basePath, filters, count, cursor);
       },
       async get() {
         const prefix = `${basePath}/`;
@@ -50,7 +50,7 @@ function createFakeDb(initialDocs = {}) {
         for (const [docPath, data] of [...store.entries()].sort(([a], [b]) => a.localeCompare(b))) {
           if (!docPath.startsWith(prefix)) continue;
           const rest = docPath.slice(prefix.length);
-          if (rest.includes('/')) continue;
+          if (rest.includes('/') || (cursor && rest.localeCompare(cursor) <= 0)) continue;
           const matches = filters.every(({ field, op, value }) => {
             if (op === '==') return data[field] === value;
             if (op === 'in') return Array.isArray(value) && value.includes(data[field]);
@@ -91,6 +91,7 @@ function createFakeDb(initialDocs = {}) {
       const staged = [];
       const tx = {
         async get(target) {
+          assert.equal(staged.length, 0, 'complete transaction reads before writing');
           return target.get();
         },
         set(ref, data) {
@@ -245,8 +246,15 @@ test('supports idempotent saveDraft, publish, archive, and explicit reassign wit
     assignmentId: 'assign-1',
     expectedRevision: 2
   }, coachCtx);
-  assert.equal(archivedRetry.archived, true);
-  assert.equal(archivedRetry.revision, archived.revision);
+  assert.deepEqual(archivedRetry, archived);
+  const repeatAtCurrentRevision = await service.command({
+    teamId: 'team-1', requestId: 'archive-current', action: 'archive', assignmentId: 'assign-1', expectedRevision: 3
+  }, coachCtx);
+  assert.deepEqual(repeatAtCurrentRevision, archived);
+  await assert.rejects(service.command({
+    teamId: 'team-1', requestId: 'stale-save', action: 'saveDraft', assignmentId: 'assign-1', expectedRevision: 2,
+    title: 'Week 1 Shooting', resourceIds: ['res-1'], playerIds: ['player-1']
+  }, coachCtx), { code: 'aborted' });
 
   // Accidental saveDraft on archived assignment fails unless reassign: true is explicitly passed.
   await assert.rejects(
@@ -278,9 +286,18 @@ test('supports idempotent saveDraft, publish, archive, and explicit reassign wit
   assert.equal(reassigned.archived, false);
   assert.deepEqual(reassigned.playerIds, ['player-2']);
 
-  // Account deletion scrubs archivedBy cleanly too.
-  await cleanupResourcePacketAccount(db, 'coach-1');
-  assert.equal(db.store.get(`${ROOT}/team-1/assignments/assign-1`).archivedBy, undefined);
+  await assert.rejects(service.command({
+    teamId: 'team-1', requestId: 'unconfirmed', action: 'publish', assignmentId: 'assign-1', expectedRevision: 4, notify: false
+  }, coachCtx), { code: 'failed-precondition' });
+  assert.equal(db.store.get(`${ROOT}/team-1/tasks/${taskId('assign-1', 'player-1')}`).withdrawn, true);
+  assert.equal(db.store.has(`${ROOT}/team-1/tasks/${taskId('assign-1', 'player-2')}`), false);
+  const published = await service.command({
+    teamId: 'team-1', requestId: 'confirm-reassign', action: 'publish', assignmentId: 'assign-1', expectedRevision: 4, confirm: true, notify: false
+  }, coachCtx);
+  assert.equal(published.version, 2);
+  const snapshot = db.store.get(`${ROOT}/team-1/assignments/assign-1/versions/2`);
+  assert.equal(snapshot.lastMutation, undefined);
+  assert.deepEqual(snapshot.playerIds, ['player-2']);
 });
 
 test('preserves legacy open-to-complete records without migration and recovers outbox deliveries safely', async () => {
@@ -318,7 +335,7 @@ test('preserves legacy open-to-complete records without migration and recovers o
   }, ctx('parent-1'));
   assert.equal(familyRead.tasks.length, 1);
 
-  const report = await service.command({
+  const reportInput = {
     teamId: 'team-1',
     requestId: 'req-legacy-report',
     action: 'report',
@@ -326,11 +343,45 @@ test('preserves legacy open-to-complete records without migration and recovers o
     version: 1,
     playerId: 'player-1',
     resourceId: 'legacy-res',
-    kind: 'practiced',
-    value: true
-  }, ctx('parent-1'));
-  assert.equal(report.recorded, true);
+    kind: 'opened'
+  };
+  const report = await service.command(reportInput, ctx('parent-1'));
+  assert.equal(report.url, 'https://example.com/legacy-video');
   assert.equal(report.verifiedPlayback, false);
+  assert.deepEqual(await service.command(reportInput, ctx('parent-1')), report);
+  await service.command({ ...reportInput, requestId: 'practice', kind: 'practiced', value: true }, ctx('parent-1'));
+  const list = { view: 'family', teamId: 'team-1', playerId: 'player-1' };
+  const [legacy] = (await service.query(list, ctx('parent-1'))).tasks;
+  assert.equal(legacy.version, 1);
+  assert.equal(legacy.withdrawn, false);
+  assert.equal(legacy.items[0].title, 'Legacy Drill');
+  assert.equal(legacy.signals['legacy-res'].opened.verifiedPlayback, false);
+  assert.equal(legacy.signals['legacy-res'].practiced.value, true);
+  assert.equal(legacy.signals['legacy-res'].watched, undefined);
+  const stored = db.store.get(`${ROOT}/team-1/tasks/${legacyTaskKey}`);
+  assert.equal(stored.version, undefined);
+  assert.equal(stored.withdrawn, undefined);
+  const staff = await service.query({ view: 'staff', teamId: 'team-1' }, ctx('coach-1'));
+  assert.deepEqual(staff.tasks[0].items, legacy.items);
+  db.store.set('users/parent-1', { active: true, parentPlayerKeys: [] });
+  await assert.rejects(service.command(reportInput, ctx('parent-1')), { code: 'permission-denied' });
+  db.store.set('users/parent-1', { active: true, parentPlayerKeys: ['team-1::player-1'] });
+  db.store.get('teams/team-1/players/player-1').active = false;
+  await assert.rejects(service.command(reportInput, ctx('parent-1')), { code: 'permission-denied' });
+  db.store.get('teams/team-1/players/player-1').active = true;
+  // A withdrawn history page cannot hide the legacy active row from archive.
+  for (let i = 0; i < 110; i++) {
+    db.store.set(`${ROOT}/team-1/tasks/000${i}`, { assignmentId: 'legacy-assign', withdrawn: true });
+  }
+  const archive = { teamId: 'team-1', action: 'archive', assignmentId: 'legacy-assign', expectedRevision: 0, requestId: 'archive-legacy' };
+  await assert.rejects(service.command(archive, ctx('parent-1')), { code: 'permission-denied' });
+  const archived = await service.command(archive, ctx('coach-1'));
+  assert.equal(archived.withdrawnCount, 1);
+  assert.deepEqual(await service.command({ ...archive, requestId: 'archive-legacy-again' }, ctx('coach-1')), archived);
+  assert.equal(db.store.get(`${ROOT}/team-1/tasks/${legacyTaskKey}`).withdrawn, true);
+  assert.deepEqual((await service.query(list, ctx('parent-1'))).tasks, []);
+  assert.deepEqual((await service.query({ ...list, assignmentId: 'legacy-assign' }, ctx('parent-1'))).tasks, []);
+  await assert.rejects(service.command(reportInput, ctx('parent-1')), { code: 'failed-precondition' });
 
   // Outbox recovery retries unattempted pending delivery and reconciles stale dispatching to uncertain without blind resend.
   const pendingRetry = await service.command({
@@ -352,4 +403,9 @@ test('preserves legacy open-to-complete records without migration and recovers o
   }, ctx('coach-1'));
   assert.deepEqual(stuckRetry, { notification: 'uncertain', resent: false });
   assert.equal(db.store.get(`${ROOT}/team-1/outbox/delivery-stuck`).state, 'uncertain');
+  const legacyAssignment = `${ROOT}/team-1/assignments/legacy-assign`;
+  assert.equal(db.store.get(legacyAssignment).archivedBy, 'coach-1');
+  await cleanupResourcePacketAccount(db, 'coach-1');
+  assert.equal(db.store.get(legacyAssignment).archivedBy, undefined);
+  assert.equal(db.store.get(legacyAssignment).archived, true);
 });

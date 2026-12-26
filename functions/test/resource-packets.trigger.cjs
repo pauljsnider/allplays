@@ -46,6 +46,17 @@ test('real outbox and Auth deletion triggers use isolated sinks', async () => {
   assert.equal(entry.playerId, 'child');
   assert.equal(entry.kind, 'practiced');
   assert.equal(entry.verifiedPlayback, false);
+  await command('trigger-staff', { action: 'archive', assignmentId: 'packet', expectedRevision: 2 });
+  const late = db.doc('resourcePacketTeams/trigger-team/outbox/late-after-archive');
+  await late.set({ ...outbox.data(), state: 'pending' });
+  await eventually(async () => (await late.get()).data().state === 'suppressed');
+  assert.equal((await db.collection('resourcePacketTestSink/late-after-archive/recipients').get()).size, 0);
+
+  const stuck = db.doc('resourcePacketTeams/trigger-team/outbox/stale-dispatch');
+  await stuck.set({ ...outbox.data(), state: 'dispatching', attemptedAt: '2020-01-01T00:00:00.000Z' });
+  assert.deepEqual(await command('trigger-staff', { action: 'retryNotification', deliveryId: stuck.id, confirm: true }), { notification: 'uncertain', resent: false });
+  assert.equal((await stuck.get()).data().state, 'uncertain');
+  assert.equal((await db.collection('resourcePacketTestSink/stale-dispatch/recipients').get()).size, 0);
   await admin.auth().deleteUser('trigger-parent');
   await eventually(async () => (await db.doc(`resourcePacketAccountBarriers/${accountBarrierId('trigger-parent')}`).get()).exists && (await db.collection('resourcePacketTeams/trigger-team/evidence').get()).empty);
   assert.equal((await db.collection('resourcePacketActors/trigger-parent/records').get()).size, 0);
