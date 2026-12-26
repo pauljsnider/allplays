@@ -389,7 +389,7 @@
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
         import { isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
-        import { renderAvatarMarkup, renderTeamPerformanceGraphs } from './js/public-page-ux.js?v=7';
+        import { renderAvatarMarkup, renderTeamPerformanceGraphs } from './js/public-page-ux.js?v=8';
         import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         renderFooter(document.getElementById('footer-container'));
@@ -2791,7 +2791,7 @@
                         if (!isCurrentLoad() || !body.isConnected) return;
                         try {
                             const [{ teamScorePreviews }, { renderVideoCards }, { inferSeasonLabelFromGame }] = await Promise.all([
-                                import('./js/player-replay.js?v=8'), import('./js/video-gallery.js?v=4'),
+                                import('./js/player-replay.js?v=9'), import('./js/video-gallery.js?v=5'),
                                 import('./js/season-record.js')
                             ]);
                             await ensureInitialConfigLoaded();
