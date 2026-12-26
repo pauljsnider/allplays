@@ -379,6 +379,8 @@ test('preserves legacy open-to-complete records without migration and recovers o
   assert.equal(archived.withdrawnCount, 1);
   assert.deepEqual(await service.command({ ...archive, requestId: 'archive-legacy-again' }, ctx('coach-1')), archived);
   assert.equal(db.store.get(`${ROOT}/team-1/tasks/${legacyTaskKey}`).withdrawn, true);
+  const afterArchive = await service.query({ view: 'staff', teamId: 'team-1' }, ctx('coach-1'));
+  assert.deepEqual(afterArchive.assignments, []);
   assert.deepEqual((await service.query(list, ctx('parent-1'))).tasks, []);
   assert.deepEqual((await service.query({ ...list, assignmentId: 'legacy-assign' }, ctx('parent-1'))).tasks, []);
   await assert.rejects(service.command(reportInput, ctx('parent-1')), { code: 'failed-precondition' });
@@ -408,4 +410,23 @@ test('preserves legacy open-to-complete records without migration and recovers o
   await cleanupResourcePacketAccount(db, 'coach-1');
   assert.equal(db.store.get(legacyAssignment).archivedBy, undefined);
   assert.equal(db.store.get(legacyAssignment).archived, true);
+});
+
+test('legacy item arrays preserve pinned versions and reject invalid versions', async () => {
+  const teamId = 'team-1';
+  const playerId = 'player-1';
+  const assignmentId = 'legacy-items';
+  const path = `${ROOT}/${teamId}/tasks/${taskId(assignmentId, playerId)}`;
+  const item = { resourceId: 'legacy-resource', url: 'https://example.com/practice' };
+  const { db, service, ctx } = createHarness({
+    [path]: { teamId, playerId, assignmentId, items: [item, { ...item, resourceId: 'pinned', resourceVersion: 3 }] }
+  });
+  const input = { teamId, playerId, assignmentId, view: 'family' };
+  const parent = ctx('parent-1');
+  const { tasks } = await service.query(input, parent);
+  assert.deepEqual(tasks[0].items.map((row) => row.resourceVersion), [1, 3]);
+  for (const resourceVersion of [null, 0, -1, 1.5, '2']) {
+    db.store.get(path).items = [{ ...item, resourceVersion }];
+    await assert.rejects(service.query(input, parent), { code: 'permission-denied' });
+  }
 });

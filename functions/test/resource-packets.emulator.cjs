@@ -3,7 +3,7 @@ require('./resource-packets-network-guard.cjs');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const admin = require('firebase-admin');
-const { ROOT } = require('../resource-packets-core.cjs');
+const { ROOT, taskId } = require('../resource-packets-core.cjs');
 const { createResourcePacketDelivery } = require('../resource-packets-delivery.cjs');
 const { cleanupResourcePacketAccount } = require('../resource-packets-deletion.cjs');
 const projectId = 'demo-allplays-resource';
@@ -230,6 +230,22 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     await denied(call('parent-a', { ...authorizedQuery, teamId: 'team-b' }, 'query'));
     await denied(call('parent-a', { teamId: 'team-b', view: 'family', playerId: 'child-a' }, 'query'));
     await db.doc('teams/team-b').update({ active: false });
+  });
+  await t.test('legacy item-array reports persist the default resource version in Firestore', async () => {
+    const assignmentId = 'legacy-items';
+    const playerId = 'child-a';
+    await db.doc(`${ROOT}/team-a/tasks/${taskId(assignmentId, playerId)}`).set({
+      teamId: 'team-a', assignmentId, playerId,
+      items: [{ resourceId: 'legacy-resource', url: 'https://example.com/practice' }]
+    });
+    const result = await command('parent-a', {
+      action: 'report', assignmentId, playerId, version: 1, resourceId: 'legacy-resource', kind: 'practiced', value: true
+    });
+    assert.equal(result.recorded, true);
+    assert.equal(result.verifiedPlayback, false);
+    const evidence = await db.collection(`${ROOT}/team-a/evidence`).where('assignmentId', '==', assignmentId).get();
+    assert.equal(evidence.size, 1);
+    assert.equal(evidence.docs[0].data().resourceVersion, 1);
   });
   await t.test('revoked guardians and account deletion requests block reads and retry', async () => {
     await db.doc('users/parent-a').update({ parentPlayerKeys: [] });

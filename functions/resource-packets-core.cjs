@@ -87,17 +87,22 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
   function archived(assignment) {
     return assignment?.archived === true || assignment?.status === 'archived';
   }
+  function legacyResourceVersion(value) {
+    const version = value === undefined ? 1 : revision(value);
+    if (version === 0) fail('invalid-argument', 'A positive resource version is required.');
+    return version;
+  }
   function taskView(task) {
     const { resourceId, resourceVersion, url, ...fields } = task;
     if (!legacyTask(task)) return fields;
     let items = Array.isArray(task.items) ? task.items : [];
     try {
       if (resourceId !== undefined || url !== undefined) {
-        items = [{ resourceId: id(resourceId), resourceVersion: resourceVersion === undefined ? 1 : revision(resourceVersion),
+        items = [{ resourceId: id(resourceId), resourceVersion: legacyResourceVersion(resourceVersion),
           title: text(task.title || resourceId, 160, 'title'), teachingPoint: '', url: externalUrl(url) }];
-        if (!items[0].resourceVersion) return null;
       } else {
-        items = items.map((item) => ({ ...item, resourceId: id(item?.resourceId), url: externalUrl(item?.url) }));
+        items = items.map((item) => ({ ...item, resourceId: id(item?.resourceId),
+          resourceVersion: legacyResourceVersion(item?.resourceVersion), url: externalUrl(item?.url) }));
       }
     } catch (error) {
       if (error instanceof PacketError) return null;
@@ -433,7 +438,11 @@ function createResourcePacketsService({ db, auth, enabled = () => false, now = (
         teamName: String(scope.team?.name || 'Team'),
         cursors: { resources: resources.cursor, assignments: assignments.cursor, tasks: tasks.cursor, players: players.cursor, deliveries: outbox.cursor, practices: practices.cursor },
         practices: practices.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, title: String(d.data().title || d.data().name || 'Practice') })),
-        resources: resources.docs.map((d) => d.data()), assignments: assignments.docs.map((d) => assignmentView(d.data())),
+        resources: resources.docs.map((d) => d.data()),
+        // Standalone legacy archives retain a revision but have no editable assignment payload.
+        assignments: assignments.docs.map((d) => d.data())
+          .filter((assignment) => !archived(assignment) || Array.isArray(assignment.items))
+          .map(assignmentView),
         tasks: tasks.docs.map((d) => d.data()).filter(liveTask).map(taskView).filter(Boolean),
         players: players.docs.filter((d) => active(d.data())).map((d) => ({ id: d.id, name: String(d.data().name || 'Player') })),
         deliveries: outbox.docs.map((d) => ({ deliveryId: d.id, assignmentId: d.data().assignmentId, version: d.data().version, state: d.data().state }))
