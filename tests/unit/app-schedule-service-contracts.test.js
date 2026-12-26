@@ -623,8 +623,19 @@ describe('React app schedule service contract integration', () => {
         expect(detailSource).toContain('onSourcePartial: () => {');
         expect(detailSource).toContain('return { children, events, isPartial: sourcePartial };');
         expect(detailSource).toContain('events = teamEvents.filter((event) => event.id === requestedEventId);');
-        expect(scheduleServiceSource).toContain('const breakdown = buildGameDayRsvpBreakdown({');
-        expect(scheduleServiceSource).toContain('(breakdown.grouped.going || [])');
+    });
+
+    it('uses the shared RSVP breakdown for staff lineup preview and save while keeping auto-fill Going-only', () => {
+        const rosterSource = getScheduleServiceSlice('function buildLineupPlayersWithRsvpStatus', 'function hasLineupAssignments');
+        const previewSource = getScheduleServiceSlice('export async function loadAutoFilledLineupDraftPreviewForApp', 'export async function saveScheduledGameLineupDraftForApp');
+
+        expect(rosterSource).toContain('const breakdown = buildGameDayRsvpBreakdown({');
+        expect(rosterSource).toContain("['not_responded', 'not_going', 'maybe', 'going']");
+        expect(rosterSource).toContain('breakdown.grouped[status]');
+        expect(rosterSource).toContain("availablePlayers.filter((player) => player.rsvpStatus === 'going')");
+        expect(previewSource).toContain('buildLineupPlayersWithRsvpStatus(players, rsvps)');
+        expect(scheduleServiceSource.split('buildLineupPlayersWithRsvpStatus(players, rsvps)')).toHaveLength(3);
+        expect(scheduleServiceSource).toContain('buildAutoFilledLineupDraft({ formationId, goingPlayers, previousGamePlan:');
     });
 
     it('loads parent schedule data through existing site contracts without duplicating schemas', async () => {

@@ -4,8 +4,10 @@ import {
   db,
   doc,
   documentId,
+  functions,
   getDoc,
   getDocs,
+  httpsCallable,
   limit,
   orderBy,
   query,
@@ -1017,22 +1019,22 @@ export async function searchSocialUsers(user: AuthUser | null, queryText: string
 
 export async function sendFriendRequest(user: AuthUser, friend: SocialFriend) {
   const friendshipId = buildFriendshipId(user.uid, friend.userId);
-  if (!friendshipId) throw new Error('Friend request is missing a user.');
-  await setDoc(doc(db, 'friendships', friendshipId), {
-    requesterId: user.uid,
-    recipientId: friend.userId,
-    memberIds: [user.uid, friend.userId].sort(),
-    status: 'pending',
-    sharedTeamIds: friend.sharedTeamIds || [],
-    sharedTeamNames: friend.sharedTeamNames || [],
-    blockedBy: [],
-    // Re-requesting after a prior decline/remove: reset the response so the
-    // recipient sees a fresh pending request rather than stale state (#3867).
-    respondedAt: null,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp()
-  }, { merge: true });
-  return friendshipId;
+  const failure = 'Unable to send friend request right now.';
+  if (!friendshipId) throw new Error(failure);
+
+  const payload = { recipientId: friend.userId };
+  type SendResult = { friendshipId?: string; status?: string };
+  try {
+    const result: SendResult | undefined = isNativeRuntime()
+      ? await callNativeFirebaseFunction<SendResult>('sendFriendRequest', payload)
+      : (await httpsCallable(functions, 'sendFriendRequest')(payload))?.data;
+    if (result?.status === 'pending' && result.friendshipId === friendshipId) {
+      return friendshipId;
+    }
+  } catch {
+    // Keep transport and callable failures indistinguishable in Home.
+  }
+  throw new Error(failure);
 }
 
 export async function respondToFriendRequest(friendshipId: string, status: 'accepted' | 'declined') {
