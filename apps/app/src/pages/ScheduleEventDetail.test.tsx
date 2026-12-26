@@ -2275,6 +2275,73 @@ describe('ScheduleEventDetail assignments', () => {
     scheduleServiceMocks.isGameLiveStatusStuck.mockReturnValue(false);
   });
 
+  const scoreSaveLockNotice = 'Saving score. Taps now won’t count. Tap again when enabled.';
+
+  it('saves accepted burst taps once, blocks taps during a delayed save, and reopens with the saved score', async () => {
+    let persistedScore = { homeScore: 12, awayScore: 10 };
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockImplementation(async () => ({
+      events: [buildEvent({ date: new Date(), liveStatus: 'live', status: 'live', canUpdateScore: true, ...persistedScore })],
+      children: []
+    }));
+    let releaseSave!: () => void;
+    const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+    scheduleServiceMocks.updateGameScore.mockImplementation(async (_teamId, _gameId, score) => {
+      await saveGate;
+      persistedScore = score;
+      return persistedScore;
+    });
+    scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({ committedLifecycle: { liveStatus: 'live' } });
+
+    const rendered = renderScheduleEventDetailWithRouteControls();
+    const tray = within(await screen.findByTestId('mobile-live-score-tray'));
+    const inline = within(screen.getByTestId('live-score-editor'));
+    const stickyUp = tray.getByRole('button', { name: 'Sticky away score up' });
+    const inlineUp = inline.getByRole('button', { name: 'Away score up' });
+
+    [stickyUp, inlineUp, stickyUp].forEach((button, index) => {
+      expect(button).toHaveProperty('disabled', false);
+      fireEvent.click(button);
+      expect(inline.getByText(`12-${11 + index}`)).toBeTruthy();
+      expect(tray.getByText(`12-${11 + index}`)).toBeTruthy();
+    });
+    expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    await waitFor(() => {
+      expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledExactlyOnceWith('team-1', 'game-1', { homeScore: 12, awayScore: 13 }, auth.user);
+    }, { timeout: 2000 });
+
+    expect(inline.getByText(scoreSaveLockNotice)).toBeTruthy();
+    expect(tray.getByText(scoreSaveLockNotice)).toBeTruthy();
+    expect([inline.getByText(scoreSaveLockNotice), tray.getByText(scoreSaveLockNotice)]
+      .filter((notice) => notice.getAttribute('aria-live') === 'polite')).toHaveLength(1);
+    [inlineUp, stickyUp].forEach((button) => {
+      expect(button).toHaveProperty('disabled', true);
+      fireEvent.click(button);
+    });
+    expect(inline.getByText('12-13')).toBeTruthy();
+    expect(tray.getByText('12-13')).toBeTruthy();
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(1);
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).not.toHaveBeenCalled();
+
+    await act(async () => releaseSave());
+    await tray.findByText('Score autosaved and posted to live play-by-play.');
+    expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).toHaveBeenCalledExactlyOnceWith(
+      'team-1', 'game-1', { homeScore: 12, awayScore: 13 }, auth.user, { homeScore: 12, awayScore: 10 }
+    );
+    expect(inlineUp).toHaveProperty('disabled', false);
+    fireEvent.click(inlineUp);
+    await tray.findByText('Score autosaved and posted to live play-by-play.', {}, { timeout: 2000 });
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenLastCalledWith('team-1', 'game-1', { homeScore: 12, awayScore: 14 }, auth.user);
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).toHaveBeenCalledTimes(2);
+
+    rendered.unmount();
+    renderScheduleEventDetailWithRouteControls();
+    expect(within(await screen.findByTestId('live-score-editor')).getByText('12-14')).toBeTruthy();
+    expect(within(screen.getByTestId('mobile-live-score-tray')).getByText('12-14')).toBeTruthy();
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps mobile sticky score controls synchronized with the existing autosave path', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
@@ -2459,32 +2526,49 @@ describe('ScheduleEventDetail assignments', () => {
     expect(screen.getByRole('button', { name: 'Sign up' })).toBeTruthy();
   });
 
-  it('surfaces sticky autosave failures and retries through the retry save button', async () => {
+  it('accepts five taps before debounce and replaces the saving notice with retry feedback on failure', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
-      events: [buildEvent({ liveStatus: 'live', status: 'live', canUpdateScore: true, homeScore: 12, awayScore: 9 })],
+      events: [buildEvent({ liveStatus: 'live', status: 'live', canUpdateScore: true, homeScore: 12, awayScore: 10 })],
       children: []
     });
+    let rejectSave!: (error: Error) => void;
+    const pendingSave = new Promise<never>((_resolve, reject) => { rejectSave = reject; });
     scheduleServiceMocks.updateGameScore
-      .mockRejectedValueOnce(new Error('Score service unavailable'))
-      .mockResolvedValueOnce({ homeScore: 12, awayScore: 10 });
+      .mockReturnValueOnce(pendingSave)
+      .mockResolvedValueOnce({ homeScore: 12, awayScore: 15 });
     scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({});
 
     renderScheduleEventDetailWithRouteControls();
 
-    const tray = await screen.findByRole('region', { name: 'Mobile live score controls' });
-    fireEvent.click(within(tray).getByRole('button', { name: 'Sticky away score up' }));
-
+    const tray = within(await screen.findByTestId('mobile-live-score-tray'));
+    const inline = within(screen.getByTestId('live-score-editor'));
+    const awayUp = tray.getByRole('button', { name: 'Sticky away score up' });
+    for (let score = 11; score <= 15; score++) {
+      expect(awayUp).toHaveProperty('disabled', false);
+      fireEvent.click(awayUp);
+      expect(tray.getByText(`12-${score}`)).toBeTruthy();
+      expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    }
+    expect(scheduleServiceMocks.updateGameScore).not.toHaveBeenCalled();
     await waitFor(() => {
-      expect(within(tray).getByText('Score service unavailable')).toBeTruthy();
+      expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledExactlyOnceWith('team-1', 'game-1', { homeScore: 12, awayScore: 15 }, auth.user);
     }, { timeout: 2000 });
-    const retryButton = within(tray).getByRole('button', { name: 'Retry save from sticky controls' });
+    expect(inline.getByText(scoreSaveLockNotice)).toBeTruthy();
+    expect(tray.getByText(scoreSaveLockNotice)).toBeTruthy();
+
+    await act(async () => rejectSave(new Error('Score service unavailable')));
+    expect(screen.queryByText(scoreSaveLockNotice)).toBeNull();
+    expect(inline.getByText('Score service unavailable')).toBeTruthy();
+    expect(tray.getByText('Score service unavailable')).toBeTruthy();
+    expect(awayUp).toHaveProperty('disabled', false);
+    expect(inline.getByRole('button', { name: 'Retry save' })).toHaveProperty('disabled', false);
+    const retryButton = tray.getByRole('button', { name: 'Retry save from sticky controls' });
     expect(retryButton).toHaveProperty('disabled', false);
     fireEvent.click(retryButton);
 
-    await waitFor(() => {
-      expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
-      expect(within(tray).getByText('Score autosaved.')).toBeTruthy();
-    });
+    await tray.findByText('Score autosaved.');
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenCalledTimes(2);
+    expect(scheduleServiceMocks.updateGameScore).toHaveBeenLastCalledWith('team-1', 'game-1', { homeScore: 12, awayScore: 15 }, auth.user);
   });
 
   it('streams and sends live game reactions from the game hub', async () => {
@@ -6883,6 +6967,127 @@ describe('ScheduleEventDetail lineup builder', () => {
         expect.objectContaining({ lineups: {} })
       );
     });
+  });
+
+  it('displays exact RSVP status badges and highlights stale non-Going assignments while preserving manual edits', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({
+        isTeamStaff: true,
+        gamePlan: {
+          formationId: 'basketball-5v5',
+          lineups: {
+            'Q1-pg': 'p1',
+            'Q1-sg': 'p3'
+          },
+          publishedLineups: {},
+          publishedVersion: 0
+        }
+      })],
+      children: []
+    });
+    const previewPlayers = [
+      { id: 'p3', name: 'Casey Out', number: '3', rsvpStatus: 'not_going' as const },
+      { id: 'p4', name: 'Devon Silent', number: '4', rsvpStatus: 'not_responded' as const },
+      { id: 'p1', name: 'Avery Going', number: '1', rsvpStatus: 'going' as const },
+      { id: 'p5', name: 'Jamie Maybe', number: '5', rsvpStatus: 'maybe' as const },
+      { id: 'p2', name: 'Blake Maybe', number: '2', rsvpStatus: 'maybe' as const }
+    ];
+    scheduleServiceMocks.loadAutoFilledLineupDraftPreviewForApp.mockResolvedValue({
+      formationId: 'basketball-5v5',
+      formationName: 'Basketball 5v5',
+      numPeriods: 4,
+      positions: [],
+      availablePlayers: previewPlayers,
+      goingPlayers: [previewPlayers[2]],
+      gamePlan: {
+        formationId: 'basketball-5v5',
+        lineups: {
+          'Q1-pg': 'p1',
+          'Q1-sg': 'p3'
+        },
+        publishedLineups: {},
+        publishedVersion: 0
+      }
+    });
+    scheduleServiceMocks.saveScheduledGameLineupDraftForApp.mockImplementation(async (_event, _user, _formationId, options) => ({
+      formationId: 'basketball-5v5',
+      formationName: 'Basketball 5v5',
+      numPeriods: 4,
+      positions: [],
+      availablePlayers: previewPlayers,
+      goingPlayers: [previewPlayers[2]],
+      gamePlan: {
+        formationId: 'basketball-5v5',
+        lineups: options?.lineups || {},
+        publishedLineups: {},
+        publishedVersion: 0
+      }
+    }));
+
+    scheduleServiceMocks.publishGamePlanForApp.mockImplementationOnce(async (event) => ({
+      gamePlan: { ...event.gamePlan, publishedVersion: 1, publishedLineups: { ...event.gamePlan.lineups } }
+    }));
+
+    renderScheduleEventDetail();
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: 'Game' }).length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Game' })[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Lineup builder' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lineup-stale-warning')).toBeTruthy();
+    });
+
+    expect(screen.getByRole('button', { name: /#1 Avery Going\s+Going/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /#2 Blake Maybe\s+Maybe/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /#3 Casey Out\s+Can't go/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /#4 Devon Silent\s+No response/i })).toBeTruthy();
+    expect(screen.queryByText('Roster')).toBeNull();
+
+    expect(screen.getAllByRole('button', { name: /#\d (Avery|Jamie|Blake|Devon|Casey)/i })
+      .map((button) => button.textContent?.match(/#\d/)?.[0]))
+      .toEqual(['#1', '#5', '#2', '#4', '#3']);
+
+    const warning = screen.getByTestId('lineup-stale-warning');
+    const disclosure = warning.querySelector('details');
+    expect(disclosure?.open).toBe(false);
+    fireEvent.click(screen.getByText('View affected slots'));
+    expect(disclosure?.open).toBe(true);
+    expect(warning.textContent).toContain('#3 Casey Out');
+    expect(warning.textContent).toContain('Q1 Shooting Guard');
+    expect(warning.textContent).toContain("Can't go");
+    expect(screen.getByTestId('lineup-slot-Q1-sg').getAttribute('data-stale-assignment')).toBe('true');
+    expect(screen.getByTestId('lineup-slot-Q1-pg').getAttribute('data-stale-assignment')).toBeNull();
+
+    fireEvent.doubleClick(screen.getByTestId('lineup-slot-Q1-sg'));
+    expect(screen.queryByTestId('lineup-stale-warning')).toBeNull();
+    expect(screen.getByTestId('lineup-slot-Q1-sg').getAttribute('data-stale-assignment')).toBeNull();
+
+    // Coach can still intentionally assign a Maybe player manually without being blocked.
+    fireEvent.click(screen.getByRole('button', { name: /#2 Blake Maybe/i }));
+    fireEvent.click(screen.getByTestId('lineup-slot-Q1-sf'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('lineup-stale-warning').textContent).toContain('#2 Blake Maybe');
+      expect(screen.getByTestId('lineup-slot-Q1-sf').getAttribute('data-stale-assignment')).toBe('true');
+    });
+
+    const lineups = { 'Q1-pg': 'p1', 'Q1-sf': 'p2' };
+    await screen.findByText('Lineup draft autosaved.', {}, { timeout: 3000 });
+    expect(scheduleServiceMocks.saveScheduledGameLineupDraftForApp).toHaveBeenCalledWith(
+      expect.any(Object), auth.user, 'basketball-5v5', { lineups }
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Publish lineup' }));
+    await screen.findByText('Lineup published as v1. Team chat notified.');
+    expect(scheduleServiceMocks.publishGamePlanForApp).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ gamePlan: expect.objectContaining({ lineups }) }),
+      auth.user
+    );
+    expect(JSON.stringify(scheduleServiceMocks.publishGamePlanForApp.mock.calls[0][0].gamePlan)).not.toContain('rsvpStatus');
   });
 });
 
