@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { commitStandardTrackerFinishData, resetStandardTrackerData } from '../../js/track-finish.js';
+import { resolveSummaryRecipient } from '../../js/live-tracker-email.js';
 import { hasPlayerProfileParticipation } from '../../js/player-profile-stats.js';
 
 function createFirestoreHarness({ commitFailuresByBatchIndex = {} } = {}) {
@@ -642,69 +643,6 @@ describe('standard tracker finish batch limits', () => {
         expect(gameRedirectIndex).toBeLessThan(catchIndex);
     });
 
-    it('keeps the production tracker on-page when the finish commit rejects', async () => {
-        const source = readFileSync(new URL('../../track.html', import.meta.url), 'utf8');
-        const body = extractBlockBody(source, "finishForm.addEventListener('submit', async (e) => {");
-        const finishError = new Error('Firestore rejected finalization');
-        const commitStandardTrackerFinishDataMock = vi.fn().mockRejectedValue(finishError);
-        const alertMock = vi.fn();
-        const setTimeoutMock = vi.fn();
-        const preventDefault = vi.fn();
-        const elements = {
-            finalHomeScore: { value: '21' },
-            finalAwayScore: { value: '18' },
-            gameSummary: { value: 'Tough finish.' },
-            sendEmailCheckbox: { checked: true }
-        };
-        const context = {
-            alert: alertMock,
-            collection: vi.fn(),
-            commitStandardTrackerFinishData: commitStandardTrackerFinishDataMock,
-            console: { error: vi.fn(), log: vi.fn() },
-            currentConfig: { columns: ['PTS'] },
-            currentGame: { opponent: 'Wildcats', status: 'scheduled' },
-            currentGameId: 'game-1',
-            currentTeam: { name: 'Tigers', notificationEmail: 'coach@example.com' },
-            currentTeamId: 'team-1',
-            currentUser: { uid: 'coach-1', email: 'coach@example.com' },
-            db: {},
-            doc: vi.fn(),
-            document: {
-                getElementById: vi.fn((id) => elements[id])
-            },
-            e: { preventDefault },
-            gameState: {
-                gameLog: [{ text: 'Final whistle' }],
-                opponentStats: {},
-                playerParticipationByPlayerId: {},
-                playerStats: {}
-            },
-            generateEmailBody: vi.fn(() => 'Email body'),
-            getGame: vi.fn().mockResolvedValue({ status: 'scheduled' }),
-            isCancelledGame: vi.fn(() => false),
-            isFinishing: false,
-            parseInt,
-            players: [{ id: 'p1', name: 'Ava', number: '3' }],
-            resolveSummaryRecipient: vi.fn(() => 'coach@example.com'),
-            setTimeout: setTimeoutMock,
-            window: { location: { href: 'track.html#teamId=team-1&gameId=game-1' } },
-            runTransaction: vi.fn(),
-            getLiveStatsEpoch: () => '',
-            writeBatch: vi.fn()
-        };
-
-        await runBodyWithContext(body, context);
-
-        expect(preventDefault).toHaveBeenCalledTimes(1);
-        expect(commitStandardTrackerFinishDataMock).toHaveBeenCalled();
-        expect(alertMock).toHaveBeenCalledWith('Error finishing game: Firestore rejected finalization');
-        expect(context.isFinishing).toBe(false);
-        expect(context.window.location.href).toBe('track.html#teamId=team-1&gameId=game-1');
-        expect(setTimeoutMock).not.toHaveBeenCalled();
-        expect(context.generateEmailBody).not.toHaveBeenCalled();
-        expect(context.resolveSummaryRecipient).not.toHaveBeenCalled();
-    });
-
     it('keeps the beta basketball tracker on-page when the finish commit rejects', async () => {
         const source = readFileSync(new URL('../../js/track-basketball.js', import.meta.url), 'utf8');
         const body = extractBlockBody(source, 'async function saveAndComplete()');
@@ -773,5 +711,217 @@ describe('standard tracker finish batch limits', () => {
         expect(setTimeoutMock).not.toHaveBeenCalled();
         expect(context.generateEmailBody).not.toHaveBeenCalled();
         expect(context.resolveSummaryRecipient).not.toHaveBeenCalled();
+    });
+});
+
+const gameDestination = 'game.html#teamId=team-1&gameId=game-1';
+const teamName = 'Synthetic North & South Regional Practice Team';
+const opponentName = 'Synthetic East + West Regional Practice Team';
+
+function expectDraft(url, recipient) {
+    const draft = new URL(url);
+    expect(draft.protocol).toBe('mailto:');
+    expect(draft.pathname).toBe(recipient);
+    expect(draft.searchParams.get('subject')).toBe(`${teamName} vs ${opponentName} - Game Summary`);
+    expect(draft.searchParams.get('body')).toContain(
+        `Opponent: ${opponentName}\nFinal Score: 21 - 18\n`
+    );
+}
+
+async function setupFinishDialog({ notificationEmail = 'team@example.test', summary = 'Synthetic draft' } = {}) {
+    const source = readFileSync(new URL('../../track.html', import.meta.url), 'utf8');
+    const checkbox = source.match(/<input\b[^>]*\bid="sendEmailCheckbox"[^>]*>/)[0];
+    const element = (properties = {}) => ({
+        disabled: false,
+        addEventListener(event, callback) { this[event] = callback; },
+        ...properties
+    });
+    const classes = new Set(['hidden']);
+    const saveButton = element();
+    const cancelButton = element();
+    const elements = {
+        'finish-modal': { classList: { add: classes.add.bind(classes), remove: classes.delete.bind(classes) } },
+        'finish-btn': element(),
+        'cancel-finish': cancelButton,
+        'finish-form': element({ querySelector: () => saveButton }),
+        finalHomeScore: element(),
+        finalAwayScore: element(),
+        gameSummary: element({ value: summary }),
+        sendEmailCheckbox: { checked: /\schecked\b/.test(checkbox) },
+        emailPreview: {}
+    };
+    const commit = vi.fn().mockResolvedValue(undefined);
+    const getGame = vi.fn().mockResolvedValue({ status: 'scheduled' });
+    const navigate = vi.fn();
+    const alert = vi.fn();
+    const setTimeout = vi.fn();
+    const preventDefault = vi.fn();
+    const start = source.indexOf('// Finish Game Logic');
+    const end = source.indexOf("document.getElementById('startBtn').addEventListener", start);
+    const { manualEmail, isFinishing } = await runBodyWithContext(`
+        let isFinishing = false;
+        function generateEmailBody(finalHomeScore, finalAwayScore, summary = '') {
+            ${extractBlockBody(source, 'function generateEmailBody(finalHomeScore, finalAwayScore, summary = \'\')')}
+        }
+        function manualEmail() {
+            ${extractBlockBody(source, 'function emailSummary()')}
+        }
+        ${source.slice(start, end)}
+        return { manualEmail, isFinishing: () => isFinishing };
+    `, {
+        alert,
+        applyAISummaryAvailability: vi.fn(),
+        awayScore: 18,
+        collection: vi.fn(),
+        commitStandardTrackerFinishData: commit,
+        console: { error: vi.fn(), log: vi.fn() },
+        currentConfig: { columns: ['PTS'] },
+        currentGame: { opponent: opponentName, status: 'scheduled' },
+        currentGameId: 'game-1',
+        currentTeam: { name: teamName, notificationEmail },
+        currentTeamId: 'team-1',
+        currentUser: { uid: 'scorer-1', email: 'scorer@example.test' },
+        db: {},
+        doc: vi.fn(),
+        document: { getElementById: (id) => elements[id] },
+        gameState: { gameLog: [], opponentStats: {}, playerStats: {} },
+        getGame,
+        getGameTime: () => '00:00',
+        getLiveStatsEpoch: () => '',
+        homeScore: 21,
+        isAISummaryEnabled: () => false,
+        isCancelledGame: ({ status }) => status === 'cancelled',
+        opponentPlayers: [],
+        players: [],
+        resolveSummaryRecipient,
+        runTransaction: vi.fn(),
+        setTimeout,
+        window: { location: { set href(destination) { navigate(destination); } } }
+    });
+    return {
+        alert, cancelButton, commit, elements, getGame, isFinishing, manualEmail, navigate, preventDefault, saveButton, setTimeout,
+        isHidden: () => classes.has('hidden'),
+        open: () => elements['finish-btn'].click(),
+        cancel: () => cancelButton.click(),
+        submit: () => elements['finish-form'].submit({ preventDefault })
+    };
+}
+
+describe('standard tracker Finish Game email opt-in', () => {
+    it('renders an unchecked checkbox with its existing label', () => {
+        const source = readFileSync(new URL('../../track.html', import.meta.url), 'utf8');
+        expect(source.match(/<input\b[^>]*\bid="sendEmailCheckbox"[^>]*>/)[0]).not.toMatch(/\schecked\b/);
+        expect(source).toMatch(/<label for="sendEmailCheckbox"[^>]*>Send game summary\s+email<\/label>/);
+    });
+
+    it.each(['untouched', 'checked then cleared', 'opted in then cancelled'])(
+        'finishes directly with no mail when the checkbox is %s', async (choice) => {
+            const h = await setupFinishDialog();
+            const email = h.elements.sendEmailCheckbox;
+            h.open();
+            if (choice !== 'untouched') email.checked = true;
+            if (choice === 'checked then cleared') email.checked = false;
+            if (choice === 'opted in then cancelled') {
+                h.cancel();
+                expect(h.isHidden()).toBe(true);
+                expect(h.commit).not.toHaveBeenCalled();
+                expect(h.navigate).not.toHaveBeenCalled();
+                h.open();
+            }
+            expect(email.checked).toBe(false);
+            expect(h.elements.gameSummary.value).toBe('Synthetic draft');
+            expect(h.elements.emailPreview.textContent).toContain('Synthetic draft');
+            await h.submit();
+            expect(h.commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                finalHome: 21, finalAway: 18, summary: 'Synthetic draft'
+            }));
+            expect(h.navigate.mock.calls).toEqual([[gameDestination]]);
+            expect(h.setTimeout).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each(['team@example.test', ''])(
+        'requests one recap after a successful save with recipient preference %j', async (notificationEmail) => {
+            const h = await setupFinishDialog({ notificationEmail, summary: '' });
+            let finishSave;
+            h.commit.mockReturnValueOnce(new Promise((resolve) => { finishSave = resolve; }));
+            h.open();
+            h.elements.sendEmailCheckbox.checked = true;
+            const pending = h.submit();
+            // A scripted or keyboard submit can still reach the handler with Save disabled.
+            const duplicate = h.submit();
+            h.cancel();
+            h.open();
+            expect(h.isHidden()).toBe(false);
+            expect(h.elements.sendEmailCheckbox.checked).toBe(true);
+            expect(h.saveButton.disabled).toBe(true);
+            expect(h.cancelButton.disabled).toBe(true);
+            expect(h.getGame).toHaveBeenCalledTimes(1);
+            await duplicate;
+            expect(h.commit).toHaveBeenCalledTimes(1);
+            expect(h.navigate).not.toHaveBeenCalled();
+            // The choice is captured at submit, not after the awaited save.
+            h.elements.sendEmailCheckbox.checked = false;
+            finishSave();
+            await pending;
+            await h.submit();
+            expect(h.commit).toHaveBeenCalledTimes(1);
+            expect(h.navigate).toHaveBeenCalledTimes(1);
+            expectDraft(h.navigate.mock.calls[0][0], notificationEmail || 'scorer@example.test');
+            expect(h.setTimeout).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 500);
+            h.setTimeout.mock.calls[0][0]();
+            expect(h.navigate.mock.calls.slice(1)).toEqual([[gameDestination]]);
+        }
+    );
+
+    it('keeps the cancelled-game alert and schedule redirect without committing or requesting mail', async () => {
+        const h = await setupFinishDialog();
+        h.getGame.mockResolvedValue({ status: 'cancelled' });
+        h.open();
+        h.elements.sendEmailCheckbox.checked = true;
+        await h.submit();
+        expect(h.alert).toHaveBeenCalledWith('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
+        expect(h.commit).not.toHaveBeenCalled();
+        expect(h.navigate.mock.calls).toEqual([['edit-schedule.html#teamId=team-1']]);
+        expect(h.setTimeout).not.toHaveBeenCalled();
+    });
+
+    it.each(['Firestore rejected finalization', 'Offline'])(
+        'leaves the tracker usable after a failed save (%s), with no mail on an untouched retry', async (message) => {
+            const h = await setupFinishDialog();
+            h.commit.mockRejectedValueOnce(new Error(message));
+            h.open();
+            h.elements.sendEmailCheckbox.checked = true;
+            await h.submit();
+            expect(h.preventDefault).toHaveBeenCalledTimes(1);
+            expect(h.alert).toHaveBeenCalledWith('Error finishing game: ' + message);
+            expect(h.isFinishing()).toBe(false);
+            expect(h.isHidden()).toBe(false);
+            expect(h.navigate).not.toHaveBeenCalled();
+            expect(h.setTimeout).not.toHaveBeenCalled();
+            expect(h.saveButton.disabled).toBe(false);
+            expect(h.cancelButton.disabled).toBe(false);
+
+            h.cancel();
+            h.open();
+            expect(h.elements.sendEmailCheckbox.checked).toBe(false);
+            expect(h.elements.gameSummary.value).toBe('Synthetic draft');
+            await h.submit();
+            expect(h.commit).toHaveBeenCalledTimes(2);
+            expect(h.navigate.mock.calls).toEqual([[gameDestination]]);
+        }
+    );
+
+    it('keeps preview edits separate from the manual email action and encodes its draft', async () => {
+        const h = await setupFinishDialog();
+        h.open();
+        h.elements.gameSummary.value = 'Edited preview & notes';
+        h.elements.gameSummary.input();
+        expect(h.elements.emailPreview.textContent).toContain('Edited preview & notes');
+        expect(h.navigate).not.toHaveBeenCalled();
+        h.manualEmail();
+        expect(h.navigate).toHaveBeenCalledTimes(1);
+        expectDraft(h.navigate.mock.calls[0][0], 'team@example.test');
+        expect(h.commit).not.toHaveBeenCalled();
     });
 });
