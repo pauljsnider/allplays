@@ -1233,6 +1233,33 @@ describe('parent coverage contract boundary', () => {
         }, 'execution', 'primary')).toThrow(/exact P33 disabled manager upload control/);
     });
 
+    it('keeps P32 on the parent awards route with CertificatesTool Open/View award buttons', () => {
+        const context = parentCoverageAuthoringContext('P32');
+        expect(context.routes).toEqual(['/parent-tools/certificates']);
+        const certificates = validContract({
+            workflowId: 'P32',
+            title: catalog.workflows[31].title,
+            actors: ['primary'],
+            steps: [
+                { action: 'goto', actor: 'primary', route: '/parent-tools/certificates' },
+                { action: 'expectVisible', actor: 'primary', target: { kind: 'text', name: 'Awards', exact: true } },
+                {
+                    action: 'clickAndExpectDownload',
+                    actor: 'primary',
+                    target: { kind: 'role', role: 'button', name: 'Open', exact: true }
+                }
+            ]
+        });
+        expect(validateContract(certificates, catalog, 'P32').workflowId).toBe('P32');
+        expect(() => validateContract({
+            ...certificates,
+            steps: [
+                { action: 'goto', actor: 'primary', route: '/teams/{TEAM_ID}/certificates' },
+                ...certificates.steps.slice(1)
+            ]
+        }, catalog, 'P32')).toThrow(/outside the trusted P32 capability/);
+    });
+
     it('keeps the run-scoped P25 notification lifecycle constructible', () => {
         const button = (name) => ({ kind: 'role', role: 'button', name, exact: true });
         const emailPreference = { kind: 'label', name: 'Email', exact: true };
