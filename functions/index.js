@@ -5608,7 +5608,6 @@ const handleCreateHouseholdInvite = createCreateHouseholdInviteHandler({
   firestore,
   HttpsError: functions.https.HttpsError,
   assertEmailVerified: assertSensitiveEmailVerified,
-  readPremiumOpenToAll,
   Timestamp: admin.firestore.Timestamp
 });
 

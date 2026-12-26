@@ -17,15 +17,14 @@ function compactString(value, maxLength = 200) {
 }
 
 function normalizeEmail(value) {
-  return compactString(value, 254).toLowerCase();
+  return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
 function normalizeSafeId(value, label) {
-  const normalized = compactString(value, 128);
-  if (!normalized || !SAFE_ID_PATTERN.test(normalized)) {
+  if (typeof value !== 'string' || !SAFE_ID_PATTERN.test(value)) {
     throw new Error(`Invalid ${label}.`);
   }
-  return normalized;
+  return value;
 }
 
 function generateHouseholdInviteCode(randomBytesFn = crypto.randomBytes) {
@@ -43,7 +42,7 @@ function generateHouseholdInviteCode(randomBytesFn = crypto.randomBytes) {
 }
 
 function parseTimestampValue(value) {
-  if (value === null || value === undefined || value === '') return null;
+  if (value === null) return null;
   if (value instanceof Date) {
     return Number.isNaN(value.getTime()) ? undefined : value;
   }
@@ -51,11 +50,12 @@ function parseTimestampValue(value) {
     const converted = value.toDate();
     return converted instanceof Date && !Number.isNaN(converted.getTime()) ? converted : undefined;
   }
-  if (typeof value === 'object' && typeof value.seconds === 'number') {
-    const converted = new Date(value.seconds * 1000);
+  if (typeof value === 'object' && Number.isSafeInteger(value.seconds) &&
+      (value.nanoseconds === undefined || (Number.isInteger(value.nanoseconds) && value.nanoseconds >= 0 && value.nanoseconds < 1e9))) {
+    const converted = new Date(value.seconds * 1000 + (value.nanoseconds || 0) / 1e6);
     return Number.isNaN(converted.getTime()) ? undefined : converted;
   }
-  if (typeof value === 'number' || typeof value === 'string') {
+  if (Number.isFinite(value) || (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(value))) {
     const converted = new Date(value);
     return Number.isNaN(converted.getTime()) ? undefined : converted;
   }
@@ -65,34 +65,26 @@ function parseTimestampValue(value) {
 function isValidAccountEntitlementRecord(data, userId, now = new Date()) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   if (typeof data.status !== 'string' || data.status.trim().toLowerCase() !== 'active') return false;
-  if (data.revoked === true || data.isRevoked === true || data.deleted === true) return false;
+  for (const field of ['revoked', 'isRevoked', 'deleted']) {
+    if (Object.hasOwn(data, field) && data[field] !== false) return false;
+  }
+  if (Object.hasOwn(data, 'revokedAt') && data.revokedAt !== null) return false;
 
-  if (data.revokedAt !== undefined && data.revokedAt !== null && data.revokedAt !== '') {
+  for (const field of ['expiresAt', 'endsAt', 'currentPeriodEnd', 'validUntil', 'endAt']) {
+    if (!Object.hasOwn(data, field)) continue;
+    const expiry = parseTimestampValue(data[field]);
+    if (expiry === undefined || (expiry && expiry <= now)) return false;
+  }
+
+  if (Object.hasOwn(data, 'scope') && data.scope !== 'account') return false;
+  if (Object.hasOwn(data, 'tier') &&
+      (typeof data.tier !== 'string' || !data.tier.trim() || data.tier.trim().toLowerCase() === 'team-pass')) {
     return false;
   }
+  if (data.teamId != null || data.seasonId != null) return false;
 
-  const rawExpiry = data.expiresAt ?? data.endsAt ?? data.currentPeriodEnd ?? data.validUntil;
-  const expiryDate = parseTimestampValue(rawExpiry);
-  if (expiryDate === undefined) return false;
-  if (expiryDate && expiryDate.getTime() <= now.getTime()) return false;
-
-  if (data.scope !== undefined && data.scope !== null && data.scope !== '') {
-    if (typeof data.scope !== 'string' || data.scope.trim().toLowerCase() !== 'account') {
-      return false;
-    }
-  }
-
-  if (data.tier !== undefined && data.tier !== null && data.tier !== '') {
-    if (typeof data.tier !== 'string' || data.tier.trim().toLowerCase() === 'team-pass') {
-      return false;
-    }
-  }
-
-  const bindingFields = ['userId', 'accountUserId', 'uid', 'purchasedByUid'];
-  for (const field of bindingFields) {
-    if (data[field] === undefined || data[field] === null || data[field] === '') continue;
-    if (typeof data[field] !== 'string') return false;
-    if (data[field].trim() !== userId) return false;
+  for (const field of ['userId', 'accountUserId', 'uid', 'purchasedByUid']) {
+    if (Object.hasOwn(data, field) && data[field] !== userId) return false;
   }
 
   return true;
@@ -104,7 +96,7 @@ function normalizeCreateHouseholdInviteInput(data) {
   }
 
   const email = normalizeEmail(data.email);
-  if (!email || !EMAIL_PATTERN.test(email)) {
+  if (!email || email.length > 254 || !EMAIL_PATTERN.test(email)) {
     throw new Error('Enter a valid email for the pending family member.');
   }
 
@@ -128,19 +120,21 @@ function createCreateHouseholdInviteHandler({
   firestore,
   HttpsError,
   assertEmailVerified,
-  readPremiumOpenToAll,
   Timestamp,
   nowFn = () => new Date(),
   generateCode = generateHouseholdInviteCode,
   origin
 }) {
   return async function handleCreateHouseholdInvite(data, context) {
-    const organizerUserId = compactString(context?.auth?.uid, 128);
-    if (!organizerUserId) {
+    const organizerUserId = context?.auth?.uid;
+    if (typeof organizerUserId !== 'string' || !organizerUserId || organizerUserId.length > 128 || organizerUserId.includes('/')) {
       throw new HttpsError('unauthenticated', 'Sign in before creating a household invite.');
     }
 
     await assertEmailVerified(context, 'create-household-invite');
+    if (context.auth.token?.email_verified !== true) {
+      throw new HttpsError('failed-precondition', 'Verify your email address first.');
+    }
 
     let input;
     try {
@@ -149,42 +143,34 @@ function createCreateHouseholdInviteHandler({
       throw new HttpsError('invalid-argument', error?.message || 'Invalid household invite details.');
     }
 
-    const openToAll = await readPremiumOpenToAll();
-    const now = nowFn();
-    if (!openToAll) {
-      let entitlementsSnap;
-      try {
-        entitlementsSnap = await firestore.collection(`users/${organizerUserId}/entitlements`).get();
-      } catch (_error) {
-        throw new HttpsError('unavailable', 'Premium entitlement could not be verified.');
-      }
-
-      const hasValidEntitlement = (entitlementsSnap?.docs || []).some((docSnap) =>
-        isValidAccountEntitlementRecord(docSnap.data(), organizerUserId, now)
-      );
-      if (!hasValidEntitlement) {
-        throw new HttpsError(
-          'permission-denied',
-          'Premium access is required to create a parent or caregiver invite.'
-        );
-      }
-    }
-
+    const configRef = firestore.doc('platformConfig/premium');
+    const entitlements = firestore.collection(`users/${organizerUserId}/entitlements`);
     const userRef = firestore.doc(`users/${organizerUserId}`);
     const membershipsCol = firestore.collection(`users/${organizerUserId}/familyMemberships`);
     const requiredParentKey = `${input.teamId}::${input.playerId}`;
 
-    let responsePayload = null;
-    await firestore.runTransaction(async (transaction) => {
+    return firestore.runTransaction(async (transaction) => {
+      const now = nowFn();
+      const configSnap = await transaction.get(configRef);
+      const openToAll = configSnap.exists ? configSnap.data()?.openToAll : false;
+      if (typeof openToAll !== 'boolean') {
+        throw new HttpsError('unavailable', 'Premium access configuration is invalid.');
+      }
+      if (!openToAll) {
+        const entitlementSnap = await transaction.get(entitlements);
+        if (!entitlementSnap.docs.some((doc) =>
+          isValidAccountEntitlementRecord(doc.data(), organizerUserId, now)
+        )) {
+          throw new HttpsError('permission-denied', 'Premium access is required to create a parent or caregiver invite.');
+        }
+      }
+
       const [userSnap, membershipsSnap] = await Promise.all([
         transaction.get(userRef),
         transaction.get(membershipsCol)
       ]);
-
-      const userData = userSnap?.exists ? userSnap.data() || {} : {};
-      const parentPlayerKeys = Array.isArray(userData.parentPlayerKeys)
-        ? userData.parentPlayerKeys.map((entry) => compactString(entry, 300))
-        : [];
+      const userData = userSnap.data();
+      const parentPlayerKeys = Array.isArray(userData?.parentPlayerKeys) ? userData.parentPlayerKeys : [];
       if (!parentPlayerKeys.includes(requiredParentKey)) {
         throw new HttpsError(
           'permission-denied',
@@ -281,14 +267,12 @@ function createCreateHouseholdInviteHandler({
         revoked: false
       });
 
-      responsePayload = {
+      return {
         code,
         inviteUrl,
         membershipId: membershipRef.id
       };
     });
-
-    return responsePayload;
   };
 }
 

@@ -97,12 +97,14 @@ const FakeTimestamp = {
 };
 
 function createHandlerForTest(firestore, overrides = {}) {
+  if (overrides.openToAll !== undefined) {
+    firestore.store.set('platformConfig/premium', { openToAll: overrides.openToAll });
+  }
   const now = overrides.now || new Date('2026-06-01T12:00:00.000Z');
   return createCreateHouseholdInviteHandler({
     firestore,
     HttpsError: FakeHttpsError,
     assertEmailVerified: overrides.assertEmailVerified || (async () => {}),
-    readPremiumOpenToAll: overrides.readPremiumOpenToAll || (async () => false),
     Timestamp: FakeTimestamp,
     nowFn: () => now,
     generateCode: overrides.generateCode || (() => 'HOME1234'),
@@ -117,7 +119,7 @@ test('allows household invite creation when premium access is globally open and 
     }
   });
   const handler = createHandlerForTest(firestore, {
-    readPremiumOpenToAll: async () => true
+    openToAll: true
   });
 
   const result = await handler({
@@ -169,7 +171,7 @@ test('allows household invite creation when premium is closed and account has a 
     }
   });
   const handler = createHandlerForTest(firestore, {
-    readPremiumOpenToAll: async () => false
+    openToAll: false
   });
 
   const result = await handler({
@@ -187,6 +189,11 @@ test('allows household invite creation when premium is closed and account has a 
 test('rejects household invite creation when premium is closed and no valid entitlement exists', async () => {
   const invalidEntitlements = [
     ['missing entitlement', null],
+    ['malformed revocation flag', { status: 'active', revoked: 'false' }],
+    ['bad secondary owner binding', { status: 'active', userId: 'parent-1', uid: 'other-user' }],
+    ['blank owner binding', { status: 'active', userId: '' }],
+    ['expired secondary expiry', { status: 'active', expiresAt: null, endAt: '2026-05-31' }],
+    ['malformed secondary expiry', { status: 'active', expiresAt: '2026-12-31', validUntil: {} }],
     ['expired entitlement', { status: 'active', userId: 'parent-1', expiresAt: '2026-05-31T00:00:00.000Z' }],
     ['revoked flag', { status: 'active', userId: 'parent-1', revoked: true }],
     ['revokedAt timestamp', { status: 'active', userId: 'parent-1', revokedAt: '2026-05-01T00:00:00.000Z' }],
@@ -205,7 +212,7 @@ test('rejects household invite creation when premium is closed and no valid enti
     }
     const firestore = createFakeFirestore(initialDocs);
     const handler = createHandlerForTest(firestore, {
-      readPremiumOpenToAll: async () => false
+      openToAll: false
     });
 
     await assert.rejects(
@@ -230,10 +237,7 @@ test('rejects unverified email callers without writing partial documents', async
     'users/parent-1': { parentPlayerKeys: ['team-1::player-1'] }
   });
   const handler = createHandlerForTest(firestore, {
-    readPremiumOpenToAll: async () => true,
-    assertEmailVerified: async () => {
-      throw new FakeHttpsError('failed-precondition', 'Verify your email address first.');
-    }
+    openToAll: true
   });
 
   await assert.rejects(
@@ -255,7 +259,7 @@ test('rejects players outside the caller parentPlayerKeys scope without creating
     }
   });
   const handler = createHandlerForTest(firestore, {
-    readPremiumOpenToAll: async () => true
+    openToAll: true
   });
 
   await assert.rejects(
@@ -282,7 +286,7 @@ test('enforces the four-slot limit and rejects duplicate active/pending emails',
     'users/parent-1/familyMemberships/m4': { email: 'four@example.com', status: 'pending' }
   });
   const handler = createHandlerForTest(firestore, {
-    readPremiumOpenToAll: async () => true
+    openToAll: true
   });
 
   await assert.rejects(
@@ -317,4 +321,37 @@ test('isValidAccountEntitlementRecord rejects non-string binding fields and acce
     isValidAccountEntitlementRecord({ status: 'active', purchasedByUid: 12345 }, 'parent-1', now),
     false
   );
+});
+
+test('rejects overlong email and player identifiers instead of truncating input', () => {
+  const { normalizeCreateHouseholdInviteInput } = require('../household-invite-creation-core.cjs');
+  const valid = { email: 'person@example.test', teamId: 'team-1', playerId: 'player-1' };
+  assert.throws(() => normalizeCreateHouseholdInviteInput({ ...valid, email: 'person@example.test.' + 'x'.repeat(254) }), /valid email/);
+  assert.throws(() => normalizeCreateHouseholdInviteInput({ ...valid, playerId: 'x'.repeat(129) }), /Invalid playerId/);
+});
+
+test('rechecks grant expiry on every transaction attempt', async () => {
+  const before = new Date('2026-06-01T12:00:00.000Z');
+  const after = new Date('2026-06-01T12:00:02.000Z');
+  const firestore = createFakeFirestore({
+    'users/parent-1': { parentPlayerKeys: ['team-1::player-1'] },
+    'users/parent-1/entitlements/account': { status: 'active', expiresAt: '2026-06-01T12:00:01.000Z' }
+  });
+  const originalRun = firestore.runTransaction;
+  firestore.runTransaction = async (work) => {
+    // Discard the first attempt, as Firestore would on a retriable conflict.
+    await work({ get: (ref) => ref.get(), set() {} });
+    return originalRun(work);
+  };
+  let attempts = 0;
+  const handler = createCreateHouseholdInviteHandler({
+    firestore, HttpsError: FakeHttpsError, assertEmailVerified: async () => {},
+    nowFn: () => (attempts++ === 0 ? before : after),
+    generateCode: () => 'SAFE2345'
+  });
+  await assert.rejects(handler({
+    email: 'person@example.test', teamId: 'team-1', playerId: 'player-1'
+  }, { auth: { uid: 'parent-1', token: { email_verified: true } } }), { code: 'permission-denied' });
+  assert.equal(attempts, 2);
+  assert.equal(firestore.store.size, 2);
 });
