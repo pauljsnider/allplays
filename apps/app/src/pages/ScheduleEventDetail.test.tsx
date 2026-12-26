@@ -8,6 +8,8 @@ import type { SavedMobileVoiceNote } from '../lib/gameWrapupService';
 
 const scheduleServiceMocks = vi.hoisted(() => ({
   cancelParentScheduleRideRequest: vi.fn(),
+  deleteScheduledGameForApp: vi.fn(),
+  deleteScheduledPracticeForApp: vi.fn(),
   cancelPracticeOccurrenceForApp: vi.fn(),
   cancelScheduledGameForApp: vi.fn(),
   claimParentScheduleAssignmentSlot: vi.fn(),
@@ -3229,6 +3231,47 @@ describe('ScheduleEventDetail assignments', () => {
     expect(scheduleServiceMocks.loadHomeScoringPlayers).toHaveBeenNthCalledWith(2, 'team-1', 'game-2');
     expect(scheduleServiceMocks.loadGameDayLiveEventsForApp).toHaveBeenCalledTimes(1);
     expect(scheduleServiceMocks.loadGameDayLiveEventsForApp).toHaveBeenCalledWith('team-1', 'game-2', { fullHistory: true });
+  });
+
+  it('allows an admin to delete a cancelled game from detail without hub access and retains a denied confirmation', async () => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ isTeamAdmin: true, canUpdateScore: false, isCancelled: true })], children: []
+    });
+    scheduleServiceMocks.deleteScheduledGameForApp
+      .mockRejectedValueOnce(new Error('Permission denied.'))
+      .mockResolvedValueOnce({ deleted: true, scope: 'game' });
+    renderScheduleEventDetailWithLocation();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete game' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Delete this game?' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete game permanently' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Permission denied.');
+    expect(screen.getByTestId('event-route')).toHaveTextContent('/schedule/team-1/game-1');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Delete game permanently' }));
+    expect(await screen.findByText('Schedule', { exact: true })).toBeInTheDocument();
+  });
+
+  it.each(['game', 'practice'] as const)('returns to the originating scope after deleting in the %s editor', async (type) => {
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ type, title: type === 'practice' ? 'Team practice' : null, isTeamAdmin: true, canUpdateScore: true })],
+      children: []
+    });
+    const deletion = type === 'game' ? scheduleServiceMocks.deleteScheduledGameForApp : scheduleServiceMocks.deleteScheduledPracticeForApp;
+    deletion.mockResolvedValueOnce({ deleted: true, scope: type });
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/schedule/team-1/game-1', search: '?section=game', state: { scheduleScope: 'staff' } }]}>
+        <LocationProbe />
+        <Routes>
+          <Route path="/schedule/:teamId/:eventId" element={<ScheduleEventDetail auth={auth} />} />
+          <Route path="/schedule" element={<div>Schedule</div>} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const editor = await screen.findByRole('region', { name: `Edit ${type} schedule` });
+    fireEvent.click(within(editor).getByRole('button', { name: `Delete ${type}` }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: `Delete ${type} permanently` }));
+    await waitFor(() => expect(screen.getByTestId('event-route')).toHaveTextContent('/schedule?scope=staff'));
+    expect(deletion).toHaveBeenCalledTimes(1);
   });
 
   it('preserves dirty game schedule edits when same-event score updates refresh the event object', async () => {
@@ -6531,6 +6574,99 @@ describe('ScheduleEventDetail lineup builder', () => {
       expect(within(screen.getByTestId('lineup-slot-Q1-sg')).getByText('#2 Blake Jones')).toBeTruthy();
       expect(screen.queryByText('Loading lineup builder…')).toBeNull();
     });
+  });
+
+  it('publishes all five Q1 starters in place after a delayed autosave succeeds', async () => {
+    const formationId = 'basketball-5v5';
+    const gamePlan = {
+      formationId,
+      lineups: {},
+      publishedLineups: {},
+      publishedVersion: 0
+    };
+    const starters = {
+      'Q1-pg': 'p1',
+      'Q1-sg': 'p2',
+      'Q1-sf': 'p3',
+      'Q1-pf': 'p4',
+      'Q1-c': 'p5'
+    };
+    const players = Object.values(starters).map((id, index) => ({
+      id,
+      name: `Test Player ${index + 1}`
+    }));
+    const preview = {
+      formationId,
+      formationName: 'Basketball 5v5',
+      numPeriods: 4,
+      positions: [],
+      availablePlayers: players,
+      goingPlayers: players,
+      gamePlan
+    };
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ isTeamStaff: true, gamePlan })],
+      children: []
+    });
+    scheduleServiceMocks.loadAutoFilledLineupDraftPreviewForApp.mockResolvedValueOnce(preview);
+
+    let releaseAutosave!: () => void;
+    const autosavePending = new Promise<void>((resolve) => {
+      releaseAutosave = resolve;
+    });
+    const submittedDrafts: Record<string, string>[] = [];
+    const saveDraft = (options: { lineups: Record<string, string> }) => {
+      const lineups = { ...options.lineups };
+      submittedDrafts.push(lineups);
+      return { ...preview, gamePlan: { ...gamePlan, lineups } };
+    };
+    scheduleServiceMocks.saveScheduledGameLineupDraftForApp
+      .mockImplementationOnce(async (_event, _user, _formationId, options) => {
+        const saved = saveDraft(options);
+        if (Object.keys(saved.gamePlan.lineups).length === players.length) {
+          await autosavePending;
+        }
+        return saved;
+      })
+      .mockImplementationOnce(async (_event, _user, _formationId, options) => saveDraft(options));
+    scheduleServiceMocks.publishGamePlanForApp.mockImplementationOnce(async (event) => ({
+      gamePlan: {
+        ...event.gamePlan,
+        publishedLineups: { ...event.gamePlan.lineups },
+        publishedVersion: event.gamePlan.publishedVersion + 1
+      }
+    }));
+
+    renderScheduleEventDetail();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Game' }))[0]);
+    fireEvent.click(await screen.findByRole('button', { name: 'Lineup builder' }));
+    await screen.findByTestId('lineup-slot-Q1-pg');
+
+    for (const [slot, playerId] of Object.entries(starters)) {
+      const player = players.find(({ id }) => id === playerId)!;
+      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${player.name}\\s*Going$`) }));
+      fireEvent.click(screen.getByTestId(`lineup-slot-${slot}`));
+    }
+
+    const publishButton = screen.getByRole<HTMLButtonElement>('button', { name: 'Publish lineup' });
+    await waitFor(() => expect(submittedDrafts).toEqual([starters]), { timeout: 3000 });
+    expect(publishButton.disabled).toBe(true);
+
+    await act(async () => releaseAutosave());
+    await screen.findByText('Lineup draft autosaved.');
+    expect(screen.getByRole('button', { name: 'Publish lineup' })).toBe(publishButton);
+    expect(publishButton.disabled).toBe(false);
+    expect(scheduleServiceMocks.loadAutoFilledLineupDraftPreviewForApp).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(publishButton);
+    await screen.findByText('Lineup published as v1. Team chat notified.');
+    expect(submittedDrafts).toEqual([starters, starters]);
+    expect(scheduleServiceMocks.publishGamePlanForApp).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        gamePlan: expect.objectContaining({ lineups: starters })
+      }),
+      auth.user
+    );
   });
 
   it('does not reload lineup preview when live clock updates the same event', async () => {

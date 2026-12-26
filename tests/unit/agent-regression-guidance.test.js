@@ -34,6 +34,8 @@ describe('agent regression guidance', () => {
         const skill = readFileSync(new URL('../../.agents/skills/allplays-verify-change/SKILL.md', import.meta.url), 'utf8');
         expect(skill).toContain('through adapters to the final saved data');
         expect(skill).toContain('trace the real writer and seed required related records');
+        expect(skill).toContain('Publish to A, save a draft for B without publishing, then republish');
+        expect(skill).toContain('Before and after republishing, check draft, live and historical results separately with and without recipient filters');
         expect(skill).toContain('Keep the assertions and test missing records separately');
         expect(skill).toContain('check supported legacy formats before treating an omission as invalid');
         expect(skill).toContain('a fully populated valid list saves at the limit and fails with one extra item');
