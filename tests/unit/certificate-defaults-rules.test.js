@@ -19,6 +19,14 @@ const rules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'u
 const compatibilityRules = compactFirestoreRules(buildCertificateDefaultsCompatibilityRules(rules));
 const deployWorkflow = readFileSync(new URL('../../.github/workflows/deploy-prod.yml', import.meta.url), 'utf8');
 const repositoryInstructions = readFileSync(new URL('../../AGENTS.md', import.meta.url), 'utf8');
+const imageUploadsSkill = readFileSync(
+    new URL('../../.agents/skills/allplays-image-uploads/SKILL.md', import.meta.url),
+    'utf8'
+);
+const rulesRolloutSkill = readFileSync(
+    new URL('../../.agents/skills/allplays-rules-rollout/SKILL.md', import.meta.url),
+    'utf8'
+);
 const functionsSource = readFileSync(new URL('../../functions/index.js', import.meta.url), 'utf8');
 
 describe('certificate defaults Firestore rules', () => {
@@ -37,9 +45,10 @@ describe('certificate defaults Firestore rules', () => {
     });
 
     it('requires saved-output writers to serialize with signature retirement', () => {
-        expect(repositoryInstructions).toMatch(/Canonicalize the Storage identity to bucket[\s\S]*immutable generation/);
-        expect(repositoryInstructions).toMatch(
-            /durable retired-object deny-list[\s\S]*reject every URL\/token\/encoding alias[\s\S]*signature URL and path remain byte-for-byte unchanged[\s\S]*Firestore Rules race regressions/
+        expect(repositoryInstructions).toContain('`allplays-image-uploads`');
+        expect(imageUploadsSkill).toMatch(/Canonicalize the Storage identity to bucket[\s\S]*immutable generation/);
+        expect(imageUploadsSkill).toMatch(
+            /durable retired-object deny-list[\s\S]*reject every URL\/token\/encoding alias[\s\S]*signature URL and path remain byte-for-byte unchanged[\s\S]*Firestore\/Storage Rules race regressions/
         );
         expect(rules).toContain('retiredSignatureImagePaths');
         expect(rules).toContain('certificateSignersHaveCanonicalImagePaths');
@@ -188,7 +197,8 @@ describe('certificate defaults Firestore rules', () => {
         expect(baselineStage).toContain('current_node_major=');
         expect(baselineStage).not.toContain('node scripts/compact-firestore-rules.mjs');
         expect(baselineStage).not.toContain('node scripts/build-certificate-defaults-compat-rules.mjs');
-        expect(repositoryInstructions).toMatch(
+        expect(repositoryInstructions).toContain('`allplays-rules-rollout`');
+        expect(rulesRolloutSkill).toMatch(
             /historical baseline variant only from an isolated checkout of that exact baseline SHA[\s\S]*complete generation pipeline[\s\S]*current-workspace code or dependencies[\s\S]*must never establish historical deployment provenance/i
         );
     });

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { DIAMOND_ENGINE, buildDiamondViewerUrl } from '../../js/diamond-scorebook-routing.js';
 import { isViewerChatEnabled } from '../../js/live-game-chat.js';
+import * as playingTimeVisibility from '../../js/playing-time-visibility.js';
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
@@ -268,7 +269,7 @@ function buildModuleSource() {
             'const { computePanelVisibility } = deps.liveStreamUtils;'
         )
         .replace(
-            "import { hasFullTeamAccess } from './team-access.js?v=44338';",
+            "import { hasFullTeamAccess } from './team-access.js?v=44339';",
             'const { hasFullTeamAccess } = deps.teamAccess;'
         )
         .replace(
@@ -346,6 +347,10 @@ function buildModuleSource() {
         .replace(
             /import\s+\{\s*BROADCAST_STREAM_HEARTBEAT_MS,\s*buildBroadcastRuntimeSession\s*\}\s+from\s+'\.\/game-day-broadcast\.js\?v=\d+';/,
             'const { BROADCAST_STREAM_HEARTBEAT_MS, buildBroadcastRuntimeSession } = deps.gameDayBroadcast;'
+        )
+        .replace(
+            /import\s+\{[\s\S]*?\}\s+from\s+'\.\/playing-time-visibility\.js\?v=\d+';/,
+            'const { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, filterPlayingTimeStatsByPlayer, isPlayingTimeExcluded } = deps.playingTimeVisibility;'
         )
         .replace(
             "init().catch(error => {\n  console.error('Live game init failed:', error);\n  const feed = document.querySelector('#plays-feed');\n  if (feed) feed.innerHTML = '<div class=\"text-sand/60 text-center py-6\">Something went wrong loading the game. Try refreshing the page.</div>';\n});",
@@ -433,6 +438,7 @@ async function bootReplayPage({
     const trackViewerPresence = vi.fn(() => () => {});
     const deps = {
         liveAggregateStats,
+        playingTimeVisibility,
         db: {
             subscribeAggregatedStats: () => () => {},
             getGameDayTeamContext: async () => {
