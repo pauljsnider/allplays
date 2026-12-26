@@ -1254,7 +1254,7 @@ describe('parent schedule child scope', () => {
   });
 
   it('does not reuse warm navigation staff access for current team card counts', async () => {
-    const user = { uid: 'coach-card-current', email: 'coach@example.test', roles: ['coach'], displayName: 'Coach' };
+    const user = { uid: 'coach-card-current', email: 'coach@example.test', roles: ['coach' as const], displayName: 'Coach' };
     const team = { id: 'team-1', name: 'Bears', active: true };
     vi.mocked(loadProfileDocument).mockResolvedValue({});
     vi.mocked(getStaffTeams).mockResolvedValue({ teams: [team], isPartial: false });
@@ -1267,7 +1267,9 @@ describe('parent schedule child scope', () => {
 
     vi.mocked(getStaffTeams).mockResolvedValue({ teams: [], isPartial: false });
     vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({ teams: [], isPartial: false });
-    await expect(loadTeamUpcomingCount(team.id, user)).rejects.toThrow('could not be verified');
+    await Promise.all([1, 2].map(() =>
+      expect(loadTeamUpcomingCount(team.id, user)).rejects.toThrow('You do not have permission to load this team schedule.')
+    ));
     expect(getStaffTeams).toHaveBeenCalledTimes(2);
     expect(getGames).not.toHaveBeenCalled();
   });
