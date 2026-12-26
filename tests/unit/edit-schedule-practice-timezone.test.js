@@ -54,6 +54,7 @@ console.log(formatIsoForInput('2026-01-16T00:00:00.000Z'));
     it('prefills practice edit inputs without shifting by the timezone offset', () => {
         const source = readEditSchedule();
         const formatIsoForInput = extractFunction(source, 'function formatIsoForInput(value) {');
+        const syncPracticeFrequencyDisplay = extractFunction(source, 'function syncPracticeFrequencyDisplay() {');
         const startEditPractice = extractFunction(source, 'function startEditPractice(practice) {');
 
         const output = runInTimezone(`
@@ -73,7 +74,8 @@ const document = {
                 textContent: '',
                 classList: {
                     add() {},
-                    remove() {}
+                    remove() {},
+                    toggle() {}
                 }
             };
         }
@@ -88,6 +90,7 @@ const document = {
 };
 function switchTab() {}
 ${formatIsoForInput}
+${syncPracticeFrequencyDisplay}
 ${startEditPractice}
 startEditPractice({
     id: 'practice-1',
@@ -120,5 +123,17 @@ console.log(JSON.stringify({
         expect(source).toContain("document.getElementById('gameDate').value = formatIsoForInput(date);");
         expect(source).toContain("document.getElementById('arrivalTime').value = formatIsoForInput(at);");
         expect(source).not.toContain('value="${date.toISOString().slice(0, 16)}"');
+    });
+});
+
+describe('recurring practice local calendar defaults', () => {
+    it.each(['America/Chicago', 'America/Los_Angeles'])('formats occurrence keys as local dates in %s', (tz) => {
+        const source = readEditSchedule();
+        const formatOccurrenceDate = extractFunction(source, 'function formatOccurrenceDate(isoDate) {');
+        const output = runInTimezone(`
+${formatOccurrenceDate}
+console.log(JSON.stringify(['2026-12-24', '2026-12-31', '2027-01-07'].map(formatOccurrenceDate)));
+        `, tz);
+        expect(JSON.parse(output)).toEqual(['12/24/2026', '12/31/2026', '1/7/2027']);
     });
 });

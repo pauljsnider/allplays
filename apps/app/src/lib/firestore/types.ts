@@ -113,6 +113,7 @@ export type ScheduleEventFirestoreRecord = {
   endDate?: Date | null;
   end?: Date | null;
   endTime?: Date | null;
+  recurrenceEndTime?: string | null;
   opponent?: string | null;
   title?: string | null;
   location?: string | null;

@@ -561,11 +561,17 @@ export function stagePagesBundle(
     if (!fs.existsSync(appIndexPath)) {
         throw new Error('Staged app index.html was not found.');
     }
+    const stagedRootIndexHtml = fs.readFileSync(rootIndexPath, 'utf8');
+    const legacyTailwindCssPath = path.join(resolvedDestination, 'css', 'tailwind.generated.css');
+    if (stagedRootIndexHtml.includes('css/tailwind.generated.css') && !fs.existsSync(legacyTailwindCssPath)) {
+        throw new Error('Staged legacy Tailwind CSS was not found at css/tailwind.generated.css.');
+    }
 
     return {
         destinationDir: resolvedDestination,
         rootIndexPath,
         appIndexPath,
+        legacyTailwindCssPath,
         appCheckRuntimeConfigPath,
         mobileAssociationPaths,
         securityMeta

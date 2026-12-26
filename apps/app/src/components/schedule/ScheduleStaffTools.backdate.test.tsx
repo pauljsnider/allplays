@@ -44,7 +44,7 @@ function renderStaffTools() {
 function setPracticeDates(panel: HTMLElement, start: Date) {
   const end = new Date(start.getTime() + 90 * 60_000);
   fireEvent.change(within(panel).getByLabelText('Starts'), { target: { value: toLocalInput(start) } });
-  fireEvent.change(within(panel).getByLabelText('Ends'), { target: { value: toLocalInput(end) } });
+  fireEvent.change(within(panel).getByLabelText('Ends', { selector: 'input' }), { target: { value: toLocalInput(end) } });
 }
 
 describe('#5366 past-date schedule warning', () => {
@@ -114,5 +114,63 @@ describe('#5366 past-date schedule warning', () => {
     expect(getScheduleBackdateWarning('game', new Date('2026-11-24T18:00:00.000Z'), now)?.message).toContain('This game starts in the past');
     expect(getScheduleBackdateWarning('practice', new Date('2026-11-26T18:00:00.000Z'), now)).toBeNull();
     expect(getScheduleBackdateWarning('practice', new Date('invalid'), now)).toBeNull();
+  });
+});
+
+describe('weekly practice weekday defaults', () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it.each([false, true])('follows the local start until a weekday is edited (repeat first: %s)', (repeatFirst) => {
+    vi.setSystemTime(new Date(2026, 11, 20, 12));
+    const { practicePanel } = renderStaffTools();
+    const panel = within(practicePanel);
+    const repeat = () => fireEvent.click(panel.getByLabelText('Repeat weekly'));
+    const start = (value: string) => fireEvent.change(panel.getByLabelText('Starts'), { target: { value } });
+    const checked = () => panel.queryAllByRole('checkbox', { checked: true }).filter((box) => box !== panel.getByLabelText('Repeat weekly'));
+    if (repeatFirst) repeat();
+    start('2026-12-24T23:55');
+    if (!repeatFirst) repeat();
+    for (const date of ['2026-12-24', '2026-12-31', '2027-01-07']) {
+      start(date + 'T23:55');
+      expect(checked()).toEqual([panel.getByRole('checkbox', { name: 'Thu' })]);
+    }
+    start('');
+    expect(checked()).toEqual([]);
+    start('2027-01-08T23:55');
+    expect(checked()).toEqual([panel.getByRole('checkbox', { name: 'Fri' })]);
+    fireEvent.click(panel.getByRole('checkbox', { name: 'Fri' }));
+    start('2027-01-07T23:55');
+    repeat();
+    repeat();
+    expect(checked()).toEqual([]);
+  });
+
+  it('preserves manual weekdays after a failed save and restores auto defaults after success', async () => {
+    vi.setSystemTime(new Date(2026, 11, 20, 12));
+    const save = scheduleServiceMocks.createScheduledPracticeForApp;
+    save.mockReset().mockRejectedValueOnce(new Error('Offline')).mockResolvedValueOnce({ id: 'practice-1' });
+    const { practicePanel } = renderStaffTools();
+    const panel = within(practicePanel);
+    setPracticeDates(practicePanel, new Date(2026, 11, 24, 23, 55));
+    fireEvent.click(panel.getByLabelText('Repeat weekly'));
+    for (const day of ['Thu', 'Tue', 'Sat']) fireEvent.click(panel.getByRole('checkbox', { name: day }));
+    setPracticeDates(practicePanel, new Date(2026, 11, 25, 23, 55));
+    const submit = () => fireEvent.click(panel.getByRole('button', { name: 'Create practice' }));
+    expect(save).not.toHaveBeenCalled();
+    submit();
+    expect(await panel.findByText('Offline')).toBeVisible();
+    expect(panel.getByRole('checkbox', { name: 'Tue' })).toBeChecked();
+    expect(panel.getByRole('checkbox', { name: 'Sat' })).toBeChecked();
+    submit();
+    await waitFor(() => expect(panel.getByLabelText('Repeat weekly')).not.toBeChecked());
+    expect(save).toHaveBeenCalledTimes(2);
+    for (const [, form] of save.mock.calls) expect(form.recurrence.byDays).toEqual(['TU', 'SA']);
+    setPracticeDates(practicePanel, new Date(2026, 11, 31, 23, 55));
+    fireEvent.click(panel.getByLabelText('Repeat weekly'));
+    expect(panel.getByRole('checkbox', { name: 'Thu' })).toBeChecked();
+    expect(panel.getByRole('checkbox', { name: 'Tue' })).not.toBeChecked();
   });
 });

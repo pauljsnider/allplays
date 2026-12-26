@@ -12,6 +12,12 @@
     align-items: start;
 }
 
+/* These unlayered layouts override the layered Tailwind display utilities. */
+.cert-studio-shell.hidden,
+.cert-review-shell.hidden {
+    display: none;
+}
+
 .cert-panel {
     border: 1px solid #e5e7eb;
     border-radius: 8px;

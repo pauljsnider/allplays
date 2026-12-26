@@ -18,27 +18,8 @@
   <meta name="twitter:description" content="Check ALL PLAYS admin status and confirm platform admin entitlement before administrative actions.">
   <meta name="twitter:image" content="https://allplays.ai/img/logo_large.png">
 
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script>
-      tailwind.config = {
-        theme: {
-          extend: {
-            colors: {
-              primary: {
-                50: '#eef2ff',
-                100: '#e0e7ff',
-                500: '#6366f1',
-                600: '#4f46e5',
-                700: '#4338ca',
-                800: '#3730a3',
-                900: '#312e81'
-              }
-            }
-          }
-        }
-      }
-    </script>
     <style>
       body {
         background: radial-gradient(circle at 85% 0%, rgba(99,102,241,0.14) 0%, rgba(248,250,252,0) 42%),
@@ -102,8 +83,8 @@
     </div>
 
     <script type="module">
-        import { checkAuth } from './js/auth.js?v=4433227';
-        import { renderHeader, renderFooter } from './js/utils.js?v=443398'; // Assuming utils.js is needed for consistency or future header/footer
+        import { checkAuth } from './js/auth.js?v=4433228';
+        import { renderHeader, renderFooter } from './js/utils.js?v=443399'; // Assuming utils.js is needed for consistency or future header/footer
 
         const adminStatusDisplay = document.getElementById('admin-status-display');
 
@@ -129,7 +110,7 @@
                 // Optional: redirect to login page if not logged in
                 // window.location.href = 'login.html';
             }
-        });
+        }, { useSessionCache: false });
 
         // Initialize header/footer if needed, though this page is simple.
         // renderHeader(document.getElementById('header-container'), null);
