@@ -50,7 +50,6 @@ function buildLegacyReadableRegistrationCheckoutAttempt({ registration = {}, exi
         ...(registration.checkoutCurrency ? { checkoutCurrency: registration.checkoutCurrency } : {}),
         ...(registration.checkoutCreationReservationId ? { reservationId: registration.checkoutCreationReservationId } : {}),
         ...(registration.checkoutCreationRequest ? { checkoutCreationRequest: registration.checkoutCreationRequest } : {}),
-        ...(registration.paymentReminder?.retryUrl ? { paymentRetryUrl: registration.paymentReminder.retryUrl } : {}),
         ...(registration.checkoutCreatedAt || now ? { createdAt: registration.checkoutCreatedAt || now } : {}),
         ...(now ? { updatedAt: now } : {}),
         ...authoritativeAttempt

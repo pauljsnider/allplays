@@ -334,8 +334,11 @@ const {
   serializePublicHomepageCandidates
 } = require('./public-homepage-games-core.cjs');
 const {
+  CALENDAR_FEED_MAX_RECURRING_MASTERS,
   buildCalendarFeedGamesQuery,
-  buildCalendarFeedRecurringMastersQuery
+  buildCalendarFeedRecurringMastersQuery,
+  buildRecurringMastersOverflowLogContext,
+  isCalendarFeedRecurringMastersOverflow
 } = require('./calendar-feed-window-core.cjs');
 const {
   buildPublicRsvpSummaryProjection,
@@ -434,6 +437,8 @@ const {
   buildRegistrationPaymentReminderMailDocId,
   buildRegistrationPaymentReminderMessage,
   buildRegistrationPaymentRetryUrl,
+  getVerifiedRegistrationReminder,
+  sanitizeRegistrationPaymentRetryUrl,
   shouldStopRegistrationPaymentReminders
 } = require('./registration-payment-reminders-core.cjs');
 const {
@@ -3100,17 +3105,26 @@ function buildRegistrationReminderMailJob({
   registration = {},
   form = {},
   retryUrl = '',
+  appUrl = '',
   reminderLabel,
   metadata = {}
 } = {}) {
   const programName = registration.programName || form.programName || form.title || form.name || 'Program registration';
   const amountDueCents = getRegistrationCheckoutAmountCents(registration);
   const currency = registration.currency || 'USD';
+  const configuredAppUrl = appUrl || getStripeConfig().appUrl;
+  const safeRetryUrl = sanitizeRegistrationPaymentRetryUrl(retryUrl, configuredAppUrl, {
+    teamId: metadata.teamId,
+    formId: metadata.formId
+  });
   const message = buildRegistrationPaymentReminderMessage({
     programName,
     amountDueCents,
     currency,
-    retryUrl,
+    retryUrl: safeRetryUrl,
+    appUrl: configuredAppUrl,
+    teamId: metadata.teamId,
+    formId: metadata.formId,
     reminderLabel
   });
   return {
@@ -3125,7 +3139,7 @@ function buildRegistrationReminderMailJob({
       reminderKind: metadata.reminderKind,
       reminderNumber: metadata.reminderNumber,
       stripeEventId: metadata.stripeEventId || null,
-      retryUrl,
+      retryUrl: safeRetryUrl,
       amountDueCents,
       currency
     }
@@ -3134,6 +3148,7 @@ function buildRegistrationReminderMailJob({
 
 function buildRegistrationReminderStopUpdate({ reason = 'resolved', nowIso = '' } = {}) {
   return {
+    'paymentReminder.retryUrl': admin.firestore.FieldValue.delete(),
     'paymentReminder.status': reason,
     'paymentReminder.resolvedAt': nowIso,
     'paymentReminder.nextReminderAt': admin.firestore.FieldValue.delete(),
@@ -3159,50 +3174,43 @@ async function processDueRegistrationFailedPaymentReminder(docSnap, { now, nowIs
 
     const registration = freshSnap.data() || {};
     const checkoutAttempt = checkoutAttemptSnap.exists ? checkoutAttemptSnap.data() || {} : {};
-    const reminder = registration.paymentReminder || {};
-    const nextReminderAt = String(reminder.nextReminderAt || '').trim();
-    if (!nextReminderAt || nextReminderAt > nowIso) return;
+    const due = registration.paymentReminder?.nextReminderAt;
+    if (due === undefined || due > nowIso) return;
 
-    if (shouldStopRegistrationPaymentReminders(registration)) {
+    const reminder = getVerifiedRegistrationReminder(registration, checkoutAttempt);
+    if (shouldStopRegistrationPaymentReminders(registration) || !reminder) {
       const reason = registration.paymentStatus === 'paid' ? 'paid' : 'closed';
-      transaction.update(registrationRef, buildRegistrationReminderStopUpdate({
-        reason,
-        nowIso
-      }));
+      transaction.update(registrationRef, buildRegistrationReminderStopUpdate({ reason, nowIso }));
       result = { path: registrationRef.path, action: 'stopped', reason };
       return;
     }
 
-    const recipientEmail = String(reminder.recipientEmail || getRegistrationCustomerEmail(registration) || '').trim().toLowerCase();
-    if (!recipientEmail) {
-      transaction.update(registrationRef, {
-        'paymentReminder.status': 'missing_email',
-        'paymentReminder.lastReminderKind': 'missing_email',
-        'paymentReminder.nextReminderAt': admin.firestore.FieldValue.delete(),
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      });
-      result = { path: registrationRef.path, action: 'missing_email' };
-      return;
-    }
-
-    const reminderNumber = Math.max(1, Number(reminder.reminderCount || 0) + 1);
+    const { recipientEmail, lastEventId } = reminder;
+    const reminderNumber = reminder.reminderCount + 1;
+    const [, teamId, , formId, , registrationId] = registrationRef.path.split('/');
     const registrationInput = {
-      teamId: registration.teamId,
-      formId: registration.formId,
-      registrationId: registration.id || registrationRef.id,
-      checkoutAttemptToken: registration.checkoutAttemptToken || ''
+      teamId,
+      formId,
+      publicCheckoutCapability: String(checkoutAttempt.publicCheckoutCapability || '').trim()
     };
     const mailDocId = buildRegistrationPaymentReminderMailDocId({
-      teamId: registration.teamId,
-      formId: registration.formId,
-      registrationId: registration.id || registrationRef.id,
-      eventId: reminder.lastEventId || 'manual',
+      teamId,
+      formId,
+      registrationId,
+      eventId: lastEventId,
       sequence: `followup_${reminderNumber}`
     });
-    const legacyRetryUrl = String(reminder.retryUrl || '').trim();
-    const retryUrl = String(checkoutAttempt.paymentRetryUrl || '').trim()
-      || legacyRetryUrl
-      || buildRegistrationPaymentRetryUrl(appUrl, registrationInput);
+    // Source retry links strictly from server-only checkoutAttempts/current;
+    // never trust or copy paymentReminder.retryUrl from the registration doc.
+    const rawAttemptRetryUrl = String(checkoutAttempt.paymentRetryUrl || '').trim();
+    const retryUrl = sanitizeRegistrationPaymentRetryUrl(rawAttemptRetryUrl, appUrl, {
+      teamId,
+      formId
+    }) || sanitizeRegistrationPaymentRetryUrl(
+      buildRegistrationPaymentRetryUrl(appUrl, registrationInput),
+      appUrl,
+      { teamId, formId }
+    );
     const form = {
       programName: registration.programName || 'Program registration'
     };
@@ -3210,40 +3218,42 @@ async function processDueRegistrationFailedPaymentReminder(docSnap, { now, nowIs
       registration,
       form,
       retryUrl,
+      appUrl,
       reminderLabel: 'Your registration payment is still due.',
       metadata: {
         recipientEmail,
-        teamId: registration.teamId,
-        formId: registration.formId,
-        registrationId: registration.id || registrationRef.id,
+        teamId,
+        formId,
+        registrationId,
         reminderKind: 'followup',
         reminderNumber,
-        stripeEventId: reminder.lastEventId || null
+        stripeEventId: lastEventId
       }
     });
 
     transaction.set(buildRegistrationReminderMailRef(mailDocId), mailJob);
-    if (retryUrl && (!checkoutAttempt.paymentRetryUrl || legacyRetryUrl)) {
-      transaction.set(checkoutAttemptRef, {
-        paymentRetryUrl: retryUrl,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp()
-      }, { merge: true });
-    }
+    const nextReminderAt = new Date(now.getTime() + REGISTRATION_PAYMENT_REMINDER_CADENCE_DAYS * 86400000).toISOString();
+    transaction.update(checkoutAttemptRef, {
+      'paymentReminder.nextReminderAt': nextReminderAt,
+      'paymentReminder.reminderCount': reminderNumber,
+      ...(retryUrl && !rawAttemptRetryUrl ? { paymentRetryUrl: retryUrl } : {}),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp()
+    });
     transaction.update(registrationRef, {
       'paymentReminder.retryUrl': admin.firestore.FieldValue.delete(),
       'paymentReminder.status': 'active',
-      'paymentReminder.recipientEmail': recipientEmail,
+      'paymentReminder.recipientEmail': admin.firestore.FieldValue.delete(),
       'paymentReminder.reminderCount': reminderNumber,
       'paymentReminder.lastQueuedAt': nowIso,
       'paymentReminder.lastMailId': mailDocId,
       'paymentReminder.lastReminderKind': 'followup',
       'paymentReminder.lastAudit': buildQueuedReminderAuditEntry({
         kind: 'followup',
-        eventId: reminder.lastEventId || '',
+        eventId: lastEventId,
         mailDocId,
         queuedAtIso: nowIso
       }),
-      'paymentReminder.nextReminderAt': new Date(now.getTime() + REGISTRATION_PAYMENT_REMINDER_CADENCE_DAYS * 24 * 60 * 60 * 1000).toISOString(),
+      'paymentReminder.nextReminderAt': nextReminderAt,
       updatedAt: admin.firestore.FieldValue.serverTimestamp()
     });
     result = { path: registrationRef.path, action: 'queued', mailDocId };
@@ -4264,12 +4274,11 @@ const authEmailCallableHandlers = createAuthEmailCallableHandlers({
   isInviteInactive: isAccessCodeInactive
 });
 
-const { createWebSignInPilot, PILOT_RELEASE_APPROVED, PILOT_UID } = require('./web-sign-in-pilot.cjs');
+const { createWebSignInPilot, WEB_SIGN_IN_ENABLED } = require('./web-sign-in-pilot.cjs');
 const webSignInPilot = createWebSignInPilot({
   auth: admin.auth(), firestore, queueDelivery: queueAuthEmailDelivery,
   HttpsError: functions.https.HttpsError, logger: functions.logger,
-  enabled: PILOT_RELEASE_APPROVED,
-  pilotUid: PILOT_UID
+  enabled: WEB_SIGN_IN_ENABLED
 });
 exports.requestWebSignInEmail = functions.runWith({ secrets: ['RESEND_API_KEY'], maxInstances: 2 })
   .https.onCall(webSignInPilot.request);
@@ -4406,7 +4415,8 @@ const autoAcceptParentInviteHandler = createAutoAcceptParentInviteHandler({
   Timestamp: FirestoreTimestamp,
   HttpsError: functions.https.HttpsError,
   normalizeFirestoreId,
-  validateCode: validateAutoAcceptParentInviteCode
+  validateCode: validateAutoAcceptParentInviteCode,
+  getAuthUserByEmail: (email) => admin.auth().getUserByEmail(email)
 });
 
 const inviteEmailOnCreateHandler = createInviteEmailOnCreateHandler({
@@ -8385,7 +8395,12 @@ exports.stripeTeamPassWebhook = functions.https.onRequest(async (req, res) => {
             updatedAt: receivedAt
           }, { merge: true });
         } else {
-          if (!registrationCheckoutAuthorityMatches(checkoutAuthority, registrationInput)) {
+          const staleFailure = event.type === 'checkout.session.async_payment_failed' && (
+            registration.paymentStatus === 'paid'
+            || ['complete', 'payment_failed'].includes(checkoutAttempt.checkoutStatus)
+            || (checkoutAttempt.stripeCheckoutSessionId && checkoutAttempt.stripeCheckoutSessionId !== session.id)
+          );
+          if (staleFailure || !registrationCheckoutAuthorityMatches(checkoutAuthority, registrationInput)) {
             transaction.set(eventRef, {
               provider: 'stripe',
               product: 'registration',
@@ -8397,7 +8412,7 @@ exports.stripeTeamPassWebhook = functions.https.onRequest(async (req, res) => {
             });
             return;
           }
-          if (isAsyncPaymentPending(session)) {
+          if (event.type !== 'checkout.session.async_payment_failed' && isAsyncPaymentPending(session)) {
             // ACH / bank-transfer: checkout completed but payment is still in-flight.
             // Hold capacity and mark as pending rather than failed.
             transaction.set(registrationRef, {
@@ -8478,8 +8493,15 @@ exports.stripeTeamPassWebhook = functions.https.onRequest(async (req, res) => {
           }, { merge: true });
 
           if (event.type === 'checkout.session.async_payment_failed') {
-            const recipientEmail = String(getRegistrationCustomerEmail(registration) || '').trim().toLowerCase();
-            if (recipientEmail) {
+            // Use the exact guardian recorded for this checkout, not the editable registration.
+            const request = persistedCheckoutAttempt.checkoutCreationRequest;
+            const currentAttempt = session.id && session.id === persistedCheckoutAttempt.stripeCheckoutSessionId
+              && ['open', 'async_pending'].includes(persistedCheckoutAttempt.checkoutStatus)
+              && registrationPublicCheckoutCapabilityMatches(persistedCheckoutAttempt, registrationInput)
+              && getRegistrationCheckoutCreationRequestCapability(request) === registrationInput.publicCheckoutCapability;
+            const recordedEmail = String(request?.stripeParams?.customer_email || '').trim().toLowerCase();
+            const sessionEmail = String(session.customer_email || '').trim().toLowerCase();
+            if (currentAttempt && recordedEmail && (!sessionEmail || sessionEmail === recordedEmail)) {
               const mailDocId = buildRegistrationPaymentReminderMailDocId({
                 teamId: registrationInput.teamId,
                 formId: registrationInput.formId,
@@ -8487,19 +8509,21 @@ exports.stripeTeamPassWebhook = functions.https.onRequest(async (req, res) => {
                 eventId: event.id,
                 sequence: 'initial'
               });
-              const reminderState = buildRegistrationFailedPaymentReminderState({
+              const { retryUrl, recipientEmail, ...publicReminderState } = buildRegistrationFailedPaymentReminderState({
                 registration,
+                recipientEmail: recordedEmail,
                 input: registrationInput,
                 eventId: event.id,
                 appUrl,
                 queuedAtIso,
                 mailDocId
               });
-              const { retryUrl, ...publicReminderState } = reminderState;
+              const { nextReminderAt, reminderCount } = publicReminderState;
               transaction.set(buildRegistrationReminderMailRef(mailDocId), buildRegistrationReminderMailJob({
                 registration,
                 form,
                 retryUrl,
+                appUrl,
                 reminderLabel: 'We could not process your registration payment.',
                 metadata: {
                   recipientEmail,
@@ -8511,18 +8535,16 @@ exports.stripeTeamPassWebhook = functions.https.onRequest(async (req, res) => {
                   stripeEventId: event.id
                 }
               }));
-              transaction.set(registrationRef, {
-                paymentReminder: {
-                  ...publicReminderState,
-                  recipientEmail
-                }
-              }, { merge: true });
+              transaction.update(registrationRef, {
+                paymentReminder: publicReminderState
+              });
               transaction.set(checkoutAttemptRef, {
+                paymentReminder: { lastEventId: event.id, recipientEmail, nextReminderAt, reminderCount },
                 paymentRetryUrl: retryUrl || admin.firestore.FieldValue.delete(),
                 updatedAt: receivedAt
               }, { merge: true });
             } else {
-              transaction.set(registrationRef, {
+              transaction.update(registrationRef, {
                 paymentReminder: {
                   status: 'missing_email',
                   reminderCount: 0,
@@ -8530,7 +8552,7 @@ exports.stripeTeamPassWebhook = functions.https.onRequest(async (req, res) => {
                   lastReminderKind: 'missing_email',
                   lastQueuedAt: queuedAtIso
                 }
-              }, { merge: true });
+              });
             }
           } else {
             transaction.update(registrationRef, buildRegistrationReminderStopUpdate({ reason: 'closed', nowIso: queuedAtIso }));
@@ -10355,6 +10377,18 @@ exports.teamCalendarFeed = functions.https.onRequest(async (req, res) => {
       getCalendarFeedGamesQuery(teamId).get(),
       getCalendarFeedRecurringMastersQuery(teamId).get()
     ]);
+    if (isCalendarFeedRecurringMastersOverflow(recurringMastersSnap)) {
+      console.error(
+        'Team calendar feed recurring-master scan budget exceeded',
+        buildRecurringMastersOverflowLogContext(teamId, {
+          maxRecurringMasters: CALENDAR_FEED_MAX_RECURRING_MASTERS,
+          returnedCount: recurringMastersSnap.docs.length
+        })
+      );
+      res.set('Cache-Control', 'no-store');
+      res.status(503).send('Calendar feed temporarily unavailable');
+      return;
+    }
     const recurringPracticeDocs = recurringMastersSnap.docs.filter((docSnap) => {
       const event = docSnap.data() || {};
       return event.type === 'practice' && event.isSeriesMaster === true && Boolean(event.recurrence);

@@ -98,10 +98,13 @@ describe('authentication email delivery routing', () => {
         const productionSource = read('.github/workflows/deploy-prod.yml');
 
         expect(packageSource).toContain('test:functions:auth-email');
-        for (const workflowSource of [ciSource, productionSource]) {
+        for (const [workflowSource, unitCommand] of [
+            [ciSource, 'run: npm run test:unit:ci'],
+            [productionSource, 'run: npm run test:unit -- --reporter=dot']
+        ]) {
             expect(workflowSource).toContain('npm run test:functions:auth-email');
             const unitJobStart = workflowSource.indexOf('  unit-tests:');
-            const unitTestCommand = workflowSource.indexOf('run: npm run test:unit:ci', unitJobStart);
+            const unitTestCommand = workflowSource.indexOf(unitCommand, unitJobStart);
             const functionsInstall = workflowSource.indexOf('run: npm ci --prefix functions', unitJobStart);
 
             expect(unitJobStart).toBeGreaterThan(-1);

@@ -1,3 +1,4 @@
+import { resolveTrustedAvatarUrl } from './adapters/legacyAvatarUrl';
 import { readParentPlayer, readParentProfile, readParentTeam } from './adapters/parentAccessDb';
 import {
   createAccessCode,
@@ -461,7 +462,7 @@ function buildNativeFriendInviteInviterProfile(profile: Record<string, any> = {}
   return {
     displayName: normalizeFriendInviteContact(profile.displayName || profile.fullName || profile.name),
     fullName: normalizeFriendInviteContact(profile.fullName || profile.displayName || profile.name),
-    photoUrl: normalizeFriendInviteContact(profile.photoUrl),
+    photoUrl: resolveTrustedAvatarUrl(profile.photoUrl),
     discoveryTeamIds: uniquePublicProfileStrings([...parentOfTeamIds, ...parentTeamIds])
   };
 }
@@ -606,11 +607,18 @@ export async function loadProfileDocument(userId: string, options: { verifyParen
 }
 
 export async function saveProfileDocument(userId: string, profile: ProfileDocument) {
+  const payload = Object.prototype.hasOwnProperty.call(profile, 'photoUrl')
+    ? { ...profile, photoUrl: resolveTrustedAvatarUrl(profile.photoUrl) }
+    : profile;
+  // Reject before either writer runs so the caller can roll back the new upload.
+  if (payload.photoPath && !payload.photoUrl) {
+    throw new Error('Profile photo URL is invalid. Please try uploading again.');
+  }
   try {
-    await withTimeout(Promise.resolve(updateUserProfile(userId, profile)), 'Profile save', primaryDataTimeoutMs);
+    await withTimeout(Promise.resolve(updateUserProfile(userId, payload)), 'Profile save', primaryDataTimeoutMs);
   } catch (error) {
     logProfileWarning('Falling back to REST profile save.', 'profile-save', error, { userId });
-    await nativeSaveProfileDocument(userId, profile);
+    await nativeSaveProfileDocument(userId, payload);
   }
 }
 

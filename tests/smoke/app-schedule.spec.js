@@ -634,7 +634,7 @@ async function mockScheduleModules(page, options = {}) {
                             })
                             ${extraUpcomingEvents ? `,\n                            ${extraUpcomingEvents}` : ''}
                             ${extraPastEvents ? `,\n                            ${extraPastEvents}` : ''}
-                        ]
+                        ].filter((event) => !window.__scheduleCalls.deletions?.some((deleted) => deleted.id === event.id))
                     };
                 }
 
@@ -770,6 +770,13 @@ async function mockScheduleModules(page, options = {}) {
                     };
                     window.__scheduleCalls.liveClock = (window.__scheduleCalls.liveClock || []).concat({ teamId, gameId, payload, userId: user?.uid || null });
                     return payload;
+                }
+
+                export async function deleteScheduledGameForApp(event, user) {
+                    window.__scheduleCalls.deletions = (window.__scheduleCalls.deletions || []).concat({
+                        teamId: event.teamId, id: event.id, userId: user.uid
+                    });
+                    return { deleted: true, scope: 'game' };
                 }
 
                 export async function cancelScheduledGameForApp(teamId, gameId, user) {
@@ -1551,6 +1558,34 @@ test('calendar day selection opens a visible event picker for multiple events', 
     await expect(page).toHaveURL(/#\/schedule\/team-1\/practice-1\?childId=player-1&section=game$/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
+
+for (const scope of ['family', 'staff']) {
+    for (const width of [390, 1440]) {
+        test(`schedule deletion refreshes both child rows in ${scope} at ${width}px`, async ({ page, baseURL }) => {
+            await page.setViewportSize({ width, height: 950 });
+            await mockScheduleModules(page, { isCoach: true, staffManageable: true });
+            await page.goto(appUrl(baseURL, `/schedule?scope=${scope}`), { waitUntil: 'domcontentloaded' });
+
+            const remove = page.getByRole('button', { name: 'Delete game', exact: true });
+            await expect(remove.first()).toBeVisible({ timeout: 15000 });
+            expect(await remove.first().evaluate((button) => button.closest('a'))).toBeNull();
+            await remove.first().click();
+            const confirm = page.getByRole('dialog', { name: 'Delete this game?' });
+            await expect(confirm).toContainText('Bears');
+            await confirm.getByRole('button', { name: 'Keep it' }).click();
+            expect(await page.evaluate(() => window.__scheduleCalls.deletions)).toBeUndefined();
+
+            await remove.first().click();
+            await confirm.getByRole('button', { name: 'Delete game permanently' }).click();
+            await expect(remove).toHaveCount(0);
+            await expect(page.getByRole('link').filter({ hasText: 'Falcons' })).toHaveCount(0);
+            await expect(page).toHaveURL(new RegExp(`scope=${scope}`));
+            expect(await page.evaluate(() => window.__scheduleCalls.deletions)).toEqual([
+                { teamId: 'team-1', id: 'game-1', userId: 'user-1' }
+            ]);
+        });
+    }
+}
 
 test('web schedule desktop layout stays dense and keeps schedule workflows visible', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -2529,25 +2564,42 @@ test('foul tracker retains earlier fouls and bonus after twenty newer plays', as
     expect(errors).toEqual([]);
 });
 
-test('failed schedule refresh removes a former player but keeps the linked sibling', async ({ page, baseURL }) => {
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.setViewportSize({ width: 390, height: 844 });
-    await mockScheduleModules(page);
-    await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
-    await expect.poll(() => page.evaluate(() => window.__scheduleCalls?.loads)).toBe(1);
-    expect(errors).toEqual([]);
-    const cards = page.getByRole('link');
-    await expect(cards.filter({ hasText: 'Pat' }).first()).toBeVisible();
-    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
-    await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
-    await page.getByRole('button', { name: 'Refresh schedule' }).click();
-    await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
-    expect(errors).toEqual([]);
-    await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
-    await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
-    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
-});
+for (const trigger of ['manual refresh', 'tab return']) {
+    test(`failed schedule refresh removes a former player but keeps the linked sibling on ${trigger}`, async ({ page, baseURL }) => {
+        const errors = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await mockScheduleModules(page);
+        await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
+
+        // Use rendered data for readiness: foregrounding the page can start another valid read.
+        const cards = page.getByRole('link');
+        await waitForScheduleRoute(page, cards.filter({ hasText: 'Pat' }).first());
+        await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+        expect(errors).toEqual([]);
+
+        if (trigger === 'tab return') {
+            // Model a quick tab switch without depending on the runner's window focus.
+            await page.evaluate(() => {
+                Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+                document.dispatchEvent(new Event('visibilitychange'));
+                window.__scheduleCalls.revokedPlayer = 'player-1';
+                Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+                document.dispatchEvent(new Event('visibilitychange'));
+                delete document.visibilityState;
+            });
+        } else {
+            await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
+            await page.getByRole('button', { name: 'Refresh schedule' }).click();
+        }
+
+        await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
+        expect(errors).toEqual([]);
+        await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
+        await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
+        await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+    });
+}
 
 test.describe('app weekly practices in Chicago', () => {
     test.beforeEach(async ({ page, baseURL }) => {

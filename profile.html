@@ -430,8 +430,8 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443396';
-        import { checkAuth, setUserPassword, resendVerificationEmail } from './js/auth.js?v=4433225';
+        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443397';
+        import { checkAuth, setUserPassword, resendVerificationEmail } from './js/auth.js?v=4433226';
         import {
             getUserProfile,
             updateUserProfile,
@@ -445,9 +445,10 @@
             saveNotificationPreferencesForTeam,
             upsertNotificationDeviceToken,
             deleteLegacyImageUpload
-        } from './js/db.js?v=4433220';
+        } from './js/db.js?v=4433221';
         import { normalizeTeamNotificationPreferences, NOTIFICATION_PREFERENCE_GROUPS } from './js/notification-preferences.js?v=2';
         import { registerPushNotifications } from './js/push-notifications.js?v=1';
+        import { resolveSafeProfilePhotoWriteUrl } from './js/safe-image-url.js?v=1';
         import { buildAppJoinUrl } from './js/join-code.js?v=3';
 
         renderFooter(document.getElementById('footer-container'));
@@ -480,7 +481,8 @@
                     if (profile.photoUrl) {
                         currentPhotoUrl = profile.photoUrl;
                         currentPhotoPath = String(profile.photoPath || '').trim();
-                        displayPhoto(profile.photoUrl);
+                        const safePhotoUrl = resolveSafeProfilePhotoWriteUrl(profile.photoUrl);
+                        if (safePhotoUrl) displayPhoto(safePhotoUrl);
                         document.getElementById('remove-photo-btn').classList.remove('hidden');
                     }
                 } else {
@@ -724,7 +726,14 @@
         }
 
         function displayPhoto(url) {
-            document.getElementById('photo-preview').innerHTML = `<img loading="lazy" decoding="async" src="${url}" class="w-full h-full object-cover">`;
+            const image = document.createElement('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.decoding = 'async';
+            image.className = 'w-full h-full object-cover';
+            image.referrerPolicy = 'no-referrer';
+            image.src = url;
+            document.getElementById('photo-preview').replaceChildren(image);
         }
 
         function displayDefaultAvatar() {
@@ -909,7 +918,7 @@
                     fullName,
                     phone
                 };
-                if (profilePhotoOwnershipLoaded) {
+                if (photoChanged && profilePhotoOwnershipLoaded) {
                     profileUpdate.photoUrl = currentPhotoUrl;
                     profileUpdate.photoPath = currentPhotoPath || null;
                 }
