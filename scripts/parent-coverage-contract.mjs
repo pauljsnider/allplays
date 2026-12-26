@@ -273,6 +273,8 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'click', phase: 'cleanup', actor: 'primary', target: /save|submit/i }
     ],
     P20: [
+        { action: 'goto', actor: 'primary', route: /schedule\/\{TEAM_ID\}\/\{EVENT_ID\}\?section=assignments/ },
+        { action: 'goto', actor: 'peer', route: /schedule\/\{TEAM_ID\}\/\{EVENT_ID\}\?section=assignments/ },
         { action: 'click', actor: 'primary', target: /^sign up$/i },
         { action: 'expectText', actor: 'primary', target: /^you$/i, value: /^you$/i },
         { action: 'expectHidden', actor: 'peer', target: /^sign up$/i },
@@ -448,8 +450,8 @@ const mutationTargetCapabilities = new Map(Object.entries({
     P17: { primary: /^(?:rsvp|going|not going|maybe|note|sibling|save|update rsvp)$/i },
     P19: { primary: /^(?:packet|form|complete|incomplete|checklist|save|submit)$/i },
     P20: {
-        primary: /^(?:task|assignment|sign up|release|volunteer|save|cancel)$/i,
-        peer: /^(?:task|assignment|sign up|release|volunteer|save|cancel)$/i
+        primary: /^(?:assignments|task|assignment|sign up|release|volunteer|save|cancel)$/i,
+        peer: /^(?:assignments|task|assignment|sign up|release|volunteer|save|cancel)$/i
     },
     P21: { primary: /^(?:ride|rideshare|seat|address|note|offer ride|create offer|close offer|reopen offer|save|cancel)$/i },
     P22: {
@@ -849,8 +851,13 @@ function isBoundedRelationshipLifecycle(workflowId, executionGroup, cleanupGroup
 }
 
 function isNonProductionReversibleInteraction(workflowId, step) {
-    return workflowId === 'P16' && step.action === 'select' &&
-        /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''));
+    if (workflowId === 'P16' && step.action === 'select') {
+        return /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''));
+    }
+    if (workflowId === 'P20' && step.action === 'click') {
+        return /^assignments$/i.test(String(step.target?.name || ''));
+    }
+    return false;
 }
 
 export function workflowRouteAllowed(workflowId, route, resolved = false) {
