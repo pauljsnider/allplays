@@ -260,6 +260,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    # The same tests as one job after another, side by side. The gate below needs every suite to succeed.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [diamond, unit, rules]
 
     steps:
       - name: Checkout
@@ -287,12 +292,20 @@ jobs:
         run: npm ci --prefix apps/app
 
       - name: Run Diamond scorebook acceptance gate
+        if: matrix.suite == 'diamond'
         run: npm run test:diamond:ci
 
+      # These two are `npm run test:unit:ci`, in two suites.
       - name: Run unit tests
-        run: npm run test:unit:ci
+        if: matrix.suite == 'unit'
+        run: npm run test:unit -- --reporter=dot
+
+      - name: Run Firestore and Storage rules tests
+        if: matrix.suite == 'rules'
+        run: npm run test:storage-rules:ci
 
       - name: Run authentication email functions coverage
+        if: matrix.suite == 'unit'
         run: npm run test:functions:auth-email
 
   regression-guards:
