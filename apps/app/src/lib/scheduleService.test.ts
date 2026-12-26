@@ -1382,13 +1382,14 @@ describe('parent schedule child scope', () => {
     expect(loadManagedTeamsFromNativeCallable).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['parent', 'coach'])('reuses Home staff discovery on Schedule reads for a %s until expiry', async (role) => {
+  it.each(['parent', 'coach'] as const)('reuses Home staff discovery on Schedule reads for a %s until expiry', async (role) => {
     const coachOf = role === 'coach' ? ['team-owned'] : [];
     const teams = coachOf.map((id) => ({ id, name: 'Vipers', active: true }));
-    const user = { uid: `home-to-schedule-${role}`, email: 'staff@example.test', roles: [role], coachOf } as any;
+    const user = { uid: `home-to-schedule-${role}`, email: 'staff@example.test', displayName: 'Test user', roles: [role], coachOf };
+    const profile = { email: user.email, parentOf: [], coachOf };
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-    vi.mocked(loadProfileDocument).mockResolvedValue({ parentOf: [], coachOf });
+    vi.mocked(loadProfileDocument).mockResolvedValue(profile);
     vi.mocked(getStaffTeams).mockResolvedValue({ teams, isPartial: false } as any);
     vi.mocked(loadManagedTeamsFromNativeCallable).mockResolvedValue({ teams, isPartial: false });
     vi.mocked(getGames).mockResolvedValue([]);
