@@ -68,6 +68,8 @@ import {
     where as legacyFirebaseWhere
 } from '@legacy/firebase.js';
 
+import { waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
+
 export const db = legacyFirebaseDb;
 export const doc = legacyFirebaseDoc;
 export const collection = legacyFirebaseCollection;
@@ -95,6 +97,7 @@ export async function getGame(teamId: string, gameId: string) {
 }
 
 export type GamesQueryOptions = {
+    requireCompleteSharedGames?: boolean;
     startDate?: Date | null;
     endDate?: Date | null;
     tournamentGroup?: { poolName: string; divisionName: string } | null;
@@ -102,6 +105,7 @@ export type GamesQueryOptions = {
 };
 
 export async function getGames(teamId: string, options: GamesQueryOptions = {}) {
+    if (options.requireCompleteSharedGames) await waitForPendingWrites(legacyFirebaseDb);
     return await Promise.resolve(legacyGetGames(teamId, options));
 }
 
@@ -125,6 +129,17 @@ export type PracticeSessionsQueryOptions = { startDate?: Date | null; endDate?: 
 
 export async function getPracticeSessions(teamId: string, options: PracticeSessionsQueryOptions = {}) {
     return await Promise.resolve(legacyGetPracticeSessions(teamId, options));
+}
+
+// The chooser needs the full practice inventory and must not interpret a
+// cache-only or optimistic snapshot as an authorized empty schedule.
+export async function getCurrentPracticeSessions(teamId: string) {
+    const ref = legacyFirebaseCollection(legacyFirebaseDb, `teams/${teamId}/practiceSessions`);
+    const snapshot = await legacyFirebaseGetDocs(legacyFirebaseQuery(ref, legacyFirebaseOrderBy('date', 'desc')));
+    if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) {
+        throw new Error('The practice schedule could not be verified.');
+    }
+    return snapshot.docs.map((row: { id: string; data: () => Record<string, unknown> }) => ({ id: row.id, ...row.data() }));
 }
 
 export async function getPublicTeamCalendarEvents(

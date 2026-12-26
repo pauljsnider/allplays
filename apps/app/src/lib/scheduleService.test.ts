@@ -69,6 +69,7 @@ vi.mock('./adapters/legacyScheduleDb', () => ({
   getPracticeSession: vi.fn(),
   getPracticeSessionByEvent: vi.fn(),
   getPracticeSessions: vi.fn(),
+  getCurrentPracticeSessions: vi.fn(),
   getPublicTeamCalendarEvents: vi.fn(),
   getPlayers: vi.fn(),
   getMyRsvps: vi.fn(),
@@ -258,14 +259,14 @@ vi.mock('./appDataCache', async (importOriginal) => ({
   getParentScheduleSummaryCacheKey: (userId: string) => `app-schedule-summary:${userId}`
 }));
 
-import { addGame, addPractice, broadcastLiveEvent, buildSingleLegacyTournamentGameDocument, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, cancelOccurrence, claimOpenOfficiatingSlot, clearOccurrenceOverride, deleteEvent, deleteGame, deleteSeries, releaseAssignmentClaim, respondToOfficiatingAssignment, updateEvent, updateGame, updateOccurrence, getAssignmentClaims, getDelegatedTeamContext, getGame, getGames, getLiveEvents, getMyRsvps, getOfficialLinkedTeamIds, getPlayers, getPracticeSession, getPracticeSessionByEvent, getPracticeSessions, getPublicTeamCalendarEvents, getRsvpBreakdownByPlayer, getRsvpSummaries, getRsvps, getStaffTeams, getTeam, getTeams, listRideOffersForEvent, postChatMessage, postSharedGameCancellationNotification, submitRsvp, submitRsvpForPlayer, updatePracticeAttendance, getDoc, getDocs } from './adapters/legacyScheduleDb';
+import { addGame, addPractice, broadcastLiveEvent, buildSingleLegacyTournamentGameDocument, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, cancelOccurrence, claimOpenOfficiatingSlot, clearOccurrenceOverride, deleteEvent, deleteGame, deleteSeries, releaseAssignmentClaim, respondToOfficiatingAssignment, updateEvent, updateGame, updateOccurrence, getAssignmentClaims, getDelegatedTeamContext, getGame, getGames, getLiveEvents, getMyRsvps, getOfficialLinkedTeamIds, getPlayers, getPracticeSession, getPracticeSessionByEvent, getPracticeSessions, getCurrentPracticeSessions, getPublicTeamCalendarEvents, getRsvpBreakdownByPlayer, getRsvpSummaries, getRsvps, getStaffTeams, getTeam, getTeams, listRideOffersForEvent, postChatMessage, postSharedGameCancellationNotification, submitRsvp, submitRsvpForPlayer, updatePracticeAttendance, getDoc, getDocs } from './adapters/legacyScheduleDb';
 import { getNativeAuthIdToken } from './authService';
 import { expandRecurrence, fetchAndParseCalendar, getCalendarEventTrackingId, isTeamActive, isTrackedCalendarEvent, mergeAssignmentsWithClaims } from './adapters/legacyScheduleHelpers';
 import { getCachedAppData, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
 import { mapScheduleEventDocument, mapScheduleEventRecord } from './firestore/mappers';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument } from './profileService';
 import { getScheduleTournamentInfo } from './scheduleLogic';
-import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
+import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadTeamUpcomingCount, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
 
 function playerSnapshot(id: string, data: Record<string, unknown> | null) {
   return {
@@ -1204,6 +1205,26 @@ describe('parent schedule child scope', () => {
       diamondProjectionHash: `sha256:${'c'.repeat(64)}`,
       isPublicProjection: false
     });
+  });
+
+  it('retries a partial card calendar and counts only eligible events from current sources', async () => {
+    const team = { id: 'team-1', calendarUrls: ['https://example.test/team.ics'] };
+    vi.mocked(loadProfileDocument).mockResolvedValue({});
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [team], isPartial: false });
+    vi.mocked(getTeam).mockResolvedValue(team);
+    vi.mocked(getCurrentPracticeSessions).mockResolvedValue([]);
+    vi.mocked(getGames).mockResolvedValue([
+      { id: 'upcoming', date: new Date(Date.now() + 3600000) },
+      { id: 'completed', date: new Date(Date.now() + 3600000), status: 'completed' },
+      { id: 'cancelled', date: new Date(Date.now() + 3600000), status: 'cancelled' },
+      { id: 'past', date: new Date(Date.now() - 14400000) }
+    ] as any);
+    vi.mocked(fetchAndParseCalendar).mockRejectedValueOnce(new Error('temporary failure')).mockResolvedValueOnce([]);
+
+    await expect(loadTeamUpcomingCount('team-1', { uid: 'coach-1', roles: ['coach'] } as any)).resolves.toBe(1);
+    expect(getGames).toHaveBeenNthCalledWith(2, 'team-1', { requireCompleteSharedGames: true });
+    expect(getCurrentPracticeSessions).toHaveBeenNthCalledWith(2, 'team-1');
+    expect(fetchAndParseCalendar).toHaveBeenNthCalledWith(2, team.calendarUrls[0], { forceRefresh: true });
   });
 
   it('uses scoped staff discovery and excludes inactive affiliated teams', async () => {
@@ -5970,6 +5991,60 @@ describe('native parent schedule Firestore mapping', () => {
     vi.mocked(getPracticeSessions).mockResolvedValue([] as any);
     vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token' as any);
     vi.mocked(getDoc).mockResolvedValue(playerSnapshot('child-1', { id: 'child-1', name: 'Avery', active: true }) as any);
+  });
+
+  it.each([true, false])('recovers verified card counts only when both shared game queries succeed (%s)', async (complete) => {
+    const teamId = 'team-1';
+    vi.mocked(loadProfileDocument).mockResolvedValue({});
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [{ id: teamId, ownerId: 'coach-1' }], isPartial: false });
+    vi.mocked(getTeam).mockRejectedValue(new Error('offline'));
+    vi.mocked(getCurrentPracticeSessions).mockRejectedValue(new Error('offline'));
+    const date = { timestampValue: new Date(Date.now() + 3600000).toISOString() };
+    const document = (path: string, fields: Record<string, unknown>) => ({
+      name: `projects/allplays-test/databases/(default)/documents/${path}`, fields
+    });
+    const shared = document('tournaments/tourney/sharedGames/shared-1', {
+      date, homeTeamId: { stringValue: teamId }, awayTeamId: { stringValue: 'other-team' }
+    });
+    const membershipFields: string[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const respond = (data: unknown, status = 200) => ({
+        ok: status === 200, status, json: async () => data
+      }) as Response;
+      expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer native-token' }));
+      if (url.endsWith('/teams/team-1')) return respond(document('teams/team-1', { name: { stringValue: 'Bears' } }));
+      if (url.includes('/teams/team-1/games?')) {
+        return url.includes('pageToken=')
+          ? respond({ documents: [document('teams/team-1/games/game-1', { date })] })
+          : respond({
+              documents: [document('teams/team-1/games/mirror', { date, sharedGameId: { stringValue: 'shared-1' } })],
+              nextPageToken: 'more'
+            });
+      }
+      if (url.includes('/teams/team-1/practiceSessions?')) {
+        return respond({ documents: [document('teams/team-1/practiceSessions/practice-1', { date })] });
+      }
+      if (url.endsWith('/documents:runQuery')) {
+        const query = JSON.parse(String(init?.body)).structuredQuery;
+        expect(query.from).toEqual([{ collectionId: 'sharedGames', allDescendants: true }]);
+        const { field, op, value } = query.where.fieldFilter;
+        expect(op).toBe('EQUAL');
+        expect(value).toEqual({ stringValue: teamId });
+        membershipFields.push(field.fieldPath);
+        return field.fieldPath === 'homeTeamId'
+          ? respond([{ document: shared }])
+          : complete ? respond([{ readTime: date.timestampValue }]) : respond({}, 403);
+      }
+      throw new Error(`Unexpected REST request: ${url}`);
+    });
+
+    const count = loadTeamUpcomingCount(teamId, {
+      uid: 'coach-1', email: 'coach@example.test', displayName: 'Coach', roles: ['coach']
+    });
+    if (complete) await expect(count).resolves.toBe(3);
+    else await expect(count).rejects.toThrow();
+    expect(membershipFields.sort()).toEqual(['awayTeamId', 'homeTeamId']);
   });
 
   it('maps a valid Firestore schedule event record through the native fallback path', async () => {
