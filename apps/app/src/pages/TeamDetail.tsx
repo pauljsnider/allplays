@@ -1,3 +1,4 @@
+import { countUpcomingTeamScheduleEvents } from '../lib/teamUpcomingCount';
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
@@ -1282,22 +1283,6 @@ function getNextTeamScheduleEvent(scheduleEvents: ParentScheduleEvent[], teamId:
     .find((event) => isUpcomingTeamDetailEvent(event, now)) || null;
 }
 
-function countUpcomingTeamScheduleEvents(scheduleEvents: ParentScheduleEvent[], teamId: string, now = Date.now()) {
-  const identities = new Set<string>();
-  for (const event of scheduleEvents) {
-    if (
-      event.teamId !== teamId
-      || !event.id
-      || !event.date
-      || event.isCancelled
-      || event.status?.toLowerCase() === 'completed'
-      || event.date.getTime() < now - 3 * 60 * 60 * 1000
-    ) continue;
-    identities.add(`${event.id}:${event.date.getTime()}`);
-  }
-  return identities.size;
-}
-
 function ScheduleTab({
   model,
   auth,
@@ -1610,7 +1595,7 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
       {confirmReminder ? (
         <ConfirmDialog
           title="Send RSVP reminder?"
-          message={`Send an RSVP reminder to ${preview.missingPlayerCount} no-response ${preview.missingPlayerCount === 1 ? 'player' : 'players'}? ${preview.eligibleEmailCount} eligible parent/guardian ${preview.eligibleEmailCount === 1 ? 'email' : 'emails'} will be targeted.`}
+          message={`Send an RSVP reminder to ${preview.missingPlayerCount} no-response ${preview.missingPlayerCount === 1 ? 'player' : 'players'}? Preview: ${preview.eligibleEmailCount} eligible parent/guardian ${preview.eligibleEmailCount === 1 ? 'email' : 'emails'}. This posts to team chat. We check RSVPs and email eligibility again when you send, so the email count can change.${preview.eligibleEmailCount === 0 ? ' Emails may still be sent.' : ''}`}
           confirmLabel="Send reminder"
           onConfirm={() => void sendReminder()}
           onClose={() => setConfirmReminder(false)}

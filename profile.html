@@ -17,27 +17,8 @@
   <meta name="robots" content="noindex,nofollow">
     <link rel="icon" type="image/png" href="img/logo_small.png">
     <title>Profile - ALL PLAYS</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    colors: {
-                        primary: {
-                            50: '#eef2ff',
-                            100: '#e0e7ff',
-                            500: '#6366f1',
-                            600: '#4f46e5',
-                            700: '#4338ca',
-                            800: '#3730a3',
-                            900: '#312e81'
-                        }
-                    }
-                }
-            }
-        }
-    </script>
   <script type="module" src="/js/telemetry.js?v=4"></script>
 </head>
 
@@ -430,8 +411,8 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443396';
-        import { checkAuth, setUserPassword, resendVerificationEmail } from './js/auth.js?v=4433225';
+        import { renderHeader, renderFooter, escapeHtml } from './js/utils.js?v=443398';
+        import { checkAuth, setUserPassword, resendVerificationEmail } from './js/auth.js?v=4433227';
         import {
             getUserProfile,
             updateUserProfile,
@@ -445,9 +426,10 @@
             saveNotificationPreferencesForTeam,
             upsertNotificationDeviceToken,
             deleteLegacyImageUpload
-        } from './js/db.js?v=4433220';
+        } from './js/db.js?v=4433222';
         import { normalizeTeamNotificationPreferences, NOTIFICATION_PREFERENCE_GROUPS } from './js/notification-preferences.js?v=2';
         import { registerPushNotifications } from './js/push-notifications.js?v=1';
+        import { resolveSafeProfilePhotoWriteUrl } from './js/safe-image-url.js?v=1';
         import { buildAppJoinUrl } from './js/join-code.js?v=3';
 
         renderFooter(document.getElementById('footer-container'));
@@ -480,7 +462,8 @@
                     if (profile.photoUrl) {
                         currentPhotoUrl = profile.photoUrl;
                         currentPhotoPath = String(profile.photoPath || '').trim();
-                        displayPhoto(profile.photoUrl);
+                        const safePhotoUrl = resolveSafeProfilePhotoWriteUrl(profile.photoUrl);
+                        if (safePhotoUrl) displayPhoto(safePhotoUrl);
                         document.getElementById('remove-photo-btn').classList.remove('hidden');
                     }
                 } else {
@@ -724,7 +707,14 @@
         }
 
         function displayPhoto(url) {
-            document.getElementById('photo-preview').innerHTML = `<img loading="lazy" decoding="async" src="${url}" class="w-full h-full object-cover">`;
+            const image = document.createElement('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.decoding = 'async';
+            image.className = 'w-full h-full object-cover';
+            image.referrerPolicy = 'no-referrer';
+            image.src = url;
+            document.getElementById('photo-preview').replaceChildren(image);
         }
 
         function displayDefaultAvatar() {
@@ -909,7 +899,7 @@
                     fullName,
                     phone
                 };
-                if (profilePhotoOwnershipLoaded) {
+                if (photoChanged && profilePhotoOwnershipLoaded) {
                     profileUpdate.photoUrl = currentPhotoUrl;
                     profileUpdate.photoPath = currentPhotoPath || null;
                 }

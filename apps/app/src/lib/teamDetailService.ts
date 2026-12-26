@@ -4701,7 +4701,8 @@ async function loadLinkedTeamPlayers(
   user: AuthUser,
   profile: Record<string, unknown>,
   profileKeys: ReadonlySet<string>,
-  snapshotKeys: ReadonlySet<string>
+  snapshotKeys: ReadonlySet<string>,
+  requireCurrent = false
 ) {
   const canonicalKeys = getParentScopeLinkKeys({ parentPlayerKeys: profile.parentPlayerKeys });
   const players = await Promise.all([...new Set([...profileKeys, ...snapshotKeys])].map(async (key) => {
@@ -4721,14 +4722,27 @@ async function loadLinkedTeamPlayers(
         return doc;
       }
     ).catch(onDenied);
+    if (requireCurrent && !player && canonicalKeys.has(key)) throw new Error('Linked roster read is incomplete.');
     if (!isActiveParentPlayer(player) || (!profileKeys.has(key) && !playerListsParent(player, user.uid))) return null;
     return { ...player, id: playerId };
   }));
   return players.filter((player) => player !== null);
 }
 
+/** Fresh, viewer-scoped roster count for the chooser; no private hydration or detail cache. */
+export async function loadTeamRosterCount(teamId: string, user: AuthUser): Promise<number | null> {
+  const { team, players, accessUser, linkedPlayersOnly } = await withTimeout(
+    loadTeamDetailRoster(teamId, user, undefined, true), 'Team card roster', 15000
+  );
+  if (!team || !isTeamActive(team)) return null;
+  const linkedIds = getLinkedPlayerIds(accessUser, teamId, team, players);
+  // A denied collection read with no verified linked players is not an empty roster.
+  if (linkedPlayersOnly && !linkedIds.length) return null;
+  return normalizePlayers(players, linkedIds).length;
+}
+
 async function loadTeamDetailRoster(
-  teamId: string, user: AuthUser | null | undefined, cached?: TeamDetailBaseSnapshot
+  teamId: string, user: AuthUser | null | undefined, cached?: TeamDetailBaseSnapshot, requireCurrent = false
 ): Promise<{ team: any; players: any[]; accessUser: AuthUser | null; linkedPlayersOnly: boolean; recoverySession?: WebAuthSession }> {
   const readRoster = async (reuse?: TeamDetailBaseSnapshot, verifyParentAccess = false) => {
     const [team, players] = await Promise.all([
@@ -4755,8 +4769,8 @@ async function loadTeamDetailRoster(
     const profile = await profileRead;
     const profileKeys = getParentScopeLinkKeys(profile);
     const [teamResult, rosterResult] = await Promise.allSettled([
-      reuse?.team || loadTeamDocument(teamId, verify),
-      reuse?.players || loadTeamPlayers(teamId, verify)
+      reuse?.team || loadTeamDocument(teamId, requireCurrent || verify),
+      reuse?.players || loadTeamPlayers(teamId, requireCurrent || verify)
     ]);
     if (session) requireCurrentTeamSession(session);
     if (teamResult.status === 'rejected') throw teamResult.reason;
@@ -4783,7 +4797,7 @@ async function loadTeamDetailRoster(
       }
       if (!verify || !team || hasFullTeamAccess(user, team)) throw error;
       // Player rules can allow exact reads even though the collection read is denied.
-      players = isTeamActive(team) ? await loadLinkedTeamPlayers(teamId, user, profile, profileKeys, snapshotKeys) : [];
+      players = isTeamActive(team) ? await loadLinkedTeamPlayers(teamId, user, profile, profileKeys, snapshotKeys, requireCurrent) : [];
     }
     if (session) requireCurrentTeamSession(session);
     if (refresh) privilegedTeamPlayersCache.delete(`${teamId}::${user.uid}`);

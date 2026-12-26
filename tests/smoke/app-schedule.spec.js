@@ -46,6 +46,7 @@ function mobilePlayerFilter(page) {
 async function mockScheduleModules(page, options = {}) {
     const gameDate = options.gameDate || '2030-05-28T18:00:00Z';
     const practiceDate = options.practiceDate || '2030-05-29T19:00:00Z';
+    const practiceSeries = options.practiceSeries || null;
     const authRoles = options.isAdmin ? ['parent', 'admin'] : options.isCoach ? ['parent', 'coach'] : ['parent'];
     const scheduleLoadError = options.scheduleLoadError || '';
     const rideshareLoadError = options.rideshareLoadError || '';
@@ -437,7 +438,7 @@ async function mockScheduleModules(page, options = {}) {
                         input: {
                             title: 'Practice',
                             startDate: new Date(${JSON.stringify(practiceDate)}),
-                            endDate: new Date(new Date(${JSON.stringify(practiceDate)}).getTime() + 90 * 60 * 1000),
+                            endDate: ${practiceSeries ? 'new Date("2026-12-25T00:25")' : `new Date(new Date(${JSON.stringify(practiceDate)}).getTime() + 90 * 60 * 1000)`},
                             location: 'Main Gym',
                             notes: '',
                             recurrence: { isRecurring: true, byDays: ['WE'], interval: 1, endType: 'never' }
@@ -602,6 +603,14 @@ async function mockScheduleModules(page, options = {}) {
                             { teamId: 'team-1', teamName: 'Bears', playerId: 'player-2', playerName: 'Sam' }
                         ],
                         events: [
+                            ...(${JSON.stringify(practiceSeries)} || []).map(({ key, end }) => {
+                                const id = 'practice-master__' + key;
+                                return baseEvent({
+                                    id, eventKey: id + '-player-1', type: 'practice', childId: 'player-1', childName: 'Pat',
+                                    title: 'Overnight practice', date: new Date(key + 'T23:55'),
+                                    endDate: new Date(end), isTeamStaff: ${JSON.stringify(staffManageable)}
+                                });
+                            }),
                             baseEvent({ eventKey: 'game-1-player-1', id: 'game-1', childId: 'player-1', childName: 'Pat', date: new Date(${JSON.stringify(gameDate)}), rideshareSummary, status: ${JSON.stringify(gameStatus)}, liveStatus: ${JSON.stringify(gameLiveStatus)}, homeScore: ${JSON.stringify(gameHomeScore)}, awayScore: ${JSON.stringify(gameAwayScore)}, competitionType: ${JSON.stringify(gameCompetitionType)}, tournament: ${JSON.stringify(gameTournament)}, isTeamStaff: ${JSON.stringify(staffManageable)} }),
                             baseEvent({ eventKey: 'game-1-player-2', id: 'game-1', childId: 'player-2', childName: 'Sam', date: new Date(${JSON.stringify(gameDate)}), myRsvp: 'maybe', rideshareSummary, status: ${JSON.stringify(gameStatus)}, liveStatus: ${JSON.stringify(gameLiveStatus)}, homeScore: ${JSON.stringify(gameHomeScore)}, awayScore: ${JSON.stringify(gameAwayScore)}, competitionType: ${JSON.stringify(gameCompetitionType)}, tournament: ${JSON.stringify(gameTournament)}, isTeamStaff: ${JSON.stringify(staffManageable)} }),
                             baseEvent({
@@ -625,7 +634,7 @@ async function mockScheduleModules(page, options = {}) {
                             })
                             ${extraUpcomingEvents ? `,\n                            ${extraUpcomingEvents}` : ''}
                             ${extraPastEvents ? `,\n                            ${extraPastEvents}` : ''}
-                        ]
+                        ].filter((event) => !window.__scheduleCalls.deletions?.some((deleted) => deleted.id === event.id))
                     };
                 }
 
@@ -763,6 +772,13 @@ async function mockScheduleModules(page, options = {}) {
                     return payload;
                 }
 
+                export async function deleteScheduledGameForApp(event, user) {
+                    window.__scheduleCalls.deletions = (window.__scheduleCalls.deletions || []).concat({
+                        teamId: event.teamId, id: event.id, userId: user.uid
+                    });
+                    return { deleted: true, scope: 'game' };
+                }
+
                 export async function cancelScheduledGameForApp(teamId, gameId, user) {
                     window.__scheduleCalls.cancellations = (window.__scheduleCalls.cancellations || []).concat({ teamId, gameId, userId: user?.uid || null });
                     return { status: 'cancelled', isCancelled: true };
@@ -883,7 +899,7 @@ async function mockScheduleModules(page, options = {}) {
 
                 export async function loadStaffPracticeAttendance(event) {
                     window.__scheduleCalls.attendance = (window.__scheduleCalls.attendance || []).concat({ action: 'load', eventId: event?.id || null });
-                    return [];
+                    return { players: [], checkedInCount: 0, rosterSize: 0 };
                 }
 
                 export async function saveStaffPracticeAttendance(event, user, attendance) {
@@ -1542,6 +1558,34 @@ test('calendar day selection opens a visible event picker for multiple events', 
     await expect(page).toHaveURL(/#\/schedule\/team-1\/practice-1\?childId=player-1&section=game$/);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
+
+for (const scope of ['family', 'staff']) {
+    for (const width of [390, 1440]) {
+        test(`schedule deletion refreshes both child rows in ${scope} at ${width}px`, async ({ page, baseURL }) => {
+            await page.setViewportSize({ width, height: 950 });
+            await mockScheduleModules(page, { isCoach: true, staffManageable: true });
+            await page.goto(appUrl(baseURL, `/schedule?scope=${scope}`), { waitUntil: 'domcontentloaded' });
+
+            const remove = page.getByRole('button', { name: 'Delete game', exact: true });
+            await expect(remove.first()).toBeVisible({ timeout: 15000 });
+            expect(await remove.first().evaluate((button) => button.closest('a'))).toBeNull();
+            await remove.first().click();
+            const confirm = page.getByRole('dialog', { name: 'Delete this game?' });
+            await expect(confirm).toContainText('Bears');
+            await confirm.getByRole('button', { name: 'Keep it' }).click();
+            expect(await page.evaluate(() => window.__scheduleCalls.deletions)).toBeUndefined();
+
+            await remove.first().click();
+            await confirm.getByRole('button', { name: 'Delete game permanently' }).click();
+            await expect(remove).toHaveCount(0);
+            await expect(page.getByRole('link').filter({ hasText: 'Falcons' })).toHaveCount(0);
+            await expect(page).toHaveURL(new RegExp(`scope=${scope}`));
+            expect(await page.evaluate(() => window.__scheduleCalls.deletions)).toEqual([
+                { teamId: 'team-1', id: 'game-1', userId: 'user-1' }
+            ]);
+        });
+    }
+}
 
 test('web schedule desktop layout stays dense and keeps schedule workflows visible', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -2520,22 +2564,115 @@ test('foul tracker retains earlier fouls and bonus after twenty newer plays', as
     expect(errors).toEqual([]);
 });
 
-test('failed schedule refresh removes a former player but keeps the linked sibling', async ({ page, baseURL }) => {
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.setViewportSize({ width: 390, height: 844 });
-    await mockScheduleModules(page);
-    await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
-    await expect.poll(() => page.evaluate(() => window.__scheduleCalls?.loads)).toBe(1);
-    expect(errors).toEqual([]);
-    const cards = page.getByRole('link');
-    await expect(cards.filter({ hasText: 'Pat' }).first()).toBeVisible();
-    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
-    await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
-    await page.getByRole('button', { name: 'Refresh schedule' }).click();
-    await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
-    expect(errors).toEqual([]);
-    await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
-    await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
-    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+for (const trigger of ['manual refresh', 'tab return']) {
+    test(`failed schedule refresh removes a former player but keeps the linked sibling on ${trigger}`, async ({ page, baseURL }) => {
+        const errors = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await mockScheduleModules(page);
+        await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
+
+        // Use rendered data for readiness: foregrounding the page can start another valid read.
+        const cards = page.getByRole('link');
+        await waitForScheduleRoute(page, cards.filter({ hasText: 'Pat' }).first());
+        await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+        expect(errors).toEqual([]);
+
+        if (trigger === 'tab return') {
+            // Model a quick tab switch without depending on the runner's window focus.
+            await page.evaluate(() => {
+                Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+                document.dispatchEvent(new Event('visibilitychange'));
+                window.__scheduleCalls.revokedPlayer = 'player-1';
+                Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+                document.dispatchEvent(new Event('visibilitychange'));
+                delete document.visibilityState;
+            });
+        } else {
+            await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
+            await page.getByRole('button', { name: 'Refresh schedule' }).click();
+        }
+
+        await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
+        expect(errors).toEqual([]);
+        await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
+        await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
+        await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+    });
+}
+
+test.describe('app weekly practices in Chicago', () => {
+    test.beforeEach(async ({ page, baseURL }) => {
+        await installVisualNetworkGuard(page, appUrl(baseURL, '/schedule'));
+    });
+    test.use({ timezoneId: 'America/Chicago' });
+    const series = [
+        { key: '2026-12-24', end: '2026-12-25T00:25' },
+        { key: '2026-12-31', end: '2027-01-01T00:25' },
+        { key: '2027-01-07', end: '2027-01-08T00:25' }
+    ];
+
+    test('defaults repeat to the selected local weekday and submits it with a count', async ({ page, baseURL }) => {
+        await page.clock.setFixedTime(new Date('2026-12-20T12:00-06:00'));
+        await mockScheduleModules(page, { isCoach: true, staffManageable: true });
+        await page.goto(appUrl(baseURL, '/schedule?scope=staff'));
+        await page.getByRole('button', { name: /Manage schedule/ }).click();
+        const form = page.getByRole('region', { name: 'Create practice' });
+        await form.getByLabel('Repeat weekly').check();
+        const starts = form.getByLabel('Starts', { exact: true });
+        for (const { key } of series) {
+            await starts.fill(key + 'T23:55');
+            await expect(form.getByRole('checkbox', { checked: true })).toHaveCount(2);
+            await expect(form.getByRole('checkbox', { name: 'Thu' })).toBeChecked();
+        }
+        await starts.fill('2026-12-24T23:55');
+        await form.locator('input[type=datetime-local]').nth(1).fill(series[0].end);
+        await form.getByRole('combobox', { name: 'Ends' }).selectOption('count');
+        await form.getByLabel('Count', { exact: true }).fill('3');
+        await form.getByRole('button', { name: 'Create practice' }).click();
+        await expect(form.getByLabel('Repeat weekly')).not.toBeChecked();
+        const calls = await page.evaluate(() => window.__scheduleCalls.practiceCreates);
+        expect(calls).toHaveLength(1);
+        expect(calls[0].form.recurrence).toMatchObject({ byDays: ['TH'], countValue: 3 });
+    });
+
+    for (const [width, clock] of [[390, '2026-12-24T23:59'], [1280, '2026-12-25T00:01']]) {
+        test(`keeps instance and series end dates separate at ${width}px`, async ({ page, baseURL }) => {
+            await page.setViewportSize({ width, height: 844 });
+            await page.clock.setFixedTime(new Date(clock + '-06:00'));
+            await mockScheduleModules(page, { isCoach: true, staffManageable: true, practiceSeries: series, practiceDate: '2026-12-24T23:55' });
+            for (const { key, end } of series) {
+                const eventId = 'practice-master__' + key;
+                await page.goto(appUrl(baseURL, `/schedule/team-1/${eventId}?childId=player-1&section=more`));
+                await page.locator('aside').getByRole('button', { name: 'More', exact: true }).click();
+                const editor = page.getByRole('region', { name: 'Edit practice schedule' });
+                await editor.getByRole('button', { name: 'Edit practice' }).click();
+                const ends = editor.getByLabel('Ends', { exact: true }).and(editor.locator('input'));
+                await expect(ends).toHaveValue(end);
+                await editor.getByRole('button', { name: 'Entire series' }).click();
+                await expect(ends).toHaveValue(series[0].end);
+                await expect(editor.getByRole('checkbox', { name: 'Wed' })).toBeChecked();
+                await expect(editor.getByRole('checkbox', { name: 'Thu' })).not.toBeChecked();
+                await editor.getByRole('button', { name: 'This occurrence' }).click();
+                await expect(ends).toHaveValue(end);
+                if (key === '2026-12-31') {
+                    await editor.getByLabel('Starts', { exact: true }).fill(key + 'T23:15');
+                    await ends.fill(key + 'T23:45');
+                    await editor.getByRole('button', { name: 'Save practice' }).click();
+                    await expect.poll(() => page.evaluate(() => window.__scheduleCalls.practiceUpdates?.map(call => call.options))).toEqual([
+                        expect.objectContaining({ eventId, scope: 'occurrence' })
+                    ]);
+                }
+            }
+        });
+    }
+
+    test('does not offer practice editing to a read-only viewer', async ({ page, baseURL }) => {
+        await page.clock.setFixedTime(new Date('2026-12-25T00:01-06:00'));
+        await mockScheduleModules(page, { practiceSeries: series });
+        await page.goto(appUrl(baseURL, '/schedule/team-1/practice-master__2026-12-31?childId=player-1&section=more'));
+        await waitForScheduleRoute(page, page.locator('.event-summary-card'));
+        await page.locator('aside').getByRole('button', { name: 'More', exact: true }).click();
+        await expect(page.getByRole('region', { name: 'Edit practice schedule' })).toHaveCount(0);
+    });
 });

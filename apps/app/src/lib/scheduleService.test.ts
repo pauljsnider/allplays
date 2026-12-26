@@ -69,6 +69,7 @@ vi.mock('./adapters/legacyScheduleDb', () => ({
   getPracticeSession: vi.fn(),
   getPracticeSessionByEvent: vi.fn(),
   getPracticeSessions: vi.fn(),
+  getCurrentPracticeSessions: vi.fn(),
   getPublicTeamCalendarEvents: vi.fn(),
   getPlayers: vi.fn(),
   getMyRsvps: vi.fn(),
@@ -103,6 +104,10 @@ vi.mock('./adapters/legacyScheduleDb', () => ({
       tournament
     }))),
   clearOccurrenceOverride: vi.fn(),
+  cancelOccurrence: vi.fn(),
+  deleteEvent: vi.fn(),
+  deleteGame: vi.fn(),
+  deleteSeries: vi.fn(),
   createRideOffer: vi.fn(),
   claimAssignmentSlot: vi.fn(),
   respondToOfficiatingAssignment: vi.fn(),
@@ -254,14 +259,14 @@ vi.mock('./appDataCache', async (importOriginal) => ({
   getParentScheduleSummaryCacheKey: (userId: string) => `app-schedule-summary:${userId}`
 }));
 
-import { addGame, addPractice, broadcastLiveEvent, buildSingleLegacyTournamentGameDocument, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, claimOpenOfficiatingSlot, clearOccurrenceOverride, releaseAssignmentClaim, respondToOfficiatingAssignment, updateEvent, updateGame, updateOccurrence, getAssignmentClaims, getDelegatedTeamContext, getGame, getGames, getLiveEvents, getMyRsvps, getOfficialLinkedTeamIds, getPlayers, getPracticeSession, getPracticeSessionByEvent, getPracticeSessions, getPublicTeamCalendarEvents, getRsvpBreakdownByPlayer, getRsvpSummaries, getRsvps, getStaffTeams, getTeam, getTeams, listRideOffersForEvent, postChatMessage, postSharedGameCancellationNotification, submitRsvp, submitRsvpForPlayer, updatePracticeAttendance, getDoc, getDocs } from './adapters/legacyScheduleDb';
+import { addGame, addPractice, broadcastLiveEvent, buildSingleLegacyTournamentGameDocument, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, cancelOccurrence, claimOpenOfficiatingSlot, clearOccurrenceOverride, deleteEvent, deleteGame, deleteSeries, releaseAssignmentClaim, respondToOfficiatingAssignment, updateEvent, updateGame, updateOccurrence, getAssignmentClaims, getDelegatedTeamContext, getGame, getGames, getLiveEvents, getMyRsvps, getOfficialLinkedTeamIds, getPlayers, getPracticeSession, getPracticeSessionByEvent, getPracticeSessions, getCurrentPracticeSessions, getPublicTeamCalendarEvents, getRsvpBreakdownByPlayer, getRsvpSummaries, getRsvps, getStaffTeams, getTeam, getTeams, listRideOffersForEvent, postChatMessage, postSharedGameCancellationNotification, submitRsvp, submitRsvpForPlayer, updatePracticeAttendance, getDoc, getDocs } from './adapters/legacyScheduleDb';
 import { getNativeAuthIdToken } from './authService';
 import { expandRecurrence, fetchAndParseCalendar, getCalendarEventTrackingId, isTeamActive, isTrackedCalendarEvent, mergeAssignmentsWithClaims } from './adapters/legacyScheduleHelpers';
 import { getCachedAppData, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
 import { mapScheduleEventDocument, mapScheduleEventRecord } from './firestore/mappers';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument } from './profileService';
 import { getScheduleTournamentInfo } from './scheduleLogic';
-import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
+import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadTeamUpcomingCount, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
 
 function playerSnapshot(id: string, data: Record<string, unknown> | null) {
   return {
@@ -1200,6 +1205,26 @@ describe('parent schedule child scope', () => {
       diamondProjectionHash: `sha256:${'c'.repeat(64)}`,
       isPublicProjection: false
     });
+  });
+
+  it('retries a partial card calendar and counts only eligible events from current sources', async () => {
+    const team = { id: 'team-1', calendarUrls: ['https://example.test/team.ics'] };
+    vi.mocked(loadProfileDocument).mockResolvedValue({});
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [team], isPartial: false });
+    vi.mocked(getTeam).mockResolvedValue(team);
+    vi.mocked(getCurrentPracticeSessions).mockResolvedValue([]);
+    vi.mocked(getGames).mockResolvedValue([
+      { id: 'upcoming', date: new Date(Date.now() + 3600000) },
+      { id: 'completed', date: new Date(Date.now() + 3600000), status: 'completed' },
+      { id: 'cancelled', date: new Date(Date.now() + 3600000), status: 'cancelled' },
+      { id: 'past', date: new Date(Date.now() - 14400000) }
+    ] as any);
+    vi.mocked(fetchAndParseCalendar).mockRejectedValueOnce(new Error('temporary failure')).mockResolvedValueOnce([]);
+
+    await expect(loadTeamUpcomingCount('team-1', { uid: 'coach-1', roles: ['coach'] } as any)).resolves.toBe(1);
+    expect(getGames).toHaveBeenNthCalledWith(2, 'team-1', { requireCompleteSharedGames: true });
+    expect(getCurrentPracticeSessions).toHaveBeenNthCalledWith(2, 'team-1');
+    expect(fetchAndParseCalendar).toHaveBeenNthCalledWith(2, team.calendarUrls[0], { forceRefresh: true });
   });
 
   it('uses scoped staff discovery and excludes inactive affiliated teams', async () => {
@@ -5968,6 +5993,60 @@ describe('native parent schedule Firestore mapping', () => {
     vi.mocked(getDoc).mockResolvedValue(playerSnapshot('child-1', { id: 'child-1', name: 'Avery', active: true }) as any);
   });
 
+  it.each([true, false])('recovers verified card counts only when both shared game queries succeed (%s)', async (complete) => {
+    const teamId = 'team-1';
+    vi.mocked(loadProfileDocument).mockResolvedValue({});
+    vi.mocked(getStaffTeams).mockResolvedValue({ teams: [{ id: teamId, ownerId: 'coach-1' }], isPartial: false });
+    vi.mocked(getTeam).mockRejectedValue(new Error('offline'));
+    vi.mocked(getCurrentPracticeSessions).mockRejectedValue(new Error('offline'));
+    const date = { timestampValue: new Date(Date.now() + 3600000).toISOString() };
+    const document = (path: string, fields: Record<string, unknown>) => ({
+      name: `projects/allplays-test/databases/(default)/documents/${path}`, fields
+    });
+    const shared = document('tournaments/tourney/sharedGames/shared-1', {
+      date, homeTeamId: { stringValue: teamId }, awayTeamId: { stringValue: 'other-team' }
+    });
+    const membershipFields: string[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const respond = (data: unknown, status = 200) => ({
+        ok: status === 200, status, json: async () => data
+      }) as Response;
+      expect(init?.headers).toEqual(expect.objectContaining({ Authorization: 'Bearer native-token' }));
+      if (url.endsWith('/teams/team-1')) return respond(document('teams/team-1', { name: { stringValue: 'Bears' } }));
+      if (url.includes('/teams/team-1/games?')) {
+        return url.includes('pageToken=')
+          ? respond({ documents: [document('teams/team-1/games/game-1', { date })] })
+          : respond({
+              documents: [document('teams/team-1/games/mirror', { date, sharedGameId: { stringValue: 'shared-1' } })],
+              nextPageToken: 'more'
+            });
+      }
+      if (url.includes('/teams/team-1/practiceSessions?')) {
+        return respond({ documents: [document('teams/team-1/practiceSessions/practice-1', { date })] });
+      }
+      if (url.endsWith('/documents:runQuery')) {
+        const query = JSON.parse(String(init?.body)).structuredQuery;
+        expect(query.from).toEqual([{ collectionId: 'sharedGames', allDescendants: true }]);
+        const { field, op, value } = query.where.fieldFilter;
+        expect(op).toBe('EQUAL');
+        expect(value).toEqual({ stringValue: teamId });
+        membershipFields.push(field.fieldPath);
+        return field.fieldPath === 'homeTeamId'
+          ? respond([{ document: shared }])
+          : complete ? respond([{ readTime: date.timestampValue }]) : respond({}, 403);
+      }
+      throw new Error(`Unexpected REST request: ${url}`);
+    });
+
+    const count = loadTeamUpcomingCount(teamId, {
+      uid: 'coach-1', email: 'coach@example.test', displayName: 'Coach', roles: ['coach']
+    });
+    if (complete) await expect(count).resolves.toBe(3);
+    else await expect(count).rejects.toThrow();
+    expect(membershipFields.sort()).toEqual(['awayTeamId', 'homeTeamId']);
+  });
+
   it('maps a valid Firestore schedule event record through the native fallback path', async () => {
     vi.mocked(globalThis.fetch).mockResolvedValue({
       ok: true,
@@ -7512,6 +7591,55 @@ describe('team schedule game windowing (#2034)', () => {
     ]));
   });
 
+  it.each(['overnight', 'legacy overnight', 'same day', 'no calculated end'])(
+    'maps the occurrence end in schedule list and detail: %s',
+    async (mode) => {
+      vi.setSystemTime(new Date(2026, 11, 25, 0, 1));
+      const expandMock = vi.mocked(expandRecurrence);
+      const previousExpand = expandMock.getMockImplementation();
+      const { expandRecurrence: actualExpandRecurrence } = await import('../../../../js/utils.js');
+      expandMock.mockImplementation(actualExpandRecurrence);
+      const overnight = mode !== 'same day';
+      const master = {
+        id: 'practice-master',
+        type: 'practice',
+        isSeriesMaster: true,
+        recurrence: { freq: 'weekly', byDays: ['TH'], count: 3 },
+        date: new Date(2026, 11, 24, 23, 55),
+        endDate: overnight ? new Date(2026, 11, 25, 0, 25) : new Date(2026, 11, 24, 23, 59),
+        end: new Date(2026, 11, 25, 1),
+        startTime: '23:55',
+        endTime: mode === 'no calculated end' ? undefined : overnight ? '00:25' : '23:59',
+        endDayOffset: mode === 'legacy overnight' ? undefined : Number(overnight),
+        overrides: mode === 'overnight' ? {
+          '2026-12-31': { startTime: '23:15', endTime: '23:45', endDayOffset: 0 }
+        } : {}
+      };
+      vi.mocked(getGames).mockResolvedValue([master] as any);
+      const previousGetGame = vi.mocked(getGame).getMockImplementation();
+      vi.mocked(getGame).mockImplementation(async (_teamId, id) => id === master.id ? master as any : null);
+      const options = { hydrateDetails: false, expandStaffPlayers: false };
+      try {
+        const { events } = await loadParentSchedule(parentUser, options);
+        for (const [month, day, key] of [[11, 24, '2026-12-24'], [11, 31, '2026-12-31'], [12, 7, '2027-01-07']] as const) {
+          const eventId = `practice-master__${key}`;
+          const expected = mode === 'no calculated end' ? master.endDate
+            : mode === 'overnight' && day === 31 ? new Date(2026, month, day, 23, 45)
+              : overnight ? new Date(2026, month, day + 1, 0, 25) : new Date(2026, month, day, 23, 59);
+          const detail = await loadParentScheduleEventDetail(parentUser, { ...options, teamId: 'team-1', eventId });
+          expect.soft(events.find((event) => event.id === eventId)?.endDate).toEqual(expected);
+          expect.soft(detail.events[0]?.endDate).toEqual(expected);
+        }
+      } finally {
+        if (previousExpand) expandMock.mockImplementation(previousExpand);
+        else expandMock.mockReset();
+        if (previousGetGame) vi.mocked(getGame).mockImplementation(previousGetGame);
+        else vi.mocked(getGame).mockReset();
+        vi.useRealTimers();
+      }
+    }
+  );
+
   it('preserves recurrence exception fields when mapping legacy recurring practice masters', () => {
     const mapped = mapScheduleEventRecord({
       id: 'practice-master',
@@ -8653,6 +8781,159 @@ describe('cancelScheduledGameForApp', () => {
       gameId: 'game-1',
       counterpartTeamId: 'team-2'
     }));
+  });
+});
+
+describe('deleteScheduledGameForApp / deleteScheduledPracticeForApp / deleteScheduledPracticeSeriesForApp', () => {
+  const user = { uid: 'coach-1', displayName: 'Coach', email: 'coach@example.com', roles: [] } as any;
+  const game = {
+    teamId: 'team-1',
+    id: 'game-1',
+    type: 'game',
+    isDbGame: true,
+    isCancelled: true,
+    isTeamAdmin: true,
+    canUpdateScore: false,
+    opponent: 'Wolves',
+    date: new Date('2026-06-04T18:00:00.000Z')
+  } as any;
+  const practice = {
+    teamId: 'team-1',
+    id: 'practice-1',
+    type: 'practice',
+    isDbGame: true,
+    isCancelled: false,
+    isTeamAdmin: true,
+    date: new Date('2026-06-04T18:00:00.000Z')
+  } as any;
+
+  beforeEach(() => {
+    (globalThis as any).window = { location: { protocol: 'https:' }, setTimeout, clearTimeout } as any;
+    vi.clearAllMocks();
+    capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+  });
+
+  it('hard-deletes a game through legacy deleteGame instead of marking it cancelled', async () => {
+    const result = await deleteScheduledGameForApp(game, user);
+
+    expect(result).toEqual({ deleted: true, scope: 'game' });
+    expect(vi.mocked(deleteGame)).toHaveBeenCalledWith('team-1', 'game-1');
+    expect(vi.mocked(updateGame)).not.toHaveBeenCalled();
+  });
+
+  it('rejects a scorekeeper without team admin rights', async () => {
+    await expect(deleteScheduledGameForApp({ ...game, isTeamAdmin: false, canUpdateScore: true }, user))
+      .rejects.toThrow('Team owner or admin access');
+    expect(vi.mocked(deleteGame)).not.toHaveBeenCalled();
+  });
+
+  it('requires team admin for a Diamond game delete', async () => {
+    await expect(deleteScheduledGameForApp({ ...game, trackingEngine: 'diamond-v2', isTeamAdmin: false }, user))
+      .rejects.toThrow('Team owner or admin access');
+    expect(vi.mocked(deleteGame)).not.toHaveBeenCalled();
+  });
+
+  it('hard-deletes a one-off practice through legacy deleteEvent', async () => {
+    vi.mocked(getGame).mockResolvedValueOnce({ type: 'practice' });
+    const result = await deleteScheduledPracticeForApp(practice, user);
+
+    expect(result).toEqual({ deleted: true, scope: 'practice' });
+    expect(vi.mocked(deleteEvent)).toHaveBeenCalledWith('team-1', 'practice-1');
+  });
+
+  it('rejects a practice delete when the caller is not a team admin', async () => {
+    await expect(deleteScheduledPracticeForApp({ ...practice, isTeamAdmin: false }, user))
+      .rejects.toThrow('Team owner or admin access');
+    expect(vi.mocked(deleteEvent)).not.toHaveBeenCalled();
+  });
+
+  it('refuses to delete a recurring occurrence as a one-off practice', async () => {
+    await expect(deleteScheduledPracticeForApp({ ...practice, id: 'series-1__2026-06-04' }, user))
+      .rejects.toThrow('recurring practice occurrence');
+    expect(vi.mocked(deleteEvent)).not.toHaveBeenCalled();
+  });
+
+  it('deletes a whole recurring series through legacy deleteSeries using the master id', async () => {
+    vi.mocked(getGame).mockResolvedValueOnce({ type: 'practice', isSeriesMaster: true, recurrence: { freq: 'weekly' } });
+    const result = await deleteScheduledPracticeSeriesForApp(
+      { ...practice, id: 'series-1__2026-06-04' },
+      user
+    );
+
+    expect(result).toEqual({ deleted: true, scope: 'practice-series' });
+    expect(vi.mocked(deleteSeries)).toHaveBeenCalledWith('team-1', 'series-1');
+  });
+
+  it('rejects a series delete without an occurrence and checks the derived master', async () => {
+    await expect(deleteScheduledPracticeSeriesForApp(practice, user)).rejects.toThrow('occurrence is required');
+    vi.mocked(getGame).mockResolvedValueOnce({ type: 'practice' });
+    await expect(deleteScheduledPracticeSeriesForApp({ ...practice, id: 'unrelated__2026-06-04' }, user))
+      .rejects.toThrow('Practice series master not found');
+    expect(deleteSeries).not.toHaveBeenCalled();
+  });
+
+  it('does not delete a master as a one-off practice', async () => {
+    vi.mocked(getGame).mockResolvedValueOnce({ type: 'practice', isSeriesMaster: true });
+    await expect(deleteScheduledPracticeForApp(practice, user)).rejects.toThrow('one-off');
+    expect(deleteEvent).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { isImported: true }, { isDbGame: false }, { sourceType: 'practice-session' },
+    { id: 'shared_foo' }, { id: 'shared::foo' }, { id: 'sharedh_foo' },
+    { teamId: '' }, { id: '' }, { id: 'foo/bar' }, { type: 'other' }
+  ])('rejects an unsupported row (%j)', async (overrides) => {
+    await expect(deleteScheduledGameForApp({ ...game, ...overrides }, user)).rejects.toThrow('cannot be deleted');
+    expect(deleteGame).not.toHaveBeenCalled();
+  });
+
+  it('rejects signed-out writes', async () => {
+    await expect(deleteScheduledGameForApp(game, { ...user, uid: '' })).rejects.toThrow('Sign in');
+    expect(deleteGame).not.toHaveBeenCalled();
+  });
+
+  it('excludes one verified date without deleting the series or session', async () => {
+    vi.mocked(getGame).mockResolvedValueOnce({ type: 'practice', isSeriesMaster: true, recurrence: {} });
+    const occurrence = { ...practice, id: 'series-1__2026-06-04', practiceSessionId: 'session-1' };
+    await expect(removeScheduledPracticeDateForApp(occurrence, user)).resolves.toEqual({ deleted: true, scope: 'practice-occurrence' });
+    expect(cancelOccurrence).toHaveBeenCalledExactlyOnceWith('team-1', 'series-1', '2026-06-04');
+    expect(deleteSeries).not.toHaveBeenCalled();
+    expect(deleteEvent).not.toHaveBeenCalled();
+    expect(invalidateCachedAppData).toHaveBeenCalledWith(expect.stringContaining(occurrence.id));
+    await expect(removeScheduledPracticeDateForApp({ ...occurrence, isCancelled: true }, user)).rejects.toThrow('active recurring');
+    expect(cancelOccurrence).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['both deletes succeed', 200, 200],
+    ['counterpart denied', 200, 403],
+    ['source denied', 403, null]
+  ])('makes no duplicate write on native: %s', async (_label, sourceStatus, mirrorStatus) => {
+    capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ name: 'projects/allplays-test/databases/(default)/documents/teams/team-1/games/game-1', fields: {
+        sharedScheduleId: { stringValue: 'shared_team-1_game-1' },
+        sharedScheduleOpponentTeamId: { stringValue: 'team-2' },
+        sharedScheduleOpponentGameId: { stringValue: 'game-2' }
+      } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response('{}', { status: sourceStatus }));
+    if (mirrorStatus) fetchMock.mockResolvedValueOnce(new Response('{}', { status: mirrorStatus }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const result = deleteScheduledGameForApp(game, user);
+      if (sourceStatus === 200) await expect(result).resolves.toEqual({ deleted: true, scope: 'game' });
+      else await expect(result).rejects.toMatchObject({ status: 403 });
+      expect(fetchMock.mock.calls.map(([url, init]) => [url.split('/documents/')[1], init.method])).toEqual([
+        ['teams/team-1/games/game-1', undefined],
+        ['teams/team-1/games/game-1', 'DELETE'],
+        ...(mirrorStatus ? [['teams/team-2/games/game-2', 'DELETE']] : [])
+      ]);
+      expect(deleteGame).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+    }
   });
 });
 
