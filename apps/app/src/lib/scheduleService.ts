@@ -3711,13 +3711,8 @@ async function loadParentScheduleScopeAttempt(
   if (retry && childResult.isPartial && !childResult.children.length) {
     return loadParentScheduleScopeAttempt(user, options, false);
   }
-  if (!staffTeamResult.isPartial && !childResult.isPartial
-    && getAppDataCacheInvalidationToken(scopeCacheKey) === scopeToken) {
-    const bootstrapKey = getTeamsSummaryBootstrapCacheKey(user.uid);
-    const bootstrap = getCachedAppData<{ scheduleScope: ParentScheduleScope }>(bootstrapKey);
-    if (bootstrap && parentLinkMembershipKey(bootstrap.scheduleScope.children) !== parentLinkMembershipKey(childResult.children)) {
-      invalidateTeamsSummaryBootstrap(user);
-    }
+  if (!staffTeamResult.isPartial && !childResult.isPartial) {
+    invalidateTeamsBootstrapIfParentLinksChanged(user, childResult.children, scopeToken);
   }
   return {
     profile: profile as Record<string, unknown>,
@@ -3764,6 +3759,18 @@ function staffMembershipKey(ids: unknown[]) {
 
 function parentLinkMembershipKey(children: ParentScheduleChild[]) {
   return JSON.stringify([...new Set(children.map(({ teamId, playerId }) => JSON.stringify([teamId, playerId])))].sort());
+}
+
+function invalidateTeamsBootstrapIfParentLinksChanged(
+  user: AuthUser,
+  children: ParentScheduleChild[],
+  scopeToken: string
+) {
+  if (getAppDataCacheInvalidationToken(getParentScheduleScopeCacheKey(user.uid)) !== scopeToken) return;
+  const bootstrap = getCachedAppData<{ scheduleScope: ParentScheduleScope }>(getTeamsSummaryBootstrapCacheKey(user.uid));
+  if (bootstrap && parentLinkMembershipKey(bootstrap.scheduleScope.children) !== parentLinkMembershipKey(children)) {
+    invalidateTeamsSummaryBootstrap(user);
+  }
 }
 
 function invalidateTeamsSummaryBootstrap(user: AuthUser) {
@@ -5698,6 +5705,7 @@ async function buildParentScheduleTeamChildren(
     staffTeams,
     delegatedTeamContexts,
     targetAccessVerified,
+    staffTeamsPartial: staffTeamResult.isPartial,
     isParentScopePartial: options.requireCurrentSources
       ? childResult.isPartial
       : !(targetTeamId && targetAccessVerified) && (childResult.isPartial || staffTeamResult.isPartial)
@@ -5994,6 +6002,7 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
   const scheduleRangeByTeam = options.scheduleRangeByTeam || null;
 
   try {
+    const scopeToken = getAppDataCacheInvalidationToken(getParentScheduleScopeCacheKey(user.uid));
     const explicitParentScope = options.parentScope
       && options.parentScope.isPartial !== true
       && options.parentScope.staffTeamsPartial !== true
@@ -6006,7 +6015,7 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
       : options.nativeProfileLoader
         ? await options.nativeProfileLoader()
         : await loadProfileDocument(user.uid, { verifyParentAccess: true });
-    const { children, byTeam, staffTeams, isParentScopePartial, targetAccessVerified } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
+    const { children, byTeam, staffTeams, isParentScopePartial, staffTeamsPartial, targetAccessVerified } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       ...options,
       expandStaffPlayers,
       parentScope: reusableParentScope
@@ -6017,6 +6026,10 @@ export async function loadParentSchedule(user: AuthUser | null, options: ParentS
         logScheduleWarning('Parent schedule partial callback failed.', 'parent-schedule-partial-callback', error);
       }
     } : undefined);
+    // Only a complete live account-wide read can supersede the cached My Teams scope.
+    if (!canReuseParentScope && !compactString(options.targetTeamId) && !isParentScopePartial && !staffTeamsPartial) {
+      invalidateTeamsBootstrapIfParentLinksChanged(user, children, scopeToken);
+    }
     if (options.targetTeamId && !targetAccessVerified) {
       throw new Error('The requested team schedule could not be verified. Retry before showing events.');
     }
