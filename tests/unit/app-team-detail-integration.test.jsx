@@ -814,7 +814,11 @@ describe('React app TeamDetail page', () => {
         expect(hrefs(container)).toContain('/schedule/team-1/game-final');
     });
 
-    it('loads RSVP reminder previews only when a manager opens a specific schedule row action', async () => {
+    it.each([
+        [0, '0 eligible parent/guardian emails.'],
+        [1, '1 eligible parent/guardian email.'],
+        [4, '4 eligible parent/guardian emails.']
+    ])('loads RSVP reminder previews only when a manager opens a specific schedule row action (preview count: %i)', async (previewCount, previewCopy) => {
         const managerAuth = {
             ...auth,
             user: { uid: 'coach-1', email: 'coach@example.com', displayName: 'Coach', roles: ['coach'] },
@@ -834,8 +838,8 @@ describe('React app TeamDetail page', () => {
         scheduleServiceMocks.loadParentSchedule.mockResolvedValue(scheduleResultForModel(managerModel));
         scheduleServiceMocks.loadPreview.mockResolvedValueOnce({
             missingPlayerCount: 3,
-            eligibleEmailCount: 4,
-            eligibleEmails: ['one@example.test', 'two@example.test', 'three@example.test', 'four@example.test'],
+            eligibleEmailCount: previewCount,
+            eligibleEmails: Array.from({ length: previewCount }, (_, index) => `guardian-${index}@example.test`),
             players: []
         });
         scheduleServiceMocks.sendStaffRsvpReminder.mockResolvedValueOnce({
@@ -871,6 +875,13 @@ describe('React app TeamDetail page', () => {
 
         const dialog = container.querySelector('[role="dialog"]');
         expect(dialog?.textContent).toContain('Send an RSVP reminder to 3 no-response players?');
+        expect(dialog?.textContent).toContain(`Preview: ${previewCopy}`);
+        expect(dialog?.textContent).toContain('This posts to team chat. We check RSVPs and email eligibility again when you send, so the email count can change.');
+        if (previewCount === 0) {
+            expect(dialog?.textContent).toContain('Emails may still be sent.');
+        } else {
+            expect(dialog?.textContent).not.toContain('Emails may still be sent.');
+        }
         expect(scheduleServiceMocks.sendStaffRsvpReminder).not.toHaveBeenCalled();
         await clickButton(dialog, 'Send reminder');
 

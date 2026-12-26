@@ -1610,7 +1610,7 @@ function TeamEventReminderAction({ event, model, auth, reminderPreviewLoader }: 
       {confirmReminder ? (
         <ConfirmDialog
           title="Send RSVP reminder?"
-          message={`Send an RSVP reminder to ${preview.missingPlayerCount} no-response ${preview.missingPlayerCount === 1 ? 'player' : 'players'}? ${preview.eligibleEmailCount} eligible parent/guardian ${preview.eligibleEmailCount === 1 ? 'email' : 'emails'} will be targeted.`}
+          message={`Send an RSVP reminder to ${preview.missingPlayerCount} no-response ${preview.missingPlayerCount === 1 ? 'player' : 'players'}? Preview: ${preview.eligibleEmailCount} eligible parent/guardian ${preview.eligibleEmailCount === 1 ? 'email' : 'emails'}. This posts to team chat. We check RSVPs and email eligibility again when you send, so the email count can change.${preview.eligibleEmailCount === 0 ? ' Emails may still be sent.' : ''}`}
           confirmLabel="Send reminder"
           onConfirm={() => void sendReminder()}
           onClose={() => setConfirmReminder(false)}
