@@ -4300,6 +4300,16 @@ function getScheduleSourceLabel(game: any) {
   return 'ALL PLAYS schedule';
 }
 
+function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
+  // The shared expander copies the master, then sets end only when it can calculate one.
+  return expandRecurrence({
+    ...game,
+    end: undefined,
+    endTime: game.recurrenceEndTime,
+    endDayOffset: game.endDayOffset ?? undefined
+  });
+}
+
 function createScheduleEvent(input: {
   teamId: string;
   teamName: string;
@@ -4598,7 +4608,7 @@ async function buildTeamSchedule(
     const isCancelled = isTerminalScheduleRecord(game);
 
     if (isPractice && game.isSeriesMaster && game.recurrence) {
-      for (const occurrence of expandRecurrence(game)) {
+      for (const occurrence of expandSchedulePracticeOccurrences(game)) {
         const date = normalizeScheduleDate(occurrence.date) || (occurrence.date ? new Date(occurrence.date) : null);
         if (!date) continue;
         const id = `${occurrence.masterId}__${occurrence.instanceDate}`;
@@ -4613,7 +4623,7 @@ async function buildTeamSchedule(
             id,
             type: 'practice',
             date,
-            endDate: occurrence.endDate || occurrence.end || game.endDate || game.end || null,
+            endDate: occurrence.end || occurrence.endDate || game.endDate || game.end || null,
             location: occurrence.location || 'TBD',
             locationDetail: compactString(occurrence.locationDetail) || game.locationDetail || null,
             opponent: 'TBD',
@@ -4918,7 +4928,7 @@ async function buildTargetedTeamScheduleEvent(
   if (isPractice && game.isSeriesMaster && game.recurrence) {
     const occurrenceDateKey = occurrenceMatch?.[2] || null;
     if (!occurrenceDateKey) return [];
-    const occurrence = expandRecurrence(game).find((candidate) => (
+    const occurrence = expandSchedulePracticeOccurrences(game).find((candidate) => (
       compactString(candidate?.instanceDate) === occurrenceDateKey ||
       compactString(`${candidate?.masterId || normalizedId}__${candidate?.instanceDate || ''}`) === eventId
     ));
@@ -4935,7 +4945,7 @@ async function buildTargetedTeamScheduleEvent(
       id: eventId,
       type: 'practice',
       date: occurrenceDate,
-      endDate: occurrence.endDate || occurrence.end || game.endDate || game.end || null,
+      endDate: occurrence.end || occurrence.endDate || game.endDate || game.end || null,
       location: occurrence.location || 'TBD',
       locationDetail: compactString(occurrence.locationDetail) || game.locationDetail || null,
       opponent: 'TBD',

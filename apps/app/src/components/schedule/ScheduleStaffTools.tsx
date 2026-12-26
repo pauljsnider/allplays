@@ -58,6 +58,7 @@ export function ScheduleStaffTools({
   const [tournamentFormError, setTournamentFormError] = useState<string | null>(null);
   const [tournamentFormFieldErrors, setTournamentFormFieldErrors] = useState<ScheduleTournamentCreateFieldErrors>({});
   const [practiceForm, setPracticeForm] = useState<SchedulePracticeFormInput>(() => getDefaultSchedulePracticeForm());
+  const [practiceWeekdaysEdited, setPracticeWeekdaysEdited] = useState(false);
   const [savingPractice, setSavingPractice] = useState(false);
   const [practiceFormError, setPracticeFormError] = useState<string | null>(null);
   const [practiceBackdateWarning, setPracticeBackdateWarning] = useState<ScheduleBackdateWarning | null>(null);
@@ -279,8 +280,11 @@ export function ScheduleStaffTools({
             saving={savingPractice}
             error={practiceFormError}
             backdateWarning={practiceBackdateWarning}
-            onChange={(nextForm) => {
-              setPracticeForm(nextForm);
+            onChange={(nextForm, weekdaysEdited) => {
+              if (weekdaysEdited) setPracticeWeekdaysEdited(true);
+              setPracticeForm(nextForm.recurrence && !practiceWeekdaysEdited && !weekdaysEdited
+                ? { ...nextForm, recurrence: { ...nextForm.recurrence, byDays: getPracticeStartWeekday(nextForm.startDate) } }
+                : nextForm);
               if (practiceFormError) setPracticeFormError(null);
               if (practiceBackdateWarning && getScheduleBackdateWarning('practice', nextForm.startDate)?.key !== practiceBackdateWarning.key) setPracticeBackdateWarning(null);
             }}
@@ -415,6 +419,7 @@ export function ScheduleStaffTools({
     try {
       await createScheduledPracticeForApp(selectedCalendarTeam.teamId, practiceForm, auth.user);
       setPracticeForm(getDefaultSchedulePracticeForm());
+      setPracticeWeekdaysEdited(false);
       setPracticeBackdateWarning(null);
       await onRefresh();
       onStatusMessage(practiceForm.recurrence?.isRecurring ? 'Recurring practice series created and schedule refreshed.' : 'Practice created and schedule refreshed.');
@@ -591,19 +596,23 @@ function ScheduleRequiredHint() {
   return <span className="ml-1 text-rose-600" aria-hidden="true">*</span>;
 }
 
+function getPracticeStartWeekday(startDate: Date): string[] {
+  const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+  return Number.isNaN(startDate.getTime()) ? [] : [dayCodes[startDate.getDay()]];
+}
+
 function getDefaultSchedulePracticeForm(): SchedulePracticeFormInput {
   const startDate = new Date();
   startDate.setDate(startDate.getDate() + 1);
   startDate.setHours(18, 0, 0, 0);
   const endDate = new Date(startDate.getTime() + 90 * 60000);
-  const dayCodes = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
   return {
     title: 'Practice',
     startDate,
     endDate,
     location: '',
     notes: '',
-    recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: [dayCodes[startDate.getDay()]], endType: 'never', countValue: 10 }
+    recurrence: { isRecurring: false, freq: 'weekly', interval: 1, byDays: getPracticeStartWeekday(startDate), endType: 'never', countValue: 10 }
   };
 }
 
@@ -757,7 +766,9 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
   );
 }
 
-function SchedulePracticeCreatePanel({ teamName, form, saving, error, backdateWarning = null, onChange, onSubmit }: { teamName: string; form: SchedulePracticeFormInput; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; onChange: (form: SchedulePracticeFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+type PracticeCreateChange = (form: SchedulePracticeFormInput, weekdaysEdited?: boolean) => void;
+
+function SchedulePracticeCreatePanel({ teamName, form, saving, error, backdateWarning = null, onChange, onSubmit }: { teamName: string; form: SchedulePracticeFormInput; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; onChange: PracticeCreateChange; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
   const updateField = (field: keyof SchedulePracticeFormInput, value: string | Date | PracticeRecurrenceFormInput) => onChange({ ...form, [field]: value });
   return (
     <section className="app-card p-3 sm:p-4" aria-label="Create practice">
@@ -780,9 +791,9 @@ function SchedulePracticeCreatePanel({ teamName, form, saving, error, backdateWa
   );
 }
 
-function PracticeRecurrenceFields({ form, onChange }: { form: SchedulePracticeFormInput; onChange: (form: SchedulePracticeFormInput) => void }) {
+function PracticeRecurrenceFields({ form, onChange }: { form: SchedulePracticeFormInput; onChange: PracticeCreateChange }) {
   const recurrence = form.recurrence || { isRecurring: false, freq: 'weekly', interval: 1, byDays: [], endType: 'never', countValue: 10 };
-  const setRecurrence = (next: Partial<PracticeRecurrenceFormInput>) => onChange({ ...form, recurrence: { ...recurrence, ...next } });
+  const setRecurrence = (next: Partial<PracticeRecurrenceFormInput>) => onChange({ ...form, recurrence: { ...recurrence, ...next } }, next.byDays !== undefined);
   const byDays = new Set(recurrence.byDays || []);
   const days = [['MO', 'Mon'], ['TU', 'Tue'], ['WE', 'Wed'], ['TH', 'Thu'], ['FR', 'Fri'], ['SA', 'Sat'], ['SU', 'Sun']];
   return (
