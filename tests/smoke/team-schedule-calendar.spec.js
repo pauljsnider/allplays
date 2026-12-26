@@ -46,6 +46,7 @@ function buildDbStub({
     configs = [],
     configReadMode = 'success',
     privateRsvps = [],
+    deferSchedule = false,
     deferRsvps = false
 }) {
     return `
@@ -93,6 +94,9 @@ export async function getConfigs() {
 }
 
 export async function getTrackedCalendarEventUids() {
+    if (${JSON.stringify(deferSchedule)}) {
+        await new Promise((resolve) => { window.__releaseSchedule = resolve; });
+    }
     return clone(trackedUids);
 }
 
@@ -176,7 +180,7 @@ export async function getPlayerTrackingStatuses() {
 	`;
 }
 
-function buildUtilsStub({ calendarEvents, teamId = 'team-a' }) {
+function buildUtilsStub({ calendarEvents, teamId = 'team-a', rejectCalendar = false }) {
     return `
 const calendarEvents = ${JSON.stringify(calendarEvents)};
 
@@ -211,6 +215,7 @@ export function formatTime(value) {
 }
 
 export async function fetchAndParseCalendar() {
+    if (${JSON.stringify(rejectCalendar)}) throw new Error('Calendar unavailable');
     return calendarEvents.map((event) => ({
         ...event,
         dtstart: new Date(event.dtstart)
@@ -1186,13 +1191,98 @@ test('team schedule keeps tracked duplicates and cancelled items out of the wron
     await page.locator('#schedule-filter-past-events').click();
     await page.locator('#schedule-view-list').click();
     await expect(page.locator('#schedule-list')).toContainText('Falcons');
-    await expect(page.locator('#schedule-list')).toContainText('Storm');
+    await expect(page.locator('#schedule-list')).not.toContainText('Storm');
     await expect(page.locator('#schedule-list')).not.toContainText('Meteors');
     await expect(page.locator('#schedule-list')).not.toContainText('Duplicate FC');
 
+    await page.locator('#schedule-filter-cancelled').press('Space');
+    await expect(page.locator('#schedule-filter-cancelled')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#schedule-filter-past-events')).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#schedule-list')).toContainText('Storm');
+    await expect(page.locator('#schedule-list')).not.toContainText('Falcons');
     await page.locator('#schedule-view-calendar').click();
     await expect(page.locator('#schedule-calendar-grid')).toContainText('vs Storm');
     await expect(page.locator('#schedule-calendar-grid')).not.toContainText('Duplicate FC');
+});
+
+for (const width of [390, 1280]) {
+    test(`team cancellation filters and initial Next Game at ${width}px`, async ({ page, baseURL }, testInfo) => {
+        await page.setViewportSize({ width, height: 844 });
+        await page.clock.setFixedTime(new Date('2026-12-15T00:00:00Z'));
+        const event = (id, offset, fields = {}) => ({
+            id,
+            type: 'game',
+            opponent: id,
+            status: 'scheduled',
+            date: makeIso(new Date(Date.UTC(2026, 11, 15, offset))),
+            ...fields
+        });
+        await mockTeamPageModules(page, {
+            team: { name: 'Team A', sport: 'Soccer' },
+            games: [
+                ...Array.from({ length: 7 }, (_, i) => event(`Final ${i + 1}`, -24 * (i + 1), {
+                    status: 'completed', homeScore: 3, awayScore: 1
+                })),
+                ...Array.from({ length: 5 }, (_, i) => event(`Cancelled Fixture ${i + 1}`, 2 + i, {
+                    status: ' Cancelled '
+                })),
+                event('Cancelled Practice', 8, { type: 'practice', title: 'Cancelled Practice', isCancelled: true }),
+                event('Scheduled Control', 48)
+            ],
+            trackedUids: [],
+            calendarEvents: [],
+            deferSchedule: true
+        });
+        await page.goto(buildUrl(baseURL, '/team.html#teamId=team-a'), { waitUntil: 'domcontentloaded' });
+        const nextGame = page.locator('#season-overview-next-game-body');
+        const cancelled = page.locator('#schedule-filter-cancelled');
+        await page.waitForFunction(() => typeof window.__releaseSchedule === 'function');
+        await expect(nextGame).toContainText('Scheduled Control');
+        await page.evaluate(() => window.__releaseSchedule());
+        await expect(cancelled).toHaveAttribute('aria-pressed', 'false');
+        await expect(nextGame).toContainText('Scheduled Control');
+
+        const cards = page.locator('#schedule-list > div');
+        await page.locator('#schedule-filter-past-events').press('Enter');
+        await expect(cards).toHaveCount(7);
+        await expect(cards.filter({ hasText: /Final [1-7]/ })).toHaveCount(7);
+        await cancelled.press('Enter');
+        await expect(cards).toHaveCount(5);
+        await expect(cards.first()).toContainText('Cancelled Fixture 5');
+        await page.locator('#show-practices').check();
+        await expect(cards).toHaveCount(6);
+        await expect(cards.first()).toContainText('Cancelled Practice');
+        await expect(nextGame).toContainText('Scheduled Control');
+        await testInfo.attach('cancelled-list', {
+            body: await page.locator('#schedule-list').screenshot(),
+            contentType: 'image/png'
+        });
+
+        await page.locator('#schedule-view-calendar').click();
+        const practiceMarker = page.locator('#schedule-calendar-grid').getByText('Practice', { exact: true });
+        await expect(practiceMarker).toBeVisible();
+        await page.locator('#show-practices').uncheck();
+        await expect(practiceMarker).toHaveCount(0);
+        await page.locator('#schedule-filter-all-upcoming').click();
+        await page.locator('#schedule-view-list').click();
+        await expect(cards).toHaveCount(1);
+        await expect(cards.first()).toContainText('Scheduled Control');
+    });
+}
+
+test('team shows an empty Cancelled list when a calendar feed fails', async ({ page, baseURL }) => {
+    await mockTeamPageModules(page, {
+        team: { name: 'Team A', sport: 'Soccer', calendarUrls: ['https://calendar.test/team-a.ics'] },
+        games: [],
+        trackedUids: [],
+        calendarEvents: [],
+        rejectCalendar: true
+    });
+    await page.goto(buildUrl(baseURL, '/team.html#teamId=team-a'), { waitUntil: 'domcontentloaded' });
+    const cancelled = page.locator('#schedule-filter-cancelled');
+    await expect(cancelled).toHaveAttribute('aria-pressed', 'false');
+    await cancelled.click();
+    await expect(page.locator('#schedule-list')).toHaveText('No cancelled events.');
 });
 
 test('team videos show playable scores for the selected season and clear on season change', async ({ page, baseURL }) => {

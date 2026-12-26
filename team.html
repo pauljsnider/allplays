@@ -146,6 +146,7 @@
                                     <button id="schedule-filter-availability" class="px-2.5 py-1 text-xs font-semibold rounded-full border border-gray-200 bg-white text-gray-600 hover:bg-gray-100">Availability</button>
                                     <button id="schedule-filter-recent-results" class="px-2.5 py-1 text-xs font-semibold rounded-full border border-gray-200 bg-white text-gray-600 hover:bg-gray-100">Recent Results</button>
                                     <button id="schedule-filter-past-events" class="px-2.5 py-1 text-xs font-semibold rounded-full border border-gray-200 bg-white text-gray-600 hover:bg-gray-100">Past Events</button>
+                                    <button type="button" id="schedule-filter-cancelled" class="px-2.5 py-1 text-xs font-semibold rounded-full border border-gray-200 bg-white text-gray-600 hover:bg-gray-100">Cancelled</button>
                                 </div>
                             </div>
                             <div id="schedule-calendar-nav" class="hidden px-6 py-3 border-b border-gray-100 bg-white flex items-center justify-center gap-4">
@@ -476,7 +477,8 @@
                 'schedule-filter-upcoming-practices',
                 'schedule-filter-availability',
                 'schedule-filter-recent-results',
-                'schedule-filter-past-events'
+                'schedule-filter-past-events',
+                'schedule-filter-cancelled'
             ].forEach((id) => {
                 const control = document.getElementById(id);
                 if (control) control.disabled = !enabled;
@@ -2667,7 +2669,7 @@
                 updatePublicGamesFeedButton(team, dbGames);
 
                 const initialDbSchedulePreview = dbGames
-                    .filter((game) => game && !game.isCancelled && !game.deleted && !game.isDeleted && game.date)
+                    .filter((game) => game && !isDbScheduleCancelled(game) && !game.deleted && !game.isDeleted && game.date)
                     .map((game) => ({
                         type: 'db',
                         status: String(game.status || '').trim().toLowerCase(),
@@ -3192,6 +3194,16 @@
             };
         }
 
+        function isDbScheduleCancelled(game) {
+            const isCancelledStatus = (value) => {
+                const status = String(value || '').trim().toLowerCase();
+                return status === 'cancelled' || status === 'canceled';
+            };
+            return game.isCancelled === true
+                || isCancelledStatus(game.status)
+                || isCancelledStatus(game.liveStatus);
+        }
+
         async function getAllEvents(team, dbGames) {
             const context = arguments[2] || Object.freeze({
                 teamId: currentTeamId,
@@ -3322,13 +3334,9 @@
                 const isPractice = game.type === 'practice';
                 const status = String(game.status || '').trim().toLowerCase();
                 const liveStatus = String(game.liveStatus || '').trim().toLowerCase();
-                const isCancelled = game.isCancelled === true
+                const isCancelled = isDbScheduleCancelled(game)
                     || game.deleted === true
-                    || game.isDeleted === true
-                    || status === 'cancelled'
-                    || status === 'canceled'
-                    || liveStatus === 'cancelled'
-                    || liveStatus === 'canceled';
+                    || game.isDeleted === true;
                 let availabilityNotes = [];
                 let myRsvp = null;
                 if (canSeeTeamNotes) {
@@ -3448,8 +3456,12 @@
                 return filtered.sort((a, b) => a.date - b.date);
             }
             if (scheduleViewFilter === 'past-events') {
-                filtered = events.filter((event) => event.date < cutoff || event.isCancelled);
+                filtered = events.filter((event) => event.date < cutoff);
                 return filtered.sort((a, b) => b.date - a.date);
+            }
+
+            if (scheduleViewFilter === 'cancelled') {
+                return events.filter((event) => event.isCancelled).sort((a, b) => b.date - a.date);
             }
 
             return events.sort((a, b) => a.date - b.date);
@@ -3504,7 +3516,7 @@
                         <svg class="w-16 h-16 text-gray-300 mx-auto mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
                         </svg>
-                        <p class="text-gray-500">No ${filterLabel} right now.</p>
+                        <p class="text-gray-500">${scheduleViewFilter === 'cancelled' ? 'No cancelled events.' : `No ${filterLabel} right now.`}</p>
                     </div>
                 `;
                 return;
@@ -3701,11 +3713,12 @@
 
         function setScheduleFilter(next) {
             scheduleViewFilter = next || 'recent-and-upcoming';
-            const ids = ['recent-and-upcoming', 'recent-results', 'upcoming-games', 'upcoming-practices', 'all-upcoming', 'availability', 'past-events'];
+            const ids = ['recent-and-upcoming', 'recent-results', 'upcoming-games', 'upcoming-practices', 'all-upcoming', 'availability', 'past-events', 'cancelled'];
             ids.forEach((id) => {
                 const btn = document.getElementById(`schedule-filter-${id}`);
                 if (!btn) return;
                 const active = id === scheduleViewFilter;
+                btn.setAttribute('aria-pressed', String(active));
                 btn.className = `px-3 py-1 text-xs font-semibold rounded-full border transition ${active ? 'border-primary-600 bg-primary-600 text-white shadow-sm' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-100'}`;
             });
             renderScheduleFromControls();
@@ -4211,7 +4224,7 @@
             if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return;
             openScheduleDayModal(year, month, day);
         });
-        ['recent-and-upcoming', 'recent-results', 'upcoming-games', 'upcoming-practices', 'all-upcoming', 'availability', 'past-events'].forEach((id) => {
+        ['recent-and-upcoming', 'recent-results', 'upcoming-games', 'upcoming-practices', 'all-upcoming', 'availability', 'past-events', 'cancelled'].forEach((id) => {
             document.getElementById(`schedule-filter-${id}`)?.addEventListener('click', () => setScheduleFilter(id));
         });
 
