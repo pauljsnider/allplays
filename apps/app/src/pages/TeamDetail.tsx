@@ -1178,12 +1178,28 @@ function teamScheduleEventIdentity(event: Pick<TeamDetailEvent, 'id' | 'date' | 
   return event.isDbGame !== false ? `game:${event.id}` : `occurrence:${event.id}:${event.date.getTime()}`;
 }
 
+type TeamSchedulePreviewOptions = {
+  includeModelOnlyEvents?: boolean;
+  statTrackerConfigs?: Array<Pick<TeamDetailStatTrackerConfig, 'id' | 'name' | 'baseType' | 'isBasketball'>>;
+};
+
 export function buildTeamSchedulePreviewEvents(
   scheduleEvents: ParentScheduleEvent[],
   modelEvents: TeamDetailEvent[],
   teamId: string,
   now = Date.now(),
-  options: { includeModelOnlyEvents?: boolean; statTrackerConfigs?: Array<Pick<TeamDetailStatTrackerConfig, 'id' | 'name' | 'baseType' | 'isBasketball'>> } = {}
+  options: TeamSchedulePreviewOptions = {}
+) {
+  const { upcoming, recent } = buildTeamSchedulePreviewGroups(scheduleEvents, modelEvents, teamId, now, options);
+  return [...upcoming.events, ...recent.events];
+}
+
+function buildTeamSchedulePreviewGroups(
+  scheduleEvents: ParentScheduleEvent[],
+  modelEvents: TeamDetailEvent[],
+  teamId: string,
+  now = Date.now(),
+  options: TeamSchedulePreviewOptions = {}
 ) {
   const configsById = new Map((options.statTrackerConfigs || []).map((config) => [config.id, config]));
   const modelEventsByIdentity = new Map(
@@ -1235,15 +1251,16 @@ export function buildTeamSchedulePreviewEvents(
   const events = [...uniqueEvents.values()];
   const upcoming = events
     .filter((event) => isUpcomingTeamDetailEvent(event, now))
-    .sort((a, b) => a.date.getTime() - b.date.getTime())
-    .slice(0, 8);
+    .sort((a, b) => a.date.getTime() - b.date.getTime());
   const recent = events
     .filter((event) => event.type === 'game' && (event.status.toLowerCase() === 'completed' ||
       (event.homeScore !== null && event.awayScore !== null && event.date.getTime() < now)))
-    .sort((a, b) => b.date.getTime() - a.date.getTime())
-    .slice(0, 3);
+    .sort((a, b) => b.date.getTime() - a.date.getTime());
 
-  return [...upcoming, ...recent];
+  return {
+    upcoming: { events: upcoming.slice(0, 8), total: upcoming.length },
+    recent: { events: recent.slice(0, 3), total: recent.length }
+  };
 }
 
 // The schedule row must agree with the game itself about its tracker config (#5367). A game that
@@ -1303,24 +1320,31 @@ function ScheduleTab({
   onOpenStatTrackerConfigs: () => void;
 }) {
   const modelEvents = useMemo(() => [...model.upcomingEvents, ...model.recentResults], [model.recentResults, model.upcomingEvents]);
-  const events = useMemo(
+  const { upcoming, recent } = useMemo(
     () =>
-      buildTeamSchedulePreviewEvents(authoritativeEvents || [], modelEvents, model.team.id, Date.now(), {
+      buildTeamSchedulePreviewGroups(authoritativeEvents || [], modelEvents, model.team.id, Date.now(), {
         includeModelOnlyEvents: authoritativeEvents === null || schedulePartial,
         statTrackerConfigs: model.statTrackerConfigs
       }),
     [authoritativeEvents, model.statTrackerConfigs, model.team.id, modelEvents, schedulePartial]
   );
   const reminderPreviewLoader = useMemo(() => createStaffRsvpReminderPreviewLoader(), []);
+  const showTotals = authoritativeEvents !== null && !scheduleLoading && !scheduleError && !schedulePartial;
+  const groups = [
+    { label: 'Upcoming', ...upcoming },
+    { label: 'Recent results', ...recent }
+  ];
 
   return (
     <section className="app-card p-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <div className="text-sm font-black text-gray-950">Team schedule</div>
+          <h2 className="text-sm font-black text-gray-950">Team schedule preview</h2>
           <div className="mt-0.5 text-xs font-semibold text-gray-500">Games, practices, availability, rideshare, assignments, and packets live in the schedule workflow.</div>
         </div>
-        <Link to={`/schedule?teamId=${encodeURIComponent(model.team.id)}`} className="secondary-button !min-h-9 text-xs">Open</Link>
+        <Link to={`/schedule?teamId=${encodeURIComponent(model.team.id)}`} className="secondary-button !min-h-9 shrink-0 text-xs">
+          View full team schedule
+        </Link>
       </div>
       <div className="mt-3 space-y-2">
         {scheduleLoading ? <InlineDeferredLoading copy="Loading the complete team schedule…" /> : null}
@@ -1343,9 +1367,26 @@ function ScheduleTab({
             </button>
           </div>
         ) : null}
-        {events.length ? events.map((event) => <TeamEventRow key={`${event.id}-${event.date.toISOString()}`} event={event} model={model} auth={auth} reminderPreviewLoader={reminderPreviewLoader} onOpenStatTrackerConfigs={onOpenStatTrackerConfigs} />) : (
-          !scheduleLoading && !scheduleError && !schedulePartial ? <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm font-semibold text-gray-500">No team events found.</div> : null
-        )}
+        {groups.map(({ label, events, total }) => events.length > 0 ? (
+          <div key={label} className="space-y-2">
+            <h3 className="text-xs font-bold text-gray-700">
+              {showTotals ? `${label} — showing ${events.length} of ${total}` : label}
+            </h3>
+            {events.map((event) => (
+              <TeamEventRow
+                key={`${event.id}-${event.date.toISOString()}`}
+                event={event}
+                model={model}
+                auth={auth}
+                reminderPreviewLoader={reminderPreviewLoader}
+                onOpenStatTrackerConfigs={onOpenStatTrackerConfigs}
+              />
+            ))}
+          </div>
+        ) : null)}
+        {!upcoming.events.length && !recent.events.length && !scheduleLoading && !scheduleError && !schedulePartial ? (
+          <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm font-semibold text-gray-500">No team events found.</div>
+        ) : null}
       </div>
     </section>
   );

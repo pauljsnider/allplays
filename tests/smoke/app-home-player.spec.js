@@ -1821,7 +1821,7 @@ test('requested app workflows emit DB-ready view load baseline timers', async ({
                     await expect(testPage.getByText('Loading ALL PLAYS')).toBeHidden({ timeout: 3000 });
                     await expect(testPage.getByText('Loading team')).toHaveCount(0, { timeout: 3000 });
                     await expect(testPage.getByRole('heading', { name: 'Bears' })).toBeVisible({ timeout: 3000 });
-                    await expect(testPage.getByText('Team schedule')).toBeVisible({ timeout: 3000 });
+                    await expect(testPage.getByRole('heading', { name: 'Team schedule preview', exact: true })).toBeVisible({ timeout: 3000 });
                 }).toPass({ timeout: 45000 });
             }
         },
