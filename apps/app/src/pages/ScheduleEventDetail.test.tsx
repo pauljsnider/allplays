@@ -3247,7 +3247,8 @@ describe('ScheduleEventDetail assignments', () => {
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Permission denied.');
     expect(screen.getByTestId('event-route')).toHaveTextContent('/schedule/team-1/game-1');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete game permanently' }));
-    expect(await screen.findByText('Schedule', { exact: true })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByTestId('event-route')).toHaveTextContent(/^\/schedule$/));
+    expect(screen.getByText('Schedule', { exact: true })).toBeInTheDocument();
   });
 
   it.each(['game', 'practice'] as const)('returns to the originating scope after deleting in the %s editor', async (type) => {
