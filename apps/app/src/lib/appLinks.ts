@@ -98,8 +98,10 @@ export function normalizeFirebaseActionHref(href: string) {
     outerParams.delete(name);
   }
 
-  if (mode === 'verifyEmail' && !hashParams.has('next')) {
-    hashParams.set('next', '/verify-pending');
+  if (mode === 'verifyEmail') {
+    // Canonical verification emails already carry their continuation in the action route.
+    const canonicalNext = currentHashPathname === '/reset-password' ? currentHashParams.get('next') : null;
+    hashParams.set('next', canonicalNext || '/verify-pending');
   }
 
   const queryString = hashParams.toString();
