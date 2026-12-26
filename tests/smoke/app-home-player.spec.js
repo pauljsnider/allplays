@@ -104,7 +104,7 @@ async function waitForTeamsRoute(page, readyLocator) {
     }).toPass({ timeout: 45000 });
 }
 
-async function mockHomePlayerModules(page, { switchableSocialTargets = false, failSocialPost = false, unsafeSocialTarget = false, failHomeAfterPreview = false, avatarUrls = {} } = {}) {
+async function mockHomePlayerModules(page, { switchableSocialTargets = false, failSocialPost = false, unsafeSocialTarget = false, failHomeAfterPreview = false, avatarUrls = {}, viewerId = 'user-1', friendLifecycle = false } = {}) {
     await page.route('https://img.example.test/**', async (route) => {
         await route.fulfill({
             status: 200,
@@ -154,7 +154,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             body: `
                 export function useAuth() {
                     const user = {
-                        uid: 'user-1',
+                        uid: ${JSON.stringify(viewerId)},
                         email: 'parent@example.com',
                         displayName: 'Pat Parent',
                         photoUrl: '',
@@ -910,6 +910,29 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             contentType: 'application/javascript',
             body: `
                 export async function loadSocialHome() {
+                    if (${friendLifecycle}) {
+                        const viewer = ${JSON.stringify(viewerId)};
+                        const other = viewer === 'user-1' ? 'friend-2' : 'user-1';
+                        const status = await window.__friendFixture('load');
+                        const entry = {
+                            id: 'friend-2__user-1',
+                            userId: other,
+                            name: other === 'friend-2' ? 'Morgan Parent' : 'Pat Parent',
+                            photoUrl: null,
+                            sharedTeamIds: ['team-1'],
+                            sharedTeamNames: ['Bears'],
+                            requesterId: 'user-1',
+                            recipientId: 'friend-2',
+                            status
+                        };
+                        return {
+                            feedItems: [], friends: status === 'accepted' ? [entry] : [],
+                            suggestions: status === 'none' ? [entry] : [],
+                            incomingRequests: status === 'pending' && viewer === 'friend-2' ? [entry] : [],
+                            outgoingRequests: status === 'pending' && viewer === 'user-1' ? [entry] : [],
+                            metrics: { feedItems: 0, friends: Number(status === 'accepted'), incomingRequests: 0, suggestions: 0 }
+                        };
+                    }
                     return {
                         feedItems: [{
                             id: 'post-1',
@@ -1045,8 +1068,17 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                 export async function hideSocialPost() {}
                 export async function reportSocialPost() {}
                 export async function searchSocialUsers() { return []; }
-                export async function sendFriendRequest() { return 'friendship-new'; }
-                export async function respondToFriendRequest() {}
+                export async function sendFriendRequest(user, friend) {
+                    if (${friendLifecycle}) {
+                        await window.__friendFixture('send', user.uid, friend.userId);
+                    }
+                    return 'friend-2__user-1';
+                }
+                export async function respondToFriendRequest(id, status) {
+                    if (${friendLifecycle}) {
+                        await window.__friendFixture('respond', id, status);
+                    }
+                }
                 export async function removeFriend() {}
                 export async function blockFriend() {}
                 export async function uploadSocialPostMedia(teamId, file) {
@@ -1409,6 +1441,51 @@ test('home recovers from an online timeout after a partial preview', async ({ pa
     await expect(page.getByRole('button', { name: 'Retry loading Home' })).toHaveCount(0);
     await expect(page.getByText('Needs refresh')).toHaveCount(0);
     expect(pageErrors).toEqual([]);
+});
+
+test('two synthetic teammates send and accept a friend request from Home', async ({ page, context, baseURL }) => {
+    const recipient = await context.newPage();
+    let status = 'none';
+    let rejectNext = true;
+    await page.exposeFunction('__friendFixture', (action, uid, target) => {
+        if (action === 'send') {
+            expect([uid, target]).toEqual(['user-1', 'friend-2']);
+            if (rejectNext) {
+                rejectNext = false;
+                throw new Error('Unable to send friend request right now.');
+            }
+            status = 'pending';
+        }
+        return status;
+    });
+    await recipient.exposeFunction('__friendFixture', (action, id, decision) => {
+        if (action === 'respond') {
+            expect([id, decision, status]).toEqual(['friend-2__user-1', 'accepted', 'pending']);
+            status = decision;
+        }
+        return status;
+    });
+    await mockHomePlayerModules(page, { friendLifecycle: true });
+    await mockHomePlayerModules(recipient, { friendLifecycle: true, viewerId: 'friend-2' });
+    const url = appUrl(baseURL, '/home?section=friends');
+    await page.goto(url);
+    await page.getByRole('button', { name: 'Add friend', exact: true }).click();
+    await expect(page.getByText('Unable to send friend request right now.')).toBeVisible();
+    await expect(page.getByText('Friend request sent.')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Add friend', exact: true }).click();
+    await expect(page.getByText('Friend request sent.')).toBeVisible();
+
+    await recipient.goto(url);
+    await expect(recipient.getByRole('heading', { name: 'Needs response' })).toBeVisible();
+    await expect(recipient.getByText('Pat Parent', { exact: true })).toBeVisible();
+    await recipient.getByRole('button', { name: 'Accept', exact: true }).click();
+    await expect(recipient.getByText('Friend request accepted.')).toBeVisible();
+
+    await page.reload();
+    for (const [viewer, other] of [[page, 'Morgan Parent'], [recipient, 'Pat Parent']]) {
+        await expect(viewer.getByRole('link', { name: `View ${other}'s profile` })).toBeVisible();
+        await expect(viewer.getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
+    }
 });
 
 test('home dashboard drills into player detail with section submenus', async ({ page, baseURL }) => {

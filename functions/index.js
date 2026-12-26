@@ -370,6 +370,9 @@ const {
   createCreateHouseholdInviteHandler
 } = require('./household-invite-creation-core.cjs');
 const {
+  createSendFriendRequestHandler
+} = require('./friend-request-core.cjs');
+const {
   hashRsvpToken,
   createRawRsvpToken,
   normalizeRsvpTokenCreateInput,
@@ -5613,6 +5616,18 @@ const handleCreateHouseholdInvite = createCreateHouseholdInviteHandler({
 
 exports.createHouseholdInvite = functions.https.onCall(async (data, context) => {
   return handleCreateHouseholdInvite(data, context);
+});
+
+const handleSendFriendRequest = createSendFriendRequestHandler({
+  firestore,
+  loadPublicUserProfileAuthIdentity,
+  HttpsError: functions.https.HttpsError,
+  assertEmailVerified: assertSensitiveEmailVerified,
+  Timestamp: admin.firestore.Timestamp
+});
+
+exports.sendFriendRequest = functions.https.onCall(async (data, context) => {
+  return handleSendFriendRequest(data, context);
 });
 
 exports.revokeHouseholdMemberAccess = functions.https.onCall(async (data, context) => {

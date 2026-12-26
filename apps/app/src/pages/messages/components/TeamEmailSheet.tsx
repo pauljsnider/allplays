@@ -8,19 +8,15 @@ import {
   saveTeamEmailDraft,
   saveTeamEmailTemplate,
   sendTeamEmailMessage,
-  type ChatConversation,
   type SentTeamEmail,
   type TeamEmailDraft,
   type TeamEmailSavedCursor,
   type TeamEmailTemplate
 } from '../../../lib/chatService';
 import {
-  DEFAULT_TEAM_CONVERSATION_ID,
-  buildEmailAudienceMetadata,
   formatChatDay,
   formatChatTime,
   getAudienceSummaryText,
-  isDefaultTeamConversation,
   type ChatAudienceMetadata,
   type ChatRecipientOption,
   type ChatTargetType
@@ -41,17 +37,12 @@ type TeamEmailSheetProps = {
   auth: AuthState;
   teamId: string;
   profile: Record<string, any>;
-  selectedConversation: ChatConversation | null;
-  selectedConversationId: string;
-  selectedRecipientTarget: ChatTargetType;
-  selectedRecipientIds: string[];
+  emailAudienceMetadata: ChatAudienceMetadata;
   recipientOptions: ChatRecipientOption[];
   recipientOptionsLoading: boolean;
   recipientOptionsError: string | null;
   ensureRecipientOptionsLoaded: () => Promise<ChatRecipientOption[]>;
-  setSelectedRecipientTarget: (target: ChatTargetType) => void;
-  setSelectedRecipientIds: (recipientIds: string[]) => void;
-  switchConversation: (conversationId: string) => void | boolean;
+  onAudienceChange: (target: ChatTargetType, recipientIds: string[]) => void;
   onEditAudience: () => void;
   onClose: () => void;
 };
@@ -61,17 +52,12 @@ export default function TeamEmailSheet({
   auth,
   teamId,
   profile,
-  selectedConversation,
-  selectedConversationId,
-  selectedRecipientTarget,
-  selectedRecipientIds,
+  emailAudienceMetadata,
   recipientOptions,
   recipientOptionsLoading,
   recipientOptionsError,
   ensureRecipientOptionsLoaded,
-  setSelectedRecipientTarget,
-  setSelectedRecipientIds,
-  switchConversation,
+  onAudienceChange,
   onEditAudience,
   onClose
 }: TeamEmailSheetProps) {
@@ -89,21 +75,19 @@ export default function TeamEmailSheet({
   const [emailHistoryStatus, setEmailHistoryStatus] = useState<ChatStatus | null>(null);
   const [sentEmails, setSentEmails] = useState<SentTeamEmail[]>([]);
   const loadedForTeamRef = useRef<string | null>(null);
+  const restoreEditAudienceFocus = useRef(false);
+  const editAudienceButtonRef = useCallback((button: HTMLButtonElement | null) => {
+    if (!button || !restoreEditAudienceFocus.current) return;
+    restoreEditAudienceFocus.current = false;
+    button.focus();
+  }, []);
   const openForTeamRef = useRef<string | null>(null);
 
-  const emailAudienceMetadata = useMemo(() => buildEmailAudienceMetadata({
-    selectedConversation,
-    selectedConversationId,
-    selectedRecipientTarget,
-    selectedRecipientIds,
-    recipientOptions
-  }), [recipientOptions, selectedConversation, selectedConversationId, selectedRecipientIds, selectedRecipientTarget]);
   const audienceSummary = useMemo(
     () => getAudienceSummaryText(emailAudienceMetadata, recipientOptions),
     [emailAudienceMetadata, recipientOptions]
   );
-  const selectedMemberAudience = emailAudienceMetadata.targetType === 'individuals'
-    || (isDefaultTeamConversation(selectedConversationId) && selectedRecipientTarget === 'individuals');
+  const selectedMemberAudience = emailAudienceMetadata.targetType === 'individuals';
 
   const reloadSentEmailHistory = useCallback(async ({ suppressErrorStatus = false } = {}) => {
     setEmailLoadingHistory(true);
@@ -185,11 +169,7 @@ export default function TeamEmailSheet({
   const handleApplyEmailDraft = (draftId: string) => {
     const draft = emailState.drafts.find((item) => item.id === draftId);
     if (!draft) return;
-    if (!isDefaultTeamConversation(selectedConversationId)) {
-      switchConversation(DEFAULT_TEAM_CONVERSATION_ID);
-    }
-    setSelectedRecipientTarget('individuals');
-    setSelectedRecipientIds(draft.recipientIds);
+    onAudienceChange('individuals', draft.recipientIds);
     emailDispatch(emailComposerActions.selectDraft(draft.id));
     setEmailStatus({ tone: 'success', message: `Restored draft "${draft.subject || 'Untitled draft'}". This replaced the current email composer.` });
   };
@@ -223,7 +203,7 @@ export default function TeamEmailSheet({
   };
 
   const handleSaveEmailDraft = async () => {
-    if (emailSavingDraft) return;
+    if (emailSavingDraft || !selectedMemberAudience || !emailAudienceMetadata.recipientIds.length) return;
     setEmailSavingDraft(true);
     setEmailStatus({ tone: 'neutral', message: 'Saving team email draft...' });
     try {
@@ -336,7 +316,11 @@ export default function TeamEmailSheet({
       onRetryRecipientOptions={() => {
         void ensureRecipientOptionsLoaded().catch(() => undefined);
       }}
-      onEditAudience={onEditAudience}
+      editAudienceButtonRef={editAudienceButtonRef}
+      onEditAudience={() => {
+        restoreEditAudienceFocus.current = true;
+        onEditAudience();
+      }}
       onStatusClose={() => setEmailStatus(null)}
       onHistoryStatusClose={() => setEmailHistoryStatus(null)}
       onClose={onClose}
@@ -383,6 +367,7 @@ function TeamEmailSheetView({
   onRefreshTemplates,
   onLoadMoreTemplates,
   onRetryRecipientOptions,
+  editAudienceButtonRef,
   onEditAudience,
   onStatusClose,
   onHistoryStatusClose,
@@ -426,6 +411,7 @@ function TeamEmailSheetView({
   onRefreshTemplates: () => void;
   onLoadMoreTemplates: () => void;
   onRetryRecipientOptions: () => void;
+  editAudienceButtonRef: (button: HTMLButtonElement | null) => void;
   onEditAudience: () => void;
   onStatusClose: () => void;
   onHistoryStatusClose: () => void;
@@ -573,14 +559,14 @@ function TeamEmailSheetView({
   );
 
   return (
-    <Sheet title="Team Email" onClose={onClose}>
+    <Sheet title="Team Email" onClose={onClose} keyboardDismiss>
       <form className="space-y-3" onSubmit={onSubmit}>
         <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold leading-5 text-amber-800">
           Queues backend roster email delivery. Full-team email can also publish one durable team chat post.
         </div>
         <div className="flex items-center justify-between gap-3 rounded-xl border border-gray-200 bg-gray-50 px-3 py-2 text-sm font-bold text-gray-700">
           <span className="min-w-0">Audience: {audienceSummary}</span>
-          <button type="button" className="ghost-button !h-9 !min-h-9 flex-none text-xs" onClick={onEditAudience}>
+          <button type="button" className="ghost-button !h-9 !min-h-9 flex-none text-xs" ref={editAudienceButtonRef} onClick={onEditAudience}>
             Edit audience
           </button>
         </div>

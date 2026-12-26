@@ -1,5 +1,7 @@
 import {
   db as legacyDb,
+  functions as legacyFunctions,
+  httpsCallable as legacyHttpsCallable,
   collection as legacyCollection,
   getDocs as legacyGetDocs,
   doc as legacyDoc,
@@ -23,6 +25,8 @@ import {
  * socialService (#2066). SDK shapes stay loose; bindings re-exported as-is.
  */
 export const db: unknown = legacyDb;
+export const functions: unknown = legacyFunctions;
+export const httpsCallable = legacyHttpsCallable as (...args: any[]) => any;
 export const collection = legacyCollection as (...args: any[]) => any;
 export const getDocs = legacyGetDocs as (...args: any[]) => Promise<any>;
 export const doc = legacyDoc as (...args: any[]) => any;
