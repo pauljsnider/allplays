@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Schedule, getGenericEventDetailPath } from './Schedule';
 import type { ParentScheduleEvent } from '../lib/scheduleLogic';
+import type { ParentScheduleLoadResult } from '../lib/scheduleService';
 import type { AuthState } from '../lib/types';
 
 const scheduleServiceMocks = vi.hoisted(() => ({
@@ -26,12 +27,12 @@ const scheduleServiceMocks = vi.hoisted(() => ({
 }));
 
 const appDataCacheMocks = vi.hoisted(() => ({
-  getCachedAppData: vi.fn(() => null),
+  getCachedAppData: vi.fn<() => unknown>(() => null),
   getParentScheduleSummaryCacheKey: vi.fn(() => 'parent-schedule:test-user'),
   loadCachedAppData: vi.fn(async (
     _key: string,
-    loader: () => Promise<unknown>,
-    _options?: { shouldCache?: (value: { isPartial?: boolean }) => boolean }
+    loader: () => Promise<ParentScheduleLoadResult>,
+    _options?: { ttlMs?: number; force?: boolean; shouldCache?: (value: ParentScheduleLoadResult) => boolean }
   ) => loader())
 }));
 
@@ -285,7 +286,7 @@ describe('Schedule', () => {
     appDataCacheMocks.getCachedAppData.mockReturnValue(null);
     appDataCacheMocks.loadCachedAppData.mockImplementation(async (
       _key: string,
-      loader: () => Promise<unknown>
+      loader: () => Promise<ParentScheduleLoadResult>
     ) => loader());
     scheduleServiceMocks.loadParentScheduleScope.mockResolvedValue({
       profile: {},
@@ -435,7 +436,7 @@ describe('Schedule', () => {
       expect.any(Function),
       expect.objectContaining({
         ttlMs: 60 * 1000 * 5,
-        force: false,
+        force: true,
         shouldCache: expect.any(Function)
       })
     );
@@ -445,10 +446,70 @@ describe('Schedule', () => {
       shouldCache: (value: { isPartial?: boolean }) => boolean;
     };
     expect(options.ttlMs).toBe(60 * 1000 * 5);
-    expect(options.force).toBe(false);
+    expect(options.force).toBe(true);
     expect(options.shouldCache({ isPartial: true })).toBe(false);
     expect(options.shouldCache({ isPartial: false })).toBe(true);
   });
+
+  it.each(['entry', 'quick tab return'] as const)(
+    'shows a legacy-finished game in Recent Results instead of All Upcoming on %s',
+    async (trigger) => {
+      const now = new Date(2026, 11, 25, 12);
+      vi.setSystemTime(now);
+      const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+      const upcomingDate = new Date(now.getTime() + 60 * 60_000);
+      const legacyGame = buildScheduleEvent(1, { date: upcomingDate, opponent: 'Legacy Opponent', status: 'scheduled' });
+      const unfinishedGame = buildScheduleEvent(2, { date: upcomingDate, opponent: 'Upcoming Opponent', status: 'scheduled' });
+      const appResult = buildScheduleEvent(3, {
+        date: now, opponent: 'App Opponent', status: 'completed', liveStatus: 'completed', homeScore: 3, awayScore: 1
+      });
+      const cachedSchedule = {
+        children: buildStaffScheduleResult().children,
+        events: [legacyGame, unfinishedGame, appResult]
+      };
+      const completedSchedule = {
+        ...cachedSchedule,
+        events: [{ ...legacyGame, status: 'completed', homeScore: 0, awayScore: 2 }, unfinishedGame, appResult]
+      };
+      let serverSchedule: typeof cachedSchedule = trigger === 'entry' ? completedSchedule : cachedSchedule;
+      appDataCacheMocks.loadCachedAppData.mockImplementation(async (_key, loader, options) =>
+        trigger === 'entry' && !options?.force ? cachedSchedule : loader()
+      );
+      scheduleServiceMocks.loadParentSchedule.mockImplementation(async () => serverSchedule);
+
+      try {
+        renderSchedule('/schedule?view=list&range=all&filter=upcoming-all');
+        const mobileHeading = { selector: '.schedule-event-row-mobile h2' };
+        await screen.findByText('vs. Upcoming Opponent', mobileHeading);
+
+        if (trigger === 'quick tab return') {
+          expect(screen.getByText('vs. Legacy Opponent', mobileHeading)).toBeTruthy();
+          visibility.mockReturnValue('hidden');
+          fireEvent(document, new Event('visibilitychange'));
+          expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(1);
+          serverSchedule = completedSchedule;
+          vi.setSystemTime(now.getTime() + 10_000);
+          visibility.mockReturnValue('visible');
+          fireEvent(document, new Event('visibilitychange'));
+        }
+
+        await waitFor(() => expect(screen.queryByText('vs. Legacy Opponent', mobileHeading)).toBeNull());
+        expect(screen.getByText('vs. Upcoming Opponent', mobileHeading)).toBeTruthy();
+
+        fireEvent.change(screen.getAllByLabelText('Schedule filter')[0], { target: { value: 'recent-results' } });
+        expect(await screen.findByText('vs. Legacy Opponent', mobileHeading)).toBeTruthy();
+        expect(screen.getAllByText('0-2')).toHaveLength(1);
+        expect(screen.getByText('vs. App Opponent', mobileHeading)).toBeTruthy();
+        expect(screen.getByText('3-1')).toBeTruthy();
+        expect(screen.queryByText('vs. Upcoming Opponent', mobileHeading)).toBeNull();
+        expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(trigger === 'entry' ? 1 : 2);
+      } finally {
+        scheduleServiceMocks.loadParentSchedule.mockReset();
+        vi.useRealTimers();
+        visibility.mockRestore();
+      }
+    }
+  );
 
   it('reuses a complete staff scope when loading a fresh schedule summary', async () => {
     const parentScope = {
@@ -494,6 +555,60 @@ describe('Schedule', () => {
       auth.user,
       expect.objectContaining({ onProgress: expect.any(Function) })
     );
+  });
+
+  it('hydrates a newly visible game beyond the initial RSVP window when filtered to Games', async () => {
+    shellLayoutMocks.isDesktopWeb = true;
+    const game = buildScheduleEvent(11, { myRsvpNoteHydrated: false });
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
+      children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
+      events: [
+        ...Array.from({ length: 10 }, (_, index) => buildPracticePacketEvent(index + 1, {
+          isDbGame: true,
+          myRsvp: 'going'
+        })),
+        game
+      ]
+    });
+    let finishGameRead!: () => void;
+    scheduleServiceMocks.hydrateParentScheduleRsvps.mockImplementation(async (schedule: any) => {
+      if (!schedule.events.some((event: ParentScheduleEvent) => event.eventKey === game.eventKey)) {
+        return schedule;
+      }
+      return new Promise((resolve) => {
+        finishGameRead = () => resolve({
+          ...schedule,
+          events: [{ ...game, myRsvpNoteHydrated: true }]
+        });
+      });
+    });
+
+    renderSchedule();
+    expect(await screen.findByText('11 events · 0 RSVP needed in this view · 10 packets')).toBeTruthy();
+    expect(scheduleServiceMocks.hydrateParentScheduleRsvps).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 11, 1 event' }));
+    const dayPicker = screen.getByRole('dialog');
+    expect(within(dayPicker).getByText('vs. Rivals')).toBeTruthy();
+    expect(within(dayPicker).queryByText('RSVP needed')).toBeNull();
+    fireEvent.click(within(dayPicker).getByRole('button', { name: 'Close calendar events' }));
+    expect(scheduleServiceMocks.hydrateParentScheduleRsvps).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show games' }));
+
+    expect(await screen.findByText('1 event · … RSVP needed in this view · 0 packets')).toBeTruthy();
+    expect(screen.queryByText('Set availability')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Show \d+ more/ })).toBeNull();
+    expect(scheduleServiceMocks.hydrateParentScheduleRsvps).toHaveBeenLastCalledWith(
+      expect.objectContaining({ events: [game] }),
+      auth.user,
+      expect.anything()
+    );
+
+    act(() => finishGameRead());
+    expect(await screen.findByText('1 event · 1 RSVP needed in this view · 0 packets')).toBeTruthy();
+    expect(screen.getAllByText('Set availability').length).toBeGreaterThan(0);
   });
 
   it('hydrates offscreen bulk RSVP groups before opening review', async () => {
@@ -1025,22 +1140,75 @@ describe('Schedule', () => {
     expect(screen.queryByRole('dialog', { name: 'Respond to multiple events' })).toBeNull();
   });
 
-  it('does not open bulk review while a scoped private note is unavailable', async () => {
+  it('does not warn about untouched private notes until bulk review attempts to read them', async () => {
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
       children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
       events: [
-        buildScheduleEvent(1),
-        buildScheduleEvent(2, { type: 'practice', title: 'Team practice', opponent: null }),
-        buildScheduleEvent(3, { myRsvpNote: null, myRsvpNoteHydrated: false })
+        ...Array.from({ length: 10 }, (_, index) => buildScheduleEvent(index + 1)),
+        buildScheduleEvent(11, { myRsvpNote: null, myRsvpNoteHydrated: false })
       ]
     });
     scheduleServiceMocks.submitParentScheduleRsvp.mockResolvedValue(null);
     renderSchedule();
 
+    const reviewButton = await screen.findByRole('button', { name: 'Review RSVPs' });
+    await waitFor(() => expect(reviewButton).toBeEnabled());
+    expect(screen.queryByText('1 RSVP is waiting for private note data. Refresh before updating it.')).toBeNull();
+
+    fireEvent.click(reviewButton);
     expect(await screen.findByText('1 RSVP is waiting for private note data. Refresh before updating it.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Review RSVPs' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Respond to multiple events' })).toBeNull());
     expect(scheduleServiceMocks.submitParentScheduleRsvp).not.toHaveBeenCalled();
+  });
+
+  it.each(['incomplete', 'rejected'])('warns about an %s private note read with no bulk launcher', async (failure) => {
+    shellLayoutMocks.isDesktopWeb = true;
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
+      children: [{ playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }],
+      events: [buildScheduleEvent(1, { myRsvpNoteHydrated: false })]
+    });
+    if (failure === 'rejected') {
+      scheduleServiceMocks.hydrateParentScheduleRsvps.mockRejectedValueOnce(new Error('RSVP read failed'));
+    }
+
+    renderSchedule();
+
+    expect(await screen.findByText('1 RSVP is waiting for private note data. Refresh before updating it.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Review RSVPs' })).toBeNull();
+    expect(screen.getByText('1 event · 0 RSVP needed in this view · 0 packets')).toBeTruthy();
+    expect(screen.queryByText('RSVP needed')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filters and views' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    expect(screen.getByText('Compact schedule')).toBeTruthy();
+    expect(screen.queryByText('RSVP needed')).toBeNull();
+  });
+
+  it.each([false, true])('uses the grouped sibling readiness (%s) in the calendar picker', async (myRsvpNoteHydrated) => {
+    shellLayoutMocks.isDesktopWeb = true;
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
+      children: [
+        { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' },
+        { playerId: 'player-2', playerName: 'Sam', teamId: 'team-1', teamName: 'Bears' }
+      ],
+      events: [
+        buildScheduleEvent(1, { myRsvp: 'going' }),
+        buildScheduleEvent(1, {
+          eventKey: 'team-1::event-1::player-2::2100-06-01T18:00:00.000Z::game',
+          childId: 'player-2',
+          childName: 'Sam',
+          myRsvpNoteHydrated
+        })
+      ]
+    });
+
+    renderSchedule();
+    await screen.findByText(`1 event · ${myRsvpNoteHydrated ? 1 : 0} RSVP needed in this view · 0 packets`);
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 1, 1 event' }));
+    const dayPicker = screen.getByRole('dialog');
+    expect(within(dayPicker).getByText('Pat, Sam · Bears')).toBeTruthy();
+    expect(within(dayPicker).queryAllByText('RSVP needed')).toHaveLength(myRsvpNoteHydrated ? 1 : 0);
   });
 
   it('uses one family RSVP write for siblings selected on the same event', async () => {
@@ -1313,6 +1481,90 @@ describe('Schedule', () => {
     expect(screen.queryByRole('dialog', { name: 'Respond to multiple events' })).toBeNull();
   });
 
+  it.each(['offline', 'reduced scope', 'permission denied'] as const)(
+    'handles a cached Schedule remount when the fresh read fails with %s',
+    async (failure) => {
+      const cache = await vi.importActual<typeof import('../lib/appDataCache')>('../lib/appDataCache');
+      const cacheKey = 'parent-schedule:test-user';
+      cache.clearAppDataCache(cacheKey);
+      appDataCacheMocks.getCachedAppData.mockImplementation(() => cache.getCachedAppData(cacheKey));
+      appDataCacheMocks.loadCachedAppData.mockImplementation((key, loader, options) =>
+        cache.loadCachedAppData(key, loader, { ...options, persist: false })
+      );
+      const children = [
+        { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' },
+        { playerId: 'player-2', playerName: 'Sam', teamId: 'team-1', teamName: 'Bears' }
+      ];
+      const firstScope = { children, staffTeams: [], profile: {}, isPartial: false };
+      scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce(firstScope);
+      if (failure === 'reduced scope') {
+        scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce({ ...firstScope, children: [children[1]] });
+      } else {
+        scheduleServiceMocks.loadParentScheduleScope.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      }
+      scheduleServiceMocks.loadParentSchedule
+        .mockResolvedValueOnce({
+          children,
+          events: [
+            buildScheduleEvent(1, { opponent: 'Former' }),
+            buildScheduleEvent(2, {
+              eventKey: 'team-1::event-2::player-2', childId: 'player-2', childName: 'Sam', opponent: 'Current'
+            })
+          ]
+        })
+        .mockRejectedValueOnce(failure === 'permission denied'
+          ? new Error('Permission denied')
+          : new TypeError('Failed to fetch'));
+
+      try {
+        const first = renderSchedule('/schedule?scope=family');
+        expect(await screen.findAllByText('vs. Former')).not.toHaveLength(0);
+        first.unmount();
+
+        renderSchedule('/schedule?scope=family');
+        expect(await screen.findByText(failure === 'permission denied'
+          ? 'You do not have permission to load this schedule.'
+          : 'Unable to refresh schedule while offline. Showing the last loaded schedule.')).toBeTruthy();
+        expect(scheduleServiceMocks.loadParentSchedule).toHaveBeenCalledTimes(2);
+        expect(screen.queryAllByText('vs. Current').length > 0).toBe(failure !== 'permission denied');
+        expect(screen.queryAllByText('vs. Former').length > 0).toBe(failure === 'offline');
+      } finally {
+        cache.clearAppDataCache(cacheKey);
+      }
+    }
+  );
+
+  it.each([false, true])('removes a revoked sibling after a failed refresh even with team staff access %s', async (staff) => {
+    const children = [
+      { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' },
+      { playerId: 'player-2', playerName: 'Sam', teamId: 'team-1', teamName: 'Bears' }
+    ];
+    const staffTeams = staff ? [{ teamId: 'team-1', teamName: 'Bears' }] : [];
+    scheduleServiceMocks.loadParentScheduleScope
+      .mockResolvedValueOnce({ children, staffTeams, profile: {}, isPartial: false })
+      .mockResolvedValueOnce({ children: [children[1]], staffTeams, profile: {}, isPartial: false });
+    scheduleServiceMocks.loadParentSchedule
+      .mockResolvedValueOnce({
+        children, staffTeams,
+        events: [
+          buildScheduleEvent(1, { opponent: 'Former', isTeamStaff: staff }),
+          buildScheduleEvent(2, {
+            eventKey: 'team-1::event-2::player-2', childId: 'player-2', childName: 'Sam',
+            opponent: 'Current', isTeamStaff: staff
+          })
+        ]
+      })
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'));
+
+    renderSchedule('/schedule?scope=family');
+    expect((await screen.findAllByText('vs. Former')).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh schedule' }));
+    expect(await screen.findByText('Unable to refresh schedule while offline. Showing the last loaded schedule.')).toBeTruthy();
+    expect(screen.getAllByText('vs. Current').length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('vs. Former')).toHaveLength(0);
+    expect(screen.queryByRole('option', { name: 'Pat' })).toBeNull();
+  });
+
   it('keeps team and player filters after an empty schedule refresh fails', async () => {
     scheduleServiceMocks.loadParentSchedule
       .mockResolvedValueOnce({
@@ -1538,6 +1790,77 @@ describe('Schedule', () => {
       );
     });
     expect(publicActionMocks.exportCalendarIcsFile.mock.calls[0][1]).not.toContain('Family-only practice');
+  });
+
+  it('includes coached teams in the family agenda without personal RSVP prompts (#5316)', async () => {
+    shellLayoutMocks.isDesktopWeb = true;
+    const familyEvent = buildPracticePacketEvent(1, {
+      teamId: 'team-family',
+      teamName: 'Family Falcons',
+      childId: 'player-family',
+      childName: 'Avery',
+      title: 'Family-only practice',
+      isDbGame: true,
+      isLinkedParentChild: true,
+      isTeamStaff: false
+    });
+    const staffEvent = buildScheduleEvent(2, {
+      teamId: 'team-staff',
+      teamName: 'Staff Sharks',
+      childId: 'staff-team-team-staff',
+      childName: 'Staff Sharks',
+      opponent: 'Staff-only opponent',
+      isLinkedParentChild: false,
+      isTeamStaff: true
+    });
+    scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce({
+      profile: {},
+      children: [{
+        playerId: 'player-family',
+        playerName: 'Avery',
+        teamId: 'team-family',
+        teamName: 'Family Falcons'
+      }],
+      staffTeams: [{ teamId: 'team-staff', teamName: 'Staff Sharks' }],
+      isPartial: false
+    });
+    scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce({
+      children: [{
+        playerId: 'player-family',
+        playerName: 'Avery',
+        teamId: 'team-family',
+        teamName: 'Family Falcons'
+      }],
+      events: [familyEvent, staffEvent],
+      staffTeams: [{ teamId: 'team-staff', teamName: 'Staff Sharks' }]
+    });
+    renderSchedule();
+
+    expect((await screen.findAllByText('Family-only practice')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('vs. Staff-only opponent')).length).toBeGreaterThan(0);
+
+    const rsvpMetric = screen.getByRole('button', { name: 'Show rsvp · this view' });
+    expect(within(rsvpMetric).getByText('1')).toBeTruthy();
+    expect(screen.getByText('RSVP needed for Avery')).toBeTruthy();
+    expect(screen.queryByText('RSVP needed for Staff Sharks')).toBeNull();
+    const staffCard = screen.getAllByText('vs. Staff-only opponent').map((title) => title.closest('article')).find(Boolean);
+    expect(staffCard).toBeTruthy();
+    expect(staffCard?.textContent).not.toMatch(/RSVP needed|Availability needed|Set availability/i);
+
+    const teamFilter = await screen.findByLabelText('Team');
+    expect(within(teamFilter).getByRole('option', { name: 'Family Falcons' })).toBeTruthy();
+    expect(within(teamFilter).getByRole('option', { name: 'Staff Sharks' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 2, 1 event' }));
+    const staffDay = screen.getByRole('dialog');
+    expect(within(staffDay).getByText('vs. Staff-only opponent')).toBeTruthy();
+    expect(within(staffDay).queryByText('RSVP needed')).toBeNull();
+    fireEvent.click(within(staffDay).getByRole('button', { name: 'Close calendar events' }));
+
+    fireEvent.click(rsvpMetric);
+    expect(screen.getAllByText('Family-only practice').length).toBeGreaterThan(0);
+    expect(screen.queryByText('vs. Staff-only opponent')).toBeNull();
   });
 
   it('exports family, team, and player schedules with native-aware result and failure states', async () => {
@@ -2212,10 +2535,11 @@ describe('Schedule', () => {
 
     renderSchedule();
 
-    expect(await screen.findByText('1 event · 0 RSVP · 0 packets')).toBeTruthy();
+    expect(await screen.findByText('1 event · 0 RSVP needed in this view · 0 packets')).toBeTruthy();
   });
 
   it('counts staff team schedule availability in the RSVP summary when the card needs action', async () => {
+    shellLayoutMocks.isDesktopWeb = true;
     scheduleServiceMocks.loadParentScheduleScope.mockResolvedValueOnce({
       profile: {},
       children: [],
@@ -2228,18 +2552,25 @@ describe('Schedule', () => {
         buildScheduleEvent(1, {
           eventKey: 'team-1::event-1::staff-team-team-1::2100-06-01T18:00:00.000Z::game',
           childId: 'staff-team-team-1',
-          childName: 'Team schedule',
+          childName: 'Bears',
+          isStaffTeamScope: true,
           isLinkedParentChild: false,
           isTeamStaff: true,
-          myRsvp: 'not_responded'
+          myRsvp: 'not_responded',
+          myRsvpNoteHydrated: false
         })
       ]
     });
 
     renderSchedule('/schedule?scope=staff');
 
-    expect(await screen.findByText('1 event · 1 RSVP · 0 packets')).toBeTruthy();
+    expect(await screen.findByText('1 event · 1 RSVP needed in this view · 0 packets')).toBeTruthy();
     expect(screen.getAllByText('Availability needed').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('RSVP needed').length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'June 2100 1, 1 event' }));
+    expect(within(screen.getByRole('dialog')).getByText('RSVP needed')).toBeTruthy();
   });
 
   it('excludes locked staff team schedule availability from the RSVP summary', async () => {
@@ -2255,7 +2586,8 @@ describe('Schedule', () => {
         buildScheduleEvent(1, {
           eventKey: 'team-1::event-1::staff-team-team-1::2100-06-01T18:00:00.000Z::game',
           childId: 'staff-team-team-1',
-          childName: 'Team schedule',
+          childName: 'Bears',
+          isStaffTeamScope: true,
           isLinkedParentChild: false,
           isTeamStaff: true,
           myRsvp: 'not_responded',
@@ -2266,7 +2598,7 @@ describe('Schedule', () => {
 
     renderSchedule('/schedule?scope=staff');
 
-    expect(await screen.findByText('1 event · 0 RSVP · 0 packets')).toBeTruthy();
+    expect(await screen.findByText('1 event · 0 RSVP needed in this view · 0 packets')).toBeTruthy();
     expect(screen.queryByText('Availability needed')).toBeNull();
   });
 
@@ -2562,9 +2894,9 @@ describe('Schedule', () => {
     expect((screen.getAllByLabelText('Schedule filter')[0] as HTMLSelectElement).value).toBe('upcoming-games');
     expect(screen.getByRole('button', { name: 'Show games' }).getAttribute('aria-pressed')).toBe('true');
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show rsvp needed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show rsvp · this view' }));
     expect((screen.getAllByLabelText('Schedule filter')[0] as HTMLSelectElement).value).toBe('availability');
-    expect(screen.getByRole('button', { name: 'Show rsvp needed' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Show rsvp · this view' }).getAttribute('aria-pressed')).toBe('true');
 
     fireEvent.click(screen.getByRole('button', { name: 'Show packets' }));
     expect(screen.getByRole('button', { name: 'Show packets' }).getAttribute('aria-pressed')).toBe('true');
@@ -2591,7 +2923,7 @@ describe('Schedule', () => {
     expect((await screen.findAllByText('Calendar only')).length).toBeGreaterThan(0);
     expect(screen.getByText('Imported')).toBeTruthy();
     expect(screen.queryByText('RSVP needed')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Show rsvp needed' }).textContent).toContain('0');
+    expect(screen.getByRole('button', { name: 'Show rsvp · this view' }).textContent).toContain('0');
   });
 
   it('renders web-created tournament game metadata and the create tournament flow', async () => {
@@ -2982,8 +3314,8 @@ describe('Schedule', () => {
   it('keeps list pagination props in sync with the parent schedule view', () => {
     const source = readFileSync(resolveAppSourcePath('src/pages/Schedule.tsx'), 'utf8');
 
-    expect(source).toContain('function ScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore }');
-    expect(source).toContain('function CompactScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore }');
+    expect(source).toContain('function ScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore, scope, auth, onDeleted }');
+    expect(source).toContain('function CompactScheduleList({ events, totalCount, visibleCount, pageSize, canShowMore, loadingMore, preferGameHubForStaff, onShowMore, scope }');
     expect(source).toContain("{loadingMore ? 'Loading more…' : `Show ${Math.min(pageSize, remainingCount || pageSize)} more`}");
   });
 

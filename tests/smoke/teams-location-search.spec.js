@@ -146,3 +146,124 @@ test('browse teams location search paginates filtered results and clear restores
     await expect(page.getByText('Kansas City Current')).toHaveCount(0);
     await expect.poll(() => page.evaluate(() => window.__teamSearchCalls.at(-1))).toEqual({ cursor: null, pageSize: 24 });
 });
+
+test('browse teams renders cards immediately while ZIP lookups resolve in background and preserves focus', async ({ page, baseURL }) => {
+    const NONBLOCKING_DB_STUB = `
+      const pages = {
+        browse1: [
+          { id: 'stored-denver', name: 'Denver United', sport: 'Soccer', description: 'Stored location', isPublic: true, city: 'Denver', state: 'CO' },
+          { id: 'zip-kc', name: 'KC Strikers', sport: 'Soccer', description: 'Delayed ZIP team', isPublic: true, zip: '64102' },
+          { id: 'zip-404', name: 'Mystery Squad', sport: 'Soccer', description: 'Missing ZIP team', isPublic: true, zip: '00000' }
+        ],
+        browse2: [
+          { id: 'zip-kc', name: 'KC Strikers', sport: 'Soccer', description: 'Duplicate on page 2', isPublic: true, zip: '64102' },
+          { id: 'zip-kc-2', name: 'KC Wave', sport: 'Soccer', description: 'Shares resolved ZIP', isPublic: true, zip: '64102' },
+          { id: 'zip-late', name: 'Chicago Blaze', sport: 'Soccer', description: 'Pending ZIP before search switch', isPublic: true, zip: '60601' }
+        ],
+        denverSearch: [
+          { id: 'stored-denver', name: 'Denver United', sport: 'Soccer', description: 'Stored location', isPublic: true, city: 'Denver', state: 'CO' }
+        ]
+      };
+
+      export async function discoverPublicTeams(options = {}) {
+        const filter = String(options.searchText || '').trim().toLowerCase();
+        if (filter.includes('denver')) {
+          return { teams: pages.denverSearch, nextCursor: null };
+        }
+        if (options.cursor === 'page-2') {
+          return { teams: pages.browse2, nextCursor: null };
+        }
+        return { teams: pages.browse1, nextCursor: 'page-2' };
+      }
+    `;
+
+    const CONTROLLED_ZIP_UTILS_STUB = `
+      window.__zipCalls = [];
+      window.__pendingZipResolvers = {};
+
+      export function renderHeader(container) {
+        container.innerHTML = '<header>ALL PLAYS</header>';
+      }
+
+      export function renderFooter(container) {
+        container.innerHTML = '<footer></footer>';
+      }
+
+      export function escapeHtml(value) {
+        return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+          '&': '&amp;',
+          '<': '&lt;',
+          '>': '&gt;',
+          '"': '&quot;',
+          "'": '&#039;'
+        }[char]));
+      }
+
+      export function getSafeImageUrl(value) {
+        return value || '';
+      }
+
+      export function resolveZip(zip) {
+        window.__zipCalls.push(zip);
+        if (zip === '00000') {
+          return Promise.resolve(null);
+        }
+        return new Promise((resolve) => {
+          window.__pendingZipResolvers[zip] = resolve;
+        });
+      }
+    `;
+
+    await page.route('**/js/auth.js?v=*', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: AUTH_STUB }));
+    await page.route('**/js/db.js?v=*', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: NONBLOCKING_DB_STUB }));
+    await page.route('**/js/telemetry.js?v=*', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }));
+    await page.route('**/js/utils.js?v=*', (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: CONTROLLED_ZIP_UTILS_STUB }));
+
+    await page.goto(`${baseURL}/teams.html`, { waitUntil: 'domcontentloaded' });
+
+    // Cards render immediately BEFORE 64102 resolves.
+    await expect(page.getByText('Denver United')).toBeVisible();
+    await expect(page.getByText('KC Strikers')).toBeVisible();
+    await expect(page.getByText('Mystery Squad')).toBeVisible();
+    await expect(page.locator('section[data-location-group="Other"]')).toContainText('KC Strikers');
+    await expect(page.locator('section[data-location-group="Other"]')).toContainText('Mystery Squad');
+    await expect.poll(() => page.evaluate(() => window.__zipCalls)).toEqual(['64102', '00000']);
+
+    // Focus Load More button while 64102 is still pending, then resolve 64102 in background.
+    const loadMoreBtn = page.getByRole('button', { name: 'Load more teams' });
+    await loadMoreBtn.focus();
+    await expect(loadMoreBtn).toBeFocused();
+
+    await page.evaluate(() => {
+      window.__pendingZipResolvers['64102']('Kansas City, MO');
+    });
+
+    await expect(page.locator('section[data-location-group="Kansas City, MO"]')).toContainText('KC Strikers');
+    await expect(page.locator('section[data-location-group="Kansas City, MO"] a')).toHaveText('Kansas City, MO');
+    await expect(page.locator('section[data-location-group="Other"]')).toContainText('Mystery Squad');
+    await expect(page.locator('section[data-location-group="Other"]')).not.toContainText('KC Strikers');
+    // Keyboard focus stays on Load More button across the background DOM update.
+    await expect(loadMoreBtn).toBeFocused();
+
+    // Click Load More: no duplicate KC Strikers, no re-fetch of 64102 or 00000, and 60601 starts pending.
+    await loadMoreBtn.click();
+    await expect(page.getByText('KC Wave')).toBeVisible();
+    await expect(page.getByText('Chicago Blaze')).toBeVisible();
+    await expect(page.locator('.team-card[data-team-id="zip-kc"]')).toHaveCount(1);
+    await expect(page.locator('section[data-location-group="Kansas City, MO"] .team-card')).toHaveCount(2);
+    await expect.poll(() => page.evaluate(() => window.__zipCalls)).toEqual(['64102', '00000', '60601']);
+
+    // Switch to a new search BEFORE 60601 resolves; late 60601 resolution must not overwrite Denver search.
+    await page.locator('#location-search-input').fill('Denver');
+    await page.locator('#search-button').click();
+    await expect(page.getByText('Denver United')).toBeVisible();
+    await expect(page.getByText('Chicago Blaze')).toHaveCount(0);
+
+    await page.evaluate(() => {
+      window.__pendingZipResolvers['60601']('Chicago, IL');
+    });
+
+    await expect(page.locator('.team-card')).toHaveCount(1);
+    await expect(page.locator('section[data-location-group="Chicago, IL"]')).toHaveCount(0);
+    await expect(page.getByText('Denver United')).toBeVisible();
+});

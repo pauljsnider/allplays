@@ -6,20 +6,42 @@ const legacyParentToolsMocks = vi.hoisted(() => ({
   getRegistrationGuardianDrafts: vi.fn(() => []),
   getRegistrationPlayerDraft: vi.fn((review: any) => ({ name: review?.participant?.name || 'Volunteer' })),
   getRegistrationSubmittedData: vi.fn((review: any) => review?.submittedData || {}),
-  listParentRegistrationApplicationsPage: vi.fn(),
   listTeamRegistrationReviewsPage: vi.fn(),
   normalizeRegistrationStatus: vi.fn((value: unknown) => String(value || 'pending')),
   serverTimestamp: vi.fn(() => ({ __serverTimestamp: true })),
-  updateDoc: vi.fn()
+  getDoc: vi.fn(),
+  updateDoc: vi.fn(),
+  calculateRegistrationFeeSnapshot: vi.fn(() => ({ finalAmountDueCents: 0 })),
+  getActiveRegistrationOptions: vi.fn(() => []),
+  getRegistrationPaymentNotice: vi.fn(() => ''),
+  getTeam: vi.fn(),
+  hasOnlineRegistrationCheckout: vi.fn(() => false),
+  listParentRegistrationApplicationsPage: vi.fn(),
+  listPublishedTeamRegistrationForms: vi.fn(),
+  normalizeRegistrationForm: vi.fn((form, context) => ({
+    ...form,
+    id: form.id || context.formId,
+    teamId: form.teamId || context.teamId,
+    programName: form.programName || form.title || '',
+    description: form.description || '',
+    season: form.season || '',
+    status: form.status || 'open'
+  }))
+}));
+const profileServiceMocks = vi.hoisted(() => ({
+  hydrateParentAccessUser: vi.fn()
 }));
 
 vi.mock('./adapters/legacyParentTools', () => legacyParentToolsMocks);
+vi.mock('./profileService', () => profileServiceMocks);
 
 import {
   loadParentRegistrationApplicationsPage,
   loadTeamRegistrationQueuePage,
   normalizeVolunteerScreeningStatus,
-  updateRegistrationScreeningForApp
+  updateRegistrationScreeningForApp,
+  loadParentRegistrationDetail,
+  loadParentRegistrations
 } from './parentRegistrationsService';
 import type { AuthUser } from './types';
 
@@ -37,6 +59,7 @@ function parentUser(overrides: Partial<AuthUser> = {}): AuthUser {
 describe('parent registration application history', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    profileServiceMocks.hydrateParentAccessUser.mockImplementation(async (user) => user);
   });
 
   it('delegates with UID and verified email while preserving pagination and partial errors', async () => {
@@ -224,5 +247,51 @@ describe('volunteer screening controls for registration review', () => {
       })
     ).rejects.toThrow('Admin access is required to update volunteer screening.');
     expect(legacyParentToolsMocks.updateDoc).not.toHaveBeenCalled();
+  });
+});
+
+describe('parent registration scope hydration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    profileServiceMocks.hydrateParentAccessUser.mockImplementation(async (user) => user);
+  });
+
+  it('lists forms from a parent link added after sign-in', async () => {
+    profileServiceMocks.hydrateParentAccessUser.mockResolvedValue(parentUser({
+      parentOf: [{ teamId: 'team-new', playerId: 'player-new' }]
+    }));
+    legacyParentToolsMocks.getTeam.mockResolvedValue({ id: 'team-new', name: 'New Team' });
+    legacyParentToolsMocks.listPublishedTeamRegistrationForms.mockResolvedValue([
+      { id: 'form-1', title: 'Spring League', published: true }
+    ]);
+
+    const cards = await loadParentRegistrations(parentUser({ parentOf: [] }));
+
+    expect(profileServiceMocks.hydrateParentAccessUser).toHaveBeenCalledWith(
+      expect.objectContaining({ uid: 'parent-1', parentOf: [] })
+    );
+    expect(legacyParentToolsMocks.listPublishedTeamRegistrationForms).toHaveBeenCalledWith(
+      'team-new',
+      { pageSize: 50 }
+    );
+    expect(cards).toEqual([
+      expect.objectContaining({ id: 'form-1', teamId: 'team-new', teamName: 'New Team' })
+    ]);
+  });
+
+  it('rejects a detail route when live hydration removes a revoked snapshot link', async () => {
+    profileServiceMocks.hydrateParentAccessUser.mockResolvedValue(parentUser({
+      parentOf: [],
+      parentTeamIds: [],
+      parentPlayerKeys: []
+    }));
+
+    await expect(loadParentRegistrationDetail(
+      parentUser({ parentOf: [{ teamId: 'team-old', playerId: 'player-old' }] }),
+      'team-old',
+      'form-1'
+    )).rejects.toThrow('Registration is not linked to your family.');
+
+    expect(legacyParentToolsMocks.getTeam).not.toHaveBeenCalled();
   });
 });

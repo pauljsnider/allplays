@@ -2,9 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@legacy/db.js', () => ({
     addGame: vi.fn(),
-    addPractice: vi.fn(),
+    addEvent: vi.fn(),
     broadcastLiveEvent: vi.fn(),
     cancelOccurrence: vi.fn(),
+    deleteEvent: vi.fn(),
+    deleteGame: vi.fn(),
+    deleteSeries: vi.fn(),
     clearOccurrenceOverride: vi.fn(),
     cancelRideRequest: vi.fn(),
     claimAssignmentSlot: vi.fn(),
@@ -66,9 +69,9 @@ vi.mock('@legacy/firebase.js', () => ({
     where: vi.fn()
 }));
 
-import { addGame as legacyAddGame, getConfigs as legacyGetConfigs, getGame as legacyGetGame, getLiveEvents as legacyGetLiveEvents, getTeam as legacyGetTeam, getTeams as legacyGetTeams } from '@legacy/db.js';
+import { addGame as legacyAddGame, deleteEvent as legacyDeleteEvent, deleteGame as legacyDeleteGame, deleteSeries as legacyDeleteSeries, getConfigs as legacyGetConfigs, getGame as legacyGetGame, getLiveEvents as legacyGetLiveEvents, getTeam as legacyGetTeam, getTeams as legacyGetTeams } from '@legacy/db.js';
 import { collection, doc, getDoc, getDocs, httpsCallable, limit, orderBy, query, where } from '@legacy/firebase.js';
-import { addGame, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, buildSingleLegacyTournamentGameDocument, getConfigs, getDelegatedTeamContext, getLiveEvents, getOfficialLinkedTeamIds, getStaffTeams, LegacyTournamentGameAdapterValidationError } from './legacyScheduleDb';
+import { addGame, deleteEvent, deleteGame, deleteSeries, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, buildSingleLegacyTournamentGameDocument, getConfigs, getDelegatedTeamContext, getLiveEvents, getOfficialLinkedTeamIds, getStaffTeams, LegacyTournamentGameAdapterValidationError } from './legacyScheduleDb';
 
 const buildValidLegacyGamePayload = (overrides: Record<string, unknown> = {}) => ({
     type: 'game',
@@ -418,4 +421,15 @@ describe('legacyScheduleDb official team reads', () => {
         vi.mocked(httpsCallable).mockReturnValue(vi.fn().mockResolvedValue({ data }) as never);
         await expect(getOfficialLinkedTeamIds()).rejects.toThrow('Official team discovery response is invalid.');
     });
+});
+
+
+it.each([
+    ['game', deleteGame, legacyDeleteGame],
+    ['practice', deleteEvent, legacyDeleteEvent],
+    ['series', deleteSeries, legacyDeleteSeries]
+] as const)('uses the corresponding legacy %s delete and propagates source errors', async (_label, remove, legacyRemove) => {
+    vi.mocked(legacyRemove).mockRejectedValueOnce(new Error('Permission denied'));
+    await expect(remove('team-1', 'event-1')).rejects.toThrow('Permission denied');
+    expect(legacyRemove).toHaveBeenCalledExactlyOnceWith('team-1', 'event-1');
 });
