@@ -179,14 +179,18 @@ function buildVerifiedTeamEmailAttachmentRecord(attachment, objectMetadata) {
   };
 }
 
-function buildTeamEmailMailJob({ email, subject, body, teamId, messageId, senderUid, attachments = [], attachmentTotalBytes = 0 }) {
+const { DEFAULT_SUPPORT_REPLY_TO, resolveSafeReplyTarget } = require('./email-reply-target.cjs');
+
+function buildTeamEmailMailJob({ email, subject, body, teamId, messageId, senderUid, replyTo = '', attachments = [], attachmentTotalBytes = 0 }) {
   const safeBody = normalizeText(body, 20000);
   const html = safeBody
     .split(/\n{2,}/)
     .map((paragraph) => `<p>${paragraph.replace(/[&<>]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[char])).replace(/\n/g, '<br>')}</p>`)
     .join('');
+  const safeReplyTo = resolveSafeReplyTarget({ replyTo, fallback: DEFAULT_SUPPORT_REPLY_TO }).address || DEFAULT_SUPPORT_REPLY_TO;
   return {
     to: [email],
+    replyTo: safeReplyTo,
     message: {
       subject,
       text: safeBody,
