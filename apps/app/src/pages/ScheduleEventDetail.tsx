@@ -206,6 +206,15 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const decodedTeamId = decodeURIComponent(teamId);
   const decodedEventId = decodeURIComponent(eventId);
   const eventRouteScopeKey = `${decodedTeamId}::${decodedEventId}`;
+  const scoreScope = useMemo(() => ({
+    userId: auth.user?.uid,
+    teamId: decodedTeamId,
+    eventId: decodedEventId
+  }), [auth.user?.uid, decodedTeamId, decodedEventId]);
+  const scoreRevisionRef = useRef({ scope: scoreScope, revision: 0 });
+  useLayoutEffect(() => {
+    scoreRevisionRef.current = { scope: scoreScope, revision: 0 };
+  }, [scoreScope]);
   const sharedGamePath = String(searchParams.get('sharedGamePath') || '').trim();
   const [GameHubSection, setGameHubSection] = useState(() => LazyScheduleGameHubSection);
   const [GameHubPrivateNotes, setGameHubPrivateNotes] = useState(() => LazyScheduleGameHubPrivateNotes);
@@ -297,8 +306,26 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
 
   selectSectionRef.current = selectSection;
 
-  const applyLoadedEvent = useCallback((result: ParentScheduleLoadResult, loadGeneration: number) => {
-    setEvents(result.events);
+  const applyLoadedEvent = useCallback((
+    result: ParentScheduleLoadResult,
+    loadGeneration: number,
+    preserveScore = false
+  ) => {
+    if (preserveScore) {
+      // Reconcile the refreshed rows, but keep the score confirmed while this read was in flight.
+      const matchesGame = (event: ParentScheduleEvent) =>
+        event.type === 'game' && event.teamId === scoreScope.teamId && event.id === scoreScope.eventId;
+      setEvents((current) => {
+        const confirmed = current.find(matchesGame);
+        return confirmed
+          ? result.events.map((event) => matchesGame(event)
+            ? { ...event, homeScore: confirmed.homeScore, awayScore: confirmed.awayScore }
+            : event)
+          : result.events;
+      });
+    } else {
+      setEvents(result.events);
+    }
     hasLoadedEventRef.current = result.events.length > 0;
     if (!selectedChildId && result.events[0]?.childId) {
       setSelectedChildId(result.events[0].childId);
@@ -337,9 +364,11 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         };
       }));
     }).catch(() => undefined);
-  }, [selectedChildId]);
+  }, [scoreScope, selectedChildId]);
 
   const loadEvent = useCallback(async () => {
+    if (scoreRevisionRef.current.scope !== scoreScope) return;
+    const scoreRevisionAtStart = scoreRevisionRef.current.revision;
     const loadGeneration = ++loadGenerationRef.current;
     if (!auth.user) {
       setInitialLoadPending(false);
@@ -361,9 +390,13 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
             hasExistingEvent
           ),
           rethrow: false,
+          ignoreStale: true,
           onSuccess: (result) => {
-            applyLoadedEvent(result, loadGeneration);
+            const currentScoreRevision = scoreRevisionRef.current;
+            if (currentScoreRevision.scope !== scoreScope) return;
+            applyLoadedEvent(result, loadGeneration, currentScoreRevision.revision !== scoreRevisionAtStart);
           },
+          shouldHandleError: () => scoreRevisionRef.current.scope === scoreScope,
           onError: () => {
             if (!hasExistingEvent) {
               setEvents([]);
@@ -373,9 +406,9 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         }
       );
     } finally {
-      setInitialLoadPending(false);
+      if (loadGenerationRef.current === loadGeneration) setInitialLoadPending(false);
     }
-  }, [applyLoadedEvent, auth.user, clearError, decodedEventId, decodedTeamId, runPrimaryLoad, sharedGamePath]);
+  }, [applyLoadedEvent, auth.user, clearError, decodedEventId, decodedTeamId, runPrimaryLoad, scoreScope, sharedGamePath]);
 
   useEffect(() => {
     hasLoadedEventRef.current = false;
@@ -492,12 +525,14 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   }, []);
 
   const handleScoreUpdated = useCallback((homeScore: number, awayScore: number) => {
+    if (scoreRevisionRef.current.scope !== scoreScope) return;
+    scoreRevisionRef.current.revision += 1;
     setEvents((current) => current.map((event) => (
-      event.teamId === decodedTeamId && event.id === decodedEventId
+      event.type === 'game' && event.teamId === scoreScope.teamId && event.id === scoreScope.eventId
         ? { ...event, homeScore, awayScore }
         : event
     )));
-  }, [decodedEventId, decodedTeamId]);
+  }, [scoreScope]);
 
   const handleLiveClockUpdated = useCallback((payload: Partial<ParentScheduleEvent> & { period?: string | null }) => {
     setEvents((current) => current.map((event) => (

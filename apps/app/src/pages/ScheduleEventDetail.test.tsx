@@ -7535,3 +7535,117 @@ describe('ScheduleEventDetail team stream link', () => {
     expect(screen.queryByRole('link', { name: 'Watch live' })).toBeNull();
   });
 });
+
+describe('ScheduleEventDetail Live Score refresh reconciliation', () => {
+  beforeEach(() => {
+    for (const mock of [
+      scheduleServiceMocks.loadParentScheduleEventDetail,
+      scheduleServiceMocks.resolveCachedParentScheduleEvents,
+      scheduleServiceMocks.updateGameScore,
+      scheduleServiceMocks.publishLiveScoreUpdateEvent,
+      scheduleServiceMocks.saveGameSummaryDraftForApp
+    ]) {
+      mock.mockReset();
+    }
+    scheduleHubMocks.buildGameHubDestinations.mockReturnValue([]);
+  });
+
+  afterEach(cleanup);
+
+  function liveScoreGame(awayScore: number, overrides: Record<string, unknown> = {}) {
+    return buildEvent({ status: 'live', liveStatus: 'live', canUpdateScore: true, homeScore: 3, awayScore, ...overrides });
+  }
+
+  function deferCachedScoreRefresh(awayScore: number) {
+    scheduleServiceMocks.resolveCachedParentScheduleEvents.mockReturnValueOnce([liveScoreGame(awayScore)]);
+    const detail = { events: [liveScoreGame(awayScore, { location: 'Refreshed court' })], children: [] };
+    let resolveDetail!: (result: typeof detail) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockReturnValueOnce(new Promise<typeof detail>((resolve) => {
+      resolveDetail = resolve;
+    }));
+    return { detail, resolveDetail };
+  }
+
+  function expectHubScore(score: string) {
+    expect(screen.getByText(score, { selector: 'div.text-2xl.tabular-nums' })).toBeInTheDocument();
+  }
+
+  async function saveAwayScore(direction: 'up' | 'down') {
+    const tray = within(await screen.findByTestId('mobile-live-score-tray'));
+    fireEvent.click(tray.getByRole('button', { name: `Sticky away score ${direction}` }));
+    const editor = within(screen.getByTestId('live-score-editor'));
+    fireEvent.click(editor.getByRole('button', { name: 'Save score' }));
+    await editor.findByText('Score saved and posted to live play-by-play.');
+    return editor;
+  }
+
+  it.each([
+    { label: 'increase', initial: 0, saves: [{ direction: 'up', score: 1 }] },
+    { label: 'downward correction', initial: 2, saves: [{ direction: 'down', score: 1 }] },
+    { label: 'consecutive saves', initial: 0, saves: [{ direction: 'up', score: 1 }, { direction: 'up', score: 2 }] }
+  ] as const)('keeps confirmed Live Scores when an older detail read resolves ($label)', async ({ initial, saves }) => {
+    const { detail, resolveDetail } = deferCachedScoreRefresh(initial);
+    scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({});
+    renderScheduleEventDetailWithRouteControls();
+
+    for (const { direction, score } of saves) {
+      scheduleServiceMocks.updateGameScore.mockResolvedValueOnce({ homeScore: 3, awayScore: score });
+      const editor = await saveAwayScore(direction);
+      expectHubScore(`3-${score}`);
+      expect(editor.getByText(`3-${score}`)).toBeInTheDocument();
+    }
+
+    await act(async () => resolveDetail(detail));
+    expect(screen.getAllByText('Refreshed court').length).toBeGreaterThan(0);
+    const latest = `3-${saves[saves.length - 1].score}`;
+    expectHubScore(latest);
+    expect(within(screen.getByTestId('live-score-editor')).getByText(latest)).toBeInTheDocument();
+    expect(detail.events[0].awayScore).toBe(initial);
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).toHaveBeenCalledTimes(saves.length);
+  });
+
+  it('accepts a lower score from a fresh read and does not carry a saved score to another game', async () => {
+    scheduleServiceMocks.resolveCachedParentScheduleEvents.mockReturnValue([]);
+    scheduleServiceMocks.loadParentScheduleEventDetail
+      .mockResolvedValueOnce({ events: [liveScoreGame(2, { isTeamAdmin: true })], children: [] })
+      .mockResolvedValueOnce({ events: [liveScoreGame(1, { isTeamAdmin: true })], children: [] })
+      .mockResolvedValueOnce({ events: [liveScoreGame(0, { id: 'game-2', eventKey: 'game-2:player-1' })], children: [] });
+    scheduleServiceMocks.updateGameScore.mockResolvedValueOnce({ homeScore: 3, awayScore: 3 });
+    scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValue({});
+    scheduleServiceMocks.saveGameSummaryDraftForApp.mockResolvedValueOnce({ summary: 'Reviewed' });
+    renderScheduleEventDetailWithRouteControls();
+
+    await saveAwayScore('up');
+    expectHubScore('3-3');
+    fireEvent.click(screen.getByRole('button', { name: 'Post-game wrap-up' }));
+    fireEvent.change(await screen.findByLabelText('Summary draft'), { target: { value: 'Reviewed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Review and save summary' }));
+    await waitFor(() => expectHubScore('3-1'));
+    expect(await within(screen.getByTestId('live-score-editor')).findByText('3-1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch game' }));
+    await waitFor(() => expectHubScore('3-0'));
+    expect(await within(await screen.findByTestId('live-score-editor')).findByText('3-0')).toBeInTheDocument();
+  });
+
+  it('does not protect a draft or failed Live Score save from a pending refresh', async () => {
+    const { detail, resolveDetail } = deferCachedScoreRefresh(0);
+    scheduleServiceMocks.updateGameScore.mockRejectedValueOnce(new Error('Score service unavailable'));
+    renderScheduleEventDetailWithRouteControls();
+
+    const editor = within(await screen.findByTestId('live-score-editor'));
+    fireEvent.click(editor.getByRole('button', { name: 'Away score up' }));
+    expect(editor.getByText('3-1')).toBeInTheDocument();
+    expectHubScore('3-0');
+    expect(scheduleServiceMocks.updateGameScore).not.toHaveBeenCalled();
+
+    fireEvent.click(editor.getByRole('button', { name: 'Save score' }));
+    await editor.findByText('Score service unavailable');
+    expectHubScore('3-0');
+
+    await act(async () => resolveDetail({ ...detail, events: [liveScoreGame(2)] }));
+    expectHubScore('3-2');
+    expect(editor.getByText('3-2')).toBeInTheDocument();
+    expect(scheduleServiceMocks.publishLiveScoreUpdateEvent).not.toHaveBeenCalled();
+  });
+});
