@@ -2555,22 +2555,39 @@ test('foul tracker retains earlier fouls and bonus after twenty newer plays', as
     expect(errors).toEqual([]);
 });
 
-test('failed schedule refresh removes a former player but keeps the linked sibling', async ({ page, baseURL }) => {
-    const errors = [];
-    page.on('pageerror', (error) => errors.push(error.message));
-    await page.setViewportSize({ width: 390, height: 844 });
-    await mockScheduleModules(page);
-    await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
-    await expect.poll(() => page.evaluate(() => window.__scheduleCalls?.loads)).toBe(1);
-    expect(errors).toEqual([]);
-    const cards = page.getByRole('link');
-    await expect(cards.filter({ hasText: 'Pat' }).first()).toBeVisible();
-    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
-    await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
-    await page.getByRole('button', { name: 'Refresh schedule' }).click();
-    await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
-    expect(errors).toEqual([]);
-    await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
-    await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
-    await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
-});
+for (const trigger of ['manual refresh', 'tab return']) {
+    test(`failed schedule refresh removes a former player but keeps the linked sibling on ${trigger}`, async ({ page, baseURL }) => {
+        const errors = [];
+        page.on('pageerror', (error) => errors.push(error.message));
+        await page.setViewportSize({ width: 390, height: 844 });
+        await mockScheduleModules(page);
+        await page.goto(appUrl(baseURL, '/schedule?scope=family'), { waitUntil: 'domcontentloaded' });
+
+        // Use rendered data for readiness: foregrounding the page can start another valid read.
+        const cards = page.getByRole('link');
+        await waitForScheduleRoute(page, cards.filter({ hasText: 'Pat' }).first());
+        await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+        expect(errors).toEqual([]);
+
+        if (trigger === 'tab return') {
+            // Model a quick tab switch without depending on the runner's window focus.
+            await page.evaluate(() => {
+                Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+                document.dispatchEvent(new Event('visibilitychange'));
+                window.__scheduleCalls.revokedPlayer = 'player-1';
+                Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+                document.dispatchEvent(new Event('visibilitychange'));
+                delete document.visibilityState;
+            });
+        } else {
+            await page.evaluate(() => { window.__scheduleCalls.revokedPlayer = 'player-1'; });
+            await page.getByRole('button', { name: 'Refresh schedule' }).click();
+        }
+
+        await expect(page.getByText(/Unable to refresh schedule while offline/)).toBeVisible();
+        expect(errors).toEqual([]);
+        await expect(cards.filter({ hasText: 'Pat' })).toHaveCount(0);
+        await expect(page.locator('a[href*="childId=player-1"]')).toHaveCount(0);
+        await expect(cards.filter({ hasText: 'Sam' }).first()).toBeVisible();
+    });
+}
