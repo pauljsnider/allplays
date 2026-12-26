@@ -279,12 +279,13 @@ const workflowCoverageRequirements = new Map(Object.entries({
         { action: 'click', phase: 'cleanup', actor: 'primary', target: /^release$/i }
     ],
     P21: [
-        { action: 'fill', actor: 'primary', target: /ride|seat|address|note/i, value: /\{RUN_MARKER\}/ },
-        { action: 'click', actor: 'primary', target: /offer ride|create offer/i },
-        { action: 'click', actor: 'primary', target: /close offer/i },
-        { action: 'click', actor: 'primary', target: /reopen offer/i },
-        { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /open|available|\{RUN_MARKER\}/i },
-        { action: 'click', phase: 'cleanup', actor: 'primary', target: /close offer|cancel/i }
+        { action: 'click', actor: 'primary', target: /^offer ride$/i },
+        { action: 'fill', actor: 'primary', target: /^note$/i, value: /\{RUN_MARKER\}/ },
+        { action: 'click', actor: 'primary', target: /^save$/i },
+        { action: 'click', actor: 'primary', target: /^close$/i },
+        { action: 'click', actor: 'primary', target: /^reopen$/i },
+        { actions: ['expectVisible', 'expectText'], actor: 'primary', target: /your offer|left|\{RUN_MARKER\}/i },
+        { action: 'click', phase: 'cleanup', actor: 'primary', target: /^close$/i }
     ],
     P22: [
         { action: 'click', actor: 'peer', target: /^request spot$/i },
@@ -418,8 +419,8 @@ const reversibleClickInversePairs = new Map(Object.entries({
     P13: [['upload', 'remove image'], ['upload image', 'remove image'], ['upload photo', 'remove photo']],
     P14: [['upload', 'remove image'], ['upload image', 'remove image'], ['upload photo', 'remove photo']],
     P20: [['sign up', 'release']], P21: [
-        ['offer ride', 'cancel'], ['create offer', 'cancel'],
-        ['close offer', 'reopen offer'], ['reopen offer', 'close offer']
+        ['save', 'close'],
+        ['close', 'reopen'], ['reopen', 'close']
     ],
     P22: [['request spot', 'cancel'], ['confirm', 'cancel']],
     P23: [['send message', 'delete'], ['mute notifications', 'unmute notifications']],
@@ -451,7 +452,7 @@ const mutationTargetCapabilities = new Map(Object.entries({
         primary: /^(?:task|assignment|sign up|release|volunteer|save|cancel)$/i,
         peer: /^(?:task|assignment|sign up|release|volunteer|save|cancel)$/i
     },
-    P21: { primary: /^(?:ride|rideshare|seat|address|note|offer ride|create offer|close offer|reopen offer|save|cancel)$/i },
+    P21: { primary: /^(?:offer ride|seats|direction|note|save|close|reopen)$/i },
     P22: {
         primary: /^(?:confirm|waitlist|decline|cancel)$/i,
         peer: /^(?:request spot|cancel)$/i
@@ -849,8 +850,12 @@ function isBoundedRelationshipLifecycle(workflowId, executionGroup, cleanupGroup
 }
 
 function isNonProductionReversibleInteraction(workflowId, step) {
-    return workflowId === 'P16' && step.action === 'select' &&
-        /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''));
+    if (workflowId === 'P16' && step.action === 'select' &&
+        /^(?:team|filter|calendar|date)$/i.test(String(step.target?.name || ''))) {
+        return true;
+    }
+    return workflowId === 'P21' && step.action === 'click' &&
+        /^offer ride$/i.test(String(step.target?.name || ''));
 }
 
 export function workflowRouteAllowed(workflowId, route, resolved = false) {
