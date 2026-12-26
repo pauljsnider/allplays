@@ -2510,6 +2510,7 @@
         document.getElementById('add-player-form').addEventListener('submit', async (e) => {
             e.preventDefault();
             let newlyUploadedPlayerPhotoPath = '';
+            let playerPhotoUploadInProgress = false;
             let playerPhotoPersisted = false;
             let playerPhotoWriteAttempted = false;
             let createdNewPlayerOwner = false;
@@ -2520,6 +2521,7 @@
             const photoInput = document.getElementById('playerPhoto');
             const selectedPhotoFile = photoInput.files[0] || null;
             const removePhoto = document.getElementById('removePhoto').checked;
+            const editingPlayerPhoto = Boolean(editingPlayerId && (selectedPhotoFile || removePhoto));
             const photoOwnershipLoaded = !editingPlayerId || editingPhotoOwnershipLoaded;
             const profileValues = collectRosterProfileValues(document.getElementById('roster-profile-fields'), rosterFieldDefinitions);
             const validationErrors = validateRosterProfileValues(rosterFieldDefinitions, profileValues);
@@ -2596,11 +2598,13 @@
                 }
 
                 if (selectedPhotoFile) {
+                    playerPhotoUploadInProgress = true;
                     const uploadedPhoto = await uploadPlayerPhoto(selectedPhotoFile, {
                         returnUpload: true,
                         teamId: currentTeamId,
                         playerId: reservedPlayerId
                     });
+                    playerPhotoUploadInProgress = false;
                     photoUrl = uploadedPhoto.url;
                     newlyUploadedPlayerPhotoPath = uploadedPhoto.path;
                     nextPhotoPath = newlyUploadedPlayerPhotoPath;
@@ -2672,7 +2676,13 @@
                     return;
                 }
                 console.error(error);
-                alert('Error saving player.');
+                if (editingPlayerPhoto && playerPhotoUploadInProgress) {
+                    alert('Photo upload failed. The player was not saved.');
+                } else if (editingPlayerPhoto && playerPhotoWriteAttempted && !playerPhotoPersisted) {
+                    alert('Roster save failed. The photo was not changed.');
+                } else {
+                    alert('Error saving player.');
+                }
             }
         });
 
