@@ -19,6 +19,7 @@ export type TeamFeeRecipientSummary = {
   collectionMode: string;
   checkoutUrl: string;
   checkoutStatus: string;
+  latestAuditId?: string | null;
   amountDueCents: number;
   amountPaidCents: number;
   remainingBalanceCents: number;
@@ -357,7 +358,7 @@ export function buildOfflineTeamFeeRefundUpdate({ refundType = 'full', amount, m
   };
 }
 
-export async function loadTeamFeeManagementModel(teamId: string, batchId: string | undefined, user: AuthUser | null): Promise<TeamFeeManagementModel> {
+export async function loadTeamFeeManagementModel(teamId: string, batchId: string | undefined, user: AuthUser | null, requireServer = false): Promise<TeamFeeManagementModel> {
   if (!teamId) throw new Error('Missing team context.');
   const team = await Promise.resolve(getTeam(teamId));
   if (!team?.id) throw new Error('Team not found.');
@@ -380,8 +381,9 @@ export async function loadTeamFeeManagementModel(teamId: string, batchId: string
   ]);
   const batches = ((rawBatches || []) as any[]).map(toBatchSummary);
   const selectedBatch = batches.find((batch) => batch.id === batchId) || batches[0] || null;
+  if (requireServer && batchId && selectedBatch?.id !== batchId) throw new Error('Unable to confirm the current fee batch.');
   const recipients = selectedBatch
-    ? ((await Promise.resolve(listTeamFeeRecipients(teamId, selectedBatch.id, { hydrateAdminBilling: false }))) as any[]).map(toRecipientSummary)
+    ? ((await Promise.resolve(listTeamFeeRecipients(teamId, selectedBatch.id, { hydrateAdminBilling: false, ...(requireServer ? { requireServer } : {}) }))) as any[]).map(toRecipientSummary)
     : [];
   const rosterPlayers = ((rawPlayers || []) as any[])
     .filter((player) => player?.active !== false)
@@ -487,16 +489,28 @@ export async function recordOfflineTeamFeePayment({ teamId, batchId, recipient, 
   const team = await Promise.resolve(getTeam(teamId));
   if (!hasFullTeamAccess(user, team)) throw new Error('You do not have access to record team fee payments.');
 
-  const updates = buildManualPaymentUpdate({
-    amount,
-    date,
-    note,
-    actorId: user?.uid,
-    currentBalanceCents: recipient.amountDueCents,
-    currentPaidCents: recipient.amountPaidCents
-  });
+  const updates = (() => {
+    try {
+      return buildManualPaymentUpdate({
+        amount,
+        date,
+        note,
+        actorId: user?.uid,
+        currentBalanceCents: recipient.amountDueCents,
+        currentPaidCents: recipient.amountPaidCents
+      });
+    } catch (error) {
+      if (error instanceof Error) Object.assign(error, { code: 'fee-payment-validation' });
+      throw error;
+    }
+  })();
 
-  await Promise.resolve(updateTeamFeeRecipient(teamId, batchId, recipient.id, updates));
+  await Promise.resolve(updateTeamFeeRecipient(teamId, batchId, recipient.id, {
+    ...updates,
+    expectedDueCents: recipient.amountDueCents,
+    expectedPaidCents: recipient.amountPaidCents,
+    expectedLatestAuditId: recipient.latestAuditId ?? null
+  }));
   return updates;
 }
 
@@ -581,8 +595,10 @@ function toBatchSummary(batch: any): TeamFeeBatchSummary {
 }
 
 function toRecipientSummary(recipient: any): TeamFeeRecipientSummary {
-  const amountDueCents = Number(recipient?.amountDueCents ?? recipient?.amountCents ?? 0) || 0;
-  const amountPaidCents = Number(recipient?.amountPaidCents ?? recipient?.paidAmountCents ?? 0) || 0;
+  const due = Number(recipient?.amountDueCents ?? recipient?.adjustedAmountCents ?? recipient?.amountCents ?? 0);
+  const paid = Number(recipient?.amountPaidCents ?? recipient?.paidAmountCents ?? 0);
+  const amountDueCents = Number.isFinite(due) ? Math.max(0, due) : 0;
+  const amountPaidCents = Number.isFinite(paid) ? Math.max(0, paid) : 0;
   const explicitBalance = Number(recipient?.remainingBalanceCents ?? recipient?.balanceDueCents);
   return {
     id: String(recipient?.id || recipient?.recipientId || recipient?.playerId || ''),
@@ -596,6 +612,7 @@ function toRecipientSummary(recipient: any): TeamFeeRecipientSummary {
     // legacy URL read from the recipient document.
     checkoutUrl: '',
     checkoutStatus: normalizeString(recipient?.checkoutStatus),
+    latestAuditId: recipient?.latestAuditId ?? null,
     amountDueCents,
     amountPaidCents,
     remainingBalanceCents: Number.isFinite(explicitBalance) ? Math.max(0, explicitBalance) : Math.max(0, amountDueCents - amountPaidCents),

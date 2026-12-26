@@ -825,7 +825,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443398'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443399'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -6370,10 +6370,13 @@ export async function listTeamFeeBatches(teamId) {
     return snapshot.docs.map((batchDoc) => ({ id: batchDoc.id, ...batchDoc.data() }));
 }
 
-export async function listTeamFeeRecipients(teamId, batchId, { hydrateAdminBilling = true } = {}) {
+export async function listTeamFeeRecipients(teamId, batchId, { hydrateAdminBilling = true, requireServer = false } = {}) {
     if (!teamId || !batchId) return [];
     const recipientsRef = collection(db, 'teams', teamId, 'feeBatches', batchId, 'feeRecipients');
     const snapshot = await getDocs(recipientsRef);
+    if (requireServer && (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites)) {
+        throw new Error('Unable to confirm the fee balance from the server.');
+    }
     const recipients = snapshot.docs.map((recipientDoc) => ({ id: recipientDoc.id, ...recipientDoc.data() }));
     const sortRecipients = (items) => items.sort((a, b) => String(a.playerName || a.childName || a.parentName || a.parentEmail || '').localeCompare(String(b.playerName || b.childName || b.parentName || b.parentEmail || '')));
     if (!hydrateAdminBilling) return sortRecipients(recipients);
@@ -6509,7 +6512,10 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
 
     const recipientRef = doc(db, 'teams', teamId, 'feeBatches', batchId, 'feeRecipients', recipientId);
     const adminBillingRef = doc(db, 'teams', teamId, 'feeBatches', batchId, 'feeRecipients', recipientId, 'adminBilling', 'latest');
-    const { ledgerEntries = [], adminBilling = null, auditActorId = null, ...unsafeRecipientUpdates } = updates;
+    const {
+        ledgerEntries = [], adminBilling = null, auditActorId = null,
+        expectedDueCents, expectedPaidCents, expectedLatestAuditId, ...unsafeRecipientUpdates
+    } = updates;
     const recipientUpdates = sanitizeTeamFeeRecipientValue(unsafeRecipientUpdates, { topLevel: true });
     const safeLedgerEntries = Array.isArray(ledgerEntries)
         ? addManualPaymentLedgerEntryIds(sanitizeTeamFeeRecipientValue(ledgerEntries))
@@ -6577,14 +6583,16 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
         'lastRefundedAt'
     ].some((key) => Object.prototype.hasOwnProperty.call(recipientUpdates, key));
 
-    if (invalidatesOnlineCheckout) {
-        updatePayload.checkoutStatus = 'stale';
-        updatePayload.checkoutAttemptToken = deleteField();
-        updatePayload.checkoutUrl = deleteField();
-        updatePayload.paymentLink = deleteField();
-        updatePayload.stripeCheckoutSessionId = deleteField();
-        updatePayload.checkoutAmountCents = deleteField();
-    }
+    const checkoutInvalidation = invalidatesOnlineCheckout ? {
+        checkoutStatus: 'stale',
+        checkoutAttemptToken: deleteField(),
+        checkoutUrl: deleteField(),
+        paymentLink: deleteField(),
+        stripeCheckoutSessionId: deleteField(),
+        checkoutAmountCents: deleteField()
+    } : {};
+    const guardedPayment = isManualPaymentUpdate
+        && [expectedDueCents, expectedPaidCents, expectedLatestAuditId].some((value) => value !== undefined);
 
     if (safeLedgerEntries.length > 0 && !isBalanceAdjustmentUpdate) {
         updatePayload.paymentLedger = arrayUnion(...safeLedgerEntries);
@@ -6603,6 +6611,36 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
             const amountDueCents = Number.isFinite(Number(amountDueRaw)) ? Math.max(0, Number(amountDueRaw)) : 0;
             const priorPaidRaw = recipient.amountPaidCents ?? recipient.paidAmountCents ?? 0;
             const priorPaidCents = Number.isFinite(Number(priorPaidRaw)) ? Math.max(0, Number(priorPaidRaw)) : 0;
+
+            if (!guardedPayment) Object.assign(transactionUpdatePayload, checkoutInvalidation);
+
+            if (guardedPayment) {
+                if (!Number.isSafeInteger(expectedDueCents) || expectedDueCents < 0
+                    || !Number.isSafeInteger(expectedPaidCents) || expectedPaidCents < 0
+                    || !(expectedLatestAuditId === null || (typeof expectedLatestAuditId === 'string' && expectedLatestAuditId))) {
+                    throw new Error('Missing payment balance snapshot.');
+                }
+                if (expectedDueCents !== amountDueCents || expectedPaidCents !== priorPaidCents
+                    || expectedLatestAuditId !== (recipient.latestAuditId ?? null)
+                    || !['unpaid', 'partial', 'adjusted'].includes(String(recipient.status || 'unpaid').trim().toLowerCase())) {
+                    throw Object.assign(new Error('Balance changed. Refresh before recording another payment.'), { code: 'fee-balance-changed' });
+                }
+
+                // Keep in sync with serverOwnedTeamFeeCheckoutFields in firestore.rules.
+                const checkoutFields = [
+                    'checkoutUrl', 'checkoutURL', 'paymentLink', 'paymentLinkUrl', 'paymentUrl',
+                    'checkoutStatus', 'checkoutAttemptToken', 'checkoutAmountCents', 'checkoutCreatedAt',
+                    'checkoutCreationReservationId', 'checkoutCreationStartedAt', 'checkoutCreationPayerUid',
+                    'checkoutCreationAmountCents', 'checkoutCreationRequest', 'paymentProvider',
+                    'stripePaymentStatus', 'stripePaymentAmountCents', 'stripeCheckoutSessionId',
+                    'checkoutSessionId', 'lastPaidStripeCheckoutSessionId'
+                ];
+                const mode = String(recipient.collectionMode || recipient.paymentMode || '').trim().toLowerCase();
+                if (!['offline_manual', 'offline', 'manual'].includes(mode)
+                    || checkoutFields.some((field) => Object.hasOwn(recipient, field) || Object.hasOwn(unsafeRecipientUpdates, field))) {
+                    throw Object.assign(new Error('This recipient is not eligible for offline payment.'), { code: 'fee-payment-validation' });
+                }
+            }
 
             if (isManualPaymentUpdate) {
                 const remainingBalanceCents = Math.max(0, amountDueCents - priorPaidCents);
@@ -6740,7 +6778,7 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
         return;
     }
 
-    await updateDoc(recipientRef, updatePayload);
+    await updateDoc(recipientRef, { ...updatePayload, ...checkoutInvalidation });
     if (adminBillingPayload) {
         await setDoc(adminBillingRef, adminBillingPayload, { merge: true });
     }

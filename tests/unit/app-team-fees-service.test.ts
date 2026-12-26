@@ -612,6 +612,7 @@ describe('React app team fee offline payment service', () => {
                 parentName: '',
                 parentEmail: '',
                 status: 'unpaid',
+                latestAuditId: 'displayed-audit',
                 amountDueCents: 10000,
                 amountPaidCents: 0,
                 remainingBalanceCents: 10000,
@@ -625,6 +626,9 @@ describe('React app team fee offline payment service', () => {
 
         expect(dbMocks.updateTeamFeeRecipient).toHaveBeenCalledWith('team-1', 'batch-1', 'recipient-1', expect.objectContaining({
             status: 'paid',
+            expectedDueCents: 10000,
+            expectedPaidCents: 0,
+            expectedLatestAuditId: 'displayed-audit',
             amountPaidCents: 10000,
             remainingBalanceCents: 0,
             paidAt: '2026-05-28',

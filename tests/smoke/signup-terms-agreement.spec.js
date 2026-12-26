@@ -16,7 +16,7 @@ const NON_PRODUCTION_FIREBASE_CONFIG = {
         apiKey: 'smoke-non-production-key',
         authDomain: 'demo-allplays.firebaseapp.com',
         projectId: 'demo-allplays',
-        messagingSenderId: '000000000000',
+        messagingSenderId: '0',
         appId: '1:000000000000:web:demoallplayssmoke',
         storageBucket: 'demo-allplays.appspot.com'
     }

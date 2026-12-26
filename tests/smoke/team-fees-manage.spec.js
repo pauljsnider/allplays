@@ -52,8 +52,9 @@ export async function getTeamFeeBatch(teamId, batchId) {
     };
 }
 
-export async function listTeamFeeRecipients(teamId, batchId) {
-    state.listTeamFeeRecipientsCalls.push({ teamId, batchId });
+export async function listTeamFeeRecipients(teamId, batchId, options) {
+    state.listTeamFeeRecipientsCalls.push({ teamId, batchId, options });
+    if (state.failRead) throw new Error('Server read unavailable');
     return clone(state.recipients);
 }
 
@@ -61,6 +62,7 @@ export async function updateTeamFeeRecipient(teamId, batchId, recipientId, updat
     state.updateTeamFeeRecipientCalls.push({ teamId, batchId, recipientId, updates: clone(updates) });
     const recipient = state.recipients.find((candidate) => candidate.id === recipientId);
     if (recipient) Object.assign(recipient, clone(updates));
+    if (state.loseAcknowledgement) throw new Error('Response lost');
 }
 
 export function canModerateChat() {
@@ -235,6 +237,9 @@ test('team fees manage page records manual payments and refunds through delegate
         recipientId: 'unpaid-1',
         updates: {
             status: 'partial',
+            expectedDueCents: 10000,
+            expectedPaidCents: 0,
+            expectedLatestAuditId: null,
             amountPaidCents: 2500,
             remainingBalanceCents: 7500,
             manualPayment: {
@@ -320,3 +325,31 @@ test('team fees manage page records manual payments and refunds through delegate
     await expect.poll(() => page.evaluate(() => window.__teamFeesManageState.updateTeamFeeRecipientCalls.length)).toBe(directUpdateCountBeforeOnlineRefund);
     await expect.poll(() => page.evaluate(() => window.__teamFeesManageState.listTeamFeeRecipientsCalls.length)).toBe(4);
 });
+
+for (const width of [390, 1280]) {
+    test(`cash reconciliation does not submit twice at width ${width}`, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 840 });
+        await mockTeamFeesManageModules(page);
+        await page.goto(buildTeamFeesManageUrl(baseURL));
+        const row = page.locator('[data-recipient-id="unpaid-1"]');
+        const form = row.locator('form[data-action="paid"]');
+        await form.getByLabel('Payment amount').fill('2');
+        await form.getByLabel('Payment note').fill('Cash');
+        await page.evaluate((lost) => {
+            window.__teamFeesManageState.loseAcknowledgement = lost;
+            window.__teamFeesManageState.failRead = true;
+        }, width === 390);
+        await form.evaluate((element) => { element.requestSubmit(); element.requestSubmit(); });
+        await expect(page.locator('#fee-message')).toHaveText(width === 390
+            ? 'Payment not confirmed. Refresh to check the balance before retrying.'
+            : 'Payment recorded. Refresh to see the balance.');
+        await expect(form.getByRole('button')).toBeDisabled();
+        await form.dispatchEvent('submit');
+        await page.evaluate(() => { window.__teamFeesManageState.failRead = false; });
+        await page.getByRole('button', { name: 'Refresh' }).click();
+        await expect(row).toContainText('Paid $2.00 · Outstanding $98.00');
+        await expect(form.getByLabel('Payment note')).toHaveValue('');
+        const calls = await page.evaluate(() => window.__teamFeesManageState.updateTeamFeeRecipientCalls);
+        expect(calls).toHaveLength(1);
+    });
+}

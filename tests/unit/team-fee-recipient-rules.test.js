@@ -6,6 +6,8 @@ import {
     initializeTestEnvironment
 } from '@firebase/rules-unit-testing';
 import {
+    arrayUnion,
+    collection,
     collectionGroup,
     deleteDoc,
     deleteField,
@@ -13,6 +15,7 @@ import {
     getDoc,
     getDocs,
     query,
+    runTransaction,
     serverTimestamp,
     setDoc,
     updateDoc,
@@ -205,6 +208,97 @@ describe('team fee recipient Firestore rules', () => {
                 amountDueCents: 2500
             };
         }
+
+        it('commits the actual cash transaction atomically and refuses a replay', async () => {
+            const fixtureEmail = (id) => [id, 'example.com'].join('@');
+            const owner = authedFirestore('owner-a', fixtureEmail('owner-a'));
+            const ref = recipientRef(owner, 'team-a', 'batch-a', 'cash');
+            const { amountDueCents, ...assignment } = recipientPayload();
+            await setDoc(ref, {
+                ...assignment, collectionMode: 'offline',
+                adjustedAmountCents: amountDueCents / 5, paidAmountCents: 0
+            });
+            const source = readFileSync(new URL('../../js/db.js', import.meta.url), 'utf8');
+            const writer = (firestore) => new Function(
+                'db', 'doc', 'runTransaction', 'serverTimestamp', 'arrayUnion', 'deleteField',
+                source.slice(source.indexOf('const PRIVATE_TEAM_FEE_RECIPIENT_FIELDS'),
+                    source.indexOf('export async function createTeamFeeBatch'))
+                    .replace('export async function updateTeamFeeRecipient', 'return async function updateTeamFeeRecipient')
+            )(firestore, doc, runTransaction, serverTimestamp, arrayUnion, deleteField);
+            const payment = {
+                status: 'partial', amountPaidCents: 200, remainingBalanceCents: 300, paidAt: null,
+                manualPayment: { amountPaidCents: 200, paidAt: '2026-12-25' },
+                expectedDueCents: 500, expectedPaidCents: 0, expectedLatestAuditId: null,
+                ledgerEntries: [{ type: 'offline_payment', amountCents: 200, paymentDate: '2026-12-25' }],
+                adminBilling: { type: 'offline_payment', recordedBy: 'owner-a', note: 'Cash',
+                    amountPaidCents: 200, paidAt: '2026-12-25' }
+            };
+            const pay = writer(owner);
+            await expect(pay('team-a', 'batch-a', 'cash', { ...payment, expectedLatestAuditId: 'obsolete' })).rejects.toThrow('Balance changed.');
+            await expect(pay('team-a', 'batch-a', 'cash', { ...payment, expectedDueCents: 501 })).rejects.toThrow('Balance changed.');
+            await expect(pay('team-a', 'batch-a', 'cash', { ...payment, expectedPaidCents: -1 })).rejects.toThrow('Missing payment balance snapshot.');
+            await testEnv.withSecurityRulesDisabled((context) => updateDoc(
+                recipientRef(context.firestore(), 'team-a', 'batch-a', 'cash'), { checkoutStatus: 'open' }
+            ));
+            await expect(pay('team-a', 'batch-a', 'cash', payment)).rejects.toThrow('not eligible');
+            expect((await getDocs(collection(ref, 'audit'))).size).toBe(0);
+            expect((await getDoc(doc(ref, 'adminBilling/latest'))).exists()).toBe(false);
+            await testEnv.withSecurityRulesDisabled(async (context) => {
+                const firestore = context.firestore();
+                await updateDoc(recipientRef(firestore, 'team-a', 'batch-a', 'cash'), { checkoutStatus: deleteField() });
+                await setDoc(doc(firestore, 'users/global'), { isAdmin: true });
+            });
+            const attempts = await Promise.allSettled([
+                pay('team-a', 'batch-a', 'cash', payment),
+                writer(authedFirestore('owner-a', fixtureEmail('owner-a')))('team-a', 'batch-a', 'cash', payment)
+            ]);
+            expect(attempts.map((attempt) => attempt.status).sort()).toEqual(['fulfilled', 'rejected']);
+            await expect(pay('team-a', 'batch-a', 'cash', payment)).rejects.toThrow('Balance changed.');
+            const recipient = (await getDoc(ref)).data();
+            expect(recipient).toMatchObject({ amountPaidCents: 200, remainingBalanceCents: 300, status: 'partial' });
+            expect(recipient.paymentLedger).toHaveLength(1);
+            const audits = await getDocs(collection(ref, 'audit'));
+            expect(audits.size).toBe(1);
+            expect(audits.docs[0].id).toBe(recipient.latestAuditId);
+            expect(audits.docs[0].data()).toMatchObject({
+                actorId: 'owner-a', changedFields: ['status', 'remainingBalanceCents', 'amountPaidCents'],
+                changedAt: recipient.latestAuditAt
+            });
+            expect((await getDoc(doc(ref, 'adminBilling/latest'))).data()).toMatchObject(payment.adminBilling);
+            expect(recipient).not.toHaveProperty('checkoutStatus');
+            expect(Object.keys(recipient).filter((key) => key.startsWith('expected'))).toEqual([]);
+            const parent = authedFirestore('parent-a', fixtureEmail('parent-a'));
+            const parentRef = recipientRef(parent, 'team-a', 'batch-a', 'cash');
+            expect((await assertSucceeds(getDoc(parentRef))).data().paymentLedger[0]).not.toHaveProperty('note');
+            await assertFails(getDoc(doc(parentRef, 'adminBilling/latest')));
+            await assertFails(getDoc(doc(parentRef, 'audit', recipient.latestAuditId)));
+            await assertFails(writer(parent)('team-a', 'batch-a', 'cash', {
+                ...payment, expectedPaidCents: 200, expectedLatestAuditId: recipient.latestAuditId,
+                adminBilling: { ...payment.adminBilling, recordedBy: 'parent-a' }
+            }));
+            expect((await getDoc(ref)).data()).toEqual(recipient);
+
+            const teamAdmin = authedFirestore('assistant-a', fixtureEmail('admin-a'));
+            await writer(teamAdmin)('team-a', 'batch-a', 'cash', {
+                ...payment, expectedPaidCents: 200, expectedLatestAuditId: recipient.latestAuditId,
+                adminBilling: { ...payment.adminBilling, recordedBy: 'assistant-a' }
+            });
+            const afterSecond = (await getDoc(ref)).data();
+            expect(afterSecond).toMatchObject({ amountPaidCents: 400, remainingBalanceCents: 100 });
+            expect(afterSecond.paymentLedger).toHaveLength(2);
+            expect((await getDoc(doc(ref, 'audit', afterSecond.latestAuditId))).data().actorId).toBe('assistant-a');
+
+            const global = authedFirestore('global', fixtureEmail('global'));
+            await writer(global)('team-a', 'batch-a', 'cash', {
+                ...payment, expectedPaidCents: 400, expectedLatestAuditId: afterSecond.latestAuditId,
+                manualPayment: { ...payment.manualPayment, amountPaidCents: 100 },
+                ledgerEntries: [{ ...payment.ledgerEntries[0], amountCents: 100 }],
+                adminBilling: { ...payment.adminBilling, amountPaidCents: 100, recordedBy: 'global' }
+            });
+            const paid = (await getDoc(ref)).data();
+            expect(paid).toMatchObject({ status: 'paid', amountPaidCents: 500, remainingBalanceCents: 0 });
+            expect((await getDoc(doc(ref, 'audit', paid.latestAuditId))).data().actorId).toBe('global');
+        }, 20000);
 
         const serverOwnedCheckoutFields = {
             checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_123',

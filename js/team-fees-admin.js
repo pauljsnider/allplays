@@ -1,4 +1,4 @@
-import { escapeHtml, getUrlParams, renderFooter, renderHeader } from './utils.js?v=443398';
+import { escapeHtml, getUrlParams, renderFooter, renderHeader } from './utils.js?v=443399';
 import { assertTeamFeeRecipientLimit, normalizeTeamFeeRecipientIds } from './team-fee-batch-limits.js?v=1';
 
 export const OFFLINE_TEAM_FEE_LABEL = 'Offline/manual collection only';
@@ -657,6 +657,7 @@ function showMessage(message, type = 'info') {
             : 'border-blue-200 bg-blue-50 text-blue-700';
 
     el.className = `rounded-xl border p-4 text-sm ${colors}`;
+    el.setAttribute('role', type === 'error' ? 'alert' : 'status');
     el.textContent = message;
     el.classList.remove('hidden');
     return el;
@@ -847,7 +848,7 @@ function renderRecipients(container, countEl, recipients) {
         const canCancelRecipient = paidCents <= 0;
         const note = recipient.manualPayment?.note || recipient.adjustment?.note || recipient.canceled?.note || recipient.adminBilling?.note || recipient.adminBilling?.reason || recipient.notes || '';
         return `
-            <article class="p-5" data-recipient-id="${escapeHtml(recipient.id)}" data-balance-cents="${balanceCents}" data-paid-cents="${paidCents}" data-status="${escapeHtml(normalizeFeeStatus(recipient.status))}">
+            <article class="p-5" data-recipient-id="${escapeHtml(recipient.id)}" data-balance-cents="${balanceCents}" data-paid-cents="${paidCents}" data-latest-audit-id="${escapeHtml(recipient.latestAuditId || '')}" data-status="${escapeHtml(normalizeFeeStatus(recipient.status))}">
                 <div class="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
                     <div>
                         <div class="flex items-center gap-2 flex-wrap">
@@ -1135,19 +1136,37 @@ async function renderManageMode({ container, teamId, batchId, team, user, getTea
     const exportButton = document.getElementById('export-payment-summary-btn');
     let currentBatch = null;
     let currentRecipients = [];
+    const refreshButton = document.getElementById('refresh-btn');
+    const pageHash = window.location.hash;
+    const pageLoadId = feePageLoadId;
+    const isCurrentBatch = () => list.isConnected && pageLoadId === feePageLoadId && window.location.hash === pageHash;
+    let loadSequence = 0;
+    let savingPayment = false;
+    let paymentNotice = '';
 
-    async function loadBatch() {
+    async function loadBatch(reconciling = false) {
+        const isBlocked = () => !isCurrentBatch() || (!reconciling && (savingPayment || paymentNotice));
+        if (isBlocked()) return false;
+        const sequence = ++loadSequence;
+        const isCurrent = () => sequence === loadSequence && !isBlocked();
         exportButton.disabled = true;
-        const batch = await getTeamFeeBatch(teamId, batchId);
+        const [batch, recipients] = await Promise.all([
+            getTeamFeeBatch(teamId, batchId),
+            listTeamFeeRecipients(teamId, batchId, { requireServer: true })
+        ]).catch((error) => {
+            if (isCurrent()) throw error;
+            return [];
+        });
+        if (!isCurrent()) return false;
         if (!batch) throw new Error('Fee batch not found.');
         title.textContent = batch.title || batch.feeTitle || batch.name || 'Manage team fee';
         subtitle.textContent = `${team.name || 'Team'} · Offline payment tracking`;
-        const recipients = await listTeamFeeRecipients(teamId, batchId);
         currentBatch = batch;
         currentRecipients = recipients;
         renderSummary(summary, recipients);
         renderRecipients(list, count, recipients);
         exportButton.disabled = false;
+        return true;
     }
 
     function closeRefundModal() {
@@ -1180,6 +1199,7 @@ async function renderManageMode({ container, teamId, batchId, team, user, getTea
 
     refundForm?.addEventListener('submit', async (event) => {
         event.preventDefault();
+        if (!isCurrentBatch() || savingPayment || paymentNotice) return;
         const data = Object.fromEntries(new FormData(refundForm).entries());
         const button = refundForm.querySelector('button[type="submit"]');
         button.disabled = true;
@@ -1211,13 +1231,53 @@ async function renderManageMode({ container, teamId, batchId, team, user, getTea
         const article = form.closest('[data-recipient-id]');
         const recipientId = article?.dataset?.recipientId;
         const data = Object.fromEntries(new FormData(form).entries());
+        if (!isCurrentBatch() || savingPayment || paymentNotice) return;
+        if (form.dataset.action === 'paid') {
+            let update;
+            try {
+                update = buildManualPaymentUpdate({ ...data, actorId: user.uid,
+                    currentBalanceCents: article.dataset.balanceCents, currentPaidCents: article.dataset.paidCents });
+            } catch (error) {
+                showMessage(error.message, 'error');
+                return;
+            }
+            savingPayment = true;
+            ++loadSequence;
+            refreshButton.disabled = true;
+            const button = form.querySelector('button');
+            button.textContent = 'Recording...';
+            const fields = list.querySelectorAll('form[data-action="paid"] :is(input, button)');
+            fields.forEach((field) => { field.disabled = true; });
+            try {
+                await updateTeamFeeRecipient(teamId, batchId, recipientId, {
+                    ...update,
+                    expectedDueCents: Number(article.dataset.balanceCents),
+                    expectedPaidCents: Number(article.dataset.paidCents),
+                    expectedLatestAuditId: article.dataset.latestAuditId || null
+                });
+                paymentNotice = 'Payment recorded. Refresh to see the balance.';
+                await reconcilePayment();
+            } catch (error) {
+                if (!isCurrentBatch()) return;
+                if (error?.code === 'fee-payment-validation') {
+                    fields.forEach((field) => { field.disabled = false; });
+                    showMessage(error.message, 'error');
+                } else {
+                    paymentNotice = error?.code === 'fee-balance-changed'
+                        ? 'Balance changed. Refresh before recording another payment.'
+                        : 'Payment not confirmed. Refresh to check the balance before retrying.';
+                    showMessage(paymentNotice, 'error');
+                }
+            } finally {
+                button.textContent = 'Mark paid';
+                savingPayment = false;
+                refreshButton.disabled = false;
+            }
+            return;
+        }
         let updates;
-
         try {
-            if (form.dataset.action === 'paid') {
-                updates = buildManualPaymentUpdate({ ...data, actorId: user.uid, currentBalanceCents: article?.dataset?.balanceCents, currentPaidCents: article?.dataset?.paidCents, currentStatus: article?.dataset?.status });
-                await updateTeamFeeRecipient(teamId, batchId, recipientId, updates);
-            } else if (form.dataset.action === 'adjust') {
+            if (form.dataset.action === 'adjust') {
                 updates = buildBalanceAdjustmentUpdate({ ...data, actorId: user.uid, currentBalanceCents: article?.dataset?.balanceCents, currentPaidCents: article?.dataset?.paidCents });
                 await updateTeamFeeRecipient(teamId, batchId, recipientId, updates);
             } else if (form.dataset.action === 'refund') {
@@ -1239,24 +1299,47 @@ async function renderManageMode({ container, teamId, batchId, team, user, getTea
         downloadTextFile(filename, csv);
     });
 
-    document.getElementById('refresh-btn').addEventListener('click', () => {
-        loadBatch().catch((error) => showMessage(error?.message || 'Unable to load fee batch.', 'error'));
+    async function reconcilePayment() {
+        const recorded = paymentNotice.startsWith('Payment recorded.');
+        try {
+            if (!await loadBatch(true)) return;
+            paymentNotice = '';
+            showMessage(recorded ? 'Fee recipient updated.' : 'Fee balance refreshed.', 'success');
+        } catch {
+            if (isCurrentBatch()) showMessage(paymentNotice, recorded ? 'success' : 'error');
+        }
+    }
+
+    refreshButton.addEventListener('click', async () => {
+        if (!isCurrentBatch() || savingPayment || refreshButton.disabled) return;
+        refreshButton.disabled = true;
+        try {
+            if (paymentNotice) await reconcilePayment();
+            else await loadBatch();
+        } catch (error) {
+            if (isCurrentBatch()) showMessage(error?.message || 'Unable to load fee batch.', 'error');
+        } finally {
+            if (!savingPayment) refreshButton.disabled = false;
+        }
     });
 
     await loadBatch();
 }
+
+let feePageLoadId = 0;
 
 async function initTeamFeesAdminPage() {
     if (typeof document === 'undefined') return;
 
     const container = document.getElementById('team-fees-admin-root');
     if (!container) return;
+    const loadId = ++feePageLoadId;
 
     renderFooter(document.getElementById('footer-container'));
 
     const [{ getTeam, getPlayers, getUserProfile, createTeamFeeBatch, getTeamFeeBatch, listTeamFeeBatches, listTeamFeeRecipients, updateTeamFeeRecipient, canModerateChat }, { requireAuth }] = await Promise.all([
-        import('./db.js?v=4433222'),
-        import('./auth.js?v=4433227')
+        import('./db.js?v=4433223'),
+        import('./auth.js?v=4433228')
     ]);
 
     try {
@@ -1270,6 +1353,7 @@ async function initTeamFeesAdminPage() {
             console.warn('[team-fees] Unable to load profile:', error);
         }
 
+        if (loadId !== feePageLoadId) return;
         renderHeader(document.getElementById('header-container'), user);
 
         const params = getUrlParams();
@@ -1281,6 +1365,7 @@ async function initTeamFeesAdminPage() {
         }
 
         const team = await getTeam(teamId, { includeInactive: true });
+        if (loadId !== feePageLoadId) return;
         if (!team) {
             container.innerHTML = '<div class="rounded-2xl border border-red-200 bg-red-50 p-6 text-red-700">Team not found.</div>';
             return;
@@ -1302,6 +1387,7 @@ async function initTeamFeesAdminPage() {
             await renderCreateTeamFeeMode({ container, teamId, team, user, getPlayers, createTeamFeeBatch, listTeamFeeBatches });
         }
     } catch (error) {
+        if (loadId !== feePageLoadId) return;
         console.error('[team-fees] init failed:', error);
         container.innerHTML = '<div class="rounded-2xl border border-red-200 bg-red-50 p-6 text-red-700">Unable to load team fees.</div>';
     }
