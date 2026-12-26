@@ -267,6 +267,7 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
         window.__teamFeeCheckoutCalls = [];
         window.__sharedUrls = [];
         window.__accessRequests = [];
+        window.__cancelledAccessRequests = [];
         window.__publicTeamLoads = 0;
         window.__playerLoads = [];
         window.__downloads = [];
@@ -364,10 +365,16 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
             status: 200,
             contentType: 'application/javascript',
             body: `
+                const playersByTeam = {
+                    'team-1': [{ id: 'player-1', name: 'Pat Star', number: '9', photoUrl: null }],
+                    'team-2': [
+                        { id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null },
+                        { id: 'player-3', name: 'Sam Comet', number: '31', photoUrl: null }
+                    ]
+                };
+                let requests = [{ id: 'user-1__player-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }];
                 export async function loadParentAccessModel() {
-                    return {
-                        requests: [{ id: 'request-1', teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', relation: 'Parent', status: 'pending' }]
-                    };
+                    return { requests };
                 }
                 export async function discoverParentAccessTeams(options = {}) {
                     window.__publicTeamLoads += 1;
@@ -381,17 +388,25 @@ async function mockParentToolsModules(page, { paymentsEnabled = false } = {}) {
                 }
                 export async function loadParentAccessPlayers(teamId) {
                     window.__playerLoads.push(String(teamId));
-                    if (String(teamId) === 'team-2') {
-                        return [
-                            { id: 'player-2', name: 'Cam Comet', number: '22', photoUrl: null },
-                            { id: 'player-3', name: 'Sam Comet', number: '31', photoUrl: null }
-                        ];
-                    }
-                    return [{ id: 'player-1', name: 'Pat Star', number: '9', photoUrl: null }];
+                    return playersByTeam[teamId] || [];
                 }
                 export async function submitParentAccessRequest(teamId, playerId, relation) {
                     window.__accessRequests.push({ teamId, playerId, relation });
+                    requests = [...requests, {
+                        id: 'user-1__' + playerId,
+                        teamId,
+                        teamName: teamId === 'team-2' ? 'Comets' : 'Bears',
+                        playerId,
+                        playerName: playersByTeam[teamId].find((player) => player.id === playerId).name,
+                        relation,
+                        status: 'pending'
+                    }];
                     return { success: true };
+                }
+                export async function cancelParentAccessRequest(teamId, requestId) {
+                    window.__cancelledAccessRequests.push({ teamId, requestId });
+                    requests = requests.filter((request) => request.teamId !== teamId || request.id !== requestId);
+                    return { success: true, requestId };
                 }
             `
         });
@@ -639,7 +654,15 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect(page.getByRole('button', { name: 'Request access without a code' })).toBeVisible();
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(0);
     await expect.poll(() => page.evaluate(() => window.__playerLoads.length)).toBe(0);
-    await expect(page.getByText('Pat Star')).toBeVisible();
+    // P09 scopes cleanup to the nearest semantic container of the exact player text.
+    const requestCard = (playerName) => page.getByText(playerName, { exact: true })
+        .locator('xpath=ancestor-or-self::article[1]');
+    const existingRequest = requestCard('Pat Star');
+    const newRequest = requestCard('Sam Comet');
+    const cancelRequest = { name: 'Cancel request', exact: true };
+    await expect(existingRequest.getByText('pending', { exact: true })).toBeVisible();
+    await expect(newRequest).toHaveCount(0);
+
     await page.getByRole('button', { name: 'Request access without a code' }).click();
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(0);
     await page.getByRole('button', { name: 'Browse' }).click();
@@ -649,8 +672,8 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect.poll(() => page.evaluate(() => window.__publicTeamLoads)).toBe(2);
     await page.getByLabel('Team', { exact: true }).selectOption('team-2');
     await expect.poll(() => page.evaluate(() => window.__playerLoads)).toEqual(['team-2']);
-    const playerChooser = page.getByLabel('Player');
-    const sendRequestButton = page.getByRole('button', { name: /Send request/ });
+    const playerChooser = page.getByLabel('Player', { exact: true });
+    const sendRequestButton = page.getByRole('button', { name: 'Send request', exact: true });
     await expect(playerChooser).toBeVisible();
     await expect(playerChooser.getByRole('option', { name: '#22 Cam Comet' })).toHaveCount(1);
     await expect(playerChooser.getByRole('option', { name: '#31 Sam Comet' })).toHaveCount(1);
@@ -662,6 +685,13 @@ test('parent tools hub completes access, fees, calendars, share, registration, a
     await expect.poll(() => page.evaluate(() => window.__accessRequests)).toEqual([]);
     await sendRequestButton.click();
     await expect.poll(() => page.evaluate(() => window.__accessRequests.at(-1))).toEqual({ teamId: 'team-2', playerId: 'player-3', relation: 'Parent' });
+    await expect(newRequest.getByText('pending', { exact: true })).toBeVisible();
+    await newRequest.getByRole('button', cancelRequest).click();
+    await expect.poll(() => page.evaluate(() => window.__cancelledAccessRequests)).toEqual([{ teamId: 'team-2', requestId: 'user-1__player-3' }]);
+    await expect(page.getByText('Access request cancelled.')).toBeVisible();
+    await expect(newRequest).toHaveCount(0);
+    await expect(existingRequest.getByText('pending', { exact: true })).toBeVisible();
+    await expect(existingRequest.getByRole('button', cancelRequest)).toBeEnabled();
 
     await page.getByRole('navigation', { name: 'Family tools' }).getByRole('link', { name: 'Fees' }).click();
     await expect(page.getByText('Team dues')).toBeVisible();

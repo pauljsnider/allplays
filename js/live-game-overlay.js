@@ -44,7 +44,7 @@ import {
     resolveSafeProfilePhotoWriteUrl
 } from './safe-image-url.js?v=1';
 import { buildGameWatchShareUrl } from './game-share-links.js?v=2';
-import { shareOrCopy } from './utils.js?v=443396';
+import { shareOrCopy } from './utils.js?v=443397';
 import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import { DIAMOND_ENGINE, buildDiamondViewerUrl } from './diamond-scorebook-routing.js?v=2';
 import {
@@ -99,6 +99,7 @@ const elements = {
     awayScore: document.querySelector('#away-score'),
     period: document.querySelector('#period'),
     gameClock: document.querySelector('#game-clock'),
+    clockUnavailable: document.querySelector('#clock-unavailable'),
     eventList: document.querySelector('#event-list'),
     replayActionsSection: document.querySelector('#replay-actions-section'),
     replayHighlightsList: document.querySelector('#replay-highlights-list'),
@@ -320,7 +321,7 @@ function usesCompactPanelLayout() {
 }
 
 function loadOverlayDatabase() {
-    return import('./db.js?v=4433220');
+    return import('./db.js?v=4433221');
 }
 
 function getTimestampMs(value) {
@@ -631,6 +632,7 @@ function renderTeamPhoto(image, value, alt) {
 function renderScoreboard() {
     const state = uiState.game;
     if (!state) return;
+    const completed = isCompletedGame();
     const displayedClockMs = uiState.isReplay
         ? Math.max(0, Number(Array.isArray(uiState.replaySession?.mediaEventRows) ?
             state.gameClockMs : uiState.replayElapsedMs) || 0)
@@ -644,10 +646,22 @@ function renderScoreboard() {
     elements.awayScore.textContent = String(state.awayScore);
     renderDockPill();
     elements.period.textContent = state.period;
-    elements.gameClock.textContent = formatOverlayClock(displayedClockMs);
-    elements.gameClock.dateTime = `PT${Math.floor(displayedClockMs / 60000)}M${Math.floor((displayedClockMs % 60000) / 1000)}S`;
+    // Display ceiling for live spectators, not a sport or period duration.
+    const liveClockDisplayLimitMs = 6 * 60 * 60 * 1000;
+    const clockUnavailable = !uiState.isReplay && !uiState.isDemo && !completed
+        && displayedClockMs >= liveClockDisplayLimitMs;
+    elements.clockUnavailable.hidden = !clockUnavailable;
+    if (clockUnavailable) {
+        elements.gameClock.textContent = '--:--';
+        elements.gameClock.setAttribute('aria-hidden', 'true');
+        elements.gameClock.removeAttribute('datetime');
+    } else {
+        elements.gameClock.textContent = formatOverlayClock(displayedClockMs);
+        elements.gameClock.removeAttribute('aria-hidden');
+        elements.gameClock.dateTime = `PT${Math.floor(displayedClockMs / 60000)}M${Math.floor((displayedClockMs % 60000) / 1000)}S`;
+    }
     elements.viewerCount.textContent = `${state.viewerCount} watching`;
-    setStatus(isCompletedGame() ? 'completed' : state.liveStatus);
+    setStatus(completed ? 'completed' : state.liveStatus);
 
     if (uiState.previousHomeScore !== null && uiState.previousHomeScore !== state.homeScore) flashScore(elements.homeScore);
     if (uiState.previousAwayScore !== null && uiState.previousAwayScore !== state.awayScore) flashScore(elements.awayScore);
@@ -1388,7 +1402,7 @@ async function initializeChatComposer(database, teamId, gameId) {
 
     try {
         const [authTools, chatTools] = await Promise.all([
-            import('./auth.js?v=4433225'),
+            import('./auth.js?v=4433226'),
             import('./live-game-chat.js?v=4')
         ]);
         uiState.chatServices = {
@@ -2710,7 +2724,7 @@ async function startDemoReplayMode(params) {
         { controllableReplay: true }
     );
     uiState.videoDurationMs = 15_000;
-    const stateTools = await import('./live-game-state.js?v=68');
+    const stateTools = await import('./live-game-state.js?v=69');
     await loadReplaySnapshot({
         getLiveEvents: async () => replayEvents,
         getLiveChatHistory: async () => replayChat,
@@ -2879,7 +2893,7 @@ async function startRealMode(params) {
         const [database, videoTools, stateTools, historyTools] = await Promise.all([
             loadOverlayDatabase(),
             import('./live-game-video.js?v=443322'),
-            import('./live-game-state.js?v=68'),
+            import('./live-game-state.js?v=69'),
             import('./live-game-overlay-history.js?v=4')
         ]);
         uiState.optionalTeamStatus = 'pending';

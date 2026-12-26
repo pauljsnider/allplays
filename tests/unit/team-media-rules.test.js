@@ -81,9 +81,10 @@ describe('team media Firestore rules', () => {
         expect(rules).toContain("function teamMediaUploadGrantFields() {");
         expect(rules).toContain("return ['teamMediaUploadTeamIds', 'mediaUploadTeamIds'];");
         expect(rules).toContain('!data.keys().hasAny(teamMediaUploadGrantFields())');
-        expect(rules).toContain('!request.resource.data.diff(resource.data).affectedKeys().hasAny(teamMediaUploadGrantFields())');
+        expect(rules).toContain('let data = request.resource.data;\n      let keys = data.diff(resource.data).affectedKeys();');
+        expect(rules).toContain('!keys.hasAny(teamMediaUploadGrantFields())');
         expect(rules).toContain("data.get('isPlatformAdmin', false) != true");
-        expect(rules).toContain("affectedKeys().hasAny(['isAdmin', 'isPlatformAdmin'])");
+        expect(rules).toContain("keys.hasAny(['isAdmin', 'isPlatformAdmin'])");
 
         expect(ownerProfileCreateWouldBeAllowed({ displayName: 'Parent User' })).toBe(true);
         expect(ownerProfileCreateWouldBeAllowed({ displayName: 'Parent User', isPlatformAdmin: true })).toBe(false);

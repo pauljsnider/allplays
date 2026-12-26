@@ -91,7 +91,29 @@ import { Capacitor } from '@capacitor/core';
 import { loadParentFeesForApp } from './parentFeesService';
 import { normalizeProfilePhoto } from './profilePhotoService';
 import { getNativeAuthIdToken } from './authService';
-import { createProfileAccessCode, hydrateParentAccessUser, loadManagedTeamsFromNativeCallable, loadNotificationTeams, loadParentTeams, loadProfileAccessCodesPage, loadProfileDocument, requestAccountMerge } from './profileService';
+import { createProfileAccessCode, hydrateParentAccessUser, loadManagedTeamsFromNativeCallable, loadNotificationTeams, loadParentTeams, loadProfileAccessCodesPage, loadProfileDocument, requestAccountMerge, saveProfileDocument } from './profileService';
+
+describe('saveProfileDocument', () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    it('rejects an unusable upload before either the SDK or REST can save a path without a photo', async () => {
+        await expect(saveProfileDocument('user-1', {
+            photoUrl: 'http://127.0.0.1:9199/v0/b/demo-allplays.appspot.com/o/avatar.png',
+            photoPath: 'profile-photos/users/user-1/avatar.png'
+        })).rejects.toThrow('Profile photo URL');
+        expect(dbMocks.updateUserProfile).not.toHaveBeenCalled();
+        expect(getNativeAuthIdToken).not.toHaveBeenCalled();
+    });
+
+    it('keeps the signed photo and path together and allows an explicit clear', async () => {
+        const photoPath = 'profile-photos/users/user-1/avatar.png';
+        const photoUrl = `https://firebasestorage.googleapis.com/v0/b/game-flow-c6311.firebasestorage.app/o/${encodeURIComponent(photoPath)}?alt=media&token=fixture`;
+        await saveProfileDocument('user-1', { photoPath, photoUrl });
+        expect(dbMocks.updateUserProfile).toHaveBeenCalledWith('user-1', { photoPath, photoUrl });
+        await saveProfileDocument('user-1', { photoPath: null, photoUrl: null });
+        expect(dbMocks.updateUserProfile).toHaveBeenLastCalledWith('user-1', { photoPath: null, photoUrl: null });
+    });
+});
 
 describe('createProfileAccessCode', () => {
     beforeEach(() => {
@@ -151,7 +173,7 @@ describe('createProfileAccessCode', () => {
                         name: 'projects/demo-project/databases/(default)/documents/users/user-1',
                         fields: {
                             displayName: { stringValue: 'Pat Parent' },
-                            photoUrl: { stringValue: 'https://example.com/pat.jpg' },
+                            photoUrl: { stringValue: 'https://allplays.ai/pat.jpg' },
                             parentTeamIds: {
                                 arrayValue: {
                                     values: [
@@ -185,7 +207,7 @@ describe('createProfileAccessCode', () => {
         );
         expect(inviterProfileFields.displayName).toEqual({ stringValue: 'Pat Parent' });
         expect(inviterProfileFields.fullName).toEqual({ stringValue: 'Pat Parent' });
-        expect(inviterProfileFields.photoUrl).toEqual({ stringValue: 'https://example.com/pat.jpg' });
+        expect(inviterProfileFields.photoUrl).toEqual({ stringValue: 'https://allplays.ai/pat.jpg' });
         expect(inviterProfileFields.discoveryTeamIds?.arrayValue?.values).toEqual([
             { stringValue: 'team-1' },
             { stringValue: 'team-2' }

@@ -73,6 +73,7 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     assert.equal((await call('parent-a', query, 'query')).tasks.length, 1);
     assert.equal((await db.collection(`${ROOT}/team-a/evidence`).get()).size, 0);
     const report = { action: 'report', assignmentId: 'packet-1', version: 1, playerId: 'child-a', resourceId: 'resource-1', kind: 'opened', requestId: 'open-once' };
+    for (const uid of ['staff', 'admin', 'parent-b', 'outsider']) await denied(command(uid, report));
     assert.equal((await command('parent-a', report)).url, resource.url);
     await command('parent-a', report);
     await command('co-guardian', { ...report, kind: 'practiced', value: true, requestId: 'practice-once' });
@@ -150,14 +151,21 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     assert.equal(historical.signals['resource-1'].opened.actorUid, 'parent-a');
     assert.equal((await db.doc(ROOT + '/team-a/resources/resource-1').get()).data().title, 'Updated footwork');
     await command('staff', { action: 'saveDraft', assignmentId: 'packet-1', expectedRevision: 2, title: 'Second practice', resourceIds: ['resource-1'], playerIds: ['child-a'] });
+    const siblingReport = { action: 'report', assignmentId: 'packet-1', version: 1, playerId: 'sibling', resourceId: 'resource-1', kind: 'opened', requestId: 'sibling-once' };
+    // The edit is still a draft: the published sibling task is still active.
+    assert.equal((await command('parent-a', siblingReport)).url, resource.url);
     // An unpublished draft must not withdraw the sibling's live packet.
     const beforeRepublish = await call('parent-a', { teamId: 'team-a', view: 'family', playerId: 'sibling' }, 'query');
     assert.deepEqual(beforeRepublish.tasks.map((task) => [task.assignmentId, task.version]), [['packet-1', 1]]);
     await command('staff', { action: 'publish', assignmentId: 'packet-1', expectedRevision: 3, confirm: true, notify: false });
+    await denied(command('parent-a', siblingReport), 'FAILED_PRECONDITION');
+    await denied(command('parent-a', { ...siblingReport, requestId: 'after-withdrawal' }), 'FAILED_PRECONDITION');
     await denied(command('player', { action: 'report', assignmentId: 'packet-1', version: 1, playerId: 'child-a', resourceId: 'resource-1', kind: 'opened' }), 'FAILED_PRECONDITION');
     const task = (await call('player', { teamId: 'team-a', view: 'family', playerId: 'child-a' }, 'query')).tasks[0];
     assert.equal(task.version, 2); assert.equal(task.items[0].resourceVersion, 2); assert.equal(task.items[0].url, 'https://example.com/updated-footwork'); assert.deepEqual(task.signals, {});
-    assert.equal((await db.collection(`${ROOT}/team-a/evidence`).get()).size, 3);
+    const evidence = await db.collection(`${ROOT}/team-a/evidence`).get();
+    assert.equal(evidence.size, 4);
+    assert.equal(evidence.docs.filter(doc => doc.data().playerId === 'sibling').length, 1);
     assert.deepEqual((await call('parent-a', { teamId: 'team-a', view: 'family', playerId: 'sibling' }, 'query')).tasks, []);
   });
   await t.test('exact assignment reads retain household authorization and replaced videos lose completion', async () => {
@@ -171,7 +179,34 @@ test('real Auth, callable and Firestore isolation with separate households', asy
     const task = (await call('parent-a', query, 'query')).tasks[0];
     assert.deepEqual(task.signals, {});
     assert.equal(task.items[0].teachingPoint, '');
-    assert.equal((await db.collection(`${ROOT}/team-a/evidence`).get()).size, 3);
+    const evidence = await db.collection(`${ROOT}/team-a/evidence`).get();
+    assert.equal(evidence.size, 4);
+    assert.equal(evidence.docs.filter(doc => doc.data().playerId === 'sibling').length, 1);
+  });
+  await t.test('exact family packet read authorization allows authorized pair and rejects sibling, cross-household, and cross-team reads (#5303)', async () => {
+    await db.doc('teams/team-b').update({ active: true });
+    await db.doc('teams/team-b/players/other-team-child').set({ name: 'Team B Player', active: true });
+    const authorizedQuery = { teamId: 'team-a', view: 'family', playerId: 'child-a', assignmentId: 'packet-1' };
+    // Authorized family recipient and linked player succeed for the exact authorized team/player pair.
+    for (const uid of ['parent-a', 'player']) {
+      const { tasks } = await call(uid, authorizedQuery, 'query');
+      assert.deepEqual(tasks.map(({ teamId, playerId, assignmentId }) => [teamId, playerId, assignmentId]),
+        [['team-a', 'child-a', 'packet-1']]);
+    }
+    // Sibling-player access is rejected for an account linked only to child-a.
+    await denied(call('player', { teamId: 'team-a', view: 'family', playerId: 'sibling', assignmentId: 'packet-1' }, 'query'));
+    await denied(call('player', { teamId: 'team-a', view: 'family', playerId: 'sibling' }, 'query'));
+    // Cross-household-player access is rejected in both directions.
+    await denied(call('parent-b', authorizedQuery, 'query'));
+    await denied(call('parent-a', { teamId: 'team-a', view: 'family', playerId: 'child-b' }, 'query'));
+    // Cross-team access is rejected even when referencing an active team-b player or child-a under team-b.
+    await denied(call('parent-a', { teamId: 'team-b', view: 'family', playerId: 'other-team-child' }, 'query'));
+    await denied(call('parent-a', { teamId: 'team-b', view: 'family', playerId: 'child-a' }, 'query'));
+    // Repeat with an active namesake so a missing roster record cannot mask a team mismatch.
+    await db.doc('teams/team-b/players/child-a').set({ name: 'Different child with the same ID', active: true });
+    await denied(call('parent-a', { ...authorizedQuery, teamId: 'team-b' }, 'query'));
+    await denied(call('parent-a', { teamId: 'team-b', view: 'family', playerId: 'child-a' }, 'query'));
+    await db.doc('teams/team-b').update({ active: false });
   });
   await t.test('revoked guardians and account deletion requests block reads and retry', async () => {
     await db.doc('users/parent-a').update({ parentPlayerKeys: [] });
