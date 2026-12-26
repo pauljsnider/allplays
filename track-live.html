@@ -2783,6 +2783,18 @@
             const entry = gameState.gameLog[index];
             const undoData = entry?.undoData;
 
+            // Restored baseball log rows have no undo data and must not be removed locally.
+            if (undoData?.type === 'baseball' || (gameState.isBaseballScorekeeping && !undoData)) {
+                if (index !== 0) {
+                    alert('Undo plays from newest to oldest to keep the score, outs and bases accurate.');
+                    return;
+                }
+                if (!undoData?.previousState) {
+                    alert('This entry cannot be undone because its prior state is missing.');
+                    return;
+                }
+            }
+
             if (undoData && undoData.type === 'stat') {
                 const { playerId, statKey, value, isOpponent } = undoData;
                 const statEl = document.getElementById(`stat-${playerId}-${statKey}`);
@@ -2865,7 +2877,7 @@
                     description: `Undo volleyball: ${entry.text}`,
                     createdBy: currentUser?.uid || null
                 }).catch(console.warn);
-            } else if (undoData && undoData.type === 'baseball' && undoData.previousState) {
+            } else if (undoData?.type === 'baseball') {
                 gameState.baseballState = createBaseballLiveState(undoData.previousState);
                 homeScore = gameState.baseballState.homeScore;
                 awayScore = gameState.baseballState.awayScore;
