@@ -24,7 +24,7 @@ function loadGetFilteredScheduleEvents() {
 
 function loadGetAllEvents() {
     const source = readFileSync(new URL('../../team.html', import.meta.url), 'utf8');
-    const start = source.indexOf('async function getAllEvents(team, dbGames) {');
+    const start = source.indexOf('function isDbScheduleCancelled(game) {');
     const end = source.indexOf('\n\n        async function renderSchedule(team, dbGames) {', start);
 
     if (start === -1 || end === -1) {
@@ -199,30 +199,24 @@ describe('team schedule filtering', () => {
         expect(result[0].opponent).toBe('Practice');
     });
 
-    it('keeps cancelled future events out of all-upcoming and in past-events', () => {
+    it('keeps future calendar cancellations only in Cancelled and older cancellations in both history views', () => {
         const getFilteredScheduleEvents = loadGetFilteredScheduleEvents();
-        const cancelledEvent = {
-            type: 'calendar',
-            isPractice: false,
-            isCancelled: true,
-            date: hoursFromNow(48),
-            opponent: 'Storm'
-        };
+        const older = { type: 'calendar', isCancelled: true, date: hoursFromNow(-4), opponent: 'Older' };
+        const future = { type: 'calendar', isCancelled: true, date: hoursFromNow(48), opponent: 'Future' };
+        const practice = { type: 'db', isPractice: true, isCancelled: true, date: hoursFromNow(72), opponent: 'Practice' };
+        const withinCutoff = { type: 'db', isCancelled: true, date: hoursFromNow(-2), opponent: 'Within Cutoff' };
+        const scheduled = { type: 'db', date: hoursFromNow(24), opponent: 'Scheduled' };
+        const allScheduleEvents = [older, future, practice, withinCutoff, scheduled];
+        const select = (scheduleViewFilter, showPractices = true) =>
+            getFilteredScheduleEvents({ allScheduleEvents, scheduleViewFilter, showPractices });
 
-        const allUpcoming = getFilteredScheduleEvents({
-            showPractices: true,
-            scheduleViewFilter: 'all-upcoming',
-            allScheduleEvents: [cancelledEvent]
-        });
-        const pastEvents = getFilteredScheduleEvents({
-            showPractices: true,
-            scheduleViewFilter: 'past-events',
-            allScheduleEvents: [cancelledEvent]
-        });
-
-        expect(allUpcoming).toHaveLength(0);
-        expect(pastEvents).toHaveLength(1);
-        expect(pastEvents[0].opponent).toBe('Storm');
+        expect(select('all-upcoming')).toEqual([scheduled]);
+        expect(select('past-events')).toEqual([older]);
+        expect(select('cancelled')).toEqual([practice, future, withinCutoff, older]);
+        expect(select('cancelled', false)).toEqual([future, withinCutoff, older]);
+        expect(getFilteredScheduleEvents({
+            scheduleViewFilter: 'cancelled', showPractices: true, allScheduleEvents: [scheduled]
+        })).toEqual([]);
     });
 
     it('shows only upcoming tracked games and practices in the availability view', () => {
