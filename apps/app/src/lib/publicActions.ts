@@ -78,9 +78,30 @@ export async function openPublicUrl(url: string) {
     throw new Error('Unsupported URL scheme.');
   }
 
-  const opened = window.open(normalizedUrl, '_blank', 'noopener,noreferrer');
-  if (!opened) {
+  // Opening with noopener can return null even when a tab opened. Reserve a
+  // blank tab first so only a blocked popup triggers same-tab navigation.
+  const tab = window.open('about:blank', '_blank');
+  if (!tab) {
     window.location.href = normalizedUrl;
+    return;
+  }
+
+  try {
+    tab.opener = null;
+    if (tab.opener !== null) {
+      throw new Error('Unable to isolate the new tab.');
+    }
+
+    const link = tab.document.createElement('a');
+    link.target = '_self';
+    link.rel = 'noopener noreferrer';
+    link.referrerPolicy = 'no-referrer';
+    link.href = normalizedUrl;
+    tab.document.body.appendChild(link);
+    link.click();
+  } catch (error) {
+    tab.close();
+    throw error;
   }
 }
 
