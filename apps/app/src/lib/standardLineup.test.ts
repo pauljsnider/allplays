@@ -130,6 +130,13 @@ describe('complete Classic lineup snapshots', () => {
     });
   });
 
+  it('preserves recorded time when reopening Classic republishes the unchanged lineup', () => {
+    const reopened = event('3', 'lineup', 5000, ['p']);
+    reopened.data = { ...reopened.data, description: 'Lineup set', bench: ['q'] };
+    const rows = [event('1', 'lineup', 0, ['p']), event('2', 'clock_start', 0), reopened];
+    expect(confirmed(fixture(live(7000, ['p']), rows)).time).toEqual({ p: value(7000, '00:07'), q: value(0, '00:00') });
+  });
+
   it('does not infer an unrecorded prefix, and withholds across broken history', () => {
     const observed = event('3', 'lineup', 5000, ['q']);
     expect(confirmed(fixture(live(7000, ['q']), [observed])).time).toEqual({
@@ -158,6 +165,10 @@ describe('complete Classic lineup snapshots', () => {
     const stillMissing = readStandardLineup(returned);
     expect(confirmed(returned).time).toEqual({ p: { status: 'unknown' }, q: { status: 'unknown' } });
     returned.previous = stillMissing.evidence;
+    const reopened = event('5', 'lineup', 9000, ['p', 'q']);
+    reopened.data = { ...reopened.data, description: 'Lineup set', bench: [] };
+    returned.history.docs.push(reopened);
+    expect(confirmed(returned).time).toEqual({ p: { status: 'unknown' }, q: { status: 'unknown' } });
     returned.history.docs.push(event('3', 'lineup', 5000, ['q']), event('4', 'lineup', 8000, ['p', 'q']));
     expect(confirmed(returned).time).toEqual({ p: value(7000, '00:07'), q: value(10000, '00:10') });
   });

@@ -398,7 +398,9 @@ export function readStandardLineup(input: StandardLineupInput): {
       continue;
     }
     const last = lastOf(samples);
-    if (last && last.ms !== ms && sameSet(last.on, on)) damaged = true;
+    // Classic startLiveBroadcast republishes this snapshot on reopen, even without a lineup change.
+    const broadcastSnapshot = data.type === 'lineup' && data.description === 'Lineup set';
+    if (last && last.ms !== ms && sameSet(last.on, on) && !broadcastSnapshot) damaged = true;
     samples.push({ id, at, ms, on });
     for (const player of players) setFieldStatus(state, player.id, on.includes(player.id) ? 'onField' : 'bench', ms);
   }
