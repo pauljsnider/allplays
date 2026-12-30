@@ -10,8 +10,8 @@ import * as shippedAuth from '@legacy/vendor/firebase-auth.js';
 import * as shippedStore from '@legacy/vendor/firebase-firestore.js';
 
 const binding = vi.hoisted(() => ({ db: null, auth: null, calls: [], afterList: null, beforeBarrier: null, native: false }));
-vi.mock('@legacy/firebase.js', async () => ({ ...await import('@legacy/vendor/firebase-firestore.js'), get db() { return binding.db; } }));
-vi.mock('@legacy/firebase.js?v=4433200', async () => ({ ...await import('@legacy/vendor/firebase-firestore.js'), get db() { return binding.db; } }));
+vi.mock('@legacy/firebase.js', async () => ({ ...await import('@legacy/vendor/firebase-firestore.js'), get db() { return binding.db; }, get auth() { return binding.auth; } }));
+vi.mock('@legacy/firebase.js?v=4433200', async () => ({ ...await import('@legacy/vendor/firebase-firestore.js'), get db() { return binding.db; }, get auth() { return binding.auth; } }));
 vi.mock('@legacy/firebase-images.js?v=18', () => ({ imageStorage: {}, ensureImageAuth: vi.fn(), requireImageAuth: vi.fn() }));
 vi.mock('../../apps/app/src/lib/firebaseAuthRuntime', async () => ({
     auth: binding.auth, onAuthStateChanged: (await import('@legacy/vendor/firebase-auth.js')).onAuthStateChanged
@@ -37,6 +37,10 @@ vi.mock('@legacy/vendor/firebase-firestore.js', async original => {
             const snapshot = await sdk.getDocsFromServer(query);
             if (binding.afterList) await binding.afterList(snapshot);
             return snapshot;
+        },
+        addDoc(collection, data) {
+            binding.calls.push('add:' + collection.path);
+            return sdk.addDoc(collection, data);
         },
         getCountFromServer(query) {
             binding.calls.push('count');
@@ -199,6 +203,94 @@ describe.skipIf(process.env.TRACKER_INVENTORY_EMULATOR !== '1')('schedule invent
                 ['barrier', team('main'), profile(role)] : ['barrier', team('main')]);
         }
     }, 60_000);
+
+    it('gates the rendered create, persists the capped ID or None, and cannot opt out of staff authorization', async () => {
+        const { createElement } = await import('react');
+        const { act, render, fireEvent, waitFor, within } = await import('@testing-library/react/pure');
+        const { ScheduleStaffTools } = await import('../../apps/app/src/components/schedule/ScheduleStaffTools');
+        const { mapScheduleEventRecord } = await import('../../apps/app/src/lib/firestore/mappers');
+        const { updateScheduledGameForApp } = await import('../../apps/app/src/lib/scheduleService');
+        const games = target => adminStore.collection(team(target) + '/games');
+        function tools(actor, target) {
+            const status = vi.fn();
+            const user = { uid: uid(actor), email: email(actor), coachOf: [teamId(target)] };
+            const view = render(createElement(ScheduleStaffTools, {
+                auth: { user }, selectedTeamId: teamId(target), open: true,
+                manageableTeamOptions: [{ teamId: teamId(target), teamName: 'Fixture team' }],
+                onRefresh: async () => {}, onStatusMessage: status, onClearError: vi.fn()
+            }));
+            const region = view.getByRole('region', { name: 'Create game' });
+            const panel = within(region);
+            fireEvent.change(panel.getByLabelText('Opponent'), { target: { value: 'Fixture opponents' } });
+            return { ...view, panel, user, status, submit: () => fireEvent.submit(region.querySelector('form')) };
+        }
+
+        await login('owner');
+        const target = '101', assigned = '000';
+        // Make this ID present in the ID-ordered window but absent from the ordinary name window.
+        const config = adminStore.doc(configs(target) + '/' + assigned);
+        const previous = (await config.get()).data();
+        await config.update({ name: 'ZZZ fixture' });
+        let release = () => {};
+        let held = false;
+        binding.afterList = () => new Promise(resolve => { release = resolve; held = true; });
+        const owner = tools('owner', target);
+        try {
+            await waitFor(() => expect(held).toBe(true), { timeout: 7000 });
+            owner.submit();
+            expect((await games(target).get()).size).toBe(0);
+            binding.afterList = null;
+            await act(async () => release());
+            await owner.panel.findByRole('option', { name: 'ZZZ fixture' });
+            const tracker = owner.panel.getByLabelText('Tracker config');
+            owner.submit();
+            expect((await games(target).get()).size).toBe(0);
+            fireEvent.change(tracker, { target: { value: assigned } });
+            owner.submit();
+            await waitFor(async () => expect((await games(target).get()).size).toBe(1), { timeout: 7000 });
+            const [game] = (await games(target).get()).docs;
+            paths.add(game.ref.path);
+            const stored = game.data();
+            expect(mapScheduleEventRecord(stored, game.id).statTrackerConfigId).toBe(assigned);
+            const ordinary = await load(teamId(target), owner.user);
+            expect(ordinary.some(option => option.id === assigned)).toBe(false);
+            const edit = { opponent: stored.opponent, startDate: stored.date.toDate(), location: 'Fixture court' };
+            await updateScheduledGameForApp(teamId(target), game.id, { ...edit, statTrackerConfigId: assigned }, owner.user);
+            expect((await game.ref.get()).data().statTrackerConfigId).toBe(assigned);
+            await updateScheduledGameForApp(teamId(target), game.id, { ...edit, statTrackerConfigId: '' }, owner.user);
+            expect((await game.ref.get()).data().statTrackerConfigId).toBeNull();
+
+            await owner.panel.findByRole('option', { name: 'ZZZ fixture' });
+            fireEvent.change(owner.panel.getByLabelText('Opponent'), { target: { value: 'Fixture None' } });
+            fireEvent.change(tracker, { target: { value: '' } });
+            owner.submit();
+            await waitFor(async () => expect((await games(target).get()).size).toBe(2), { timeout: 7000 });
+            const none = (await games(target).get()).docs.find(row => row.id !== game.id);
+            paths.add(none.ref.path);
+            expect(none.data().statTrackerConfigId).toBeNull();
+        } finally {
+            binding.afterList = null;
+            release();
+            owner.unmount();
+            await config.set(previous);
+            for (const game of (await games(target).get()).docs) paths.add(game.ref.path);
+        }
+
+        await login('unverified');
+        const denied = tools('unverified', 'main');
+        try {
+            await denied.panel.findByText('Could not load tracker configs.');
+            fireEvent.click(denied.panel.getByRole('button', { name: 'Use no tracker config' }));
+            denied.submit();
+            await waitFor(() => expect(denied.panel.getByRole('button', { name: 'Create game' }).disabled).toBe(false), { timeout: 7000 });
+            expect(binding.calls).toContain('add:' + team('main') + '/games');
+            expect((await games('main').get()).size).toBe(0);
+            expect(denied.status).not.toHaveBeenCalledWith('Game created and schedule refreshed.');
+        } finally {
+            denied.unmount();
+            for (const game of (await games('main').get()).docs) paths.add(game.ref.path);
+        }
+    }, 30_000);
 
     it('agrees with current rules on generated canonical/legacy staff combinations', async () => {
         const { trackerCredential, trackerDirectStaff } = await import('../../apps/app/src/lib/scheduleTrackerInventory');

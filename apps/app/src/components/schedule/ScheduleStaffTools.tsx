@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link as LinkIcon } from 'lucide-react';
 import { Modal } from '../../components/Modal';
 import {
@@ -17,6 +17,7 @@ import {
 import { looksLikeVenueLocation, validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
 import type { AuthState } from '../../lib/types';
 import { WORKFLOW_TIMING, startWorkflowTimer } from '../../lib/workflowTiming';
+import { useScheduleTrackerLookup } from './useScheduleTrackerLookup';
 import { getScheduleBackdateWarning, type ScheduleBackdateWarning } from '../../lib/scheduleBackdate';
 
 type ScheduleTournamentGameFieldErrors = Partial<Record<'opponent' | 'startDate' | 'endDate' | 'arrivalTime', string>>;
@@ -52,9 +53,9 @@ export function ScheduleStaffTools({
   const [gameForm, setGameForm] = useState<ScheduleGameFormInput>(() => getDefaultScheduleGameForm());
   const [savingGame, setSavingGame] = useState(false);
   const [gameFormError, setGameFormError] = useState<string | null>(null);
-  const [gameTrackerConfigs, setGameTrackerConfigs] = useState<ScheduleStatTrackerConfigOption[]>([]);
-  const [gameTrackerConfigsLoading, setGameTrackerConfigsLoading] = useState(false);
-  const [gameTrackerConfigError, setGameTrackerConfigError] = useState<string | null>(null);
+  const [tournamentConfigs, setTournamentConfigs] = useState<ScheduleStatTrackerConfigOption[]>([]);
+  const [tournamentConfigError, setTournamentConfigError] = useState<string | null>(null);
+  const tournamentLookupRef = useRef<object | null>(null);
   const [tournamentForm, setTournamentForm] = useState<ScheduleTournamentCreateFormInput>(() => getDefaultScheduleTournamentForm());
   const [savingTournament, setSavingTournament] = useState(false);
   const tournamentSaveRef = useRef<symbol | null>(null);
@@ -68,43 +69,29 @@ export function ScheduleStaffTools({
   const [practiceBackdateWarning, setPracticeBackdateWarning] = useState<ScheduleBackdateWarning | null>(null);
   const [gameBackdateWarning, setGameBackdateWarning] = useState<ScheduleBackdateWarning | null>(null);
   const [scheduleStaffToolMode, setScheduleStaffToolMode] = useState<'menu' | 'tournament'>('menu');
-  const trackerConfigCacheRef = useRef<Record<string, ScheduleStatTrackerConfigOption[]>>({});
-  const trackerConfigRequestPromiseRef = useRef<Partial<Record<string, Promise<ScheduleStatTrackerConfigOption[]>>>>({});
-  const [selectedStaffManageTeamId, setSelectedStaffManageTeamId] = useState('');
-  const selectedCalendarTeam = useMemo(() => {
-    const explicitlySelectedManageableTeam = selectedStaffManageTeamId
-      ? manageableTeamOptions.find((team) => team.teamId === selectedStaffManageTeamId) || null
-      : null;
-    if (explicitlySelectedManageableTeam) return explicitlySelectedManageableTeam;
-    const pageSelectedManageableTeam = selectedTeamId
-      ? manageableTeamOptions.find((team) => team.teamId === selectedTeamId) || null
-      : null;
-    if (pageSelectedManageableTeam) return pageSelectedManageableTeam;
-    return manageableTeamOptions.length === 1 ? manageableTeamOptions[0] : null;
-  }, [manageableTeamOptions, selectedStaffManageTeamId, selectedTeamId]);
-  const activeTrackerConfigTeamIdRef = useRef<string | null>(null);
-  activeTrackerConfigTeamIdRef.current = selectedCalendarTeam?.teamId || null;
+  const uid = auth.user?.uid;
+  const [teamSelection, setTeamSelection] = useState({ uid, page: '', staff: '' });
+  const pageTeam = manageableTeamOptions.find((team) => team.teamId === selectedTeamId);
+  const accountChanged = teamSelection.uid !== uid;
+  const staffTeam = !accountChanged
+    ? manageableTeamOptions.find((team) => team.teamId === teamSelection.staff)
+    : undefined;
+  const applyPageTeam = pageTeam && (accountChanged || selectedTeamId !== teamSelection.page);
+  const selectedCalendarTeam = (applyPageTeam ? pageTeam : staffTeam || pageTeam)
+    || (manageableTeamOptions.length === 1 ? manageableTeamOptions[0] : null);
   const shouldShowManageScheduleTeamPicker = manageableTeamOptions.length > 1;
-  const appliedPageSelectedTeamIdRef = useRef('');
-
-  useEffect(() => {
-    if (selectedStaffManageTeamId && !manageableTeamOptions.some((team) => team.teamId === selectedStaffManageTeamId)) {
-      setSelectedStaffManageTeamId('');
-    }
-  }, [manageableTeamOptions, selectedStaffManageTeamId]);
-
-  useEffect(() => {
-    if (
-      selectedTeamId
-      && selectedTeamId !== appliedPageSelectedTeamIdRef.current
-      && manageableTeamOptions.some((team) => team.teamId === selectedTeamId)
-    ) {
-      setSelectedStaffManageTeamId(selectedTeamId);
-      appliedPageSelectedTeamIdRef.current = selectedTeamId;
-    } else if (!selectedTeamId) {
-      appliedPageSelectedTeamIdRef.current = '';
-    }
-  }, [manageableTeamOptions, selectedTeamId]);
+  // Reconcile before the render commits so an old override cannot paint for a new page team.
+  const nextPage = pageTeam ? selectedTeamId : '';
+  const nextStaff = applyPageTeam ? selectedTeamId : staffTeam?.teamId || '';
+  if (accountChanged || nextPage !== teamSelection.page || nextStaff !== teamSelection.staff) {
+    setTeamSelection({ uid, page: nextPage, staff: nextStaff });
+    if (accountChanged) setGameForm(getDefaultScheduleGameForm());
+  }
+  const tracker = useScheduleTrackerLookup(selectedCalendarTeam?.teamId, auth.user, open);
+  useLayoutEffect(() => {
+    setGameBackdateWarning(null);
+    setGameFormError(null);
+  }, [tracker.scope]);
 
   useEffect(() => {
     if (!selectedCalendarTeam || !['add', 'ai', 'imports'].includes(initialSection)) return;
@@ -118,6 +105,9 @@ export function ScheduleStaffTools({
   }, [initialSection, selectedCalendarTeam]);
 
   const resetTournament = useCallback(() => {
+    tournamentLookupRef.current = null;
+    setTournamentConfigs([]);
+    setTournamentConfigError(null);
     setTournamentForm(getDefaultScheduleTournamentForm());
     setTournamentFormError(null);
     setTournamentFormFieldErrors({});
@@ -131,6 +121,7 @@ export function ScheduleStaffTools({
     return () => {
       // A write may still finish, but it no longer owns this dialog or its refresh.
       tournamentSaveRef.current = null;
+      tournamentLookupRef.current = null;
     };
   }, [auth.user?.uid, selectedCalendarTeam?.teamId, open, resetTournament]);
 
@@ -138,57 +129,22 @@ export function ScheduleStaffTools({
     if (!tournamentSaveRef.current) resetTournament();
   };
 
-  const requestTrackerConfigLoad = useCallback(() => {
-    if (!selectedCalendarTeam || !auth.user) return;
-    const requestedTeamId = selectedCalendarTeam.teamId;
-    const cachedConfigs = trackerConfigCacheRef.current[requestedTeamId];
-    if (cachedConfigs) {
-      setGameTrackerConfigs(cachedConfigs);
-      setGameTrackerConfigsLoading(false);
-      setGameTrackerConfigError(null);
-      return;
+  const openTournament = async () => {
+    if (!open || !selectedCalendarTeam || !auth.user || tournamentSaveRef.current || tournamentLookupRef.current) return;
+    const ticket = {};
+    tournamentLookupRef.current = ticket;
+    setTournamentFormError(null);
+    setTournamentBackdateWarning(null);
+    setScheduleStaffToolMode('tournament');
+    try {
+      const configs = await loadScheduleStatTrackerConfigsForApp(selectedCalendarTeam.teamId, auth.user);
+      if (tournamentLookupRef.current === ticket) setTournamentConfigs(configs);
+    } catch (error) {
+      if (tournamentLookupRef.current === ticket) {
+        setTournamentConfigError(error instanceof Error ? error.message : 'Unable to load tracker configs.');
+      }
     }
-    if (trackerConfigRequestPromiseRef.current[requestedTeamId]) {
-      setGameTrackerConfigsLoading(true);
-      setGameTrackerConfigError(null);
-      return;
-    }
-
-    setGameTrackerConfigs([]);
-    setGameTrackerConfigsLoading(true);
-    setGameTrackerConfigError(null);
-    const request = loadScheduleStatTrackerConfigsForApp(requestedTeamId, auth.user);
-    trackerConfigRequestPromiseRef.current[requestedTeamId] = request;
-    request
-      .then((configs) => {
-        trackerConfigCacheRef.current[requestedTeamId] = configs;
-        delete trackerConfigRequestPromiseRef.current[requestedTeamId];
-        if (activeTrackerConfigTeamIdRef.current !== requestedTeamId) return;
-        setGameTrackerConfigs(configs);
-        setGameTrackerConfigsLoading(false);
-        setGameTrackerConfigError(null);
-      })
-      .catch((configError: any) => {
-        delete trackerConfigRequestPromiseRef.current[requestedTeamId];
-        if (activeTrackerConfigTeamIdRef.current !== requestedTeamId) return;
-        setGameTrackerConfigsLoading(false);
-        setGameTrackerConfigError(configError?.message || 'Unable to load tracker configs.');
-      });
-  }, [auth.user, selectedCalendarTeam]);
-
-  useEffect(() => {
-    if (!selectedCalendarTeam) {
-      setGameTrackerConfigs([]);
-      setGameTrackerConfigsLoading(false);
-      setGameTrackerConfigError(null);
-      return;
-    }
-    const cachedConfigs = trackerConfigCacheRef.current[selectedCalendarTeam.teamId];
-    setGameTrackerConfigs(cachedConfigs || []);
-    setGameTrackerConfigsLoading(false);
-    setGameTrackerConfigError(null);
-    requestTrackerConfigLoad();
-  }, [requestTrackerConfigLoad, selectedCalendarTeam]);
+  };
 
   const renderScheduleStaffToolsContent = () => {
     const teamPicker = shouldShowManageScheduleTeamPicker ? (
@@ -200,7 +156,7 @@ export function ScheduleStaffTools({
             aria-label="Team to manage"
             className="auth-input mt-1"
             value={selectedCalendarTeam?.teamId || ''}
-            onChange={(event) => setSelectedStaffManageTeamId(event.target.value)}
+            onChange={(event) => setTeamSelection({ ...teamSelection, staff: event.target.value })}
           >
             <option value="">Select a team</option>
             {manageableTeamOptions.map((team) => (
@@ -230,13 +186,10 @@ export function ScheduleStaffTools({
           <ScheduleGameCreatePanel
             teamName={selectedCalendarTeam.teamName}
             form={gameForm}
-            configs={gameTrackerConfigs}
-            configsLoading={gameTrackerConfigsLoading}
+            tracker={tracker}
             saving={savingGame}
             error={gameFormError}
             backdateWarning={gameBackdateWarning}
-            configError={gameTrackerConfigError}
-            onStartUsing={requestTrackerConfigLoad}
             onChange={(nextForm) => {
               setGameForm(nextForm);
               if (gameFormError) setGameFormError(null);
@@ -247,26 +200,19 @@ export function ScheduleStaffTools({
           <ScheduleTournamentEntryCard
             teamName={selectedCalendarTeam.teamName}
             disabled={savingTournament}
-            onOpen={() => {
-              if (tournamentSaveRef.current) return;
-              requestTrackerConfigLoad();
-              setTournamentFormError(null);
-              setTournamentBackdateWarning(null);
-              setScheduleStaffToolMode('tournament');
-            }}
+            onOpen={() => void openTournament()}
           />
           {open && scheduleStaffToolMode === 'tournament' ? (
             <ScheduleTournamentCreateModal saving={savingTournament} onClose={closeTournament}>
               <ScheduleTournamentCreatePanel
                 teamName={selectedCalendarTeam.teamName}
                 form={tournamentForm}
-                configs={gameTrackerConfigs}
+                configs={tournamentConfigs}
+                configError={tournamentConfigError}
                 saving={savingTournament}
                 error={tournamentFormError}
                 fieldErrors={tournamentFormFieldErrors}
                 backdateWarning={tournamentBackdateWarning}
-                configError={gameTrackerConfigError}
-                onStartUsing={requestTrackerConfigLoad}
                 onChange={(nextForm) => {
                   setTournamentBackdateWarning(null);
                   setTournamentForm(nextForm);
@@ -319,32 +265,9 @@ export function ScheduleStaffTools({
     );
   };
 
-  useEffect(() => {
-    setGameForm((current) => {
-      if (!current.statTrackerConfigId) return current;
-      const hasMatchingConfig = gameTrackerConfigs.some((config) => config.id === current.statTrackerConfigId);
-      if (hasMatchingConfig) return current;
-      return {
-        ...current,
-        statTrackerConfigId: ''
-      };
-    });
-  }, [gameTrackerConfigs]);
-
-  useEffect(() => {
-    setTournamentForm((current) => ({
-      ...current,
-      games: current.games.map((game) => {
-        if (!game.statTrackerConfigId) return game;
-        const hasMatchingConfig = gameTrackerConfigs.some((config) => config.id === game.statTrackerConfigId);
-        return hasMatchingConfig ? game : { ...game, statTrackerConfigId: '' };
-      })
-    }));
-  }, [gameTrackerConfigs]);
-
   const handleCreateGame = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!selectedCalendarTeam || !auth.user || savingGame) return;
+    if (!selectedCalendarTeam || !auth.user || savingGame || !tracker.canSubmit()) return;
     const backdateWarning = getScheduleBackdateWarning('game', gameForm.startDate);
     if (backdateWarning && gameBackdateWarning?.key !== backdateWarning.key) {
       setGameBackdateWarning(backdateWarning);
@@ -354,19 +277,22 @@ export function ScheduleStaffTools({
     setGameFormError(null);
     onStatusMessage(null);
     onClearError();
+    const configId = tracker.value;
     const timer = startWorkflowTimer(WORKFLOW_TIMING.scheduleCreateGame, {
       route: 'schedule',
-      hasStatTrackerConfig: Boolean(gameForm.statTrackerConfigId)
+      hasStatTrackerConfig: Boolean(configId)
     });
     try {
-      await createScheduledGameForApp(selectedCalendarTeam.teamId, gameForm, auth.user);
-      setGameForm(getDefaultScheduleGameForm());
-      setGameBackdateWarning(null);
+      await createScheduledGameForApp(selectedCalendarTeam.teamId, { ...gameForm, statTrackerConfigId: configId }, auth.user);
+      if (tracker.reset()) {
+        setGameForm(getDefaultScheduleGameForm());
+        setGameBackdateWarning(null);
+      }
       await onRefresh();
       onStatusMessage('Game created and schedule refreshed.');
       timer.end({ refreshed: true });
     } catch (gameError: any) {
-      setGameFormError(gameError?.message || 'Unable to create game.');
+      if (tracker.isCurrent()) setGameFormError(gameError?.message || 'Unable to create game.');
       timer.end({ error: gameError });
     } finally {
       setSavingGame(false);
@@ -420,8 +346,7 @@ export function ScheduleStaffTools({
         return;
       }
       // Keep the form locked through refresh, and clear the persisted draft even if refresh fails.
-      setTournamentForm(getDefaultScheduleTournamentForm());
-      setScheduleStaffToolMode('menu');
+      resetTournament();
       await onRefresh();
       if (tournamentSaveRef.current === save) onStatusMessage('Tournament created and schedule refreshed.');
       timer.end({ refreshed: true });
@@ -671,10 +596,11 @@ function ScheduleLocationField({ value, onChange, label }: {
   );
 }
 
-function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, saving, error, backdateWarning = null, configError, onStartUsing, onChange, onSubmit }: { teamName: string; form: ScheduleGameFormInput; configs: ScheduleStatTrackerConfigOption[]; configsLoading: boolean; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; configError: string | null; onStartUsing?: () => void; onChange: (form: ScheduleGameFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+function ScheduleGameCreatePanel({ teamName, form, tracker, saving, error, backdateWarning = null, onChange, onSubmit }: { teamName: string; form: ScheduleGameFormInput; tracker: ReturnType<typeof useScheduleTrackerLookup>; saving: boolean; error: string | null; backdateWarning?: ScheduleBackdateWarning | null; onChange: (form: ScheduleGameFormInput) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void }) {
+  const trackerStatusId = useId();
   const updateField = (field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => onChange({ ...form, [field]: value });
   return (
-    <section className="app-card p-3 sm:p-4" aria-label="Create game" onFocusCapture={onStartUsing}>
+    <section className="app-card p-3 sm:p-4" aria-label="Create game">
       <div className="app-label">Game scheduling</div>
       <h2 className="mt-1 text-base font-black text-gray-950">Add game for {teamName}</h2>
       <form className="mt-3 space-y-3" onSubmit={onSubmit}>
@@ -685,14 +611,35 @@ function ScheduleGameCreatePanel({ teamName, form, configs, configsLoading, savi
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(event) => updateField('endDate', event.target.value ? new Date(event.target.value) : null)} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(event) => updateField('arrivalTime', event.target.value ? new Date(event.target.value) : null)} /></label>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Home / away<select className="auth-input mt-1" value={form.isHome === false ? 'away' : form.isHome === true ? 'home' : 'neutral'} onChange={(event) => updateField('isHome', event.target.value === 'neutral' ? null : event.target.value === 'home')}><option value="home">Home</option><option value="away">Away</option><option value="neutral">Neutral</option></select></label>
-          <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select className="auth-input mt-1" value={form.statTrackerConfigId || ''} disabled={configsLoading} onChange={(event) => updateField('statTrackerConfigId', event.target.value)}><option value="">{configsLoading ? 'Loading tracker configs' : 'No tracker config'}</option>{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
+          <div className="min-w-0">
+            <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config
+              <select className="auth-input mt-1" value={tracker.value} aria-describedby={trackerStatusId}
+                disabled={saving || tracker.loading || tracker.failed} onChange={(event) => tracker.choose(event.target.value)}>
+                {tracker.loading || tracker.failed || tracker.needsChoice
+                  ? <option value={tracker.placeholder} disabled>{tracker.loading ? 'Loading tracker configs' : tracker.failed ? 'Tracker configs unavailable' : tracker.placeholderLabel}</option>
+                  : null}
+                {!tracker.loading && (!tracker.failed || tracker.ready) ? <option value="">{tracker.noConfigLabel}</option> : null}
+                {tracker.labels.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}
+              </select>
+            </label>
+            <div id={trackerStatusId} className="mt-1 text-xs text-gray-600 break-words">
+              {tracker.failed && <p role="alert">Could not load tracker configs.</p>}
+              <p role="status">{tracker.status}</p>
+            </div>
+            <div className="mt-1 flex flex-wrap gap-2">
+              <button type="button" className="secondary-button" aria-disabled={saving || tracker.loading} onClick={() => { if (!saving) tracker.retry(); }}>Retry</button>
+              {tracker.recovering && (
+                <button type="button" className="secondary-button" aria-disabled={saving || !tracker.failed || tracker.optedOut}
+                  onClick={() => { if (!saving && tracker.failed && !tracker.optedOut) tracker.choose(''); }}>Use no tracker config</button>
+              )}
+            </div>
+          </div>
           <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Competition<select className="auth-input mt-1" value={form.competitionType || 'league'} onChange={(event) => updateField('competitionType', event.target.value)}><option value="league">League</option><option value="tournament">Tournament</option><option value="scrimmage">Scrimmage</option><option value="friendly">Friendly</option></select></label>
         </div>
         <label className="flex items-center gap-2 text-sm font-black text-gray-800"><input type="checkbox" checked={form.countsTowardSeasonRecord !== false} onChange={(event) => updateField('countsTowardSeasonRecord', event.target.checked)} /> Counts toward season record</label>
         <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea className="auth-input mt-1 min-h-20" value={form.notes || ''} onChange={(event) => updateField('notes', event.target.value)} /></label>
         <ScheduleBackdateWarningNotice warning={backdateWarning} />
-        <button type="submit" className="primary-button" disabled={saving}>{saving ? 'Creating game' : backdateWarning ? 'Create game anyway' : 'Create game'}</button>
-        {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
+        <button type="submit" className="primary-button" disabled={saving || !tracker.ready}>{saving ? 'Creating game' : backdateWarning ? 'Create game anyway' : 'Create game'}</button>
         {error ? <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold text-rose-700">{error}</div> : null}
       </form>
     </section>
@@ -738,7 +685,7 @@ function ScheduleTournamentCreateModal({ children, saving, onClose }: { children
   );
 }
 
-function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error, fieldErrors, backdateWarning, configError, onStartUsing, onChange, onCancel, onSubmit, onConfirm }: { teamName: string; form: ScheduleTournamentCreateFormInput; configs: ScheduleStatTrackerConfigOption[]; saving: boolean; error: string | null; fieldErrors: ScheduleTournamentCreateFieldErrors; backdateWarning: ScheduleBackdateWarning | null; configError: string | null; onStartUsing?: () => void; onChange: (form: ScheduleTournamentCreateFormInput) => void; onCancel: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onConfirm: () => void }) {
+function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error, fieldErrors, backdateWarning, configError, onChange, onCancel, onSubmit, onConfirm }: { teamName: string; form: ScheduleTournamentCreateFormInput; configs: ScheduleStatTrackerConfigOption[]; saving: boolean; error: string | null; fieldErrors: ScheduleTournamentCreateFieldErrors; backdateWarning: ScheduleBackdateWarning | null; configError: string | null; onChange: (form: ScheduleTournamentCreateFormInput) => void; onCancel: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onConfirm: () => void }) {
   const updateField = (field: keyof Omit<ScheduleTournamentCreateFormInput, 'games'>, value: string) => onChange({ ...form, [field]: value });
   const updateGame = (gameIndex: number, field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => onChange({
     ...form,
@@ -751,7 +698,7 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
   };
 
   return (
-    <section className="app-card border-0 p-0 shadow-none sm:p-0" aria-label="Create tournament" onFocusCapture={onStartUsing}>
+    <section className="app-card border-0 p-0 shadow-none sm:p-0" aria-label="Create tournament">
       <div className="app-label">Tournament scheduling</div>
       <h2 className="mt-1 text-base font-black text-gray-950">Add tournament for {teamName}</h2>
       <form className="mt-3 space-y-3" noValidate onSubmit={onSubmit}>
@@ -784,7 +731,7 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
                     <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<ScheduleRequiredHint /><input aria-label={`Game ${gameNumber} ends`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.endDate))} aria-invalid={Boolean(gameErrors.endDate)} required value={toDatetimeLocalInputValue(game.endDate)} onChange={(event) => updateGame(gameIndex, 'endDate', event.target.value ? new Date(event.target.value) : null)} /><ScheduleFieldError message={gameErrors.endDate} /></label>
                     <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input aria-label={`Game ${gameNumber} arrival`} type="datetime-local" className={getScheduleInputClassName(Boolean(gameErrors.arrivalTime))} aria-invalid={Boolean(gameErrors.arrivalTime)} value={toDatetimeLocalInputValue(game.arrivalTime)} onChange={(event) => updateGame(gameIndex, 'arrivalTime', event.target.value ? new Date(event.target.value) : null)} /><ScheduleFieldError message={gameErrors.arrivalTime} /></label>
                     <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Home / away<select aria-label={`Game ${gameNumber} home away`} className="auth-input mt-1" value={game.isHome === false ? 'away' : game.isHome === true ? 'home' : 'neutral'} onChange={(event) => updateGame(gameIndex, 'isHome', event.target.value === 'neutral' ? null : event.target.value === 'home')}><option value="home">Home</option><option value="away">Away</option><option value="neutral">Neutral</option></select></label>
-                    <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select aria-label={`Game ${gameNumber} tracker config`} className="auth-input mt-1" value={game.statTrackerConfigId || ''} onChange={(event) => updateGame(gameIndex, 'statTrackerConfigId', event.target.value)}><option value="">No tracker config</option>{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
+                    <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select aria-label={`Game ${gameNumber} tracker config`} className="auth-input mt-1" value={game.statTrackerConfigId || ''} onChange={(event) => updateGame(gameIndex, 'statTrackerConfigId', event.target.value)}><option value="">No tracker config</option>{game.statTrackerConfigId && !configs.some(({ id }) => id === game.statTrackerConfigId) ? <option value={game.statTrackerConfigId}>{game.statTrackerConfigId}</option> : null}{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
                   </div>
                   <label className="mt-3 block text-xs font-bold uppercase tracking-wide text-gray-600">Notes<textarea aria-label={`Game ${gameNumber} notes`} className="auth-input mt-1 min-h-20" value={game.notes || ''} onChange={(event) => updateGame(gameIndex, 'notes', event.target.value)} /></label>
                 </div>
