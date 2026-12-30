@@ -129,7 +129,7 @@
                                 <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${liveClass}">${statusLabel}</span>
                                 <span class="text-xs text-gray-500">${escapeHtml(formatShortDate(game._date))}${formatTime(game._date) ? ` • ${escapeHtml(formatTime(game._date))}` : ''}</span>
                             </div>
-                            <h2 class="font-bold text-gray-900 truncate">vs. ${escapeHtml(game.opponent || game.opponentTeamName || 'TBD')}</h2>
+                            <h2 class="font-bold text-gray-900 truncate">vs. ${escapeHtml(String(game.opponent ?? '').trim() || String(game.opponentTeamName ?? '').trim() || 'TBD')}</h2>
                             ${game.location ? `<p class="text-xs text-gray-500 truncate mt-1">${escapeHtml(game.location)}</p>` : ''}
                         </div>
                         <div class="flex items-center gap-3 flex-shrink-0">

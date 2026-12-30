@@ -2502,7 +2502,7 @@ Write the match report now:`, excludePlayingTime);
                 }
 
                 // Render Header
-                const opponentLabel = game.opponent || game.opponentTeamName || 'TBD';
+                const opponentLabel = String(game.opponent ?? '').trim() || String(game.opponentTeamName ?? '').trim() || 'TBD';
                 const scoreView = resolveGameReportScoreView(game);
                 const { teamScore, opponentScore, isWin, isLoss, isTie } = scoreView;
                 const reportLifecycle = getGameReplayLifecycle(game);
