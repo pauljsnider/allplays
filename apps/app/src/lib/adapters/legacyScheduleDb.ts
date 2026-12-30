@@ -1,3 +1,4 @@
+import { nativeFirebaseConfig } from '../../config/firebaseRuntimeConfig';
 import {
     addGame as legacyAddGame,
     addEvent as legacyAddEvent,
@@ -55,6 +56,7 @@ import {
     doc as legacyFirebaseDoc,
     deleteField as legacyFirebaseDeleteField,
     getDoc as legacyFirebaseGetDoc,
+    getFirebaseWriteTransport,
     getDocs as legacyFirebaseGetDocs,
     functions as legacyFirebaseFunctions,
     httpsCallable as legacyFirebaseHttpsCallable,
@@ -92,6 +94,34 @@ export const increment = legacyFirebaseIncrement;
 export const serverTimestamp = legacyFirebaseServerTimestamp;
 export const deleteField = legacyFirebaseDeleteField;
 export const Timestamp = legacyFirebaseTimestamp;
+
+export type FinalRecapPatch = { summary: string; summaryUpdatedAt: Date; summaryUpdatedBy: string };
+type WriteRef = { path: string; id: string; firestore: unknown; converter: unknown };
+type WriteApp = { name: string; options: { projectId?: string } };
+type WriteOwner = Readonly<{
+    db: { app: WriteApp };
+    auth: { app: WriteApp; currentUser: { uid: string; email: string | null; emailVerified: boolean } | null };
+    doc(db: WriteOwner['db'], ...path: string[]): WriteRef;
+    updateDoc(ref: WriteRef, patch: FinalRecapPatch): Promise<void>;
+    Timestamp: typeof import('firebase/firestore').Timestamp;
+}>;
+
+export function getFinalRecapWriteOwner() {
+    const owner = getFirebaseWriteTransport() as WriteOwner | undefined;
+    if (owner?.db === legacyFirebaseDb && owner?.auth?.app === owner?.db?.app &&
+        owner?.db?.app?.name === '[DEFAULT]' && owner.db.app.options?.projectId === nativeFirebaseConfig.projectId &&
+        typeof owner.doc === 'function' && typeof owner.updateDoc === 'function' &&
+        typeof owner.Timestamp === 'function' && typeof owner.Timestamp.fromDate === 'function') return owner;
+}
+
+export function dispatchFinalRecap(owner: WriteOwner, teamId: string, gameId: string, patch: FinalRecapPatch, guard: () => void) {
+    const ref = owner.doc(owner.db, 'teams', teamId, 'games', gameId);
+    if (ref.firestore !== owner.db || ref.converter !== null || ref.id !== gameId ||
+        ref.path !== `teams/${teamId}/games/${gameId}`) throw Error('Invalid recap reference');
+    const { summary, summaryUpdatedAt, summaryUpdatedBy } = patch;
+    guard();
+    return owner.updateDoc(ref, { summary, summaryUpdatedAt, summaryUpdatedBy });
+}
 
 export async function getAssignmentClaims(teamId: string, gameId: string) {
     return await Promise.resolve(legacyGetAssignmentClaims(teamId, gameId));

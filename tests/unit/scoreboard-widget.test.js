@@ -1,14 +1,27 @@
+import { buildGameReportShareUrl } from '../../js/game-share-links.js';
+import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
+import { renderGameVisualsMarkup } from '../../js/public-page-ux.js';
+import { getTeamScorePair } from '../../js/season-record.js';
+import { resolveGameOpponentLabel } from '../../js/game-opponent-label.js';
 import { releaseVersion } from '../helpers/browser-release.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 
-const { serializePublicGame } = createRequire(import.meta.url)('../../functions/public-team-api-core.cjs');
+const { buildPublicGamesResponse, serializePublicGame } = createRequire(import.meta.url)('../../functions/public-team-api-core.cjs');
 
 function readPage(relativePath) {
     return readFileSync(new URL(`../../${relativePath}`, import.meta.url), 'utf8');
 }
+
+// Exercise the shipped mapping on regular (non-Diamond, non-shared) projections.
+const dbSource = readPage('js/db.js');
+const mapperStart = dbSource.indexOf('function mapPublicGameProjection(');
+const mapProjection = new Function('mapExactPublicDiamondEnvelope', `
+    ${dbSource.slice(mapperStart, dbSource.indexOf('\n}', mapperStart) + 2)}
+    return mapPublicGameProjection;
+`)(() => null);
 
 function escapeHtml(value) {
     return String(value)
@@ -45,8 +58,83 @@ function extractWidgetHarness({ getTeam, getGames, getUrlParams }) {
         'formatShortDate',
         'formatTime',
         'escapeHtml',
+        'resolveGameOpponentLabel',
         `${executableScript}; return { state, selectWidgetGames, getGameUrl, renderGame, renderEmpty, loadWidget, init };`
-    )(getTeam, getGames, getUrlParams, formatShortDate, formatTime, escapeHtml);
+    )(getTeam, getGames, getUrlParams, formatShortDate, formatTime, escapeHtml, resolveGameOpponentLabel);
+}
+
+function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = vi.fn() }) {
+    const source = readPage('game.html');
+    const block = (from, to, offset = 0) => {
+        const start = source.indexOf(from, offset);
+        const end = source.indexOf(to, start + from.length);
+        if (start < 0 || end < 0) throw new Error(`Could not extract report section: ${from}`);
+        return source.slice(start, end);
+    };
+    const start = source.indexOf('async function loadGame(');
+    // Keep real request ordering, identity checks, header, share callback, scoring
+    // rendering and error handler. Supply independent stats/period inputs locally.
+    return new Function('deps', `
+        const { getGame, document, getUrlParams, shareOrCopy, getTeamScorePair, resolveGameOpponentLabel,
+            getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml } = deps;
+        const getTeam = async () => ({ name: 'Managed', sport: 'Basketball' });
+        const getPlayers = async () => [];
+        const getUserProfile = async () => null;
+        const getTeamAccessInfo = () => ({ hasAccess: false });
+        const getDelegatedTeamContext = async () => null;
+        const isDiamondV2Game = () => false;
+        const formatDate = () => 'Jul 6';
+        const formatShortDate = () => 'Jul 6';
+        const renderReplayReportAction = () => '';
+        const prependTeamBanner = () => {};
+        const renewAuthBoundActionLifecycle = () => {};
+        const showToast = () => {};
+        let currentUser = null, gameLoadGeneration = 0, gameLoaded = false;
+        let gameLoadPromise = null, gameLoadedForAuthenticatedUser = false;
+        let canManageStatSheet, canEditSummary, canEditStats, canViewDiamondPrivateStats,
+            canManageReplayVideo, canRemoveReplayVideoOutsideFinal;
+        ${block('function isCurrentGameLoad(', 'function renewAuthBoundActionLifecycle(')}
+        ${block('function resolveGameReportScoreView(', 'function formatMMSS(')}
+        ${block('async function loadGame(', '// Render Summary', start)}
+                const freshPeriodEvents = true;
+                const freshPeriodConfig = { id: 'basketball', columns: ['PTS'] };
+                const publicStatus = 'unavailable';
+                const reportColumns = { statKeys: [], statLabels: {} };
+                const filterPlayingTimeStatColumns = value => value;
+                const excludePlayingTime = false;
+                const events = ['Q1', 'Q2', 'Q3', 'Q4'].flatMap((period, i) => [
+                    { type: 'stat', statKey: 'PTS', value: i === 0 ? 12 : 10, side: 'team', period },
+                    { type: 'stat', statKey: 'PTS', value: i === 0 ? 8 : 10, side: 'opponent', period }
+                ]);
+                ${block('function renderVisualsAndInsights(', 'if (!diamondGame && publicStatus', start)}
+                }
+                renderVisualsAndInsights();
+            ${block('} catch (error) {\n                if (!isCurrentGameLoad(generation, expectedUid)) return;\n                reportFailed', '</script>', start)}
+        return {
+            loadGame,
+            setUid(uid) { currentUser = uid ? { uid } : null; },
+            invalidate() { gameLoadGeneration++; gameLoaded = false; gameLoadPromise = null; }
+        };
+    `)({
+        getGame, document, getUrlParams, shareOrCopy, getTeamScorePair, resolveGameOpponentLabel,
+        getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml
+    });
+}
+
+function reportDom() {
+    return new JSDOM('<main><a id="back-link"></a><div id="game-header"></div><div id="game-visuals-section"></div></main>');
+}
+
+function assertReportLabel(document, expected) {
+    expect(document.querySelector('h1 > span:last-child')?.textContent.trim()).toBe(expected);
+    const caption = document.querySelector('#game-header .text-center:last-child .font-medium span');
+    expect(caption?.textContent).toBe(expected);
+    expect(caption?.parentElement.nextElementSibling.textContent).toBe('38');
+    expect(document.querySelector('#game-header h1 b')).toBeNull();
+    expect(document.querySelector('#game-visuals-section').textContent).toContain(`${expected} (38)`);
+    const periodRow = document.querySelector('[aria-label="Scoring by period"] tbody tr:last-child');
+    expect(periodRow?.querySelector('th').textContent).toBe(expected);
+    expect([...periodRow.querySelectorAll('td')].map(td => td.textContent)).toEqual(['8', '10', '10', '10', '38']);
 }
 
 function createWidgetDom(url = 'https://example.test/widget-scoreboard.html?teamId=team%201/blue') {
@@ -167,58 +255,162 @@ describe('scoreboard widget embed', () => {
         expect(document.getElementById('widget-games').textContent).not.toContain('Old Final');
     });
 
-    it.each(['raw', 'projected'])('matches public opponent precedence for %s results within seven days', async (source) => {
+    it.each([
+        ['missing', undefined, 'Linked', 'Linked'],
+        ['null', null, 'Linked', 'Linked'],
+        ['empty', '', 'Linked', 'Linked'],
+        ['spaces', '   ', 'Linked', 'Linked'],
+        ['tabs', '\t\n', 'Linked', 'Linked'],
+        ['NBSP', '\u00a0', 'Linked', 'Linked'],
+        ['Unicode spaces', '\u2003\u202f', 'Linked', 'Linked'],
+        ['both blank', '   ', '\t', 'TBD'],
+        ['explicit', '  Named  ', 'Linked', 'Named'],
+        ['padded linked', '', '  Linked  ', 'Linked'],
+        ['literal TBD', 'TBD', 'Linked', 'TBD'],
+        ['string zero', '0', 'Linked', '0'],
+        ['numeric zero', 0, 'Linked', 'Linked'],
+        ['markup', '   ', '<b>Linked</b>', '<b>Linked</b>']
+    ])('matches raw and public cards and reports for %s', async (_name, opponent, opponentTeamName, expected) => {
         vi.useFakeTimers();
         vi.setSystemTime(new Date('2026-07-07T12:00:00Z'));
         createWidgetDom();
-        const cases = [
-            { id: 'qa-label-gap', opponentTeamName: 'QA Opponent', expected: 'QA Opponent' },
-            { id: 'explicit', opponent: 'QA Opponents', opponentTeamName: 'QA Opponent', expected: 'QA Opponents' },
-            { id: 'null', opponent: null, opponentTeamName: 'QA Opponent', expected: 'QA Opponent' },
-            { id: 'empty', opponent: '', opponentTeamName: '<b>QA Opponent</b>', expected: '<b>QA Opponent</b>' },
-            { id: 'unknown', expected: 'TBD' },
-            { id: 'outside', hoursAgo: 169, opponent: 'Outside' }
-        ];
-        const games = cases.map(({ expected, hoursAgo = 167, ...fields }) => {
-            const raw = {
-                ...fields,
-                date: new Date(Date.now() - hoursAgo * 60 * 60 * 1000),
-                status: 'completed',
-                isHome: true,
-                homeScore: 42,
-                awayScore: 38
-            };
-            if (source === 'raw') return raw;
-
-            const projected = serializePublicGame(raw);
-            return {
-                ...projected,
-                date: projected.startsAt,
-                homeScore: projected.teamScore,
-                awayScore: projected.opponentScore
-            };
-        });
+        const teamId = 'team 1/blue';
+        const id = 'away final/1';
+        const raw = {
+            id, opponent, opponentTeamName, title: 'Wrong title', homeTeamName: 'Wrong venue',
+            date: new Date(Date.now() - 167 * 60 * 60 * 1000),
+            status: 'completed', isHome: false, homeScore: 38, awayScore: 42
+        };
+        const list = buildPublicGamesResponse({ teamId, games: [raw] }).games;
+        const snapshots = [raw, mapProjection(list[0], teamId), mapProjection(serializePublicGame(raw), teamId)];
+        const getGames = vi.fn();
         const harness = extractWidgetHarness({
-            getTeam: vi.fn().mockResolvedValue({ name: 'QA Falcons' }),
-            getGames: vi.fn().mockResolvedValue(games),
-            getUrlParams: () => ({ teamId: 'team 1/blue' })
+            getTeam: async () => ({ name: 'QA Falcons' }),
+            getGames,
+            getUrlParams: () => ({ teamId })
         });
-
-        harness.state.teamId = 'team 1/blue';
-        await harness.loadWidget();
-
-        for (const { id, expected } of cases) {
-            const details = document.querySelector(`a[href="game.html?teamId=team%201%2Fblue&gameId=${id}"]`);
-            if (!expected) {
-                expect(details).toBeNull();
-                continue;
-            }
+        harness.state.teamId = teamId;
+        for (const game of snapshots) {
+            getGames.mockResolvedValue([game]);
+            await harness.loadWidget();
+            const details = document.querySelector('a[href="game.html?teamId=team%201%2Fblue&gameId=away%20final%2F1"]');
+            expect(details).not.toBeNull();
             const card = details.closest('article');
             expect(card.querySelector('h2').textContent).toBe(`vs. ${expected}`);
             expect(card.querySelector('h2 b')).toBeNull();
             expect(card.textContent).toContain('42 - 38');
+
+            const report = reportDom();
+            const shareOrCopy = vi.fn().mockResolvedValue({ status: 'copied' });
+            const getGame = vi.fn().mockResolvedValue({ ...game, sport: 'Basketball', statTrackerConfigId: 'basketball' });
+            const reportHarness = extractReportHarness({
+                getGame, document: report.window.document, getUrlParams: () => ({ teamId, gameId: id }), shareOrCopy
+            });
+            if (game === raw) reportHarness.setUid('fixture-coach');
+            await reportHarness.loadGame();
+            expect(getGame).toHaveBeenCalledWith(teamId, id, {
+                exactPublicDiamondReport: true, preferPublicProjection: game !== raw
+            });
+            assertReportLabel(report.window.document, expected);
+            report.window.document.getElementById('share-report-btn').click();
+            const url = 'https://share.allplays.ai/report?teamId=team+1%2Fblue&gameId=away+final%2F1';
+            const text = `Game report: Managed vs ${expected} — Jul 6`;
+            expect(shareOrCopy).toHaveBeenCalledExactlyOnceWith({ title: 'Game report', text, url, clipboardText: `${text}\n${url}` });
+            report.window.close();
         }
     });
+
+    it('keeps the 168-hour boundary and eight-card cap and replaces the same game after refresh', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-07-07T12:00:00Z'));
+        createWidgetDom();
+        const makeFinal = (id, hoursAgo, opponent) => ({
+            id, opponent, opponentTeamName: 'Linked', status: 'completed',
+            date: new Date(Date.now() - hoursAgo * 3600000)
+        });
+        let finishRefresh;
+        const upcoming = { id: 'future/1', opponent: 'Upcoming', date: new Date(Date.now() + 3600000) };
+        const getGames = vi.fn()
+            .mockResolvedValueOnce([
+                makeFinal('outside', 169, 'Too old'), makeFinal('edge', 168, 'Edge'),
+                makeFinal('recent', 167, 'Recent'), upcoming
+            ])
+            .mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }))
+            .mockRejectedValueOnce(new Error('Unavailable'))
+            .mockResolvedValueOnce([makeFinal('recent', 167, '   ')]);
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const harness = extractWidgetHarness({ getTeam: async () => ({ name: 'QA Falcons' }), getGames });
+        harness.state.teamId = 'team';
+        const cards = () => [...document.querySelectorAll('#widget-games article h2')].map(node => node.textContent);
+
+        await harness.loadWidget();
+        expect(cards()).toEqual(['vs. Upcoming', 'vs. Recent', 'vs. Edge']);
+        const futureLink = document.querySelector('a[href="live-game-overlay.html?teamId=team&gameId=future%2F1"]');
+        expect(futureLink.closest('article').textContent).not.toContain('home - away');
+        const refresh = harness.loadWidget();
+        await Promise.resolve();
+        expect(cards()).toContain('vs. Recent');
+        finishRefresh(Array.from({ length: 9 }, (_, i) => makeFinal(i === 0 ? 'recent' : `other-${i}`, 167 + i / 9, `Next ${i}`)).reverse());
+        await refresh;
+        expect(cards()).toEqual(Array.from({ length: 8 }, (_, i) => `vs. Next ${i}`));
+        await harness.loadWidget();
+        expect(document.getElementById('widget-games').textContent).toContain('Unable to load the scoreboard right now.');
+        await harness.loadWidget();
+        expect(cards()).toEqual(['vs. Linked']);
+    });
+
+    it.each(['uid', 'generation', 'team route', 'game route'])('does not share from a report stale by %s', async (change) => {
+        const document = reportDom().window.document;
+        const shareOrCopy = vi.fn().mockResolvedValue({ status: 'shared' });
+        const route = { teamId: 'team', gameId: 'game' };
+        const harness = extractReportHarness({
+            document, shareOrCopy, getUrlParams: () => ({ ...route }),
+            getGame: async () => ({ status: 'completed', opponent: '   ', opponentTeamName: 'Linked' })
+        });
+        await harness.loadGame();
+        const button = document.getElementById('share-report-btn');
+        button.click();
+        expect(shareOrCopy).toHaveBeenCalledTimes(1);
+        if (change === 'uid') harness.setUid('new-user');
+        if (change === 'generation') harness.invalidate();
+        if (change === 'team route') route.teamId = 'next-team';
+        if (change === 'game route') route.gameId = 'next-game';
+        button.click();
+        expect(shareOrCopy).toHaveBeenCalledTimes(1);
+        document.defaultView.close();
+    });
+
+    it.each([[false, false], [true, false], [false, true], [true, true]])(
+        'ignores a superseded report read (reject=%s, settles first=%s)', async (reject, settlesFirst) => {
+            const document = reportDom().window.document;
+            const shareOrCopy = vi.fn().mockResolvedValue({ status: 'copied' });
+            const route = { teamId: 'team', gameId: 'old' };
+            const getGame = vi.fn().mockImplementationOnce(() => new Promise((resolve, fail) => {
+                finishOld = () => reject ? fail(new Error('Old error')) : resolve({ opponent: 'Old Result' });
+            })).mockResolvedValueOnce({ opponent: '   ', opponentTeamName: 'New Result' });
+            let finishOld;
+            const harness = extractReportHarness({ document, getGame, getUrlParams: () => ({ ...route }), shareOrCopy });
+            harness.setUid('fixture-coach');
+            const oldLoad = harness.loadGame();
+            harness.invalidate();
+            harness.setUid(null);
+            route.gameId = 'new';
+            if (settlesFirst) {
+                finishOld();
+                await oldLoad;
+                expect(document.querySelector('#game-header h1')).toBeNull();
+            }
+            await harness.loadGame();
+            if (!settlesFirst) {
+                finishOld();
+                await oldLoad;
+            }
+            expect(document.querySelector('#game-header h1').textContent).toContain('New Result');
+            document.getElementById('share-report-btn').click();
+            expect(shareOrCopy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: 'Game report: Managed vs New Result — Jul 6' }));
+            document.defaultView.close();
+        }
+    );
 
     it('renders team-oriented away scores and route targets for live and completed games', async () => {
         vi.useFakeTimers();

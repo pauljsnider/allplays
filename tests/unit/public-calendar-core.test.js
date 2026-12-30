@@ -125,3 +125,38 @@ describe('public games calendar feed helpers', () => {
         expect(stablePublicGameUid('team-1', game)).toBe('game-123-team-1@allplays-public-games');
     });
 });
+
+it.each([
+    ['   ', '  Linked, Inc; A\\B  ', 'Linked\\, Inc\\; A\\\\B'],
+    ['  Explicit ', 'Linked', 'Explicit'],
+    [undefined, ' Linked ', 'Linked'],
+    ['\u2003', '\u202f', 'TBD']
+])('changes only the matchup summary in both feeds (%j, %j)', (opponent, opponentTeamName, escaped) => {
+    const { buildTeamCalendarIcs } = require('../../functions/team-calendar-feed-core.cjs');
+    const team = { name: 'Managed', isPublic: true };
+    const now = new Date('2026-07-01T12:00:00Z');
+    const raw = { type: 'game', id: 'same-game', date: now, opponent, opponentTeamName };
+    const rawWithoutId = { ...raw, id: undefined, date: new Date('2026-07-02T12:00:00Z') };
+    const inputs = [
+        raw, rawWithoutId, { ...raw, id: 'named', title: 'Named Event' },
+        { ...raw, id: 'practice', type: 'practice', title: 'Practice Label' },
+        { ...raw, id: 'private', visibility: 'private', opponent: 'Private Label' },
+        { ...raw, id: 'deleted', deleted: true }
+    ];
+    const publicIcs = games => buildPublicGamesIcs({ teamId: 'team-1', team, games, now });
+    const teamIcs = events => buildTeamCalendarIcs({ teamId: 'team-1', team, events, now });
+    const comparison = inputs.map((game, index) => index < 3 ? { ...game, opponent: 'Placeholder' } : game);
+    for (const build of [publicIcs, teamIcs]) {
+        const ics = build(inputs);
+        // Replacing only the changed summary leaves dates, identifiers (including ID-less
+        // fallback), status, and all visibility controls identical.
+        const comparisonIcs = build(comparison).replaceAll('SUMMARY:Managed vs Placeholder', `SUMMARY:Managed vs ${escaped}`);
+        expect(ics).toBe(build === publicIcs
+            ? comparisonIcs.replace(stablePublicGameUid('team-1', comparison[1]), stablePublicGameUid('team-1', rawWithoutId))
+            : comparisonIcs);
+        expect(ics).toContain(`SUMMARY:Managed vs ${escaped}`);
+    }
+    expect(publicIcs(inputs)).not.toMatch(/Private Label|Practice Label/);
+    expect(teamIcs(inputs)).toContain('SUMMARY:Named Event');
+    expect(teamIcs(inputs)).toContain('SUMMARY:Practice Label');
+});

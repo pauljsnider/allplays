@@ -1,9 +1,13 @@
+import { isLegacyTrackingEngine } from './trackingEngine';
 import { countUpcomingTeamScheduleEvents } from './teamUpcomingCount';
 import { readParentTeam, verifiedParentDocument } from './adapters/parentAccessDb';
 import { liveStatsMetadata, readLiveStats, liveStatsMatchEpoch, privatePlayerStatIds } from './adapters/legacyLiveAggregateStats';
 import { CapacitorHttp } from '@capacitor/core';
 
 import {
+  dispatchFinalRecap,
+  getFinalRecapWriteOwner,
+  type FinalRecapPatch,
   getAssignmentClaims,
   claimOpenOfficiatingSlot,
   getConfigs,
@@ -70,7 +74,7 @@ import {
   deleteField,
   Timestamp
 } from './adapters/legacyScheduleDb';
-import { getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
+import { getGuardedPrimaryAppCheckHeaders, getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
 import { isRetryableReadTransportError, raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
 import { getCalendarOccurrenceTrackingId, isCalendarOccurrenceTracked } from './calendarOccurrence';
 import {
@@ -115,7 +119,8 @@ import {
   playerListsParent,
   profileHasParentScope
 } from './parentAccessScope';
-import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, type PacketSession } from './authService';
+import type { PacketOperation } from './parentPacketTransport';
+import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, packetToken, type PacketSession } from './authService';
 import { nativePackets, sdkPackets } from './parentPacketTransport';
 import { callNativeFirebaseFunction } from './nativeCallable';
 import { startUxTimer } from './uxTiming';
@@ -1112,8 +1117,8 @@ function getProjectId() {
   return projectId;
 }
 
-function getFirestoreBaseUrl() {
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(getProjectId())}/databases/(default)/documents`;
+function getFirestoreBaseUrl(projectId = getProjectId()) {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
 }
 
 async function getNativeHeaders(requestUrl: string, forceRefresh = false) {
@@ -1601,8 +1606,8 @@ async function withLivePublishLock<T>(key: string, work: () => Promise<T>) {
   }
 }
 
-function getFirestoreDocumentName(path: string) {
-  return `projects/${getProjectId()}/databases/(default)/documents/${path}`;
+function getFirestoreDocumentName(path: string, projectId = getProjectId()) {
+  return `projects/${projectId}/databases/(default)/documents/${path}`;
 }
 
 function buildFirestoreFields(data: Record<string, unknown>) {
@@ -6755,6 +6760,310 @@ export async function saveGameSummaryDraftForApp(
   }
 
   return summaryPayload;
+}
+
+type FinalRecapScope = {
+  viewerUid: string; teamId: string; gameId: string; childId: string | null; sharedPath: '';
+  session: PacketSession; generation: symbol;
+};
+type FinalRecapSnapshot = {
+  id?: string;
+  ref: { firestore: unknown; converter?: unknown; path: string; id?: string };
+  metadata: { hasPendingWrites: boolean; fromCache: boolean };
+  exists(): boolean;
+  data(): unknown;
+};
+export type FinalRecapEvidence = FinalRecapScope & {
+  complete: boolean; online: boolean; wrapup: boolean; delegated: boolean; accessTeamId: string;
+  targets: readonly string[];
+  // Issuer must retire generation on either Auth lifetime change or conflicting evidence.
+  // Revisions bind the raw confirmed record, its non-recap fields, and a direct successor.
+  revision: symbol; nonRecapRevision: symbol; previousRevision: symbol | null;
+  game: FinalRecapSnapshot; team: FinalRecapSnapshot; user: FinalRecapSnapshot; pending: { snapshot: FinalRecapSnapshot; nonRecapRevision: symbol } | null;
+};
+type FinalRecapInput = FinalRecapScope & { revision: symbol; summary: string; getCurrent(): FinalRecapEvidence };
+type FinalRecapOwner = NonNullable<ReturnType<typeof getFinalRecapWriteOwner>>;
+type FinalRecapPrincipal = { uid: string; email?: string | null; emailVerified?: boolean };
+type FinalRecapFailure = 'notSent' | 'refused' | 'commitStateUnknown' | 'stale';
+const finalRecapError = (code: FinalRecapFailure) => Object.assign(new Error({
+  notSent: 'Final recap was not sent.',
+  refused: 'The server refused the Final recap.', stale: 'The Final recap attempt is no longer current.',
+  commitStateUnknown: 'The Final recap may have been saved. Refresh from the server before retrying.'
+}[code]), { code });
+
+function isFinalRecapId(value: unknown): value is string {
+  return isScheduleDocumentId(value) && !/^__[\s\S]*__$/.test(value) &&
+    !/[\uD800-\uDFFF]/u.test(value) && new TextEncoder().encode(value).length <= 1500;
+}
+
+function finalRecapRaw(snapshot: FinalRecapSnapshot, db: unknown, path: string, pending = false) {
+  const id = path.slice(path.lastIndexOf('/') + 1);
+  if (snapshot?.ref?.converter !== null || snapshot.ref.firestore !== db || snapshot.ref.path !== path ||
+    snapshot.ref.id !== id || snapshot.id !== id || snapshot.metadata?.fromCache !== false ||
+    snapshot.metadata?.hasPendingWrites !== pending || snapshot.exists() !== true) return null;
+  const data = snapshot.data();
+  return data && typeof data === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(data))
+    ? data as Record<string, unknown> : null;
+}
+
+const recapHas = (row: object, key: string) => Object.prototype.hasOwnProperty.call(row, key);
+
+function matchesRecapIds(row: Record<string, unknown>, ids: Record<string, string>) {
+  return Object.entries(ids).every(([key, value]) => !recapHas(row, key) || row[key] === value);
+}
+
+// Mirror the Firestore manager grants, not the more permissive audience helper.
+function hasFinalRecapGrant(user: FinalRecapPrincipal, team: Record<string, unknown>, isAdmin: boolean) {
+  if (isAdmin || team.ownerId === user.uid) return true;
+  if (!user.email || user.emailVerified !== true) return false;
+  const lower = user.email.toLowerCase();
+  if (Array.isArray(team.adminEmails) && [user.email, lower].some(email =>
+    ['', ' '].some(left => ['', ' '].some(right => (team.adminEmails as unknown[]).includes(left + email + right))))) return true;
+  const owner = recapHas(team, 'ownerEmail') ? team.ownerEmail : '';
+  const ownerLower = recapHas(team, 'ownerEmailLower') ? team.ownerEmailLower : '';
+  return (!recapHas(team, 'ownerId') || team.ownerId === '') &&
+    typeof owner === 'string' && typeof ownerLower === 'string' &&
+    (!owner || !ownerLower || owner.toLowerCase() === ownerLower.toLowerCase()) &&
+    (owner.toLowerCase() === lower || ownerLower.toLowerCase() === lower);
+}
+
+function finalRecapEvidence(e: FinalRecapEvidence, scope: FinalRecapScope, path: string, owner: FinalRecapOwner, principal: FinalRecapPrincipal) {
+  if (e?.complete !== true || e.wrapup !== true || e.delegated !== false || e.accessTeamId !== scope.teamId ||
+    e.viewerUid !== scope.viewerUid || e.teamId !== scope.teamId || e.gameId !== scope.gameId ||
+    e.childId !== scope.childId || e.sharedPath !== '' || e.session !== scope.session || e.generation !== scope.generation ||
+    !Array.isArray(e.targets) || e.targets.length !== 1 || e.targets[0] !== path ||
+    typeof e.revision !== 'symbol' || typeof e.nonRecapRevision !== 'symbol' ||
+    (e.previousRevision !== null && typeof e.previousRevision !== 'symbol')) return null;
+  const game = finalRecapRaw(e.game, owner.db, path);
+  const team = finalRecapRaw(e.team, owner.db, `teams/${scope.teamId}`);
+  const user = finalRecapRaw(e.user, owner.db, `users/${scope.viewerUid}`);
+  if (!game || !team || !user ||
+    !matchesRecapIds(game, { id: scope.gameId, gameId: scope.gameId, teamId: scope.teamId }) ||
+    !matchesRecapIds(team, { id: scope.teamId, teamId: scope.teamId }) ||
+    !matchesRecapIds(user, { id: scope.viewerUid, uid: scope.viewerUid }) ||
+    (recapHas(game, 'type') && game.type !== 'game') ||
+    [game.status, game.liveStatus].some(v => v !== undefined &&
+      (typeof v !== 'string' || ['cancelled', 'canceled', 'deleted'].includes(v.trim().toLowerCase()))) ||
+    ['isCancelled', 'isCanceled', 'cancelled', 'canceled', 'deleted', 'isDeleted', 'badgeScoreControl', 'isSharedGame',
+      'isImported', 'isOccurrenceFallback'].some(key => game[key] === true) ||
+    [game.sharedGameId, game.sharedGamePath, game._sharedGamePath].some(v => v != null && v !== '') ||
+    (game.sourceType !== undefined && game.sourceType !== 'db') ||
+    !isFinalGame(game) || !isLegacyTrackingEngine(game.trackingEngine) || !isTeamActive(team)) return null;
+  const isAdmin = user.isAdmin === true;
+  return hasFinalRecapGrant(principal, team, isAdmin) &&
+    hasScorekeepingTeamAccess({ ...principal, isAdmin }, team, game, null) ? game : null;
+}
+
+function matchesFinalRecapEcho(game: Record<string, unknown> | null, owner: FinalRecapOwner, summary: string, instant: number, uid: string) {
+  const timestamp = game?.summaryUpdatedAt;
+  return game?.summary === summary && game.summaryUpdatedBy === uid && timestamp instanceof owner.Timestamp &&
+    owner.Timestamp.fromDate(new Date(instant)).isEqual(timestamp);
+}
+
+type NativeFinalRecapOutcome = 'ack' | 'refused' | 'incomplete';
+
+function matchesRecapInstant(value: unknown, instant: number) {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || match[0] !== value || match[1].startsWith('0000-')) return false;
+  const [, local, fraction = '', offset] = match;
+  const wall = Date.parse(local + 'Z');
+  if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0, 19) !== local) return false;
+  const seconds = Date.parse(local + offset);
+  return seconds === Math.floor(instant / 1000) * 1000 &&
+    fraction.padEnd(9, '0') === new Date(instant).toISOString().slice(-4, -1).padEnd(9, '0');
+}
+
+function recapRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function matchesNativeRecapAck(document: unknown, name: string, fields: ReturnType<typeof buildFirestoreFields>, instant: number) {
+  if (!recapRecord(document) || recapHas(document, 'error') || document.name !== name) return false;
+  const actual = document.fields;
+  if (!recapRecord(actual)) return false;
+  return Object.entries(fields).every(([field, expected]) => {
+    const typed = actual[field];
+    const [type] = Object.keys(expected);
+    return recapHas(actual, field) && recapRecord(typed) && Object.keys(typed).length === 1 && recapHas(typed, type) &&
+      (type === 'timestampValue' ? matchesRecapInstant(typed[type], instant) : typed[type] === expected[type]);
+  });
+}
+
+async function dispatchNativeFinalRecap(
+  path: string, projectId: string, patch: FinalRecapPatch, op: PacketOperation,
+  markSent: () => void, checkReply: () => void
+): Promise<NativeFinalRecapOutcome> {
+  try {
+    const fields = buildFirestoreFields(patch);
+    const params = new URLSearchParams();
+    for (const field of Object.keys(fields)) params.append('updateMask.fieldPaths', field);
+    params.set('currentDocument.exists', 'true');
+    const name = getFirestoreDocumentName(path, projectId);
+    const url = new URL(getFirestoreBaseUrl(projectId) + '/' + path.split('/').map(encodeURIComponent).join('/') + '?' + params).href;
+    const token = await packetToken(op.original, true, op.check, op);
+    op.require(typeof token === 'string' && Boolean(token.trim()));
+    const headers = await op.step(() => getGuardedPrimaryAppCheckHeaders({
+      Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'
+    }, url, op.check));
+    op.require(Boolean(headers['X-Firebase-AppCheck']?.trim()));
+    const options = {
+      method: 'PATCH', redirect: 'error', cache: 'no-store', signal: op.signal, headers,
+      body: JSON.stringify({ fields })
+    } satisfies RequestInit;
+    op.check();
+    markSent();
+    const response = await fetch(url, options);
+    checkReply();
+    if (response.redirected || response.url !== url) return 'incomplete';
+    if ([401, 403, 404].includes(response.status)) return 'refused';
+    if (response.status !== 200) return 'incomplete';
+    const document: unknown = await response.json();
+    checkReply();
+    return matchesNativeRecapAck(document, name, fields, patch.summaryUpdatedAt.getTime()) ? 'ack' : 'incomplete';
+  } catch {
+    return 'incomplete';
+  }
+}
+
+/** Dormant: activation requires a verified dual-Auth generation and revision issuer. */
+export async function saveFinalGameSummaryForApp(input: FinalRecapInput): Promise<FinalRecapPatch> {
+  const instant = Date.now(), monotonicStart = performance.now();
+  const remaining = () => Math.min(instant + 12_000 - Date.now(), monotonicStart + 12_000 - performance.now());
+  const native = isNativeRuntime();
+  const controller = native ? new AbortController() : null;
+  let sent = false;
+  const timers = getTimerScope();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  const start = () => {
+    const { viewerUid, teamId, gameId, childId, sharedPath, session, generation, revision, getCurrent, summary: text } = input;
+    if (!isFinalRecapId(viewerUid) || !isFinalRecapId(teamId) || !isFinalRecapId(gameId) ||
+      !isTeamScheduleGameId(gameId) || parseRecurringPracticeOccurrenceId(gameId) ||
+      (childId !== null && !isFinalRecapId(childId)) || sharedPath !== '' || typeof text !== 'string' ||
+      typeof generation !== 'symbol' || typeof revision !== 'symbol') throw finalRecapError('notSent');
+    const scope = { viewerUid, teamId, gameId, childId, sharedPath, session, generation };
+    const summary = text.trim(), path = `teams/${teamId}/games/${gameId}`;
+    const captured = capturePacketSession(viewerUid);
+    const owner = getFinalRecapWriteOwner();
+    const appUser = captured.sdk, ownerAuth = owner?.auth, ownerUser = ownerAuth?.currentUser;
+    if (!owner || !appUser || !ownerUser || !session || captured.sdk !== session.sdk ||
+      session.uid !== viewerUid || session.epoch !== captured.epoch || session.generation !== captured.generation ||
+      session.provider !== captured.provider) throw finalRecapError('notSent');
+    const { uid, email, emailVerified } = appUser;
+    if ((email != null && typeof email !== 'string') || typeof emailVerified !== 'boolean') throw finalRecapError('notSent');
+    const principal = { uid, email, emailVerified };
+    const matches = (user: FinalRecapPrincipal) => user.uid === viewerUid && user.email === email && user.emailVerified === emailVerified;
+    const projectId = owner.db.app.options.projectId;
+    if (!projectId) throw finalRecapError('notSent');
+    const currentAuth = () => {
+      assertPacketSession(captured, true);
+      return owner.db.app.options.projectId === projectId && getFinalRecapWriteOwner() === owner && owner.auth === ownerAuth && owner.auth.currentUser === ownerUser &&
+        firebaseAuth.app?.name === owner.db.app.name && firebaseAuth.app?.options?.projectId === owner.db.app.options.projectId &&
+        firebaseAuth.currentUser === appUser && matches(appUser) && matches(ownerUser);
+    };
+    if (!currentAuth() || isNativeRuntime() !== native || (native && remaining() <= 0)) throw finalRecapError('notSent');
+    const read = () => {
+      const e = getCurrent();
+      return { e, game: finalRecapEvidence(e, scope, path, owner, principal) };
+    };
+    const initial = read();
+    const nonRecapRevision = initial.e.nonRecapRevision;
+    const check = ({ e, game }: ReturnType<typeof read>) => {
+      if (!game || e.revision !== revision || e.nonRecapRevision !== nonRecapRevision || e.pending !== null ||
+        e.online !== true || globalThis.navigator?.onLine === false || !currentAuth() || closed ||
+        remaining() <= 0) throw finalRecapError('notSent');
+    };
+    check(initial);
+    const result = () => ({ summary, summaryUpdatedAt: new Date(instant), summaryUpdatedBy: uid });
+    let credentialCurrent = () => true;
+    const stillCurrent = () => {
+      try {
+        const { e, game } = read();
+        if (!game || e.nonRecapRevision !== nonRecapRevision ||
+          (e.revision !== revision && (e.previousRevision !== revision ||
+            !matchesFinalRecapEcho(game, owner, summary, instant, uid))) ||
+          (e.pending !== null && (e.revision !== revision || e.pending.nonRecapRevision !== nonRecapRevision ||
+            !matchesFinalRecapEcho(finalRecapRaw(e.pending.snapshot, owner.db, path, true), owner, summary, instant, uid)))) return false;
+        return currentAuth() && credentialCurrent() && isNativeRuntime() === native;
+      } catch { return false; }
+    };
+    const require = (condition: boolean) => { if (!condition) throw finalRecapError('notSent'); };
+    const timeOpen = () => !closed && remaining() > 0;
+    const runtimeOpen = () => isNativeRuntime() === native && timeOpen();
+    const sdkPromise = () => dispatchFinalRecap(owner, teamId, gameId, result(), () => {
+      check(read());
+      require(runtimeOpen());
+    });
+    const nativePromise = (signal: AbortSignal) => {
+      const guard = () => {
+        require(timeOpen() && runtimeOpen());
+        check(read());
+        require(credentialCurrent() && runtimeOpen());
+      };
+      const op: PacketOperation = {
+        original: captured, signal, deadline: instant + 12_000, check: guard, require,
+        async step<T>(start: () => Promise<T>) {
+          guard();
+          try { return await start(); } finally { guard(); }
+        },
+        pinCredential(current) {
+          guard();
+          credentialCurrent = current;
+          guard();
+        }
+      };
+      const checkReply = () => {
+        require(timeOpen() && runtimeOpen() && stillCurrent() && timeOpen());
+      };
+      return dispatchNativeFinalRecap(path, projectId, result(), op, () => { sent = true; }, checkReply);
+    };
+    return { sdkPromise, nativePromise, result, stillCurrent };
+  };
+
+  type Outcome = { ok: true; value: unknown } | { ok: false; code?: unknown };
+  try {
+    let attempt: ReturnType<typeof start>;
+    try { attempt = start(); } catch { throw finalRecapError('notSent'); }
+    if (controller) {
+      const timeout = new Promise<NativeFinalRecapOutcome>(resolve => {
+        timer = timers.setTimeout(() => resolve('incomplete'), Math.max(0, remaining()));
+      });
+      const outcome = await Promise.race([attempt.nativePromise(controller.signal), timeout]);
+      // The race owns the final currency observation, even on expiry. Late
+      // credential/transport continuations are fenced before reading evidence.
+      if (!attempt.stillCurrent()) throw finalRecapError('stale');
+      if (!sent) throw finalRecapError('notSent');
+      if (remaining() > 0 && outcome === 'ack') return attempt.result();
+      if (remaining() > 0 && outcome === 'refused') throw finalRecapError('refused');
+      throw finalRecapError('commitStateUnknown');
+    }
+    let promise: ReturnType<typeof attempt.sdkPromise>;
+    try { promise = attempt.sdkPromise(); } catch { throw finalRecapError('notSent'); }
+    const settled = new Promise<Outcome>(resolve => {
+      try {
+        // Attach to the SDK promise itself; an arbitrary thenable is not an SDK ACK.
+        Promise.prototype.then.call(promise,
+          (value: unknown) => resolve({ ok: true, value }),
+          (error: { code?: unknown } | null) => {
+            try { resolve({ ok: false, code: error?.code }); } catch { resolve({ ok: false }); }
+          });
+      } catch { resolve({ ok: false }); }
+    });
+    const timeout = new Promise<Outcome>(resolve => {
+      timer = timers.setTimeout(() => resolve({ ok: false }), Math.max(0, remaining()));
+    });
+    const outcome = await Promise.race([settled, timeout]);
+    if (!attempt.stillCurrent()) throw finalRecapError('stale');
+    if (remaining() <= 0) throw finalRecapError('commitStateUnknown');
+    if (outcome.ok && outcome.value === undefined) return attempt.result();
+    if (!outcome.ok && (outcome.code === 'permission-denied' || outcome.code === 'not-found')) throw finalRecapError('refused');
+    throw finalRecapError('commitStateUnknown');
+  } finally {
+    closed = true;
+    controller?.abort();
+    if (timer !== undefined) timers.clearTimeout(timer);
+  }
 }
 
 function buildLiveScoreUpdateDescription(score: GameScoreSnapshot) {

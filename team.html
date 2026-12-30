@@ -346,6 +346,7 @@
         import * as teamDatabase from './js/db.js?v=4433240';
         const { getTeam, getPlayers, getGames, getPublicTeamCalendarEvents, getConfigs, getTrackedCalendarEventUids, getUnreadChatCounts, getUserProfile, getAllUsers, saveTeamAvailabilityPreferences, grantScorekeeperAccess, revokeScorekeeperAccess, grantStreamScoreAccess, revokeStreamScoreAccess, getRsvps, getMyRsvps, getRsvpSummaries, submitRsvp, getMyRsvp, getLocalAttractionSponsors, getAdSpaceSponsors, postChatMessage, getPublicTrackingItems, getPlayerTrackingStatuses } = teamDatabase;
         import { normalizeExternalWebsiteUrl, selectRotatingSponsor } from './js/local-attractions.js?v=2';
+        import { resolveGameOpponentLabel } from './js/game-opponent-label.js?v=1';
         import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, formatTime, fetchAndParseCalendar, extractOpponent, isPracticeEvent, isTrackedCalendarEvent, expandRecurrence, escapeHtml, shareOrCopy } from './js/utils.js?v=443415';
         import { buildGameReportShareUrl, buildGameWatchShareUrl } from './js/game-share-links.js?v=2';
         import { fetchLeagueStandings } from './js/league-standings.js?v=1';
@@ -1117,7 +1118,7 @@
                 await postChatMessage(teamId, {
                     text: buildRsvpReminderMessage({
                         eventType: event.isPractice ? 'practice' : 'game',
-                        title: event.title || event.opponent || (event.isPractice ? 'Practice' : 'Untitled event'),
+                        title: event.title || event.rawOpponent || (event.isPractice ? 'Practice' : 'Untitled event'),
                         dateLabel: formatDate(event.date),
                         missingCount: recipients.playerCount
                     }),
@@ -2674,7 +2675,9 @@
                         isPractice: game.type === 'practice',
                         isCancelled: false,
                         date: game.date?.toDate ? game.date.toDate() : new Date(game.date),
-                        opponent: game.opponent || game.title || 'TBD',
+                        opponent: game.type === 'practice'
+                            ? game.opponent || game.title || 'TBD'
+                            : resolveGameOpponentLabel(game, game.title || 'TBD'),
                         location: game.location || 'TBD',
                         title: game.title || null
                     }))
@@ -2786,7 +2789,7 @@
                         if (!isCurrentLoad() || !body.isConnected) return;
                         try {
                             const [{ teamScorePreviews }, { renderVideoCards }, { inferSeasonLabelFromGame }] = await Promise.all([
-                                import('./js/player-replay.js?v=31'), import('./js/video-gallery.js?v=27'),
+                                import('./js/player-replay.js?v=32'), import('./js/video-gallery.js?v=28'),
                                 import('./js/season-record.js')
                             ]);
                             await ensureInitialConfigLoaded();
@@ -3374,7 +3377,8 @@
                     realGameId: game.id || game.gameId || id,
                     title,
                     date: gameDate,
-                    opponent: game.opponent,
+                    rawOpponent: game.opponent,
+                    opponent: isPractice ? game.opponent : resolveGameOpponentLabel(game),
                     location,
                     status: game.status,
                     liveStatus: game.liveStatus,
@@ -4266,7 +4270,7 @@
 
         function buildShareText(game, mode, url) {
             const teamName = currentTeam?.name || 'Team';
-            const opponent = game?.opponent || 'Opponent';
+            const opponent = game?.type === 'practice' ? game.opponent || 'Opponent' : resolveGameOpponentLabel(game);
             const dateLabel = formatShortDate(game?.date);
             const timeLabel = formatTime(game?.date);
             if (mode === 'report') {
