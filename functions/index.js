@@ -4381,6 +4381,9 @@ exports.sweepPendingPasswordResetEmailRequests = functions
   .schedule('every 5 minutes')
   .onRun(() => passwordResetEmailSweeper.sweep());
 
+const { handleUnsubscribe } = require('./parent-marketing-core.cjs');
+exports.unsubscribeParentMarketing = functions.https.onRequest((req, res) => handleUnsubscribe(firestore, req, res));
+
 exports.resendEmailWebhook = functions
   .runWith({ secrets: ['RESEND_API_KEY', 'RESEND_WEBHOOK_SECRET'] })
   .https.onRequest((req, res) => getResendAuthEmailDelivery().handleWebhook(req, res));

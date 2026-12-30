@@ -659,6 +659,13 @@ test.describe('settings editor', () => {
         await page.fill('#columns', 'PTS');
         await page.fill('#configName', 'Another');
         await page.click('#save-config-btn');
+        // The picker can still show the previous error, and saves counts dispatch, not commit.
+        await expect.poll(async () => {
+            const configs = await readConfigs();
+            return Object.entries(configs).some(([key, config]) => !Object.hasOwn(after, key) && config.name === 'Another');
+        }).toBe(true);
+        await expect(page.locator('#config-list').getByRole('heading', { name: 'Another', exact: true })).toBeVisible();
+        await expect.poll(() => page.evaluate(() => window.failRead)).toBe(0);
         await expect(page.locator('#import-config-select')).toContainText('Unable to load reusable schemas');
         expect(await saves(page)).toBe(3);
         const final = await readConfigs();

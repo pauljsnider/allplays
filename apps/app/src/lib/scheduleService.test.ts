@@ -77,6 +77,7 @@ vi.mock('./adapters/legacyScheduleDb', async () => ({
   Timestamp: { fromDate: vi.fn((value: Date) => value) },
   getAssignmentClaims: vi.fn(),
   claimOpenOfficiatingSlot: vi.fn(),
+  getConfigs: vi.fn(async () => []),
   getGame: vi.fn(),
   getGames: vi.fn(),
   getLiveEvents: vi.fn(),
@@ -2364,6 +2365,14 @@ describe('scheduled tournament writes', () => {
       opponentTeamPhoto: null,
       createdBy: 'coach-1'
     });
+  });
+
+  it('keeps the literal custom tracker ID zero in the existing create payload', async () => {
+    vi.mocked(addGame).mockResolvedValueOnce('game-1');
+    await createScheduledGameForApp('team-1', {
+      opponent: 'Fixture opponent', startDate: new Date('2030-06-24T18:30:00.000Z'), statTrackerConfigId: '0'
+    }, coachUser);
+    expect(addGame).toHaveBeenCalledExactlyOnceWith('team-1', expect.objectContaining({ statTrackerConfigId: '0' }));
   });
 
   it('preserves a free-text game location without treating it as a venue (#5317)', async () => {
@@ -10223,6 +10232,19 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
     gate.resume(grant);
     await pending;
     expect(request).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('opt-in tracker inventory', () => {
+  it('does not accept a readable team and a stale app admin flag as inventory admission', async () => {
+    const { loadScheduleStatTrackerConfigsForApp } = await import('./scheduleService');
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    vi.mocked(getTeam).mockResolvedValueOnce({ id: 'team', ownerId: 'other' });
+    const user = { uid: 'u', displayName: '', email: '', roles: [], isAdmin: true };
+    await expect(loadScheduleStatTrackerConfigsForApp('team', user, {
+      purpose: 'single-create', isCurrent: () => true
+    })).rejects.toThrow('Tracker inventory unavailable.');
+    expect(getConfigs).not.toHaveBeenCalled();
   });
 });
 
