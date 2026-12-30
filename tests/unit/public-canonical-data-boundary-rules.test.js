@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 import {
     classicBroadcast, ids, resetClassicGame, stored, watchClassicGame, watchTargets, withClassicEmulator, withClassicProducer
 } from './helpers/classic-volleyball-emulator.js';
+import { initializeAuth, inMemoryPersistence } from '../../js/vendor/firebase-auth.js';
+import { bindOwner } from './livePlaysFixture';
+import { preflightLegacyLivePlays, admitLegacyLivePlays, finishLegacyLivePlays, sameLegacyLivePlaysBaseline }
+    from '../../apps/app/src/lib/adapters/legacyLivePlaysEvidence';
 import { getApps } from '../../js/vendor/firebase-app.js';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -286,6 +290,96 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             const db = authedDb(uid, claims.email, false);
             return { db, gamePath, ref: doc(db, gamePath), paths: { userPath, teamPath, configPath, gamePath } };
         }
+
+        it('evaluates exact independent confirmed Classic reads without activating a reader', async () => {
+            const gameId = 'evaluator', configId = 'volleyball';
+            const gamePath = gamePathFor(gameId);
+            const paths = { userPath, teamPath, configPath, gamePath };
+            const adminWrite = work => testEnv.withSecurityRulesDisabled(context => work(context.firestore()));
+            await adminWrite(async db => {
+                const batch = writeBatch(db);
+                batch.set(doc(db, teamPath), { ownerId: uid, active: true, isPublic: false });
+                batch.set(doc(db, configPath), { baseType: 'volleyball' });
+                batch.set(doc(db, gamePath), game);
+                await batch.commit();
+            });
+            await withClassicEmulator(testEnv, {}, scope => scope.withClient(owner, async client => {
+                // The isolated fixture has no key by default. Auth uses this
+                // synthetic option only to initialize in-memory persistence.
+                client.app.options.apiKey = 'synthetic';
+                const auth = initializeAuth(client.app, { persistence: inMemoryPersistence });
+                const binding = bindOwner(client.db, auth);
+                const context = {
+                    getBindings: () => binding.bindings, now: game.date.toMillis(),
+                    scope: { uid, teamId, gameId, configId },
+                    session: { uid, email: claims.email, emailVerified: false }
+                };
+                const watch = watchClassicGame(client, paths);
+                const server = async () => Object.fromEntries(await Promise.all(Object.entries(watch.targets)
+                    .map(async ([key, target]) => [key, await (target.type === 'document'
+                        ? client.sdk.getDocFromServer(target) : client.sdk.getDocsFromServer(target))])));
+                const rowId = i => `r${String(i).padStart(2, '0')}`;
+                const writeRows = (first, last) => adminWrite(async db => {
+                    const batch = writeBatch(db);
+                    for (let i = first; i <= last; i++) {
+                        batch.set(doc(db, gamePath, 'liveEvents', rowId(i)), {
+                            createdAt: new Timestamp(1000, 123456000), id: 'shared-payload-id', type: 'volleyball',
+                            description: 'private-sentinel'
+                        });
+                    }
+                    await batch.commit();
+                });
+                try {
+                    const beforeWatch = await watch.sample();
+                    const handle = preflightLegacyLivePlays(context);
+                    const admitted = admitLegacyLivePlays(handle, context, await server(), beforeWatch);
+                    expect(admitted).not.toBeNull();
+                    expect(admitLegacyLivePlays(handle,
+                        { ...context, scope: { ...context.scope, gameId: 'other-game' } }, await server(), beforeWatch)).toBeNull();
+                    const evaluate = async predicate => {
+                        const currentWatch = await watch.sample(predicate);
+                        return finishLegacyLivePlays(admitted.handle, context, await server(), currentWatch);
+                    };
+                    const empty = await evaluate();
+                    expect(empty).toMatchObject({ rows: [], complete: true });
+                    await writeRows(1, 19);
+                    const short = await evaluate(s => s.page.size === 19 && s.membership.size === 19);
+                    expect(short.complete).toBe(true);
+                    expect(short.rows.map(row => row.id)).toEqual(Array.from({ length: 19 }, (_, i) => rowId(i + 1)));
+                    expect(short.rows.every(row => row.origin === 'unproven' && !('description' in row))).toBe(true);
+                    expect(sameLegacyLivePlaysBaseline(empty.baseline, short.baseline)).toBe(true);
+                    await writeRows(20, 20);
+                    const full = await evaluate(s => s.page.docs[0]?.id === 'r20' && s.membership.size === 20);
+                    expect(full.complete).toBe(false);
+                    expect(full.rows.map(row => row.id)).toEqual(Array.from({ length: 20 }, (_, i) => rowId(i + 1)));
+                    await writeRows(21, 21);
+                    const truncated = await evaluate(s => s.page.docs[0]?.id === 'r21');
+                    expect(truncated.complete).toBe(false);
+                    expect(truncated.rows.map(row => row.id)).toEqual(Array.from({ length: 20 }, (_, i) => rowId(i + 2)));
+                    expect(await evaluate()).toMatchObject({ rows: truncated.rows, complete: false });
+                    const events = client.sdk.collection(client.db, gamePath, 'liveEvents');
+                    const order = client.sdk.orderBy('createdAt', 'desc');
+                    await assertFails(client.sdk.getDocsFromServer(client.sdk.query(events, order, client.sdk.limit(21))));
+                    await assertFails(client.sdk.getDocsFromServer(client.sdk.query(events, order)));
+                    await adminWrite(async db => {
+                        const batch = writeBatch(db);
+                        for (const id of ['r20', 'r21']) batch.delete(doc(db, gamePath, 'liveEvents', id));
+                        batch.set(doc(db, gamePath, 'liveEvents', 'untimed'), { type: 'reset', description: 'private-sentinel' });
+                        await batch.commit();
+                    });
+                    expect(await evaluate(s => s.page.size === 19 && s.membership.docs.some(d => d.id === 'untimed'))).toBeNull();
+                    await adminWrite(db => updateDoc(doc(db, configPath), { columns: ['private-config-edit'] }));
+                    const changed = await watch.sample(s => s.config.data().columns?.length === 1);
+                    const fresh = await server();
+                    expect(finishLegacyLivePlays(admitted.handle, context, fresh, changed)).toBeNull();
+                    expect(admitLegacyLivePlays(handle, context, fresh, beforeWatch)).toBeNull();
+                } finally {
+                    watch.dispose();
+                    binding.restore();
+                    delete client.app.options.apiKey;
+                }
+            }));
+        }, 60_000);
 
         it.each([
             ['Away point', 'rally', false], ['Undo last', 'undo', false], ['denied Undo last', 'undo-denied', true]
