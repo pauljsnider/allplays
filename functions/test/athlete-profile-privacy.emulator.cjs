@@ -812,7 +812,7 @@ test('Season T2/T4/T6 both SDK writers keep exact snapshots, clips and media acr
       assert.deepEqual((await row.get()).data(), malformed.data());
       await records.patch(row, { [key]: reservation.get(key) ?? field.delete() });
     }
-    await rejected(make([a.season, b.season], null), seasonCode('season-off'), reservation);
+    await rejected(make([a.season, b.season], null), seasonCode('season-off'), await row.get());
     const initial = await succeeded(make([b.season], null));
     assert.ok(initial.get('createdAt').isEqual(initial.get('updatedAt')));
     assert.ok(initial.get('createdAt').toMillis() >= reservation.get('updatedAt').toMillis());
