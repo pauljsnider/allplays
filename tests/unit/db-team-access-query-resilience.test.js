@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { getReportTerminalStatus, parseFinalReportScore, publicReportTerminalStatus } from '../../js/final-game-lock.js?v=2';
+import { getReportTerminalStatus, parseFinalReportScore, publicReportTerminalStatus } from '../../js/final-game-lock.js?v=1';
 import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
 import { resolveGameDayEntry } from '../../js/game-day-entry-resolver.js';
 import { browserSpecifier } from '../helpers/browser-release.js';
@@ -2276,6 +2276,26 @@ it('preserves Final header scores and outcomes through exact serialization and m
           }
         }
       }
+    }
+  }
+});
+
+it('keeps initial report transport recovery aligned with DB projection fallback', () => {
+  const db = readFileSync('js/db.js', 'utf8');
+  const page = readFileSync('game.html', 'utf8');
+  const readRule = (source, name, indent) => {
+    const start = source.indexOf(`function ${name}(`);
+    const end = source.indexOf(`\n${indent}}`, start) + indent.length + 2;
+    return new Function(`${source.slice(start, end)}; return ${name};`)();
+  };
+  const dbFallback = readRule(db, 'isPublicProjectionTransportFallbackError', '');
+  const pageRetry = readRule(page, 'isReportReadTransportError', '        ');
+  const codes = ['internal', 'unavailable', 'unknown', 'deadline-exceeded', 'not-found',
+    'permission-denied', 'cancelled', 'aborted', 'failed-precondition', 'resource-exhausted', ''];
+  for (const scope of ['', 'functions/', 'firestore/', 'allplays/']) {
+    for (const code of codes.flatMap(value => [value, value.toUpperCase(), value + ' ', ' ' + value, value + '\n'])) {
+      const error = { code: scope + code };
+      expect(pageRetry(error), JSON.stringify(error)).toBe(dbFallback(error));
     }
   }
 });

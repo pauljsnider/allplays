@@ -379,19 +379,19 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { getReportTerminalStatus, isPublicProjectionTransportFallbackError, parseFinalReportScore } from './js/final-game-lock.js?v=2';
+        import { getReportTerminalStatus, parseFinalReportScore } from './js/final-game-lock.js?v=1';
         import { decodeSharedGameSyntheticId } from './js/shared-games.js?v=2';
         import { getTeamScorePair } from './js/season-record.js';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
-        import { getTeam, getDelegatedTeamContext, getGame, subscribeGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, getTeamStatsForGameSnapshot } from './js/db.js?v=4433242';
+        import { getTeam, getDelegatedTeamContext, getGame, subscribeGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, getTeamStatsForGameSnapshot } from './js/db.js?v=4433241';
         import { generateGameInsights } from './js/post-game-insights.js?v=3';
         import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443417';
-        import { checkAuth } from './js/auth.js?v=4433246';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443416';
+        import { checkAuth } from './js/auth.js?v=4433245';
         import { collection, deleteField, doc, functions, getDocs, httpsCallable, query, orderBy, runTransaction } from "./js/firebase.js?v=4433200";
         import { db } from './js/firebase.js?v=4433200';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443392';
-        import { resolveLiveStatConfig } from './js/live-game-state.js?v=89';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443391';
+        import { resolveLiveStatConfig } from './js/live-game-state.js?v=88';
         import { normalizeStatTrackerConfig } from './js/stat-leaderboards.js?v=5';
         import { formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns } from './js/game-report-stats.js?v=8';
         import { resolvePostGameTeamStatFields } from './js/post-game-stat-editor.js?v=12';
@@ -404,7 +404,7 @@
         import { normalizePublishedDiamondAiArtifact } from './js/diamond-ai-presentation.js?v=1';
         import { GAME_REPLAY_ARCHIVE_FIELDS, GAME_REPLAY_CLEAR_FIELDS, buildYouTubeReplayVideo, fingerprintGameReplayArchiveState, getGameReplayArchiveState, getGameReplayLifecycle, hasGameReplayArchiveEvidence, normalizeYouTubeReplayUrl } from './js/game-replay-video.js?v=3';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=29';
+        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=28';
         import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;
@@ -477,6 +477,11 @@
 
         function isReportAccessDenied(error) {
             return ['permission-denied', 'functions/permission-denied'].includes(error?.code);
+        }
+
+        function isReportReadTransportError(error) {
+            // Match the DB projection fallback codes without changing other callers.
+            return /^(?:functions\/)?(?:internal|unavailable|unknown|deadline-exceeded)$/i.test(String(error?.code || ''));
         }
 
         async function readVerifiedGameReport(teamId, gameId, preferPublicProjection, current, signal) {
@@ -3234,7 +3239,7 @@ Write the match report now:`, excludePlayingTime);
                 console.error(error);
                 if (error?.code === 'allplays/game-report-unverified' || (!initialReadsComplete
                     && (error?.code === 'public-game-projection-mismatch'
-                        || isPublicProjectionTransportFallbackError(error)))) {
+                        || isReportReadTransportError(error)))) {
                     showReportStatusRetry(generation, expectedUid);
                     return;
                 }
