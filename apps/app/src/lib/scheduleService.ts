@@ -7,6 +7,10 @@ import { CapacitorHttp } from '@capacitor/core';
 import {
   dispatchFinalRecap,
   getFinalRecapWriteOwner,
+  countTrackerRows,
+  readTrackerDocument,
+  readTrackerRows,
+  waitForTrackerWrites,
   type FinalRecapPatch,
   getAssignmentClaims,
   claimOpenOfficiatingSlot,
@@ -121,7 +125,7 @@ import {
 } from './parentAccessScope';
 import type { PacketOperation } from './parentPacketTransport';
 import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, packetToken, type PacketSession } from './authService';
-import { nativePackets, sdkPackets } from './parentPacketTransport';
+import { nativePackets, runPacketOperation, sdkPackets } from './parentPacketTransport';
 import { callNativeFirebaseFunction } from './nativeCallable';
 import { startUxTimer } from './uxTiming';
 import { isNativeRuntime } from './nativeRuntime';
@@ -175,6 +179,11 @@ import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
 import { mapFirestoreDocument, mapScheduleEventDocument, mapScheduleEventDocuments, mapScheduleEventRecord, mapScheduleEventRecords } from './firestore/mappers';
 import type { FirestoreDecodedDocument, FirestoreDocument as NativeFirestoreDocument, ScheduleEventFirestoreRecord } from './firestore/types';
+import {
+  evidence as trackerEvidence, orderedTrackerId, trackerCredential, trackerData, trackerDirectStaff,
+  trackerId, trackerInventoryLimit, trackerOption, trackerOptions, trackerRestPage, trackerRestRow, trackerTeam,
+  type TrackerInventory, type TrackerInventoryRequest
+} from './scheduleTrackerInventory';
 import type { AuthUser } from './types';
 import {
   isLiveGameTimeWindowCurrent, LIVE_STATUS_PRE_START_GRACE_MS, toLiveStatusDate,
@@ -2474,7 +2483,144 @@ async function readScheduleStatTrackerConfigOptions(
     .sort((first, second) => first.name.localeCompare(second.name));
 }
 
-export async function loadScheduleStatTrackerConfigsForApp(teamId: string, user: AuthUser | null): Promise<ScheduleStatTrackerConfigOption[]> {
+async function loadVerifiedTrackerInventory(teamId: string, uid: unknown, request: TrackerInventoryRequest): Promise<TrackerInventory> {
+  const deadline = Date.now() + 15_000, caller = new AbortController();
+  const { isCurrent, purpose } = request;
+  trackerEvidence(purpose === 'single-create' && trackerId(teamId) && trackerId(uid) && isCurrent() === true);
+  const session = capturePacketSession(uid);
+  const sdk = session.sdk;
+  trackerEvidence(sdk || (isNativeRuntime() && session.provider));
+  const sdkToken = sdk ? sdk.getIdToken?.bind(sdk) : undefined;
+  trackerEvidence(!sdk || sdkToken);
+  const project = getProjectId(), teamPath = 'teams/' + teamId, profilePath = 'users/' + uid;
+  const configPath = teamPath + '/statTrackerConfigs';
+  const root = getFirestoreDocumentName('', project);
+  const baseUrl = getFirestoreBaseUrl(project);
+  const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+
+  const check = () => {
+    trackerEvidence(isCurrent() === true && getProjectId() === project);
+    if (sdk) trackerEvidence(firebaseAuth.currentUser === sdk && firebaseAuth.app === db.app);
+  };
+  const inventory = await runPacketOperation(session, { signal: caller.signal, deadline, check }, async op => {
+    let admitted: ReturnType<typeof trackerCredential> | undefined;
+    const readNativeToken = async (force: boolean) => {
+      const token = await packetToken(session, force, op.check, op);
+      const facts = trackerCredential(token, uid, project);
+      trackerEvidence(!admitted || (facts.email === admitted.email && facts.verified === admitted.verified));
+      return { token, facts };
+    };
+    const nativeRead = async (url: string) => {
+      const send = async (force: boolean, before?: ReturnType<typeof trackerCredential>) => {
+        const { token, facts } = await readNativeToken(force);
+        trackerEvidence(!before || (facts.email === before.email && facts.verified === before.verified));
+        const headers = await op.step(() => getGuardedPrimaryAppCheckHeaders({ Authorization: 'Bearer ' + token }, url, op.check));
+        const response = await op.step(() => fetch(url, {
+          method: 'GET', headers, cache: 'no-store', redirect: 'error', signal: op.signal
+        }));
+        trackerEvidence(!response.redirected && response.url === url);
+        return { response, token, facts };
+      };
+      let reply = await send(false);
+      if (reply.response.status === 401) {
+        // Even before admission, a resend cannot change the principal facts.
+        reply = await send(true, reply.facts);
+      }
+      trackerEvidence(reply.response.status === 200);
+      const body: unknown = await op.step(() => reply.response.json());
+      return { body, facts: trackerCredential(reply.token, uid, project) };
+    };
+    const nativeDocument = async (path: string, parent: string, id: string) => {
+      const { body, facts } = await nativeRead(baseUrl + '/' + encodePath(path));
+      return { data: trackerData(trackerRestRow(body, root, parent), path, id), facts };
+    };
+    const sdkDocument = async (path: string, id: string) =>
+      trackerData(await op.step(() => readTrackerDocument(path), true), path, id);
+
+    const confirmTrackerStaff = async () => {
+      const token = sdkToken ? await op.step(() => sdkToken(false), true) : null;
+      if (sdkToken) trackerEvidence(typeof token === 'string');
+      const facts = token === null ? null : trackerCredential(token, uid, project);
+      const team = facts
+        ? { data: await sdkDocument(teamPath, teamId), facts }
+        : await nativeDocument(teamPath, 'teams', teamId);
+      const sport = trackerTeam(team.data);
+      trackerEvidence(isTeamActive(team.data));
+      if (!sdk) admitted ??= team.facts;
+      if (!trackerDirectStaff(team.data, uid, team.facts)) {
+        const profile = sdk ? await sdkDocument(profilePath, uid) : (await nativeDocument(profilePath, 'users', uid)).data;
+        trackerEvidence(profile.isAdmin === true);
+      }
+      if (sdkToken && token !== null) {
+        trackerEvidence(await op.step(() => sdkToken(false), true) === token);
+        trackerCredential(token, uid, project);
+      } else await readNativeToken(false);
+      return sport;
+    };
+
+    if (sdk) await op.step(waitForTrackerWrites, true);
+    const sport = await confirmTrackerStaff();
+    const limit = trackerInventoryLimit;
+    let result: TrackerInventory;
+    if (sdk) {
+      await op.step(waitForTrackerWrites, true);
+      const rows = await op.step(() => readTrackerRows(configPath, limit), true);
+      let lastId: string | undefined;
+      const options = rows.map(row => {
+        orderedTrackerId(lastId, row.id);
+        lastId = row.id;
+        return trackerOption(row, configPath);
+      });
+      result = trackerOptions(options, sport);
+      await op.step(waitForTrackerWrites, true);
+      // A local deletion can yield clean-looking metadata; at the cap, count
+      // only predecessors so a shifted-in replacement cannot hide that gap.
+      const last = result.capped ? rows[limit - 1].id : undefined;
+      const count = await op.step(() => countTrackerRows(configPath, limit, last), true);
+      trackerEvidence(count === (result.capped ? limit - 1 : rows.length));
+    } else {
+      let seen = 0, last: string | undefined;
+      const tokens = new Set<string>();
+      const rows = await listNativeFirestoreCollectionPages(encodePath(configPath), async relative => {
+        const url = new URL(baseUrl + relative);
+        url.searchParams.set('pageSize', String(limit - seen));
+        const { body } = await nativeRead(url.href);
+        const { documents, nextPageToken } = trackerRestPage(body, limit - seen);
+        trackerEvidence(nextPageToken === undefined || !tokens.has(nextPageToken));
+        if (nextPageToken !== undefined) tokens.add(nextPageToken);
+        const page = documents.map(document => {
+          const row = trackerRestRow(document, root, configPath);
+          orderedTrackerId(last, row.id);
+          last = row.id;
+          return trackerOption(row, configPath);
+        });
+        seen += page.length;
+        return { documents: page, nextPageToken };
+      }, { pageSize: limit, maxDocuments: limit, stopAfterDocumentCount: limit, maxPages: limit });
+      result = trackerOptions(rows, sport);
+    }
+    trackerEvidence(await confirmTrackerStaff() === sport);
+    op.check(!!sdk);
+    return result;
+  });
+  check();
+  assertPacketSession(session, !!sdk, true);
+  trackerEvidence(Date.now() < deadline);
+  return inventory;
+}
+
+export function loadScheduleStatTrackerConfigsForApp(teamId: string, user: AuthUser | null): Promise<ScheduleStatTrackerConfigOption[]>;
+export function loadScheduleStatTrackerConfigsForApp(teamId: string, user: AuthUser | null, request: TrackerInventoryRequest): Promise<TrackerInventory>;
+export async function loadScheduleStatTrackerConfigsForApp(
+  teamId: string, user: AuthUser | null, request?: TrackerInventoryRequest
+): Promise<ScheduleStatTrackerConfigOption[] | TrackerInventory> {
+  if (request !== undefined) {
+    try {
+      return await loadVerifiedTrackerInventory(teamId, user?.uid, request);
+    } catch {
+      throw Error('Tracker inventory unavailable.');
+    }
+  }
   const normalizedTeamId = compactString(teamId);
   if (!normalizedTeamId) throw new Error('Team is required.');
   await requireScheduleImportStaff(normalizedTeamId, user);
