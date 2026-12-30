@@ -25,9 +25,10 @@ describe.each([true, false])('badge handoff with isHome=%s', isHome => {
         expect(event).toMatchObject(expected);
         const updateGame = vi.fn().mockResolvedValue(undefined);
         let pending;
-        new Function('state', 'currentGame', 'liveState', 'currentTeamId', 'currentGameId', 'updateGame', 'setTimeout', 'markedPlayable', `${extract(tracker, 'scheduleScoreSync', 'scheduleLiveHasData')}; scheduleScoreSync();`)(state, game, { isLive: true }, 'team', 'game', updateGame, fn => { pending = fn; return 1; }, () => true);
+        const trackerGameWriteScope = { isCurrent: () => true };
+        new Function('state', 'currentGame', 'liveState', 'currentTeamId', 'currentGameId', 'updateGame', 'setTimeout', 'markedPlayable', 'trackerGameWriteScope', `${extract(tracker, 'scheduleScoreSync', 'scheduleLiveHasData')}; scheduleScoreSync();`)(state, game, { isLive: true }, 'team', 'game', updateGame, fn => { pending = fn; return 1; }, trackerGameWriteScope.isCurrent, trackerGameWriteScope);
         await pending();
-        expect(updateGame).toHaveBeenCalledWith('team', 'game', { ...expected, scoreOrientation: 'venue' }, { isCurrent: expect.any(Function) });
+        expect(updateGame).toHaveBeenCalledWith('team', 'game', { ...expected, scoreOrientation: 'venue' }, trackerGameWriteScope);
         const finish = buildFinishCompletionPlan({ isHome, requestedHome: state.home, requestedAway: state.away, liveHome: state.home, liveAway: state.away, scoreLogIsComplete: state.scoreLogIsComplete });
         expect(finish.gameUpdate).toMatchObject(expected);
         expect(finish.finalHome).toBe(9);

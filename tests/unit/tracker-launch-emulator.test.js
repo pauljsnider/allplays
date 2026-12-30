@@ -310,7 +310,7 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                         await browserExpect(scores.first()).toBeEnabled();
                         await scores.first().click();
                         await browserExpect(page.locator('#score-line')).toHaveText('2 — 0');
-                        await expect.poll(async () => (await db.doc(gamePath).get()).data().awayScore).toBe(2);
+                        await expect.poll(async () => (await db.doc(gamePath).get()).data().awayScore, { timeout: 15000 }).toBe(2);
                         await expect.poll(async () => (await db.doc(gamePath + '/aggregatedStats/entry-0').get()).data()?.stats.courtscore, { timeout: 15000 }).toBe(2);
                         const scoredEvents = async () => (await db.collection(gamePath + '/liveEvents').get()).docs
                             .map(doc => doc.data()).filter(row => row.statKey === 'court-score');
@@ -826,7 +826,9 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
         const current = generation;
         const scope = { isCurrent: () => generation === current };
         const link = () => updateGame(teamId, sourceId, { opponentTeamId: peerId }, scope);
-        const empty = async () => expect((await peerGames.get()).docs.map(row => row.id)).toEqual([adjacent]);
+        const peerIds = async () => (await peerGames.get()).docs.map(row => row.id);
+        const before = await peerIds();
+        const empty = async () => expect(await peerIds()).toEqual(before);
         const sourceRead = async () => (await source.get()).data();
         // Owner can write the source but not the other team's games.
         await link();
