@@ -74,7 +74,7 @@ import {
   deleteField,
   Timestamp
 } from './adapters/legacyScheduleDb';
-import { getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
+import { getGuardedPrimaryAppCheckHeaders, getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
 import { isRetryableReadTransportError, raceFirstSuccessfulRead } from './adapters/legacyHedgedRead';
 import { getCalendarOccurrenceTrackingId, isCalendarOccurrenceTracked } from './calendarOccurrence';
 import {
@@ -119,7 +119,8 @@ import {
   playerListsParent,
   profileHasParentScope
 } from './parentAccessScope';
-import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, type PacketSession } from './authService';
+import type { PacketOperation } from './parentPacketTransport';
+import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, packetToken, type PacketSession } from './authService';
 import { nativePackets, sdkPackets } from './parentPacketTransport';
 import { callNativeFirebaseFunction } from './nativeCallable';
 import { startUxTimer } from './uxTiming';
@@ -1116,8 +1117,8 @@ function getProjectId() {
   return projectId;
 }
 
-function getFirestoreBaseUrl() {
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(getProjectId())}/databases/(default)/documents`;
+function getFirestoreBaseUrl(projectId = getProjectId()) {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
 }
 
 async function getNativeHeaders(requestUrl: string, forceRefresh = false) {
@@ -1605,8 +1606,8 @@ async function withLivePublishLock<T>(key: string, work: () => Promise<T>) {
   }
 }
 
-function getFirestoreDocumentName(path: string) {
-  return `projects/${getProjectId()}/databases/(default)/documents/${path}`;
+function getFirestoreDocumentName(path: string, projectId = getProjectId()) {
+  return `projects/${projectId}/databases/(default)/documents/${path}`;
 }
 
 function buildFirestoreFields(data: Record<string, unknown>) {
@@ -6783,9 +6784,9 @@ export type FinalRecapEvidence = FinalRecapScope & {
 type FinalRecapInput = FinalRecapScope & { revision: symbol; summary: string; getCurrent(): FinalRecapEvidence };
 type FinalRecapOwner = NonNullable<ReturnType<typeof getFinalRecapWriteOwner>>;
 type FinalRecapPrincipal = { uid: string; email?: string | null; emailVerified?: boolean };
-type FinalRecapFailure = 'notSent' | 'unsupported' | 'refused' | 'commitStateUnknown' | 'stale';
+type FinalRecapFailure = 'notSent' | 'refused' | 'commitStateUnknown' | 'stale';
 const finalRecapError = (code: FinalRecapFailure) => Object.assign(new Error({
-  notSent: 'Final recap was not sent.', unsupported: 'Final recap saving is not available on this device.',
+  notSent: 'Final recap was not sent.',
   refused: 'The server refused the Final recap.', stale: 'The Final recap attempt is no longer current.',
   commitStateUnknown: 'The Final recap may have been saved. Refresh from the server before retrying.'
 }[code]), { code });
@@ -6859,11 +6860,79 @@ function matchesFinalRecapEcho(game: Record<string, unknown> | null, owner: Fina
     owner.Timestamp.fromDate(new Date(instant)).isEqual(timestamp);
 }
 
+type NativeFinalRecapOutcome = 'ack' | 'refused' | 'incomplete';
+
+function matchesRecapInstant(value: unknown, instant: number) {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || match[0] !== value || match[1].startsWith('0000-')) return false;
+  const [, local, fraction = '', offset] = match;
+  const wall = Date.parse(local + 'Z');
+  if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0, 19) !== local) return false;
+  const seconds = Date.parse(local + offset);
+  return seconds === Math.floor(instant / 1000) * 1000 &&
+    fraction.padEnd(9, '0') === new Date(instant).toISOString().slice(-4, -1).padEnd(9, '0');
+}
+
+function recapRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function matchesNativeRecapAck(document: unknown, name: string, fields: ReturnType<typeof buildFirestoreFields>, instant: number) {
+  if (!recapRecord(document) || recapHas(document, 'error') || document.name !== name) return false;
+  const actual = document.fields;
+  if (!recapRecord(actual)) return false;
+  return Object.entries(fields).every(([field, expected]) => {
+    const typed = actual[field];
+    const [type] = Object.keys(expected);
+    return recapHas(actual, field) && recapRecord(typed) && Object.keys(typed).length === 1 && recapHas(typed, type) &&
+      (type === 'timestampValue' ? matchesRecapInstant(typed[type], instant) : typed[type] === expected[type]);
+  });
+}
+
+async function dispatchNativeFinalRecap(
+  path: string, projectId: string, patch: FinalRecapPatch, op: PacketOperation,
+  markSent: () => void, checkReply: () => void
+): Promise<NativeFinalRecapOutcome> {
+  try {
+    const fields = buildFirestoreFields(patch);
+    const params = new URLSearchParams();
+    for (const field of Object.keys(fields)) params.append('updateMask.fieldPaths', field);
+    params.set('currentDocument.exists', 'true');
+    const name = getFirestoreDocumentName(path, projectId);
+    const url = new URL(getFirestoreBaseUrl(projectId) + '/' + path.split('/').map(encodeURIComponent).join('/') + '?' + params).href;
+    const token = await packetToken(op.original, true, op.check, op);
+    op.require(typeof token === 'string' && Boolean(token.trim()));
+    const headers = await op.step(() => getGuardedPrimaryAppCheckHeaders({
+      Authorization: `Bearer ${token}`, 'Content-Type': 'application/json'
+    }, url, op.check));
+    op.require(Boolean(headers['X-Firebase-AppCheck']?.trim()));
+    const options = {
+      method: 'PATCH', redirect: 'error', cache: 'no-store', signal: op.signal, headers,
+      body: JSON.stringify({ fields })
+    } satisfies RequestInit;
+    op.check();
+    markSent();
+    const response = await fetch(url, options);
+    checkReply();
+    if (response.redirected || response.url !== url) return 'incomplete';
+    if ([401, 403, 404].includes(response.status)) return 'refused';
+    if (response.status !== 200) return 'incomplete';
+    const document: unknown = await response.json();
+    checkReply();
+    return matchesNativeRecapAck(document, name, fields, patch.summaryUpdatedAt.getTime()) ? 'ack' : 'incomplete';
+  } catch {
+    return 'incomplete';
+  }
+}
+
 /** Dormant: activation requires a verified dual-Auth generation and revision issuer. */
 export async function saveFinalGameSummaryForApp(input: FinalRecapInput): Promise<FinalRecapPatch> {
   const instant = Date.now(), monotonicStart = performance.now();
   const remaining = () => Math.min(instant + 12_000 - Date.now(), monotonicStart + 12_000 - performance.now());
-  if (isNativeRuntime()) throw finalRecapError('unsupported');
+  const native = isNativeRuntime();
+  const controller = native ? new AbortController() : null;
+  let sent = false;
   const timers = getTimerScope();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
@@ -6885,13 +6954,15 @@ export async function saveFinalGameSummaryForApp(input: FinalRecapInput): Promis
     if ((email != null && typeof email !== 'string') || typeof emailVerified !== 'boolean') throw finalRecapError('notSent');
     const principal = { uid, email, emailVerified };
     const matches = (user: FinalRecapPrincipal) => user.uid === viewerUid && user.email === email && user.emailVerified === emailVerified;
+    const projectId = owner.db.app.options.projectId;
+    if (!projectId) throw finalRecapError('notSent');
     const currentAuth = () => {
       assertPacketSession(captured, true);
-      return getFinalRecapWriteOwner() === owner && owner.auth === ownerAuth && owner.auth.currentUser === ownerUser &&
+      return owner.db.app.options.projectId === projectId && getFinalRecapWriteOwner() === owner && owner.auth === ownerAuth && owner.auth.currentUser === ownerUser &&
         firebaseAuth.app?.name === owner.db.app.name && firebaseAuth.app?.options?.projectId === owner.db.app.options.projectId &&
         firebaseAuth.currentUser === appUser && matches(appUser) && matches(ownerUser);
     };
-    if (!currentAuth()) throw finalRecapError('notSent');
+    if (!currentAuth() || isNativeRuntime() !== native || (native && remaining() <= 0)) throw finalRecapError('notSent');
     const read = () => {
       const e = getCurrent();
       return { e, game: finalRecapEvidence(e, scope, path, owner, principal) };
@@ -6905,7 +6976,7 @@ export async function saveFinalGameSummaryForApp(input: FinalRecapInput): Promis
     };
     check(initial);
     const result = () => ({ summary, summaryUpdatedAt: new Date(instant), summaryUpdatedBy: uid });
-    const promise = dispatchFinalRecap(owner, teamId, gameId, result(), () => check(read()));
+    let credentialCurrent = () => true;
     const stillCurrent = () => {
       try {
         const { e, game } = read();
@@ -6914,20 +6985,65 @@ export async function saveFinalGameSummaryForApp(input: FinalRecapInput): Promis
             !matchesFinalRecapEcho(game, owner, summary, instant, uid))) ||
           (e.pending !== null && (e.revision !== revision || e.pending.nonRecapRevision !== nonRecapRevision ||
             !matchesFinalRecapEcho(finalRecapRaw(e.pending.snapshot, owner.db, path, true), owner, summary, instant, uid)))) return false;
-        return currentAuth();
+        return currentAuth() && credentialCurrent() && isNativeRuntime() === native;
       } catch { return false; }
     };
-    return { promise, result, stillCurrent };
+    const require = (condition: boolean) => { if (!condition) throw finalRecapError('notSent'); };
+    const timeOpen = () => !closed && remaining() > 0;
+    const runtimeOpen = () => isNativeRuntime() === native && timeOpen();
+    const sdkPromise = () => dispatchFinalRecap(owner, teamId, gameId, result(), () => {
+      check(read());
+      require(runtimeOpen());
+    });
+    const nativePromise = (signal: AbortSignal) => {
+      const guard = () => {
+        require(timeOpen() && runtimeOpen());
+        check(read());
+        require(credentialCurrent() && runtimeOpen());
+      };
+      const op: PacketOperation = {
+        original: captured, signal, deadline: instant + 12_000, check: guard, require,
+        async step<T>(start: () => Promise<T>) {
+          guard();
+          try { return await start(); } finally { guard(); }
+        },
+        pinCredential(current) {
+          guard();
+          credentialCurrent = current;
+          guard();
+        }
+      };
+      const checkReply = () => {
+        require(timeOpen() && runtimeOpen() && stillCurrent() && timeOpen());
+      };
+      return dispatchNativeFinalRecap(path, projectId, result(), op, () => { sent = true; }, checkReply);
+    };
+    return { sdkPromise, nativePromise, result, stillCurrent };
   };
 
-  let attempt: ReturnType<typeof start>;
-  try { attempt = start(); } catch { throw finalRecapError('notSent'); }
   type Outcome = { ok: true; value: unknown } | { ok: false; code?: unknown };
   try {
+    let attempt: ReturnType<typeof start>;
+    try { attempt = start(); } catch { throw finalRecapError('notSent'); }
+    if (controller) {
+      const timeout = new Promise<NativeFinalRecapOutcome>(resolve => {
+        timer = timers.setTimeout(() => resolve('incomplete'), Math.max(0, remaining()));
+      });
+      const outcome = await Promise.race([attempt.nativePromise(controller.signal), timeout]);
+      // The race owns the final currency observation, even on expiry. Late
+      // credential/transport continuations are fenced before reading evidence.
+      if (!attempt.stillCurrent()) throw finalRecapError('stale');
+      if (!sent) throw finalRecapError('notSent');
+      if (remaining() > 0 && outcome === 'ack') return attempt.result();
+      if (remaining() > 0 && outcome === 'refused') throw finalRecapError('refused');
+      throw finalRecapError('commitStateUnknown');
+    }
+    let promise: ReturnType<typeof attempt.sdkPromise>;
+    try { promise = attempt.sdkPromise(); } catch { throw finalRecapError('notSent'); }
     const settled = new Promise<Outcome>(resolve => {
       try {
         // Attach to the SDK promise itself; an arbitrary thenable is not an SDK ACK.
-        Promise.prototype.then.call(attempt.promise,
+        Promise.prototype.then.call(promise,
           (value: unknown) => resolve({ ok: true, value }),
           (error: { code?: unknown } | null) => {
             try { resolve({ ok: false, code: error?.code }); } catch { resolve({ ok: false }); }
@@ -6945,6 +7061,7 @@ export async function saveFinalGameSummaryForApp(input: FinalRecapInput): Promis
     throw finalRecapError('commitStateUnknown');
   } finally {
     closed = true;
+    controller?.abort();
     if (timer !== undefined) timers.clearTimeout(timer);
   }
 }
