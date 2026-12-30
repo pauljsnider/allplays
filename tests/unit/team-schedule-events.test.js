@@ -1,7 +1,8 @@
 import { resolveGameOpponentLabel } from '../../js/game-opponent-label.js';
 import { teamScheduleHelpers } from './team-schedule-extract.js';
 import { boundedMap } from '../../js/bounded-map.js';
-import { describe, expect, it } from 'vitest';
+import { buildRsvpReminderMessage } from '../../js/schedule-notifications.js';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 function readTeamPage() {
@@ -291,4 +292,45 @@ it('leaves practice and imported calendar labels alone', async () => {
         expect.objectContaining({ type: 'db', opponent: 'Practice Label', isPractice: true }),
         expect.objectContaining({ type: 'calendar', opponent: 'Imported', calendarEvent: calendar })
     ]));
+});
+
+it.each([
+    [null, undefined, 'Untitled event'],
+    ['   ', undefined, '   '],
+    [' Explicit ', undefined, ' Explicit '],
+    [null, 'Saved title', 'Saved title']
+])('preserves the saved reminder title for opponent %j and title %j', async (opponent, title, expected) => {
+    const game = {
+        id: 'game-1', type: 'game', status: 'scheduled', opponent, title,
+        opponentTeamName: 'Linked', date: '2099-03-10T19:00:00Z'
+    };
+    const events = await buildGetAllEvents()({ calendarUrls: [] }, [game]);
+    expect(events[0].opponent).toBe(opponent?.trim() || 'Linked');
+
+    const body = extractAsyncFunctionBody(readTeamPage(), 'sendAvailabilityReminderFromButton', 'function renderSponsorAdPlacement');
+    const postChatMessage = vi.fn();
+    const sendReminder = new Function('deps', `
+        const { allScheduleEvents, buildRsvpReminderMessage, postChatMessage } = deps;
+        const captureTeamAuthContext = () => ({ teamId: 'team-1', user: { uid: 'coach' } });
+        const currentPlayers = [{ id: 'player-1' }];
+        const isButtonFromTeamContext = () => true;
+        const isTeamAuthContextCurrent = () => true;
+        const getRsvps = async () => [];
+        const buildAvailabilityReminderRecipients = () => ({
+            playerIds: ['player-1'], playerCount: 1, recipientCount: 1,
+            parentIds: [], parentEmails: []
+        });
+        const window = { confirm: () => true };
+        const formatDate = () => 'Mar 10';
+        return async function(btn) {
+${body}
+        };
+    `)({ allScheduleEvents: events, buildRsvpReminderMessage, postChatMessage });
+    await sendReminder({ dataset: { gameId: game.id }, closest: () => null });
+
+    expect(postChatMessage).toHaveBeenCalledExactlyOnceWith('team-1', expect.objectContaining({
+        text: ['RSVP reminder: Game', 'Game: ' + expected, 'When: Mar 10',
+            '1 player(s) still have not responded.'].join('\n'),
+        aiMeta: expect.objectContaining({ gameId: game.id, recipientPlayerIds: ['player-1'] })
+    }));
 });

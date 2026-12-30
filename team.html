@@ -1118,7 +1118,7 @@
                 await postChatMessage(teamId, {
                     text: buildRsvpReminderMessage({
                         eventType: event.isPractice ? 'practice' : 'game',
-                        title: event.title || event.opponent || (event.isPractice ? 'Practice' : 'Untitled event'),
+                        title: event.title || event.rawOpponent || (event.isPractice ? 'Practice' : 'Untitled event'),
                         dateLabel: formatDate(event.date),
                         missingCount: recipients.playerCount
                     }),
@@ -3377,6 +3377,7 @@
                     realGameId: game.id || game.gameId || id,
                     title,
                     date: gameDate,
+                    rawOpponent: game.opponent,
                     opponent: isPractice ? game.opponent : resolveGameOpponentLabel(game),
                     location,
                     status: game.status,
