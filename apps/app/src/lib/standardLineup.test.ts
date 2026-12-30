@@ -143,7 +143,14 @@ describe('complete Classic lineup snapshots', () => {
     snapshot.data = { ...snapshot.data, description: 'Lineup updated', bench: [] };
     const rows = [...start, event('3', 'clock_pause', 5000), event('4', 'clock_start', 5000), snapshot];
     expect(confirmed(fixture(live(7000, ['p', 'q']), rows)).time?.p).toEqual(value(7000, '00:07'));
-    expect(confirmed(fixture(live(7000, ['p', 'q']), rows.filter((row) => row.id !== '4'))).time?.p).toEqual({ status: 'unknown' });
+    expect(
+      confirmed(
+        fixture(
+          live(7000, ['p', 'q']),
+          rows.filter((row) => row.id !== '4')
+        )
+      ).time?.p
+    ).toEqual({ status: 'unknown' });
   });
 
   it('does not infer an unrecorded prefix, and withholds across broken history', () => {
@@ -407,13 +414,44 @@ describe('Classic playing-time evidence across reads', () => {
     };
   }
 
+  it.each(['together', 'history first', 'document first', 'missing pause', 'missing resume', 'missing sub'])(
+    'reconciles skipped stopped documents without losing Bench evidence (%s)',
+    (order) => {
+      const read = sequence();
+      const running = (anchor: number, elapsed: number) => (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: anchor });
+        input.now = anchor + elapsed;
+      };
+      const before = [...start, event('3', 'sub', 5000, ['q'], now - 4500)];
+      const rows = [...before];
+      if (order !== 'missing pause') rows.push(event('4', 'clock_pause', 8000, undefined, now - 1500));
+      if (order !== 'missing resume') rows.push(event('5', 'clock_start', 8000, undefined, now));
+      const snapshot = event('6', 'lineup', 8100, ['q'], now + 100);
+      snapshot.data = { ...snapshot.data, description: 'Lineup updated' };
+      if (order !== 'missing resume') rows.push(snapshot);
+      read(0, order === 'missing sub' ? [] : ['q'], before, running(now - 9500, 9300));
+      if (order === 'history first') read(0, ['q'], rows, running(now - 9500, 9650));
+      if (order === 'document first') read(8000, ['q'], before, running(now, 150));
+      for (const elapsed of [200, 500, 2500]) {
+        const result = read(8000, ['q'], rows, running(now, elapsed)).result;
+        const time = order.startsWith('missing')
+          ? { p: { status: 'unknown' }, q: { status: 'unknown' } }
+          : { p: value(5000, '00:05'), q: value(8000 + elapsed, elapsed === 2500 ? '00:10' : '00:08') };
+        expect(result).toMatchObject({ time });
+      }
+    }
+  );
+
   it.each(['document first', 'event first', 'together', 'unexplained regression', 'regressing stored clock'] as const)(
     'handles a delayed pause without treating extrapolated time as persisted (%s)',
     (order) => {
       const read = sequence();
       const rows = [...start, event('3', 'clock_pause', 5000, undefined, now - 100)];
       const running = (input: StandardLineupInput) => {
-        Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: now - (order === 'regressing stored clock' ? 50 : 5100) });
+        Object.assign(input.game.data!, {
+          liveClockRunning: true,
+          liveClockUpdatedAt: now - (order === 'regressing stored clock' ? 50 : 5100)
+        });
       };
       const paused = (input: StandardLineupInput) => {
         Object.assign(input.game.data!, { liveClockRunning: false, liveClockUpdatedAt: now - 100 });
@@ -422,7 +460,8 @@ describe('Classic playing-time evidence across reads', () => {
       if (order === 'event first') read(0, ['p', 'q'], rows, running);
       if (order === 'document first') read(5000, ['p', 'q'], start, paused);
       const history = order === 'unexplained regression' ? start : rows;
-      const expected = order === 'unexplained regression' || order === 'regressing stored clock' ? { status: 'unknown' } : value(5000, '00:05');
+      const expected =
+        order === 'unexplained regression' || order === 'regressing stored clock' ? { status: 'unknown' } : value(5000, '00:05');
       expect(read(5000, ['p', 'q'], history, paused).result).toMatchObject({ time: { p: expected, q: expected } });
       if (expected.status === 'recorded') {
         expect(read(7000, ['p', 'q'], [...rows, event('4', 'clock_start', 5000, undefined, now)]).result).toMatchObject({

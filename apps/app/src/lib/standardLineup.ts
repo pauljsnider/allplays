@@ -334,9 +334,11 @@ function retainDuringRefresh(input: StandardLineupInput, scope: EvidenceScope) {
 
 const sameSample = (a: Sample, b: Sample) => a.id === b.id && a.at === b.at && a.ms === b.ms && sameSet(a.on, b.on);
 
+type PauseBoundary = { at: bigint; resumed: boolean };
+
 // A pause can arrive after a read extrapolated past it. Cap only the extrapolated
 // portion for replay; keep all observed partitions and never rewrite a stored clock.
-function boundExtrapolatedClocks(observations: Observation[], pauses: Map<number, bigint>) {
+function boundExtrapolatedClocks(observations: Observation[], pauses: Map<number, PauseBoundary>) {
   let stoppedAt: number | null = null;
   return observations
     .slice()
@@ -349,8 +351,14 @@ function boundExtrapolatedClocks(observations: Observation[], pauses: Map<number
         return observation;
       }
       const pause = stoppedAt === null ? undefined : pauses.get(stoppedAt);
-      return stoppedAt !== null && pause !== undefined && pause >= runningFrom.at && runningFrom.ms <= stoppedAt && stoppedAt < ms
-        ? { ...observation, ms: stoppedAt }
+      const limit = stoppedAt;
+      // On reconnect the stopped document may never arrive. A new running
+      // baseline corroborated by ordered Pause → Start bounds earlier reads,
+      // not reads extrapolated from the resumed anchor itself.
+      const prior = pauses.get(runningFrom.ms);
+      if (prior?.resumed && prior.at < runningFrom.at) stoppedAt = runningFrom.ms;
+      return limit !== null && pause !== undefined && pause.at >= runningFrom.at && runningFrom.ms <= limit && limit < ms
+        ? { ...observation, ms: limit }
         : observation;
     })
     .reverse();
@@ -499,7 +507,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
   const samples: Sample[] = [];
   let damaged = false;
-  const pauses = new Map<number, bigint>();
+  const pauses = new Map<number, PauseBoundary>();
   let trackLiveStartSnapshotPending = false;
   let zeroStart = false;
   let lastMs = 0;
@@ -516,10 +524,12 @@ export function readStandardLineup(input: StandardLineupInput): {
     }
     lastMs = ms;
     if (data.type === 'clock_start') {
+      const pause = pauses.get(ms);
+      if (pause) pause.resumed = true;
       if (ms === 0) zeroStart = true;
       trackLiveStartSnapshotPending = true;
     } else if (data.type === 'clock_pause') {
-      pauses.set(ms, at);
+      pauses.set(ms, { at, resumed: false });
       trackLiveStartSnapshotPending = false;
     }
     if (!lineupRow) continue;
