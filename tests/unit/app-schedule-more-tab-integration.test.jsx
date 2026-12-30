@@ -668,10 +668,14 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await clickButton(container, 'Share replay');
         expect(publicActionMocks.sharePublicUrl).toHaveBeenCalledWith(expect.objectContaining({
             url: 'https://share.allplays.ai/watch?teamId=team-1&gameId=game-1&replay=true&overlay=true'
-        }));
+        }), { isCurrent: expect.any(Function) });
+        const replayAttempt = publicActionMocks.sharePublicUrl.mock.calls[0][1];
+        expect(replayAttempt.isCurrent()).toBe(true);
 
         await clickButton(container, 'Share match report');
-        const shareCall = publicActionMocks.sharePublicUrl.mock.calls[1]?.[0];
+        const [shareCall, reportAttempt] = publicActionMocks.sharePublicUrl.mock.calls[1];
+        expect(replayAttempt.isCurrent()).toBe(false);
+        expect(reportAttempt.isCurrent()).toBe(true);
         expect(shareCall.title).toBe('Bears vs. Falcons match report');
         expect(shareCall.url).toBe('https://share.allplays.ai/report?teamId=team-1&gameId=game-1');
         expect(shareCall.clipboardText).toContain('https://share.allplays.ai/report?teamId=team-1&gameId=game-1');

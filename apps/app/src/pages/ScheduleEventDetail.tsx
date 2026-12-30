@@ -274,6 +274,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   );
   const initialHandoffAppliedRef = useRef(false);
   const [events, setEvents] = useState<ParentScheduleEvent[]>(() => initialHandoffRef.current?.events || []);
+  const [eventListOwner, setEventListOwner] = useState(() => initialHandoffRef.current ? scoreScope : null);
   const [selectedChildId, setSelectedChildId] = useState(searchParams.get('childId') || '');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<EventDetailSectionId | null>(() => (
@@ -373,6 +374,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
     } else {
       setEvents(result.events);
     }
+    setEventListOwner(scoreScope);
     hasLoadedEventRef.current = result.events.length > 0;
     if (!selectedChildId && result.events[0]?.childId) {
       setSelectedChildId(result.events[0].childId);
@@ -449,6 +451,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
           onError: () => {
             if (!hasExistingEvent) {
               setEvents([]);
+              setEventListOwner(null);
               hasLoadedEventRef.current = false;
             }
           }
@@ -498,6 +501,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
       : [];
     if (cachedEvents.length > 0) {
       setEvents(cachedEvents);
+      setEventListOwner(scoreScope);
       hasLoadedEventRef.current = true;
       if (!selectedChildId && cachedEvents[0]?.childId) {
         setSelectedChildId(cachedEvents[0].childId);
@@ -505,6 +509,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
       setInitialLoadPending(false);
     } else {
       setEvents([]);
+      setEventListOwner(null);
       hasLoadedEventRef.current = false;
       setInitialLoadPending(true);
     }
@@ -542,6 +547,12 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
     if (!events.length) return null;
     return events.find((event) => event.childId === selectedChildId) || events[0];
   }, [events, selectedChildId]);
+  // Selection and list replacement run in passive effects. Old rows may
+  // still be displayed in the first commit of a new route or account.
+  const requestedChildId = searchParams.get('childId');
+  const waitingForChild = Boolean(requestedChildId && requestedChildId !== selectedEvent?.childId
+    && events.some((event) => event.childId === requestedChildId));
+  const shareRowsCurrent = Boolean(auth.user?.uid && eventListOwner === scoreScope && !waitingForChild);
   selectedEventKeyRef.current = selectedEvent?.eventKey || null;
   eventRouteScopeKeyRef.current = eventRouteScopeKey;
   if (
@@ -913,6 +924,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
                 auth={auth}
                 event={selectedEvent}
                 childEvents={events}
+                shareRowsCurrent={shareRowsCurrent}
                 requestedPanel={requestedGameHubPanel}
                 onPanelChange={selectGameHubPanel}
                 onScoreUpdated={handleScoreUpdated}
