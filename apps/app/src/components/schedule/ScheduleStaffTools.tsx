@@ -54,6 +54,7 @@ export function ScheduleStaffTools({
   const [savingGame, setSavingGame] = useState(false);
   const [gameFormError, setGameFormError] = useState<string | null>(null);
   const [tournamentConfigs, setTournamentConfigs] = useState<ScheduleStatTrackerConfigOption[]>([]);
+  const [tournamentLookupStatus, setTournamentLookupStatus] = useState<TournamentLookupStatus>('idle');
   const [tournamentConfigError, setTournamentConfigError] = useState<string | null>(null);
   const tournamentLookupRef = useRef<object | null>(null);
   const [tournamentForm, setTournamentForm] = useState<ScheduleTournamentCreateFormInput>(() => getDefaultScheduleTournamentForm());
@@ -107,6 +108,7 @@ export function ScheduleStaffTools({
   const resetTournament = useCallback(() => {
     tournamentLookupRef.current = null;
     setTournamentConfigs([]);
+    setTournamentLookupStatus('idle');
     setTournamentConfigError(null);
     setTournamentForm(getDefaultScheduleTournamentForm());
     setTournamentFormError(null);
@@ -129,21 +131,37 @@ export function ScheduleStaffTools({
     if (!tournamentSaveRef.current) resetTournament();
   };
 
-  const openTournament = async () => {
+  const loadTournamentConfigs = async () => {
     if (!open || !selectedCalendarTeam || !auth.user || tournamentSaveRef.current || tournamentLookupRef.current) return;
     const ticket = {};
     tournamentLookupRef.current = ticket;
+    setTournamentLookupStatus('loading');
+    setTournamentConfigError(null);
+    try {
+      const configs = await loadScheduleStatTrackerConfigsForApp(selectedCalendarTeam.teamId, auth.user);
+      if (tournamentLookupRef.current !== ticket) return;
+      if (configs.length) {
+        setTournamentConfigs(configs);
+        setTournamentLookupStatus('ready');
+      } else {
+        // The ordinary reader also returns an empty list on read failure.
+        setTournamentLookupStatus('retry');
+      }
+    } catch (error) {
+      if (tournamentLookupRef.current !== ticket) return;
+      setTournamentConfigError(error instanceof Error ? error.message : 'Unable to load tracker configs.');
+      setTournamentLookupStatus('retry');
+    } finally {
+      if (tournamentLookupRef.current === ticket) tournamentLookupRef.current = null;
+    }
+  };
+
+  const openTournament = () => {
+    if (scheduleStaffToolMode === 'tournament' || tournamentSaveRef.current) return;
     setTournamentFormError(null);
     setTournamentBackdateWarning(null);
     setScheduleStaffToolMode('tournament');
-    try {
-      const configs = await loadScheduleStatTrackerConfigsForApp(selectedCalendarTeam.teamId, auth.user);
-      if (tournamentLookupRef.current === ticket) setTournamentConfigs(configs);
-    } catch (error) {
-      if (tournamentLookupRef.current === ticket) {
-        setTournamentConfigError(error instanceof Error ? error.message : 'Unable to load tracker configs.');
-      }
-    }
+    void loadTournamentConfigs();
   };
 
   const renderScheduleStaffToolsContent = () => {
@@ -200,7 +218,7 @@ export function ScheduleStaffTools({
           <ScheduleTournamentEntryCard
             teamName={selectedCalendarTeam.teamName}
             disabled={savingTournament}
-            onOpen={() => void openTournament()}
+            onOpen={openTournament}
           />
           {open && scheduleStaffToolMode === 'tournament' ? (
             <ScheduleTournamentCreateModal saving={savingTournament} onClose={closeTournament}>
@@ -209,6 +227,8 @@ export function ScheduleStaffTools({
                 form={tournamentForm}
                 configs={tournamentConfigs}
                 configError={tournamentConfigError}
+                configLookupStatus={tournamentLookupStatus}
+                onRetryConfigs={() => void loadTournamentConfigs()}
                 saving={savingTournament}
                 error={tournamentFormError}
                 fieldErrors={tournamentFormFieldErrors}
@@ -685,7 +705,9 @@ function ScheduleTournamentCreateModal({ children, saving, onClose }: { children
   );
 }
 
-function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error, fieldErrors, backdateWarning, configError, onChange, onCancel, onSubmit, onConfirm }: { teamName: string; form: ScheduleTournamentCreateFormInput; configs: ScheduleStatTrackerConfigOption[]; saving: boolean; error: string | null; fieldErrors: ScheduleTournamentCreateFieldErrors; backdateWarning: ScheduleBackdateWarning | null; configError: string | null; onChange: (form: ScheduleTournamentCreateFormInput) => void; onCancel: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onConfirm: () => void }) {
+type TournamentLookupStatus = 'idle' | 'loading' | 'ready' | 'retry';
+
+function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error, fieldErrors, backdateWarning, configError, configLookupStatus, onRetryConfigs, onChange, onCancel, onSubmit, onConfirm }: { teamName: string; form: ScheduleTournamentCreateFormInput; configs: ScheduleStatTrackerConfigOption[]; saving: boolean; error: string | null; fieldErrors: ScheduleTournamentCreateFieldErrors; backdateWarning: ScheduleBackdateWarning | null; configError: string | null; configLookupStatus: TournamentLookupStatus; onRetryConfigs: () => void; onChange: (form: ScheduleTournamentCreateFormInput) => void; onCancel: () => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onConfirm: () => void }) {
   const updateField = (field: keyof Omit<ScheduleTournamentCreateFormInput, 'games'>, value: string) => onChange({ ...form, [field]: value });
   const updateGame = (gameIndex: number, field: keyof ScheduleGameFormInput, value: string | Date | boolean | null) => onChange({
     ...form,
@@ -747,6 +769,11 @@ function ScheduleTournamentCreatePanel({ teamName, form, configs, saving, error,
         </div>
         {backdateWarning ? (
           <button type="button" className="primary-button max-w-full whitespace-normal" disabled={saving} onClick={onConfirm}>Create tournament anyway</button>
+        ) : null}
+        {configLookupStatus === 'retry' || configLookupStatus === 'loading' ? (
+          <button type="button" className="secondary-button" aria-disabled={saving || configLookupStatus === 'loading'} onClick={onRetryConfigs}>
+            {configLookupStatus === 'loading' ? 'Loading tracker configs…' : 'Retry tracker lookup'}
+          </button>
         ) : null}
         {configError ? <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-bold text-amber-700">{configError}</div> : null}
         {error ? <div className="rounded-2xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm font-bold text-rose-700">{error}</div> : null}

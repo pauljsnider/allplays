@@ -189,14 +189,46 @@ describe('verified single-game tracker lookup', () => {
     expect(requests[2].current()).toBe(false);
   });
 
-  it('isolates modal reads and keeps ordinary option order and row choices while single create reloads', async () => {
+  it.each(['rejection', 'empty fallback'])('retries the ordinary tournament lookup in place after %s', async (failure) => {
+    let attempts = 0;
+    let finishRetry!: (configs: ReturnType<typeof option>[]) => void;
+    service.loadScheduleStatTrackerConfigsForApp.mockImplementation((_team, _user, request) => {
+      if (request) return Promise.resolve(inventory());
+      attempts += 1;
+      if (attempts === 1) return failure === 'rejection'
+        ? Promise.reject(new Error('Tracker lookup failed'))
+        : Promise.resolve([]);
+      return new Promise((resolve) => { finishRetry = resolve; });
+    });
+    renderStaffTools();
+    fireEvent.click(screen.getByRole('button', { name: 'New tournament block' }));
+    const tournament = within(screen.getByRole('region', { name: 'Create tournament' }));
+    const retry = await tournament.findByRole('button', { name: 'Retry tracker lookup' });
+    const opponent = tournament.getByLabelText('Game 1 opponent');
+    fireEvent.change(opponent, { target: { value: 'Fixture visitors' } });
+    fireEvent.click(tournament.getByRole('button', { name: 'Add another game' }));
+    const second = tournament.getByLabelText('Game 2 opponent');
+    fireEvent.change(second, { target: { value: 'Fixture guests' } });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(attempts).toBe(2);
+    expect(tournament.getByRole('button', { name: 'Create tournament' })).toBeEnabled();
+    expect(service.createScheduledTournamentBlockForApp).not.toHaveBeenCalled();
+    await act(async () => finishRetry([option('recovered', 'Recovered setup')]));
+    expect(tournament.getAllByRole('option', { name: 'Recovered setup' })).toHaveLength(2);
+    expect(tournament.queryByText('Tracker lookup failed')).toBeNull();
+    expect(opponent).toHaveValue('Fixture visitors');
+    expect(second).toHaveValue('Fixture guests');
+  });
+
+  it.each(['success', 'rejection'])('ignores retired modal lookup %s and retains ordinary option order and row choices', async (outcome) => {
     const ordinary = [option('z', 'Same'), option('a', 'Same')];
-    let settleOld!: (options: typeof ordinary) => void;
+    let settleOld!: () => void;
     let settleCurrent!: (options: typeof ordinary) => void;
     service.loadScheduleStatTrackerConfigsForApp.mockImplementation((_team, _user, request) => {
       if (request) return Promise.resolve(inventory([option('single')], true));
-      return new Promise((resolve) => {
-        if (!settleOld) settleOld = resolve;
+      return new Promise((resolve, reject) => {
+        if (!settleOld) settleOld = () => outcome === 'success' ? resolve([option('retired')]) : reject(new Error('Retired lookup'));
         else settleCurrent = resolve;
       });
     });
@@ -222,7 +254,10 @@ describe('verified single-game tracker lookup', () => {
     field('Game 2 opponent', 'Fixture guests');
     field('Game 2 tracker config', 'a');
 
-    await act(async () => settleOld([]));
+    await act(async () => settleOld());
+    expect(tournament.queryByRole('option', { name: 'retired' })).toBeNull();
+    expect(tournament.queryByText('Retired lookup')).toBeNull();
+    expect(tournament.queryByRole('button', { name: 'Retry tracker lookup' })).toBeNull();
     fireEvent.click(game.retry());
     expect(game.create()).toBeDisabled();
     expect(tracker).toHaveValue('z');

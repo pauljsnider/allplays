@@ -433,6 +433,10 @@ async function mockScheduleModules(page, options = {}) {
                     const options = [
                         { id: 'tracker-config-1', name: 'Basketball Standard', label: 'Basketball Standard', sport: 'basketball', defaultGameTitle: 'Game' }
                     ];
+                    if (!request && ${Boolean(options.failFirstTournamentLookup)}) {
+                        window.__scheduleCalls.tournamentLookups = (window.__scheduleCalls.tournamentLookups || 0) + 1;
+                        if (window.__scheduleCalls.tournamentLookups === 1) return [];
+                    }
                     if (request && ${Boolean(options.holdTrackerLookup)}) {
                         const result = await new Promise(resolve => { window.finishTrackerLookup = resolve; });
                         if (result === 'offline') throw new Error('Offline');
@@ -2174,7 +2178,7 @@ for (const width of [390, 1280]) {
 
 test('iOS-sized staff schedule submits every row in a multi-game tournament block', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await mockScheduleModules(page, { isCoach: true, staffManageable: true });
+    await mockScheduleModules(page, { isCoach: true, staffManageable: true, failFirstTournamentLookup: true });
     await page.goto(appUrl(baseURL, '/schedule'), { waitUntil: 'domcontentloaded' });
 
     await expect(mobileScheduleFilter(page)).toBeVisible({ timeout: 15000 });
@@ -2193,6 +2197,12 @@ test('iOS-sized staff schedule submits every row in a multi-game tournament bloc
     await expect(page.getByText('Game 2')).toBeVisible();
     await page.getByLabel('Game 2 opponent').fill('Lions');
     await page.getByLabel('Game 2 location').fill('Field 2');
+    await page.getByRole('button', { name: 'Retry tracker lookup' }).click();
+    await page.getByLabel('Game 2 tracker config').selectOption('tracker-config-1');
+    await expect(page.getByLabel('Game 1 opponent')).toHaveValue('Tigers');
+    await expect(page.getByLabel('Game 2 opponent')).toHaveValue('Lions');
+    expect(await page.evaluate(() => window.__scheduleCalls.tournamentLookups)).toBe(2);
+    expect(await page.evaluate(() => window.__scheduleCalls.tournamentCreates || [])).toEqual([]);
     await page.getByRole('button', { name: 'Create tournament', exact: true }).click();
 
     await expect.poll(async () => page.evaluate(() => {
@@ -2200,12 +2210,14 @@ test('iOS-sized staff schedule submits every row in a multi-game tournament bloc
         return call ? {
             teamId: call.teamId,
             opponents: call.form.games.map((game) => game.opponent),
-            locations: call.form.games.map((game) => game.location)
+            locations: call.form.games.map((game) => game.location),
+            configs: call.form.games.map((game) => game.statTrackerConfigId)
         } : null;
     })).toEqual({
         teamId: 'team-1',
         opponents: ['Tigers', 'Lions'],
-        locations: ['Main Gym', 'Field 2']
+        locations: ['Main Gym', 'Field 2'],
+        configs: ['', 'tracker-config-1']
     });
     await expect(page.getByText('Tournament created and schedule refreshed.')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Add tournament for Bears' })).toHaveCount(0);
