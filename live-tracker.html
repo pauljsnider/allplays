@@ -34,10 +34,105 @@
     .sync-status--warning { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.35); color: #92400e; }
     .sync-pill--offline { background: #dc2626; color: #fff; }
     .sync-pill--warning { background: #f59e0b; color: #fff; }
+    #tracker-arrival-status { color: white; padding: 1rem; }
+    #tracker-arrival-exit:not([hidden]) { display: inline-grid; text-decoration: underline; }
+    [data-tracker-arrival] #tracker-workspace { display: none; }
   </style>
   <script type="module" src="/js/telemetry.js?v=4"></script>
 </head>
 <body class="min-h-screen text-ink font-body">
+  <section id="tracker-arrival-status" hidden>
+    <p id="tracker-arrival-message" role="status" tabindex="-1">Checking game…</p>
+    <a id="tracker-arrival-exit" hidden style="min-height:44px;align-content:center" href="/app/#/schedule">Return to Schedule</a>
+  </section>
+  <script>
+    (() => {
+      const original = location.href;
+      const marked = [location.search.slice(1), location.hash.slice(1)].some(value => new URLSearchParams(value).has('fromHub'));
+      if (!marked) return;
+      let generation = 0, away = false, dispose, timer, exited = false;
+      const restoreHistory = [];
+      const status = document.getElementById('tracker-arrival-status');
+      const message = document.getElementById('tracker-arrival-message');
+      const exit = document.getElementById('tracker-arrival-exit');
+      const workspace = () => document.getElementById('tracker-workspace');
+      const retire = () => {
+        generation++;
+        restoreHistory.splice(0).forEach(restore => restore());
+        clearTimeout(timer);
+        workspace()?.setAttribute('inert', '');
+        workspace()?.setAttribute('hidden', '');
+        document.documentElement.setAttribute('data-tracker-arrival', '');
+        const cleanup = dispose;
+        dispose = null;
+        cleanup?.();
+      };
+      const fail = (text = 'Could not verify this game.', href = '/app/#/schedule', label = 'Return to Schedule') => {
+        if (away || exited) return;
+        retire();
+        status.hidden = false;
+        message.setAttribute('role', 'alert');
+        message.textContent = text;
+        exit.href = href;
+        exit.textContent = label;
+        exit.hidden = false;
+        message.focus();
+      };
+      const routeChanged = () => {
+        if (location.href !== original) fail();
+      };
+      for (const name of ['pushState', 'replaceState']) {
+        const method = history[name];
+        const hook = history[name] = function (...args) {
+          const value = method.apply(this, args);
+          routeChanged();
+          return value;
+        };
+        restoreHistory.push(() => { if (history[name] === hook) history[name] = method; });
+      }
+      addEventListener('hashchange', routeChanged);
+      addEventListener('popstate', routeChanged);
+      addEventListener('pagehide', () => { away = true; retire(); });
+      addEventListener('pageshow', event => {
+        if (event.persisted && away && location.href === original) location.reload();
+      });
+      exit.addEventListener('click', event => {
+        event.preventDefault();
+        if (away || exited) return;
+        if (location.href !== original) fail();
+        exited = true;
+        retire();
+        location.replace(exit.href);
+      });
+      document.documentElement.setAttribute('data-tracker-arrival', '');
+      status.hidden = false;
+      timer = setTimeout(() => fail(), 15000);
+      window.trackerArrivalBoot = {
+        original, generation: () => generation,
+        ready(cleanup) {
+          clearTimeout(timer);
+          if (generation || away) return false;
+          dispose = cleanup;
+          return true;
+        },
+        fail,
+        reveal() {
+          workspace().removeAttribute('inert');
+          workspace().hidden = false;
+          document.documentElement.removeAttribute('data-tracker-arrival');
+          status.hidden = true;
+          document.getElementById('game-subtitle').focus();
+        }
+      };
+    })();
+  </script>
+  <div id="tracker-workspace">
+  <script>
+    if (window.trackerArrivalBoot) {
+      document.getElementById('tracker-workspace').setAttribute('inert', '');
+      document.getElementById('tracker-workspace').hidden = true;
+    }
+  </script>
   <header class="px-4 py-3 text-white flex items-center justify-between">
     <div>
       <div class="flex items-center gap-2">
@@ -48,7 +143,7 @@
         </span>
       </div>
       <h1 class="text-xl font-display font-bold">Live Tracker</h1>
-      <p class="text-xs text-teal/70" id="game-subtitle">Loading game...</p>
+      <p class="text-xs text-teal/70" id="game-subtitle" tabindex="-1">Loading game...</p>
     </div>
     <div class="text-right">
       <div class="text-3xl font-display font-bold" id="score-line">0 — 0</div>
@@ -346,6 +441,17 @@
     </div>
   </div>
 
-  <script type="module" src="js/live-tracker.js?v=443366"></script>
+  </div>
+  <script type="module">
+    const loadTracker = () => import('./js/live-tracker.js?v=443367');
+    const boot = window.trackerArrivalBoot;
+    if (boot) {
+      import('./js/tracker-arrival.js?v=1').then(({ runTrackerArrival }) =>
+        runTrackerArrival(boot, 'basketball', loadTracker)
+      ).catch(() => { if (!boot.generation()) boot.fail(); });
+    } else {
+      loadTracker();
+    }
+  </script>
 </body>
 </html>
