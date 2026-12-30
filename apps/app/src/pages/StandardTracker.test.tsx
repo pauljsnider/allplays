@@ -8,8 +8,8 @@ import { setLivePlaysAppUid } from '../lib/livePlaysScope';
 import type { AuthState } from '../lib/types';
 
 const preview = vi.hoisted(() => ({ enabled: false, open: vi.fn() }));
-vi.mock('../lib/launchFeatures', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../lib/launchFeatures')>()),
+vi.mock('../lib/standardLivePlaysFlag', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/standardLivePlaysFlag')>()),
   get STANDARD_LIVE_PLAYS_ENABLED() { return preview.enabled; }
 }));
 vi.mock('../lib/adapters/legacyLivePlaysHost', () => ({ openStandardLivePlays: preview.open }));
@@ -252,7 +252,7 @@ describe('StandardTracker', () => {
     for (const button of buttons) expect(button).toBeDisabled();
     fireEvent.click(launch);
     expect(screen.getByRole('heading', { name: 'Live plays' })).toHaveFocus();
-    expect(screen.getByText('Live situation unavailable.')).toBeVisible();
+    expect(await screen.findByText('Live situation unavailable.')).toBeVisible();
     expect(screen.queryByRole('button', { name: /add one/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     expect(handle.reload).toHaveBeenCalledTimes(1);

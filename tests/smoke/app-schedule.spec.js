@@ -172,6 +172,8 @@ async function mockScheduleModules(page, options = {}) {
             status: 200,
             contentType: 'application/javascript',
             body: `
+                import { setLivePlaysAppUid } from '/src/lib/livePlaysScope.ts';
+                if (${JSON.stringify(options.livePlaysPreview === true)}) setLivePlaysAppUid('user-1');
                 const user = {
                     uid: 'user-1',
                     email: 'parent@example.com',
@@ -2975,7 +2977,7 @@ for (const width of [320, 1280]) {
         const errors = captureUnexpectedPageErrors(page);
         await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.fallback() : route.abort());
         await mockScheduleModules(page, { isCoach: true, livePlaysPreview: true });
-        await page.route(/\/src\/lib\/launchFeatures\.ts(\?.*)?$/, route => {
+        await page.route(/\/src\/lib\/standardLivePlaysFlag\.ts(\?.*)?$/, route => {
             const original = new URL(route.request().url());
             if (original.searchParams.has('preview-original')) return route.fallback();
             original.searchParams.set('preview-original', '1');
@@ -2988,7 +2990,6 @@ for (const width of [320, 1280]) {
             contentType: 'application/javascript',
             body: `
                 import { setLivePlaysAppUid } from '/src/lib/livePlaysScope.ts';
-                setLivePlaysAppUid('user-1');
                 export function openStandardLivePlays({ scope, emit, subscribeScopeLoss }) {
                     let revision = 0;
                     const publish = kind => emit({ scope, revision: ++revision, kind, evidence: { expiresAt: Date.now() + 5000 } });

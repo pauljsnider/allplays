@@ -1,11 +1,11 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useHref, useLocation } from 'react-router-dom';
 import { isLivePlaysAppUid, subscribeLivePlaysAppUid } from './livePlaysScope';
-import { openStandardLivePlays } from './adapters/legacyLivePlaysHost';
+import type { openStandardLivePlays } from './adapters/legacyLivePlaysHost';
 import type { LegacyLivePlaysState } from './adapters/legacyLivePlays';
 
 type Scope = LegacyLivePlaysState['scope'];
-type Attempt = { admitted: boolean; routeKey: string; revision: number; handle?: ReturnType<typeof openStandardLivePlays> };
+type Attempt = { stop?: () => void; admitted: boolean; routeKey: string; revision: number; handle?: ReturnType<typeof openStandardLivePlays> };
 
 type Sample = { attempt: Attempt; state?: LegacyLivePlaysState; lost: boolean };
 function createSamples() {
@@ -37,6 +37,7 @@ export function useStandardLivePlays() {
   const discard = useCallback(() => {
     const attempt = active.current;
     active.current = null;
+    attempt?.stop?.();
     attempt?.handle?.close();
   }, []);
   const back = useCallback(() => {
@@ -49,32 +50,51 @@ export function useStandardLivePlays() {
     if (active.current || !routeMatches() || !isLivePlaysAppUid(scope.uid)) return;
     const attempt: Attempt = { admitted: false, routeKey, revision: 0 };
     active.current = attempt;
-    const current = () => active.current === attempt && isLivePlaysAppUid(scope.uid) && routeMatches();
+    let retired = false;
+    let scopeLoss: (() => void) | undefined;
+    const current = () => !retired && active.current === attempt && isLivePlaysAppUid(scope.uid) && routeMatches();
     samples.publish({ attempt, lost: false });
-    const handle = openStandardLivePlays({
-      scope, isCurrent: current,
-      subscribeScopeLoss(notify) {
-        const check = () => { if (!current()) notify(); };
-        const stop = subscribeLivePlaysAppUid(scope.uid, check);
-        window.addEventListener('hashchange', check);
-        window.addEventListener('popstate', check);
-        check();
-        return () => {
-          stop();
-          window.removeEventListener('hashchange', check);
-          window.removeEventListener('popstate', check);
-        };
-      },
-      emit(state) {
-        if (active.current !== attempt || state.revision <= attempt.revision) return;
-        const lost = !current() || (state.kind === 'unavailable' && attempt.admitted);
-        attempt.revision = state.revision;
-        attempt.admitted ||= state.kind === 'evidence';
-        samples.publish({ attempt, state: current() ? state : undefined, lost });
-      }
+    const check = () => {
+      if (retired || current()) return;
+      retired = true;
+      scopeLoss?.();
+      if (active.current === attempt) samples.publish({ attempt, lost: true });
+      attempt.stop?.();
+    };
+    const stopUid = subscribeLivePlaysAppUid(scope.uid, check);
+    window.addEventListener('hashchange', check);
+    window.addEventListener('popstate', check);
+    attempt.stop = () => {
+      stopUid();
+      window.removeEventListener('hashchange', check);
+      window.removeEventListener('popstate', check);
+    };
+    check();
+    void import('./adapters/legacyLivePlaysHost').then(({ openStandardLivePlays: bind }) => {
+      if (!current()) { check(); return; }
+      const handle = bind({
+        scope, isCurrent: current,
+        subscribeScopeLoss(notify) {
+          scopeLoss = notify;
+          check();
+          return () => { scopeLoss = undefined; };
+        },
+        emit(state) {
+          if (active.current !== attempt || state.revision <= attempt.revision) return;
+          const stillCurrent = current();
+          const lost = !stillCurrent || (state.kind === 'unavailable' && attempt.admitted);
+          attempt.revision = state.revision;
+          attempt.admitted ||= state.kind === 'evidence';
+          samples.publish({ attempt, state: stillCurrent ? state : undefined, lost });
+        }
+      });
+      if (active.current === attempt) attempt.handle = handle;
+      else handle.close();
+    }).catch(() => {
+      if (active.current !== attempt) return;
+      if (current()) samples.publish({ attempt, state: { scope, kind: 'unavailable', revision: 0 }, lost: false });
+      else check();
     });
-    if (active.current === attempt) attempt.handle = handle;
-    else handle.close();
   }
 
   const visible = sample?.attempt.routeKey === routeKey ? sample : null;

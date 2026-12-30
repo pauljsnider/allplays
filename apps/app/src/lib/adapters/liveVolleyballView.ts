@@ -18,7 +18,9 @@ export function projectVolleyballView(
   clock: (game: Record<string, unknown>) => { effectiveClockMs: number }
 ) {
   const context = getLivePlaysDisplayContext(baseline);
-  if (!context || Object.values(game).some((field) => typeof field === 'object' && 'kind' in field && bad(field))) return null;
+  if (!context || Object.entries(game).some(([key, field]) =>
+    !(key === 'period' && value(game.liveClockPeriod) !== undefined) &&
+    typeof field === 'object' && 'kind' in field && bad(field))) return null;
   const { labels, live, scheduled, untouched: pending } = context;
   const resetId = value(game.liveResetEventId), resetAt = value(game.liveResetAt);
   const epoch = value(game.computedEpoch);
@@ -30,7 +32,7 @@ export function projectVolleyballView(
     const marker = resetId
       ? markers.find((row) => row.id === resetId)
       : markers.find((row) => resetAt && precise(row.createdAt) === precise(resetAt));
-    if (!complete || !marker || bad(marker.eventId) ||
+    if (!complete || !marker || bad(marker.eventId) || bad(marker.liveStatsEpoch) ||
       (value(marker.eventId) !== undefined && value(marker.eventId) !== marker.id) ||
       (resetAt && precise(marker.createdAt) > precise(resetAt)) ||
       (value(marker.liveStatsEpoch) !== undefined && value(marker.liveStatsEpoch) !== epoch) ||
@@ -84,11 +86,12 @@ export function projectVolleyballView(
       homeScore: h, awayScore: a
     }));
     if (previous && precise(previous.createdAt) === precise(row.createdAt) &&
+      ((pair && latest && !pairEqual(pair, latest)) ||
       [row.type, row.period, row.servingTeam, row.homeScore, row.awayScore, row.scoreOrientation, row.pointWinner, row.outcome]
         .some((tag, i) => JSON.stringify(tag) !== JSON.stringify([
           previous!.type, previous!.period, previous!.servingTeam, previous!.homeScore, previous!.awayScore,
           previous!.scoreOrientation, previous!.pointWinner, previous!.outcome
-        ][i]))) return null;
+        ][i])))) return null;
     if (type === 'volleyball') {
       const sideOut = value(row.sideOut);
       if (!winner || !outcome || !serve || !pair || serve !== winner ||

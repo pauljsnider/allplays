@@ -1,5 +1,5 @@
 import { isLegacyLivePlaysGame } from '../adapters/legacyLivePlaysEvidence';
-import { STANDARD_LIVE_PLAYS_ENABLED } from '../launchFeatures';
+import { STANDARD_LIVE_PLAYS_ENABLED } from '../standardLivePlaysFlag';
 import { getTeamScorePair } from '../adapters/legacyScoreOrientation';
 import type {
   ChatAttachmentFirestoreRecord,

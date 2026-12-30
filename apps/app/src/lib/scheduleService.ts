@@ -1,4 +1,4 @@
-import { STANDARD_LIVE_PLAYS_ENABLED } from './launchFeatures';
+import { STANDARD_LIVE_PLAYS_ENABLED } from './standardLivePlaysFlag';
 import { livePlaysCandidateHints } from './adapters/legacyLivePlaysEvidence';
 import { isLegacyTrackingEngine } from './trackingEngine';
 import { countUpcomingTeamScheduleEvents } from './teamUpcomingCount';

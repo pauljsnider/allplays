@@ -1,9 +1,9 @@
+import { hasScorekeepingTeamAccess } from '@legacy/team-access.js';
+import { isLegacyTrackingEngine } from '@legacy/tracking-engine.js';
 import type { AuthUser } from '../types';
 import { _getProvider, getApps } from '@legacy/vendor/firebase-app.js';
 import { onAuthStateChanged } from '@legacy/vendor/firebase-auth.js';
 import * as sdk from '@legacy/vendor/firebase-firestore.js';
-import { hasScorekeepingTeamAccess } from '@legacy/team-access.js';
-import { isLegacyTrackingEngine } from '@legacy/tracking-engine.js';
 import { getSportPeriodLabels, resolveLiveSport } from '@legacy/live-sport-config.js';
 import { isVolleyballSport } from '@legacy/live-scorekeeping-volleyball.js';
 import { getLiveStatsEpoch } from '@legacy/live-aggregate-stats.js';
@@ -518,6 +518,7 @@ export function getLivePlaysDisplayContext(baseline: object) {
   return { labels, live: game.liveStatus === 'live', scheduled: game.liveStatus === 'scheduled',
     untouched: [game.status, game.liveStatus].every((status) => status == null || status === 'scheduled') };
 }
+
 export function livePlaysCandidateHints(
   user: AuthUser | null, team: Record<string, unknown>,
   game: { id: string; livePlaysSportHint?: string; livePlaysBlocked?: boolean; status?: string | null; liveStatus?: string | null }, date: Date

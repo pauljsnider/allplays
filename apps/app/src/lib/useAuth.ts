@@ -1,4 +1,4 @@
-import { STANDARD_LIVE_PLAYS_ENABLED } from './launchFeatures';
+import { STANDARD_LIVE_PLAYS_ENABLED } from './standardLivePlaysFlag';
 import { setLivePlaysAppUid } from './livePlaysScope';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuthState, AuthUser, ParentLinkStatus, ProfileHydrationStatus } from './types';
