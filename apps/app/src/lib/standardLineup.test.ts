@@ -385,3 +385,114 @@ it('allows successive pregame choices without creating gap evidence', () => {
   const next = { ...fixture({ liveLineup: { onCourt: ['q'] } }), previous: first.evidence };
   expect(confirmed(next)).toMatchObject({ selection: { onCourt: ['q'], bench: ['p'] }, clock: { fresh: true } });
 });
+
+describe('Classic playing-time evidence across reads', () => {
+  function sequence() {
+    let previous: StandardLineupInput['previous'];
+    return (ms: number, on: string[], rows = start, patch?: (input: StandardLineupInput) => void) => {
+      const input = { ...fixture(live(ms, on), rows), previous };
+      patch?.(input);
+      const read = readStandardLineup(input);
+      previous = read.evidence;
+      return read;
+    };
+  }
+
+  it('does not let the first late baseline erase a timed Bench observation', () => {
+    const read = sequence();
+    read(5000, ['q'], start.slice(0, 1));
+    expect(read(10000, ['p', 'q']).result).toMatchObject({ time: { p: { status: 'unknown' } } });
+    expect(
+      read(10000, ['p', 'q'], [...start, event('3', 'lineup', 5000, ['q']), event('4', 'lineup', 8000, ['p', 'q'])]).result
+    ).toMatchObject({ time: { p: value(7000, '00:07'), q: value(10000, '00:10') } });
+  });
+
+  it('requires the replay to match each observed partition at its clock, not merely in order', () => {
+    const read = sequence();
+    read(3000, ['p', 'q']);
+    read(5000, ['q']);
+    read(8000, ['p', 'q']);
+    const history = (bench: number, back: number) => [...start, event('3', 'lineup', bench, ['q']), event('4', 'lineup', back, ['p', 'q'])];
+    for (const [bench, back] of [
+      [1000, 2000],
+      [1000, 6000],
+      [5000, 9000]
+    ]) {
+      expect(read(10000, ['p', 'q'], history(bench, back)).result).toMatchObject({ time: { p: { status: 'unknown' } } });
+    }
+    expect(read(10000, ['p', 'q'], history(5000, 8000)).result).toMatchObject({ time: { p: value(7000, '00:07') } });
+    expect(read(10000, ['p', 'q'], history(1000, 2000)).result).toMatchObject({ time: { p: { status: 'unknown' } } });
+  });
+
+  it.each(['roster', 'config', 'role', 'team', 'game', 'auth'] as const)(
+    'retains same-scope evidence during a noncurrent %s read',
+    (source) => {
+      const read = sequence();
+      read(3000, ['p', 'q']);
+      read(5000, ['q']);
+      expect(
+        read(6000, ['q'], start, (input) => {
+          input[source].current = false;
+        }).result
+      ).toEqual({ status: 'uncertain' });
+      expect(read(10000, ['p', 'q']).result).toMatchObject({ time: { p: { status: 'unknown' } } });
+      expect(
+        read(10000, ['p', 'q'], [...start, event('3', 'lineup', 5000, ['q']), event('4', 'lineup', 8000, ['p', 'q'])]).result
+      ).toMatchObject({ time: { p: value(7000, '00:07') } });
+    }
+  );
+
+  it('does not carry observations across known access loss during refresh', () => {
+    const read = sequence();
+    read(3000, ['p', 'q']);
+    read(5000, ['q']);
+    expect(
+      read(6000, ['q'], start, (input) => {
+        input.roster.current = false;
+        input.team.data = { ownerId: 'other' };
+      })
+    ).toEqual({ result: { status: 'unavailable' } });
+    expect(read(10000, ['p', 'q']).result).toMatchObject({ time: { p: value(10000, '00:10') } });
+  });
+
+  it.each(['attempt', 'config revision', 'active roster', 'Auth identity'] as const)(
+    'discards prior evidence when a refresh reveals a changed %s',
+    (change) => {
+      const read = sequence();
+      read(3000, ['p', 'q']);
+      read(5000, ['q']);
+      const refresh = read(6000, ['q'], start, (input) => {
+        input.history.complete = false;
+        if (change === 'attempt') {
+          input.roster.current = false;
+          input.game.data = { ...input.game.data, liveResetAt: now - 1000 };
+        } else if (change === 'config revision') {
+          input.config.data = { ...config, revisionMarker: 2 };
+        } else if (change === 'active roster') {
+          input.config.current = false;
+          input.roster.docs = input.roster.docs.filter(({ id }) => id !== 'p');
+        } else {
+          input.auth.identity = { uid: 'other', email: null, emailVerified: false };
+        }
+      });
+      expect(refresh.result).toEqual({ status: 'uncertain' });
+      expect(refresh.evidence).toBeUndefined();
+    }
+  );
+
+  it.each(['incomplete', 'malformed', 'noncurrent'] as const)('observes the validated game independently of %s history', (failure) => {
+    const read = sequence();
+    read(3000, ['p', 'q']);
+    const rows = failure === 'malformed' ? [...start, event('3', 'lineup', 5000, ['q'], 'invalid')] : start;
+    expect(
+      read(5000, ['q'], rows, (input) => {
+        if (failure === 'incomplete') input.history.complete = false;
+        if (failure === 'noncurrent') input.history.current = false;
+      }).result
+    ).toEqual({ status: 'uncertain' });
+    expect(read(10000, ['p', 'q']).result).toMatchObject({ time: { p: { status: 'unknown' } } });
+    expect(
+      read(10000, ['p', 'q'], [...start, event('3', 'lineup', 5000, ['q']), event('4', 'lineup', 8000, ['p', 'q'])]).result
+    ).toMatchObject({ time: { p: value(7000, '00:07') } });
+  });
+});

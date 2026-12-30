@@ -125,6 +125,11 @@ function fullManager(auth: Identity, role: Raw, team: Raw) {
   );
 }
 
+const activePlayers = (roster: Collection) =>
+  roster.docs
+    .filter(({ data }) => data?.active !== false && data?.archived !== true && (!data?.status || data.status === 'active'))
+    .map(({ id }) => ({ id }));
+
 export function checkStandardLineupScope(input: ScopeInput) {
   const { auth, expected, role, team, game, config, roster, detail, now } = input;
   const { teamId, gameId, configId, identity } = expected;
@@ -147,9 +152,6 @@ export function checkStandardLineupScope(input: ScopeInput) {
   const teamPath = 'teams/' + teamId;
   const gamePath = teamPath + '/games/' + gameId;
   if (
-    detail.teamId !== teamId ||
-    detail.id !== gameId ||
-    detail.complete !== true ||
     !matchingDoc(role, 'users/' + identity.uid, identity.uid) ||
     !matchingDoc(team, teamPath, teamId) ||
     !matchingDoc(game, gamePath, gameId)
@@ -158,12 +160,6 @@ export function checkStandardLineupScope(input: ScopeInput) {
   const g = game.data;
   const date = typeof g.date === 'string' || finite(g.date) || object(g.date) ? normalizeScheduleDate(g.date) : null;
   if (
-    detail.type !== 'game' ||
-    detail.isDbGame !== true ||
-    detail.canUpdateScore !== true ||
-    detail.isCancelled ||
-    detail.isImported ||
-    (detail.sourceType && detail.sourceType !== 'db') ||
     !isTeamActive(team.data) ||
     (g.type != null && g.type !== 'game') ||
     !isLegacyTrackingEngine(g.trackingEngine) ||
@@ -179,6 +175,16 @@ export function checkStandardLineupScope(input: ScopeInput) {
     !hasScorekeepingTeamAccess({ ...auth.identity, isAdmin: role.data.isAdmin === true }, team.data, g)
   )
     return unavailable;
+  if (detail.teamId !== teamId || detail.id !== gameId || detail.complete !== true) return uncertain;
+  if (
+    detail.type !== 'game' ||
+    detail.isDbGame !== true ||
+    detail.canUpdateScore !== true ||
+    detail.isCancelled ||
+    detail.isImported ||
+    (detail.sourceType && detail.sourceType !== 'db')
+  )
+    return unavailable;
   if (
     g.statTrackerConfigId !== configId ||
     !matchingDoc(config, 'statTrackerConfigs/' + configId, configId) ||
@@ -187,9 +193,7 @@ export function checkStandardLineupScope(input: ScopeInput) {
     !completeCollection(roster, teamPath + '/players')
   )
     return uncertain;
-  const players = roster.docs
-    .filter(({ data }) => data?.active !== false && data?.archived !== true && (!data?.status || data.status === 'active'))
-    .map(({ id }) => ({ id }));
+  const players = activePlayers(roster);
   const displayed = new Set(detail.displayedPlayerIds);
   if (displayed.size !== players.length || players.some(({ id }) => !displayed.has(id))) return uncertain;
   return { status: 'eligible' as const, gamePath, players };
@@ -262,60 +266,85 @@ function readRows(game: Raw, { cutoff, resetId }: NonNullable<ReturnType<typeof 
 }
 
 type Sample = { id: string; at: bigint; ms: number; on: string[] };
-type Observation = { min: number; max: number | null; on: string[] };
-type Gap = { agreed?: Sample; lastOn?: string[]; missing: Observation[]; lostAnchor?: boolean };
+type Observation = { ms: number | null; on: string[] };
+type EvidenceScope = { key: string; revision: ConfigRevision; attempt?: string; roster?: string };
+type ReplayEvidence = { agreed?: Sample; observations: Observation[] };
+
 export class LineupEvidence {
-  #key: string;
-  #revision: ConfigRevision;
-  #gap: Gap;
-  constructor(key: string, revision: ConfigRevision, gap: Gap) {
-    this.#key = key;
-    this.#revision = revision;
-    this.#gap = gap;
+  #scope: EvidenceScope;
+  #replay: ReplayEvidence;
+  constructor(scope: EvidenceScope, replay: ReplayEvidence) {
+    this.#scope = scope;
+    this.#replay = replay;
   }
-  forScope(key: string, revision: ConfigRevision): Gap | undefined {
-    if (key === this.#key && revision.equals(this.#revision)) return this.#gap;
+
+  forScope({ key, revision, attempt, roster }: EvidenceScope): ReplayEvidence | undefined {
+    if (
+      key === this.#scope.key &&
+      revision.equals(this.#scope.revision) &&
+      (attempt === undefined || attempt === this.#scope.attempt) &&
+      (roster === undefined || roster === this.#scope.roster)
+    )
+      return this.#replay;
   }
 }
 
-function reconcileGap(previous: Gap | undefined, samples: Sample[], on: string[], ms: number | null, conflict: boolean): Gap {
-  const tail = lastOf(samples);
-  const missing = [...(previous?.missing ?? [])];
-  const agreed =
-    previous?.agreed ??
-    (conflict
-      ? samples
-          .slice()
-          .reverse()
-          .find((sample) => sameSet(sample.on, on))
-      : undefined);
-  // In event-first delivery the document can still be the last agreed partition.
-  const observed = lastOf(missing)?.on ?? agreed?.on ?? previous?.lastOn;
-  const lastOn = [...on];
+const rosterKey = (players: { id: string }[]) => JSON.stringify(players.map(({ id }) => id).sort());
+
+// A retry may not know every part of the scope yet. Keep only opaque evidence, never an actionable result.
+function retainDuringRefresh(input: StandardLineupInput, scope: EvidenceScope) {
+  const { auth, expected, role, team, game, config, roster, detail, previous } = input;
+  const { identity, teamId, gameId, configId, revision } = expected;
+  const teamPath = 'teams/' + teamId;
+  const gamePath = teamPath + '/games/' + gameId;
+  const configPath = 'statTrackerConfigs/' + configId;
+  const rolePath = 'users/' + identity.uid;
   if (
-    (conflict && (!observed || !sameSet(on, observed))) ||
-    (observed && !sameSet(on, observed) && (missing.length || (!tail && previous?.lastOn)))
-  ) {
-    // A subsequent return to the original partition does not undo a known missing change.
-    missing.push({ min: agreed?.ms ?? 0, max: ms, on: [...on] });
+    !previous ||
+    auth.identity?.uid !== identity.uid ||
+    auth.identity.email !== identity.email ||
+    auth.identity.emailVerified !== identity.emailVerified ||
+    role.id !== identity.uid ||
+    role.path !== rolePath ||
+    team.id !== teamId ||
+    team.path !== teamPath ||
+    game.id !== gameId ||
+    game.path !== gamePath ||
+    config.id !== configId ||
+    config.path !== configPath ||
+    detail.teamId !== teamId ||
+    detail.id !== gameId ||
+    [role, team, game, config].some((doc) => doc.current && doc.data === null) ||
+    (matchingDoc(config, configPath, configId) && !revision.equals(new ConfigRevision(config.data)))
+  )
+    return;
+  if (matchingDoc(game, gamePath, gameId)) {
+    if (game.data.statTrackerConfigId !== configId) return;
+    scope.attempt = readBoundary(game.data)?.key;
   }
-  let index = agreed
-    ? samples.findIndex((row) => row.id === agreed.id && row.at === agreed.at && row.ms === agreed.ms && sameSet(row.on, agreed.on))
-    : -1;
-  if (!agreed || index >= 0) {
-    for (const observation of missing) {
-      index = samples.findIndex(
-        (row, i) =>
-          i > index &&
-          row.ms >= observation.min &&
-          (observation.max === null || row.ms <= observation.max) &&
-          sameSet(row.on, observation.on)
-      );
-      if (index < 0) return { agreed, missing, lastOn };
+  if (completeCollection(roster, teamPath + '/players')) scope.roster = rosterKey(activePlayers(roster));
+  if (previous.forScope(scope)) return previous;
+}
+
+function replayMatches(observations: Observation[], samples: Sample[]) {
+  let index = 0;
+  let earliest = 0;
+  for (const { ms, on } of observations) {
+    if (ms !== null && ms < earliest) return false;
+    for (; index < samples.length; index++) {
+      const row = samples[index];
+      const end = samples[index + 1]?.ms ?? Infinity;
+      if (ms !== null && row.ms > ms) return false;
+      // Both sides of a substitution can be read at the same clock (e.g. paused or event-first).
+      const at = ms ?? Math.max(earliest, row.ms);
+      if (at <= end && sameSet(row.on, on)) {
+        earliest = at;
+        break;
+      }
     }
-    if (!conflict) return { agreed: tail ?? agreed, missing: [], lastOn };
+    if (index === samples.length) return false;
   }
-  return { agreed, missing, lastOn, lostAnchor: !!agreed && index < 0 };
+  return true;
 }
 
 type PlayerTime = { status: 'unknown' } | { status: 'recorded' | 'partial'; ms: number; text: string };
@@ -333,34 +362,30 @@ export function readStandardLineup(input: StandardLineupInput): {
   evidence?: LineupEvidence;
 } {
   const scope = checkStandardLineupScope(input);
-  if (scope.status !== 'eligible') return { result: scope };
+  const { identity, revision, teamId, gameId, configId } = input.expected;
+  const evidenceScope: EvidenceScope = {
+    key: JSON.stringify([identity.uid, identity.email, identity.emailVerified, teamId, gameId, configId]),
+    revision
+  };
+  if (scope.status === 'unavailable') return { result: scope };
+  if (scope.status === 'uncertain') return { result: scope, evidence: retainDuringRefresh(input, evidenceScope) };
   const { gamePath, players } = scope;
   const game = input.game.data!;
   const team = input.team.data!;
   const boundary = readBoundary(game);
-  if (!boundary) return { result: uncertain };
+  if (!boundary) return { result: uncertain, evidence: retainDuringRefresh(input, evidenceScope) };
   const { cutoff, key } = boundary;
-  const { identity, revision, teamId, gameId, configId } = input.expected;
-  const scopeKey = JSON.stringify([
-    identity.uid,
-    identity.email,
-    identity.emailVerified,
-    gamePath,
-    configId,
-    players.map(({ id }) => id).sort(),
-    key
-  ]);
-  const previous = input.previous?.forScope(scopeKey, revision);
+  evidenceScope.attempt = key;
+  evidenceScope.roster = rosterKey(players);
+  const previous = input.previous?.forScope(evidenceScope);
   const retain = previous && input.previous;
   const rows = completeCollection(input.history, gamePath + '/liveEvents') ? readRows(game, boundary, input.history.docs) : null;
-  if (!rows) return { result: uncertain, evidence: retain };
   const clock = readClock(
     game,
     input.now,
     cutoff,
-    !!previous?.lastOn ||
-      !!previous?.missing.length ||
-      rows.some(
+    !!previous?.observations.length ||
+      !!rows?.some(
         ({ data }) =>
           isLineup(data.type) ||
           data.type === 'clock_start' ||
@@ -377,6 +402,15 @@ export function readStandardLineup(input: StandardLineupInput): {
     return { result: uncertain, evidence: retain };
   const partition = (onCourt: string[]) => restoreLineup({ liveLineup: { onCourt }, roster: players });
   const selection = partition(object(lineup) && idList(lineup.onCourt) ? lineup.onCourt : []);
+  // Read the validated document even while event history is incomplete, denied or malformed.
+  const observations = [...(previous?.observations ?? [])];
+  if (!clock?.fresh) {
+    const ms = clock?.effectiveClockMs ?? null;
+    const last = lastOf(observations);
+    if (!last || last.ms !== ms || !sameSet(last.on, selection.onCourt)) observations.push({ ms, on: [...selection.onCourt] });
+  }
+  const makeEvidence = (agreed = previous?.agreed) => new LineupEvidence(evidenceScope, { agreed, observations });
+  if (!rows) return { result: uncertain, evidence: makeEvidence() };
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
   const samples: Sample[] = [];
   let damaged = false;
@@ -409,9 +443,11 @@ export function readStandardLineup(input: StandardLineupInput): {
   }
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
-  // A readable partition can establish a gap even without a usable clock bound.
-  const gap = clock?.fresh ? { missing: [] } : reconcileGap(previous, samples, selection.onCourt, clock?.effectiveClockMs ?? null, conflict);
-  const evidence = new LineupEvidence(scopeKey, revision, gap);
+  const agreed = previous?.agreed;
+  const missingAnchor =
+    !!agreed && !samples.some((row) => row.id === agreed.id && row.at === agreed.at && row.ms === agreed.ms && sameSet(row.on, agreed.on));
+  const gap = missingAnchor || !replayMatches(observations, samples);
+  const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed);
   if (!clock || conflict) return { result: uncertain, evidence };
 
   const base = {
@@ -423,7 +459,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   if (isPlayingTimeExcluded({ team, game })) return { result: { ...base, timeStatus: 'excluded' }, evidence };
   const time = Object.fromEntries(
     players.map(({ id }): [string, PlayerTime] => {
-      if (damaged || gap.lostAnchor || gap.missing.length || (!tail && !clock.fresh)) return [id, { status: 'unknown' }];
+      if (damaged || gap || (!tail && !clock.fresh)) return [id, { status: 'unknown' }];
       const ms = fieldElapsed(state, id, clock.effectiveClockMs);
       return [id, { status: clock.fresh || (zeroStart && samples[0]?.ms === 0) ? 'recorded' : 'partial', ms, text: format(ms) }];
     })
