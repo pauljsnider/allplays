@@ -398,6 +398,60 @@ describe('Classic playing-time evidence across reads', () => {
     };
   }
 
+  it.each(['lineup', 'substitution', 'sub'])('reconciles a delayed document acknowledgment of a running %s', (type) => {
+    const read = sequence();
+    const at = (ms: number) => (input: StandardLineupInput) => {
+      Object.assign(input.game.data!, { liveClockMs: 0, liveClockRunning: true, liveClockUpdatedAt: now - 3000 });
+      input.roster.docs.push(doc('teams/t/players/r', {}));
+      input.detail.displayedPlayerIds.push('r');
+      input.now = now - 3000 + ms;
+    };
+    read(0, ['p', 'q'], start, at(3000));
+    const rows = [...start, event('3', type, 5000, ['q', 'r'])];
+    expect(read(0, ['p', 'q'], rows, at(5100)).result).toEqual({ status: 'uncertain' });
+    expect(read(0, ['p', 'q'], rows, at(5800)).result).toEqual({ status: 'uncertain' });
+    expect(read(0, ['q', 'r'], rows, at(7000)).result).toMatchObject({
+      time: { p: value(5000, '00:05'), q: value(7000, '00:07'), r: value(2000, '00:02') }
+    });
+    expect(read(0, ['q', 'r'], rows, at(10000)).result).toMatchObject({
+      time: { p: value(5000, '00:05'), q: value(10000, '00:10'), r: value(5000, '00:05') }
+    });
+  });
+
+  it.each(['moved', 'replaced', 'missing', 'interleaved'])('withholds time when a witnessed transition is %s', (change) => {
+    const read = sequence();
+    read(3000, ['p', 'q']);
+    const sub = event('4', 'substitution', 5000, ['q']);
+    expect(read(5100, ['p', 'q'], [...start, sub]).result).toEqual({ status: 'uncertain' });
+    const rows = {
+      moved: [event('4', 'substitution', 5500, ['q'])],
+      replaced: [event('5', 'substitution', 5000, ['q'])],
+      missing: [],
+      interleaved: [event('3', 'substitution', 4500, ['p']), sub]
+    }[change]!;
+    expect(read(7000, rows.length ? ['q'] : ['p', 'q'], [...start, ...rows]).result).toMatchObject({
+      time: { p: { status: 'unknown' } }
+    });
+  });
+
+  it('does not excuse a document-only Bench observation as a delayed acknowledgment', () => {
+    const read = sequence();
+    read(3000, ['p', 'q']);
+    expect(read(5100, ['p'], [...start, event('3', 'substitution', 5000, ['q'])]).result).toEqual({ status: 'uncertain' });
+    expect(read(7000, ['q'], [...start, event('3', 'substitution', 5000, ['q'])]).result).toMatchObject({
+      time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+    });
+  });
+
+  it('keeps a timed observation made before the contradictory event arrived', () => {
+    const read = sequence();
+    read(3000, ['p', 'q']);
+    read(5100, ['p', 'q']);
+    const rows = [...start, event('3', 'substitution', 5000, ['q'])];
+    expect(read(5200, ['p', 'q'], rows).result).toEqual({ status: 'uncertain' });
+    expect(read(7000, ['q'], rows).result).toMatchObject({ time: { p: { status: 'unknown' } } });
+  });
+
   it('does not let the first late baseline erase a timed Bench observation', () => {
     const read = sequence();
     read(5000, ['q'], start.slice(0, 1));

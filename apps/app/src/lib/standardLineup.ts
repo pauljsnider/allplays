@@ -266,7 +266,7 @@ function readRows(game: Raw, { cutoff, resetId }: NonNullable<ReturnType<typeof 
 }
 
 type Sample = { id: string; at: bigint; ms: number; on: string[] };
-type Observation = { ms: number | null; on: string[] };
+type Observation = { ms: number | null; on: string[]; pending?: { before: Sample; after: Sample } };
 type EvidenceScope = { key: string; revision: ConfigRevision; attempt?: string; roster?: string };
 type ReplayEvidence = { agreed?: Sample; observations: Observation[] };
 
@@ -326,10 +326,33 @@ function retainDuringRefresh(input: StandardLineupInput, scope: EvidenceScope) {
   if (previous.forScope(scope)) return previous;
 }
 
+const sameSample = (a: Sample, b: Sample) => a.id === b.id && a.at === b.at && a.ms === b.ms && sameSet(a.on, b.on);
+
 function replayMatches(observations: Observation[], samples: Sample[]) {
   let index = 0;
   let earliest = 0;
-  for (const { ms, on } of observations) {
+  let latestObserved = 0;
+  const sampleIndices = new Map(samples.map(({ id }, position) => [id, position]));
+  for (const { ms: observedMs, on, pending } of observations) {
+    if (observedMs !== null) {
+      if (observedMs < latestObserved) return false;
+      latestObserved = observedMs;
+    }
+    let ms = observedMs;
+    if (pending) {
+      // The stale document can describe the outgoing lineup at the transition, but only
+      // if the same adjacent history samples still explain that split write.
+      const next = sampleIndices.get(pending.after.id);
+      if (
+        next === undefined ||
+        next <= index ||
+        !sameSample(samples[next], pending.after) ||
+        !sameSample(samples[next - 1], pending.before)
+      )
+        return false;
+      index = next - 1;
+      ms = pending.after.ms;
+    }
     if (ms !== null && ms < earliest) return false;
     for (; index < samples.length; index++) {
       const row = samples[index];
@@ -404,13 +427,17 @@ export function readStandardLineup(input: StandardLineupInput): {
   const selection = partition(object(lineup) && idList(lineup.onCourt) ? lineup.onCourt : []);
   // Read the validated document even while event history is incomplete, denied or malformed.
   const observations = [...(previous?.observations ?? [])];
-  if (!clock?.fresh) {
+  const observe = (pending?: Observation['pending']) => {
+    if (clock?.fresh) return;
     const ms = clock?.effectiveClockMs ?? null;
     const last = lastOf(observations);
-    if (!last || last.ms !== ms || !sameSet(last.on, selection.onCourt)) observations.push({ ms, on: [...selection.onCourt] });
-  }
+    if (!last || last.ms !== ms || !sameSet(last.on, selection.onCourt)) observations.push({ ms, on: [...selection.onCourt], pending });
+  };
   const makeEvidence = (agreed = previous?.agreed) => new LineupEvidence(evidenceScope, { agreed, observations });
-  if (!rows) return { result: uncertain, evidence: makeEvidence() };
+  if (!rows) {
+    observe();
+    return { result: uncertain, evidence: makeEvidence() };
+  }
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
   const samples: Sample[] = [];
   let damaged = false;
@@ -443,9 +470,14 @@ export function readStandardLineup(input: StandardLineupInput): {
   }
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
+  const outgoing = samples[samples.length - 2];
+  const pending =
+    clock && !damaged && conflict && tail && outgoing && sameSet(outgoing.on, selection.onCourt)
+      ? { before: outgoing, after: tail }
+      : undefined;
+  observe(pending);
   const agreed = previous?.agreed;
-  const missingAnchor =
-    !!agreed && !samples.some((row) => row.id === agreed.id && row.at === agreed.at && row.ms === agreed.ms && sameSet(row.on, agreed.on));
+  const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
   const gap = missingAnchor || !replayMatches(observations, samples);
   const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed);
   if (!clock || conflict) return { result: uncertain, evidence };
