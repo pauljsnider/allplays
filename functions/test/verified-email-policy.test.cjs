@@ -106,3 +106,24 @@ test('policy reads are cached and missing policy defaults to observation', async
   assert.strictEqual(harness.reads, 1);
   assert.strictEqual(harness.warnings.length, 2);
 });
+
+test('transaction policies bypass cached allows and do not degrade a failed read into an exemption', async () => {
+  const harness = createHarness({ policy: { mode: 'observe' }, configuredMode: 'disabled' });
+  assert.equal((await harness.guard(context(), 'cached')).mode, 'observe');
+  let read = { exists: true, data: () => ({ mode: 'enforce', exemptUserIds: ['user-1'] }) };
+  const tx = { get: async () => read };
+  assert.equal((await harness.guard(context(), 'profile', tx)).exempt, true);
+  read = { exists: true, data: () => ({ mode: 'enforce' }) };
+  await assert.rejects(harness.guard(context(), 'profile', tx), { code: 'failed-precondition' });
+  for (const token of [context({ verified: true }), context({ exempt: true }), context({ email: '' })]) {
+    assert.equal((await harness.guard(token, 'profile', { get() { assert.fail('unexpected policy read'); } })).allowed, true);
+  }
+  read = {};
+  await assert.rejects(harness.guard(context(), 'profile', tx), { code: 'unavailable' });
+  await assert.rejects(harness.guard(context(), 'profile', { get() { throw new Error('read failed'); } }), /read failed/);
+  read = { exists: false };
+  assert.equal((await harness.guard(context(), 'profile', tx)).mode, 'observe');
+  read = { exists: true, data: () => ({ mode: 'disabled' }) };
+  assert.equal((await harness.guard(context(), 'profile', tx)).mode, 'disabled');
+  assert.equal(harness.reads, 1);
+});

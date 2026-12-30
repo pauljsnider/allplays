@@ -688,6 +688,7 @@
                 "getGameDayEntryContext",
                 "getGameScoringPlayers",
                 "getPublicDiamondGame",
+                "getAthleteSeasonOptions",
                 "getReplayPrivacyMigrationStatus",
                 "listDiamondScorerCandidates",
                 "listDiamondEvents",
@@ -707,6 +708,7 @@
                 "saveAthleteProfileProjection",
                 "saveFinalGameCorrection",
                 "saveGameHighlightClips",
+                "saveParentAthleteProfile",
                 "submitDiamondCommand",
                 "syncGameReplayTiming"
             ],
