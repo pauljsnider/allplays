@@ -197,7 +197,7 @@ export function openLegacyLivePlays(options: Open) {
     const previous = generation;
     if (!all) {
       try {
-        all = !active || !identityCurrent(active.session, active.identity);
+        all = !foreground() || !active || !identityCurrent(active.session, active.identity);
       } catch {
         all = true;
       }
@@ -514,7 +514,7 @@ export function openLegacyLivePlays(options: Open) {
       publish('evidence', evidence);
     } catch {
       if (live()) {
-        refuse(sampling || !foreground() || targetsExpired() || !active);
+        refuse(sampling || targetsExpired());
       }
     }
   }

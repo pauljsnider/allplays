@@ -470,6 +470,62 @@ it.each(['read success', 'read rejection', 'deadline', 'listener error'] as cons
   }
 );
 
+it.each([
+  ['offline', 'listener error'],
+  ['hidden', 'listener error'],
+  ['offline', 'deadline with late success'],
+  ['hidden', 'deadline with late rejection']
+] as const)('retires all watches while %s before browser notification on %s', async (environment, boundary) => {
+  await harness(async h => {
+    await h.check({ kind: 'evidence' });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const retired = [...h.observers.values()];
+    expect(retired).toHaveLength(6);
+    const original = h.docGet.getMockImplementation()!;
+    let settle: (() => void) | undefined;
+    if (boundary !== 'listener error') {
+      h.docGet.mockImplementationOnce(target => new Promise((resolve, reject) => {
+        settle = () => boundary === 'deadline with late rejection' ? reject(Error('late get rejection')) : resolve(original(target));
+      }));
+      h.page(h.f.feed([h.f.row('refresh')]));
+      h.send('page');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settle).toBeTypeOf('function');
+    }
+
+    if (environment === 'offline') h.network.onLine = false;
+    else h.document.visibilityState = 'hidden';
+    if (boundary === 'listener error') h.observers.get('membership')!.fail();
+    else await vi.advanceTimersByTimeAsync(10_001);
+
+    expect(h.latest()).toEqual({ kind: 'unavailable', revision: h.states.length, scope: h.f.context.scope });
+    expect([...h.observers.keys()]).toEqual([]);
+    for (const observer of retired) expect(observer.stop).toHaveBeenCalledTimes(1);
+    expect(h.tokenStop).not.toHaveBeenCalled();
+
+    const reads = h.docGet.mock.calls.length;
+    if (environment === 'offline') {
+      h.network.onLine = true;
+      h.browser.dispatchEvent(new Event('online'));
+    } else {
+      h.document.visibilityState = 'visible';
+      h.document.dispatchEvent(new Event('visibilitychange'));
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.latest()?.kind).toBe('evidence');
+    expect(h.observers.size).toBe(6);
+    expect(h.docGet).toHaveBeenCalledTimes(reads + 8);
+
+    const recovered = h.latest();
+    for (const observer of retired) observer.fail();
+    settle?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.latest()).toBe(recovered);
+    expect(h.observers.size).toBe(6);
+    expect(h.docGet).toHaveBeenCalledTimes(reads + 8);
+  });
+});
+
 it.each(['deadline', 'offline', 'hidden', 'reload', 'registration rejection'] as const)(
   'retires a partial native registration on %s without touching recovery or unrelated handles', async boundary => {
     await harness(async h => {
