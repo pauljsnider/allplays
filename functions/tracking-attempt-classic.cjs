@@ -69,7 +69,7 @@ function periodList(value) {
 // Match raw tracker selection, not the mapped schedule row.
 function resolvePeriods(game, team, configs) {
   const gameLabels = periodList(game.periods);
-  requireEvidence(configs.every(({ id, data: c }) => label(c.name) && optional(c.id, (v) => v === id) &&
+  requireEvidence(configs.every(({ id, data: c }) => label(c.name) && (!Object.hasOwn(c, 'id') || c.id === id) &&
     optional(c.baseType, str) && optional(c.columns, (v) => Array.isArray(v) && v.every(str))));
   requireEvidence(optional(game.sport, str) && optional(team.sport, str));
   const desired = lower(game.sport || team.sport);
@@ -185,11 +185,17 @@ function tags(data) {
   return epoch;
 }
 
-function validateMutable(row) {
+// The mutable finish projection keeps the log type but drops details such as
+// the volleyball outcome. Older events may omit the type entirely.
+const mutableEventTypes = new Set(keys('game_log stat foul goal note sub substitution volleyball'));
+
+function validateMutable(row, state, limit) {
   const { data: d, id } = row;
   if (row.book === 'events') {
-    requireEvidence(positiveTime(d.timestamp) && str(d.text) && optional(d.gameTime, str) &&
-      optional(d.period, label) && optional(d.type, label) && optional(d.statKey, label) &&
+    const time = Math.floor(millis(d.timestamp));
+    requireEvidence(time > 0 && time < limit && str(d.text) && optional(d.gameTime, str) &&
+      optional(d.period, label) && optional(d.type, (type) => mutableEventTypes.has(type)) &&
+      (state.volleyball || d.type !== 'volleyball') && optional(d.statKey, label) &&
       optional(d.value, Number.isFinite) && optional(d.playerId, validId) && optional(d.isOpponent, bool));
     if (d.type === 'stat' || d.statKey != null) requireEvidence(label(d.statKey) && Number.isFinite(d.value));
   } else {
@@ -200,6 +206,20 @@ function validateMutable(row) {
         d.stats === undefined && (typeof d.participated === 'boolean' || typeof d.didNotPlay === 'boolean' || label(d.participationStatus))));
   }
   return tags(d);
+}
+
+// Match the normalized outcomes from applyVolleyballServeOutcome. Without
+// the previous serve, a rally point can legitimately have either sideOut value.
+function validVolleyballOutcome(d) {
+  if (!side(d.pointWinner) || d.servingTeam !== d.pointWinner || !bool(d.sideOut) ||
+    !(d[d.pointWinner + 'Score'] > 0)) return false;
+  switch (d.outcome) {
+    case 'ace': return !d.sideOut;
+    case 'service_error': case 'service-error': case 'service error': return d.sideOut;
+    case 'home_point': case 'home-point': case 'home point': return d.pointWinner === 'home';
+    case 'away_point': case 'away-point': case 'away point': return d.pointWinner === 'away';
+    default: return false;
+  }
 }
 
 function validateBroadcast({ data: d, id, created }, limit) {
@@ -227,8 +247,7 @@ function validateBroadcast({ data: d, id, created }, limit) {
     case 'goal': requireEvidence(haveScore && (label(d.description) || label(d.statKey))); break;
     case 'note': requireEvidence(label(d.description) || label(d.text) || label(d.note)); break;
     case 'undo': case 'log_remove': requireEvidence(label(d.description)); break;
-    case 'volleyball': requireEvidence(haveClock && side(d.servingTeam) && side(d.pointWinner) &&
-      label(d.outcome) && bool(d.sideOut)); break;
+    case 'volleyball': requireEvidence(haveClock && validVolleyballOutcome(d)); break;
     default: requireEvidence(false);
   }
   return { id, type: d.type, time, created: Math.floor(versionMs(created)), epoch: tags(d) };
@@ -260,20 +279,38 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
   requireEvidence(!matching || matching === latest);
   let activity = state.activity || mutable.length > 0;
   for (const row of mutable) {
-    const epoch = validateMutable(row);
+    const epoch = validateMutable(row, state, limit);
     requireEvidence(epoch === null || epoch === priorEpoch);
   }
+  let nextMarker = 0;
+  let lastTaggedGeneration = -1;
+  let lastTaggedTime;
   for (const item of items) {
     if (item.type === 'reset') continue;
-    requireEvidence(item.time !== boundary && !markers.some((m) => m.time === item.time) &&
+    while (markers[nextMarker]?.time < item.time) nextMarker++;
+    requireEvidence(item.time !== boundary && markers[nextMarker]?.time !== item.time &&
       !(matching && item.time > matching.time && item.time < boundary));
     if (boundary != null && item.time < boundary) {
       requireEvidence(item.created < boundary);
-      const marker = markers.findLast((m) => m.time < item.time);
-      // A time-only generation need not have produced a marker.
-      const epochTime = item.epoch?.startsWith('time:') ? Number(item.epoch.slice(5)) : null;
-      requireEvidence(item.epoch === null || (marker ? item.epoch === 'id:' + marker.id :
-        item.epoch === '' || (epochTime && Math.floor(epochTime) < item.time)));
+      if (item.epoch === null) continue;
+      const before = markers[nextMarker - 1];
+      const after = markers[nextMarker];
+      let generation = -1;
+      if (before && item.epoch === 'id:' + before.id) {
+        generation = nextMarker - 1;
+      } else if (after && after.time < boundary && item.epoch === 'id:' + after.id) {
+        // The reset stamp was replaced by a later reset. Its late marker
+        // can corroborate a tagged play, but never across another marker.
+        generation = nextMarker;
+      } else {
+        // A time-only generation need not have produced a marker.
+        const epochTime = item.epoch.startsWith('time:') ? Number(item.epoch.slice(5)) : null;
+        requireEvidence(!before && (item.epoch === '' || (epochTime && Math.floor(epochTime) < item.time)));
+      }
+      requireEvidence(generation >= lastTaggedGeneration &&
+        (generation === lastTaggedGeneration || item.time !== lastTaggedTime));
+      lastTaggedGeneration = generation;
+      lastTaggedTime = item.time;
     } else {
       requireEvidence((item.epoch === null || item.epoch === priorEpoch) && (state.volleyball || item.type !== 'volleyball'));
       activity = true;

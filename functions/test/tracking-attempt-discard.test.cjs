@@ -179,6 +179,8 @@ function readerHarness() {
   let attempts = 1;
   let nextFresh;
   let nextScan;
+  let config;
+  let afterAttempt;
   let seen = [];
   const versionAt = (seconds, nanoseconds = 0) => ({ seconds, nanoseconds });
   const readTime = versionAt(60);
@@ -212,9 +214,12 @@ function readerHarness() {
               nextScan = null;
               await hook();
             }
-            return { query: ref, readTime, size: 0, empty: true, docs: [] };
+            const docs = config && ref.path.endsWith('/statTrackerConfigs')
+              ? [snap(ref.path + '/config', config)] : [];
+            return { query: ref, readTime, size: docs.length, empty: docs.length === 0, docs };
           }
         });
+        if (i + 1 < attempts) afterAttempt?.();
       }
       return result;
     }
@@ -234,6 +239,8 @@ function readerHarness() {
     changeGrant(value) { owner = value; version++; },
     addProfile() { profile = { isAdmin: false }; },
     set attempts(v) { attempts = v; },
+    get config() { return config; }, set config(v) { config = v; },
+    set afterAttempt(hook) { afterAttempt = hook; },
     get seen() { return seen; }, resetSeen() { seen = []; }
   };
 }
@@ -305,4 +312,142 @@ test('T2b: retry re-reads authority and failures do not look empty', async () =>
   }
   h.nextFresh = () => { h.identity = { ...h.identity, tokensValidAfterTime: 'not-a-date' }; };
   await assert.rejects(h.call(), { code: 'internal' });
+});
+
+test('Classic config lookup matches the normalized document spread for accepted catalog selections', async () => {
+  const { normalizeStatTrackerConfig } = await import('../../js/stat-leaderboards.js');
+  const { resolveLiveStatConfig } = await import('../../js/live-game-state.js');
+  const { getSportPeriodLabels } = await import('../../js/live-sport-config.js');
+  for (const sport of ['Soccer', 'basketball', 'volleyball', 'ice hockey', 'custom']) {
+    for (const assignment of [undefined, null, '', 'a', 'b']) {
+      for (const columns of [[], [''], ['GOALS']]) {
+        for (const configPeriods of [undefined, null, [], ['First', { label: ' Next ' }]]) {
+          for (const storedId of [{}, { id: 'b' }, { id: null }, { id: 'a' }]) {
+            const game = { sport, statTrackerConfigId: assignment };
+            const team = { sport };
+            const catalog = [
+              doc('a', { name: 'A', baseType: sport, columns: ['A'] }),
+              doc('b', { name: 'B', baseType: sport, columns, periods: configPeriods, ...storedId })
+            ];
+            const configs = catalog.map(({ id, data }) => normalizeStatTrackerConfig({ id, ...data }));
+            const config = resolveLiveStatConfig({ configs, game, team });
+            const expected = getSportPeriodLabels({ game, team, config });
+            if (Object.hasOwn(storedId, 'id') && storedId.id !== 'b') {
+              assert.throws(() => resolve(game, team, catalog), { code: 'failed-precondition' });
+            } else {
+              assert.deepEqual(resolvePeriods(game, team, catalog).choices, expected);
+              assert.equal(resolve({ ...game, period: expected[0] }, team, catalog).activity, false);
+            }
+          }
+        }
+      }
+    }
+  }
+});
+
+test('transaction retry uses the changed second label even if the fixture and first label stay the same', async () => {
+  const h = readerHarness();
+  h.config = { name: 'Custom', columns: ['PTS'], periods: ['Q1', 'Half 2'] };
+  const first = await h.call();
+  h.attempts = 2;
+  h.afterAttempt = () => { h.config = { ...h.config, periods: ['Q1', 'Next'] }; };
+  const retried = await h.call();
+  assert.equal(retried.result, 'ready');
+  assert.notEqual(retried.revision, first.revision);
+  assert.notEqual(retried.resetId, first.resetId);
+  h.attempts = 1;
+  assert.deepEqual(await h.call(), retried);
+});
+
+test('a late Classic reset marker still identifies its retired plays after a Standard reset', async () => {
+  const { resetStandardTrackerData } = await import('../../js/track-finish.js');
+  let game = { ...fixture, liveResetAt: 5000, liveResetEventId: 'a' };
+  const marker = (id, timestamp) => ({
+    id, created: [timestamp / 1000, 0],
+    data: { type: 'reset', createdAt: timestamp, period: 'Q1', homeScore: 0, awayScore: 0, gameClockMs: 0 }
+  });
+  const play = (id, epoch, timestamp, created) => ({
+    id, created, data: { type: 'stat', createdAt: timestamp, playerId: 'p', statKey: 'foul', value: 1,
+      liveStatsVersion: 1, liveStatsEpoch: 'id:' + epoch }
+  });
+  const late = marker('a', 6000);
+  const retired = play('old', 'a', 5500, [5, 500000000]);
+  const check = (rows) => resolveHistory(game, resolve(game), rows, [], [11, 0]);
+  assert.equal(check([late, retired]).activity, true);
+  await resetStandardTrackerData({
+    teamId: 'team', gameId: 'game', expectedEpoch: 'id:a', resetEventId: 'b', resetAt: 9000,
+    doc: () => 'game', collection: () => 'book', getDocs: async () => ({ docs: [] }),
+    runTransaction: (_db, cb) => cb({
+      get: async () => ({ data: () => game }),
+      update: (_ref, patch) => { game = { ...game, ...patch }; }
+    })
+  });
+  for (const a of [late, marker('a', 4900)]) {
+    assert.deepEqual(check([a, retired]), { activity: false, priorEpoch: 'id:b' });
+    assert.deepEqual(check([a, retired, play('new', 'b', 9500, [9, 500000000])]),
+      { activity: true, priorEpoch: 'id:b' });
+  }
+  assert.equal(check([marker('older', 3000), late, retired]).activity, false);
+  for (const rows of [
+    [late, retired, marker('intervening', 5750)],
+    [late, retired, marker('tied', 5500)],
+    [late, retired, marker('tied', 6000)],
+    [late, { ...retired, created: [9, 0] }],
+    [late, play('wrong', 'b', 5500, [5, 0])],
+    [late, marker('older', 3000), retired, play('backwards', 'older', 5700, [5, 800000000])],
+    [late, marker('older', 3000), retired, play('same-millisecond', 'older', 5500, [5, 500000000])]
+  ]) assert.throws(() => check(rows), { code: 'failed-precondition' });
+});
+
+test('mutable logs require a Classic type, compatible sport and timestamp before the read', async () => {
+  const { buildTrackerEventDocument } = await import('../../apps/app/src/lib/statTrackingEvent.ts');
+  const check = (sport, data) => resolveHistory({}, resolve({ sport }), [], [{ book: 'events', id: 'finish-log-000001', data }], [11, 0]);
+  const event = { timestamp: 1000, text: 'Log', gameTime: '0:00', period: 'Set 1', playerId: null,
+    statKey: null, value: null, isOpponent: false, createdBy: 'uid' };
+  assert.equal(check('basketball', event).activity, true); // Legacy untyped event.
+  assert.equal(check('basketball', { ...event, type: 'game_log' }).activity, true);
+  assert.equal(check('volleyball', { ...event, type: 'volleyball' }).activity, true);
+  for (const type of ['baseball', 'football_play', 'football_score', 'unrecognized', 'volleyball']) {
+    assert.throws(() => check('basketball', { ...event, type }), { code: 'failed-precondition' });
+  }
+  for (const timestamp of [1000, 10999, 11000, 12000]) {
+    const foul = buildTrackerEventDocument({ text: 'Foul', timestamp, undoData: { type: 'foul' } }, { uid: 'uid' });
+    if (timestamp < 11000) assert.equal(check('basketball', foul).activity, true);
+    else assert.throws(() => check('basketball', foul), { code: 'failed-precondition' });
+  }
+});
+
+test('volleyball broadcasts match the producer for both servers, current and retired', async () => {
+  const { applyVolleyballServeOutcome } = await import('../../js/live-scorekeeping-volleyball.js');
+  const game = { sport: 'volleyball' };
+  const reset = { ...game, liveResetAt: 5000 };
+  const check = (game, data) => resolveHistory(game, resolve(game),
+    [{ id: 'play', created: [1, 0], data: { ...data, type: 'volleyball', createdAt: 1000, gameClockMs: 0 } }], [], [11, 0]);
+  for (const servingTeam of ['home', 'away']) {
+    for (const outcome of ['ace', ...['_', '-', ' '].flatMap(s => ['service'+s+'error', 'home'+s+'point', 'away'+s+'point'])]) {
+      for (const homeScore of [0, 1, 9, 15]) {
+        for (const awayScore of [0, 1, 8, 20]) {
+          const play = applyVolleyballServeOutcome({ servingTeam, homeScore, awayScore }, outcome);
+          assert.equal(check(game, play).activity, true);
+          assert.equal(check(reset, play).activity, false);
+        }
+      }
+    }
+  }
+  assert.throws(() => applyVolleyballServeOutcome({}, 'unknown'), /Unknown volleyball outcome/);
+  const ace = applyVolleyballServeOutcome({}, 'ace');
+  const error = applyVolleyballServeOutcome({ servingTeam: 'away' }, 'service error');
+  const away = applyVolleyballServeOutcome({ awayScore: 1 }, 'away-point');
+  for (const bad of [
+    { ...ace, outcome: 'unknown' }, { ...ace, pointWinner: 'away' }, { ...ace, sideOut: true },
+    { ...ace, homeScore: 0 }, { ...error, sideOut: false }, { ...away, outcome: 'home_point' }
+  ]) {
+    for (const fixture of [game, reset]) assert.throws(() => check(fixture, bad), { code: 'failed-precondition' });
+  }
+  assert.throws(() => check({ sport: 'basketball' }, ace), { code: 'failed-precondition' });
+  for (const type of ['baseball', 'football_play', 'football_score']) {
+    assert.throws(() => resolveHistory(reset, resolve(reset),
+      [{ id: 'unsupported', created: [1, 0], data: { ...ace, type, createdAt: 1000, gameClockMs: 0 } }], [], [11, 0]),
+    { code: 'failed-precondition' });
+  }
 });

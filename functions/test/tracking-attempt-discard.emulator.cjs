@@ -238,7 +238,44 @@ async function run() {
       await erase(row);
     }
 
+    const catalog = team.collection('statTrackerConfigs');
+    const a = await create(catalog.doc('a'), { name: 'A', baseType: 'soccer', columns: ['GOALS'], periods: ['H1', 'H2'] });
+    const b = await create(catalog.doc('b'), { name: 'B', baseType: 'soccer', columns: ['GOALS'], periods: ['First', 'Next'] });
+    await game.set({ ...base, sport: 'soccer', statTrackerConfigId: b.id, period: 'First' });
+    await unchanged(() => empty(owner));
+    await b.update({ id: null });
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await b.update({ id: FieldValue.delete() });
+    await unchanged(() => empty(owner));
+    await clear([a, b]);
+
+    const logs = game.collection('events');
+    const finishLog = { text: 'Point', gameTime: '0:00', period: 'Set 1', timestamp: old, type: 'volleyball',
+      playerId: null, statKey: null, value: null, isOpponent: false, createdBy: owner.uid };
+    const log = await create(logs.doc('finish-log-000001'), finishLog);
+    await game.set({ ...base, sport: 'basketball' });
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await game.set({ ...base, sport: 'volleyball' });
+    await unchanged(() => ready(owner));
+    for (const type of ['baseball', 'football_play', 'football_score']) {
+      await log.update({ type });
+      await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    }
+    await log.set(buildTrackerEventDocument({ text: 'Foul', timestamp: Date.now() + 60000,
+      undoData: { type: 'foul' } }, { uid: owner.uid }));
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await erase(log);
+
     const eventRef = game.collection('liveEvents');
+    const { applyVolleyballServeOutcome } = await import('../../js/live-scorekeeping-volleyball.js');
+    const point = await create(eventRef.doc('point'), { ...applyVolleyballServeOutcome({}, 'ace'),
+      type: 'volleyball', createdAt: old, gameClockMs: 0 });
+    await unchanged(() => ready(owner));
+    await point.update({ sideOut: true });
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await point.update({ sideOut: false });
+    await unchanged(() => ready(owner));
+    await erase(point);
     const liveResetId = 'classic-live-reset';
     await game.set({ ...base, liveResetAt: Timestamp.fromMillis(old), liveResetEventId: liveResetId,
       liveLineup: { onCourt: [], bench: ['b'] } });
@@ -251,7 +288,17 @@ async function run() {
       ...sparse, createdAt: Timestamp.fromMillis(old + 1), liveStatsVersion: 1, liveStatsEpoch: 'id:' + liveResetId
     });
     await unchanged(() => ready(owner, 0, 0, 'id:' + liveResetId));
-    await clear([resetMarker, nextPlay]);
+    const latestEvidenceMs = Math.max((await resetMarker.get()).createTime.toMillis(),
+      (await nextPlay.get()).createTime.toMillis());
+    const secondReset = Math.floor(latestEvidenceMs) + 1;
+    if (Date.now() <= secondReset) await new Promise((resolve) => setTimeout(resolve, secondReset - Date.now() + 2));
+    await game.set({ ...base, liveResetAt: secondReset, liveResetEventId: 'standard-reset' });
+    await unchanged(() => empty(owner));
+    const current = await create(eventRef.doc('after-standard-reset'), {
+      ...sparse, createdAt: FieldValue.serverTimestamp(), liveStatsVersion: 1, liveStatsEpoch: 'id:standard-reset'
+    });
+    await unchanged(() => ready(owner, 0, 0, 'id:standard-reset'));
+    await clear([resetMarker, nextPlay, current]);
 
     const retired = await create(eventRef.doc('retired'), { ...sparse, createdAt: Timestamp.fromMillis(old) });
     const resetAt = Timestamp.fromMillis(Date.now() - 1000);
