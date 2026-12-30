@@ -31,18 +31,33 @@
         </section>
     </main>
     <script>
-        const token = location.hash.slice(1);
         const title = document.querySelector('h1');
         const statusText = document.querySelector('#status');
         const button = document.querySelector('button');
         const contact = document.querySelector('a');
-        if (/^[\w-]{43}$/.test(token)) {
-            title.textContent = 'Stop marketing emails?';
-            statusText.textContent = 'This stops ALL PLAYS promotions and season reviews for this email address across all teams. Your team and account notifications will stay the same.';
-            button.hidden = false;
-            contact.hidden = true;
+        let currentLink;
+        function resetConfirmation() {
+            const token = location.hash.slice(1);
+            currentLink = { token };
+            const valid = /^[\w-]{43}$/.test(token);
+            title.textContent = valid ? 'Stop marketing emails?' : 'Email preferences';
+            statusText.textContent = valid
+                ? 'This stops ALL PLAYS promotions and season reviews for this email address across all teams. Your team and account notifications will stay the same.'
+                : 'Open the unsubscribe link from your ALL PLAYS email to continue.';
+            button.textContent = 'Unsubscribe';
+            button.disabled = false;
+            button.hidden = !valid;
+            contact.hidden = valid;
         }
+        window.addEventListener('hashchange', resetConfirmation);
+        resetConfirmation();
+
         button.addEventListener('click', async () => {
+            const link = currentLink;
+            const { token } = link;
+            // The URL can change before its hashchange event is delivered.
+            const isCurrent = () => currentLink === link && location.hash.slice(1) === token;
+            if (!isCurrent() || button.hidden || button.disabled) return;
             button.disabled = true;
             button.textContent = 'Saving…';
             try {
@@ -50,6 +65,7 @@
                     method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(15000),
                     body: new URLSearchParams({ confirm: token })
                 });
+                if (!isCurrent()) return;
                 if (response.status === 204) {
                     title.textContent = 'You’re unsubscribed';
                     statusText.textContent = 'Marketing emails and season reviews have stopped for this address. Your team and account notifications are unchanged.';
@@ -62,6 +78,7 @@
                 button.hidden = true;
                 history.replaceState(null, '', location.pathname);
             } catch {
+                if (!isCurrent()) return;
                 statusText.textContent = 'We couldn’t confirm the change. Please try again or contact us for help.';
                 button.disabled = false;
                 button.textContent = 'Try again';
