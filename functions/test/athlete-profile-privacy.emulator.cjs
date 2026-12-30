@@ -832,12 +832,6 @@ test('Season T2/T4/T6 both SDK writers keep exact snapshots, clips and media acr
       await rejected(make([season], opened, { athlete: headline, ...(summary && { careerSummary: summary }) }),
         denied('invalid-argument'), initial);
     }
-    const timedSeason = { ...b.season, totalTimeMs: null, playingTimeComplete: false, gameClips: [offset] };
-    const timed = await succeeded(make([timedSeason], opened, { careerSummary: {
-      gamesPlayed: 0, totalMinutes: null, playingTimeComplete: false, statTotals: { points: 0 }, statAverages: { points: '0.0' }
-    } }));
-    assert.deepEqual(timed.get('gameClips'), [offset]);
-    assert.equal(timed.get('careerSummary.totalMinutes'), null);
     await assert.rejects(fs.getDocFromServer(fs.doc(guest.firestore, row.path)), { code: 'permission-denied' });
     await records.patch(a.team, { athleteProfilesEnabled: true });
     const add = make([a.season, b.season], await fresh(), { profilePhotoUrl: 'https://example.test/photo', profilePhotoPath: upload.path,
@@ -890,6 +884,13 @@ test('Season T2/T4/T6 both SDK writers keep exact snapshots, clips and media acr
         assert.equal(cleared.get('profilePhotoPath'), null);
       }
     }
+    const timedSeason = { ...b.season, totalTimeMs: null, playingTimeComplete: false, gameClips: [offset] };
+    const timed = await succeeded(make([a.season, timedSeason], await fresh(), {
+      careerSummary: {
+      gamesPlayed: 0, totalMinutes: null, playingTimeComplete: false, statTotals: { points: 0 }, statAverages: { points: '0.0' }
+    } }));
+    assert.deepEqual(timed.get('gameClips'), [offset]);
+    assert.equal(timed.get('careerSummary.totalMinutes'), null);
     assert.equal((await upload.file.getMetadata())[0].generation, upload.generation);
   }
 });
