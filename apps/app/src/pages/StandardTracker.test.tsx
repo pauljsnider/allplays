@@ -4,7 +4,15 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStandardTrackerSessionKey } from '../lib/standardTrackerSession';
+import { setLivePlaysAppUid } from '../lib/livePlaysScope';
 import type { AuthState } from '../lib/types';
+
+const preview = vi.hoisted(() => ({ enabled: false, open: vi.fn() }));
+vi.mock('../lib/launchFeatures', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/launchFeatures')>()),
+  get STANDARD_LIVE_PLAYS_ENABLED() { return preview.enabled; }
+}));
+vi.mock('../lib/adapters/legacyLivePlaysHost', () => ({ openStandardLivePlays: preview.open }));
 
 const scheduleServiceMocks = vi.hoisted(() => ({
   loadHomeScoringPlayers: vi.fn(),
@@ -212,6 +220,8 @@ function installTestLocalStorage() {
 
 describe('StandardTracker', () => {
   beforeEach(() => {
+    preview.enabled = false;
+    setLivePlaysAppUid(null);
     vi.restoreAllMocks();
     vi.clearAllMocks();
     countStatEvents.mockReset().mockResolvedValue(0);
@@ -222,6 +232,42 @@ describe('StandardTracker', () => {
   afterEach(() => {
     cleanup();
     window.localStorage.clear();
+  });
+
+  it('keeps a preview inspect-only before opening, while open, and after Back', async () => {
+    preview.enabled = true;
+    setLivePlaysAppUid(auth.user!.uid);
+    const handle = { reload: vi.fn(), close: vi.fn() };
+    preview.open.mockImplementation(({ scope, emit }) => {
+      emit({ kind: 'unavailable', scope, revision: 1 });
+      return handle;
+    });
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ livePlaysSportHint: 'volleyball', livePlaysManagerHint: true })]
+    });
+    renderTracker();
+    const launch = await screen.findByRole('button', { name: 'Live plays' });
+    const buttons = screen.getAllByRole('button', { name: /add one|Undo last/ });
+    expect(buttons.length).toBeGreaterThan(2);
+    for (const button of buttons) expect(button).toBeDisabled();
+    fireEvent.click(launch);
+    expect(screen.getByRole('heading', { name: 'Live plays' })).toHaveFocus();
+    expect(screen.getByText('Live situation unavailable.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /add one/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(handle.reload).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to stats' }));
+    expect(handle.close).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Live plays' })).toHaveFocus();
+    expect(screen.getByText('Stats are read-only. Return to Game hub.')).toBeVisible();
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(statTrackingMocks.getLastService().recordEvent).not.toHaveBeenCalled();
+    expect(statTrackingMocks.getLastService().undoLastEvent).not.toHaveBeenCalled();
+    expect(window.localStorage.setItem).not.toHaveBeenCalled();
+    expect(countStatEvents).toHaveBeenCalledTimes(1);
   });
 
   function configurePhotoFixtures() {

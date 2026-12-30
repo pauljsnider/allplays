@@ -1,3 +1,4 @@
+import { projectVolleyballView } from '../../apps/app/src/lib/adapters/liveVolleyballView';
 import { browserSpecifier } from '../helpers/browser-release.js';
 import { readFileSync } from 'node:fs';
 import {
@@ -701,6 +702,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                                 expect(data).toEqual(expectedData);
                                 expect(data.rows.map(row => row.id)).toEqual(ids(watched.page).reverse());
                                 expect(data.rows.every(row => row.origin === 'unproven' && !('description' in row))).toBe(true);
+                                if (data.rows.some(row => row.type.value === 'reset') && exact.game.data().liveHasData === true) {
+                                    expect(projectVolleyballView(reader.state().evidence, () => ({ effectiveClockMs: 0 }))).toBeNull();
+                                }
                                 return data.rows;
                             }
 

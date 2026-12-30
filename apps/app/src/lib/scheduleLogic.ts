@@ -144,6 +144,8 @@ export type ParentScheduleEvent = {
   id: string;
   teamId: string;
   teamName: string;
+  livePlaysSportHint?: string;
+  livePlaysManagerHint?: boolean;
   sport?: string | null;
   teamNotificationEmail?: string | null;
   type: ScheduleEventType;

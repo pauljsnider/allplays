@@ -262,6 +262,8 @@ async function mockScheduleModules(page, options = {}) {
                         isDbGame: overrides.isDbGame !== false,
                         isCancelled: false,
                         canUpdateScore: overrides.canUpdateScore !== false,
+                        livePlaysManagerHint: ${JSON.stringify(options.livePlaysPreview === true)},
+                        livePlaysSportHint: ${JSON.stringify(options.livePlaysPreview ? 'volleyball' : null)},
                         statTrackerConfigId: overrides.statTrackerConfigId ?? ${JSON.stringify(gameStatTrackerConfigId)},
                         trackingEngine: overrides.trackingEngine ?? ${JSON.stringify(gameTrackingEngine)},
                         status: overrides.status || 'scheduled',
@@ -520,6 +522,7 @@ async function mockScheduleModules(page, options = {}) {
 
                 export async function loadHomeScoringPlayers(teamId = 'team-1', gameId = 'game-1') {
                     window.__scheduleCalls.trackerRosters = (window.__scheduleCalls.trackerRosters || []).concat({ teamId, gameId });
+                    if (${JSON.stringify(options.livePlaysPreview === true)}) return [];
                     return [
                         { id: 'player-1', name: 'Pat', number: '7', points: 12, fouls: 0, stats: { goals: 1, shots: 2 } },
                         { id: 'player-2', name: 'Sam', number: '8', points: 4, fouls: 0, stats: { goals: 0, shots: 1 } }
@@ -2961,5 +2964,73 @@ for (const width of [390, 1280]) {
         await expect(final).toBeVisible();
         await select('upcoming-games', 'Upcoming Games');
         await expect(final).toBeHidden();
+    });
+}
+
+
+for (const width of [320, 1280]) {
+    test(`Standard live plays preview handles empty, reconnect and scope loss at ${width}px`, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 844 });
+        const url = appUrl(baseURL, '/schedule/team-1/game-1/track');
+        const errors = captureUnexpectedPageErrors(page);
+        await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.fallback() : route.abort());
+        await mockScheduleModules(page, { isCoach: true, livePlaysPreview: true });
+        await page.route(/\/src\/lib\/launchFeatures\.ts(\?.*)?$/, route => {
+            const original = new URL(route.request().url());
+            if (original.searchParams.has('preview-original')) return route.fallback();
+            original.searchParams.set('preview-original', '1');
+            return route.fulfill({ contentType: 'application/javascript', body: `
+                export * from ${JSON.stringify(original.pathname + original.search)};
+                export const STANDARD_LIVE_PLAYS_ENABLED = true;
+            ` });
+        });
+        await page.route(/\/src\/lib\/adapters\/legacyLivePlaysHost\.ts(\?.*)?$/, route => route.fulfill({
+            contentType: 'application/javascript',
+            body: `
+                import { setLivePlaysAppUid } from '/src/lib/livePlaysScope.ts';
+                setLivePlaysAppUid('user-1');
+                export function openStandardLivePlays({ scope, emit, subscribeScopeLoss }) {
+                    let revision = 0;
+                    const publish = kind => emit({ scope, revision: ++revision, kind, evidence: { expiresAt: Date.now() + 5000 } });
+                    const close = subscribeScopeLoss(() => publish('unavailable'));
+                    window.retirePreview = () => setLivePlaysAppUid(null);
+                    publish('unavailable');
+                    return { reload() { publish('evidence'); }, close };
+                }
+            `
+        }));
+        const label = '<img src=x>' + 'long-set-label-'.repeat(14);
+        await page.route(/\/src\/lib\/adapters\/liveVolleyballView\.ts(\?.*)?$/, route => route.fulfill({
+            contentType: 'application/javascript',
+            body: `export function projectVolleyballView() {
+                return { home: 0, away: 0, yourTeam: 'Away', set: ${JSON.stringify(label)}, serve: 'Away', plays: [] };
+            }`
+        }));
+        await page.goto(url, { waitUntil: 'domcontentloaded' });
+        const launch = page.getByRole('button', { name: 'Live plays' });
+        await waitForScheduleRoute(page, launch);
+        await expect(page.getByText('No active roster players found.')).toBeVisible();
+        await launch.press('Enter');
+        const heading = page.getByRole('heading', { name: 'Live plays' });
+        await expect(heading).toBeFocused();
+        await expect(page.getByText('Live situation unavailable.')).toBeVisible();
+        const reload = page.getByRole('button', { name: 'Reload' });
+        expect(await reload.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+        await reload.click();
+        await expect(page.getByText('No plays yet.')).toBeVisible();
+        await expect(page.getByText(label, { exact: false })).toBeVisible();
+        expect(await page.locator('img[src="x"]').count()).toBe(0);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        await page.getByRole('button', { name: 'Back to stats' }).click();
+        await expect(launch).toBeFocused();
+        await expect(page.getByText('Stats are read-only. Return to Game hub.')).toBeVisible();
+        await launch.click();
+        await reload.click();
+        await page.evaluate(() => window.retirePreview());
+        await expect(page.getByText('No plays yet.')).toHaveCount(0);
+        await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+        await page.getByRole('link', { name: 'Game hub' }).click();
+        await expect(page).toHaveURL(/#\/schedule\/team-1\/game-1\?section=game$/);
+        expect(errors).toEqual([]);
     });
 }

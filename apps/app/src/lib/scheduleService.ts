@@ -1,3 +1,5 @@
+import { STANDARD_LIVE_PLAYS_ENABLED } from './launchFeatures';
+import { livePlaysCandidateHints } from './adapters/legacyLivePlaysEvidence';
 import { isLegacyTrackingEngine } from './trackingEngine';
 import { countUpcomingTeamScheduleEvents } from './teamUpcomingCount';
 import { readParentTeam, verifiedParentDocument } from './adapters/parentAccessDb';
@@ -4641,6 +4643,8 @@ function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
 function createScheduleEvent(input: {
   teamId: string;
   teamName: string;
+  livePlaysSportHint?: string;
+  livePlaysManagerHint?: boolean;
   sport?: string | null;
   teamNotificationEmail?: string | null;
   child: ParentScheduleChild;
@@ -4739,6 +4743,10 @@ function createScheduleEvent(input: {
     teamId: input.teamId,
     teamName: input.teamName || input.child.teamName || input.teamId,
     sport: compactString(input.sport) || null,
+    ...(STANDARD_LIVE_PLAYS_ENABLED ? {
+      livePlaysSportHint: input.livePlaysSportHint,
+      livePlaysManagerHint: input.livePlaysManagerHint
+    } : {}),
     teamNotificationEmail: compactString(input.teamNotificationEmail) || null,
     type: input.type,
     date: input.date,
@@ -5059,6 +5067,7 @@ async function buildTeamSchedule(
           practiceFeedItems: Array.isArray(game.practiceFeedItems) ? game.practiceFeedItems : [],
           isSharedGame: game.isSharedGame === true,
           canUpdateScore: type === 'game' && hasScorekeepingTeamAccess(user, teamWithId, game, null),
+          ...(STANDARD_LIVE_PLAYS_ENABLED ? livePlaysCandidateHints(user, teamWithId, game, date) : {}),
           isHome: game.isHome ?? null,
           kitColor: game.kitColor || null,
           arrivalTime: game.arrivalTime || null,
@@ -5382,6 +5391,7 @@ async function buildTargetedTeamScheduleEvent(
     rawReplayLifecycle: game.rawReplayLifecycle,
     isSharedGame: game.isSharedGame === true,
     canUpdateScore: type === 'game' && hasScorekeepingTeamAccess(user, teamWithId, game, null),
+    ...(STANDARD_LIVE_PLAYS_ENABLED ? livePlaysCandidateHints(user, teamWithId, game, date) : {}),
     isHome: game.isHome ?? null,
     kitColor: game.kitColor || null,
     arrivalTime: game.arrivalTime || null,

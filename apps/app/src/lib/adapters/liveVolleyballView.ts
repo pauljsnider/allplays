@@ -1,0 +1,130 @@
+import { getTeamScorePair } from '@legacy/season-record.js';
+import { normalizeLiveEventScores } from '@legacy/live-event-score-orientation.js';
+import { getLivePlaysDisplayContext, type finishLegacyLivePlays } from './legacyLivePlaysEvidence';
+
+type Evidence = NonNullable<ReturnType<typeof finishLegacyLivePlays>>;
+type Game = Evidence['game'];
+type Time = Extract<Game['liveResetAt'], { kind: 'value' }>['value'];
+const value = <T>(tag: { kind: string; value?: T }) => tag.kind === 'value' ? tag.value : undefined;
+const bad = (tag: { kind: string }) => ['invalid', 'unknown'].includes(tag.kind);
+const ms = (time: Time) => 'epochMs' in time ? time.epochMs : time.seconds * 1000 + time.nanoseconds / 1e6;
+const precise = (time: Time): bigint => 'epochMs' in time
+  ? BigInt(Math.trunc(time.epochMs)) * 1_000_000n + BigInt(Math.round((time.epochMs % 1) * 1e6))
+  : BigInt(time.seconds) * 1_000_000_000n + BigInt(time.nanoseconds);
+const pairEqual = (a: readonly number[], b: readonly number[]) => a[0] === b[0] && a[1] === b[1];
+
+export function projectVolleyballView(
+  { baseline, game, rows, complete }: Evidence,
+  clock: (game: Record<string, unknown>) => { effectiveClockMs: number }
+) {
+  const context = getLivePlaysDisplayContext(baseline);
+  if (!context || Object.values(game).some((field) => typeof field === 'object' && 'kind' in field && bad(field))) return null;
+  const { labels, live, scheduled, untouched: pending } = context;
+  const resetId = value(game.liveResetEventId), resetAt = value(game.liveResetAt);
+  const epoch = value(game.computedEpoch);
+  const reset = resetId !== undefined || resetAt !== undefined;
+  const ownEpoch = value(game.liveStatsEpoch);
+  if (ownEpoch !== undefined && ownEpoch !== epoch) return null;
+  if (reset) {
+    const markers = rows.filter((row) => value(row.type) === 'reset');
+    const marker = resetId
+      ? markers.find((row) => row.id === resetId)
+      : markers.find((row) => resetAt && precise(row.createdAt) === precise(resetAt));
+    if (!complete || !marker || bad(marker.eventId) ||
+      (value(marker.eventId) !== undefined && value(marker.eventId) !== marker.id) ||
+      (resetAt && precise(marker.createdAt) > precise(resetAt)) ||
+      (value(marker.liveStatsEpoch) !== undefined && value(marker.liveStatsEpoch) !== epoch) ||
+      rows.some((row) => row !== marker && precise(row.createdAt) >= precise(marker.createdAt))) return null;
+    rows = [];
+  }
+  const home = value(game.homeScore), away = value(game.awayScore);
+  const savedClock = value(game.liveClockMs) ?? value(game.gameClockMs);
+  const running = value(game.liveClockRunning);
+  const updated = value(game.liveClockUpdatedAt) ?? value(game.clockUpdatedAt);
+  const start = value(game.liveStartedAt);
+  const untouched = complete && pending && !reset && !rows.length && !start && !updated && !value(game.liveHasData)
+    && !running && savedClock === undefined && !value(game.scoreUpdatedAt);
+  const zero = home === 0 && away === 0;
+  const cleanReset = reset && scheduled && zero && value(game.liveHasData) === false && running === false && savedClock === 0;
+  if ((reset && !cleanReset) || (!reset && (!complete && !rows.length)) ||
+    ((home === undefined || away === undefined) &&
+      !(untouched && game.homeScore.kind === 'missing' && game.awayScore.kind === 'missing'))) return null;
+
+  const isHome = value(game.isHome) !== false;
+  const orientation = {
+    isHome, scoreOrientation: value(game.scoreOrientation), liveHasData: value(game.liveHasData),
+    ...(game.opponentStatsPresent ? { opponentStats: null } : {}),
+    ...(start ? { liveStartedAt: ms(start) } : {})
+  };
+  const score = (pair: { homeScore: number; awayScore: number }) => {
+    const { teamScore, opponentScore } = getTeamScorePair({ ...orientation, ...pair });
+    return isHome ? [teamScore, opponentScore] : [opponentScore, teamScore];
+  };
+  const scores = score({ homeScore: home ?? 0, awayScore: away ?? 0 });
+  const side = (name: 'home' | 'away') => (name === 'home') === isHome ? 'Home' : 'Away';
+  let latest: number[] | undefined;
+  let latestRally: number[] | undefined;
+  let lastSet: number | undefined;
+  let lastServe: 'home' | 'away' | undefined;
+  let previous: Evidence['rows'][number] | undefined;
+  let startOnly = complete && live && zero;
+  let hasStart = !!start;
+  const plays: { id: string; label: string }[] = [];
+  for (const row of rows) {
+    if (Object.values(row).some((field) => typeof field === 'object' && 'kind' in field && bad(field))) return null;
+    const type = value(row.type);
+    if (!type || type === 'reset' || value(row.liveResetAt) || value(row.liveResetEventId) ||
+      (value(row.liveStatsEpoch) !== undefined && value(row.liveStatsEpoch) !== epoch)) return null;
+    const set = value(row.period), serve = value(row.servingTeam), winner = value(row.pointWinner), outcome = value(row.outcome);
+    const h = value(row.homeScore), a = value(row.awayScore);
+    if ((h === undefined || a === undefined) &&
+      (type === 'volleyball' || type === 'undo' || row.homeScore.kind !== 'missing' || row.awayScore.kind !== 'missing')) return null;
+    const pair = h === undefined || a === undefined ? undefined : score(normalizeLiveEventScores(orientation, {
+      id: row.id, eventId: value(row.eventId), source: value(row.source), scoreOrientation: value(row.scoreOrientation),
+      homeScore: h, awayScore: a
+    }));
+    if (previous && precise(previous.createdAt) === precise(row.createdAt) &&
+      [row.type, row.period, row.servingTeam, row.homeScore, row.awayScore, row.scoreOrientation, row.pointWinner, row.outcome]
+        .some((tag, i) => JSON.stringify(tag) !== JSON.stringify([
+          previous!.type, previous!.period, previous!.servingTeam, previous!.homeScore, previous!.awayScore,
+          previous!.scoreOrientation, previous!.pointWinner, previous!.outcome
+        ][i]))) return null;
+    if (type === 'volleyball') {
+      const sideOut = value(row.sideOut);
+      if (!winner || !outcome || !serve || !pair || serve !== winner ||
+        (outcome === 'ace' && sideOut === true) || (outcome === 'service_error' && sideOut === false) ||
+        (outcome.endsWith('_point') && outcome !== `${winner}_point`)) return null;
+      if (latest && (set === undefined || lastSet === set)) {
+        const win = side(winner) === 'Home' ? 0 : 1;
+        if (pair[win] !== latest[win] + 1 || pair[1 - win] !== latest[1 - win]) return null;
+      }
+    }
+    if (type === 'clock_start' && pair && pairEqual(pair, [0, 0]) && value(row.gameClockMs) === 0) hasStart = true;
+    else startOnly = false;
+    if (pair) latest = pair;
+    if (pair && (type === 'volleyball' || (type === 'undo' && value(row.sport) === 'volleyball'))) latestRally = pair;
+    lastSet = set ?? lastSet;
+    lastServe = serve ?? lastServe;
+    previous = row;
+    const label = type === 'volleyball' && winner
+      ? outcome === 'service_error' ? `${side(winner === 'home' ? 'away' : 'home')} service error · point to ${side(winner)}`
+        : `${side(winner)} ${outcome === 'ace' ? 'ace' : 'point'}`
+      : type === 'period_change' ? 'Set changed' : type === 'undo' ? 'Correction' : 'Game activity';
+    plays.push({ id: row.id, label });
+  }
+  if ((latest && !pairEqual(latest, scores)) || (latestRally && !pairEqual(latestRally, scores))) return null;
+  if (!rows.length && !untouched && !cleanReset && !(startOnly && hasStart)) return null;
+  const seed = untouched || cleanReset || (startOnly && hasStart);
+  const gameSet = value(game.liveClockPeriod) ?? value(game.period);
+  const gameServe = value(game.servingTeam);
+  if ((gameSet !== undefined && lastSet !== undefined && gameSet !== lastSet) ||
+    (gameServe !== undefined && lastServe !== undefined && gameServe !== lastServe)) return null;
+  const set = gameSet ?? lastSet ?? (seed ? 0 : undefined);
+  const serve = gameServe ?? lastServe ?? (seed ? 'home' : undefined);
+  if (set === undefined || !labels[set] || !serve || (running && (!updated || savedClock === undefined))) return null;
+  const elapsed = savedClock === undefined ? undefined : clock({
+    liveClockMs: savedClock, liveClockRunning: running,
+    liveClockUpdatedAt: updated ? new Date(ms(updated)) : undefined
+  }).effectiveClockMs;
+  return { home: scores[0], away: scores[1], yourTeam: side('home'), set: labels[set], serve: side(serve), elapsed, plays };
+}

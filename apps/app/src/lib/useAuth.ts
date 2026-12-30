@@ -1,3 +1,5 @@
+import { STANDARD_LIVE_PLAYS_ENABLED } from './launchFeatures';
+import { setLivePlaysAppUid } from './livePlaysScope';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AuthState, AuthUser, ParentLinkStatus, ProfileHydrationStatus } from './types';
 import { clearAuthBootstrapHint, writeAuthBootstrapHint } from './authBootstrapHint';
@@ -49,6 +51,7 @@ export function useAuth(): AuthState {
   const hydratedUid = useRef<string | null>(null);
 
   const clearHydratedUser = useCallback(() => {
+    if (STANDARD_LIVE_PLAYS_ENABLED) setLivePlaysAppUid(null);
     hydratedUid.current = null;
     setUser(null);
     setProfile(null);
@@ -58,6 +61,7 @@ export function useAuth(): AuthState {
   }, []);
 
   const applyHydratedUser = useCallback((hydrated: HydratedAuthUser) => {
+    if (STANDARD_LIVE_PLAYS_ENABLED) setLivePlaysAppUid(hydrated.user.uid);
     hydratedUid.current = hydrated.user.uid;
     setUser(hydrated.user);
     setProfile(hydrated.profile);
@@ -146,6 +150,7 @@ export function useAuth(): AuthState {
 
     return () => {
       hydrationGeneration.current += 1;
+      if (STANDARD_LIVE_PLAYS_ENABLED) setLivePlaysAppUid(null);
       unsubscribe();
     };
   }, [applyHydratedUser, clearHydratedUser]);
@@ -153,6 +158,7 @@ export function useAuth(): AuthState {
   const signOutAndClear = useCallback(async () => {
     hydrationGeneration.current += 1;
     setError(null);
+    if (STANDARD_LIVE_PLAYS_ENABLED) setLivePlaysAppUid(null);
     const cleanup = signOut();
     const cacheCleanup = clearPerUserCaches();
     clearHydratedUser();

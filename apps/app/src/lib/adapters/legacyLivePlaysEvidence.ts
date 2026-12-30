@@ -1,3 +1,4 @@
+import type { AuthUser } from '../types';
 import { _getProvider, getApps } from '@legacy/vendor/firebase-app.js';
 import { onAuthStateChanged } from '@legacy/vendor/firebase-auth.js';
 import * as sdk from '@legacy/vendor/firebase-firestore.js';
@@ -163,7 +164,7 @@ function equalAuthority(a: Authority, b: Authority) {
 
 // The scoring helper also permits delegated roles and normalizes more whitespace
 // than the rules. Both checks are required; only token facts may grant email access.
-function canManage({ uid, email, emailVerified }: Session, user: Data, team: Data, game: Data) {
+export function canManageLegacyLivePlays({ uid, email, emailVerified }: Session, user: Data, team: Data, game: Data) {
   const tokenEmail = emailVerified && email ? email : '';
   const isAdmin = user.isAdmin === true;
   if (!hasScorekeepingTeamAccess({ uid, email: tokenEmail, isAdmin }, team, game, null)) return false;
@@ -231,16 +232,8 @@ function authorityPaths({ uid, teamId, gameId, configId }: Scope) {
   return { user: `users/${uid}`, team, game: `${team}/games/${gameId}`, config: `${team}/statTrackerConfigs/${configId}` };
 }
 
-function validateAuthority(attempt: Attempt, original: Authority, now: number) {
-  const { db, scope, session } = attempt;
-  const { uid, teamId, gameId, configId } = scope;
-  const paths = authorityPaths(scope);
-  const user = readDoc(original.user, sdk.doc(db, paths.user), true, { id: uid, uid });
-  const team = readDoc(original.team, sdk.doc(db, paths.team), false, { id: teamId, teamId });
-  const game = readDoc(original.game, sdk.doc(db, paths.game), false, { id: gameId, gameId, teamId });
-  const config = readDoc(original.config, sdk.doc(db, paths.config), false, { id: configId, configId, teamId });
-  requireEvidence(game.statTrackerConfigId === configId && canManage(session, user, team, game));
-  requireEvidence(
+export function isLegacyLivePlaysGame(game: Data, gameId: string) {
+  return (
     (!own(game, 'type') || game.type === 'game') &&
       !/^(ics-|shared_|sharedh_|shared::)|__\d{4}-\d\d-\d\d$/.test(gameId) &&
       game.isDbGame !== false &&
@@ -253,6 +246,18 @@ function validateAuthority(attempt: Attempt, original: Authority, now: number) {
       isLegacyTrackingEngine(game.trackingEngine) &&
       ![game.status, game.liveStatus].some((s) => typeof s === 'string' && closed.includes(s.trim().toLowerCase()))
   );
+}
+
+function validateAuthority(attempt: Attempt, original: Authority, now: number) {
+  const { db, scope, session } = attempt;
+  const { uid, teamId, gameId, configId } = scope;
+  const paths = authorityPaths(scope);
+  const user = readDoc(original.user, sdk.doc(db, paths.user), true, { id: uid, uid });
+  const team = readDoc(original.team, sdk.doc(db, paths.team), false, { id: teamId, teamId });
+  const game = readDoc(original.game, sdk.doc(db, paths.game), false, { id: gameId, gameId, teamId });
+  const config = readDoc(original.config, sdk.doc(db, paths.config), false, { id: configId, configId, teamId });
+  requireEvidence(game.statTrackerConfigId === configId && canManageLegacyLivePlays(session, user, team, game));
+  requireEvidence(isLegacyLivePlaysGame(game, gameId));
   const start = epochMs(game.date);
   requireEvidence(
     start !== undefined &&
@@ -495,4 +500,37 @@ export function sameLegacyLivePlaysBaseline(first: object | null | undefined, se
   } catch {
     return false;
   }
+}
+
+export function getLivePlaysDisplayContext(baseline: object) {
+  const attempt = baselines.get(baseline);
+  if (!attempt) return null;
+  const { game, team, config } = Object.fromEntries(
+    ['game', 'team', 'config'].map((key) => [key, (attempt.originals[key as keyof Authority] as Snapshot).data() as Data])
+  );
+  const periods = config.periods || game.periods;
+  if (periods != null && (!Array.isArray(periods) || periods.some((row) => {
+    const label = map(row) ? row.label : row;
+    return typeof label !== 'string' || !label.trim();
+  }))) return null;
+  const labels = (getSportPeriodLabels({ game, team, config }) as string[]).slice(0, 5);
+  if (!labels.length || new Set(labels).size !== labels.length) return null;
+  return { labels, live: game.liveStatus === 'live', scheduled: game.liveStatus === 'scheduled',
+    untouched: [game.status, game.liveStatus].every((status) => status == null || status === 'scheduled') };
+}
+export function livePlaysCandidateHints(
+  user: AuthUser | null, team: Record<string, unknown>,
+  game: { id: string; livePlaysSportHint?: string; livePlaysBlocked?: boolean; status?: string | null; liveStatus?: string | null }, date: Date
+) {
+  return {
+    livePlaysSportHint: game.livePlaysSportHint || (team.sport ? String(team.sport) : undefined),
+    livePlaysManagerHint: !!user && Number.isFinite(date.getTime()) &&
+      !game.livePlaysBlocked && isLegacyLivePlaysGame(game, game.id) && !getLiveScoreBlockReason({ ...game, date }, Date.now()) &&
+      canManageLegacyLivePlays({ uid: user.uid, email: user.email, emailVerified: user.emailVerified === true },
+        { isAdmin: user.isAdmin }, team, game)
+  };
+}
+
+export function isLivePlaysCandidate(sportHint: string | undefined, config: { baseType?: string | null }) {
+  return isVolleyballSport(resolveLiveSport({ game: { sport: sportHint }, config }));
 }

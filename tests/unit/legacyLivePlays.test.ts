@@ -683,7 +683,10 @@ it.skipIf(process.env.LIVE_PLAYS_AUTH_SMOKE !== '1')('confirms and retires a rea
     const binding = bindOwner(db, auth);
     cleanup = binding.restore;
     vi.doMock('../../apps/app/src/lib/firebaseAuthRuntime', () => ({ ...authSdk, auth }));
-    const packet = await import('../../apps/app/src/lib/authService');
+    vi.doMock('@legacy/firebase.js', () => binding.bindings);
+    const { openStandardLivePlays } = await import('../../apps/app/src/lib/adapters/legacyLivePlaysHost');
+    const { isLivePlaysCandidate, livePlaysCandidateHints } = await import('../../apps/app/src/lib/adapters/legacyLivePlaysEvidence');
+    expect(isLivePlaysCandidate('volleyball', { baseType: 'basketball' })).toBe(true);
     async function create(path: string, fields: Record<string, unknown>) {
       await env.withSecurityRulesDisabled(async (ctx) => {
         const store = ctx.firestore();
@@ -699,13 +702,15 @@ it.skipIf(process.env.LIVE_PLAYS_AUTH_SMOKE !== '1')('confirms and retires a rea
     await create(config, {});
     await create(game, { sport: 'volleyball', date: Date.now(), statTrackerConfigId: configId, liveStatus: 'live' });
 
+    const candidate = livePlaysCandidateHints(
+      { uid, email, emailVerified: user.emailVerified, displayName: '', roles: [] },
+      { ownerId: uid, sport: 'basketball' }, { id: gameId, livePlaysSportHint: 'volleyball' }, new Date()
+    );
+    expect(candidate).toEqual({ livePlaysManagerHint: true, livePlaysSportHint: 'volleyball' });
     let loss = () => {};
     const states: LegacyLivePlaysState[] = [];
-    reader = openLegacyLivePlays({
+    reader = openStandardLivePlays({
       scope: { uid, teamId, gameId, configId },
-      getBindings: () => binding.bindings,
-      capturePacketSession: packet.capturePacketSession,
-      assertPacketSession: packet.assertPacketSession,
       isCurrent: () => true,
       subscribeScopeLoss(notify) { loss = notify; return () => {}; },
       emit: state => states.push(state)
@@ -729,6 +734,7 @@ it.skipIf(process.env.LIVE_PLAYS_AUTH_SMOKE !== '1')('confirms and retires a rea
   } finally {
     reader?.close();
     cleanup?.();
+    vi.doUnmock('@legacy/firebase.js');
     vi.doUnmock('../../apps/app/src/lib/firebaseAuthRuntime');
     try {
       if (!auth.currentUser) await authSdk.signInWithEmailAndPassword(auth, email, password).catch(() => {});

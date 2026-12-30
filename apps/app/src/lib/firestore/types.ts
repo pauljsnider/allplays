@@ -166,6 +166,8 @@ export type ScheduleEventFirestoreRecord = {
   diamondProjectionComplete?: boolean;
   diamondProjectionRevision?: number | null;
   diamondProjectionCheckpointHash?: string | null;
+  livePlaysSportHint?: string;
+  livePlaysBlocked?: boolean;
   statTrackerConfigId?: string | null;
   diamondStatConfigSnapshotHash?: string | null;
   diamondProjectionHash?: string | null;
