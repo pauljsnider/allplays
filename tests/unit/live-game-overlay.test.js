@@ -295,7 +295,7 @@ describe('live game overlay page', () => {
         expect(source).toContain(`import('./live-game-state.js?v=${releaseVersion('js/live-game-state.js')}')`);
         expect(source).toContain('stateTools.applyResetEventState');
         expect(source).toContain('reconcileOverlayLiveEvents');
-        expect(source).toContain("from './live-game-overlay-model.js?v=39'");
+        expect(source).toContain("from './live-game-overlay-model.js?v=40'");
         expect(source).toContain("import('./live-game-video.js?v=443322')");
         expect(source).not.toContain('loadPublicGameResetIdentity');
         expect(source).toContain('resolvePublicProjectionVideoOptions');
@@ -311,7 +311,7 @@ describe('live game overlay page', () => {
         expect(source).toContain('syncLiveClockAnchor');
         expect(source).toContain(`import('./auth.js?v=${releaseVersion('js/auth.js')}')`);
         expect(source).toContain("import('./live-game-chat.js?v=4')");
-        expect(currentLiveGameSource).toContain("from './live-game-overlay-model.js?v=39'");
+        expect(currentLiveGameSource).toContain("from './live-game-overlay-model.js?v=40'");
         expect(currentLiveGameSource).toContain("from './live-game-video.js?v=443322'");
         expect(currentLiveGameSource).toContain("from './live-game-chat.js?v=4'");
         expect(modelSource).toContain("from './game-replay-video.js?v=3'");

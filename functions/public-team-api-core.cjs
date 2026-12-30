@@ -966,7 +966,7 @@ function serializePublicGame(game = {}, options = {}) {
     id,
     startsAt: startsAt.toISOString(),
     endsAt: endsAt ? endsAt.toISOString() : null,
-    opponent: compactText(game?.opponent || game?.opponentTeamName, 160) || 'TBD',
+    opponent: compactText(game?.opponent || '', 160) || compactText(game?.opponentTeamName, 160) || 'TBD',
     location: sanitizePublicLocation(game?.location),
     isHome,
     status,

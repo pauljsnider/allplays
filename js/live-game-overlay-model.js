@@ -577,7 +577,8 @@ function managedTeamUsesAwaySlot(game) {
 function scoreboardNames(team, game) {
     const gameManagedName = game.isHome === false ? game.awayTeamName : game.homeTeamName;
     const managed = toText(team.name) || toText(gameManagedName, '–');
-    const opponent = toText(game.opponent || game.opponentTeamName || (game.isHome === false ? game.homeTeamName : game.awayTeamName), 'Opponent');
+    const opponent = toText(game.opponent) || toText(game.opponentTeamName)
+        || toText(game.isHome === false ? game.homeTeamName : game.awayTeamName, 'Opponent');
     return managedTeamUsesAwaySlot(game)
         ? { homeName: opponent, awayName: managed, homePhoto: game.opponentTeamPhoto, awayPhoto: team.photoUrl }
         : { homeName: managed, awayName: opponent, homePhoto: team.photoUrl, awayPhoto: game.opponentTeamPhoto };

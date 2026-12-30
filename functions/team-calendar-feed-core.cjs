@@ -296,7 +296,8 @@ function getEventSummary(event, teamName) {
   if (normalizeEventType(event) === 'practice') {
     return event.title || `${teamName} Practice`;
   }
-  return event.title || `${teamName} vs ${event.opponent || event.opponentTeamName || 'TBD'}`;
+  const opponent = String(event.opponent || '').trim() || String(event.opponentTeamName || '').trim() || 'TBD';
+  return event.title || `${teamName} vs ${opponent}`;
 }
 
 function formatRsvpSummary(summary) {
