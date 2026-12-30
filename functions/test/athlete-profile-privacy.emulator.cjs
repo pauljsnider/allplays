@@ -805,19 +805,51 @@ test('Season T2/T4/T6 both SDK writers keep exact snapshots, clips and media acr
       assert.deepEqual(bytes, upload.bytes);
     };
     const fresh = () => optionsFor(owner, row).then(value => value.baseline);
+    for (const key of ['createdAt', 'updatedAt']) {
+      await records.patch(row, { [key]: 'not-a-timestamp' });
+      const malformed = await row.get();
+      await rejected(make([b.season], null), denied(projection ? 'failed-precondition' : 'aborted'), malformed);
+      assert.deepEqual((await row.get()).data(), malformed.data());
+      await records.patch(row, { [key]: reservation.get(key) ?? field.delete() });
+    }
     await rejected(make([a.season, b.season], null), seasonCode('season-off'), reservation);
     const initial = await succeeded(make([b.season], null));
     assert.ok(initial.get('createdAt').isEqual(initial.get('updatedAt')));
     assert.ok(initial.get('createdAt').toMillis() >= reservation.get('updatedAt').toMillis());
+    const opened = await fresh();
+    const offset = { teamId: b.pair.teamId, gameId: 'synthetic-game', startMs: 0, endMs: null };
+    const headline = { name: 'Synthetic', headline: 'Mixed edit' };
+    for (const [season, summary] of [
+      [b.season, { gamesPlayed: { value: 5 } }],
+      [b.season, { totalMinutes: 'bad' }],
+      [b.season, { statTotals: { points: [] } }],
+      [b.season, { statAverages: { points: 'bad' } }],
+      [{ ...b.season, gamesPlayed: false }],
+      [{ ...b.season, totalTimeMs: 'bad' }],
+      [{ ...b.season, statTotals: { points: '1' } }],
+      ...['startMs', 'endMs'].map(key => [{ ...b.season, gameClips: [{ ...offset, [key]: 'bad' }] }])
+    ]) {
+      await rejected(make([season], opened, { athlete: headline, ...(summary && { careerSummary: summary }) }),
+        denied('invalid-argument'), initial);
+    }
+    const timedSeason = { ...b.season, totalTimeMs: null, playingTimeComplete: false, gameClips: [offset] };
+    const timed = await succeeded(make([timedSeason], opened, { careerSummary: {
+      gamesPlayed: 0, totalMinutes: null, playingTimeComplete: false, statTotals: { points: 0 }, statAverages: { points: '0.0' }
+    } }));
+    assert.deepEqual(timed.get('gameClips'), [offset]);
+    assert.equal(timed.get('careerSummary.totalMinutes'), null);
     await assert.rejects(fs.getDocFromServer(fs.doc(guest.firestore, row.path)), { code: 'permission-denied' });
     await records.patch(a.team, { athleteProfilesEnabled: true });
     const add = make([a.season, b.season], await fresh(), { profilePhotoUrl: 'https://example.test/photo', profilePhotoPath: upload.path,
       profilePhotoMimeType: 'image/png', profilePhotoSizeBytes: 0, profilePhotoUploadedAtMs: 0 });
+    if (projection) add.mutationId = '__save__';
     const added = await succeeded(add);
     assert.ok(added.get('createdAt').isEqual(initial.get('createdAt')));
     await records.patch(a.team, { athleteProfilesEnabled: false });
     if (projection) {
+      const beforeReplay = await receipt(add).get();
       const replay = await send(add);
+      assert.ok((await receipt(add).get()).updateTime.isEqual(beforeReplay.updateTime));
       assert.equal(replay.profile.profileProjectionMutationId, add.mutationId);
       assert.ok((await row.get()).updateTime.isEqual(added.updateTime));
     }

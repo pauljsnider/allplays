@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
 const {
   ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION, baseline, enabledUid, exact, noStore, readData, saved,
-  segment, verifySeasons, versions
+  segment, validCareerSummary, verifySeasons, versions
 } = require('./athlete-profile-seasons.cjs');
 const { principalHasDeletionMarker } = require('./account-deletion-core.cjs');
 const {
@@ -71,7 +71,9 @@ function normalizeIdentifier(value, fieldName) {
   if (typeof value !== 'string'
     || value !== value.trim()
     || value.length > 128
-    || !segment(value)) {
+    || !value
+    || value.includes('/')
+    || (fieldName === 'profileId' && !segment(value))) {
     fail('invalid-argument', `${fieldName} is invalid.`);
   }
   return value;
@@ -566,8 +568,10 @@ function createAthleteProfileSaveHandler({
         const hasSavedProjection = saved(existing);
         const reservationFields = ['parentUserId', 'mediaUploadReservation', 'privacy', 'createdAt', 'updatedAt'];
         const savedPrivacy = hasOwn(existing, 'privacy') ? existing.privacy : 'private';
-        const reservation = existing?.mediaUploadReservation === true && savedPrivacy === 'private'
-          && Object.keys(existing).every(key => reservationFields.includes(key));
+        const reservation = !hasSavedProjection && existing?.mediaUploadReservation === true && savedPrivacy === 'private'
+          && Object.keys(existing).every(key => reservationFields.includes(key))
+          && ['createdAt', 'updatedAt'].every(key => !hasOwn(existing, key)
+            || existing[key] instanceof require('firebase-admin/firestore').Timestamp);
         if (ordinary) {
           if (hasSavedProjection ? !equal(input.baseline, baseline(profileSnap, existing))
             : input.baseline !== null || (existing && !reservation)) {
@@ -639,6 +643,11 @@ function createAthleteProfileSaveHandler({
         reservableClipRecords.forEach((record) => {
           validateClipIdentitySnapshot(clipSnapshotsByPath.get(record.path), record);
         });
+
+        // Validate new writes, not a historical projection being replayed above.
+        if (!validCareerSummary(input.profile.careerSummary)) {
+          fail('invalid-argument', 'Invalid athlete profile career totals.');
+        }
 
         // A Firestore retry can otherwise restore a season another save just removed.
         // Exact receipt replay above is read-only and does not need this write pin.

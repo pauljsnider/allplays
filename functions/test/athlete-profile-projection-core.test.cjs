@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { buildDeletionAuditId } = require('../account-deletion-core.cjs');
 const { buildDiamondPrivateNoteAuthDeleteBarrierId } = require('../diamond-private-note-core.cjs');
 const test = require('node:test');
+const { Timestamp } = require('firebase-admin/firestore');
 const {
   ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH,
   ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_SCHEMA,
@@ -36,6 +37,7 @@ class HttpsError extends Error {
 }
 
 function clone(value) {
+  if (value instanceof Timestamp) return value;
   if (Array.isArray(value)) return value.map(clone);
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, clone(entry)]));
@@ -735,8 +737,8 @@ test('projection finalizes real reservations and rechecks privacy and deletion e
       const { handler, firestore } = makeHandler({ hooks, seed: {
         ...(!ready && { [REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH]: undefined,
           [ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH]: undefined }),
-        [path]: { parentUserId: 'parent-1', mediaUploadReservation: true, updatedAt: 1,
-          ...(transactional && { privacy: 'private', createdAt: 1 }) }
+        [path]: { parentUserId: 'parent-1', mediaUploadReservation: true, updatedAt: Timestamp.fromMillis(1),
+          ...(transactional && { privacy: 'private', createdAt: Timestamp.fromMillis(1) }) }
       } });
       const first = requestFor(baseProfile({ privacy }));
       const edit = requestFor(baseProfile({ privacy, athlete: { name: 'Sample', headline: 'Edit' } }),
@@ -896,7 +898,8 @@ test('ordinary save pins every baseline component and clears fields with full re
 });
 
 test('both writers preserve exact unresolved and key-only rows, but do not let them authorize additions', async () => {
-  const legacy = [{ seasonKey: 'team-1::player-1', games: 0 }, { teamId: 'other', playerId: 'p', seasonKey: 'bad' },
+  const legacy = [{ seasonKey: 'team-1::player-1', games: 0, totalTimeMs: 'old' },
+    { teamId: 'other', playerId: 'p', seasonKey: 'bad', statTotals: null },
     { seasonKey: 'a::b::c' }, { ...seasonPair, seasonKey: 'does-not-match' }];
   for (const projection of [false, true]) {
     const { firestore, ordinary, handler, options } = makeHandler({ seed: {
@@ -961,5 +964,60 @@ test('both save paths validate ten raw clips after create and reject overflow or
     for (const bad of invalid) await assert.rejects(save({ ...profile, ...bad }, 'invalid'), { code: 'invalid-argument' });
     assert.equal(hooks.committedWrites, writes);
     assert.deepEqual(firestore.snapshot(profilePath), prior);
+  }
+});
+
+test('historical projection receipt IDs still replay without writes', async () => {
+  for (const [mutationId, digest] of [
+    ['__save__', '4c634fe2a2a4c97683268a68dff57d8e066554ab2396444660489c72064f6f19'],
+    ['.', '6dd0d64e7f167726467f3bc72daf3787a71a523ac92fd1d7b558d73f1131201c'],
+    ['..', '5ae2436e2ef933e5d5b5d4ca4b8b69863757bd490dd289e3c32a52b5456862d0']
+  ]) {
+    // The old writer accepted these IDs and even historical summary values.
+    const profile = baseProfile({ gameClips: [], seasons: [], clips: [], careerSummary: { gamesPlayed: '1' } });
+    const request = requestFor(profile, { mutationId });
+    const path = 'athleteProfileProjectionMutations/' + digest;
+    const receipt = { schema: 'athlete-profile-projection-mutation', version: 1,
+      profileId: request.profileId, mutationId, requestHash: request.requestHash };
+    const hooks = {};
+    const { handler, firestore } = makeHandler({ hooks, seed: {
+      [path]: receipt,
+      [profilePath]: { ...profile, parentUserId: 'parent-1', profileProjectionSchemaVersion: 1,
+        profileProjectionMutationId: mutationId, profileProjectionMutationHash: request.requestHash }
+    } });
+    assert.equal((await handler(request, context())).profile.profileProjectionMutationId, mutationId);
+    assert.equal(hooks.committedWrites, 0);
+    assert.deepEqual(firestore.snapshot(path), receipt);
+  }
+});
+
+test('both writers refuse malformed reservation timestamps and mixed summary edits without writes', async () => {
+  for (const projection of [false, true]) {
+    const hooks = {};
+    const { handler, ordinary, options, firestore } = makeHandler({ hooks });
+    const submit = (profile, opened) => projection
+      ? handler(requestFor(profile), context()) : ordinary(ordinaryRequest(profile, opened), context());
+    for (const audit of [{ createdAt: 'bad' }, { updatedAt: null }, { updatedAt: { seconds: 200, nanoseconds: 0 } }]) {
+      const reservation = { parentUserId: 'parent-1', mediaUploadReservation: true, ...audit };
+      firestore.reset(profilePath, reservation);
+      await assert.rejects(submit(baseProfile(), null), { code: projection ? 'failed-precondition' : 'aborted' });
+      assert.deepEqual(firestore.snapshot(profilePath), reservation);
+    }
+    const stored = { ...baseProfile(), parentUserId: 'parent-1', updatedAt: null };
+    firestore.reset(profilePath, stored);
+    const opened = (await readOptions(options)).baseline;
+    const edit = { ...baseProfile(), athlete: { headline: 'New' } };
+    for (const patch of [
+      { careerSummary: { gamesPlayed: { value: 5 } } },
+      { seasons: [{ ...edit.seasons[0], totalTimeMs: 'bad' }] },
+      ...['startMs', 'endMs'].map(key => {
+        const clips = [{ ...edit.gameClips[0], [key]: 'bad' }];
+        return { gameClips: clips, seasons: [{ ...edit.seasons[0], gameClips: clips }] };
+      })
+    ]) {
+      await assert.rejects(submit({ ...edit, ...patch }, opened), { code: 'invalid-argument' });
+      assert.deepEqual(firestore.snapshot(profilePath), stored);
+    }
+    assert.equal(hooks.committedWrites || 0, 0);
   }
 });

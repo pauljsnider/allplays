@@ -176,6 +176,19 @@ function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError }) {
   };
 }
 
+const optional = (value, key, validate) => !Object.hasOwn(value, key) || validate(value[key]);
+const nullableNumber = value => value === null || Number.isFinite(value);
+const statMap = (value, validate) => map(value) && Object.values(value).every(validate);
+const validTotals = (value, timeKey) => optional(value, 'gamesPlayed', Number.isFinite)
+  && optional(value, timeKey, nullableNumber)
+  && optional(value, 'statTotals', stats => statMap(stats, Number.isFinite));
+
+// The editor serializes per-game averages as decimal strings via toFixed.
+const validAverage = value => Number.isFinite(value) || (typeof value === 'string'
+  && /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value)));
+const validCareerSummary = summary => validTotals(summary, 'totalMinutes')
+  && optional(summary, 'statAverages', stats => statMap(stats, validAverage));
+
 async function verifySeasons({ transaction, firestore, uid, token, existing, profile, selection, HttpsError }) {
   const invalid = () => { throw new HttpsError('invalid-argument', 'Invalid athlete season selection or summary.'); };
   const unavailable = () => {
@@ -201,7 +214,9 @@ async function verifySeasons({ transaction, firestore, uid, token, existing, pro
     used.add(id);
     if (byPair.has(id) && equal(row, byPair.get(id))) return byPair.get(id);
     if (!pair(row) || !equal(rowPair(row), identity) || !Array.isArray(row.gameClips) ||
-        row.gameClips.some(clip => Object.hasOwn(clip, 'teamId') && clip.teamId !== identity.teamId)) invalid();
+        !validTotals(row, 'totalTimeMs') || row.gameClips.some(clip =>
+          (Object.hasOwn(clip, 'teamId') && clip.teamId !== identity.teamId) ||
+          !['startMs', 'endMs'].every(field => optional(clip, field, nullableNumber)))) invalid();
     needsSource.push({ identity, id, retained: byPair.has(id) });
     return row;
   });
@@ -223,4 +238,4 @@ async function verifySeasons({ transaction, firestore, uid, token, existing, pro
 }
 
 module.exports = { ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION, baseline, createAthleteSeasonOptionsHandler, enabledUid, exact, noStore, readData,
-  saved, segment, verifySeasons, versions };
+  saved, segment, validCareerSummary, verifySeasons, versions };
