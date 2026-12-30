@@ -1,6 +1,7 @@
 import { buildGameReportShareUrl } from '../../js/game-share-links.js';
 import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
 import { renderGameVisualsMarkup } from '../../js/public-page-ux.js';
+import { getReportTerminalStatus, parseFinalReportScore, publicReportTerminalStatus } from '../../js/final-game-lock.js';
 import { getTeamScorePair } from '../../js/season-record.js';
 import { resolveGameOpponentLabel } from '../../js/game-opponent-label.js';
 import { releaseVersion } from '../helpers/browser-release.js';
@@ -18,10 +19,10 @@ function readPage(relativePath) {
 // Exercise the shipped mapping on regular (non-Diamond, non-shared) projections.
 const dbSource = readPage('js/db.js');
 const mapperStart = dbSource.indexOf('function mapPublicGameProjection(');
-const mapProjection = new Function('mapExactPublicDiamondEnvelope', `
+const mapProjection = new Function('mapExactPublicDiamondEnvelope', 'publicReportTerminalStatus', `
     ${dbSource.slice(mapperStart, dbSource.indexOf('\n}', mapperStart) + 2)}
     return mapPublicGameProjection;
-`)(() => null);
+`)(() => null, publicReportTerminalStatus);
 
 function escapeHtml(value) {
     return String(value)
@@ -76,7 +77,7 @@ function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = v
     // rendering and error handler. Supply independent stats/period inputs locally.
     return new Function('deps', `
         const { getGame, document, getUrlParams, shareOrCopy, getTeamScorePair, resolveGameOpponentLabel,
-            getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml } = deps;
+            getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml, getReportTerminalStatus, parseFinalReportScore } = deps;
         const getTeam = async () => ({ name: 'Managed', sport: 'Basketball' });
         const getPlayers = async () => [];
         const getUserProfile = async () => null;
@@ -87,7 +88,18 @@ function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = v
         const formatShortDate = () => 'Jul 6';
         const renderReplayReportAction = () => '';
         const prependTeamBanner = () => {};
-        const renewAuthBoundActionLifecycle = () => {};
+        let authBoundActionController = new AbortController();
+        const renewAuthBoundActionLifecycle = () => {
+            authBoundActionController.abort();
+            authBoundActionController = new AbortController();
+        };
+        const stopReportObservation = () => {};
+        let activeReportRoute, reportHeaderRendered = false;
+        const reportPageRetired = false;
+        const window = document.defaultView;
+        const reportStatusUnavailable = 'Game status unavailable. Reload report to check again.';
+        ${block('const reportRoute =', 'function invalidateReportLoad(')}
+        ${block('function showReportLoadError(', 'function observeLiveReport(')}
         const showToast = () => {};
         let currentUser = null, gameLoadGeneration = 0, gameLoaded = false;
         let gameLoadPromise = null, gameLoadedForAuthenticatedUser = false;
@@ -117,12 +129,12 @@ function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = v
         };
     `)({
         getGame, document, getUrlParams, shareOrCopy, getTeamScorePair, resolveGameOpponentLabel,
-        getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml
+        getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml, getReportTerminalStatus, parseFinalReportScore
     });
 }
 
 function reportDom() {
-    return new JSDOM('<main><a id="back-link"></a><div id="game-header"></div><div id="game-visuals-section"></div></main>');
+    return new JSDOM('<div id="report-load-error" hidden></div><main id="report-content"><a id="back-link"></a><div id="game-header"></div><div id="game-visuals-section"></div></main>');
 }
 
 function assertReportLabel(document, expected) {
@@ -309,7 +321,8 @@ describe('scoreboard widget embed', () => {
             if (game === raw) reportHarness.setUid('fixture-coach');
             await reportHarness.loadGame();
             expect(getGame).toHaveBeenCalledWith(teamId, id, {
-                exactPublicDiamondReport: true, preferPublicProjection: game !== raw
+                exactPublicDiamondReport: true, preferPublicProjection: game !== raw,
+                reportFreshness: true, reportIsCurrent: expect.any(Function)
             });
             assertReportLabel(report.window.document, expected);
             report.window.document.getElementById('share-report-btn').click();
