@@ -212,12 +212,16 @@ async function run() {
       const first = await ready(owner, 0, 1);
       assert.notEqual(first.resetId, (await ready(owner, 0, 1)).resetId);
     });
-    for (const patch of [{ liveClockMs: 1 }, { gameClockMs: 1 }, { period: 'Q2' }, { currentPeriod: 'Q2' },
+    for (const patch of [{ liveClockMs: 1 }, { gameClockMs: 1 }, { period: 'Q1', clock: 9300 }, { period: 'Q2' }, { currentPeriod: 'Q2' },
       { liveClockPeriod: 'Q2' }, { liveStatus: 'live' }, { liveHasData: true }, { liveClockRunning: true },
       { opponentStats: { a: { number: 44, retiredCount: -1 } } }, { sport: 'volleyball', servingTeam: 'away' }]) {
       await game.set({ ...base, ...patch });
       await unchanged(() => ready(owner));
     }
+    await game.set({ ...base, period: 'Q1', liveClockMs: 0, clock: 9300 });
+    await unchanged(() => empty(owner));
+    await game.set({ ...base, period: 'Q1', clock: 'malformed' });
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
     await game.set({ ...base, liveLineup: { onCourt: ['a'], bench: ['b'] } });
     await unchanged(() => ready(owner));
     await game.set({ ...base, liveLineup: { onCourt: [], bench: ['b'] } });
@@ -266,6 +270,11 @@ async function run() {
     }
     await log.set(buildTrackerEventDocument({ text: 'Foul', timestamp: Date.now() + 60000,
       undoData: { type: 'foul' } }, { uid: owner.uid }));
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await game.set({ ...base, sport: 'basketball', liveStatus: 'live' });
+    await log.set({ ...finishLog, text: 'Foul', period: '', type: 'stat', playerId: 'a', statKey: 'fouls', value: 1 });
+    await unchanged(() => ready(owner));
+    await log.update({ period: ' ' });
     await unchanged(() => deny(owner.call(), 'failed-precondition'));
     await erase(log);
 

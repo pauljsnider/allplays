@@ -172,10 +172,12 @@ function resolveGame(game, team, ids, configs, readVersion) {
   const noScores = !Object.hasOwn(game, 'homeScore') && !Object.hasOwn(game, 'awayScore');
   const { homeScore, awayScore } = noScores ? { homeScore: 0, awayScore: 0 } : game;
   const pair = getTeamScorePair({ ...game, homeScore, awayScore });
+  // Classic resume reads the legacy clock only when neither modern alias is set.
+  const fallbackClock = game.liveClockMs == null && game.gameClockMs == null ? game.clock : undefined;
   requireEvidence(score(homeScore) && score(awayScore) &&
     Object.keys(pair).every((key) => optional(game[key], (v) => v === pair[key])) &&
     optional(game.score, (s) => plain(s) && Object.keys(s).length === 2 && s.home === homeScore && s.away === awayScore) &&
-    !any(game, 'liveClockMs gameClockMs', (v) => !optional(v, clock)) &&
+    !any(game, 'liveClockMs gameClockMs', (v) => !optional(v, clock)) && optional(fallbackClock, clock) &&
     !any(game, 'liveHasData liveClockRunning', (v) => !optional(v, bool)) &&
     !any(game, 'period currentPeriod liveClockPeriod', (v) => !optional(v, label)) &&
     !any(game, 'liveStartedAt trackingStartedAt', (v) => !optional(v,
@@ -184,7 +186,7 @@ function resolveGame(game, team, ids, configs, readVersion) {
   const resolved = resolvePeriods(game, team, configs);
   const counters = opponentActivity(game.opponentStats);
   const hasLineup = lineupActivity(game.liveLineup);
-  const activity = Boolean(homeScore || awayScore || counters || hasLineup || game.servingTeam === 'away' ||
+  const activity = Boolean(homeScore || awayScore || fallbackClock || counters || hasLineup || game.servingTeam === 'away' ||
     any(game, 'status liveStatus', (v) => lower(v) === 'live') ||
     any(game, 'liveHasData liveClockRunning liveClockMs gameClockMs liveStartedAt trackingStartedAt scoreStreamSessionId', Boolean) ||
     any(game, 'period currentPeriod liveClockPeriod', (v) => present(v) && v !== resolved.choices[0]));
@@ -225,8 +227,11 @@ function validateMutable(row, state, limit) {
   const { data: d, id } = row;
   if (row.book === 'events') {
     const time = Math.floor(millis(d.timestamp));
+    // Both Classic resume paths project a pre-clock broadcast into a finish
+    // log with no period label. The game and broadcast shapes are unchanged.
+    const preClockFinishLog = d.period === '' && /^finish-log-[0-9]{6,}$/.test(id);
     requireEvidence(time > 0 && time < limit && str(d.text) && optional(d.gameTime, str) &&
-      optional(d.period, label) && optional(d.type, (type) => mutableEventTypes.has(type)) &&
+      (preClockFinishLog || optional(d.period, label)) && optional(d.type, (type) => mutableEventTypes.has(type)) &&
       (state.volleyball || d.type !== 'volleyball') && optional(d.statKey, label) &&
       optional(d.value, Number.isFinite) && optional(d.playerId, validId) && optional(d.isOpponent, bool));
     if (d.type === 'goal') requireEvidence(validGoalStat(d));

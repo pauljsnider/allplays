@@ -589,3 +589,64 @@ test('T3b: generated timelines distinguish markerless epochs, ties, gaps and ove
   assert.throws(() => inspectClassic(a, [claimsA, early]), refusal);
   for (const time of [3000, 6000]) assert.throws(() => inspectClassic(a, [play('a', time, time)]), refusal);
 });
+
+test('Classic preview counts a legacy fallback clock only when both modern aliases are nullish', async () => {
+  const { buildPersistedResumeClockState, deriveResumeClockState } = await import('../../js/live-tracker-resume.js');
+  const assign = (field, value) => value === undefined ? {} : { [field]: value };
+  for (const liveClockMs of [undefined, null, 0, 1350]) {
+    for (const gameClockMs of [undefined, null, 0, 2500]) {
+      for (const clock of [undefined, null, 0, ...Array.from({ length: 40 }, (_, i) => (i + 1) * 930)]) {
+        const game = { period: 'Q1', ...assign('liveClockMs', liveClockMs),
+          ...assign('gameClockMs', gameClockMs), ...assign('clock', clock) };
+        const resumed = deriveResumeClockState([], undefined, buildPersistedResumeClockState(game));
+        // Keep counting independent positive modern evidence, even if the other
+        // modern alias masks it on resume. The legacy fallback is not independent.
+        const otherModernEvidence = liveClockMs === 0 && gameClockMs > 0;
+        assert.equal(resolve(game).activity, resumed.clock > 0 || otherModernEvidence, JSON.stringify(game));
+      }
+    }
+  }
+  for (const clock of ['', '9300', false, -1, Infinity, {}]) {
+    assert.throws(() => resolve({ period: 'Q1', clock, liveClockMs: null }), refusal);
+    assert.equal(resolve({ period: 'Q1', clock, gameClockMs: 0 }).activity, false);
+  }
+});
+
+test('a Hub foul survives either Classic resume and an interrupted Finish before the first period', async () => {
+  const { readFileSync } = require('node:fs');
+  const { runInNewContext } = require('node:vm');
+  const { buildResumeLogFromLiveEvents } = await import('../../js/live-tracker-resume.js');
+  const { buildFinishCompletionPlan } = await import('../../js/live-tracker-finish.js');
+  const { buildTrackLiveResumeState } = await import('../../js/track-live-state.js');
+  const source = readFileSync(require('node:path').join(__dirname, '../../track-live.html'), 'utf8');
+  const projection = source.match(/epochWrites\.push\(\{ kind: 'set', ref: eventRef, data: (\{[\s\S]*?\}) \}\);/);
+  assert.ok(projection, 'Track Live finish-log write projection');
+  const id = 'finish-log-000001';
+  for (const period of [null, 'Q1', 'OT']) {
+    const hubEvent = { type: 'stat', period, gameClockMs: 0, homeScore: 0, awayScore: 0,
+      playerId: 'p', playerName: 'Player', statKey: 'fouls', value: 1, isOpponent: false,
+      description: 'Player +1 Foul', createdAt: 3000 };
+    const game = { sport: 'basketball' };
+    const history = [liveRow(hubEvent)];
+    const log = buildResumeLogFromLiveEvents([hubEvent]);
+    const [standard] = buildFinishCompletionPlan({ log, currentUserUid: 'manager' }).eventWrites;
+    const [entry] = buildTrackLiveResumeState({ liveEvents: [hubEvent] }).gameLog;
+    // JSON round-trip converts the VM object to the same realm as the Firestore reader.
+    const trackLive = JSON.parse(JSON.stringify(runInNewContext('(' + projection[1] + ')', {
+      entry, currentUser: { uid: 'manager' }
+    })));
+    assert.equal(inspectClassic(game, history).activity, true);
+    for (const data of [standard.data, trackLive]) {
+      assert.equal(data.period, period ?? '');
+      const row = { book: 'events', id, data };
+      assert.equal(inspectClassic(game, history, [row]).activity, true);
+      assert.equal(inspectClassic(game, [], [row]).activity, true);
+      for (const bad of [' ', 0, {}]) {
+        assert.throws(() => inspectClassic(game, history, [{ ...row, data: { ...data, period: bad } }]), refusal);
+      }
+      assert.throws(() => inspectClassic(game, [liveRow({ ...hubEvent, period: '' })], [row]), refusal);
+      assert.throws(() => resolve({ ...game, period: '' }), refusal);
+      assert.throws(() => inspectClassic(game, [], [{ ...row, id: 'not-finish-log', data: { ...data, period: '' } }]), refusal);
+    }
+  }
+});
