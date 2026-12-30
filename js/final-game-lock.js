@@ -18,3 +18,17 @@ export function parseFinalReportScore(value) {
     if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) value = Number(value);
     return Number.isFinite(value) && value >= 0 ? value : null;
 }
+
+export function isPublicProjectionTransportFallbackError(error) {
+    const code = String(error?.code || '').toLowerCase();
+    return (
+        code === 'functions/internal'
+        || code === 'internal'
+        || code === 'functions/unavailable'
+        || code === 'unavailable'
+        || code === 'functions/unknown'
+        || code === 'unknown'
+        || code === 'functions/deadline-exceeded'
+        || code === 'deadline-exceeded'
+    );
+}

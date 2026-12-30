@@ -921,6 +921,42 @@ test.describe('read-only Final reports with real rules and SDK listeners', () =>
             expect(requests).toBe(4);
         });
     });
+    for (const failure of ['mismatch', 'internal', 'unknown', 'not-found', 'permission-denied']) {
+        test(`anonymous exact report handles an initial ${failure} response`, async ({ page }) => {
+            await withReport({ publicReport: true }, async ({ path, id, team, urlFor }) => {
+                let recover = false;
+                await privileged(db => updateDoc(doc(db, path), {
+                    status: 'postponed', liveStatus: 'final', isHome: false, homeScore: ' ', awayScore: 0
+                }));
+                await boot(page, null, { url: urlFor(team), readPublicGame: async request => {
+                    expect(request).toEqual({ teamId: team, gameId: id });
+                    const item = serializePublicGame({ id, ...(await read(path)) }, { exactReportScores: true });
+                    if (recover) return item;
+                    if (failure === 'mismatch') return { ...item, id: 'other-game' };
+                    throw Object.assign(new Error('Synthetic exact read failure'), { code: failure });
+                } });
+                const reload = page.getByRole('button', { name: 'Reload report' });
+                await expect(page.locator('#report-live-actions a')).toHaveCount(0);
+                if (failure === 'not-found' || failure === 'permission-denied') {
+                    await expect(page.locator('#report-load-error')).toHaveText(
+                        failure === 'not-found' ? 'Game not found' : 'Please sign in to view this game.');
+                    await expect(reload).toHaveCount(0);
+                    return;
+                }
+                await expect(reload).toBeVisible();
+                await expect(page.locator('#report-load-error')).toContainText('Game status unavailable.');
+                expect(await page.evaluate(() => window.__reportListeners)).toEqual({ attached: 0, detached: 0 });
+                recover = true;
+                await reload.focus();
+                await reload.press('Enter');
+                await expect(page.locator('#report-freshness')).toHaveText('Final · Scoring is locked.');
+                await expect(page.locator('#game-header .font-mono')).toHaveText(['0', '—']);
+                await expect(page.locator('#report-outcome')).toHaveText('Match Report');
+                await expect(page.locator('#report-live-actions a')).toHaveCount(0);
+            });
+        });
+    }
+
     test('real rule revocation clears live actions and the protected summary draft', async ({ page }) => {
         await withReport({}, async ({ path, team, urlFor }) => {
             await boot(page, 'report-owner', { url: urlFor(team) });

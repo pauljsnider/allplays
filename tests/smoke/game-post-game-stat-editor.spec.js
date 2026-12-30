@@ -394,7 +394,17 @@ async function installMocks(
             return null;
         }
 
+        function failInitialReportRead(key) {
+            const store = loadStore();
+            const code = store[key];
+            if (!code) return;
+            delete store[key];
+            saveStore(store);
+            throw Object.assign(new Error('Parallel report read failed'), { code });
+        }
+
         export async function getTeam() {
+            failInitialReportRead('reportTeamError');
             await gateDataLoad();
             const team = clone(loadStore().team);
             if (!${JSON.stringify(directAccess)}) team.__denyTestAccess = true;
@@ -466,6 +476,7 @@ async function installMocks(
         }
 
         export async function getPlayers() {
+            failInitialReportRead('reportPlayersError');
             await gateDataLoad();
             return clone(loadStore().players || []);
         }
@@ -3951,18 +3962,27 @@ for (const failure of [false, true]) test(`pagehide retires a pending report ver
 for (const [source, code] of [
   ["reportVerificationError", "unavailable"],
   ["reportVerificationError", "functions/deadline-exceeded"],
+  ["reportVerificationError", "public-game-projection-mismatch"],
+  ["reportVerificationError", "functions/internal"],
+  ["reportVerificationError", "functions/unknown"],
+  ["reportTeamError", "unavailable"],
+  ["reportPlayersError", "unavailable"],
+  ["reportPlayersError", "functions/unknown"],
   ["reportSubscriptionError", "unavailable"],
   ["reportSubscriptionError", "permission-denied"],
 ]) test(`report retry handles ${source} (${code}) and recovers by keyboard`, async ({ page }) => {
   const scenario = createScenario();
   Object.assign(scenario.game, { status: "scheduled", liveStatus: "live" });
   scenario[source] = code;
+  if (code === "unavailable" && (source === "reportTeamError" || source === "reportPlayersError")) {
+    scenario.reportVerificationError = "unavailable";
+  }
   await installMocks(page, scenario, { seedOnce: true });
   await page.goto(classicFinalUrl);
   const links = page.locator("#report-live-actions a");
   const reload = page.getByRole("button", { name: "Reload report" });
   await expect(reload).toBeVisible();
-  await expect(page.locator(code === "permission-denied" || source === "reportVerificationError"
+  await expect(page.locator(code === "permission-denied" || source !== "reportSubscriptionError"
     ? "#report-load-error" : "#report-freshness")).toContainText(
     code === "permission-denied" ? "This report is no longer available." : "Game status unavailable."
   );

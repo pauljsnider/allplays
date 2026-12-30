@@ -894,13 +894,6 @@ function serializePublicGame(game = {}, options = {}) {
     ? { teamScore: isHome ? game.homeScore : game.awayScore, opponentScore: isHome ? game.awayScore : game.homeScore }
     : getTeamScorePair(game);
   const status = normalizeGameStatus(game);
-  const exactFinalReport = options.exactReportScores === true && status === 'completed';
-  // Keep list results and strict replay classification on their existing paths.
-  const useReportAliases = game?.trackingEngine !== 'diamond-v2'
-    && (videoLifecycle.isCompleted || exactFinalReport);
-  const parseScore = exactFinalReport ? reportScore : useReportAliases ? strictScore : finiteScore;
-  const teamScore = parseScore(useReportAliases ? game.teamScore ?? scores.teamScore : scores.teamScore);
-  const opponentScore = parseScore(useReportAliases ? game.opponentScore ?? scores.opponentScore : scores.opponentScore);
   let sourceStatus = game?.isCancelled === true
     ? 'cancelled'
     : normalizePublicLifecycleStatus(game?.status);
@@ -909,6 +902,17 @@ function serializePublicGame(game = {}, options = {}) {
     sourceStatus = 'invalid';
     liveStatus = 'invalid';
   }
+  // Match the Final display rule on the emitted DTO, not the list or replay
+  // precedence. In particular, postponement can coexist with a Final marker.
+  const exactFinalReport = options.exactReportScores === true && status !== 'cancelled'
+    && (status === 'completed' || [sourceStatus, liveStatus].some(marker =>
+      marker === 'final' || marker === 'completed'));
+  // Keep list results and strict replay classification on their existing paths.
+  const useReportAliases = game?.trackingEngine !== 'diamond-v2'
+    && (videoLifecycle.isCompleted || exactFinalReport);
+  const parseScore = exactFinalReport ? reportScore : useReportAliases ? strictScore : finiteScore;
+  const teamScore = parseScore(useReportAliases ? game.teamScore ?? scores.teamScore : scores.teamScore);
+  const opponentScore = parseScore(useReportAliases ? game.opponentScore ?? scores.opponentScore : scores.opponentScore);
   let result = null;
   if (status === 'completed' && teamScore !== null && opponentScore !== null) {
     result = teamScore > opponentScore ? 'win' : teamScore < opponentScore ? 'loss' : 'tie';

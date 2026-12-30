@@ -1,4 +1,4 @@
-import { publicReportTerminalStatus } from './final-game-lock.js?v=1';
+import { isPublicProjectionTransportFallbackError, publicReportTerminalStatus } from './final-game-lock.js?v=2';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import {
@@ -850,7 +850,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443416'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443417'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -1157,20 +1157,6 @@ export async function getTeams(options = {}) {
     }
 
     return filterTeamsByActive(teams, includeInactive);
-}
-
-function isPublicProjectionTransportFallbackError(error) {
-    const code = String(error?.code || '').toLowerCase();
-    return (
-        code === 'functions/internal'
-        || code === 'internal'
-        || code === 'functions/unavailable'
-        || code === 'unavailable'
-        || code === 'functions/unknown'
-        || code === 'unknown'
-        || code === 'functions/deadline-exceeded'
-        || code === 'deadline-exceeded'
-    );
 }
 
 // Evidence belongs to this returned snapshot, not the document data or a fallback.

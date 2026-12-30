@@ -1,4 +1,5 @@
-import { getReportTerminalStatus, publicReportTerminalStatus } from '../../js/final-game-lock.js?v=1';
+import { readFileSync } from 'node:fs';
+import { getReportTerminalStatus, parseFinalReportScore, publicReportTerminalStatus } from '../../js/final-game-lock.js?v=2';
 import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
 import { resolveGameDayEntry } from '../../js/game-day-entry-resolver.js';
 import { browserSpecifier } from '../helpers/browser-release.js';
@@ -2238,4 +2239,43 @@ describe('Match Report freshness and display evidence', () => {
     }
     expect(serializePublicGame({ ...base, deleted: true, status: 'Final' })).toBeNull();
   });
+});
+
+it('preserves Final header scores and outcomes through exact serialization and mapping', async () => {
+  const page = readFileSync('game.html', 'utf8');
+  const scoreView = page.match(/function resolveGameReportScoreView[\s\S]+?\n        }/)[0];
+  const header = page.slice(page.indexOf('const scoreView', page.indexOf('// Render Header')),
+    page.indexOf('const reportLifecycle', page.indexOf('// Render Header')));
+  const view = new Function('game', 'getTeamScorePair', 'getReportTerminalStatus', 'parseFinalReportScore',
+    `${scoreView} ${header} return { terminal, teamScore, opponentScore, isWin, isLoss, isTie };`);
+  const render = game => view(game, getTeamScorePair, getReportTerminalStatus, parseFinalReportScore);
+  for (const completed of ['final', 'completed', 'complete', 'finished']) {
+    for (const pending of ['delayed', 'postponed']) {
+      for (const flip of [false, true]) {
+        for (const isHome of [false, true]) {
+          for (const orientation of ['venue', 'team-opponent']) {
+            for (const score of [' ', false, '0', 0, 3, null]) {
+              for (const aliases of [{}, { teamScore: 0 }, { opponentScore: ' ' }]) {
+                const raw = {
+                  id: 'report', type: 'game', date: new Date('2026-06-01'), isHome,
+                  status: flip ? pending : completed, liveStatus: flip ? completed : pending,
+                  homeScore: score, awayScore: 1, scoreOrientation: orientation, ...aliases
+                };
+                const item = serializePublicGame(raw, { exactReportScores: true });
+                const listed = serializePublicGame(raw);
+                expect(item).toMatchObject({ status: 'postponed', result: null, videoLifecycle: listed.videoLifecycle });
+                firebaseMocks.getPublicGameProjection.mockResolvedValueOnce({ data: { item } });
+                const mapped = await getGame('team-1', 'report', { preferPublicProjection: true, reportFreshness: true });
+                expect(getGameReplayLifecycle(mapped).isCompleted).toBe(false);
+                // Normalize wire-only aliases in the oracle; they are not raw report markers.
+                const expected = render({ ...raw,
+                  status: flip ? pending : 'completed', liveStatus: flip ? 'completed' : pending });
+                expect(render(mapped), JSON.stringify(raw)).toEqual(expected);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
 });
