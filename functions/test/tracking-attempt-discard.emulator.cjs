@@ -199,7 +199,7 @@ async function run() {
     for (const patch of [{ status: ' fInAl ' }, { liveStatus: 'FiNaL' }, { id: 'other' }, { gameId: 'other' },
       { teamId: 'other' }, { opponentTeamId: sibling.id }, { isSharedGame: true }, { trackingEngine: 'diamond-v2' },
       { trackingEngine: ' standard' }, { homeScore: 0 }, { homeScore: '0', awayScore: 0 },
-      { status: false }, { liveBaseballState: {} }, { scoreOrientation: 'team-opponent' }, { statTrackerConfigId: 'missing' },
+      { status: false }, { liveLineup: { onCourt: ['a'], bench: [42] } }, { liveBaseballState: {} }, { scoreOrientation: 'team-opponent' }, { statTrackerConfigId: 'missing' },
       { liveResetAt: new Date(1000).toISOString() }, { liveResetEventId: 'no-proof' }]) {
       await game.set({ ...base, ...patch });
       await unchanged(() => deny(owner.call(), 'failed-precondition'));
@@ -215,6 +215,10 @@ async function run() {
       await game.set({ ...base, ...patch });
       await unchanged(() => ready(owner));
     }
+    await game.set({ ...base, liveLineup: { onCourt: ['a'], bench: ['b'] } });
+    await unchanged(() => ready(owner));
+    await game.set({ ...base, liveLineup: { onCourt: [], bench: ['b'] } });
+    await unchanged(() => empty(owner));
     await game.set({ ...base, opponentStats: { a: { number: 44 } } });
     await unchanged(() => empty(owner));
     const old = Date.now() - 10000;
@@ -235,6 +239,20 @@ async function run() {
     }
 
     const eventRef = game.collection('liveEvents');
+    const liveResetId = 'classic-live-reset';
+    await game.set({ ...base, liveResetAt: Timestamp.fromMillis(old), liveResetEventId: liveResetId,
+      liveLineup: { onCourt: [], bench: ['b'] } });
+    const resetMarker = await create(eventRef.doc(liveResetId), {
+      type: 'reset', eventId: liveResetId, period: 'Q1', gameClockMs: 0, homeScore: 0, awayScore: 0,
+      onCourt: [], bench: ['b'], createdAt: FieldValue.serverTimestamp()
+    });
+    await unchanged(() => empty(owner));
+    const nextPlay = await create(eventRef.doc('after-reset'), {
+      ...sparse, createdAt: Timestamp.fromMillis(old + 1), liveStatsVersion: 1, liveStatsEpoch: 'id:' + liveResetId
+    });
+    await unchanged(() => ready(owner, 0, 0, 'id:' + liveResetId));
+    await clear([resetMarker, nextPlay]);
+
     const retired = await create(eventRef.doc('retired'), { ...sparse, createdAt: Timestamp.fromMillis(old) });
     const resetAt = Timestamp.fromMillis(Date.now() - 1000);
     // Use a boundary later than the independent Admin creation of the retired row.

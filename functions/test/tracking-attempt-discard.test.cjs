@@ -80,6 +80,15 @@ test('T5: Classic labels and ordered config resolution match the live tracker, w
   ]) assert.throws(() => resolve(game, team, catalog), { code: 'failed-precondition' });
 });
 
+test('T3a: a saved pre-clock lineup is activity, but a default bench is not', () => {
+  assert.equal(resolve({ liveLineup: { onCourt: ['starter'], bench: ['reserve'] } }).activity, true);
+  assert.equal(resolve({ liveLineup: { onCourt: [], bench: ['reserve'] } }).activity, false);
+  for (const liveLineup of [[], {}, { onCourt: 'starter', bench: [] },
+    { onCourt: ['starter'], bench: [42] }, { onCourt: [''], bench: [] }]) {
+    assert.throws(() => resolve({ liveLineup, liveHasData: true }), { code: 'failed-precondition' });
+  }
+});
+
 test('T3b: retired history requires independent time and generation evidence', () => {
   const readTime = [11, 0];
   const raw = (id, time, extra, created = [1, 0]) => ({
@@ -93,6 +102,12 @@ test('T3b: retired history requires independent time and generation evidence', (
   empty({}, [m, raw('retired', 3000)], '');
   empty({ liveResetEventId: 'reset-a' }, [m], 'id:reset-a');
   empty({ liveResetAt: 5000, liveResetEventId: 'reset-a' }, [m, raw('old', 3000)], 'id:reset-a');
+  const liveReset = { liveResetAt: 5000, liveResetEventId: 'reset-a' };
+  const lateMarker = marker('reset-a', 6000);
+  lateMarker.created = [6, 0];
+  empty(liveReset, [lateMarker, raw('old', 3000)], 'id:reset-a');
+  assert.equal(history(liveReset, [lateMarker, raw('current', 5500, tagged('id:reset-a'), [5, 500000000])]).activity, true);
+  assert.equal(history(liveReset, [lateMarker, raw('after', 6500, {}, [6, 500000000])]).activity, true);
   empty({ liveResetAt: 5000 }, [raw('old', 3000)], 'time:5000');
   empty({ liveResetAt: 6000 }, [m, raw('old', 5000, tagged('id:reset-a'))], 'time:6000');
   empty({ liveResetAt: 6000, liveResetEventId: 'r2' }, [raw('old', 3000, tagged('time:2000'))], 'id:r2');
@@ -104,6 +119,11 @@ test('T3b: retired history requires independent time and generation evidence', (
     [{ liveResetAt: 5000, liveResetEventId: 'reset-a' }, [marker('reset-b', 5000)]],
     [{ liveResetEventId: 'reset-a' }, [marker('reset-b', 5000)]],
     [{ liveResetAt: 5000 }, [marker('reset-b', 6000)]],
+    [liveReset, [lateMarker, marker('reset-b', 5500)]],
+    [liveReset, [lateMarker, marker('reset-b', 6500)]],
+    [liveReset, [lateMarker, raw('x', 5000)]],
+    [liveReset, [lateMarker, raw('x', 6000)]],
+    [liveReset, [lateMarker, raw('x', 4999, {}, [5, 500000000])]],
     [{ liveResetAt: 5000 }, [raw('x', 6000, tagged('id:retired'))]],
     [{ liveResetAt: 6000 }, [m, raw('x', 5000, tagged(''))]],
     [{ liveResetAt: '2026-01-01' }, []], [{ liveResetEventId: 'reset-a' }, []],

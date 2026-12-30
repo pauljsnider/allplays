@@ -131,6 +131,13 @@ function opponentActivity(book) {
   return activity;
 }
 
+function lineupActivity(lineup) {
+  if (lineup == null) return false;
+  const playerIds = (v) => Array.isArray(v) && v.every(validId);
+  requireEvidence(plain(lineup) && playerIds(lineup.onCourt) && playerIds(lineup.bench));
+  return lineup.onCourt.length > 0;
+}
+
 function resolveGame(game, team, ids, configs) {
   const { hasFinalMarker, canceled, deleted } = getGameNotificationLifecycle(game);
   requireEvidence(!hasFinalMarker && !canceled && !deleted &&
@@ -158,7 +165,8 @@ function resolveGame(game, team, ids, configs) {
     optional(game.scoreStreamSessionId, str));
   const resolved = resolvePeriods(game, team, configs);
   const counters = opponentActivity(game.opponentStats);
-  const activity = Boolean(homeScore || awayScore || counters || game.servingTeam === 'away' ||
+  const hasLineup = lineupActivity(game.liveLineup);
+  const activity = Boolean(homeScore || awayScore || counters || hasLineup || game.servingTeam === 'away' ||
     any(game, 'status liveStatus', (v) => lower(v) === 'live') ||
     any(game, 'liveHasData liveClockRunning liveClockMs gameClockMs liveStartedAt trackingStartedAt scoreStreamSessionId', Boolean) ||
     any(game, 'period currentPeriod liveClockPeriod', (v) => present(v) && v !== resolved.choices[0]));
@@ -240,13 +248,16 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
   requireEvidence(!resetId || boundary != null);
   for (let i = 0; i < markers.length; i++) {
     const m = markers[i];
-    requireEvidence(m.time !== markers[i - 1]?.time && m.time <= boundary &&
+    // Classic Live commits the game boundary before broadcasting its reset.
+    // A late matching marker confirms the epoch but never moves the boundary.
+    const lateMatch = m === latest && m.id === resetId;
+    requireEvidence(m.time !== markers[i - 1]?.time && (m.time <= boundary || lateMatch) &&
       (m.epoch === null || m.epoch === 'id:' + m.id) &&
       (m.time !== boundary || !resetId || m.id === resetId));
   }
   if (resetId && rawStamp === null) requireEvidence(latest?.id === resetId);
   const matching = resetId && markers.find((m) => m.id === resetId);
-  requireEvidence(!matching || (matching === latest && matching.time <= boundary));
+  requireEvidence(!matching || matching === latest);
   let activity = state.activity || mutable.length > 0;
   for (const row of mutable) {
     const epoch = validateMutable(row);
