@@ -3758,7 +3758,7 @@ describe('Schedule', () => {
     await waitFor(() => {
       expect(staffToolsLoaderMocks.load).toHaveBeenCalledTimes(1);
       expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledTimes(1);
-      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user, { purpose: 'single-create', isCurrent: expect.any(Function) });
+      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user, { purpose: 'single-create', isCurrent: expect.any(Function), includeNameWindow: true });
     });
     expect((await screen.findAllByRole('option', { name: 'Varsity Tracker' })).length).toBeGreaterThan(0);
 
@@ -3897,7 +3897,7 @@ describe('Schedule', () => {
 
     await waitFor(() => {
       expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledTimes(1);
-      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user, { purpose: 'single-create', isCurrent: expect.any(Function) });
+      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user, { purpose: 'single-create', isCurrent: expect.any(Function), includeNameWindow: true });
     });
     expect(screen.getByLabelText('Tracker config')).toBeDisabled();
     expect(screen.getByRole('option', { name: 'Loading tracker configs' })).toBeTruthy();

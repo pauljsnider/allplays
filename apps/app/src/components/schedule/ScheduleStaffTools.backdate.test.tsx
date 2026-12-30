@@ -152,6 +152,29 @@ describe('verified single-game tracker lookup', () => {
     }), auth.user);
   });
 
+  it('keeps an unanswered cap decision through retry, unlike a fresh 99-row draft', async () => {
+    const options = Array.from({ length: 100 }, (_, i) => option(String(i), `Config ${i}`));
+    const smaller = inventory(options.slice(0, 99));
+    service.loadScheduleStatTrackerConfigsForApp
+      .mockResolvedValueOnce(inventory(options, true))
+      .mockResolvedValue(smaller);
+    const first = renderStaffTools();
+    const game = singleGame();
+    await game.panel.findByRole('option', { name: 'Config 99' });
+    fireEvent.click(game.retry());
+    await game.panel.findByRole('option', { name: 'Config 98' });
+    expect(game.tracker).toHaveValue('/choose-tracker-config');
+    game.submit();
+    expect(service.createScheduledGameForApp).not.toHaveBeenCalled();
+    fireEvent.change(game.tracker, { target: { value: '' } });
+    expect(game.tracker).toHaveValue('');
+    first.unmount();
+    renderStaffTools();
+    const fresh = singleGame();
+    await fresh.panel.findByRole('option', { name: 'Config 98' });
+    expect(fresh.tracker).toHaveValue('');
+  });
+
   it.each([true, false])('retires A→B→A reads through either selector (newest first: %s)', async (newestFirst) => {
     const requests: Array<{
       current: () => boolean; resolve: (value: ReturnType<typeof inventory>) => void; reject: (error: Error) => void

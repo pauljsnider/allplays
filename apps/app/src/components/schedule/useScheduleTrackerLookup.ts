@@ -31,9 +31,9 @@ export function useScheduleTrackerLookup(teamId: string | undefined, user: AuthS
   const owner = useRef<typeof scope | null>(null);
   const request = useRef<{ recovering: boolean } | null>(null);
   const [snapshot, setSnapshot] = useState<{ scope: typeof scope; ticket: { recovering: boolean }; read: Read }>();
-  const [selection, setSelection] = useState<{ scope: typeof scope; id: string | null }>();
+  const [selection, setSelection] = useState<{ scope: typeof scope; id: string | null | false }>();
   const read = snapshot?.scope === scope ? snapshot.read : undefined;
-  // undefined means untouched; null means a previously chosen ID disappeared.
+  // undefined is untouched; null means a selected ID disappeared; false is an unanswered cap or partial read.
   const intent = selection?.scope === scope ? selection.id : undefined;
 
   useLayoutEffect(() => {
@@ -54,11 +54,15 @@ export function useScheduleTrackerLookup(teamId: string | undefined, user: AuthS
     void Promise.resolve().then(async () => {
       if (!isCurrent()) return;
       try {
-        const inventory = await loadScheduleStatTrackerConfigsForApp(teamId, user, { purpose: 'single-create', isCurrent });
+        const inventory = await loadScheduleStatTrackerConfigsForApp(teamId, user, { purpose: 'single-create', isCurrent, includeNameWindow: true });
         if (!isCurrent()) return;
         if (!Array.isArray(inventory.options) || typeof inventory.capped !== 'boolean') throw new Error('Unverified tracker inventory');
-        setSelection((previous) => previous?.scope === scope && previous.id &&
-          !inventory.options.some(({ id }) => id === previous.id) ? { scope, id: null } : previous);
+        setSelection((previous) => {
+          const id = previous?.scope === scope ? previous.id : undefined;
+          if (typeof id === 'string' && id && !inventory.options.some(option => option.id === id)) return { scope, id: null };
+          if (id === undefined && (inventory.capped || inventory.nameWindowOnly)) return { scope, id: false };
+          return previous;
+        });
         setSnapshot({ scope, ticket, read: { state: 'ready', inventory } });
       } catch {
         if (isCurrent()) setSnapshot({ scope, ticket, read: { state: 'failed' } });
@@ -75,7 +79,8 @@ export function useScheduleTrackerLookup(teamId: string | undefined, user: AuthS
   const loading = !read || read.state === 'loading';
   const failed = read?.state === 'failed';
   const capped = read?.state === 'ready' && read.inventory.capped;
-  const needsChoice = read?.state === 'ready' && (intent === null || (capped && intent === undefined));
+  const partial = read?.state === 'ready' && read.inventory.nameWindowOnly;
+  const needsChoice = read?.state === 'ready' && (intent === null || intent === false);
   const ready = open && ((read?.state === 'ready' && !needsChoice) || (failed && intent === ''));
   const placeholder = '/choose-tracker-config';
   return {
@@ -89,13 +94,13 @@ export function useScheduleTrackerLookup(teamId: string | undefined, user: AuthS
     ready,
     needsChoice,
     placeholder,
-    value: loading || (failed && intent !== '') || needsChoice ? placeholder : intent ?? '',
+    value: loading || (failed && intent !== '') || needsChoice ? placeholder : intent || '',
     noConfigLabel: NO_CONFIG,
     placeholderLabel: CHOOSE_CONFIG,
     status: loading ? 'Verifying tracker configs…'
       : failed ? (intent === '' ? 'No tracker config selected.' : 'Retry or choose no tracker config.')
       : [
-        capped ? 'Only 100 tracker configs are shown.' : '',
+        partial ? 'Only the verified name-window configs are shown.' : capped ? 'Only a limited set of tracker configs is shown.' : '',
         intent === null ? 'Selected tracker config is no longer listed.' : '',
         needsChoice ? 'Choose a listed config or None.'
           : options.length ? `Selected: ${labels.find(({ id }) => id === intent)?.name ?? NO_CONFIG}.`

@@ -243,6 +243,10 @@ describe.skipIf(process.env.TRACKER_INVENTORY_EMULATOR !== '1')('schedule invent
             await act(async () => release());
             await owner.panel.findByRole('option', { name: 'ZZZ fixture' });
             const tracker = owner.panel.getByLabelText('Tracker config');
+            const ordinary = await load(teamId(target), owner.user);
+            expect(Array.from(tracker.options, option => option.value)).toEqual(
+                expect.arrayContaining(ordinary.map(option => option.id))
+            );
             owner.submit();
             expect((await games(target).get()).size).toBe(0);
             fireEvent.change(tracker, { target: { value: assigned } });
@@ -252,7 +256,6 @@ describe.skipIf(process.env.TRACKER_INVENTORY_EMULATOR !== '1')('schedule invent
             paths.add(game.ref.path);
             const stored = game.data();
             expect(mapScheduleEventRecord(stored, game.id).statTrackerConfigId).toBe(assigned);
-            const ordinary = await load(teamId(target), owner.user);
             expect(ordinary.some(option => option.id === assigned)).toBe(false);
             const edit = { opponent: stored.opponent, startDate: stored.date.toDate(), location: 'Fixture court' };
             await updateScheduledGameForApp(teamId(target), game.id, { ...edit, statTrackerConfigId: assigned }, owner.user);
@@ -268,12 +271,37 @@ describe.skipIf(process.env.TRACKER_INVENTORY_EMULATOR !== '1')('schedule invent
             const none = (await games(target).get()).docs.find(row => row.id !== game.id);
             paths.add(none.ref.path);
             expect(none.data().statTrackerConfigId).toBeNull();
+
+            await owner.panel.findByRole('option', { name: 'ZZZ fixture' });
+            fireEvent.change(owner.panel.getByLabelText('Opponent'), { target: { value: 'Fixture name window' } });
+            fireEvent.change(tracker, { target: { value: '\u{10000}' } });
+            owner.submit();
+            await waitFor(async () => expect((await games(target).get()).size).toBe(3), { timeout: 7000 });
+            const named = (await games(target).get()).docs.find(row => row.data().opponent === 'Fixture name window');
+            expect(named.data().statTrackerConfigId).toBe('\u{10000}');
         } finally {
             binding.afterList = null;
             release();
             owner.unmount();
             await config.set(previous);
             for (const game of (await games(target).get()).docs) paths.add(game.ref.path);
+        }
+
+        const legacy = tools('owner', 'name-index');
+        try {
+            await legacy.panel.findByRole('option', { name: 'Fixture Soccer' });
+            const tracker = legacy.panel.getByLabelText('Tracker config');
+            const ordinary = await load(teamId('name-index'), legacy.user);
+            expect(ordinary.map(option => option.id)).toEqual(['named']);
+            expect(Array.from(tracker.options, option => option.value)).toContain('named');
+            expect(tracker.value).not.toBe('');
+            fireEvent.change(tracker, { target: { value: 'named' } });
+            legacy.submit();
+            await waitFor(async () => expect((await games('name-index').get()).size).toBe(1), { timeout: 7000 });
+            expect((await games('name-index').get()).docs[0].data().statTrackerConfigId).toBe('named');
+        } finally {
+            legacy.unmount();
+            for (const game of (await games('name-index').get()).docs) paths.add(game.ref.path);
         }
 
         await login('unverified');
@@ -377,6 +405,20 @@ describe.skipIf(process.env.TRACKER_INVENTORY_EMULATOR !== '1')('schedule invent
         expect(binding.calls.filter(x => x === team(target))).toHaveLength(1);
     }, 30_000);
 
+    it('does not turn an empty name window into verified empty inventory', async () => {
+        await login('owner');
+        const path = configs('zero') + '/label-only';
+        await create(path, { label: 'Unnamed fixture' });
+        try {
+            await expect(load(teamId('zero'), { uid: uid('owner') }, {
+                purpose: 'single-create', isCurrent: () => true, includeNameWindow: true
+            })).rejects.toThrow(unavailable);
+        } finally {
+            await adminStore.doc(path).delete();
+            paths.delete(path);
+        }
+    });
+
     it('keeps existing staff arrays and the assigned scorekeeper lookup beyond the bounded window', async () => {
         await login('owner');
         const actor = { uid: uid('owner') };
@@ -411,7 +453,7 @@ describe.skipIf(process.env.TRACKER_INVENTORY_EMULATOR !== '1')('schedule invent
             const url = new URL(destination);
             expect(url.origin).toBe('https://firestore.googleapis.com');
             expect(url.pathname.startsWith(root)).toBe(true);
-            expect(init.method).toBe('GET');
+            expect(init.method).toBe(url.pathname.endsWith(':runQuery') ? 'POST' : 'GET');
             calls.push(url);
             const loopback = new URL(url.pathname + url.search, 'http://' + firestoreHost);
             if (url.pathname === root + configs('101') && !url.searchParams.has('pageToken')) {
@@ -435,6 +477,16 @@ describe.skipIf(process.env.TRACKER_INVENTORY_EMULATOR !== '1')('schedule invent
                 team('101'), configs('101'), configs('101'), team('101')
             ]);
             expect(Object.fromEntries(calls[2].searchParams)).toEqual({ pageSize: '2', pageToken: tokenFromFirstPage });
+            const readSingle = target => load(teamId(target), { uid: uid('owner') }, {
+                purpose: 'single-create', isCurrent: () => true, includeNameWindow: true
+            });
+            await expect(readSingle('101')).resolves.toMatchObject({ capped: true, nameWindowOnly: false });
+            await expect(readSingle('name-index')).resolves.toMatchObject({
+                capped: false, nameWindowOnly: true, options: [{ id: 'named', name: 'Fixture Soccer' }]
+            });
+            expect(calls.filter(url => url.pathname.endsWith(':runQuery')).map(url => url.pathname.slice(root.length)))
+                .toEqual([team('101') + ':runQuery', team('name-index') + ':runQuery']);
+
         } finally {
             window.localStorage.removeItem(sessionKey);
             binding.native = false;
