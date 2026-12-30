@@ -184,7 +184,7 @@ export function openLegacyLivePlays(options: Open) {
     if (!bound() || (session && !sessionCurrent(session))) return false;
     if (identity) {
       const user = session?.sdk;
-      if (user?.email !== identity.email || user.emailVerified !== identity.emailVerified) return false;
+      if (!user || user.email !== identity.email || user.emailVerified !== identity.emailVerified) return false;
       if (isNativeRuntime() ? !native?.isCurrent() : !!native) return false;
     }
     return true;
