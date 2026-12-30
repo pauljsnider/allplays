@@ -163,7 +163,7 @@ import { setScheduleGameDayServiceImporterForTest } from '../../apps/app/src/pag
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-const mountedRoots = [];
+let testScope;
 
 const auth = {
     user: {
@@ -237,12 +237,27 @@ function LocationProbe() {
     return React.createElement('div', { 'data-testid': 'location' }, `${location.pathname}${location.search}`);
 }
 
+// Vitest can time out a test while React is still flushing a bounded step.
+async function testAct(callback) {
+    const scope = testScope;
+    if (scope.stopped) throw new Error('Schedule integration test stopped');
+    const pending = (async () => { await act(callback); })();
+    scope.pendingAct = pending;
+    try {
+        await pending;
+    } finally {
+        scope.pendingAct = undefined;
+    }
+    if (scope.stopped) throw new Error('Schedule integration test stopped');
+}
+
 async function renderDetail(initialEntry) {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
+    testScope.roots.push({ container, root });
 
-    await act(async () => {
+    await testAct(async () => {
         root.render(React.createElement(
             MemoryRouter,
             { initialEntries: [initialEntry] },
@@ -260,15 +275,13 @@ async function renderDetail(initialEntry) {
         ));
     });
 
-    mountedRoots.push({ container, root });
-
     return { container, root };
 }
 
 async function waitForText(container, text, attempts = 500) {
     for (let index = 0; index < attempts; index += 1) {
         if (container.textContent.includes(text)) return;
-        await act(async () => {
+        await testAct(async () => {
             if (vi.isFakeTimers()) {
                 await vi.advanceTimersByTimeAsync(1);
                 await Promise.resolve();
@@ -283,7 +296,7 @@ async function waitForText(container, text, attempts = 500) {
 async function waitForMockCall(mock, label) {
     for (let index = 0; index < 100; index += 1) {
         if (mock.mock.calls.length > 0) return;
-        await act(async () => {
+        await testAct(async () => {
             if (vi.isFakeTimers()) {
                 await vi.advanceTimersByTimeAsync(1);
                 await Promise.resolve();
@@ -311,16 +324,17 @@ function queryButtonByText(container, text) {
 
 async function waitForScoreAutosave() {
     // Allow the editor's 700 ms debounce to fire and React to flush the result.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 750)); });
+    await testAct(async () => { await vi.advanceTimersByTimeAsync(700); });
 }
 
 async function clickButton(container, text) {
-    await act(async () => {
+    await testAct(async () => {
         buttonByText(container, text).dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
 }
 
 beforeEach(() => {
+    testScope = { roots: [], stopped: false };
     vi.clearAllMocks();
     setScheduleGameDayServiceImporterForTest(() => Promise.resolve(scheduleMocks));
     scheduleMocks.resolveCachedParentScheduleEvents.mockReturnValue([]);
@@ -415,16 +429,30 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-    while (mountedRoots.length > 0) {
-        const mounted = mountedRoots.pop();
-        await act(async () => {
-            mounted.root.unmount();
-        });
-        mounted.container.remove();
+    const scope = testScope;
+    scope.stopped = true;
+    try {
+        // The interrupted test already owns any error from this step. Wait
+        // for React to finish it before opening the teardown act.
+        await scope.pendingAct?.catch(() => {});
+        for (const { root, container } of scope.roots) {
+            await act(async () => { root.unmount(); });
+            container.remove();
+        }
+        if (scope.finishScoreSave) {
+            // Return the persisted score: a changed result can still publish
+            // to play-by-play after the editor has unmounted.
+            const publishCount = scheduleMocks.publishLiveScoreUpdateEvent.mock.calls.length;
+            await act(async () => { await scope.finishScoreSave(2); });
+            expect(scheduleMocks.publishLiveScoreUpdateEvent).toHaveBeenCalledTimes(publishCount);
+        }
+    } finally {
+        scope.finishScoreSave = undefined;
+        setScheduleGameDayServiceImporterForTest();
+        if (vi.isFakeTimers()) vi.clearAllTimers();
+        vi.useRealTimers();
+        document.body.innerHTML = '';
     }
-    setScheduleGameDayServiceImporterForTest();
-    vi.useRealTimers();
-    document.body.innerHTML = '';
 });
 
 function setClockBeforeRsvpFixtures() {
@@ -468,7 +496,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await waitForText(container, 'Is Pat going?');
 
         const noteInput = container.querySelector('textarea[aria-label="Availability note"]');
-        await act(async () => {
+        await testAct(async () => {
             const setValue = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
             setValue.call(noteInput, 'Running late from pickup');
             noteInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -820,7 +848,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
 
         expect(reportMocks.loadGameReportSections).toHaveBeenCalledTimes(1);
 
-        await act(async () => {
+        await testAct(async () => {
             window.dispatchEvent(new Event('focus'));
             await Promise.resolve();
         });
@@ -828,7 +856,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
 
         vi.useFakeTimers();
         await clickButton(container, 'Plays');
-        await act(async () => {
+        await testAct(async () => {
             await vi.advanceTimersByTimeAsync(16000);
         });
         expect(reportMocks.loadGameReportSections).toHaveBeenCalledTimes(1);
@@ -862,7 +890,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         vi.useFakeTimers();
         await clickButton(container, 'Plays');
 
-        await act(async () => {
+        await testAct(async () => {
             await vi.advanceTimersByTimeAsync(15000);
         });
         expect(reportMocks.loadGameReportSections).toHaveBeenCalledTimes(1);
@@ -870,7 +898,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         expect(reportMocks.loadGameReportPlays).toHaveBeenCalledWith('team-1', 'game-1', { statVisibility: 'public' });
         await waitForText(container, 'Second bucket');
 
-        await act(async () => {
+        await testAct(async () => {
             window.dispatchEvent(new Event('focus'));
             await Promise.resolve();
         });
@@ -878,7 +906,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         expect(reportMocks.loadGameReportPlays).toHaveBeenCalledTimes(2);
 
         await clickButton(container, 'Summary');
-        await act(async () => {
+        await testAct(async () => {
             await vi.advanceTimersByTimeAsync(15000);
             window.dispatchEvent(new Event('focus'));
             await Promise.resolve();
@@ -929,6 +957,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('lets authorized staff adjust and save the live score from the game hub', async () => {
+        vi.useFakeTimers();
         scheduleMocks.loadParentSchedule.mockResolvedValue({
             events: [
                 event({
@@ -973,6 +1002,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('does not publish a live event when the saved score is unchanged', async () => {
+        vi.useFakeTimers();
         scheduleMocks.updateGameScore.mockResolvedValue({
             homeScore: 4,
             awayScore: 2,
@@ -997,6 +1027,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('lets staff undo the latest score change and save the restored score', async () => {
+        vi.useFakeTimers();
         scheduleMocks.updateGameScore.mockImplementation(async (_teamId, _gameId, score) => ({
             ...score,
             scoreUpdatedAt: new Date('2026-05-25T08:00:00Z'),
@@ -1041,6 +1072,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('keeps a saved score when live play-by-play posting fails', async () => {
+        vi.useFakeTimers();
         scheduleMocks.updateGameScore.mockImplementation(async (_teamId, _gameId, score) => ({
             ...score,
             scoreUpdatedAt: new Date('2026-05-25T08:00:00Z'),
@@ -1065,10 +1097,19 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('disables undo while a live score save is in flight', async () => {
+        vi.useFakeTimers();
         let resolveSave;
         const savePromise = new Promise((resolve) => {
             resolveSave = resolve;
         });
+        const scope = testScope;
+        const finishSave = async (awayScore) => {
+            if (!scope.finishScoreSave) return;
+            scope.finishScoreSave = undefined;
+            resolveSave({ homeScore: 4, awayScore, scoreUpdatedAt: new Date('2026-05-25T08:00:00Z'), scoreUpdatedBy: 'user-1' });
+            await savePromise;
+        };
+        scope.finishScoreSave = finishSave;
         scheduleMocks.updateGameScore.mockReturnValue(savePromise);
         scheduleMocks.loadParentSchedule.mockResolvedValue({
             events: [event({ homeScore: 4, awayScore: 2, canUpdateScore: true })]
@@ -1081,12 +1122,15 @@ describe('React app ScheduleEventDetail More tab integration', () => {
 
         await clickButton(container, 'Away score up');
         await waitForScoreAutosave();
+        expect(scheduleMocks.updateGameScore).toHaveBeenCalledWith(
+            'team-1',
+            'game-1',
+            { homeScore: 4, awayScore: 3 },
+            auth.user
+        );
         expect(buttonByText(container, 'Undo last score change').disabled).toBe(true);
 
-        await act(async () => {
-            resolveSave({ homeScore: 4, awayScore: 3, scoreUpdatedAt: new Date('2026-05-25T08:00:00Z'), scoreUpdatedBy: 'user-1' });
-            await savePromise;
-        });
+        await testAct(async () => { await finishSave(3); });
 
         expect(buttonByText(container, 'Undo last score change').disabled).toBe(false);
     });
@@ -1143,6 +1187,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('creates a lineup draft from Going players and enables publish without reloading', async () => {
+        vi.useFakeTimers();
         scheduleMocks.loadParentSchedule.mockResolvedValue({
             events: [event({ canUpdateScore: true, isTeamStaff: true, gamePlan: { lineups: {} } })]
         });
@@ -1155,12 +1200,12 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await waitForText(container, 'Basketball 5v5', 2000);
 
         const select = container.querySelector('#game-hub-lineup-formation');
-        await act(async () => {
+        await testAct(async () => {
             fireEvent.change(select, { target: { value: 'basketball-5v5' } });
         });
         await waitForText(container, '#1 Avery', 2000);
-        await act(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 900));
+        await testAct(async () => {
+            await vi.advanceTimersByTimeAsync(800);
         });
 
         expect(scheduleMocks.saveScheduledGameLineupDraftForApp).toHaveBeenCalledWith(expect.objectContaining({ id: 'game-1' }), auth.user, 'basketball-5v5', expect.objectContaining({
@@ -1207,6 +1252,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
     });
 
     it('leaves edited scores visible when saving the live score fails', async () => {
+        vi.useFakeTimers();
         scheduleMocks.updateGameScore.mockRejectedValue(new Error('Permission denied'));
         scheduleMocks.loadParentSchedule.mockResolvedValue({
             events: [event({ homeScore: 4, awayScore: 2, canUpdateScore: true })]
