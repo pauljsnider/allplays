@@ -266,7 +266,12 @@ function readRows(game: Raw, { cutoff, resetId }: NonNullable<ReturnType<typeof 
 }
 
 type Sample = { id: string; at: bigint; ms: number; on: string[] };
-type Observation = { ms: number | null; on: string[]; pending?: { before: Sample; after: Sample } };
+type Observation = {
+  ms: number | null;
+  on: string[];
+  eventFirst?: { before: Sample; after: Sample };
+  documentFirst?: Sample;
+};
 type EvidenceScope = { key: string; revision: ConfigRevision; attempt?: string; roster?: string };
 type ReplayEvidence = { agreed?: Sample; observations: Observation[] };
 
@@ -333,25 +338,47 @@ function replayMatches(observations: Observation[], samples: Sample[]) {
   let earliest = 0;
   let latestObserved = 0;
   const sampleIndices = new Map(samples.map(({ id }, position) => [id, position]));
-  for (const { ms: observedMs, on, pending } of observations) {
+  let runEnd = 0;
+  let runEndMs = 0;
+  for (const [position, { ms: observedMs, on, eventFirst, documentFirst }] of observations.entries()) {
+    if (position === runEnd) {
+      runEndMs = observedMs ?? 0;
+      do {
+        runEnd++;
+        if (!observations[runEnd] || !sameSet(observations[runEnd].on, on)) break;
+        runEndMs = observations[runEnd].ms ?? runEndMs;
+      } while (runEnd < observations.length);
+    }
     if (observedMs !== null) {
       if (observedMs < latestObserved) return false;
       latestObserved = observedMs;
     }
     let ms = observedMs;
-    if (pending) {
+    if (eventFirst) {
       // The stale document can describe the outgoing lineup at the transition, but only
       // if the same adjacent history samples still explain that split write.
-      const next = sampleIndices.get(pending.after.id);
+      const next = sampleIndices.get(eventFirst.after.id);
       if (
         next === undefined ||
         next <= index ||
-        !sameSample(samples[next], pending.after) ||
-        !sameSample(samples[next - 1], pending.before)
+        !sameSample(samples[next], eventFirst.after) ||
+        !sameSample(samples[next - 1], eventFirst.before)
       )
         return false;
       index = next - 1;
-      ms = pending.after.ms;
+      ms = eventFirst.after.ms;
+    } else if (documentFirst && ms !== null) {
+      // Classic samples the running clock for the event only after saving the lineup.
+      // Allow that later clock only for the next transition after the witnessed tail,
+      // and only if the same document partition was still observed at or past it.
+      const before = sampleIndices.get(documentFirst.id);
+      if (before !== undefined && sameSample(samples[before], documentFirst)) {
+        const next = samples[before + 1];
+        if (next && before + 1 >= index && next.ms > ms && next.ms <= runEndMs && sameSet(next.on, on)) {
+          index = before + 1;
+          ms = next.ms;
+        }
+      }
     }
     if (ms !== null && ms < earliest) return false;
     for (; index < samples.length; index++) {
@@ -427,11 +454,11 @@ export function readStandardLineup(input: StandardLineupInput): {
   const selection = partition(object(lineup) && idList(lineup.onCourt) ? lineup.onCourt : []);
   // Read the validated document even while event history is incomplete, denied or malformed.
   const observations = [...(previous?.observations ?? [])];
-  const observe = (pending?: Observation['pending']) => {
+  const observe = (split: Pick<Observation, 'eventFirst' | 'documentFirst'> = {}) => {
     if (clock?.fresh) return;
     const ms = clock?.effectiveClockMs ?? null;
     const last = lastOf(observations);
-    if (!last || last.ms !== ms || !sameSet(last.on, selection.onCourt)) observations.push({ ms, on: [...selection.onCourt], pending });
+    if (!last || last.ms !== ms || !sameSet(last.on, selection.onCourt)) observations.push({ ms, on: [...selection.onCourt], ...split });
   };
   const makeEvidence = (agreed = previous?.agreed) => new LineupEvidence(evidenceScope, { agreed, observations });
   if (!rows) {
@@ -471,11 +498,23 @@ export function readStandardLineup(input: StandardLineupInput): {
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
   const outgoing = samples[samples.length - 2];
-  const pending =
+  const eventFirst =
     clock && !damaged && conflict && tail && outgoing && sameSet(outgoing.on, selection.onCourt)
       ? { before: outgoing, after: tail }
       : undefined;
-  observe(pending);
+  const lastObservation = lastOf(observations);
+  const documentFirst =
+    clock?.running &&
+    !damaged &&
+    conflict &&
+    !eventFirst &&
+    tail &&
+    lastObservation &&
+    (sameSet(lastObservation.on, tail.on) ||
+      (lastObservation.documentFirst && sameSample(lastObservation.documentFirst, tail) && sameSet(lastObservation.on, selection.onCourt)))
+      ? tail
+      : undefined;
+  observe({ eventFirst, documentFirst });
   const agreed = previous?.agreed;
   const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
   const gap = missingAnchor || !replayMatches(observations, samples);

@@ -1,3 +1,4 @@
+import { persistThenPublishLiveLineup } from '@legacy/live-tracker-lineup-publish.js';
 import { describe, expect, it } from 'vitest';
 import { ConfigRevision, readStandardLineup, type StandardLineupInput, type LineupDocument } from './standardLineup';
 
@@ -417,6 +418,75 @@ describe('Classic playing-time evidence across reads', () => {
       time: { p: value(5000, '00:05'), q: value(10000, '00:10'), r: value(5000, '00:05') }
     });
   });
+
+  it.each([150, 600, null])('reconciles a running document-first write only after its event arrives (delay %s)', async (delay) => {
+    const read = sequence();
+    const at = (ms: number) => (input: StandardLineupInput) => {
+      Object.assign(input.game.data!, { liveClockMs: 0, liveClockRunning: true, liveClockUpdatedAt: now - 3000 });
+      input.now = now - 3000 + ms;
+    };
+    const rows = [...start];
+    let on = ['p', 'q'];
+    let sampledMs = 5000;
+    let finishSave!: () => void;
+    const save = new Promise<void>((resolve) => {
+      finishSave = resolve;
+    });
+    read(0, on, rows, at(3000));
+    const publish = persistThenPublishLiveLineup({
+      persistLineup: () => {
+        on = ['q'];
+        return save;
+      },
+      shouldPublish: true,
+      publishLineup: () => {
+        if (delay === null) throw new Error('Event publish failed');
+        rows.push(event('3', 'lineup', sampledMs, on, now - 3000 + sampledMs));
+      }
+    });
+    expect(read(0, on, rows, at(5000)).result).toEqual({ status: 'uncertain' });
+    expect(read(0, on, rows, at(5075)).result).toEqual({ status: 'uncertain' });
+    sampledMs += delay ?? 0;
+    finishSave();
+    if (delay === null) {
+      await expect(publish).rejects.toThrow('Event publish failed');
+      on = ['p', 'q'];
+      expect(read(0, on, rows, at(10000)).result).toMatchObject({
+        time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+      });
+      return;
+    }
+    await publish;
+    for (const ms of [7000, 10000]) {
+      expect(read(0, on, rows, at(ms)).result).toMatchObject({
+        time: { p: value(sampledMs, '00:05'), q: value(ms, ms === 7000 ? '00:07' : '00:10') }
+      });
+    }
+  });
+
+  it.each(['after the document changed again', 'after an intervening event'])(
+    'does not excuse a missing running lineup when the matching event comes %s',
+    (scenario) => {
+      const read = sequence();
+      const at = (ms: number) => (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockMs: 0, liveClockRunning: true, liveClockUpdatedAt: now - 3000 });
+        input.now = now - 3000 + ms;
+      };
+      read(0, ['p', 'q'], start, at(3000));
+      expect(read(0, ['q'], start, at(5000)).result).toEqual({ status: 'uncertain' });
+      const matched = event('4', 'lineup', 5600, ['q']);
+      if (scenario === 'after the document changed again') {
+        read(0, ['p', 'q'], start, at(5300));
+        expect(read(0, ['p', 'q'], [...start, matched, event('5', 'lineup', 6000, ['p', 'q'])], at(7000)).result).toMatchObject({
+          time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+        });
+      } else {
+        expect(read(0, ['q'], [...start, event('3', 'lineup', 5200, ['p']), matched], at(7000)).result).toMatchObject({
+          time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+        });
+      }
+    }
+  );
 
   it.each(['moved', 'replaced', 'missing', 'interleaved'])('withholds time when a witnessed transition is %s', (change) => {
     const read = sequence();
