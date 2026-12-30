@@ -328,6 +328,46 @@ async function run() {
     await unchanged(() => ready(owner, 0, 0, 'id:standard-reset'));
     await clear([resetMarker, nextPlay, current]);
 
+    const { buildTrackLiveResetUpdate, runTrackLiveResetPersistence } = await import('../../js/track-live-state.js');
+    const earlyResetId = 'track-live-reset';
+    const scoreRequestedAt = Date.now() - 1000;
+    const hubScore = { type: 'score_update', homeScore: 1, awayScore: 0, createdAt: scoreRequestedAt };
+    const beforeReset = await create(eventRef.doc('score-before-reset'), hubScore);
+    let earlyMarker;
+    const delayedScore = eventRef.doc('delayed-score');
+    await runTrackLiveResetPersistence({
+      createResetEventId: () => earlyResetId,
+      publishResetEvent: async ({ resetEventId }) => {
+        earlyMarker = await create(eventRef.doc(resetEventId), {
+          type: 'reset', eventId: resetEventId, period: 'Q1', gameClockMs: 0,
+          homeScore: 0, awayScore: 0, createdAt: FieldValue.serverTimestamp()
+        });
+        // Hub commits the backdated broadcast and game score together.
+        await db.batch().create(delayedScore, hubScore).update(game, { homeScore: 1 }).commit();
+        owned.set(delayedScore.path, delayedScore);
+      },
+      updateResetState: ({ resetEventId }) => game.update(buildTrackLiveResetUpdate({
+        currentGame: { opponent: 'Demo opponent' }, period: 'Q1',
+        liveResetEventId: resetEventId, liveResetAt: FieldValue.serverTimestamp()
+      })),
+      logWarn: (message, error) => { throw error; },
+      logError: (message, error) => { throw error; }
+    });
+    const markerMs = Math.floor((await earlyMarker.get()).get('createdAt').toMillis());
+    const boundaryMs = Math.floor((await game.get()).get('liveResetAt').toMillis());
+    assert.ok(scoreRequestedAt < markerMs);
+    assert.ok(Math.floor((await beforeReset.get()).createTime.toMillis()) < markerMs);
+    const delayedMs = Math.floor((await delayedScore.get()).createTime.toMillis());
+    assert.ok(markerMs <= delayedMs && delayedMs < boundaryMs);
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await erase(delayedScore);
+    await unchanged(() => empty(owner));
+    const afterReset = await create(eventRef.doc('score-after-reset'), {
+      ...hubScore, createdAt: FieldValue.serverTimestamp()
+    });
+    await unchanged(() => ready(owner, 0, 0, 'id:' + earlyResetId));
+    await clear([beforeReset, earlyMarker, afterReset]);
+
     const retired = await create(eventRef.doc('retired'), { ...sparse, createdAt: Timestamp.fromMillis(old) });
     const resetAt = Timestamp.fromMillis(Date.now() - 1000);
     // Use a boundary later than the independent Admin creation of the retired row.

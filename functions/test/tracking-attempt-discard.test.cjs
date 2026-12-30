@@ -590,6 +590,39 @@ test('T3b: generated timelines distinguish markerless epochs, ties, gaps and ove
   for (const time of [3000, 6000]) assert.throws(() => inspectClassic(a, [play('a', time, time)]), refusal);
 });
 
+test('T3b: delayed broadcasts need both timestamps before a matching early reset marker', () => {
+  const stamp = (ms) => [Math.floor(ms / 1000), (ms % 1000) * 1e6];
+  const marker = (id, time) => liveRow({
+    type: 'reset', eventId: id, period: 'Q1', gameClockMs: 0,
+    homeScore: 0, awayScore: 0, createdAt: time
+  }, id, stamp(time));
+  const game = { liveResetAt: 5000, liveResetEventId: 'a' };
+  const times = [3999, 4000, 4001, 4999, 5000, 5001, 5999, 6000, 6001];
+  for (const matchingTime of [undefined, 4000, 5000, 6000]) {
+    for (const withOlder of [false, true]) {
+      const markers = [
+        ...(withOlder ? [marker('older', 3500)] : []),
+        ...(matchingTime === undefined ? [] : [marker('a', matchingTime)])
+      ];
+      for (const requested of times) for (const committed of times.filter((ms) => ms >= requested)) {
+        const score = liveRow({ type: 'score_update', homeScore: 1, awayScore: 0, createdAt: requested },
+          'hub-score', stamp(committed));
+        const cutoff = matchingTime === 4000 ? 4000 : 5000;
+        for (const rows of [[...markers, score], [score, ...markers.slice().reverse()]]) {
+          const check = () => inspectClassic(game, rows);
+          const context = JSON.stringify({ matchingTime, withOlder, requested, committed });
+          if (requested === 5000 || requested === matchingTime ||
+              (requested < 5000 && committed >= cutoff)) {
+            assert.throws(check, refusal, context);
+          } else {
+            assert.deepEqual(check(), { activity: requested > 5000, priorEpoch: 'id:a' }, context);
+          }
+        }
+      }
+    }
+  }
+});
+
 test('Classic preview counts a legacy fallback clock only when both modern aliases are nullish', async () => {
   const { buildPersistedResumeClockState, deriveResumeClockState } = await import('../../js/live-tracker-resume.js');
   const assign = (field, value) => value === undefined ? {} : { [field]: value };

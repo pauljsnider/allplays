@@ -333,6 +333,9 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
   if (resetId && rawStamp === null) requireEvidence(latest?.id === resetId);
   const matching = resetId && markers.find((m) => m.id === resetId);
   requireEvidence(!matching || matching === latest);
+  // Track Live publishes its matching marker before the game reset. A play
+  // crossing either write is ambiguous even if its request predates both.
+  const retirementCutoff = matching ? Math.min(matching.time, boundary) : boundary;
   let activity = state.activity || mutable.length > 0;
   for (const row of mutable) {
     const epoch = validateMutable(row, state, limit);
@@ -347,10 +350,9 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
   for (const item of items) {
     if (item.type === 'reset') continue;
     while (markers[nextMarker]?.time < item.time) nextMarker++;
-    requireEvidence(item.time !== boundary && markers[nextMarker]?.time !== item.time &&
-      !(matching && item.time > matching.time && item.time < boundary));
+    requireEvidence(item.time !== boundary && markers[nextMarker]?.time !== item.time);
     if (boundary != null && item.time < boundary) {
-      requireEvidence(item.created < boundary);
+      requireEvidence(item.time < retirementCutoff && item.created < retirementCutoff);
       if (item.epoch === null) continue;
       const before = markers[nextMarker - 1];
       const after = markers[nextMarker];
