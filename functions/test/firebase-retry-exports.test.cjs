@@ -30,3 +30,12 @@ test('privacy recovery and witness stay unpublished together; deletion cleanup r
     assert.equal(Object.hasOwn(deployed, name), false, name);
   }
 });
+
+test('season options and both athlete profile saves are discovered as non-retry callables', () => {
+  for (const name of ['getAthleteSeasonOptions', 'saveParentAthleteProfile', 'saveAthleteProfileProjection']) {
+    const endpoint = deployed[name].__endpoint;
+    assert.ok(endpoint.callableTrigger, name);
+    assert.equal(endpoint.eventTrigger, undefined, name);
+    assert.equal(deployed[name].__trigger?.failurePolicy, undefined, name);
+  }
+});

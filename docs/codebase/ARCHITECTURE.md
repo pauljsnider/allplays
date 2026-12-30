@@ -41,6 +41,11 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+Athlete season options and server saves share exact parent-link and source-read
+checks; retained snapshots belong to the opened profile, not the team. Keep
+the direct editor writers until both new callables, the projection update,
+and the matching rules artifact are verified in the same deployment.
+
 React auth bootstrap is bounded. Parent Tools uses a separate, in-memory link
 check status to distinguish late enrichment from confirmed absence; the timeout
 offers recovery without unlocking a panel or blocking the signed-in shell.

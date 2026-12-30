@@ -629,8 +629,10 @@ const {
 const {
   ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH,
   createAthleteProfileProjectionSaveHandler,
+  createParentAthleteProfileSaveHandler,
   isAthleteProfileProjectionBoundaryReady
 } = require('./athlete-profile-projection-core.cjs');
+const { createAthleteSeasonOptionsHandler } = require('./athlete-profile-seasons.cjs');
 const {
   createStructuredMediaWriteHandler
 } = require('./structured-media-write-core.cjs');
@@ -894,13 +896,14 @@ const diamondScorebookAiHandlers = createDiamondScorebookAiHandlers({
   logger: functions.logger,
   resolveDelegatedAccess
 });
-const saveAthleteProfileProjectionHandler = createAthleteProfileProjectionSaveHandler({
+const athleteProfileSaveDeps = {
   firestore,
   auth: admin.auth(),
   FieldValue: FirestoreFieldValue,
   HttpsError: functions.https.HttpsError,
   assertSensitiveWrite: assertSensitiveEmailVerified
-});
+};
+const saveAthleteProfileProjectionHandler = createAthleteProfileProjectionSaveHandler(athleteProfileSaveDeps);
 const mutateStructuredMediaIdentityHandler = createStructuredMediaWriteHandler({
   firestore,
   auth: admin.auth(),
@@ -6341,6 +6344,8 @@ exports.getPublicTeamPassStatus = functions.https.onCall(async (data, context = 
 });
 
 exports.saveAthleteProfileProjection = functions.https.onCall(saveAthleteProfileProjectionHandler);
+exports.getAthleteSeasonOptions = functions.https.onCall(createAthleteSeasonOptionsHandler(athleteProfileSaveDeps));
+exports.saveParentAthleteProfile = functions.https.onCall(createParentAthleteProfileSaveHandler(athleteProfileSaveDeps));
 // Roll back #6504 registration as a unit until the witness retry policy has
 // a reviewed production deployment path. This is separate from new starts.
 const ATHLETE_PROFILE_PRIVACY_REGISTERED = false;

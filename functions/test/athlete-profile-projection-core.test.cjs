@@ -12,6 +12,7 @@ const {
   MAX_PROFILE_SERIALIZED_BYTES,
   collectGeneratedProfileMediaIdentities,
   createAthleteProfileProjectionSaveHandler,
+  createParentAthleteProfileSaveHandler,
   getAthleteProfileProjectionRequestHash,
   getAthleteProfileProjectionMutationRecord,
   normalizeAthleteProfileProjectionInput
@@ -23,6 +24,8 @@ const {
   getReplayProtectedUrlIdentityRecord,
   getReplayProtectedYouTubeIdentityRecord
 } = require('../replay-private-archive-core.cjs');
+
+const { createAthleteSeasonOptionsHandler } = require('../athlete-profile-seasons.cjs');
 
 class HttpsError extends Error {
   constructor(code, message, details) {
@@ -40,15 +43,21 @@ function clone(value) {
 
 function makeFirestore(seed = {}, hooks = {}) {
   const state = new Map(Object.entries(seed).map(([path, value]) => [path, clone(value)]));
+  const versions = new Map(), creations = new Map();
+  let tick = 0;
+  const stamp = value => ({ seconds: 200, nanoseconds: value });
   const isDelete = (value) => value?.__op === 'delete';
 
-  function applyWrite(path, value, { merge = false } = {}) {
-    const next = merge ? clone(state.get(path) || {}) : {};
+  function applyWrite(path, value, { merge = false, mergeFields } = {}) {
+    const next = merge || mergeFields ? clone(state.get(path) || {}) : {};
     Object.entries(value || {}).forEach(([key, entry]) => {
       if (isDelete(entry)) delete next[key];
+      else if (path.startsWith('athleteProfiles/') && entry?.__op === 'serverTimestamp') next[key] = stamp(tick + 1);
       else next[key] = clone(entry);
     });
+    if (!state.has(path)) creations.set(path, ++tick);
     state.set(path, next);
+    versions.set(path, ++tick);
   }
 
   function doc(path) {
@@ -57,6 +66,9 @@ function makeFirestore(seed = {}, hooks = {}) {
       async get() {
         const value = state.get(path);
         return {
+          id: path.split('/').at(-1),
+          createTime: stamp(creations.get(path) || 0),
+          updateTime: stamp(versions.get(path) || 0),
           exists: value !== undefined,
           ref,
           data: () => clone(value)
@@ -84,7 +96,11 @@ function makeFirestore(seed = {}, hooks = {}) {
     },
     reset(path, value) {
       if (value === undefined) state.delete(path);
-      else state.set(path, value);
+      else {
+        if (!state.has(path)) creations.set(path, ++tick);
+        state.set(path, value);
+        versions.set(path, ++tick);
+      }
     },
     snapshot(path) {
       return clone(state.get(path));
@@ -185,6 +201,13 @@ function makeHandler({ seed = {}, authUsers = {}, hooks, assertSensitiveWrite = 
       parentUserId: 'parent-1',
       mediaUploadReservation: true
     },
+    'users/parent-1': {
+      parentOf: [{ teamId: 'team-1', playerId: 'player-1' }],
+      parentTeamIds: ['team-1'],
+      parentPlayerKeys: ['team-1::player-1']
+    },
+    'teams/team-1': {},
+    'teams/team-1/players/player-1': {},
     ...seed
   }, hooks);
   const auth = {
@@ -203,15 +226,12 @@ function makeHandler({ seed = {}, authUsers = {}, hooks, assertSensitiveWrite = 
     serverTimestamp: () => ({ __op: 'serverTimestamp' }),
     delete: () => ({ __op: 'delete' })
   };
+  const deps = { firestore, auth, FieldValue, HttpsError, assertSensitiveWrite };
   return {
     firestore,
-    handler: createAthleteProfileProjectionSaveHandler({
-      firestore,
-      auth,
-      FieldValue,
-      HttpsError,
-      assertSensitiveWrite
-    })
+    options: createAthleteSeasonOptionsHandler(deps),
+    ordinary: createParentAthleteProfileSaveHandler(deps),
+    handler: createAthleteProfileProjectionSaveHandler(deps)
   };
 }
 
@@ -763,5 +783,183 @@ test('projection finalizes real reservations and rechecks privacy and deletion e
         });
       }
     }
+  }
+});
+
+test('projection rejects a new Off season without spending the reservation or making a receipt', async () => {
+  const input = requestFor(), hooks = {};
+  const { handler, firestore } = makeHandler({ hooks, seed: {
+    'users/parent-1': {
+      parentOf: [{ teamId: 'team-1', playerId: 'player-1' }],
+      parentTeamIds: { 'team-1': false },
+      parentPlayerKeys: { 'team-1::player-1': false }
+    },
+    'teams/team-1': { athleteProfilesEnabled: false },
+    'teams/team-1/players/player-1': {}
+  } });
+  await assert.rejects(handler(input, context()), error =>
+    error.code === 'failed-precondition' && error.details?.reason === 'season-off');
+  assert.deepEqual(firestore.snapshot('athleteProfiles/profile-1'), {
+    parentUserId: 'parent-1', mediaUploadReservation: true
+  });
+  assert.equal(firestore.snapshot(mutationReceiptFor(input).path), undefined);
+  assert.equal(hooks.committedWrites || 0, 0);
+});
+
+const seasonPair = { teamId: 'team-1', playerId: 'player-1' };
+const profilePath = 'athleteProfiles/profile-1';
+const parentPath = 'users/parent-1';
+const ordinaryRequest = (profile = baseProfile(), baseline = null, selection = [seasonPair]) =>
+  ({ profileId: 'profile-1', profile, baseline, selection });
+const readOptions = (options, ctx = context()) => options({ profileId: 'profile-1' }, ctx);
+
+test('options separate authorization, linkage and retained data; failed reads never look empty', async () => {
+  const readPaths = [];
+  const { firestore, options } = makeHandler({ hooks: { read(ref) {
+    readPaths.push(ref.path);
+    if (ref.path === 'teams/failed') throw new Error('private diagnostic');
+    return ref.get();
+  } }, seed: {
+    [profilePath]: { ...baseProfile(), parentUserId: 'parent-1', id: 'spoofed', updatedAt: null,
+      seasons: [{ seasonKey: 'elsewhere::stored' }, { seasonKey: 'opaque::a::b' }] },
+    [parentPath]: {
+      parentOf: [seasonPair, seasonPair, { teamId: 'team-1', childId: 'alias' },
+        { teamId: 'unreadable', playerId: 'p' }, { teamId: 'missing', playerId: 'p' }],
+      parentTeamIds: { 'team-1': false, missing: true, 'index-only': true }
+    },
+    'teams/team-1': { athleteProfilesEnabled: false, name: 'not returned' },
+    'teams/unreadable': { athleteProfilesEnabled: true }
+  } });
+  const headers = new Map();
+  const result = await readOptions(options, { ...context(), rawRequest: { res: { setHeader: headers.set.bind(headers) } } });
+  assert.deepEqual(result, { baseline: {
+    profileId: 'profile-1', createTime: { seconds: 200, nanoseconds: 0 }, updateTime: { seconds: 200, nanoseconds: 0 },
+    updatedAt: { state: 'null' }, privacy: { state: 'value', value: 'public' },
+    selection: [{ teamId: 'elsewhere', playerId: 'stored' }, { savedIndex: 1 }]
+  }, options: [
+    { ...seasonPair, linked: true, retained: false, status: 'off' },
+    { teamId: 'unreadable', playerId: 'p', linked: true, retained: false, status: 'unavailable' },
+    { teamId: 'missing', playerId: 'p', linked: true, retained: false, status: 'unavailable' },
+    { teamId: 'elsewhere', playerId: 'stored', linked: false, retained: true, status: 'unavailable' },
+    { savedIndex: 1, linked: false, retained: true, status: 'unavailable' }
+  ] });
+  assert.match(headers.get('Cache-Control'), /private, no-store/);
+  assert.deepEqual(readPaths, [profilePath, parentPath, 'teams/team-1', 'teams/unreadable', 'teams/missing']);
+  await assert.rejects(readOptions(options, context('other')), { code: 'permission-denied' });
+  await assert.rejects(options({ profileId: 'missing' }, context()), { code: 'permission-denied' });
+  await assert.rejects(readOptions(options, context(null)), { code: 'unauthenticated' });
+  for (const parentOf of [null, {}, [{ teamId: 'failed', playerId: 'p' }]]) {
+    firestore.reset(parentPath, { parentOf });
+    await assert.rejects(readOptions(options), { code: 'unavailable', message: 'Athlete profile options are unavailable.' });
+  }
+  firestore.reset(parentPath, undefined);
+  assert.deepEqual(await options({}, context()), { baseline: null, options: [] });
+});
+
+test('ordinary save pins every baseline component and clears fields with full replacement', async () => {
+  const { firestore, options, ordinary } = makeHandler({ seed: { [profilePath]: undefined } });
+  const original = baseProfile({ profilePhotoUrl: 'https://example.test/asset.png', profilePhotoSizeBytes: 0 });
+  const data = ordinaryRequest(original);
+  assert.deepEqual(await ordinary(data, context()), { profileId: 'profile-1' });
+  const first = firestore.snapshot(profilePath);
+  const opened = (await readOptions(options)).baseline;
+  const edit = ordinaryRequest(baseProfile({
+    privacy: 'private', athlete: { headline: '' }, bio: {}, clips: [], profilePhotoUploadedAtMs: 0
+  }), opened);
+  for (const [field, value] of Object.entries({
+    profileId: 'other', privacy: { state: 'null' }, selection: [], updatedAt: { state: 'absent' },
+    createTime: { ...opened.createTime, nanoseconds: opened.createTime.nanoseconds + 1 },
+    updateTime: { ...opened.updateTime, nanoseconds: opened.updateTime.nanoseconds + 1 }
+  })) {
+    await assert.rejects(ordinary({ ...edit, baseline: { ...opened, [field]: value } }, context()), { code: 'aborted' });
+  }
+  await assert.rejects(ordinary({ ...edit, baseline: null }, context()), { code: 'aborted' });
+  for (const patch of [{ profilePhotoSizeBytes: '' }, { profilePhotoUrl: 3 }, { athlete: { headline: 3 } },
+    { gameClips: [] }, { bio: null }]) {
+    await assert.rejects(ordinary({ ...edit, profile: { ...edit.profile, ...patch } }, context()), { code: 'invalid-argument' });
+  }
+  const { clips, ...incomplete } = edit.profile;
+  await assert.rejects(ordinary({ ...edit, profile: incomplete }, context()), { code: 'invalid-argument' });
+  assert.deepEqual(firestore.snapshot(profilePath), first);
+  await ordinary(edit, context());
+  const second = firestore.snapshot(profilePath);
+  assert.deepEqual(second, { ...edit.profile, parentUserId: 'parent-1', createdAt: first.createdAt, updatedAt: second.updatedAt });
+  await assert.rejects(ordinary(edit, context()), { code: 'aborted' });
+  firestore.reset(profilePath, undefined);
+  await assert.rejects(ordinary(edit, context()), { code: 'aborted' });
+  firestore.reset(profilePath, { ...first, updatedAt: null, mediaUploadReservation: true });
+  await assert.rejects(ordinary(edit, context()), { code: 'aborted' });
+  const latest = (await readOptions(options)).baseline;
+  assert.deepEqual(latest.updatedAt, { state: 'null' });
+  await ordinary({ ...edit, baseline: latest }, context());
+  assert.equal(firestore.snapshot(profilePath).mediaUploadReservation, undefined);
+});
+
+test('both writers preserve exact unresolved and key-only rows, but do not let them authorize additions', async () => {
+  const legacy = [{ seasonKey: 'team-1::player-1', games: 0 }, { teamId: 'other', playerId: 'p', seasonKey: 'bad' },
+    { seasonKey: 'a::b::c' }, { ...seasonPair, seasonKey: 'does-not-match' }];
+  for (const projection of [false, true]) {
+    const { firestore, ordinary, handler, options } = makeHandler({ seed: {
+      [profilePath]: { ...baseProfile({ privacy: 'private', seasons: legacy, gameClips: [] }), parentUserId: 'parent-1' },
+      [parentPath]: undefined
+    } });
+    const profile = baseProfile({ privacy: projection ? 'private' : 'public', gameClips: [],
+      seasons: legacy.map(row => Object.fromEntries(Object.entries(row).reverse())) });
+    const submit = async (draft, selection) => projection
+      ? handler(requestFor(draft, { mutationId: String(draft.seasons.length) }), context())
+      : ordinary(ordinaryRequest(draft, (await readOptions(options)).baseline, selection), context());
+    const selection = [seasonPair, { savedIndex: 1 }, { savedIndex: 2 }, { savedIndex: 3 }];
+    const substitutes = [{ ...legacy[0], games: 1 }, ...legacy.slice(1)];
+    await assert.rejects(submit({ ...profile, seasons: substitutes }, selection), { code: 'invalid-argument' });
+    await assert.rejects(submit({ ...profile, seasons: [legacy[1], legacy[1]] }, [{ savedIndex: 1 }, { savedIndex: 1 }]),
+      { code: 'invalid-argument' });
+    await submit(profile, selection);
+    assert.deepEqual(firestore.snapshot(profilePath).seasons, legacy);
+    await submit({ ...profile, seasons: projection ? [] : legacy.slice(0, 1) }, projection ? [] : [seasonPair]);
+    assert.deepEqual(firestore.snapshot(profilePath).seasons, projection ? [] : legacy.slice(0, 1));
+  }
+});
+
+test('ordinary saver accepts 101 small seasons and does not confuse delimiter-colliding identities', async () => {
+  const roles = [{ teamId: 't', playerId: 'x::p' }, { teamId: 't::x', playerId: 'p' },
+    ...Array.from({ length: 99 }, (_, i) => ({ teamId: 't', playerId: 'p' + i }))];
+  const seed = {
+    [parentPath]: { parentOf: roles, parentTeamIds: ['t', 't::x'], parentPlayerKeys: roles.map(row => row.teamId + '::' + row.playerId) },
+    'teams/t': {}, 'teams/t::x': {}, ...Object.fromEntries(roles.map(row => ['teams/' + row.teamId + '/players/' + row.playerId, {}]))
+  };
+  const { firestore, ordinary, options } = makeHandler({ seed });
+  const profile = baseProfile({ gameClips: [], seasons: roles.map(row => ({
+    ...row, seasonKey: row.teamId + '::' + row.playerId, gamesPlayed: 0, gameClips: []
+  })) });
+  await ordinary(ordinaryRequest(profile, null, roles), context());
+  assert.deepEqual((await readOptions(options)).baseline.selection, roles);
+  assert.deepEqual(firestore.snapshot(profilePath).seasons, profile.seasons);
+  assert.throws(() => normalizeAthleteProfileProjectionInput(requestFor(profile)), /at most 100 seasons/);
+});
+
+test('both save paths validate ten raw clips after create and reject overflow or malformed media without writes', async () => {
+  for (const projection of [false, true]) {
+    const hooks = {};
+    const { firestore, options, ordinary, handler } = makeHandler({ hooks });
+    const clips = Array.from({ length: 10 }, (_, i) => ({ title: String(i), url: 'https://example.test/' + i, source: 'external', mediaType: 'link' }));
+    const offset = { teamId: seasonPair.teamId, startOffsetMs: 0 };
+    const profile = baseProfile({ clips, gameClips: [offset], seasons: [{ ...seasonPair, games: 0, gameClips: [offset] }] });
+    const save = async (payload, mutationId, fresh) => projection
+      ? handler(requestFor(payload, { mutationId }), context())
+      : ordinary(ordinaryRequest(payload, fresh ? null : (await readOptions(options)).baseline), context());
+    await save(profile, 'new', true);
+    await save({ ...profile, athlete: { headline: 'Edited' } }, 'edit');
+    const prior = firestore.snapshot(profilePath), writes = hooks.committedWrites;
+    assert.deepEqual(prior.clips, clips);
+    const invalid = [
+      { clips: [...clips, clips[0]] }, { clips: [{ url: 'file:///tmp/clip' }] },
+      ...Object.entries({ mediaType: 'unknown', source: 'unknown', title: 'x'.repeat(161) })
+        .map(([key, value]) => ({ clips: [{ ...clips[0], [key]: value }] })),
+      { gameClips: [] },
+      { gameClips: [{ teamId: 'different' }], seasons: [{ ...seasonPair, gameClips: [{ teamId: 'different' }] }] }
+    ];
+    for (const bad of invalid) await assert.rejects(save({ ...profile, ...bad }, 'invalid'), { code: 'invalid-argument' });
+    assert.equal(hooks.committedWrites, writes);
+    assert.deepEqual(firestore.snapshot(profilePath), prior);
   }
 });

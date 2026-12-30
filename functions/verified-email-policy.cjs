@@ -70,7 +70,7 @@ function createVerifiedEmailSensitiveActionGuard({
     }
   }
 
-  return async function assertSensitiveEmailVerified(context, operation = 'unknown') {
+  return async function assertSensitiveEmailVerified(context, operation = 'unknown', transaction) {
     const uid = String(context?.auth?.uid || '').trim();
     if (!uid) {
       throw new HttpsError('unauthenticated', 'Sign in to continue.');
@@ -87,7 +87,17 @@ function createVerifiedEmailSensitiveActionGuard({
         reason: !email ? 'no-email-auth' : (token.email_verification_exempt === true ? 'exempt' : 'verified')
       };
     }
-    const policy = await loadPolicy();
+    let policy;
+    if (transaction) {
+      const snapshot = await transaction.get(firestore.doc(VERIFIED_EMAIL_POLICY_PATH));
+      const data = snapshot?.exists === true && snapshot.data();
+      if (snapshot?.exists !== false && (!data || typeof data !== 'object' || Array.isArray(data))) {
+        throw new HttpsError('unavailable', 'The verification policy could not be read.');
+      }
+      policy = normalizePolicy(data || {});
+    } else {
+      policy = await loadPolicy();
+    }
     const mode = getEffectiveMode(deploymentMode, policy.mode);
     const exempt = policy.exemptUserIds.includes(uid);
     const verified = exempt;
