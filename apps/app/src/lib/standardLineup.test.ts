@@ -414,6 +414,87 @@ describe('Classic playing-time evidence across reads', () => {
     };
   }
 
+  const runningAt = (ms: number) => (input: StandardLineupInput) => {
+    Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: now - 10000 });
+    input.now = now - 10000 + ms;
+  };
+
+  it.each(['opening', 'repeated opening', 'history refresh'])('reconciles a delayed lineup after %s', (scenario) => {
+    const read = sequence();
+    if (scenario === 'history refresh') read(0, ['p', 'q'], start, runningAt(3000));
+    const at = runningAt(5000);
+    expect(
+      read(0, ['q'], start, (input) => {
+        at(input);
+        if (scenario === 'history refresh') input.history.complete = false;
+      }).result
+    ).toEqual({ status: 'uncertain' });
+    if (scenario === 'repeated opening') read(0, ['q'], start, runningAt(5050));
+
+    const rows = [...start, event('3', 'lineup', 5150, ['q'])];
+    for (const ms of [7000, 10000]) {
+      const ordered = sequence()(0, ['q'], rows, runningAt(ms)).result;
+      expect(ordered).toMatchObject({ time: { p: value(5150, '00:05'), q: { status: 'recorded', ms } } });
+      expect(read(0, ['q'], rows, runningAt(ms)).result).toEqual(ordered);
+    }
+  });
+
+  it('counts only the recorded suffix when the first lineup sample matches the observed prefix', () => {
+    const read = sequence();
+    const before = start.slice(0, 1);
+    for (const ms of [5000, 5050]) {
+      expect(read(0, ['q'], before, runningAt(ms)).result).toMatchObject({
+        time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+      });
+    }
+    const rows = [...before, event('3', 'lineup', 5150, ['q'])];
+    for (const ms of [7000, 10000]) {
+      const ordered = sequence()(0, ['q'], rows, runningAt(ms)).result;
+      expect(ordered).toMatchObject({
+        time: { p: value(0, '00:00', 'partial'), q: { status: 'partial', ms: ms - 5150 } }
+      });
+      expect(read(0, ['q'], rows, runningAt(ms)).result).toEqual(ordered);
+    }
+  });
+
+  const orders = ['together', 'event first', 'document first', 'history refresh'] as const;
+  const cases = orders.flatMap((first) => orders.flatMap((second) => orders.map((third) => [first, second, third] as const)));
+  it.each(cases)('matches ordered replay through three transitions (%s, %s, %s)', (...deliveries) => {
+    const partitions = [['p', 'q'], ['q'], ['p'], ['p', 'q']];
+    for (const scenario of ['same tick', 'delayed', 'missing first', 'missing middle', 'missing last']) {
+      const read = sequence();
+      const rows = [...start];
+      const omitted = ['missing first', 'missing middle', 'missing last'].indexOf(scenario);
+      read(0, partitions[0], rows, runningAt(500));
+      for (const [i, delivery] of deliveries.entries()) {
+        const ms = 2000 + 2000 * i;
+        const incoming = partitions[i + 1];
+        const delay = scenario === 'same tick' ? 0 : 150;
+        const row = event(String(i + 3), 'lineup', ms + delay, incoming);
+        if (delivery === 'document first' || delivery === 'history refresh') {
+          read(0, incoming, rows, (input) => {
+            runningAt(ms)(input);
+            input.history.complete = delivery !== 'history refresh';
+          });
+          if (delivery === 'document first') read(0, incoming, rows, runningAt(ms + 50));
+        }
+        if (i !== omitted) {
+          rows.push(row);
+          if (delivery === 'event first') read(0, partitions[i], rows, runningAt(ms + 175));
+        }
+        const result = read(0, incoming, rows, runningAt(ms + 250)).result;
+        if (omitted >= 0 && omitted <= i) {
+          if (omitted < i) expect(result).toMatchObject({ time: { p: { status: 'unknown' }, q: { status: 'unknown' } } });
+          else expect(result).toEqual({ status: 'uncertain' });
+        } else {
+          const ordered = sequence()(0, incoming, rows, runningAt(ms + 250)).result;
+          expect(ordered).toMatchObject({ time: { p: { status: 'recorded' }, q: { status: 'recorded' } } });
+          expect(result).toEqual(ordered);
+        }
+      }
+    }
+  });
+
   it.each(['together', 'history first', 'document first', 'missing sub'])(
     'bounds each running anchor at its own pause across repeated reconnects (%s)',
     (order) => {

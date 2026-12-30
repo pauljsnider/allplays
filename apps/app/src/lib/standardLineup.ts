@@ -419,6 +419,13 @@ function replayMatches(observations: Observation[], samples: Sample[]) {
       }
     }
     if (ms !== null && ms < earliest) return false;
+    // A matching document prefix can precede the first available lineup.
+    // It constrains the partition but never starts a stint before the sample.
+    if (!eventFirst && !documentFirst && index === 0 && ms !== null && samples[0] && ms < samples[0].ms) {
+      if (!sameSet(samples[0].on, on)) return false;
+      earliest = ms;
+      continue;
+    }
     for (; index < samples.length; index++) {
       const row = samples[index];
       const end = samples[index + 1]?.ms ?? Infinity;
@@ -507,8 +514,21 @@ export function readStandardLineup(input: StandardLineupInput): {
       observations.push({ ms, on: [...selection.onCourt], runningFrom, ...split });
   };
   const makeEvidence = (agreed = previous?.agreed) => new LineupEvidence(evidenceScope, { agreed, observations });
+  const documentFirstAfter = (tail: Sample | undefined) => {
+    if (!clock?.running || !tail || sameSet(tail.on, selection.onCourt)) return;
+    const last = lastOf(observations);
+    // At opening, a valid history tail alone can witness the outgoing lineup.
+    // Otherwise require the outgoing lineup or a continuation of this same split.
+    if (
+      !last ||
+      sameSet(last.on, tail.on) ||
+      (last.documentFirst && sameSample(last.documentFirst, tail) && sameSet(last.on, selection.onCourt))
+    )
+      return tail;
+  };
   if (!rows) {
-    observe();
+    const last = lastOf(observations);
+    observe({ documentFirst: documentFirstAfter(last?.eventFirst?.after ?? last?.documentFirst ?? previous?.agreed) });
     return { result: uncertain, evidence: makeEvidence() };
   }
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
@@ -564,19 +584,7 @@ export function readStandardLineup(input: StandardLineupInput): {
     clock && !damaged && conflict && tail && !(agreed && sameSample(agreed, tail)) && outgoing && sameSet(outgoing.on, selection.onCourt)
       ? { before: outgoing, after: tail }
       : undefined;
-  const lastObservation = lastOf(observations);
-  const documentFirst =
-    clock?.running &&
-    !damaged &&
-    conflict &&
-    !eventFirst &&
-    tail &&
-    lastObservation &&
-    (sameSet(lastObservation.on, tail.on) ||
-      (lastObservation.documentFirst && sameSample(lastObservation.documentFirst, tail) && sameSet(lastObservation.on, selection.onCourt)))
-      ? tail
-      : undefined;
-  observe({ eventFirst, documentFirst });
+  observe({ eventFirst, documentFirst: !damaged && conflict && !eventFirst ? documentFirstAfter(tail) : undefined });
   const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
   const gap = missingAnchor || !replayMatches(boundExtrapolatedClocks(observations, pauses), samples);
   const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed);
