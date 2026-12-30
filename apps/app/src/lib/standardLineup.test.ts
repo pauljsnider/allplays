@@ -414,6 +414,42 @@ describe('Classic playing-time evidence across reads', () => {
     };
   }
 
+  it.each(['together', 'history first', 'document first', 'missing sub'])(
+    'bounds each running anchor at its own pause across repeated reconnects (%s)',
+    (order) => {
+      const running = (anchor: number, elapsed: number) => (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: anchor });
+        input.now = anchor + elapsed;
+      };
+      const both = ['p', 'q'];
+      const before = [...start, event('3', 'sub', 5000, ['q'], now - 4500)];
+      const rows = [...before];
+      for (let i = 0; i < 4; i++) {
+        const ms = 8000 + 2000 * i;
+        const at = now + 4000 * i;
+        rows.push(event(String(rows.length + 1), 'clock_pause', ms, undefined, at - 1500));
+        if (!i) rows.push(event('return', 'sub', ms, both, at - 500));
+        rows.push(event(String(rows.length + 1), 'clock_start', ms, undefined, at));
+        const snapshot = event(String(rows.length + 1), 'lineup', ms + 100, both, at + 100);
+        snapshot.data = { ...snapshot.data, description: 'Lineup updated' };
+        rows.push(snapshot);
+        const read = sequence();
+        const stale = running(now - 9500, 9600 + i * 4000);
+        read(0, order === 'missing sub' ? [] : ['q'], before, stale);
+        if (order === 'history first') read(0, ['q'], rows, stale);
+        if (order === 'document first') read(ms, both, before, running(at, 150));
+        for (const elapsed of [200, 500]) {
+          const result = read(ms, both, rows, running(at, elapsed)).result;
+          const fresh = sequence()(ms, both, rows, running(at, elapsed)).result;
+          expect(fresh).toMatchObject({ time: { p: { ms: ms + elapsed - 3000 }, q: { ms: ms + elapsed } } });
+          if (order === 'missing sub') {
+            expect(result).toMatchObject({ time: { p: { status: 'unknown' }, q: { status: 'unknown' } } });
+          } else expect(result).toEqual(fresh);
+        }
+      }
+    }
+  );
+
   it.each(['together', 'history first', 'document first', 'missing pause', 'missing resume', 'missing sub'])(
     'reconciles skipped stopped documents without losing Bench evidence (%s)',
     (order) => {

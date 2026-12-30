@@ -357,9 +357,16 @@ function boundExtrapolatedClocks(observations: Observation[], pauses: Map<number
       // not reads extrapolated from the resumed anchor itself.
       const prior = pauses.get(runningFrom.ms);
       if (prior?.resumed && prior.at < runningFrom.at) stoppedAt = runningFrom.ms;
-      return limit !== null && pause !== undefined && pause.at >= runningFrom.at && runningFrom.ms <= limit && limit < ms
-        ? { ...observation, ms: limit }
-        : observation;
+      if (limit === null || !pause || pause.at < runningFrom.at || runningFrom.ms > limit) return observation;
+      // The confirmed stop is an upper bound. In ordered history the first
+      // completed pause after this anchor ended its run, even across many missed documents.
+      for (const [end, boundary] of pauses) {
+        if (end >= limit) break;
+        if (boundary.resumed && boundary.at >= runningFrom.at && end >= runningFrom.ms) {
+          return end < ms ? { ...observation, ms: end } : observation;
+        }
+      }
+      return limit < ms ? { ...observation, ms: limit } : observation;
     })
     .reverse();
 }
@@ -551,8 +558,10 @@ export function readStandardLineup(input: StandardLineupInput): {
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
   const outgoing = samples[samples.length - 2];
+  // A tail already confirmed by the game cannot be a newly arrived event.
+  const agreed = previous?.agreed;
   const eventFirst =
-    clock && !damaged && conflict && tail && outgoing && sameSet(outgoing.on, selection.onCourt)
+    clock && !damaged && conflict && tail && !(agreed && sameSample(agreed, tail)) && outgoing && sameSet(outgoing.on, selection.onCourt)
       ? { before: outgoing, after: tail }
       : undefined;
   const lastObservation = lastOf(observations);
@@ -568,7 +577,6 @@ export function readStandardLineup(input: StandardLineupInput): {
       ? tail
       : undefined;
   observe({ eventFirst, documentFirst });
-  const agreed = previous?.agreed;
   const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
   const gap = missingAnchor || !replayMatches(boundExtrapolatedClocks(observations, pauses), samples);
   const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed);
