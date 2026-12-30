@@ -15,6 +15,8 @@ export type SharePublicUrlResult = 'shared' | 'copied' | 'failed' | 'cancelled';
 
 export type CopyPublicTextResult = 'copied' | 'failed';
 
+type PublicActionOptions = { isCurrent?: () => boolean };
+
 export type ExportCalendarIcsResult = 'shared' | 'downloaded';
 
 export type ExportCertificatePngResult = 'shared' | 'downloaded';
@@ -105,12 +107,13 @@ export async function openPublicUrl(url: string) {
   }
 }
 
-export async function copyPublicText(text: string): Promise<CopyPublicTextResult> {
+export async function copyPublicText(text: string, options?: PublicActionOptions): Promise<CopyPublicTextResult> {
   const value = String(text || '');
   if (!value) return 'failed';
 
   try {
     if (navigator.clipboard?.writeText) {
+      if (options?.isCurrent?.() === false) return 'failed';
       await navigator.clipboard.writeText(value);
       return 'copied';
     }
@@ -118,8 +121,10 @@ export async function copyPublicText(text: string): Promise<CopyPublicTextResult
     // Fall back to the textarea path below for WebViews or blocked clipboard APIs.
   }
 
+  if (options?.isCurrent?.() === false) return 'failed';
+  let textarea: HTMLTextAreaElement | undefined;
   try {
-    const textarea = document.createElement('textarea');
+    textarea = document.createElement('textarea');
     textarea.value = value;
     textarea.setAttribute('readonly', '');
     textarea.style.position = 'fixed';
@@ -128,20 +133,23 @@ export async function copyPublicText(text: string): Promise<CopyPublicTextResult
     document.body.appendChild(textarea);
     textarea.focus();
     textarea.select();
+    if (options?.isCurrent?.() === false) return 'failed';
     const copied = document.execCommand?.('copy') === true;
-    document.body.removeChild(textarea);
     return copied ? 'copied' : 'failed';
   } catch {
     return 'failed';
+  } finally {
+    textarea?.remove();
   }
 }
 
-export async function sharePublicUrl(input: SharePublicUrlInput): Promise<SharePublicUrlResult> {
+export async function sharePublicUrl(input: SharePublicUrlInput, options?: PublicActionOptions): Promise<SharePublicUrlResult> {
   if (!input.url && !input.text) return 'failed';
   const shareText = input.clipboardText || appendUrlToShareText(input.text, input.url || '');
 
   if (isNativePluginAvailable('Share')) {
     try {
+      if (options?.isCurrent?.() === false) return 'cancelled';
       await Share.share({
         title: input.title,
         text: shareText,
@@ -157,6 +165,7 @@ export async function sharePublicUrl(input: SharePublicUrlInput): Promise<ShareP
 
   if (navigator.share) {
     try {
+      if (options?.isCurrent?.() === false) return 'cancelled';
       await navigator.share({
         title: input.title,
         text: shareText,
@@ -169,7 +178,8 @@ export async function sharePublicUrl(input: SharePublicUrlInput): Promise<ShareP
     }
   }
 
-  return copyPublicText(shareText);
+  if (options?.isCurrent?.() === false) return 'cancelled';
+  return copyPublicText(shareText, options);
 }
 
 export async function exportCalendarIcsFile(filename: string, icsText: string): Promise<ExportCalendarIcsResult> {
