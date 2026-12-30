@@ -435,6 +435,11 @@ async function installMocks(
             return game;
         }
 
+        export function subscribeGame(_teamId, _gameId, callback, onError, options) {
+            window.__CLASSIC_REPORT_OBSERVER__ = { callback, onError, options };
+            return () => { window.__CLASSIC_REPORT_OBSERVER__ = null; };
+        }
+
         export async function getPlayers() {
             await gateDataLoad();
             return clone(loadStore().players || []);
@@ -716,7 +721,7 @@ async function installMocks(
             const store = loadStore();
             const source = ref.path.split('/').at(-1);
             if (source === 'aggregatedStats' || (source === 'statTrackerConfigs' && !store.holdNextCatalogRead)
-                || (source === 'privatePlayerStats' && store.classicReads?.[source])) {
+                || (['events', 'privatePlayerStats'].includes(source) && store.classicReads?.[source])) {
                 const snapshot = buildSnapshot(ref.path, ref.constraints);
                 const data = store.classicReads?.[source]?.data;
                 return window.__GAME_CLASSIC_READ__(source, data ? createSnapshot(Object.entries(data)) : snapshot);
@@ -3343,7 +3348,9 @@ test("basketball period scores require current, complete and authorized evidence
     window.__GAME_AUTH_CALLBACK__(null);
     window.__RELEASE_PERIOD_EVENTS__();
   });
-  await expect(page.locator("main")).toContainText(/error loading game|permission/i);
+  await expect(page.locator("#game-log")).toContainText("Play-by-play unavailable.");
+  await expect(page.locator("#game-log > div > div")).toHaveCount(0);
+  await expect(page.locator("#game-header")).toContainText("Final");
   await expect(table).toHaveCount(0);
   await page.reload();
   await expect(table).toBeVisible();
@@ -4074,5 +4081,45 @@ for (const target of ["reset", "game removed", "game replaced", "team replaced"]
     expect(persisted.aggregatedStats).toEqual(scenario.aggregatedStats);
     expect(persisted.privatePlayerStats).toEqual(scenario.privatePlayerStats);
     expect(persisted.teamStats).toEqual({ turnovers: reset ? 11 : 8 });
+  });
+}
+
+for (const failEvents of [false, true]) {
+  test(`Classic finish keeps a focused summary through ${failEvents ? "rejected" : "delayed"} events`, async ({ page }) => {
+    const scenario = createScenario();
+    Object.assign(scenario.game, { status: "scheduled", liveStatus: "live", homeScore: 11, awayScore: 6 });
+    scenario.classicReads = { events: { hold: true } };
+    scenario.periodEvents = [{ text: "Recorded play", type: "stat", timestamp: "2026-04-03T12:00:00Z" }];
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await installMocks(page, scenario);
+    await page.goto("/game.html#teamId=team-1&gameId=game-1");
+    await expect(page.locator("#report-freshness")).toHaveText("Checking game status…");
+    await expect(page.getByRole("link", { name: "View Live" })).toHaveCount(0);
+    await page.evaluate(game => window.__CLASSIC_REPORT_OBSERVER__.callback(game), { ...scenario.game, type: "game" });
+    await expect(page.getByRole("link", { name: "View Live" })).toBeVisible();
+    await page.locator("#summary-edit-btn").click();
+    const draft = page.locator("#summary-textarea");
+    await draft.fill("Draft must stay");
+    await page.evaluate(game => {
+      window.__STALE_REPORT_OBSERVER__ = window.__CLASSIC_REPORT_OBSERVER__;
+      window.__CLASSIC_REPORT_OBSERVER__.callback(game);
+    }, { ...scenario.game, status: " completed ", liveStatus: "live", homeScore: 23, awayScore: 17 });
+    await expect(page.locator("#report-freshness")).toContainText("Final · Previous score shown");
+    await expect.poll(() => page.evaluate(() => Boolean(window.__GAME_CLASSIC_RELEASE__.events))).toBe(true);
+    await page.evaluate(({ failEvents, game }) => {
+      window.__GAME_CLASSIC_RELEASE__.events(failEvents);
+      window.__STALE_REPORT_OBSERVER__.callback(game);
+    }, { failEvents, game: scenario.game });
+    await expect(page.locator("#game-log")).toContainText(failEvents ? "Play-by-play unavailable." : "Recorded play");
+    await expect(page.getByRole("link", { name: "View Live" })).toHaveCount(0);
+    await expect(page.locator("#game-header .font-mono")).toHaveText(["11", "6"]);
+    await expect(draft).toHaveValue("Draft must stay");
+    await expect(draft).toBeFocused();
+    const persisted = await readStore(page);
+    expect(persisted.game).toEqual(scenario.game);
+    expect(persisted.aggregatedStats).toEqual(scenario.aggregatedStats);
+    expect(persisted.privatePlayerStats).toEqual(scenario.privatePlayerStats);
+    expect(errors).toEqual([]);
   });
 }

@@ -141,6 +141,8 @@ it must not become an application-data bypass.
 
 The disabled Final score correction service checks local eligibility separately from linked score authority. It resolves reciprocal direct game records from stored links and commits score fields and existing aliases together without running a separate mirror sync. Drafts expose only eligible local counts, and revisions bind the score mode, team and game versions, and complete local catalog and aggregate snapshots (including explicit team totals absence); none of the stat targets can be saved yet.
 
+Only the Classic Match Report opts into exact Final score evidence on the public game callable. The page verifies live actions independently of its report and editor snapshots; a finish retires those actions without replacing the report or its drafts.
+
 The legacy basketball Match Report derives quarter scores from the existing authorized event snapshot; it does not store separate period totals. It omits the table when the snapshot is not current, a required scoring configuration may have changed since the recorded plays, or the quarters cannot independently reconcile with both final scores.
 
 Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot` returns the SDK snapshot unchanged, while existing web and app reports keep using `getTeamStatsForGame` for a stats map. Consumers that need confirmed absence must require both metadata flags to be explicitly false; the reader does not decide freshness.

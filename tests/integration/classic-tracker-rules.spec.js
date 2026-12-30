@@ -84,6 +84,7 @@ async function seed(count = 41, { reset = false, legacy = false } = {}) {
 async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfirm = false, url = trackerUrl, profile = {} } = {}) {
     const user = uid ? { uid, email: `${uid}@example.com`, emailVerified: true, displayName: uid, ...profile } : null;
     const editor = url === editorUrl;
+    const report = url.startsWith('/game.html');
     if (!editor) await page.addInitScript(() => {
         const add = EventTarget.prototype.addEventListener;
         EventTarget.prototype.addEventListener = function (type, callback, options) {
@@ -142,6 +143,18 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
             connectFirestoreEmulator(db, '127.0.0.1', ${port}, ${user ? JSON.stringify({ mockUserToken: { sub: uid, email: user.email, email_verified: user.emailVerified } }) : '{}'});
             export const auth = { currentUser: ${JSON.stringify(user)} };
             export const onAuthStateChanged = (instance, callback) => callback(instance.currentUser);
+            ${report ? `
+            import { onSnapshot as sdkOnSnapshot } from '/js/vendor/firebase-firestore.js';
+            window.reportObserverCounts = { attached: 0, detached: 0 };
+            export function onSnapshot(ref, ...args) {
+                const isReportGame = ref.path.includes('/games/');
+                if (isReportGame) window.reportObserverCounts.attached++;
+                const stop = sdkOnSnapshot(ref, ...args);
+                return () => {
+                    if (isReportGame) window.reportObserverCounts.detached++;
+                    stop();
+                };
+            }` : ''}
             export const storage = null;
             export const functions = {};
             export const httpsCallable = (_, name) => async data => {
@@ -175,6 +188,9 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
             export function renderHeader() {} export function renderFooter() {}
             export function getUrlParams() { return Object.fromEntries(new URLSearchParams(location.hash.slice(1))); }
             export function escapeHtml(value) { const e = document.createElement('span'); e.textContent = String(value ?? ''); return e.innerHTML; }
+            export function formatDate() { return 'October 1'; }
+            export function formatShortDate() { return 'Oct 1'; }
+            export async function shareOrCopy() { return { status: 'copied' }; }
             export function resolveZip() { throw new Error('ZIP export is outside this contract'); }
         ` });
         if (editor && ['/dashboard.html', '/index.html', '/parent-dashboard.html', '/team.html'].includes(url.pathname)) return route.fulfill({ body: 'Local exit' });
@@ -756,4 +772,77 @@ test('settings transport rejects invalid destinations, redirects and unavailable
     await expect(bridge.fetch(createUrl, init)).rejects.toThrow();
     const create = nativeCreate(bridge, async () => { throw new Error('No SDK dispatch'); });
     await expect(create('team-1', { uid: 'owner' }, input)).rejects.toThrow('fetch failed');
+});
+
+for (const width of [360, 1280]) {
+    test(`Classic report retains a draft after verified finish at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await seed(0);
+        const statsPath = `${gamePath}/aggregatedStats/p1`;
+        await privileged(db => setDoc(doc(db, `${gamePath}/teamStats/team`), { stats: { turnovers: 4 } }));
+        const originalStats = await read(statsPath);
+        const diagnostics = await boot(page, 'owner', { url: '/game.html#teamId=team-1&gameId=game-1' });
+        await expect(page.getByRole('link', { name: 'Live Now' })).toBeVisible();
+        await expect(page.getByRole('link', { name: 'View Live' })).toBeVisible();
+        const draft = page.locator('#summary-textarea');
+        await expect(draft).toBeVisible();
+        await draft.fill('Unsaved recap');
+        const finish = { status: 'completed', liveStatus: 'completed', homeScore: 23, awayScore: 17 };
+        const before = await read(gamePath);
+        await privileged(db => updateDoc(doc(db, gamePath), finish));
+        await expect(page.locator('#report-freshness')).toContainText('Final · Previous score shown');
+        await expect(page.getByRole('link', { name: 'Live Now' })).toHaveCount(0);
+        await expect(page.getByRole('link', { name: 'View Live' })).toHaveCount(0);
+        await expect(draft).toBeFocused();
+        await expect(draft).toHaveValue('Unsaved recap');
+        await expect(page.locator('#report-outcome')).toBeHidden();
+        await expect(page.locator('#game-header')).not.toContainText('23');
+        expect(await page.evaluate(() => window.reportObserverCounts)).toEqual({ attached: 1, detached: 1 });
+        const reload = page.getByRole('button', { name: 'Reload report' });
+        expect((await reload.boundingBox()).height).toBeGreaterThanOrEqual(44);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+        await reload.focus();
+        await reload.press('Enter');
+        await expect(page.locator('#game-header')).toContainText('23');
+        await expect(page.locator('#game-header')).toContainText('17');
+        await expect(page.getByRole('button', { name: 'Edit Stats', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Edit Team Stats', exact: true })).toBeVisible();
+        expect(await page.evaluate(() => window.reportObserverCounts)).toEqual({ attached: 0, detached: 0 });
+        expect(await read(gamePath)).toEqual({ ...before, ...finish });
+        expect(await read(statsPath)).toEqual(originalStats);
+        expect(diagnostics.errors).toEqual([]);
+    });
+}
+
+test('Classic shared Finals read physical venue and event rows on both legacy link formats', async ({ page, context }) => {
+    await seed(0);
+    const path = 'organizations/report-org/sharedGames/report-game';
+    const timestamp = new Date('2026-10-01T12:00:00Z');
+    await privileged(async db => {
+        await setDoc(doc(db, 'teams/team-2'), { ownerId: 'staff', isPublic: true, name: 'Away Club', sport: 'Basketball' });
+        await setDoc(doc(db, path), {
+            type: 'game', homeTeamId: 'team-1', awayTeamId: 'team-2', homeTeamName: 'Contract Comets', awayTeamName: 'Away Club',
+            date: timestamp, status: ' delayed ', liveStatus: ' Final ', scoreOrientation: 'venue',
+            homeScore: 0, awayScore: 8, teamScore: 13, opponentScore: 6, visibility: 'private'
+        });
+        await setDoc(doc(db, `${path}/events/real-event`), { type: 'stat', text: 'Physical event', timestamp });
+        await setDoc(doc(db, `${path}/aggregatedStats/p1`), { stats: { pts: 0 }, playerName: 'Player 1' });
+    });
+    const before = await read(path);
+    for (const [client, uid, team, prefix, result, scores] of [
+        [page, 'owner', 'team-1', 'shared_', 'Defeat', ['0', '8']],
+        [await context.newPage(), 'staff', 'team-2', 'shared::', 'Victory', ['8', '0']]
+    ]) {
+        const id = prefix + encodeURIComponent(path);
+        const diagnostics = await boot(client, uid, { url: `/game.html#teamId=${team}&gameId=${encodeURIComponent(id)}` });
+        await expect(client.locator('#report-freshness')).toHaveText('Final');
+        await expect(client.locator('#report-outcome')).toHaveText(result);
+        await expect(client.locator('#game-header .font-mono')).toHaveText(scores);
+        await expect(client.locator('#game-log')).toContainText('Physical event');
+        await expect(client.getByRole('link', { name: 'View Live' })).toHaveCount(0);
+        await expect(client.getByRole('button', { name: 'Edit Stats', exact: true })).toBeHidden();
+        expect(diagnostics.errors).toEqual([]);
+    }
+    expect(await read(path)).toEqual(before);
+    expect((await read(`${path}/aggregatedStats/p1`)).stats).toEqual({ pts: 0 });
 });
