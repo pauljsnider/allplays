@@ -44,6 +44,7 @@ function makeHarness(page) {
     const preview = get(modal ? 'emailPreview' : 'email-text');
     const bindings = {
         document, window: { location: { set href(url) { navigate(url); } } }, setTimeout: schedule,
+        arrivalBoot: undefined, markedPlayable: () => true, runTrackerTransaction: noop,
         alert, console: { log: noop, warn: noop, error: noop },
         currentTeamId: 'team-test', currentGameId: 'game-test',
         currentTeam: { name: teamName, notificationEmail: teamAddress },
@@ -70,7 +71,7 @@ function makeHarness(page) {
             write('teams/' + teamId + '/games/' + gameId, { homeScore: finalHome, awayScore: finalAway, summary, status: 'completed' }),
         runSaveAndCompleteWorkflow: options => runSaveAndCompleteWorkflow({
             ...options, alertFn: alert,
-            executeFinishNavigationPlan: steps => executeFinishNavigationPlan(steps, { navigate, schedule })
+            executeFinishNavigationPlan: (steps, options) => executeFinishNavigationPlan(steps, { ...options, navigate, schedule })
         }),
         commitFinishPlan, isTransientFinalizationFailure,
         queuePendingFinalization: finishPlan => { liveState.pendingFinish = { finishPlan }; },

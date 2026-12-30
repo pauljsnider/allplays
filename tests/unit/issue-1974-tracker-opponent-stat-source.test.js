@@ -13,7 +13,7 @@ describe('issue 1974 tracker opponent stat source contract', () => {
     it('keeps live opponent stat entry syncing to game opponentStats', () => {
         expect(liveTrackerSource).toContain('function scheduleOpponentStatsSync()');
         expect(liveTrackerSource).toContain('const opponentStats = buildOpponentStatsSnapshot();');
-        expect(liveTrackerSource).toContain('await updateGame(currentTeamId, currentGameId, { opponentStats });');
+        expect(liveTrackerSource).toContain('await updateGame(currentTeamId, currentGameId, { opponentStats }, { isCurrent: markedPlayable });');
         expect(liveTrackerSource).toContain("els.oppCards.querySelectorAll('[data-opp-stat]')");
         expect(liveTrackerSource).toContain('addOppStat(opp, stat, Number(delta));');
         expect(liveTrackerSource).toContain('scheduleOpponentStatsSync();');

@@ -159,7 +159,7 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
   rewritten = replaceImport(
     rewritten,
     /import\s*\{(?=[\s\S]*\bdb\b)[\s\S]*?\}\s*from\s*['"]\.\/firebase\.js(?:\?v=[^'"]+)?['"];?\s*/,
-    'const { db, writeBatch, doc, setDoc, addDoc, onSnapshot } = deps.firebase;'
+    'const { db, writeBatch, doc, setDoc, addDoc, onSnapshot, runTransaction } = deps.firebase;'
   );
   rewritten = replaceNamedImportByModulePath(
     rewritten,
@@ -337,6 +337,7 @@ async function bootLiveTracker({
     },
     firebase: {
       db: {},
+      runTransaction: async (_db, callback) => callback({}),
       writeBatch: () => ({ set() {}, update() {}, commit: async () => {} }),
       doc: () => ({}),
       setDoc: async () => {},
@@ -514,7 +515,7 @@ describe('live tracker opponent stats harness', () => {
     const rewritten = buildModuleSource(source);
 
     expect(rewritten).toContain('const { getTeam, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, deleteDoc, query, broadcastLiveEvent, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } = deps.db;');
-    expect(rewritten).toContain('const { db, writeBatch, doc, setDoc, addDoc, onSnapshot } = deps.firebase;');
+    expect(rewritten).toContain('const { db, writeBatch, doc, setDoc, addDoc, onSnapshot, runTransaction } = deps.firebase;');
     expect(rewritten).not.toMatch(/import\s*\{[\s\S]*?\}\s*from\s*['"]\.\/(?:db|firebase|utils|auth)\.js\?v=/);
   });
 
