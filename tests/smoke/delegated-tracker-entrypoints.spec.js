@@ -130,6 +130,7 @@ export function checkAuth(callback) {
 `;
 
 const FIREBASE_STUB = `
+export const auth = {};
 export const db = {};
 export function query(ref) { return ref; }
 export function limit(count) { return count; }

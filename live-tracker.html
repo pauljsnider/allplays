@@ -161,7 +161,7 @@
         <button class="pill px-3 py-2 text-xs font-semibold bg-white border border-slate/10" id="opponents-tab">Opponents</button>
         <button class="pill px-3 py-2 text-xs font-semibold bg-white border border-slate/10" id="finish-tab">Finish</button>
         <div class="ml-auto flex gap-1">
-          <button class="pill px-3 py-2 text-xs font-semibold bg-emerald-600 text-white border border-emerald-700" id="start-stop">Start</button>
+          <button class="pill px-3 py-2 text-xs font-semibold bg-emerald-600 text-white border border-emerald-700" id="start-stop" disabled>Start</button>
           <button class="pill px-3 py-2 text-xs font-semibold bg-accent text-white" id="undo-mini">↶ Undo</button>
         </div>
       </div>
@@ -443,7 +443,7 @@
 
   </div>
   <script type="module">
-    const loadTracker = () => import('./js/live-tracker.js?v=443367');
+    const loadTracker = () => import('./js/live-tracker.js?v=443368');
     const boot = window.trackerArrivalBoot;
     if (boot) {
       import('./js/tracker-arrival.js?v=1').then(({ runTrackerArrival }) =>

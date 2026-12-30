@@ -2827,6 +2827,7 @@ function attachEvents() {
   if (els.autoFill) {
     els.autoFill.addEventListener('click', autoFillStarters);
   }
+  els.startStop.disabled = false;
 }
 
 function hasUnsavedActivity() {
