@@ -2,9 +2,11 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { LiveScorePublishingClosedError } from '../lib/liveScoreEligibility';
+import { mapScheduleEventRecord } from '../lib/firestore/mappers';
 import { readFileSync } from 'node:fs';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ScheduleGameFormInput } from '../lib/scheduleService';
 import type { SavedMobileVoiceNote } from '../lib/gameWrapupService';
 
 const scheduleServiceMocks = vi.hoisted(() => ({
@@ -3484,6 +3486,78 @@ describe('ScheduleEventDetail assignments', () => {
 
     fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'West Gym' } });
     expect(screen.queryByText('Game schedule was updated.')).not.toBeInTheDocument();
+  });
+
+  it('shows the saved tracker outside the first 100 options and saves it until explicitly cleared', async () => {
+    const inventory = Array.from({ length: 101 }, (_, index) => ({
+      id: `cfg-${index}`, name: `Setup ${String(index).padStart(3, '0')}`
+    }));
+    const assigned = inventory[100];
+    let record = { id: 'game-1', date: '2026-06-04T18:00:00.000Z', opponent: 'Wolves', location: 'Main Gym', statTrackerConfigId: assigned.id as string | null };
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockImplementation(async () => ({
+      events: [buildEvent({ ...mapScheduleEventRecord(record), isTeamAdmin: true })], children: []
+    }));
+    const saveRecord: (teamId: string, id: string, form: ScheduleGameFormInput) => Promise<unknown> = async (_teamId, _id, form) => {
+      record = { ...record, location: form.location ?? '', statTrackerConfigId: form.statTrackerConfigId || null };
+      return { updated: true, eventId: record.id };
+    };
+    scheduleServiceMocks.updateScheduledGameForApp.mockImplementationOnce(saveRecord).mockImplementationOnce(saveRecord);
+    let resolveOptions!: (options: typeof inventory) => void;
+    scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockReturnValueOnce(new Promise((resolve) => { resolveOptions = resolve; }));
+    scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockResolvedValueOnce(inventory.slice(0, 100));
+    scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockResolvedValueOnce(inventory.slice(0, 100));
+
+    renderScheduleEventDetailWithRouteControls();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit game' }));
+    const tracker = screen.getByLabelText<HTMLSelectElement>('Tracker config');
+    const expectAssignment = () => {
+      expect(tracker).toHaveValue(assigned.id);
+      expect(tracker.selectedOptions[0]).toHaveTextContent(`Assigned tracker config: ${assigned.id}`);
+    };
+    expectAssignment();
+    await act(async () => resolveOptions(inventory.slice(0, 100)));
+    expect(within(tracker).getByRole('option', { name: 'Setup 099' })).toBeInTheDocument();
+    expectAssignment();
+
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'Aux Gym' } });
+    const saveAndReopen = async (value: string, count: number) => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save game' }));
+      await screen.findByText('Game schedule was updated.');
+      expect(scheduleServiceMocks.updateScheduledGameForApp).toHaveBeenNthCalledWith(
+        count, 'team-1', 'game-1', expect.objectContaining({ location: 'Aux Gym', statTrackerConfigId: value }), auth.user
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Hide editor' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Edit game' }));
+      await waitFor(() => expect(screen.getByLabelText('Tracker config')).toHaveValue(value));
+    };
+    await saveAndReopen(assigned.id, 1);
+    fireEvent.change(screen.getByLabelText('Tracker config'), { target: { value: '' } });
+    await saveAndReopen('', 2);
+    expect(screen.getByLabelText<HTMLSelectElement>('Tracker config').selectedOptions[0]).toHaveTextContent('No tracker config');
+  });
+
+  it.each(['matched', 'cleared', 'empty'] as const)('keeps the tracker draft intact when late options arrive (%s)', async (outcome) => {
+    const assigned = { id: 'cfg-saved', name: 'Saved setup' };
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ isTeamAdmin: true, statTrackerConfigId: assigned.id })], children: []
+    });
+    let resolveOptions!: (options: typeof assigned[]) => void;
+    scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockReturnValueOnce(new Promise((resolve) => { resolveOptions = resolve; }));
+
+    renderScheduleEventDetailWithRouteControls();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit game' }));
+    const tracker = screen.getByLabelText<HTMLSelectElement>('Tracker config');
+    expect(tracker).toHaveValue(assigned.id);
+    fireEvent.change(screen.getByLabelText('Location'), { target: { value: 'Aux Gym' } });
+    if (outcome === 'cleared') fireEvent.change(tracker, { target: { value: '' } });
+
+    await act(async () => resolveOptions(outcome === 'empty' ? [] : [assigned]));
+    expect(screen.getByLabelText('Location')).toHaveValue('Aux Gym');
+    expect(tracker).toHaveValue(outcome === 'cleared' ? '' : assigned.id);
+    expect(tracker.selectedOptions[0]).toHaveTextContent(
+      outcome === 'cleared' ? 'No tracker config' : outcome === 'empty' ? `Assigned tracker config: ${assigned.id}` : assigned.name
+    );
+    expect(Array.from(tracker.options).filter((option) => option.value === assigned.id)).toHaveLength(1);
   });
 
   it('locks Diamond schedule identity fields while saving unrelated edits', async () => {

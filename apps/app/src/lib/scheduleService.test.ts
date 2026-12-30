@@ -2704,6 +2704,18 @@ describe('updateScheduledGameForApp', () => {
     expect(invalidateCachedAppData).toHaveBeenCalledWith('event-details:team-1:game-1');
   });
 
+  it.each([['cfg-100', 'cfg-100'], ['', null]])('writes tracker form value %j as %j', async (statTrackerConfigId, expected) => {
+    await updateScheduledGameForApp('team-1', 'game-1', {
+      opponent: 'Tigers',
+      startDate: new Date('2026-06-24T18:30:00.000Z'),
+      location: 'Aux Gym',
+      isHome: true,
+      statTrackerConfigId
+    }, coachUser);
+
+    expect(updateGame).toHaveBeenCalledWith('team-1', 'game-1', expect.objectContaining({ location: 'Aux Gym', statTrackerConfigId: expected }));
+  });
+
   it('keeps cached schedule data when the game update write fails', async () => {
     const previousWindow = globalThis.window;
     globalThis.window = { location: { protocol: 'https:' }, setTimeout, clearTimeout } as unknown as Window & typeof globalThis;
