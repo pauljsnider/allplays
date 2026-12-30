@@ -4928,9 +4928,10 @@ describe('DiamondScorebook', () => {
       .mockReturnValueOnce(homeManualId.slice('manual:'.length));
     renderScorebook(snapshot, fixture);
 
-    const start = screen.getByRole('button', { name: 'Start game' });
-    expect(start).toBeDisabled();
-    const away = screen.getByRole('group', { name: 'Away · Wolves' });
+    const setup = within(screen.getByRole('region', { name: 'Set lineups and defense' }));
+    const start = () => setup.getByRole('button', { name: 'Start game' });
+    expect(start()).toBeDisabled();
+    const away = setup.getByRole('group', { name: 'Away · Wolves' });
     fireEvent.change(within(away).getByLabelText('Add roster player to Wolves'), { target: { value: 'bench-away' } });
     fireEvent.click(within(away).getByRole('button', { name: 'Add' }));
     fireEvent.click(within(away).getByText('Add manual opponent/player'));
@@ -4938,7 +4939,7 @@ describe('DiamondScorebook', () => {
     fireEvent.click(within(away).getByRole('button', { name: 'Add manual player' }));
     fireEvent.click(within(away).getByRole('button', { name: 'Move Guest Nine up' }));
 
-    const home = screen.getByRole('group', { name: 'Home · Bears' });
+    const home = setup.getByRole('group', { name: 'Home · Bears' });
     fireEvent.change(within(home).getByLabelText('Add roster player to Bears'), { target: { value: 'batter-1' } });
     fireEvent.click(within(home).getByRole('button', { name: 'Add' }));
     fireEvent.click(within(home).getByText('Add manual opponent/player'));
@@ -5024,13 +5025,13 @@ describe('DiamondScorebook', () => {
       })
     );
     expect(fixture.client.createSecureId).toHaveBeenCalledTimes(2);
-    expect(screen.getByRole('button', { name: 'Start game' })).toBeDisabled();
+    expect(start()).toBeDisabled();
 
-    fireEvent.change(screen.getByLabelText('Wolves P'), { target: { value: 'manual:12345678-1234-4234-9234-123456789abc' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save away defense' }));
+    fireEvent.change(setup.getByLabelText('Wolves P'), { target: { value: 'manual:12345678-1234-4234-9234-123456789abc' } });
+    fireEvent.click(setup.getByRole('button', { name: 'Save away defense' }));
     await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(4), { timeout: 5_000 });
-    fireEvent.change(screen.getByLabelText('Bears P'), { target: { value: homeManualId } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save home defense' }));
+    fireEvent.change(setup.getByLabelText('Bears P'), { target: { value: homeManualId } });
+    fireEvent.click(setup.getByRole('button', { name: 'Save home defense' }));
     await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(5), { timeout: 5_000 });
 
     const defenseCalls = fixture.createCommand.mock.calls
@@ -5046,8 +5047,8 @@ describe('DiamondScorebook', () => {
         payload: { side: 'home', assignments: [{ position: 'P', playerId: homeManualId }] }
       })
     ]);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Start game' })).toBeEnabled(), { timeout: 5_000 });
-    fireEvent.click(screen.getByRole('button', { name: 'Start game' }));
+    await waitFor(() => expect(start()).toBeEnabled(), { timeout: 5_000 });
+    fireEvent.click(start());
     await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(6), { timeout: 5_000 });
     expect(fixture.createCommand).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'start', expectedRevision: 12 }));
   });
