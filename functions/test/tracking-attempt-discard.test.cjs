@@ -1,0 +1,288 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createDiscardTrackingAttempt } = require('../tracking-attempt-discard.cjs');
+
+class HttpsError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const forbidden = () => assert.fail('Disabled mode touched a dependency');
+const input = { mode: 'preview', teamId: 'team', gameId: 'game' };
+
+test('T1: production and unsupported enabled modes never touch dependencies', async () => {
+  const firestore = new Proxy({}, { get: forbidden });
+  for (const enabled of [true, false]) {
+    const handler = createDiscardTrackingAttempt({
+      enabled, firestore, getAuth: forbidden, HttpsError, assertSensitiveEmailVerified: forbidden
+    });
+    for (const mode of enabled ? ['commit', 'verify'] : ['preview', 'commit', 'verify', 'x']) {
+      for (const request of [{ mode }, { ...input, mode }]) {
+        await assert.rejects(handler(request, {}), { code: 'unavailable' });
+      }
+    }
+    if (!enabled) await assert.rejects(handler(null, {}), { code: 'unavailable' });
+  }
+});
+
+const { bindConfirmation } = require('../tracking-attempt-discard.cjs');
+const { resolveGame, resolveHistory, resolvePeriods } = require('../tracking-attempt-classic.cjs');
+
+const ids = { id: 'game', gameId: 'game', teamId: 'team' };
+const fixture = { date: 1000 };
+const resolve = (game, team, catalog) => resolveGame({ ...fixture, ...game }, team || {}, ids, catalog || []);
+const doc = (id, data) => ({ id, data });
+
+test('T5: Classic labels and ordered config resolution match the live tracker, with sportless Hub fallback', async () => {
+  const { getSportPeriodLabels } = await import('../../js/live-sport-config.js');
+  const { getPeriodsForFormation } = await import('../../js/game-day-periods.js');
+  for (const sport of [undefined, null, '', 'Soccer', 'ice hockey', 'field-hockey', 'waterpolo', 'lacrosse', 'basketball', 'volleyball', 'custom']) {
+    for (const periods of [undefined, null, [], [' A ', { label: 'B' }], ['One', 'Two', 'Three', 'Four', 'Five', 'Six']]) {
+      for (const lineup of [undefined, { numPeriods: 2, periodPrefix: 'h' }]) {
+        for (const teamSport of [undefined, sport]) {
+          const game = { sport, periods, gamePlan: lineup };
+          const team = { sport: teamSport };
+          const choices = resolvePeriods(game, team, []).choices;
+          const expected = !sport && !periods?.length && lineup
+            ? getPeriodsForFormation(lineup)
+            : getSportPeriodLabels({ game, team });
+          assert.deepEqual(choices, expected);
+        }
+      }
+    }
+  }
+  assert.deepEqual(resolve({ period: 'OT', gamePlan: { numPeriods: '3', periodPrefix: ' z ' } }).choices, ['Z1', 'Z2', 'Z3']);
+  assert.deepEqual(resolve({ numPeriods: 7 }).choices, ['I1', 'I2', 'I3', 'I4', 'I5', 'I6', 'I7']);
+  assert.equal(resolve({ sport: '', gamePlan: { numPeriods: 2 } }, { sport: 'ice hockey' }).choices[0], 'P1');
+  const a = doc('a', { name: 'A', columns: [''], baseType: 'soccer', periods: ['A', 'B'] });
+  const b = doc('b', { name: 'B', columns: ['GOALS'], baseType: 'soccer', periods: ['C', 'D'] });
+  assert.deepEqual(resolve({ sport: 'soccer' }, {}, [a, b]).choices, ['A', 'B']);
+  assert.deepEqual(resolve({ statTrackerConfigId: 'b' }, {}, [a, b]).choices, ['C', 'D']);
+  const volleyball = doc('v', { name: 'Volley', columns: [''], baseType: 'volleyball' });
+  assert.deepEqual(resolve({ period: 'Set 2', servingTeam: 'away' }, {}, [volleyball]), {
+    activity: true, choices: ['Set 1', 'Set 2', 'Set 3', 'Set 4', 'Set 5'], volleyball: true, serve: 'home',
+    homeScore: 0, awayScore: 0
+  });
+  assert.equal(resolve({ servingTeam: 'home' }, {}, [volleyball]).activity, false);
+  const inherited = { ...a.data, periods: null };
+  assert.deepEqual(resolve({ periods: ['One', 'Two'] }, {}, [doc('a', inherited)]).choices, ['One', 'Two']);
+  for (const [game, team, catalog] of [
+    [{ sport: 'generic' }, {}, [volleyball]], [{ sport: 'hockey' }, { sport: 'soccer' }],
+    [{ sport: 123 }], [{ sport: 'volleyball', servingTeam: 'HOME' }], [{ servingTeam: 'away' }],
+    [{ numPeriods: '07' }], [{ numPeriods: 0 }], [{ numPeriods: 21 }], [{ periodPrefix: ' ' }],
+    [{ numPeriods: 3, gamePlan: { numPeriods: 2 } }], [{ statTrackerConfigId: 'missing' }, {}, [a]],
+    [{ periods: ['One'] }, {}, [doc('a', { ...a.data, periods: [] })]],
+    [{ periods: ['One', ' One '] }], [{ period: {} }]
+  ]) assert.throws(() => resolve(game, team, catalog), { code: 'failed-precondition' });
+});
+
+test('T3b: retired history requires independent time and generation evidence', () => {
+  const readTime = [11, 0];
+  const raw = (id, time, extra, created = [1, 0]) => ({
+    id, created, data: { type: 'stat', period: 'Q1', playerId: 'a', stat: 'F', value: 1, createdAt: time, ...extra }
+  });
+  const marker = (id, time) => raw(id, time, { type: 'reset', eventId: id, homeScore: 0, awayScore: 0, gameClockMs: 0 });
+  const history = (game, rows) => resolveHistory(game, resolve(game), rows, [], readTime);
+  const empty = (game, rows, priorEpoch) => assert.deepEqual(history(game, rows), { activity: false, priorEpoch });
+  const tagged = (epoch) => ({ liveStatsVersion: 1, liveStatsEpoch: epoch });
+  const m = marker('reset-a', 4000);
+  empty({}, [m, raw('retired', 3000)], '');
+  empty({ liveResetEventId: 'reset-a' }, [m], 'id:reset-a');
+  empty({ liveResetAt: 5000, liveResetEventId: 'reset-a' }, [m, raw('old', 3000)], 'id:reset-a');
+  empty({ liveResetAt: 5000 }, [raw('old', 3000)], 'time:5000');
+  empty({ liveResetAt: 6000 }, [m, raw('old', 5000, tagged('id:reset-a'))], 'time:6000');
+  empty({ liveResetAt: 6000, liveResetEventId: 'r2' }, [raw('old', 3000, tagged('time:2000'))], 'id:r2');
+  assert.equal(history({ liveResetAt: 5000 }, [raw('x', 6000), raw('y', 6000)]).activity, true);
+  for (const [game, rows] of [
+    [{ liveResetAt: 5000 }, [raw('x', 4999, {}, [5, 0])]],
+    [{ liveResetAt: 5000.1 }, [raw('x', 5000.2)]],
+    [{ liveResetAt: 5000, liveResetEventId: 'reset-a' }, [m, raw('x', 4500)]],
+    [{ liveResetAt: 5000, liveResetEventId: 'reset-a' }, [marker('reset-b', 5000)]],
+    [{ liveResetEventId: 'reset-a' }, [marker('reset-b', 5000)]],
+    [{ liveResetAt: 5000 }, [marker('reset-b', 6000)]],
+    [{ liveResetAt: 5000 }, [raw('x', 6000, tagged('id:retired'))]],
+    [{ liveResetAt: 6000 }, [m, raw('x', 5000, tagged(''))]],
+    [{ liveResetAt: '2026-01-01' }, []], [{ liveResetEventId: 'reset-a' }, []],
+    [{}, [raw('x', 11000)]], [{}, [raw('x', null, { clientCreatedAt: 1000 })]],
+    [{}, [raw('x', 1000, { liveStatsVersion: 1 })]]
+  ]) assert.throws(() => history(game, rows), { code: 'failed-precondition' });
+});
+
+test('T3c: a fixed nonce binds actor, exact versions, all ordered choices, and the result serve', () => {
+  const nonce = '00000000-0000-4000-8000-000000000000';
+  const evidence = {
+    uid: 'owner', grant: ['owner', '', [1, 0], null], path: 'teams/team/games/game', gameVersion: [2, 0],
+    rowVersions: [['teams/team/games/game/liveEvents/retired', [1, 1000]]],
+    catalog: [['teams/team/statTrackerConfigs/a', [2, 0]], ['teams/team/statTrackerConfigs/b', [2, 0]]],
+    priorEpoch: '', state: { homeScore: 0, awayScore: 1, choices: ['1', '2', '3', '4', '5', '6'], volleyball: false, serve: null }
+  };
+  const bind = (patch) => bindConfirmation({ ...evidence, ...patch }, nonce);
+  const base = bind();
+  assert.deepEqual(bind(), base);
+  for (const patch of [
+    { uid: 'other' }, { path: 'teams/other/games/game' }, { gameVersion: [2, 1] },
+    { grant: ['email', '', [1, 0], null] }, { grant: ['owner', '', [1, 0], [1, 0]] },
+    { grant: ['owner', '', [1, 1], null] }, { priorEpoch: 'time:5000.001' },
+    { rowVersions: [[evidence.rowVersions[0][0], [1, 1001]]] },
+    { rowVersions: [['teams/team/games/game/liveEvents/other', [1, 1000]]] },
+    { rowVersions: [['teams/team/games/game/events/retired', [1, 1000]]] },
+    { catalog: [...evidence.catalog].reverse() },
+    { catalog: [[evidence.catalog[0][0], [2, 1]], evidence.catalog[1]] },
+    { state: { ...evidence.state, awayScore: 2 } },
+    { state: { ...evidence.state, choices: ['1', 'second', '3', '4', '5', '6'] } },
+    { state: { ...evidence.state, choices: ['1', '2', '3', '4', '5', 'sixth'] } },
+    { state: { ...evidence.state, volleyball: true, serve: 'home' } }
+  ]) {
+    const changed = bind(patch);
+    assert.notEqual(changed.revision, base.revision);
+    assert.notEqual(changed.resetId, base.resetId);
+  }
+  assert.notEqual(bind({ state: { ...evidence.state, serve: 'home' } }).resetId, base.resetId);
+});
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+
+function readerHarness() {
+  const path = 'teams/team/games/game';
+  let identity = { uid: 'uid', disabled: false, emailVerified: false };
+  let owner = 'uid';
+  let profile;
+  let version = 10;
+  let attempts = 1;
+  let nextFresh;
+  let nextScan;
+  let seen = [];
+  const versionAt = (seconds, nanoseconds = 0) => ({ seconds, nanoseconds });
+  const readTime = versionAt(60);
+  const snap = (path, data, version = 10) => ({
+    ref: { path }, id: path.split('/').at(-1), exists: !!data, data: () => data,
+    readTime, createTime: data && versionAt(1), updateTime: data && versionAt(version)
+  });
+  const grants = () => [snap('teams/team', { ownerId: owner }, version), snap('users/uid', profile, version)];
+  const firestore = {
+    doc: (path) => ({ path }),
+    collection(path) {
+      return { path, orderBy() { return this; }, limit() { return this; }, isEqual(q) { return q === this; } };
+    },
+    async getAll() {
+      seen.push('fresh');
+      const hook = nextFresh;
+      nextFresh = null;
+      await hook?.();
+      return grants();
+    },
+    async runTransaction(cb) {
+      let result;
+      for (let i = 0; i < attempts; i++) {
+        result = await cb({
+          async getAll() { seen.push('grants'); return grants(); },
+          async get(ref) {
+            seen.push(ref.path);
+            if (ref.path === path) return snap(path, { ...fixture, homeScore: 1, awayScore: 0 });
+            if (ref.path.endsWith('/privatePlayerStats') && nextScan) {
+              const hook = nextScan;
+              nextScan = null;
+              await hook();
+            }
+            return { query: ref, readTime, size: 0, empty: true, docs: [] };
+          }
+        });
+      }
+      return result;
+    }
+  };
+  const handler = createDiscardTrackingAttempt({
+    enabled: true, HttpsError, firestore, documentId: () => '__name__',
+    getAuth: () => ({ async getUser() { seen.push('auth'); return identity; } }),
+    assertSensitiveEmailVerified: async () => { seen.push('policy'); return { allowed: true, verified: true }; },
+    nonce: () => '00000000-0000-4000-8000-000000000001'
+  });
+  const context = { auth: { uid: 'uid', token: { firebase: { sign_in_provider: 'custom' },
+    auth_time: Math.floor(Date.now() / 1000) - 2 } } };
+  return {
+    call: (data = input) => handler(data, context),
+    context, get identity() { return identity; }, set identity(v) { identity = v; },
+    set nextScan(hook) { nextScan = hook; }, set nextFresh(hook) { nextFresh = hook; },
+    changeGrant(value) { owner = value; version++; },
+    addProfile() { profile = { isAdmin: false }; },
+    set attempts(v) { attempts = v; },
+    get seen() { return seen; }, resetSeen() { seen = []; }
+  };
+}
+
+test('T2a: current UID owner needs neither email nor profile; authorization gates every target read', async () => {
+  const h = readerHarness();
+  assert.equal((await h.call()).result, 'ready');
+  assert.deepEqual(h.seen.slice(0, 4), ['auth', 'policy', 'grants', 'teams/team/games/game']);
+  assert.deepEqual(h.seen.slice(-3), ['fresh', 'auth', 'policy']);
+  for (const data of [{ ...input, teamId: '../team' }, { ...input, role: 'owner' }, { ...input, gameId: 'shared::game' }]) {
+    h.resetSeen();
+    await assert.rejects(h.call(data), { code: 'invalid-argument' });
+    assert.deepEqual(h.seen, []);
+  }
+  h.changeGrant('other');
+  h.resetSeen();
+  await assert.rejects(h.call(), { code: 'permission-denied' });
+  assert.deepEqual(h.seen, ['auth', 'policy', 'grants']);
+  h.resetSeen();
+  h.identity = { ...h.identity, email: 'test@preview.invalid', emailVerified: false };
+  Object.assign(h.context.auth.token, { email: h.identity.email, email_verification_exempt: true });
+  await assert.rejects(h.call(), { code: 'permission-denied' });
+  assert.deepEqual(h.seen, ['auth']);
+});
+
+test('T2b: a held scan cannot borrow independent success or carry invalid identity to handoff', async () => {
+  for (const rejectRead of [false, true]) {
+    const h = readerHarness();
+    const entered = deferred();
+    const unblock = deferred();
+    h.nextScan = () => { entered.resolve(); return unblock.promise; };
+    const first = h.call();
+    await entered.promise;
+    assert.equal((await h.call()).result, 'ready');
+    h.identity = { ...h.identity, disabled: true };
+    if (rejectRead) unblock.reject(new Error('private path'));
+    else unblock.resolve();
+    await assert.rejects(first, { code: 'unauthenticated', message: 'Sign in again to continue.' });
+  }
+  const h = readerHarness();
+  const entered = deferred();
+  const unblock = deferred();
+  h.nextFresh = () => { entered.resolve(); return unblock.promise; };
+  const first = h.call();
+  await entered.promise;
+  const second = h.call();
+  h.addProfile(); // Missing versus existing profile is itself bound at handoff.
+  unblock.resolve();
+  await assert.rejects(first, { code: 'aborted' });
+  const later = await second.catch((error) => error);
+  assert.ok(later.code === 'aborted' || later.result === 'ready');
+  assert.equal((await h.call()).result, 'ready');
+});
+
+test('T2b: retry re-reads authority and failures do not look empty', async () => {
+  const h = readerHarness();
+  h.attempts = 2;
+  const baseline = await h.call();
+  assert.equal(h.seen.filter((key) => key === 'grants').length, 2);
+  assert.equal(h.seen.filter((key) => key === 'auth').length, 5);
+  assert.equal(baseline.result, 'ready');
+  h.nextScan = () => { h.changeGrant('other'); };
+  await assert.rejects(h.call(), { code: 'permission-denied' });
+  h.changeGrant('uid');
+  h.attempts = 1;
+  for (const boundary of ['nextScan', 'nextFresh']) {
+    h[boundary] = () => { throw new Error('private document'); };
+    await assert.rejects(h.call(), { code: 'internal', message: 'Tracking attempt preview could not be completed.' });
+  }
+  h.nextFresh = () => { h.identity = { ...h.identity, tokensValidAfterTime: 'not-a-date' }; };
+  await assert.rejects(h.call(), { code: 'internal' });
+});
