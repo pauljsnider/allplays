@@ -1476,3 +1476,39 @@ test('exact public report score parsing agrees with the legacy Final header', as
     }
   }
 });
+
+test('projects the same trimmed matchup for public list, exact game, homepage and share previews', () => {
+  const { serializeHomepageGame } = require('../public-homepage-games-core.cjs');
+  const { buildGameReportShareMetadata, buildLiveGameShareMetadata } = require('../live-game-share-preview-core.cjs');
+  const teamId = 'team-1';
+  const team = { name: 'Managed', isPublic: true };
+  const date = new Date('2026-07-06T12:00:00Z');
+  const raw = {
+    id: 'away-1', date, status: 'completed', isHome: false, homeScore: 38, awayScore: 42,
+    opponent: '\u2003\u202f', opponentTeamName: '  Linked   Falcons  ', opponentTeamId: 'not-public'
+  };
+  const exact = serializePublicGame(raw, { team });
+  const list = buildPublicGamesResponse({ teamId, team, games: [
+    raw, { ...raw, id: 'private', visibility: 'private' }, { ...raw, id: 'practice', type: 'practice' },
+    { ...raw, id: 'deleted', deleted: true }
+  ] }).games;
+  assert.deepEqual(list.map(game => [game.id, game.opponent]), [['away-1', 'Linked Falcons']]);
+  assert.equal(exact.opponent, 'Linked Falcons');
+  assert.equal(exact.id, list[0].id);
+  assert.equal(exact.teamScore, 42);
+  assert.equal(exact.opponentScore, 38);
+  for (const projection of [exact, ...list]) {
+    assert.equal(Object.hasOwn(projection, 'opponentTeamName'), false);
+    assert.equal(Object.hasOwn(projection, 'opponentTeamId'), false);
+    assert.deepEqual(Object.keys(projection), Object.keys(serializePublicGame({ ...raw, opponent: 'Explicit' }, { team })));
+  }
+  assert.equal(serializePublicGame({ ...raw, opponentTeamName: 'x'.repeat(161) }).opponent, 'x'.repeat(160));
+  assert.equal(serializePublicGame({ ...raw, opponent: 0 }).opponent, 'Linked Falcons');
+  assert.equal(serializePublicGame({ ...raw, opponent: '0' }).opponent, '0');
+  assert.equal(serializePublicGame({ ...raw, opponent: 'TBD' }).opponent, 'TBD');
+  assert.equal(serializePublicGame(null), null);
+  assert.equal(serializeHomepageGame(raw, teamId, team).opponent, 'Linked Falcons');
+  const names = { teamName: team.name, opponent: exact.opponent, startsAt: exact.startsAt };
+  assert.match(buildGameReportShareMetadata(names).title, /Managed vs Linked Falcons/);
+  assert.match(buildLiveGameShareMetadata(names).title, /Managed vs Linked Falcons/);
+});

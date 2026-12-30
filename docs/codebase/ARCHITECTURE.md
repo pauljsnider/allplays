@@ -163,6 +163,8 @@ The internal practice reader drains Timestamp, text, then numeric dates, and an 
 
 The dormant linked-Final schedule API in `js/db.js` pins both canonical game records in a server transaction. Its session-bound baseline is single-use for a write attempt; an unconfirmed attempt requires a fresh open, not a fallback or replay.
 
+The dormant tracker launch verifier in `js/tracker-launch.js` requires both an exact-game manager grant and two matching server reads of the raw game/config setup, with bounded history checks. Web and app bind it to their existing SDK; a choice must be rechecked before dispatch or arrival because these reads are not one transaction.
+
 The raw web module and React bundle can use different Firebase SDK copies. The optional Firestore write transport stays pinned to the SDK and live app that shared the database; callers must reacquire it before dispatch, and Firestore rules still decide authorization.
 
 | Pattern | Where found | Why it exists |

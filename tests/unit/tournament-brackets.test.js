@@ -5,7 +5,8 @@ import {
   collectTournamentPoolSeeds,
   describeTournamentSource,
   getTournamentWinner,
-  planTournamentPoolAdvancement
+  planTournamentPoolAdvancement,
+  resolveTournamentGame
 } from '../../js/tournament-brackets.js';
 
 describe('tournament bracket helpers', () => {
@@ -143,6 +144,32 @@ describe('tournament bracket helpers', () => {
           ready: false
         }
       }
+    });
+  });
+
+  it('leaves a cyclic result slot unresolved without losing the known opponent', () => {
+    const gameWithWinnerFrom = (id, upstreamId, opponent) => ({
+      id,
+      status: 'completed',
+      homeScore: 3,
+      awayScore: 1,
+      tournament: {
+        slotAssignments: {
+          home: { sourceType: 'game_result', gameId: upstreamId, outcome: 'winner' },
+          away: { sourceType: 'team', teamName: opponent }
+        }
+      }
+    });
+    const first = gameWithWinnerFrom('first', 'second', 'Tigers');
+    const second = gameWithWinnerFrom('second', 'first', 'Lions');
+
+    expect(resolveTournamentGame(first, [first, second])).toEqual({
+      homeLabel: 'Winner second',
+      awayLabel: 'Tigers',
+      homeTeamName: null,
+      awayTeamName: 'Tigers',
+      matchupLabel: 'Winner second vs Tigers',
+      ready: false
     });
   });
 

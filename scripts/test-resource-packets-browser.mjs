@@ -33,6 +33,8 @@ import { initializeFirestore, connectFirestoreEmulator } from 'firebase/firestor
 export * from 'firebase/functions'; export * from 'firebase/auth'; export * from 'firebase/firestore'; export * from 'firebase/app'; export * from 'firebase/storage';
 import { getStorage } from 'firebase/storage';
 const app = initializeApp({ projectId: 'demo-allplays-resource', apiKey: 'local-only', authDomain: 'localhost' });
+// This emulator fixture does not register a pinned Firestore write owner.
+export const getFirebaseWriteTransport = () => undefined;
 export const appCheckReady = Promise.resolve(); export const storage = getStorage(app);
 export const auth = initializeAuth(app, { persistence: browserLocalPersistence }); connectAuthEmulator(auth, 'http://127.0.0.1:9299', { disableWarnings: true });
 export const functions = getFunctions(app); connectFunctionsEmulator(functions, '127.0.0.1', 5201);

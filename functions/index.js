@@ -6338,6 +6338,27 @@ exports.getPublicTeamPassStatus = functions.https.onCall(async (data, context = 
 });
 
 exports.saveAthleteProfileProjection = functions.https.onCall(saveAthleteProfileProjectionHandler);
+// Roll back #6504 registration as a unit until the witness retry policy has
+// a reviewed production deployment path. This is separate from new starts.
+const ATHLETE_PROFILE_PRIVACY_REGISTERED = false;
+if (ATHLETE_PROFILE_PRIVACY_REGISTERED) {
+  // Enabling fresh privacy transitions requires independent rollout evidence.
+  const ATHLETE_PROFILE_PRIVACY_ENABLED = false;
+  const athletePrivacyFunctions = require('./athlete-profile-privacy-callable.cjs').registerAthleteProfilePrivacy(functions, {
+    firestore,
+    auth: admin.auth(),
+    FieldValue: FirestoreFieldValue,
+    assertSensitiveWrite: assertSensitiveEmailVerified,
+    getBuckets: () => ({
+      primaryBucket: admin.storage().bucket(),
+      imageBucket: admin.storage().bucket(process.env.IMAGE_STORAGE_BUCKET || 'game-flow-img.firebasestorage.app')
+    }),
+    enabled: ATHLETE_PROFILE_PRIVACY_ENABLED
+  });
+  exports.getAthleteProfilePrivacyVersion = athletePrivacyFunctions.getAthleteProfilePrivacyVersion;
+  exports.updateAthleteProfilePrivacy = athletePrivacyFunctions.updateAthleteProfilePrivacy;
+  exports.witnessAthleteProfilePrivacyCommit = athletePrivacyFunctions.witnessAthleteProfilePrivacyCommit;
+}
 exports.mutateStructuredMediaIdentity = functions.https.onCall(mutateStructuredMediaIdentityHandler);
 
 function toReplayArchiveHttpsError(error, fallbackCode = 'internal') {

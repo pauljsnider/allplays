@@ -1376,3 +1376,28 @@ describe('live game overlay model', () => {
         expect(fixture.players.length).toBeGreaterThanOrEqual(6);
     });
 });
+
+it.each([true, false])('keeps live and replay names, scores and photos aligned (home=%s)', (isHome) => {
+    const team = { name: 'Managed', photoUrl: '/managed.png' };
+    const game = {
+        id: 'synthetic', isHome, opponent: '\u2003\u202f', opponentTeamName: ' Linked ',
+        homeTeamName: isHome ? 'Wrong side' : ' Venue Rival ',
+        awayTeamName: isHome ? ' Venue Rival ' : 'Wrong side',
+        opponentTeamPhoto: '/rival.png', homeScore: isHome ? 42 : 38, awayScore: isHome ? 38 : 42,
+        status: 'live', liveStatus: 'live'
+    };
+    const expected = opponent => ({
+        homeName: isHome ? 'Managed' : opponent, awayName: isHome ? opponent : 'Managed',
+        homePhoto: isHome ? '/managed.png' : '/rival.png', awayPhoto: isHome ? '/rival.png' : '/managed.png',
+        homeScore: game.homeScore, awayScore: game.awayScore
+    });
+    const live = createOverlayState({ team, game });
+    expect(live).toMatchObject(expected('Linked'));
+    const replay = { ...game, status: 'completed', liveStatus: 'completed' };
+    expect(createOverlayState({ team, game: replay })).toMatchObject(expected('Linked'));
+    applyOverlayGame(live, { ...replay, opponent: ' Next ' });
+    expect(live).toMatchObject(expected('Next'));
+    expect(createOverlayState({ team, game: { ...replay, opponentTeamName: '\t' } })).toMatchObject(expected('Venue Rival'));
+    expect(createOverlayState({ team, game: { ...replay, opponentTeamName: '', homeTeamName: '', awayTeamName: '' } })).toMatchObject(expected('Opponent'));
+    expect(createOverlayState({ team, game: { ...replay, opponent: 'TBD', isPublicProjection: true } })).toMatchObject(expected('TBD'));
+});

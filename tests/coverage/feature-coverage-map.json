@@ -256,6 +256,9 @@
             ],
             "cloudFunctions": [
                 "cleanupPublicUserProfileOnAuthDelete",
+                "getAthleteProfilePrivacyVersion",
+                "updateAthleteProfilePrivacy",
+                "witnessAthleteProfilePrivacyCommit",
                 "commentOnSocialPostForCaller",
                 "createParentInvite",
                 "hideSocialPostForCaller",
@@ -279,6 +282,7 @@
                 "toggleSocialPostReaction"
             ],
             "unitTests": [
+                "functions/test/athlete-profile-privacy.test.cjs",
                 "functions/test/friend-request-core.test.cjs",
                 "functions/test/parent-invite-creation.test.cjs",
                 "functions/test/player-share-preview-core.test.cjs",
@@ -302,6 +306,7 @@
                 "tests/unit/teams-public-visibility.test.js"
             ],
             "integrationTests": [
+                "functions/test/athlete-profile-privacy.emulator.cjs",
                 "apps/app/src/lib/teamCreationService.test.ts",
                 "apps/app/src/pages/CreateTeam.test.tsx",
                 "apps/app/src/pages/Home.test.tsx",

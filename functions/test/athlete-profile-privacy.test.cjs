@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Timestamp } = require('firebase-admin/firestore');
 const { HttpsError } = require('firebase-functions/v1').https;
-const { createAthleteProfilePrivacyHandler, createAthletePrivacyReceiptWitness, serializePrivacyVersion } =
+const { createAthleteProfilePrivacyHandler, createAthleteProfilePrivacyVersionHandler, createAthletePrivacyReceiptWitness, serializePrivacyVersion } =
   require('../athlete-profile-privacy-core.cjs');
 
 const profileId = 'profile', uid = 'owner';
@@ -114,7 +114,7 @@ function fixture(privacy = 'public') {
     ({ profileId, privacy, requestId: id, expectedVersion: serializePrivacyVersion(owner, doc(path).id, snap(path)) });
   const receiptPaths = () => [...docs.keys()].filter(p => p.startsWith('athleteProfilePrivacyReceipts/'));
   return { docs, hooks, snap, set, data, commits, patches, inventories, headers, context, account,
-    handler, witness, intent, receiptPaths, photoUrl, primaryBucket, imageBucket, expire: (ms = 60000) => { clock += ms; } };
+    handler, deps, witness, intent, receiptPaths, photoUrl, primaryBucket, imageBucket, expire: (ms = 60000) => { clock += ms; } };
 }
 const result = (privacy, id = requestId) => ({ profileId, privacy, requestId: id });
 const denied = code => error => error instanceof HttpsError && error.code === code &&
@@ -383,8 +383,101 @@ test('T8 changed inventory and a field-preserving edit during finalization leave
     ['private', 1, 0]);
 });
 
-test('the transition and witness remain dormant', () => {
+test('version reports precise Admin metadata for legacy finalized records without writes', async () => {
+  const f = fixture();
+  const { id, updatedAt, privacy, ...legacy } = f.data(profilePath);
+  f.set(profilePath, { ...legacy, mediaUploadReservation: false });
+  const read = createAthleteProfilePrivacyVersionHandler(f.deps);
+  assert.deepEqual(await read({ profileId }, f.context), {
+    profileId, privacy: 'private', expectedVersion: f.intent().expectedVersion
+  });
+  for (const fields of [{ privacy: null }, { mediaUploadReservation: true },
+    { mediaUploadReservation: 0 }, { mediaHold: true }]) {
+    f.set(profilePath, { ...legacy, ...fields });
+    await assert.rejects(read({ profileId }, f.context), denied('failed-precondition'));
+  }
+  assert.deepEqual(f.headers.at(-1), ['Cache-Control', 'private, no-store, max-age=0']);
+  assert.deepEqual([f.commits.length, f.inventories.length], [0, 0]);
+});
+
+test('version rechecks Auth after reads, fails closed on incomplete state and accepts a bound hold', async () => {
+  const f = fixture(), input = f.intent();
+  const read = createAthleteProfilePrivacyVersionHandler(f.deps);
+  await assert.rejects(read({ profileId, extra: true }, f.context), denied('invalid-argument'));
+  await assert.rejects(read({ profileId }), denied('unauthenticated'));
+  const other = { ...f.context, auth: { ...f.context.auth, uid: 'unrelated' } };
+  await assert.rejects(read({ profileId }, other), denied('permission-denied'));
+  f.hooks.read = (ref, snapshot) => ref.path === operationPath ? {} : snapshot;
+  await assert.rejects(read({ profileId }, f.context), denied('unavailable'));
+  delete f.hooks.read;
+  let checks = 0;
+  f.hooks.auth = () => ({ ...f.account, disabled: ++checks > 1 });
+  await assert.rejects(read({ profileId }, f.context), denied('permission-denied'));
+  delete f.hooks.auth;
+  f.hooks.beforePatch = () => { throw fault(503); };
+  await assert.rejects(f.handler()(input, f.context), denied('unavailable'));
+  assert.deepEqual(await read({ profileId }, f.context), {
+    profileId, privacy: 'public', expectedVersion: f.intent().expectedVersion
+  });
+});
+
+test('default-off registration never resolves storage for reads or fresh transitions', async () => {
+  const f = fixture();
+  const { registerAthleteProfilePrivacy } = require('../athlete-profile-privacy-callable.cjs');
+  const registrations = {
+    https: { HttpsError, onCall: fn => fn },
+    runWith(options) {
+      assert.deepEqual(options, { failurePolicy: true });
+      return { firestore: { document(path) {
+        assert.equal(path, 'athleteProfiles/{profileId}');
+        return { onUpdate: fn => fn };
+      } } };
+    }
+  };
+  const handlers = registerAthleteProfilePrivacy(registrations, {
+    ...f.deps, getBuckets: () => assert.fail('bucket resolution before classification')
+  });
+  assert.deepEqual(Object.keys(handlers).sort(), [
+    'getAthleteProfilePrivacyVersion', 'updateAthleteProfilePrivacy', 'witnessAthleteProfilePrivacyCommit'
+  ]);
+  await handlers.getAthleteProfilePrivacyVersion({ profileId }, f.context);
+  for (const target of ['public', 'private']) {
+    for (const stored of ['public', 'private']) {
+      f.set(profilePath, { ...f.data(profilePath), privacy: stored });
+      await assert.rejects(handlers.updateAthleteProfilePrivacy(f.intent(target), f.context), denied('failed-precondition'));
+    }
+  }
+  await assert.rejects(handlers.updateAthleteProfilePrivacy({ ...f.intent(), enabled: true }, f.context), denied('invalid-argument'));
+  assert.deepEqual([f.commits.length, f.inventories.length], [0, 0]);
+});
+
+test('staged exports register only the default-off feature and the witness', () => {
   const { readFileSync } = require('node:fs');
   const entry = readFileSync(require.resolve('../index.js'), 'utf8');
-  assert.doesNotMatch(entry, /athlete-profile-privacy-core|createAthleteProfilePrivacyHandler|createAthletePrivacyReceiptWitness/);
+  assert.match(entry, /const ATHLETE_PROFILE_PRIVACY_REGISTERED = false;/);
+  const wiring = entry.slice(entry.indexOf('const ATHLETE_PROFILE_PRIVACY_ENABLED'), entry.indexOf('exports.witnessAthleteProfilePrivacyCommit') + 140);
+  assert.match(wiring, /const ATHLETE_PROFILE_PRIVACY_ENABLED = false;/);
+  assert.match(wiring, /enabled: ATHLETE_PROFILE_PRIVACY_ENABLED\b/);
+  assert.match(wiring, /getBuckets: \(\) => \(\{/);
+  assert.doesNotMatch(wiring, /process\.env\.(?:ATHLETE_PROFILE_PRIVACY|.*ENABLED)|fixture|\.\/test\//i);
+  for (const name of ['getAthleteProfilePrivacyVersion', 'updateAthleteProfilePrivacy', 'witnessAthleteProfilePrivacyCommit']) {
+    assert.ok(wiring.includes('exports.' + name + ' = athletePrivacyFunctions.' + name));
+  }
+  for (const path of ['../athlete-profile-privacy-callable.cjs', '../athlete-profile-privacy-core.cjs']) {
+    const source = readFileSync(require.resolve(path), 'utf8');
+    assert.doesNotMatch(source, /require\([^)]*(?:fixture|\.\/test\/)/i);
+  }
+});
+
+test('the activation handoff separates local editor evidence from installed proof', () => {
+  const { readFileSync } = require('node:fs');
+  const doc = readFileSync(require.resolve('../../docs/security/athlete-profile-privacy-server.md'), 'utf8');
+  for (const editor of ['Static builder', 'React app source']) {
+    assert.match(doc, new RegExp('^\\| ' + editor + '.*(?:cleanup|deleted)', 'm'));
+  }
+  for (const platform of ['iOS', 'Android']) {
+    assert.match(doc, new RegExp('^\\| ' + platform +
+      ' \\| `ai\\.allplays\\.lite`, source default only.* \\| NOT TESTED; supported inventory unknown \\| BLOCKED \\|$', 'm'));
+  }
+  assert.match(doc, /Installed builds and activation checklist \(#6189\)/);
 });

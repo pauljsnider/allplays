@@ -266,7 +266,7 @@ import { expandRecurrence, fetchAndParseCalendar, getCalendarEventTrackingId, is
 import { getCachedAppData, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
 import { mapScheduleEventDocument, mapScheduleEventRecord } from './firestore/mappers';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument } from './profileService';
-import { getScheduleTournamentInfo } from './scheduleLogic';
+import { getScheduleTitle, getScheduleTournamentInfo } from './scheduleLogic';
 import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, completeGameWrapupForApp, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadAutoFilledLineupDraftPreviewForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadTeamUpcomingCount, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, repairStuckLiveGameStatusForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
 
 function playerSnapshot(id: string, data: Record<string, unknown> | null) {
@@ -1166,6 +1166,48 @@ describe('parent schedule child scope', () => {
     expect(schedule.children).toEqual([
       { teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Avery Lee', isLinkedParentChild: true }
     ]);
+  });
+
+  it.each([
+    ['\u2003\u202f', '  Linked  ', 'Linked'],
+    ['   ', '\t', 'TBD'],
+    ['  Explicit  ', 'Linked', 'Explicit']
+  ])('agrees on the opponent for mapped schedule list and cold detail (%j, %j)', async (opponent, opponentTeamName, expected) => {
+    const id = 'away-game';
+    const fields = { type: 'game', opponent, opponentTeamName, isHome: false, homeTeamName: 'Wrong Venue', awayTeamName: 'Wrong Side' };
+    const date = new Date('2026-09-06T18:00:00.000Z');
+    const record = mapScheduleEventRecord({ id, date, ...fields });
+    const document = mapScheduleEventDocument({
+      name: `projects/allplays-test/databases/(default)/documents/teams/team-1/games/${id}`,
+      fields: {
+        date: { timestampValue: date.toISOString() },
+        type: { stringValue: fields.type },
+        opponent: { stringValue: opponent },
+        opponentTeamName: { stringValue: opponentTeamName },
+        isHome: { booleanValue: false },
+        homeTeamName: { stringValue: fields.homeTeamName },
+        awayTeamName: { stringValue: fields.awayTeamName }
+      }
+    });
+    vi.mocked(loadProfileDocument).mockResolvedValue({
+      parentOf: [{ teamId: 'team-1', playerId: 'player-1', playerName: 'Player', teamName: 'Managed' }]
+    } as any);
+    vi.mocked(getTeam).mockResolvedValue({ id: 'team-1', name: 'Managed', active: true });
+    vi.mocked(getDoc).mockResolvedValue(playerSnapshot('player-1', { name: 'Player', active: true }));
+    vi.mocked(getGames).mockResolvedValue([record] as any);
+    vi.mocked(getGame).mockResolvedValue(document as any);
+    vi.mocked(getPracticeSessions).mockResolvedValue([]);
+
+    const detail = await loadParentScheduleEventDetail(parentUser, {
+      teamId: 'team-1', eventId: id, hydrateDetails: false, expandStaffPlayers: false
+    });
+    const list = await loadParentPlayerSchedule(parentUser, {
+      teamId: 'team-1', playerId: 'player-1', hydrateDetails: false
+    });
+    for (const event of [list.events.find(event => event.id === id), detail.events[0]]) {
+      expect(event?.id).toBe(id);
+      expect(getScheduleTitle(event!)).toBe(`vs. ${expected}`);
+    }
   });
 
   it('preserves canonical Diamond stat snapshot evidence in linked-player list and targeted detail events', async () => {
@@ -2702,6 +2744,18 @@ describe('updateScheduledGameForApp', () => {
     expect(invalidateCachedAppData).toHaveBeenCalledWith('app-schedule-summary:coach-1');
     expect(invalidateCachedAppData).toHaveBeenCalledWith('home-secondary:coach-1');
     expect(invalidateCachedAppData).toHaveBeenCalledWith('event-details:team-1:game-1');
+  });
+
+  it.each([['cfg-100', 'cfg-100'], ['', null]])('writes tracker form value %j as %j', async (statTrackerConfigId, expected) => {
+    await updateScheduledGameForApp('team-1', 'game-1', {
+      opponent: 'Tigers',
+      startDate: new Date('2026-06-24T18:30:00.000Z'),
+      location: 'Aux Gym',
+      isHome: true,
+      statTrackerConfigId
+    }, coachUser);
+
+    expect(updateGame).toHaveBeenCalledWith('team-1', 'game-1', expect.objectContaining({ location: 'Aux Gym', statTrackerConfigId: expected }));
   });
 
   it('keeps cached schedule data when the game update write fails', async () => {

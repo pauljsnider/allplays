@@ -114,180 +114,215 @@ function paired(profile, operation, input, updateTime) {
           operation.boundUpdateTime.valueOf() <= updateTime.valueOf())) blocked();
 }
 
-function createAthleteProfilePrivacyHandler({
-  firestore, auth, FieldValue, HttpsError, assertSensitiveWrite, primaryBucket, imageBucket,
-  clock = Date.now, enabled = false
-}) {
-  return async function transition(data, context) {
+function callable(HttpsError, handler) {
+  return async (data, context) => {
     try {
       context?.rawRequest?.res?.setHeader('Cache-Control', 'private, no-store, max-age=0');
-      const uid = context?.auth?.uid, token = context?.auth?.token;
-      if (!segment(uid)) fail('unauthenticated');
-      const checkAuth = async () => {
-        if (typeof token?.email !== 'string' || !token.email.trim() || token.email_verified !== true) fail('permission-denied');
-        let account;
-        try { account = await auth.getUser(uid); } catch (error) {
-          if (error?.code === 'auth/user-not-found') fail('unauthenticated');
-          unavailable();
-        }
-        if (!account || typeof account.uid !== 'string' || typeof account.disabled !== 'boolean') unavailable();
-        if (account.uid !== uid || account.disabled || account.emailVerified !== true ||
-            typeof account.email !== 'string' || !account.email.trim()) fail('permission-denied');
-        try { await assertSensitiveWrite(context, 'change-athlete-profile-privacy'); } catch (error) {
-          if (error instanceof HttpsError && ['unauthenticated', 'permission-denied'].includes(error.code)) fail(error.code);
-          unavailable();
-        }
-      };
-      await checkAuth();
-      const input = parse(data, uid), { profileId, target, created, expected, requestId } = input;
-      const profileRef = firestore.doc(profiles + '/' + profileId), opRef = firestore.doc(operations + '/' + profileId);
-      const receiptRef = firestore.doc(receipts + '/' + receiptKey(input));
-      const now = () => Timestamp.fromMillis(clock());
-      const live = (deadline, at = now()) => timestamp(deadline) && at.valueOf() < deadline.valueOf();
-      const lease = at => Timestamp.fromMillis(at.toMillis() + leaseMs);
-      const response = { profileId, privacy: target, requestId };
-
-      async function read(tx) {
-        const [snap, opSnap, receiptSnap, deleting] = await Promise.all([
-          tx.get(profileRef), tx.get(opRef), tx.get(receiptRef),
-          principalHasDeletionMarker(tx, firestore, uid, { requireDefinite: true })
-        ]);
-        if (deleting) blocked();
-        const profile = profileData(snap, uid, profileId);
-        if (!equal(snap.createTime, created) || input.scope !== scope(uid, profileId, created, expected)) conflict();
-        const op = persisted(opSnap), receipt = persisted(receiptSnap);
-        paired(profile, op, input, snap.updateTime);
-        return { snap, profile, opSnap, op, receipt };
-      }
-
-      function classify({ snap, profile, op, receipt }) {
-        if (receipt) {
-          if (op || !sameBinding(receipt, input) || receipt.status !== 'committed' ||
-              !receiptPriorValid(receipt, input) || visibility(profile) !== target) conflict();
-          if (!Object.hasOwn(receipt, 'committedProfileUpdateTime')) unavailable();
-          if (!equal(snap.updateTime, receipt.committedProfileUpdateTime) ||
-              receipt.priorUpdateTime.valueOf() >= snap.updateTime.valueOf()) conflict();
-          return true;
-        }
-        if (op) {
-          if (target !== 'private') blocked();
-          if (op.phase !== 'retryable' && live(op.leaseExpiresAt)) conflict();
-          if (op.requestId === requestId) {
-            if (!sameBinding(op, input) || !equal(snap.updateTime, op.boundUpdateTime)) conflict();
-          } else if (!equal(snap.updateTime, expected)) conflict();
-        } else {
-          if (enabled !== true || (target === 'public' && visibility(profile) !== 'private')) blocked();
-          if (!equal(snap.updateTime, expected)) conflict();
-        }
-        return false;
-      }
-
-      const transact = (fn, options) => firestore.runTransaction(fn, options);
-      const initial = await transact(async tx => {
-        const state = await read(tx);
-        await checkAuth();
-        return { ...state, replay: classify(state) };
-      });
-      if (initial.replay) return response;
-      const pinned = state => {
-        if (!equal(state.snap.updateTime, initial.snap.updateTime) || !!state.op !== !!initial.op ||
-            (state.op && !equal(state.opSnap.updateTime, initial.opSnap.updateTime)) || state.receipt) conflict();
-      };
-      const prepare = profile => media(() => prepareAthleteMedia({ primaryBucket, imageBucket, uid, profileId, profile, privacy: target }));
-      let prepared = await prepare(initial.profile);
-      const attemptId = randomUUID();
-      let claimed = false, finalizing = false, retired = false;
-
-      const fenced = (state, phase) => {
-        if (state.receipt || state.op?.attemptId !== attemptId || !sameBinding(state.op, input) ||
-            state.op.phase !== phase || !live(state.op.leaseExpiresAt) ||
-            (phase === 'active' && !equal(state.snap.updateTime, state.op.boundUpdateTime))) conflict();
-      };
-      const current = fn => transact(async tx => {
-        const state = await read(tx);
-        await checkAuth();
-        fenced(state, 'active');
-        return fn(tx, state);
-      });
-
-      try {
-        if (target === 'private') {
-          await transact(async tx => {
-            const state = await read(tx);
-            pinned(state);
-            const previous = state.op && state.op.requestId !== requestId ? {
-              ...input, requestId: state.op.requestId, expected: state.op.expectedUpdateTime
-            } : null;
-            const previousRef = previous && firestore.doc(receipts + '/' + receiptKey(previous));
-            if (previous && persisted(await tx.get(previousRef))) conflict();
-            await checkAuth();
-            classify(state);
-            const operation = { ...binding(input), observedUpdateTime: state.snap.updateTime, attemptId,
-              leaseExpiresAt: lease(now()), phase: state.op ? 'active' : 'binding' };
-            if (state.op) {
-              tx.update(opRef, { ...operation, boundUpdateTime: state.snap.updateTime });
-              if (previous) tx.create(previousRef, { ...binding(previous), status: 'superseded' });
-            } else {
-              tx.update(profileRef, { mediaHold: true });
-              tx.create(opRef, operation);
-            }
-          });
-          claimed = true;
-          if (!initial.op) await transact(async tx => {
-            const state = await read(tx);
-            await checkAuth();
-            fenced(state, 'binding');
-            if (!equal(state.op.observedUpdateTime, initial.snap.updateTime) ||
-                !isDeepStrictEqual(state.profile, { ...initial.profile, mediaHold: true })) conflict();
-            tx.update(opRef, { phase: 'active', boundUpdateTime: state.snap.updateTime });
-          });
-          prepared = await prepare(await current((_tx, state) => state.profile));
-          let fenceFailure;
-          try {
-            prepared = await media(() => prepared.rotate(async () => {
-              try {
-                const [old, renewed] = await current((tx, state) => {
-                  const at = now(), old = state.op.leaseExpiresAt, next = lease(at);
-                  if (!live(old, at)) conflict();
-                  tx.update(opRef, { leaseExpiresAt: next });
-                  return [old, next];
-                });
-                const at = now();
-                if (!live(old, at) || !live(renewed, at)) conflict();
-                return true;
-              } catch (error) { retired = true; fenceFailure = error; throw error; }
-            }));
-          } catch (error) { throw fenceFailure || error; }
-          await current(() => {});
-        }
-        if (await media(() => prepared.recheck()) !== true) unavailable();
-        finalizing = true;
-        await transact(async tx => {
-          const state = await read(tx);
-          await checkAuth();
-          if (target === 'private') fenced(state, 'active');
-          else { pinned(state); classify(state); }
-          const priorUpdateTime = state.snap.updateTime;
-          tx.update(profileRef, { ...prepared.mediaPatch, privacy: target, updatedAt: FieldValue.serverTimestamp(),
-            ...(target === 'private' ? { mediaHold: FieldValue.delete() } : {}) });
-          if (target === 'private') tx.delete(opRef);
-          tx.create(receiptRef, { ...binding(input), priorUpdateTime,
-            predecessorKey: scope(uid, profileId, created, priorUpdateTime),
-            status: 'committed', committedAt: FieldValue.serverTimestamp() });
-        }, { maxAttempts: 1 });
-        return response;
-      } catch (error) {
-        // A rejected final RPC can have committed; no new writer may act on that response.
-        if (claimed && !finalizing && !retired) {
-          try { await current(tx => tx.update(opRef, { phase: 'retryable' })); } catch { /* retain the pair */ }
-        }
-        throw error;
-      }
+      return await handler(data, context);
     } catch (error) {
       const code = error instanceof PrivacyFailure ? error.code : 'unavailable';
       throw new HttpsError(code, messages[code]);
     }
   };
+}
+
+function principal({ auth, HttpsError, assertSensitiveWrite }, context, action) {
+  const uid = context?.auth?.uid, token = context?.auth?.token;
+  if (!segment(uid)) fail('unauthenticated');
+  const checkAuth = async () => {
+    if (typeof token?.email !== 'string' || !token.email.trim() || token.email_verified !== true) fail('permission-denied');
+    let account;
+    try { account = await auth.getUser(uid); } catch (error) {
+      if (error?.code === 'auth/user-not-found') fail('unauthenticated');
+      unavailable();
+    }
+    if (!account || typeof account.uid !== 'string' || typeof account.disabled !== 'boolean') unavailable();
+    if (account.uid !== uid || account.disabled || account.emailVerified !== true ||
+        typeof account.email !== 'string' || !account.email.trim()) fail('permission-denied');
+    try { await assertSensitiveWrite(context, action); } catch (error) {
+      if (error instanceof HttpsError && ['unauthenticated', 'permission-denied'].includes(error.code)) fail(error.code);
+      unavailable();
+    }
+  };
+  return { uid, checkAuth };
+}
+
+function createAthleteProfilePrivacyVersionHandler({ firestore, auth, HttpsError, assertSensitiveWrite }) {
+  return callable(HttpsError, async (data, context) => {
+    const { uid, checkAuth } = principal({ auth, HttpsError, assertSensitiveWrite }, context, 'read-athlete-profile-privacy-version');
+    await checkAuth();
+    if (!exact(data, 'profileId') || !segment(data.profileId)) invalid();
+    const { profileId } = data;
+    return firestore.runTransaction(async tx => {
+      const [snap, op, deleting] = await Promise.all([
+        tx.get(firestore.doc(profiles + '/' + profileId)),
+        tx.get(firestore.doc(operations + '/' + profileId)),
+        principalHasDeletionMarker(tx, firestore, uid, { requireDefinite: true })
+      ]);
+      await checkAuth();
+      if (deleting) blocked();
+      const profile = profileData(snap, uid, profileId);
+      paired(profile, persisted(op), { uid, profileId, created: snap.createTime }, snap.updateTime);
+      return { profileId, privacy: visibility(profile), expectedVersion: serializePrivacyVersion(uid, profileId, snap) };
+    }, { readOnly: true });
+  });
+}
+
+function createAthleteProfilePrivacyHandler({
+  firestore, auth, FieldValue, HttpsError, assertSensitiveWrite, primaryBucket, imageBucket,
+  getBuckets = () => ({ primaryBucket, imageBucket }),
+  clock = Date.now, enabled = false
+}) {
+  return callable(HttpsError, async (data, context) => {
+    const { uid, checkAuth } = principal({ auth, HttpsError, assertSensitiveWrite }, context, 'change-athlete-profile-privacy');
+    await checkAuth();
+    const input = parse(data, uid), { profileId, target, created, expected, requestId } = input;
+    const profileRef = firestore.doc(profiles + '/' + profileId), opRef = firestore.doc(operations + '/' + profileId);
+    const receiptRef = firestore.doc(receipts + '/' + receiptKey(input));
+    const now = () => Timestamp.fromMillis(clock());
+    const live = (deadline, at = now()) => timestamp(deadline) && at.valueOf() < deadline.valueOf();
+    const lease = at => Timestamp.fromMillis(at.toMillis() + leaseMs);
+    const response = { profileId, privacy: target, requestId };
+
+    async function read(tx) {
+      const [snap, opSnap, receiptSnap, deleting] = await Promise.all([
+        tx.get(profileRef), tx.get(opRef), tx.get(receiptRef),
+        principalHasDeletionMarker(tx, firestore, uid, { requireDefinite: true })
+      ]);
+      if (deleting) blocked();
+      const profile = profileData(snap, uid, profileId);
+      if (!equal(snap.createTime, created) || input.scope !== scope(uid, profileId, created, expected)) conflict();
+      const op = persisted(opSnap), receipt = persisted(receiptSnap);
+      paired(profile, op, input, snap.updateTime);
+      return { snap, profile, opSnap, op, receipt };
+    }
+
+    function classify({ snap, profile, op, receipt }) {
+      if (receipt) {
+        if (op || !sameBinding(receipt, input) || receipt.status !== 'committed' ||
+            !receiptPriorValid(receipt, input) || visibility(profile) !== target) conflict();
+        if (!Object.hasOwn(receipt, 'committedProfileUpdateTime')) unavailable();
+        if (!equal(snap.updateTime, receipt.committedProfileUpdateTime) ||
+            receipt.priorUpdateTime.valueOf() >= snap.updateTime.valueOf()) conflict();
+        return true;
+      }
+      if (op) {
+        if (target !== 'private') blocked();
+        if (op.phase !== 'retryable' && live(op.leaseExpiresAt)) conflict();
+        if (op.requestId === requestId) {
+          if (!sameBinding(op, input) || !equal(snap.updateTime, op.boundUpdateTime)) conflict();
+        } else if (!equal(snap.updateTime, expected)) conflict();
+      } else {
+        if (enabled !== true || (target === 'public' && visibility(profile) !== 'private')) blocked();
+        if (!equal(snap.updateTime, expected)) conflict();
+      }
+      return false;
+    }
+
+    const transact = (fn, options) => firestore.runTransaction(fn, options);
+    const initial = await transact(async tx => {
+      const state = await read(tx);
+      await checkAuth();
+      return { ...state, replay: classify(state) };
+    });
+    if (initial.replay) return response;
+    const pinned = state => {
+      if (!equal(state.snap.updateTime, initial.snap.updateTime) || !!state.op !== !!initial.op ||
+          (state.op && !equal(state.opSnap.updateTime, initial.opSnap.updateTime)) || state.receipt) conflict();
+    };
+    const prepare = profile => media(async () => prepareAthleteMedia({
+      ...await getBuckets(), uid, profileId, profile, privacy: target
+    }));
+    let prepared = await prepare(initial.profile);
+    const attemptId = randomUUID();
+    let claimed = false, finalizing = false, retired = false;
+
+    const fenced = (state, phase) => {
+      if (state.receipt || state.op?.attemptId !== attemptId || !sameBinding(state.op, input) ||
+          state.op.phase !== phase || !live(state.op.leaseExpiresAt) ||
+          (phase === 'active' && !equal(state.snap.updateTime, state.op.boundUpdateTime))) conflict();
+    };
+    const current = fn => transact(async tx => {
+      const state = await read(tx);
+      await checkAuth();
+      fenced(state, 'active');
+      return fn(tx, state);
+    });
+
+    try {
+      if (target === 'private') {
+        await transact(async tx => {
+          const state = await read(tx);
+          pinned(state);
+          const previous = state.op && state.op.requestId !== requestId ? {
+            ...input, requestId: state.op.requestId, expected: state.op.expectedUpdateTime
+          } : null;
+          const previousRef = previous && firestore.doc(receipts + '/' + receiptKey(previous));
+          if (previous && persisted(await tx.get(previousRef))) conflict();
+          await checkAuth();
+          classify(state);
+          const operation = { ...binding(input), observedUpdateTime: state.snap.updateTime, attemptId,
+            leaseExpiresAt: lease(now()), phase: state.op ? 'active' : 'binding' };
+          if (state.op) {
+            tx.update(opRef, { ...operation, boundUpdateTime: state.snap.updateTime });
+            if (previous) tx.create(previousRef, { ...binding(previous), status: 'superseded' });
+          } else {
+            tx.update(profileRef, { mediaHold: true });
+            tx.create(opRef, operation);
+          }
+        });
+        claimed = true;
+        if (!initial.op) await transact(async tx => {
+          const state = await read(tx);
+          await checkAuth();
+          fenced(state, 'binding');
+          if (!equal(state.op.observedUpdateTime, initial.snap.updateTime) ||
+              !isDeepStrictEqual(state.profile, { ...initial.profile, mediaHold: true })) conflict();
+          tx.update(opRef, { phase: 'active', boundUpdateTime: state.snap.updateTime });
+        });
+        prepared = await prepare(await current((_tx, state) => state.profile));
+        let fenceFailure;
+        try {
+          prepared = await media(() => prepared.rotate(async () => {
+            try {
+              const [old, renewed] = await current((tx, state) => {
+                const at = now(), old = state.op.leaseExpiresAt, next = lease(at);
+                if (!live(old, at)) conflict();
+                tx.update(opRef, { leaseExpiresAt: next });
+                return [old, next];
+              });
+              const at = now();
+              if (!live(old, at) || !live(renewed, at)) conflict();
+              return true;
+            } catch (error) { retired = true; fenceFailure = error; throw error; }
+          }));
+        } catch (error) { throw fenceFailure || error; }
+        await current(() => {});
+      }
+      if (await media(() => prepared.recheck()) !== true) unavailable();
+      finalizing = true;
+      await transact(async tx => {
+        const state = await read(tx);
+        await checkAuth();
+        if (target === 'private') fenced(state, 'active');
+        else { pinned(state); classify(state); }
+        const priorUpdateTime = state.snap.updateTime;
+        tx.update(profileRef, { ...prepared.mediaPatch, privacy: target, updatedAt: FieldValue.serverTimestamp(),
+          ...(target === 'private' ? { mediaHold: FieldValue.delete() } : {}) });
+        if (target === 'private') tx.delete(opRef);
+        tx.create(receiptRef, { ...binding(input), priorUpdateTime,
+          predecessorKey: scope(uid, profileId, created, priorUpdateTime),
+          status: 'committed', committedAt: FieldValue.serverTimestamp() });
+      }, { maxAttempts: 1 });
+      return response;
+    } catch (error) {
+      // A rejected final RPC can have committed; no new writer may act on that response.
+      if (claimed && !finalizing && !retired) {
+        try { await current(tx => tx.update(opRef, { phase: 'retryable' })); } catch { /* retain the pair */ }
+      }
+      throw error;
+    }
+  });
 }
 
 async function media(run) {
@@ -338,4 +373,4 @@ function createAthletePrivacyReceiptWitness({ firestore }) {
   };
 }
 
-module.exports = { createAthleteProfilePrivacyHandler, createAthletePrivacyReceiptWitness, serializePrivacyVersion };
+module.exports = { createAthleteProfilePrivacyHandler, createAthleteProfilePrivacyVersionHandler, createAthletePrivacyReceiptWitness, serializePrivacyVersion };

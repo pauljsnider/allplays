@@ -352,8 +352,11 @@ describe('pages bundle staging', () => {
             .flatMap((source) => [...source.matchAll(/(?:\.\/|\.\.\/)?db\.js\?v=(\d+)/g)])
             .map((match) => match[1]);
 
-        expect(dbModuleKeys).toHaveLength(40);
+        expect(dbModuleKeys).toHaveLength(41);
         expect(new Set(dbModuleKeys)).toEqual(new Set([releaseVersion('js/db.js')]));
+        expect(fs.readFileSync(path.join(destinationDir, 'js', 'tracker-launch-web.js'), 'utf8')).toContain(
+            `from './db.js?v=${releaseVersion('js/db.js')}'`
+        );
         expect(fs.readFileSync(path.join(destinationDir, 'js', 'team-fees-admin.js'), 'utf8')).toContain(
             `import('./db.js?v=${releaseVersion('js/db.js')}')`
         );

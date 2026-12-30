@@ -95,7 +95,7 @@ function buildPublicGamesIcs({ teamId, team = {}, games = [], now = new Date() }
     .sort((a, b) => a.date - b.date)
     .forEach(({ game, date }) => {
       const endDate = toDate(game.endDate || game.end || game.dtend) || new Date(date.getTime() + 60 * 60 * 1000);
-      const opponent = String(game?.opponent || game?.opponentTeamName || 'TBD').trim() || 'TBD';
+      const opponent = String(game?.opponent || '').trim() || String(game?.opponentTeamName || '').trim() || 'TBD';
       const summary = `${teamName} vs ${opponent}`;
       const status = String(game?.status || '').toLowerCase() === 'cancelled' ? 'CANCELLED' : 'CONFIRMED';
       lines.push(

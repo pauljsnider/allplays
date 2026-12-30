@@ -1,0 +1,37 @@
+export const expectedCases = Object.freeze([
+  'T1–T2 real callable contract, privacy-safe failure envelopes and owner-only version',
+  'T3–T4/T6 both buckets: fail-closed adapter, private recovery, version witness and real deletion',
+  'T6 held deletion and same-ID recreation survive old event delivery',
+  'T5 real final Commit loses acknowledgement in both directions; only the genuine current event confirms',
+  'T7–T8 builder SDK editor create, interrupted rotation, fresh reopen and same-state edit',
+  'T7–T8 builder delayed SDK read and save reject after account/profile switch',
+  'T7–T8 app SDK editor create, interrupted rotation, fresh reopen and same-state edit',
+  'T7–T8 app delayed SDK read and save reject after account/profile switch',
+  'T7 real projection finalizes and edits an SDK reservation; hold and account deletion also refuse replay'
+]);
+
+// Accept only real test-runner events, never text from emulator logs or assertions.
+export default async function* report(source) {
+  const names = new Set();
+  let invalid = false, complete = false;
+  for await (const { type, data } of source) {
+    if (type === 'test:fail') invalid = true;
+    if (type === 'test:pass') {
+      if (data.nesting !== 0 || data.skip || data.todo ||
+          !expectedCases.includes(data.name) || names.has(data.name)) invalid = true;
+      names.add(data.name);
+    }
+    if (type === 'test:summary' && !data.file) {
+      const { tests, passed, failed, skipped, cancelled, todo } = data.counts;
+      complete = !complete && data.success && tests === expectedCases.length && passed === tests &&
+        failed === 0 && skipped === 0 && cancelled === 0 && todo === 0;
+    }
+  }
+  if (!invalid && complete && names.size === expectedCases.length) {
+    yield expectedCases.join('\n') + '\n';
+  }
+}
+
+export function verifiedOutput(result, output) {
+  return result.status === 0 && !result.error && output === expectedCases.join('\n') + '\n';
+}

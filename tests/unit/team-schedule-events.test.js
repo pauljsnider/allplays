@@ -1,6 +1,8 @@
+import { resolveGameOpponentLabel } from '../../js/game-opponent-label.js';
 import { teamScheduleHelpers } from './team-schedule-extract.js';
 import { boundedMap } from '../../js/bounded-map.js';
-import { describe, expect, it } from 'vitest';
+import { buildRsvpReminderMessage } from '../../js/schedule-notifications.js';
+import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 function readTeamPage() {
@@ -27,6 +29,7 @@ function buildGetAllEvents(overrides = {}) {
     const body = extractAsyncFunctionBody(source, 'getAllEvents', 'async function renderSchedule');
     const deps = {
         boundedMap,
+        resolveGameOpponentLabel,
         isTeamAuthContextCurrent: () => true,
         currentTeamId: 'team-1',
         getTrackedCalendarEventUids: async () => [],
@@ -47,6 +50,7 @@ function buildGetAllEvents(overrides = {}) {
     const createGetAllEvents = new Function('deps', `
         const {
             boundedMap,
+            resolveGameOpponentLabel,
             isTeamAuthContextCurrent,
             currentTeamId,
             getTrackedCalendarEventUids,
@@ -97,13 +101,13 @@ function buildInitialNextGame() {
     const start = source.indexOf('const initialDbSchedulePreview =');
     const end = source.indexOf('nextGameCountdown = initialNextGame;', start);
     const predicate = extractFunctionBody(source, 'isDbScheduleCancelled', 'async function getAllEvents');
-    return new Function('getNextGame', 'dbGames', `
+    return new Function('getNextGame', 'resolveGameOpponentLabel', 'dbGames', `
         function isDbScheduleCancelled(game) {
 ${predicate}
         }
         ${source.slice(start, end)}
         return initialNextGame;
-    `).bind(null, buildGetNextGame());
+    `).bind(null, buildGetNextGame(), resolveGameOpponentLabel);
 }
 
 it.each([
@@ -251,4 +255,82 @@ it('does not select a liveStatus-only early final before or after team hydration
     expect(buildInitialNextGame()(games)?.opponent).toBe('Next fixture');
     const hydrated = await buildGetAllEvents()({ calendarUrls: [] }, games);
     expect(buildGetNextGame()(hydrated)?.id).toBe('next');
+});
+
+
+it.each([
+    ['   ', ' Linked ', 'Linked', 'Linked'],
+    ['\t', ' ', 'TBD', 'Legacy title'],
+    [' Explicit ', 'Linked', 'Explicit', 'Explicit'],
+    ['Linked', undefined, 'Linked', 'Linked']
+])('uses the same opponent for the tracked game card and its share (%j, %j)', async (opponent, opponentTeamName, label, nextLabel) => {
+    const team = { name: 'Managed' };
+    const game = {
+        id: 'away-game', type: 'game', status: 'scheduled', opponent, opponentTeamName,
+        title: 'Legacy title', homeTeamName: 'Wrong Venue', date: '2099-03-10T19:00:00Z'
+    };
+    const [card] = await buildGetAllEvents()(team, [game]);
+    expect(card).toMatchObject({ gameId: game.id, opponent: label, title: 'Legacy title' });
+    expect(buildInitialNextGame()([game])?.opponent).toBe(nextLabel);
+    const body = extractFunctionBody(readTeamPage(), 'buildShareText', 'function getScoreboardWidgetUrl');
+    const share = new Function('currentTeam', 'resolveGameOpponentLabel', 'formatShortDate', 'formatTime', 'game', 'mode', 'url', body);
+    const url = 'https://example.test/report';
+    expect(share(team, resolveGameOpponentLabel, () => '', () => '', game, 'report', url)).toBe(`Game report: Managed vs ${label}\n${url}`);
+    expect(share(team, resolveGameOpponentLabel, () => '', () => '', game, 'live', url)).toBe(`Watch Managed vs ${label}\n${url}`);
+});
+
+it('leaves practice and imported calendar labels alone', async () => {
+    const date = new Date('2099-03-10T19:00:00Z');
+    const team = { name: 'Managed', calendarUrls: ['https://example.test/calendar'] };
+    const practice = { id: 'practice', type: 'practice', title: 'Workout', date, opponent: 'Practice Label', opponentTeamName: 'Unused' };
+    const calendar = { summary: 'Managed vs Imported', dtstart: new Date('2099-03-11T19:00:00Z') };
+    const entries = await buildGetAllEvents({
+        fetchAndParseCalendar: async () => [calendar],
+        extractOpponent: () => 'Imported'
+    })(team, [practice]);
+    expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'db', opponent: 'Practice Label', isPractice: true }),
+        expect.objectContaining({ type: 'calendar', opponent: 'Imported', calendarEvent: calendar })
+    ]));
+});
+
+it.each([
+    [null, undefined, 'Untitled event'],
+    ['   ', undefined, '   '],
+    [' Explicit ', undefined, ' Explicit '],
+    [null, 'Saved title', 'Saved title']
+])('preserves the saved reminder title for opponent %j and title %j', async (opponent, title, expected) => {
+    const game = {
+        id: 'game-1', type: 'game', status: 'scheduled', opponent, title,
+        opponentTeamName: 'Linked', date: '2099-03-10T19:00:00Z'
+    };
+    const events = await buildGetAllEvents()({ calendarUrls: [] }, [game]);
+    expect(events[0].opponent).toBe(opponent?.trim() || 'Linked');
+
+    const body = extractAsyncFunctionBody(readTeamPage(), 'sendAvailabilityReminderFromButton', 'function renderSponsorAdPlacement');
+    const postChatMessage = vi.fn();
+    const sendReminder = new Function('deps', `
+        const { allScheduleEvents, buildRsvpReminderMessage, postChatMessage } = deps;
+        const captureTeamAuthContext = () => ({ teamId: 'team-1', user: { uid: 'coach' } });
+        const currentPlayers = [{ id: 'player-1' }];
+        const isButtonFromTeamContext = () => true;
+        const isTeamAuthContextCurrent = () => true;
+        const getRsvps = async () => [];
+        const buildAvailabilityReminderRecipients = () => ({
+            playerIds: ['player-1'], playerCount: 1, recipientCount: 1,
+            parentIds: [], parentEmails: []
+        });
+        const window = { confirm: () => true };
+        const formatDate = () => 'Mar 10';
+        return async function(btn) {
+${body}
+        };
+    `)({ allScheduleEvents: events, buildRsvpReminderMessage, postChatMessage });
+    await sendReminder({ dataset: { gameId: game.id }, closest: () => null });
+
+    expect(postChatMessage).toHaveBeenCalledExactlyOnceWith('team-1', expect.objectContaining({
+        text: ['RSVP reminder: Game', 'Game: ' + expected, 'When: Mar 10',
+            '1 player(s) still have not responded.'].join('\n'),
+        aiMeta: expect.objectContaining({ gameId: game.id, recipientPlayerIds: ['player-1'] })
+    }));
 });

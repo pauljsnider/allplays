@@ -1,5 +1,5 @@
 import { Suspense, createContext, lazy, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronDown, ClipboardCheck, ExternalLink, FileText, Radio, RefreshCw, Share2, Users, Video, type LucideIcon } from 'lucide-react';
 import {
   cancelPracticeOccurrenceForApp,
@@ -437,6 +437,9 @@ function GameScheduleEditPanel({ auth, event, onEventRefresh, onDeleted }: { aut
   const [status, setStatus] = useState<{ tone: 'success' | 'error'; message: string } | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
   const hasPinnedDiamondFields = event.trackingEngine === 'diamond-v2';
+  const trackerConfigId = form.statTrackerConfigId || '';
+  const showAssignedTrackerOption = !hasPinnedDiamondFields && trackerConfigId
+    && !configs.some((config) => config.id === trackerConfigId);
   const formResetKey = buildGameFormResetKey(event);
   const eventRef = useRef(event);
   eventRef.current = event;
@@ -524,7 +527,7 @@ function GameScheduleEditPanel({ auth, event, onEventRefresh, onDeleted }: { aut
               <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Ends<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.endDate)} onChange={(e) => updateField('endDate', e.target.value ? new Date(e.target.value) : null)} /></label>
               <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Arrival<input type="datetime-local" className="auth-input mt-1" value={toDatetimeLocalInputValue(form.arrivalTime)} onChange={(e) => updateField('arrivalTime', e.target.value ? new Date(e.target.value) : null)} /></label>
               <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Home / away<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.isHome === false ? 'away' : form.isHome === true ? 'home' : 'neutral'} onChange={(e) => updateField('isHome', e.target.value === 'neutral' ? null : e.target.value === 'home')} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="home">Home</option><option value="away">Away</option><option value="neutral">Neutral</option></select></label>
-              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={form.statTrackerConfigId || ''} onChange={(e) => updateField('statTrackerConfigId', e.target.value)} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="">No tracker config</option>{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
+              <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Tracker config<select className="auth-input mt-1 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500" value={trackerConfigId} onChange={(e) => updateField('statTrackerConfigId', e.target.value)} disabled={hasPinnedDiamondFields} aria-describedby={hasPinnedDiamondFields ? 'diamond-pinned-game-fields-note' : undefined}><option value="">No tracker config</option>{showAssignedTrackerOption ? <option value={trackerConfigId}>Assigned tracker config: {trackerConfigId}</option> : null}{configs.map((config) => <option key={config.id} value={config.id}>{config.name}</option>)}</select></label>
               <label className="text-xs font-bold uppercase tracking-wide text-gray-600">Competition<select className="auth-input mt-1" value={form.competitionType || 'league'} onChange={(e) => updateField('competitionType', e.target.value)}><option value="league">League</option><option value="tournament">Tournament</option><option value="scrimmage">Scrimmage</option><option value="friendly">Friendly</option></select></label>
             </div>
             {hasPinnedDiamondFields ? <p id="diamond-pinned-game-fields-note" className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800">Home/away and tracker config are locked after Diamond activation.</p> : null}
@@ -1314,10 +1317,22 @@ function DiamondActivationCard({ event, canUpdateScore, diamondScorebookUiEnable
   );
 }
 
-export function ScheduleGameHubSection({ auth, event, childEvents, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh, onEventDeleted }: {
+function getDestinationShare(destination: ScheduleHubDestination) {
+  if (destination.actionKind !== 'share' && destination.hideShareButton) return null;
+  return {
+    id: destination.id,
+    label: destination.shareLabel,
+    title: destination.shareTitle,
+    text: destination.shareText,
+    url: destination.shareUrl === null ? undefined : (destination.shareUrl || destination.url)
+  };
+}
+
+export function ScheduleGameHubSection({ auth, event, childEvents, shareRowsCurrent, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh, onEventDeleted }: {
   auth: AuthState;
   event: ParentScheduleEvent;
   childEvents: ParentScheduleEvent[];
+  shareRowsCurrent: boolean;
   requestedPanel: GameHubPanelId | null;
   onPanelChange: (panel: GameHubPanelId | null) => void;
   onScoreUpdated: (homeScore: number, awayScore: number) => void;
@@ -1332,6 +1347,8 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
   onEventDeleted?: (result: DeleteScheduledEventResult) => void;
 }) {
   const { isDesktopWeb } = useShellLayout();
+  const { teamId: routeTeamId, eventId: routeEventId } = useParams();
+  const shareAttempt = useRef(0);
   const [shareStatus, setShareStatus] = useState<string | null>(null);
   const [cancelStatus, setCancelStatus] = useState<{ tone: 'success' | 'warning' | 'error'; message: string } | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -1383,6 +1400,15 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
     auth.user?.uid,
   );
   const hubDestinations = isPractice ? buildPracticeHubDestinations(event) : buildGameHubDestinations(event);
+  const sharePayloads = hubDestinations.map(getDestinationShare);
+  const shareScope = JSON.stringify([
+    auth.user?.uid, routeTeamId, routeEventId, event.teamId, event.id, event.eventKey, event.childId, event.type,
+    shareRowsCurrent, sharePayloads.filter((payload) => payload !== null).sort((a, b) => a.id.localeCompare(b.id))
+  ]);
+  useLayoutEffect(() => {
+    setShareStatus(null);
+    return () => { shareAttempt.current += 1; };
+  }, [shareScope]);
   const standardTrackerHref = `/schedule/${encodeURIComponent(event.teamId)}/${encodeURIComponent(event.id)}/track`;
   const diamondScorebookHref = `/schedule/${encodeURIComponent(event.teamId)}/${encodeURIComponent(event.id)}/diamond-v2`;
   const availablePanelIds = useMemo(() => {
@@ -1497,21 +1523,21 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
     }
   };
 
-  const sharePublicDestination = async (destination: { title: string; text: string; url?: string; label: string }) => {
+  const sharePublicDestination = async (destination: NonNullable<ReturnType<typeof getDestinationShare>>) => {
+    if (!shareRowsCurrent) return;
+    const attempt = ++shareAttempt.current;
+    const isCurrent = () => shareAttempt.current === attempt;
     setShareStatus(null);
-    const clipboardText = destination.url ? `${destination.text}\n${destination.url}` : destination.text;
-    const result = await sharePublicUrl({
-      title: destination.title,
-      text: destination.text,
-      url: destination.url,
-      clipboardText
-    });
+    const { title, text, url, label } = destination;
+    const clipboardText = url ? `${text}\n${url}` : text;
+    const result = await sharePublicUrl({ title, text, url, clipboardText }, { isCurrent }).catch(() => 'failed');
+    if (!isCurrent()) return;
     if (result === 'shared') {
-      setShareStatus(`${destination.label} share sheet opened.`);
+      setShareStatus(`${label} share sheet opened.`);
     } else if (result === 'copied') {
-      setShareStatus(destination.url ? `${destination.label} link copied.` : `${destination.label} details copied.`);
+      setShareStatus(url ? `${label} link copied.` : `${label} details copied.`);
     } else if (result === 'failed') {
-      setShareStatus(`Unable to share ${destination.label.toLowerCase()} from this device.`);
+      setShareStatus(`Unable to share ${label.toLowerCase()} from this device.`);
     }
   };
 
@@ -1763,23 +1789,23 @@ export function ScheduleGameHubSection({ auth, event, childEvents, requestedPane
           ) : null}
 
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
-            {hubDestinations.map((destination) => (
+            {hubDestinations.map((destination, index) => (
               <GameHubDestinationCard
                 key={destination.id}
                 destination={destination}
-                onShare={() => sharePublicDestination({
-                  title: destination.shareTitle,
-                  text: destination.shareText,
-                  url: destination.shareUrl === null ? undefined : (destination.shareUrl || destination.url),
-                  label: destination.shareLabel
-                })}
+                onShare={() => {
+                  const payload = sharePayloads[index];
+                  if (payload) void sharePublicDestination(payload);
+                }}
               />
             ))}
           </div>
         </div>
       </div>
 
-      {shareStatus ? <Status tone={shareStatus.startsWith('Unable') ? 'error' : 'success'} message={shareStatus} /> : null}
+      <div role="status" aria-live="polite" className={shareStatus ? undefined : 'sr-only'}>
+        {shareStatus ? <Status tone={shareStatus.startsWith('Unable') ? 'error' : 'success'} message={shareStatus} /> : null}
+      </div>
       {cancelStatus ? <Status tone={cancelStatus.tone} message={cancelStatus.message} /> : null}
       {confirmingCancel ? (
         <Modal ariaLabel={confirmingCancel === 'game' ? 'Confirm cancel game' : 'Confirm cancel practice occurrence'} onClose={() => { if (!cancelling) setConfirmingCancel(null); }}>
