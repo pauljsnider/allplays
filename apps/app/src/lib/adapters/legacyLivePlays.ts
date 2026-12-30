@@ -31,7 +31,7 @@ type Snapshot = {
   size?: number;
   ref?: { path: string };
 };
-type Slot = { value?: Snapshot; wake?: () => void; stop?: () => void };
+type Slot = { wasConfirmed?: boolean; value?: Snapshot; wake?: () => void; stop?: () => void };
 const keys = ['user', 'team', 'config', 'game'] as const;
 const feedKeys = ['page', 'membership'] as const;
 const refs = ['firebaseReadTransport', 'db', 'auth', 'firebaseAuth', 'doc', 'onSnapshot', 'onAuthStateChanged'] as const;
@@ -69,7 +69,8 @@ export function openLegacyLivePlays(options: Open) {
   let revision = 0,
     generation = 0,
     deadline = 0,
-    expiry = 0;
+    tokenExpiry = 0,
+    admissionExpiry = 0;
   let dead = false,
     queued = false,
     kind: LegacyLivePlaysState['kind'] | undefined;
@@ -105,23 +106,27 @@ export function openLegacyLivePlays(options: Open) {
     }
   }
 
-  function drop(key: Key) {
-    const slot = slots.get(key);
-    slots.delete(key);
-    slot?.wake?.();
-    dispose(slot?.stop);
+  function detach(targets: readonly Key[]) {
+    // Unlink the whole retiring set before calling external disposers. A disposer
+    // can close or reload, and must never make us touch the replacement targets.
+    const removed = targets.map((key) => {
+      const slot = slots.get(key);
+      slots.delete(key);
+      return slot;
+    });
+    for (const slot of removed) {
+      slot?.wake?.();
+      dispose(slot?.stop);
+    }
   }
-  function detach(all: boolean) {
-    feedKeys.forEach(drop);
-    if (all) keys.forEach(drop);
-  }
+  const currentGeneration = (g: number) => !dead && g === generation;
   function close(notify = false) {
     if (dead) return;
     dead = true;
     advance();
     clearTimeout(timer);
     activeSession = undefined;
-    detach(true);
+    detach([...feedKeys, ...keys]);
     dispose(tokenStop);
     dispose(scopeStop);
     dispose(browserStop);
@@ -169,37 +174,52 @@ export function openLegacyLivePlays(options: Open) {
   function bound() {
     return !!pin && !!preflightLegacyLivePlays(context());
   }
-  function refuse(all = false) {
-    advance();
-    clearTimeout(timer);
-    deadline = expiry = 0;
-    activeSession = undefined;
-    detach(all);
-    publish('unavailable');
+  function targetsExpired(now = Date.now()) {
+    return (!!tokenExpiry && now >= tokenExpiry) || (!!admissionExpiry && now >= admissionExpiry);
   }
-  function arm(at: number) {
+  function refuse(all = false, failed?: Key) {
+    if (dead) return;
+    advance();
+    const g = generation;
+    deadline = admissionExpiry = 0;
+    if (all) {
+      tokenExpiry = 0;
+      activeSession = undefined;
+    }
+    arm();
+    detach(all ? [...feedKeys, ...keys] : failed && !feedKeys.some((key) => key === failed) ? [...feedKeys, failed] : feedKeys);
+    if (currentGeneration(g)) publish('unavailable');
+  }
+  function arm() {
     clearTimeout(timer);
+    const at = Math.min(deadline || Infinity, tokenExpiry || Infinity, admissionExpiry || Infinity);
+    if (!Number.isFinite(at)) return;
     const g = generation;
     timer = setTimeout(
       () => {
-        if (g !== generation || !scoped() || g !== generation) return;
-        if (Date.now() < at) arm(at);
-        else refuse(!deadline || (!!expiry && Date.now() >= expiry));
+        if (!currentGeneration(g) || !scoped() || !currentGeneration(g)) return;
+        if (Date.now() < at) arm();
+        else refuse(targetsExpired());
       },
       Math.max(0, Math.min(2_147_483_647, at - Date.now()))
     );
   }
   function refresh(reset = false, all = false, authority = false) {
-    if (!scoped()) return;
+    const previous = generation;
+    if (!scoped() || !currentGeneration(previous)) return;
     advance();
-    activeSession = undefined;
-    expiry = 0;
-    if (all || authority) detach(all);
-    if (dead) return;
+    const g = generation;
+    if (all) {
+      activeSession = undefined;
+      tokenExpiry = 0;
+    }
+    if (all || authority) admissionExpiry = 0;
     if (reset || !deadline) deadline = Date.now() + 10_000;
-    arm(deadline);
+    arm();
+    if (all || authority) detach(all ? [...feedKeys, ...keys] : feedKeys);
+    if (!currentGeneration(g)) return;
     publish('loading');
-    if (dead || kind !== 'loading' || queued) return;
+    if (!currentGeneration(g) || kind !== 'loading' || queued) return;
     queued = true;
     queueMicrotask(() => {
       queued = false;
@@ -211,7 +231,7 @@ export function openLegacyLivePlays(options: Open) {
     return (
       foreground() &&
       (!deadline || Date.now() < deadline) &&
-      (!expiry || Date.now() < expiry) &&
+      !targetsExpired() &&
       bound() &&
       (!session || sessionCurrent(session))
     );
@@ -239,21 +259,25 @@ export function openLegacyLivePlays(options: Open) {
         (value: Snapshot) => {
           if (slots.get(key) !== slot || !deliveryCurrent() || slots.get(key) !== slot) return;
           const previous = slot.value;
+          const wasConfirmed = slot.wasConfirmed;
           slot.value = confirmed(value) ? value : undefined;
-          if (slot.value) slot.wake?.();
-          if (!previous || (slot.value && equal(key, previous, slot.value))) return;
-          refresh(false, false, key !== 'page' && key !== 'membership');
+          if (slot.value) {
+            slot.wasConfirmed = true;
+            slot.wake?.();
+          }
+          const changed = previous ? !slot.value || !equal(key, previous, slot.value) : wasConfirmed && !!slot.value;
+          if (changed) refresh(false, false, key !== 'page' && key !== 'membership');
         },
         () => {
-          if (slots.get(key) !== slot || !scoped() || slots.get(key) !== slot) return;
-          drop(key);
-          refuse();
+          const g = generation;
+          if (slots.get(key) !== slot || !scoped() || !currentGeneration(g) || slots.get(key) !== slot) return;
+          refuse(targetsExpired(), key);
         }
       );
       if (slots.get(key) === slot) slot.stop = stop;
       else dispose(stop);
     } catch (error) {
-      if (slots.get(key) === slot) drop(key);
+      if (slots.get(key) === slot) detach([key]);
       throw error;
     }
     return slot;
@@ -272,6 +296,7 @@ export function openLegacyLivePlays(options: Open) {
 
   async function reconcile(g: number) {
     let session: PacketSession | undefined;
+    let sampling = false;
     let identity: Pick<NonNullable<PacketSession['sdk']>, 'email' | 'emailVerified'> | undefined;
     const live = () => !dead && g === generation && scoped() && g === generation;
     const check = () => {
@@ -360,8 +385,9 @@ export function openLegacyLivePlays(options: Open) {
             listening = false;
             const remove = tokenStop;
             tokenStop = undefined;
+            const retiring = generation;
             dispose(remove);
-            refuse(true);
+            if (currentGeneration(retiring)) refuse(true);
           }
         );
         if (dead || !listening) dispose(stop);
@@ -376,6 +402,7 @@ export function openLegacyLivePlays(options: Open) {
       check();
       if (isNativeRuntime() && !native?.isCurrent()) {
         native?.dispose();
+        check();
         const bridge = createLegacyLivePlaysNative();
         native = bridge;
         let registered = false;
@@ -394,11 +421,13 @@ export function openLegacyLivePlays(options: Open) {
         )
           throw Error();
       }
+      sampling = true;
       const first = await sample();
       check();
+      sampling = false;
       activeSession = session;
-      expiry = first.expires;
-      arm(Math.min(deadline, expiry));
+      tokenExpiry = first.expires;
+      arm();
       identity = first;
       const owner = preflightLegacyLivePlays(context(first));
       check();
@@ -419,8 +448,8 @@ export function openLegacyLivePlays(options: Open) {
       const admission = admitLegacyLivePlays(owner, context(first), before, values());
       check();
       if (!admission) throw Error();
-      expiry = Math.min(expiry, admission.expiresAt);
-      arm(Math.min(deadline, expiry));
+      admissionExpiry = admission.expiresAt;
+      arm();
 
       const events = sdk.collection(db, game, 'liveEvents');
       const ordered = sdk.query(events, sdk.orderBy('createdAt', 'desc'), sdk.orderBy(sdk.documentId(), 'desc'), sdk.limit(20));
@@ -433,7 +462,7 @@ export function openLegacyLivePlays(options: Open) {
         const target = sdk.query(events, sdk.orderBy(sdk.documentId()), sdk.limit(20));
         await ready('membership', target);
         membership = await step(() => sdk.getDocsFromServer(target));
-      } else drop('membership');
+      } else detach(['membership']);
       const after = {
         page,
         membership,
@@ -442,21 +471,25 @@ export function openLegacyLivePlays(options: Open) {
         team: await get('team'),
         config: await get('config')
       };
+      sampling = true;
       const last = await sample();
       if (first.email !== last.email || first.emailVerified !== last.emailVerified || (native && !native.isCurrent())) throw Error();
+      check();
+      sampling = false;
+      tokenExpiry = last.expires;
       const evidence = finishLegacyLivePlays(admission.handle, context(last), after, values());
       check();
       if (!evidence) throw Error();
-      expiry = Math.min(last.expires, evidence.expiresAt);
-      if (Date.now() >= expiry) throw Error();
+      admissionExpiry = evidence.expiresAt;
+      if (targetsExpired()) throw Error();
       deadline = 0;
-      arm(expiry);
+      arm();
       publish('evidence', evidence);
     } catch {
       if (live()) {
         let retain = false;
         try {
-          retain = !!identity && trusted(session) && (!native || native.isCurrent());
+          retain = !sampling && !!identity && trusted(session) && (!native || native.isCurrent());
         } catch {
           /* Uncertain identity means no retained data targets. */
         }
@@ -466,7 +499,8 @@ export function openLegacyLivePlays(options: Open) {
   }
 
   function environment() {
-    if (!scoped()) return;
+    const g = generation;
+    if (!scoped() || !currentGeneration(g)) return;
     if (foreground()) refresh(false, true);
     else refuse(true);
   }

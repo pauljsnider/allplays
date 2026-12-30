@@ -327,6 +327,88 @@ it('does not extend a stalled load deadline with game or token churn', async () 
   });
 });
 
+it.each(['age', 'token'] as const)('retires retained watches at %s expiry during a stalled feed refresh', async kind => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  await harness(async h => {
+    const now = Date.now();
+    h.f.data.game.date = kind === 'age' ? now - 259_200_000 + 1000 : now;
+    if (kind === 'token') h.user.getIdTokenResult.mockResolvedValue({
+      ...h.token(), expirationTime: new Date(now + 1000).toISOString()
+    });
+    await h.check({ kind: 'evidence' });
+    let settle!: () => void;
+    h.user.getIdTokenResult.mockImplementationOnce(() => new Promise(resolve => {
+      settle = () => resolve(h.token());
+    }));
+    h.page(h.f.feed([h.f.row('late')]));
+    h.send('page');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settle).toBeTypeOf('function');
+    expect(h.latest()?.kind).toBe('loading');
+    expect(h.observers.size).toBe(6);
+    await vi.advanceTimersByTimeAsync(now + 1001 - Date.now());
+    expect(h.states.map(s => s.kind)).toEqual(['loading', 'evidence', 'loading', 'unavailable']);
+    expect(h.observers.size).toBe(0);
+    const calls = h.docGet.mock.calls.length;
+    settle();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.docGet.mock.calls).toHaveLength(calls);
+    expect(h.latest()?.kind).toBe('unavailable');
+  });
+});
+
+it.each(['reject', 'mismatch'] as const)('retires all targets after final token %s and recovers on identity delivery', async outcome => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    h.user.getIdTokenResult.mockResolvedValueOnce(h.token());
+    if (outcome === 'reject') h.user.getIdTokenResult.mockRejectedValueOnce(Error('test token rejection'));
+    else h.user.getIdTokenResult.mockResolvedValueOnce({ ...h.token(), claims: { sub: 'different', email_verified: false } });
+    await h.check({ kind: 'unavailable' });
+    expect(h.feedGet).toHaveBeenCalledTimes(2);
+    expect(h.observers.size).toBe(0);
+    expect(h.tokenStop).not.toHaveBeenCalled();
+    h.notifyToken();
+    await h.check({ kind: 'evidence' });
+    expect(h.observers.size).toBe(6);
+  });
+});
+
+it.each(['close', 'reload'] as const)('honors reentrant %s during terminal feed cleanup', async action => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    await h.check({ kind: 'evidence' });
+    const page = h.observers.get('page')!;
+    const membership = h.observers.get('membership')!;
+    const stop = page.stop.getMockImplementation()!;
+    page.stop.mockImplementation(() => { stop(); h.reader[action](); });
+    membership.fail();
+    if (action === 'reload') await h.check({ kind: 'evidence', revision: 4 });
+    expect(h.states.map(s => s.kind)).toEqual(action === 'close'
+      ? ['loading', 'evidence'] : ['loading', 'evidence', 'loading', 'evidence']);
+    expect(h.observers.size).toBe(action === 'close' ? 0 : 6);
+    expect(page.stop).toHaveBeenCalledTimes(1);
+    expect(membership.stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+it('reopens on the first reconfirmed authority snapshot after a timeout', async () => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    await h.check({ kind: 'evidence' });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    h.send('game', { metadata: { fromCache: true, hasPendingWrites: false } });
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(h.latest()?.kind).toBe('unavailable');
+    expect(h.observers.size).toBe(4);
+    h.f.data.game = { ...h.f.data.game, homeScore: 5 };
+    h.send('game');
+    expect(h.latest()?.kind).toBe('loading');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.states.map(s => s.kind)).toEqual(['loading', 'evidence', 'loading', 'unavailable', 'loading', 'evidence']);
+    expect(h.observers.size).toBe(6);
+  });
+});
+
 it.each(['android', 'ios'] as const)('requires native %s bridge identity and resamples on activity change', async platform => {
   await harness(async h => {
     h.f.data.game.date = Date.now();

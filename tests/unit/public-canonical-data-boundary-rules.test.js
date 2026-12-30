@@ -274,7 +274,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             return first;
         };
 
-        async function seed(gameId) {
+        async function seed(gameId, withRows = true) {
             const gamePath = gamePathFor(gameId);
             await testEnv.withSecurityRulesDisabled(async context => {
                 const db = context.firestore();
@@ -283,7 +283,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                 batch.set(doc(db, userPath), { isAdmin: false });
                 batch.set(doc(db, configPath), { baseType: 'Volleyball', columns: [] });
                 batch.set(doc(db, gamePath), game);
-                for (const id of ['seed-a', 'seed-b']) {
+                for (const id of withRows ? ['seed-a', 'seed-b'] : []) {
                     batch.set(doc(db, gamePath, 'liveEvents', id), {
                         type: 'volleyball', createdBy: uid, createdAt: new Timestamp(1000, 123456000)
                     });
@@ -294,7 +294,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             return { db, gamePath, ref: doc(db, gamePath), paths: { userPath, teamPath, configPath, gamePath } };
         }
 
-        async function withReader(client, identity, gameId, exercise) {
+        async function withReader(client, identity, gameId, exercise, deliver = (_target, snapshot, next) => next(snapshot)) {
             client.app.options.apiKey = 'synthetic';
             const auth = initializeAuth(client.app, { persistence: inMemoryPersistence });
             await auth.authStateReady();
@@ -303,8 +303,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             Object.defineProperty(auth, 'currentUser', { configurable: true, value: user });
             const originalListen = classicStore.onSnapshot;
             const active = new Map();
-            const listen = vi.spyOn(classicStore, 'onSnapshot').mockImplementation((target, ...args) => {
-                const stop = originalListen(target, ...args);
+            const listen = vi.spyOn(classicStore, 'onSnapshot').mockImplementation((target, metadata, next, fail) => {
+                const stop = originalListen(target, metadata, snapshot => deliver(target, snapshot, next), fail);
                 expect(active.has(target)).toBe(false);
                 active.set(target, stop);
                 return () => { expect(active.delete(target)).toBe(true); stop(); };
@@ -321,7 +321,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             });
             const binding = bindOwner(client.db, auth);
             const states = [];
-            const reader = openLegacyLivePlays({
+            const open = () => openLegacyLivePlays({
                 scope: { uid, teamId, gameId, configId: 'volleyball' },
                 getBindings: () => binding.bindings,
                 capturePacketSession: () => ({ uid, sdk: user }),
@@ -333,13 +333,26 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                 isCurrent: () => true,
                 emit: state => states.push(state)
             });
+            let reader = open();
+            const reopen = () => {
+                const retired = reader;
+                retired.close();
+                expect(active.size).toBe(0);
+                states.length = 0;
+                reader = open();
+                return retired;
+            };
+            const evidenceContext = () => ({
+                scope: states[0].scope, getBindings: () => binding.bindings, now: Date.now(),
+                session: { uid, email: user.email, emailVerified: user.emailVerified }
+            });
             const state = () => states.at(-1);
             const check = (expected, start = 0) => vi.waitFor(() => {
                 expect(states.length).toBeGreaterThan(start);
                 expect(state()).toMatchObject(expected);
             }, { timeout: 9000 });
             try {
-                return await exercise({ states, state, check, reader, active, listen, get });
+                return await exercise({ states, state, check, reader, active, listen, get, reopen, evidenceContext });
             } finally {
                 reader.close();
                 expect(active.size).toBe(0);
@@ -627,9 +640,13 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                         }))));
         }, 30_000);
 
-        it.each(['rally', 'undo', 'denied-undo'])('confirms only unproven evidence when a genuine Classic %s settles after reset', async action => {
-            const gameId = `reader-${action}`;
-            const { db, paths, ref } = await seed(gameId);
+        it.each([
+            ['rally', 'game-first'], ['rally', 'feed-first'],
+            ['undo', 'game-first'], ['undo', 'feed-first'],
+            ['denied-undo', 'game-first']
+        ])('confirms only unproven evidence when a genuine Classic %s settles after reset (%s)', async (action, order) => {
+            const gameId = `reader-${action}-${order}`;
+            const { db, paths, ref } = await seed(gameId, false);
             const trace = [], publish = classicBroadcast(db, trace);
             const undo = action.includes('undo');
             const denied = action.startsWith('denied');
@@ -642,36 +659,134 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                     }
                     const held = await producer.prepare(undo ? 'undo' : 'rally');
                     const matching = await held.flushScore();
-                    await resetClassicGame(ref, game, payload => publish(teamId, gameId, payload), marker);
-                    await updateDoc(ref, { ...matching, liveHasData: true, liveStatus: 'live', period: 'Set 1' });
-
                     const wire = watchClassicGame(observer, paths);
+                    const pending = new Map(), paused = new Set();
+                    const channel = target => target.type === 'query' ? 'feed' : target.path === paths.gamePath ? 'game' : undefined;
+                    const deliver = (target, snapshot, next) => {
+                        if (paused.has(channel(target))) pending.set(target, { snapshot, next });
+                        else next(snapshot);
+                    };
+                    const release = (reader, name) => {
+                        paused.delete(name);
+                        for (const [target, { snapshot, next }] of pending) {
+                            if (channel(target) !== name) continue;
+                            pending.delete(target);
+                            if (reader.active.has(target)) next(snapshot);
+                        }
+                    };
                     try {
-                        const latestGame = (await getDocFromServer(ref)).data();
-                        const before = await wire.sample(s => s.game.data().liveHasData && s.game.data().liveResetEventId === marker.eventId);
+                        const before = await wire.sample();
                         await withReader(client, owner, gameId, async reader => {
-                            await reader.check({ kind: 'evidence', evidence: { complete: true } });
-                            expect(reader.state().evidence.rows.map(row => row.id)).toEqual(ids(before.page).reverse());
+                            async function checkExact(watched, start = 0) {
+                                const { sdk, db } = client;
+                                const events = sdk.collection(db, paths.gamePath, 'liveEvents');
+                                const read = path => sdk.getDocFromServer(sdk.doc(db, path));
+                                const [user, team, config, game, page, membership] = await Promise.all([
+                                    read(paths.userPath), read(paths.teamPath), read(paths.configPath), read(paths.gamePath),
+                                    sdk.getDocsFromServer(sdk.query(events,
+                                        sdk.orderBy('createdAt', 'desc'), sdk.orderBy(sdk.documentId(), 'desc'), sdk.limit(20))),
+                                    sdk.getDocsFromServer(sdk.query(events, sdk.orderBy(sdk.documentId()), sdk.limit(20)))
+                                ]);
+                                const exact = { user, team, config, game, page, membership };
+                                for (const [key, value] of Object.entries(exact)) expect(stored(value), key).toEqual(stored(watched[key]));
+                                const context = reader.evidenceContext();
+                                const admitted = admitLegacyLivePlays(preflightLegacyLivePlays(context), context, exact, exact);
+                                expect(admitted).not.toBeNull();
+                                const expected = finishLegacyLivePlays(admitted.handle, context, exact, exact);
+                                expect(expected).not.toBeNull();
+                                await reader.check({ kind: 'evidence', evidence: { rows: expected.rows } }, start);
+                                const { baseline, ...data } = reader.state().evidence;
+                                const { baseline: expectedBaseline, ...expectedData } = expected;
+                                expect(sameLegacyLivePlaysBaseline(baseline, expectedBaseline)).toBe(true);
+                                expect(data).toEqual(expectedData);
+                                expect(data.rows.map(row => row.id)).toEqual(ids(watched.page).reverse());
+                                expect(data.rows.every(row => row.origin === 'unproven' && !('description' in row))).toBe(true);
+                                return data.rows;
+                            }
+
+                            await checkExact(before);
+                            if (!undo) expect(reader.state().evidence).toMatchObject({ complete: true, rows: [] });
+                            paused.add('game').add('feed');
                             const count = reader.states.length;
+                            await resetClassicGame(ref, game, payload => publish(teamId, gameId, payload), marker);
+                            await updateDoc(ref, { ...matching, liveHasData: true, liveStatus: 'live', period: 'Set 1' });
+                            const afterReset = await wire.sample(s => s.game.data().liveHasData === true
+                                && s.game.data().liveResetEventId === marker.eventId && ids(s.page).includes(marker.eventId));
+
+                            let genuine;
                             if (denied) {
                                 const reject = classicBroadcast(authedDb(outsider.uid, outsider.claims.email, false), []);
                                 await expect(held.release(reject)).rejects.toMatchObject({ code: 'permission-denied' });
-                                expect(stored((await wire.sample()).page)).toEqual(stored(before.page));
-                                expect(reader.states.length).toBe(count);
+                                expect(stored((await wire.sample()).page)).toEqual(stored(afterReset.page));
                             } else {
-                                const row = await held.release(publish);
-                                const after = await wire.sample(s => ids(s.page).includes(row.id) && ids(s.membership).includes(row.id));
-                                expect(after.page.docs[0].id).toBe(row.id);
-                                expect(after.page.docs[0].data()).toMatchObject(matching.servingTeam
-                                    ? { servingTeam: matching.servingTeam, homeScore: matching.homeScore, awayScore: matching.awayScore }
-                                    : { homeScore: matching.homeScore, awayScore: matching.awayScore });
-                                expect(after.page.docs[0].data()).not.toHaveProperty('liveStatsEpoch');
-                                await reader.check({ kind: 'evidence', evidence: { rows: ids(after.page).reverse().map(id => ({ id, origin: 'unproven' })) } }, count);
-                                expect(reader.states.slice(count).map(state => state.kind)).toEqual(['loading', 'evidence']);
-                                expect(reader.state().evidence.rows.find(candidate => candidate.id === row.id)).not.toHaveProperty('description');
+                                genuine = await held.release(publish);
+                                const observed = await wire.sample(s => ids(s.page).includes(genuine.id) && ids(s.membership).includes(genuine.id));
+                                const raw = observed.page.docs.find(row => row.id === genuine.id).data();
+                                expect(raw).toMatchObject({ homeScore: matching.homeScore, awayScore: matching.awayScore,
+                                    servingTeam: matching.servingTeam, period: 'Set 1' });
+                                expect(raw).not.toHaveProperty('liveStatsEpoch');
+                                expect(stored(observed.game)).toEqual(stored(afterReset.game));
                             }
-                            expect((await getDocFromServer(ref)).data()).toEqual(latestGame);
-                        });
+
+                            // Contradictory tags are separate controlled rows, never edits of the real Classic write.
+                            const epoch = `id:${marker.eventId}`;
+                            await testEnv.withSecurityRulesDisabled(async context => {
+                                const store = context.firestore(), batch = writeBatch(store);
+                                for (const [id, tag] of [['copied', epoch], ['mixed', 'id:older-reset']]) {
+                                    batch.set(doc(store, paths.gamePath, 'liveEvents', id), {
+                                        ...matching, type: 'volleyball', period: 'Set 1', createdAt: serverTimestamp(),
+                                        liveStatsEpoch: tag, liveStatsVersion: 1, description: 'private-control'
+                                    });
+                                }
+                                batch.update(doc(store, paths.gamePath), { liveStatsEpoch: epoch, liveStatsVersion: 1 });
+                                await batch.commit();
+                            });
+                            const after = await wire.sample(s => s.game.data().liveStatsEpoch === epoch &&
+                                ['copied', 'mixed'].every(id => ids(s.page).includes(id) && ids(s.membership).includes(id)));
+                            const waiting = target => pending.get(target)?.snapshot;
+                            const deliveredFinal = name => {
+                                const targets = [...reader.active.keys()].filter(target => channel(target) === name);
+                                expect(targets).toHaveLength(name === 'game' ? 1 : 2);
+                                for (const target of targets) {
+                                    const snapshot = waiting(target);
+                                    expect(snapshot?.metadata.fromCache).toBe(false);
+                                    expect(snapshot?.metadata.hasPendingWrites).toBe(false);
+                                    if (name === 'game') expect(stored(snapshot)).toEqual(stored(after.game));
+                                    else expect(ids(snapshot)).toContain('mixed');
+                                }
+                            };
+                            await vi.waitFor(() => { deliveredFinal('game'); deliveredFinal('feed'); }, { timeout: 9000 });
+                            expect(reader.states).toHaveLength(count);
+                            const first = order === 'game-first' ? 'game' : 'feed';
+                            release(reader, first);
+                            expect(reader.state()).toEqual({ kind: 'loading', scope: reader.state().scope, revision: count + 1 });
+                            if (first === 'game') {
+                                // The authority change retires old feed handles synchronously. Wait
+                                // for the first fresh, still-gated registration before releasing them.
+                                expect([...reader.active.keys()].every(target => target.type === 'document')).toBe(true);
+                                await vi.waitFor(() => expect([...reader.active.keys()].some(target => channel(target) === 'feed')).toBe(true),
+                                    { timeout: 9000 });
+                                expect(reader.state().kind).toBe('loading');
+                                release(reader, 'feed');
+                            } else {
+                                // A changed feed cannot pair with the retained pre-reset game.
+                                await reader.check({ kind: 'unavailable' }, count);
+                                release(reader, 'game');
+                            }
+                            const rows = await checkExact(after, count + 1);
+                            expect(reader.states.slice(count).map(state => state.kind)).toEqual(first === 'game'
+                                ? ['loading', 'evidence'] : ['loading', 'unavailable', 'loading', 'evidence']);
+                            expect(rows.find(row => row.id === 'copied').liveStatsEpoch).toEqual({ kind: 'value', value: epoch });
+                            expect(rows.find(row => row.id === 'mixed').liveStatsEpoch).toEqual({ kind: 'value', value: 'id:older-reset' });
+                            if (genuine) expect(rows.find(row => row.id === genuine.id).liveStatsEpoch).toEqual({ kind: 'missing' });
+
+                            const retired = reader.reopen();
+                            retired.reload();
+                            expect(reader.state()).toMatchObject({ kind: 'loading', revision: 1 });
+                            await checkExact(await wire.sample());
+                            expect(reader.states.map(state => state.kind)).toEqual(['loading', 'evidence']);
+                            expect(reader.active.size).toBe(6);
+                        }, deliver);
                     } finally {
                         wire.dispose();
                     }
