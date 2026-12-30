@@ -1,5 +1,5 @@
 import { STANDARD_LIVE_PLAYS_ENABLED } from './standardLivePlaysFlag';
-import { livePlaysCandidateHints } from './adapters/legacyLivePlaysEvidence';
+import { livePlaysCandidateHints } from './adapters/livePlaysEligibility';
 import { isLegacyTrackingEngine } from './trackingEngine';
 import { countUpcomingTeamScheduleEvents } from './teamUpcomingCount';
 import { readParentTeam, verifiedParentDocument } from './adapters/parentAccessDb';

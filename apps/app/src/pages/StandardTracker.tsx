@@ -1,6 +1,6 @@
 import { useStandardLivePlays } from '../lib/useStandardLivePlays';
 import { STANDARD_LIVE_PLAYS_ENABLED } from '../lib/standardLivePlaysFlag';
-import { isLivePlaysCandidate } from '../lib/adapters/legacyLivePlaysEvidence';
+import { isLivePlaysCandidate } from '../lib/adapters/livePlaysEligibility';
 import { projectVolleyballView } from '../lib/adapters/liveVolleyballView';
 import { LivePlaysPanel } from '../components/LivePlaysPanel';
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
