@@ -73,6 +73,12 @@ function buildOptionalCorePages({ teamId, gameId, playerId }) {
 export function getPublicSmokePages() {
     return [
         {
+            name: 'parent marketing preferences',
+            path: '/unsubscribe.html',
+            titlePatterns: [/Email preferences .* ALL PLAYS/i],
+            readySelectors: ['#status']
+        },
+        {
             name: 'homepage',
             path: '/',
             titlePatterns: [/ALL PLAYS/i],
