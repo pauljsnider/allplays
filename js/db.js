@@ -850,7 +850,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443418'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443419'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -4967,31 +4967,93 @@ async function deleteSharedScheduleCounterpart(game) {
     }
 }
 
-async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previousGame = null, isCurrent) {
-    if (isCurrent && !isCurrent()) return;
+async function updateGameInTrackerScope(teamId, gameId, gameData, isCurrent) {
+    if (!isCurrent()) return;
+    const sourceRef = getGameDocRef(teamId, gameId);
+    if (isSharedGameSyntheticId(gameId)) {
+        await updateDoc(sourceRef, gameData);
+        return;
+    }
+
+    // Read the source on every attempt: a simultaneous save may already have
+    // attached, changed or cleared the opponent since this save started.
+    const assertCurrent = () => {
+        if (!isCurrent()) throw new Error('Tracker scope retired.');
+    };
+    let stagedMirror = false;
+    const save = (withMirror) => runTransaction(db, async (transaction) => {
+        stagedMirror = false;
+        assertCurrent();
+        const snapshot = await transaction.get(sourceRef);
+        assertCurrent();
+        if (!snapshot.exists()) throw new Error('Game no longer exists.');
+
+        const previous = snapshot.data();
+        const next = { ...previous, ...gameData };
+        const previousTeamId = previous.sharedScheduleOpponentTeamId;
+        const previousGameId = previous.sharedScheduleOpponentGameId;
+        const previousRef = previousTeamId && previousGameId
+            ? doc(db, `teams/${previousTeamId}/games`, previousGameId)
+            : null;
+        const nextTeamId = shouldMirrorSharedGame(next, teamId) ? next.opponentTeamId : null;
+        const detach = previousRef && previousTeamId !== nextTeamId;
+        const sourceTeam = withMirror && nextTeamId ? await getTeam(teamId, { includeInactive: true }) : null;
+        assertCurrent();
+
+        const patch = { ...gameData };
+        if (detach) {
+            transaction.delete(previousRef);
+            Object.assign(patch, buildSharedScheduleDetachUpdate());
+        }
+        if (sourceTeam) {
+            const existing = detach ? null : previousRef;
+            const target = existing || doc(collection(db, `teams/${nextTeamId}/games`));
+            const sharedScheduleId = previous.sharedScheduleId || createSharedScheduleId(teamId, gameId);
+            const payload = buildMirroredGamePayload({
+                sourceTeamId: teamId, sourceTeam, sourceGameId: gameId, sourceGame: next, sharedScheduleId
+            });
+            if (existing) transaction.update(target, payload);
+            else transaction.set(target, payload);
+            stagedMirror = true;
+            Object.assign(patch, buildSharedScheduleSourceUpdate({
+                sharedScheduleId, counterpartTeamId: nextTeamId, counterpartGameId: target.id
+            }));
+        }
+
+        // If retirement happens after staging, abort the transaction rather
+        // than returning successfully with writes queued for commit.
+        transaction.update(sourceRef, patch);
+        assertCurrent();
+    });
+
+    try {
+        await save(true);
+    } catch (error) {
+        if (!isCurrent()) return;
+        if (!stagedMirror || !isPermissionDeniedError(error)) throw error;
+        // The selected team may not allow a mirror. Save the selection and
+        // detach the previous counterpart together, still under its rules.
+        try {
+            await save(false);
+        } catch (fallbackError) {
+            if (isCurrent()) throw fallbackError;
+        }
+    }
+}
+
+async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previousGame = null) {
     const sourceRef = doc(db, `teams/${teamId}/games`, gameId);
     const hadCounterpart = !!(previousGame?.sharedScheduleOpponentTeamId && previousGame?.sharedScheduleOpponentGameId);
     const nextShouldMirror = shouldMirrorSharedGame(sourceGame, teamId);
     const opponentTeamChanged = hadCounterpart && previousGame.sharedScheduleOpponentTeamId !== sourceGame.opponentTeamId;
 
-    const shouldDetach = hadCounterpart && (!nextShouldMirror || opponentTeamChanged);
-    if (shouldDetach && !isCurrent) {
+    if (hadCounterpart && (!nextShouldMirror || opponentTeamChanged)) {
         await deleteSharedScheduleCounterpart(previousGame);
         await updateDoc(sourceRef, buildSharedScheduleDetachUpdate());
     }
-
-    if (!nextShouldMirror) {
-        if (shouldDetach && isCurrent?.()) {
-            const batch = writeBatch(db);
-            batch.delete(doc(db, `teams/${previousGame.sharedScheduleOpponentTeamId}/games`, previousGame.sharedScheduleOpponentGameId));
-            batch.update(sourceRef, buildSharedScheduleDetachUpdate());
-            await batch.commit();
-        }
-        return;
-    }
+    if (!nextShouldMirror) return;
 
     const sourceTeam = await getTeam(teamId, { includeInactive: true });
-    if (isCurrent && !isCurrent()) return;
     if (!sourceTeam) {
         console.warn('Failed to sync shared schedule counterpart: source team not found', teamId);
         return;
@@ -5009,23 +5071,6 @@ async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previou
         sourceGame,
         sharedScheduleId
     });
-
-    if (isCurrent) {
-        // Dispatch the counterpart and its source link together. A retired tracker
-        // must not dispatch another write to finish (or undo) a partial mirror.
-        const batch = writeBatch(db);
-        if (shouldDetach) {
-            batch.delete(doc(db, `teams/${previousGame.sharedScheduleOpponentTeamId}/games`, previousGame.sharedScheduleOpponentGameId));
-        }
-        const target = counterpartRef || doc(collection(db, `teams/${counterpartTeamId}/games`));
-        if (counterpartRef) batch.update(target, mirrorPayload);
-        else batch.set(target, mirrorPayload);
-        batch.update(sourceRef, buildSharedScheduleSourceUpdate({
-            sharedScheduleId, counterpartTeamId, counterpartGameId: target.id
-        }));
-        if (isCurrent()) await batch.commit();
-        return;
-    }
 
     let counterpartGameId = previousGame?.sharedScheduleOpponentGameId || null;
     let createdCounterpartRef = null;
@@ -5083,9 +5128,8 @@ export async function saveGamePlan(teamId, gameId, gamePlan) {
 }
 
 export async function updateGame(teamId, gameId, gameData, { isCurrent } = {}) {
-    if (isCurrent && !isCurrent()) return;
+    if (isCurrent) return updateGameInTrackerScope(teamId, gameId, gameData, isCurrent);
     const previousGame = await getGame(teamId, gameId);
-    if (isCurrent && !isCurrent()) return;
     const docRef = getGameDocRef(teamId, gameId);
     await updateDoc(docRef, gameData);
     if (isSharedGameSyntheticId(gameId)) {
@@ -5097,9 +5141,9 @@ export async function updateGame(teamId, gameId, gameData, { isCurrent } = {}) {
         id: gameId
     };
     const shouldSync = shouldMirrorSharedGame(nextGame, teamId) || !!previousGame?.sharedScheduleId;
-    if (shouldSync && (!isCurrent || isCurrent())) {
+    if (shouldSync) {
         try {
-            await syncSharedScheduleCounterpart(teamId, gameId, nextGame, previousGame, isCurrent);
+            await syncSharedScheduleCounterpart(teamId, gameId, nextGame, previousGame);
         } catch (error) {
             console.warn('Failed to sync shared schedule counterpart:', error);
         }

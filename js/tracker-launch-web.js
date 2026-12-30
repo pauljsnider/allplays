@@ -1,7 +1,7 @@
 import { auth, db } from './firebase.js?v=4433200';
-import { getDelegatedTeamContext } from './db.js?v=4433243';
+import { getDelegatedTeamContext } from './db.js?v=4433244';
 import * as firestore from './vendor/firebase-firestore.js';
-import { createTrackerLaunchVerifier } from './tracker-launch.js?v=3';
+import { createTrackerLaunchVerifier } from './tracker-launch.js?v=4';
 
 export function createWebTrackerLaunchVerifier(getGeneration, { arrival = false } = {}) {
     const inputs = new WeakMap();

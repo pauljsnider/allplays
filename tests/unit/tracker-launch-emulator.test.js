@@ -765,6 +765,157 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
         return { waiting, release };
     }
 
+    it('creates one persisted counterpart from a marked Start without Auto-fill', async () => {
+        const id = 'start-linked';
+        const source = db.doc(team + '/games/' + id);
+        const peers = db.collection(peer + '/games');
+        const mirrors = () => peers.where('sharedScheduleOpponentGameId', '==', id).get();
+        const data = { ...raw(), opponentTeamId: peerId, statTrackerConfigId: id };
+        await create(source.path, data);
+        await create(cfg + id, { name: 'Start Basketball', baseType: 'Basketball', columns: ['PTS'] });
+        await db.doc(peer).update({ ownerId: uid('owner') });
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        try {
+            const { page, close } = await browser.open({ credentials: { email: email('owner'), password } });
+            try {
+                page.on('dialog', dialog => dialog.dismiss());
+                await page.goto(browser.origin + '/live-tracker.html#' + new URLSearchParams({ teamId, gameId: id, fromHub: '1' }));
+                await browserExpect(page.locator('#tracker-workspace')).toBeVisible({ timeout: 35000 });
+                expect((await source.get()).data()).toEqual(data);
+                expect((await mirrors()).size).toBe(0);
+                const starts = () => source.collection('liveEvents').where('type', '==', 'clock_start').get();
+                expect((await starts()).size).toBe(0);
+                await page.getByRole('button', { name: 'Start', exact: true }).click();
+                await expect.poll(async () => (await starts()).size, { timeout: 15000 }).toBe(1);
+                await expect.poll(async () => {
+                    const saved = (await source.get()).data();
+                    return !!saved.liveClockRunning && !!saved.liveLineup && !!saved.sharedScheduleOpponentGameId;
+                }, { timeout: 15000 }).toBe(true);
+                const linked = (await source.get()).data();
+                expect((await mirrors()).docs.map(row => row.id)).toEqual([linked.sharedScheduleOpponentGameId]);
+                expect(linked.sharedScheduleOpponentTeamId).toBe(peerId);
+            } finally {
+                await close();
+            }
+        } finally {
+            await browser.close();
+            for (const row of (await mirrors()).docs) madeDocs.add(row.ref.path);
+            for (const name of history) {
+                for (const row of (await source.collection(name).get()).docs) madeDocs.add(row.ref.path);
+            }
+            await db.doc(peer).update({ ownerId: uid('unrelated-coach') });
+        }
+    }, 60_000);
+
+    it('rechecks the source when scoped mirror writes overlap or an opponent is cleared', async () => {
+        await signIn('owner');
+        const id = 'mirror-overlap';
+        const source = db.doc(team + '/games/' + id);
+        const peers = db.collection(peer + '/games');
+        const mirrors = () => peers.where('sharedScheduleOpponentGameId', '==', id).get();
+        const data = { ...raw(), opponentTeamId: peerId };
+        await create(source.path, data);
+        await db.doc(peer).update({ ownerId: uid('owner') });
+        const { updateGame } = await import('../../js/db.js');
+        const save = patch => updateGame(teamId, id, patch, { isCurrent: () => true });
+        try {
+            for (const clear of [false, true]) {
+                await source.set(data);
+                const hold = holdNext('doc', ref => ref.path === team);
+                const lineup = { onCourt: [], bench: ['fixture'] };
+                const delayed = save({ liveLineup: lineup });
+                const settled = delayed.then(() => null, error => error);
+                try {
+                    await Promise.race([hold.waiting, settled.then(error => { throw error || Error('Expected mirror preparation'); })]);
+                    await save(clear ? { opponentTeamId: null } : { liveClockRunning: true });
+                } finally {
+                    hold.release();
+                    await settled;
+                }
+                expect(await settled).toBeNull();
+                const saved = (await source.get()).data();
+                expect(saved.liveLineup).toEqual(lineup);
+                const rows = (await mirrors()).docs;
+                for (const row of rows) madeDocs.add(row.ref.path);
+                if (clear) {
+                    expect(saved.opponentTeamId).toBeNull();
+                    expect(saved.sharedScheduleOpponentGameId).toBeFalsy();
+                    expect(rows).toHaveLength(0);
+                } else {
+                    expect(saved.liveClockRunning).toBe(true);
+                    expect(rows.map(row => row.id)).toEqual([saved.sharedScheduleOpponentGameId]);
+                    await rows[0].ref.delete();
+                }
+            }
+        } finally {
+            for (const row of (await mirrors()).docs) madeDocs.add(row.ref.path);
+            await db.doc(peer).update({ ownerId: uid('unrelated-coach') });
+        }
+    }, 60_000);
+
+    it.each(['denied', 'retired', 'allowed'])('keeps all three schedules consistent on %s scoped replacement', async kind => {
+        await signIn('owner');
+        const id = 'mirror-replace-' + kind;
+        const thirdId = prefix + '-replacement-' + kind;
+        const thirdTeam = db.doc('teams/' + thirdId);
+        const thirdGames = thirdTeam.collection('games');
+        const source = db.doc(team + '/games/' + id);
+        const previous = db.doc(peer + '/games/' + id);
+        const link = { sharedScheduleId: prefix + '-' + id, sharedScheduleOpponentTeamId: peerId, sharedScheduleOpponentGameId: id };
+        const data = { ...raw(), ...link, opponentTeamId: peerId };
+        const oldMirror = { ...raw(), ...link, opponentTeamId: teamId, sharedScheduleOpponentTeamId: teamId };
+        const unrelated = db.doc(peer + '/games/' + adjacent);
+        const unrelatedBefore = (await unrelated.get()).data();
+        await create(thirdTeam.path, { ownerId: uid(kind === 'allowed' ? 'owner' : 'unrelated-coach'), isPublic: true });
+        await create(source.path, data);
+        await create(previous.path, oldMirror);
+        await db.doc(peer).update({ ownerId: uid('owner') });
+        const { updateGame } = await import('../../js/db.js');
+        const current = generation;
+        const hold = kind === 'retired' ? holdNext('doc', ref => ref.path === team) : null;
+        const save = updateGame(teamId, id, { opponentTeamId: thirdId }, { isCurrent: () => generation === current });
+        const settled = save.then(() => null, error => error);
+        try {
+            if (hold) {
+                try {
+                    await Promise.race([hold.waiting, settled.then(error => { throw error || Error('Expected replacement preparation'); })]);
+                    generation++;
+                } finally {
+                    hold.release();
+                    await settled;
+                }
+            }
+            expect(await settled).toBeNull();
+            const saved = (await source.get()).data();
+            const targets = (await thirdGames.get()).docs;
+            for (const row of targets) madeDocs.add(row.ref.path);
+            expect((await unrelated.get()).data()).toEqual(unrelatedBefore);
+            if (kind === 'retired') {
+                expect(saved).toEqual(data);
+                expect((await previous.get()).data()).toEqual(oldMirror);
+                expect(targets).toHaveLength(0);
+            } else {
+                expect(saved.opponentTeamId).toBe(thirdId);
+                expect((await previous.get()).exists).toBe(false);
+                if (kind === 'denied') {
+                    expect(saved).toMatchObject({ sharedScheduleId: null,
+                        sharedScheduleOpponentTeamId: null, sharedScheduleOpponentGameId: null });
+                    expect(targets).toHaveLength(0);
+                } else {
+                    expect(targets.map(row => row.id)).toEqual([saved.sharedScheduleOpponentGameId]);
+                    expect(saved.sharedScheduleOpponentTeamId).toBe(thirdId);
+                    expect(targets[0].data()).toMatchObject({
+                        sharedScheduleOpponentTeamId: teamId, sharedScheduleOpponentGameId: id
+                    });
+                }
+            }
+        } finally {
+            await db.doc(peer).update({ ownerId: uid('unrelated-coach') });
+        }
+    }, 60_000);
+
     it('stops retired linked game writes after a held source team read and allows a fresh save', async () => {
         await signIn('owner');
         const sourceId = 'mirror-source';
@@ -791,17 +942,17 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                 const settled = old.then(() => null, error => error);
                 try {
                     await Promise.race([hold.waiting, settled.then(error => { throw error || Error('Mirror did not read source team'); })]);
-                    expect((await source.get()).data()).toEqual({ ...sourceData, liveLineup: lineup });
+                    expect((await source.get()).data()).toEqual(sourceData);
                     generation++;
                     await mirror.update({ location: 'Newer counterpart location' });
                 } finally {
                     hold.release();
                     await settled;
                 }
-                expect((await source.get()).data()).toEqual({ ...sourceData, liveLineup: lineup });
+                expect((await source.get()).data()).toEqual(sourceData);
                 expect((await mirror.get()).data()).toEqual({ ...mirrorData, location: 'Newer counterpart location' });
                 const current = generation;
-                await updateGame(teamId, sourceId, { location: sourceData.location, homeScore: 2 }, {
+                await updateGame(teamId, sourceId, { location: sourceData.location, homeScore: 2, liveLineup: lineup }, {
                     isCurrent: () => generation === current
                 });
                 expect((await source.get()).data()).toMatchObject({ homeScore: 2, liveLineup: lineup });
