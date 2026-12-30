@@ -138,6 +138,14 @@ describe('complete Classic lineup snapshots', () => {
     expect(confirmed(fixture(live(7000, ['p']), rows)).time).toEqual({ p: value(7000, '00:07'), q: value(0, '00:00') });
   });
 
+  it.each([5000, 5400])('accepts the unchanged Track Live timer-start snapshot at %s ms', (snapshotMs) => {
+    const snapshot = event('5', 'lineup', snapshotMs, ['p', 'q']);
+    snapshot.data = { ...snapshot.data, description: 'Lineup updated', bench: [] };
+    const rows = [...start, event('3', 'clock_pause', 5000), event('4', 'clock_start', 5000), snapshot];
+    expect(confirmed(fixture(live(7000, ['p', 'q']), rows)).time?.p).toEqual(value(7000, '00:07'));
+    expect(confirmed(fixture(live(7000, ['p', 'q']), rows.filter((row) => row.id !== '4'))).time?.p).toEqual({ status: 'unknown' });
+  });
+
   it('does not infer an unrecorded prefix, and withholds across broken history', () => {
     const observed = event('3', 'lineup', 5000, ['q']);
     expect(confirmed(fixture(live(7000, ['q']), [observed])).time).toEqual({
@@ -398,6 +406,46 @@ describe('Classic playing-time evidence across reads', () => {
       return read;
     };
   }
+
+  it.each(['document first', 'event first', 'together', 'unexplained regression', 'regressing stored clock'] as const)(
+    'handles a delayed pause without treating extrapolated time as persisted (%s)',
+    (order) => {
+      const read = sequence();
+      const rows = [...start, event('3', 'clock_pause', 5000, undefined, now - 100)];
+      const running = (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: now - (order === 'regressing stored clock' ? 50 : 5100) });
+      };
+      const paused = (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockRunning: false, liveClockUpdatedAt: now - 100 });
+      };
+      read(order === 'regressing stored clock' ? 5050 : 0, ['p', 'q'], start, running);
+      if (order === 'event first') read(0, ['p', 'q'], rows, running);
+      if (order === 'document first') read(5000, ['p', 'q'], start, paused);
+      const history = order === 'unexplained regression' ? start : rows;
+      const expected = order === 'unexplained regression' || order === 'regressing stored clock' ? { status: 'unknown' } : value(5000, '00:05');
+      expect(read(5000, ['p', 'q'], history, paused).result).toMatchObject({ time: { p: expected, q: expected } });
+      if (expected.status === 'recorded') {
+        expect(read(7000, ['p', 'q'], [...rows, event('4', 'clock_start', 5000, undefined, now)]).result).toMatchObject({
+          time: { p: value(7000, '00:07'), q: value(7000, '00:07') }
+        });
+      }
+    }
+  );
+
+  it('does not erase a missing Bench transition when a resume snapshot follows a corrected clock', () => {
+    const read = sequence();
+    read(3000, ['p', 'q']);
+    read(0, ['q'], start, (input) => {
+      Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: now - 5100 });
+    });
+    const pause = [...start, event('3', 'clock_pause', 5000, undefined, now - 100)];
+    read(5000, ['p', 'q'], pause);
+    const snapshot = event('5', 'lineup', 5600, ['p', 'q'], now + 600);
+    snapshot.data = { ...snapshot.data, description: 'Lineup updated' };
+    expect(read(7000, ['p', 'q'], [...pause, event('4', 'clock_start', 5000, undefined, now), snapshot]).result).toMatchObject({
+      time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+    });
+  });
 
   it.each(['lineup', 'substitution', 'sub'])('reconciles a delayed document acknowledgment of a running %s', (type) => {
     const read = sequence();

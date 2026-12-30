@@ -227,7 +227,7 @@ function readClock(game: Raw, now: number, cutoff: bigint | null, hasPlay: boole
     game.liveHasData !== true &&
     [game.status, game.liveStatus].every((status) => ['', 'scheduled'].includes(lower(status)));
   const effectiveClockMs = persistedClockMs + (running && anchor !== null ? Number(nowNs - anchor) / 1e6 : 0);
-  return Number.isFinite(effectiveClockMs) ? { persistedClockMs, effectiveClockMs, running, period, fresh } : null;
+  return Number.isFinite(effectiveClockMs) ? { persistedClockMs, effectiveClockMs, running, period, fresh, anchor } : null;
 }
 
 const isLineup = (type: unknown) => type === 'lineup' || type === 'substitution' || type === 'sub';
@@ -269,6 +269,7 @@ type Sample = { id: string; at: bigint; ms: number; on: string[] };
 type Observation = {
   ms: number | null;
   on: string[];
+  runningFrom?: { ms: number; at: bigint };
   eventFirst?: { before: Sample; after: Sample };
   documentFirst?: Sample;
 };
@@ -332,6 +333,28 @@ function retainDuringRefresh(input: StandardLineupInput, scope: EvidenceScope) {
 }
 
 const sameSample = (a: Sample, b: Sample) => a.id === b.id && a.at === b.at && a.ms === b.ms && sameSet(a.on, b.on);
+
+// A pause can arrive after a read extrapolated past it. Cap only the extrapolated
+// portion for replay; keep all observed partitions and never rewrite a stored clock.
+function boundExtrapolatedClocks(observations: Observation[], pauses: Map<number, bigint>) {
+  let stoppedAt: number | null = null;
+  return observations
+    .slice()
+    .reverse()
+    .map((observation) => {
+      const { ms, runningFrom } = observation;
+      if (ms === null) return observation;
+      if (!runningFrom) {
+        stoppedAt = ms;
+        return observation;
+      }
+      const pause = stoppedAt === null ? undefined : pauses.get(stoppedAt);
+      return stoppedAt !== null && pause !== undefined && pause >= runningFrom.at && runningFrom.ms <= stoppedAt && stoppedAt < ms
+        ? { ...observation, ms: stoppedAt }
+        : observation;
+    })
+    .reverse();
+}
 
 function replayMatches(observations: Observation[], samples: Sample[]) {
   let index = 0;
@@ -404,7 +427,7 @@ type Confirmed = {
   status: 'confirmed';
   scope: { uid: string; teamId: string; gameId: string; configId: string; revision: ConfigRevision; attempt: string };
   selection: LineupPartition;
-  clock: NonNullable<ReturnType<typeof readClock>>;
+  clock: Omit<NonNullable<ReturnType<typeof readClock>>, 'anchor'>;
 } & ({ timeStatus: 'excluded'; time?: never } | { timeStatus: 'included'; time: Record<string, PlayerTime> });
 
 export function readStandardLineup(input: StandardLineupInput): {
@@ -458,7 +481,15 @@ export function readStandardLineup(input: StandardLineupInput): {
     if (clock?.fresh) return;
     const ms = clock?.effectiveClockMs ?? null;
     const last = lastOf(observations);
-    if (!last || last.ms !== ms || !sameSet(last.on, selection.onCourt)) observations.push({ ms, on: [...selection.onCourt], ...split });
+    const runningFrom = clock?.running && clock.anchor !== null ? { ms: clock.persistedClockMs, at: clock.anchor } : undefined;
+    if (
+      !last ||
+      last.ms !== ms ||
+      last.runningFrom?.ms !== runningFrom?.ms ||
+      last.runningFrom?.at !== runningFrom?.at ||
+      !sameSet(last.on, selection.onCourt)
+    )
+      observations.push({ ms, on: [...selection.onCourt], runningFrom, ...split });
   };
   const makeEvidence = (agreed = previous?.agreed) => new LineupEvidence(evidenceScope, { agreed, observations });
   if (!rows) {
@@ -468,6 +499,8 @@ export function readStandardLineup(input: StandardLineupInput): {
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
   const samples: Sample[] = [];
   let damaged = false;
+  const pauses = new Map<number, bigint>();
+  let trackLiveStartSnapshotPending = false;
   let zeroStart = false;
   let lastMs = 0;
   let latestPartition: string[] | undefined;
@@ -482,15 +515,25 @@ export function readStandardLineup(input: StandardLineupInput): {
       continue;
     }
     lastMs = ms;
-    if (data.type === 'clock_start' && ms === 0) zeroStart = true;
+    if (data.type === 'clock_start') {
+      if (ms === 0) zeroStart = true;
+      trackLiveStartSnapshotPending = true;
+    } else if (data.type === 'clock_pause') {
+      pauses.set(ms, at);
+      trackLiveStartSnapshotPending = false;
+    }
     if (!lineupRow) continue;
+    // Classic republishes on reopen. Track Live republishes after Start, sampling
+    // the running clock after saving the lineup; only the first lineup can be that snapshot.
+    const broadcastSnapshot =
+      data.type === 'lineup' &&
+      (data.description === 'Lineup set' || (trackLiveStartSnapshotPending && data.description === 'Lineup updated'));
+    trackLiveStartSnapshotPending = false;
     if (!on) {
       damaged = true;
       continue;
     }
     const last = lastOf(samples);
-    // Classic startLiveBroadcast republishes this snapshot on reopen, even without a lineup change.
-    const broadcastSnapshot = data.type === 'lineup' && data.description === 'Lineup set';
     if (last && last.ms !== ms && sameSet(last.on, on) && !broadcastSnapshot) damaged = true;
     samples.push({ id, at, ms, on });
     for (const player of players) setFieldStatus(state, player.id, on.includes(player.id) ? 'onField' : 'bench', ms);
@@ -517,14 +560,15 @@ export function readStandardLineup(input: StandardLineupInput): {
   observe({ eventFirst, documentFirst });
   const agreed = previous?.agreed;
   const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
-  const gap = missingAnchor || !replayMatches(observations, samples);
+  const gap = missingAnchor || !replayMatches(boundExtrapolatedClocks(observations, pauses), samples);
   const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed);
   if (!clock || conflict) return { result: uncertain, evidence };
 
+  const { anchor: _anchor, ...publicClock } = clock;
   const base = {
     status: 'confirmed' as const,
     scope: { uid: identity.uid, teamId, gameId, configId, revision, attempt: key },
-    clock,
+    clock: publicClock,
     selection
   };
   if (isPlayingTimeExcluded({ team, game })) return { result: { ...base, timeStatus: 'excluded' }, evidence };
