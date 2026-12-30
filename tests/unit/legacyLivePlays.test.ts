@@ -1,0 +1,480 @@
+import { expect, it, vi } from 'vitest';
+import { fixture } from './livePlaysFixture';
+import { nativeFixture, user as nativeUser } from './livePlaysNativeFixture';
+import { openLegacyLivePlays, type LegacyLivePlaysState } from '../../apps/app/src/lib/adapters/legacyLivePlays';
+
+it('retires synchronous scope loss before sampling and disposes a late subscription once', () => {
+  const release = vi.fn(), getBindings = vi.fn(), capturePacketSession = vi.fn();
+  const states: LegacyLivePlaysState[] = [];
+  const reader = openLegacyLivePlays({
+    scope: { uid: 'u', teamId: 't', gameId: 'g', configId: 'c' },
+    getBindings, capturePacketSession, assertPacketSession: vi.fn(),
+    isCurrent: () => true,
+    subscribeScopeLoss(notify) { notify(); return release; },
+    emit: state => states.push(state)
+  });
+  reader.reload();
+  reader.close();
+  reader.close();
+  expect(states.map(s => s.kind)).toEqual(['unavailable']);
+  expect(Object.isFrozen(states[0].scope)).toBe(true);
+  expect(getBindings).not.toHaveBeenCalled();
+  expect(capturePacketSession).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledTimes(1);
+});
+
+it('refuses unpaired bindings before touching identity and cannot restart after idle scope loss', async () => {
+  const f = fixture();
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { location: { protocol: 'http:', hostname: 'fixture' } }));
+  vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+  vi.stubGlobal('navigator', { onLine: true });
+  const states: LegacyLivePlaysState[] = [];
+  let loss = () => {};
+  const capturePacketSession = vi.fn();
+  const getBindings = vi.fn(() => ({ ...f.owner.bindings, onSnapshot: vi.fn() }));
+  const reader = openLegacyLivePlays({
+    scope: f.context.scope, getBindings, capturePacketSession, assertPacketSession: vi.fn(),
+    isCurrent: () => true, subscribeScopeLoss(notify) { loss = notify; return () => {}; },
+    emit: state => states.push(state)
+  });
+  try {
+    await vi.waitFor(() => expect(states.map(s => s.kind)).toEqual(['loading', 'unavailable']));
+    expect(capturePacketSession).not.toHaveBeenCalled();
+    loss();
+    expect(states.map(s => s.kind)).toEqual(['loading', 'unavailable', 'unavailable']);
+    expect(states.map(s => s.revision)).toEqual([1, 2, 3]);
+    const samples = getBindings.mock.calls.length;
+    reader.reload();
+    expect(getBindings).toHaveBeenCalledTimes(samples);
+  } finally {
+    reader.close();
+    vi.unstubAllGlobals();
+    await f.dispose();
+  }
+});
+
+async function harness(run: (h: ReturnType<typeof controls>) => Promise<void>) {
+  const sdk = await import('@legacy/vendor/firebase-firestore.js');
+  const f = fixture();
+  await f.auth.authStateReady();
+  const authSdk = await import('@legacy/vendor/firebase-auth.js');
+  const realOps = { get: sdk.getDocFromServer, listen: sdk.onSnapshot, page: sdk.getDocsFromServer };
+  function controls() {
+    const browser = Object.assign(new EventTarget(), { location: { protocol: 'http:', hostname: 'fixture' } });
+    const document = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const network = { onLine: true };
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', document);
+    vi.stubGlobal('navigator', network);
+    const states: LegacyLivePlaysState[] = [];
+    const latest = () => states.at(-1);
+    const uid = f.context.scope.uid;
+    const token = () => ({ expirationTime: new Date(Date.now() + 60_000).toISOString(), claims: { sub: uid, email_verified: false } });
+    const user = { uid, email: null, emailVerified: false, getIdTokenResult: vi.fn(async () => token()) };
+    vi.spyOn(authSdk, 'getIdTokenResult').mockImplementation((current, force) => current.getIdTokenResult(force));
+    f.auth.currentUser = user;
+    let notifyToken = (_value: unknown) => {};
+    let failToken = () => {};
+    const tokenStop = vi.fn();
+    f.auth.onIdTokenChanged = (next: typeof notifyToken, fail: typeof failToken) => {
+      notifyToken = next;
+      failToken = fail;
+      queueMicrotask(() => next(f.auth.currentUser));
+      return tokenStop;
+    };
+
+    type Sink = { next: (s: unknown) => void; fail: () => void; stop: ReturnType<typeof vi.fn> };
+    const observers = new Map<string, Sink>();
+    let page = f.feed();
+    const key = (target: { path?: string; _query?: { explicitOrderBy: { dir: string }[] } }) =>
+      Object.entries(f.paths).find(([, path]) => target.path === path)?.[0] ??
+      (target._query?.explicitOrderBy[0].dir === 'desc' ? 'page' : 'membership');
+    const read = (name: string) => ({ ...f.authorities(), ...page })[name as keyof ReturnType<typeof f.authorities>];
+    const listen = vi.spyOn(sdk, 'onSnapshot').mockImplementation((target, _options, next, fail) => {
+      const name = key(target);
+      const stop = vi.fn(() => { if (observers.get(name)?.stop === stop) observers.delete(name); });
+      expect(observers.has(name), name).toBe(false);
+      observers.set(name, { next, fail, stop });
+      queueMicrotask(() => next(read(name)));
+      return stop;
+    });
+    const docGet = vi.spyOn(sdk, 'getDocFromServer').mockImplementation(async target => read(key(target)));
+    const feedGet = vi.spyOn(sdk, 'getDocsFromServer').mockImplementation(async target => read(key(target)));
+    const paired = { ...f.owner.bindings, onSnapshot: listen };
+    const bound = vi.fn<() => typeof paired | undefined>(() => paired);
+    const binding = bindOwnerWithListener(f.owner.owner, listen);
+    let loss = () => {};
+    const capturePacketSession = vi.fn(() => ({ uid, sdk: f.auth.currentUser, provider: undefined, epoch: 0, generation: 0 }));
+    const assertPacketSession = vi.fn();
+    const reader = openLegacyLivePlays({
+      scope: f.context.scope,
+      getBindings: bound,
+      capturePacketSession, assertPacketSession,
+      isCurrent: () => true,
+      subscribeScopeLoss(notify) { loss = notify; return () => {}; },
+      emit: state => states.push(state)
+    });
+    const check = (state: unknown) => vi.waitFor(() => expect(latest()).toMatchObject(state), { timeout: 700 });
+    return {
+      f, reader, states, latest, check, listen, tokenStop, user, token, capturePacketSession, assertPacketSession,
+      docGet, feedGet, observers, network, document, browser, bound, paired,
+      notifyToken: () => notifyToken(f.auth.currentUser), failToken: () => failToken(),
+      loss: () => loss(),
+      page: (value: typeof page) => { page = value; },
+      send: (name: string, value = read(name)) => observers.get(name)?.next(value),
+      close() { reader.close(); binding(); }
+    };
+  }
+  function bindOwnerWithListener(owner: Record<string, unknown>, listener: typeof sdk.onSnapshot) {
+    // Keep the published tuple identical to this local SDK namespace.
+    const previous = owner.onSnapshot;
+    owner.onSnapshot = listener;
+    return () => { owner.onSnapshot = previous; };
+  }
+  const h = controls();
+  try { await run(h); }
+  finally {
+    h.close();
+    vi.restoreAllMocks();
+    expect(sdk.getDocFromServer).toBe(realOps.get);
+    expect(sdk.getDocsFromServer).toBe(realOps.page);
+    expect(sdk.onSnapshot).toBe(realOps.listen);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    await f.dispose();
+  }
+}
+
+it('reconfirms both feed targets, drops membership at 20, and refuses an untimed insert after shrinking', async () => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    await h.check({ kind: 'evidence', evidence: { complete: true, rows: [] } });
+    expect(h.docGet.mock.calls.map(([r]) => r.path)).toEqual(
+      ['user', 'team', 'config', 'game', 'game', 'user', 'team', 'config'].map(key => h.f.paths[key as keyof typeof h.f.paths])
+    );
+    expect(h.feedGet).toHaveBeenCalledTimes(2);
+    expect(h.observers.size).toBe(6);
+    const previousMembership = h.observers.get('membership')!;
+    const rows = Array.from({ length: 20 }, (_, i) => h.f.row(String(19 - i).padStart(2, '0'), { id: 'duplicate' }));
+    h.page(h.f.feed(rows));
+    h.send('page');
+    expect(h.latest()?.kind).toBe('loading');
+    await h.check({ kind: 'evidence', evidence: { complete: false, rows: [...rows].reverse().map(row => ({ id: row.id })) } });
+    expect(previousMembership.stop).toHaveBeenCalledTimes(1);
+    previousMembership.fail();
+    expect(h.latest()?.kind).toBe('evidence');
+    rows.shift();
+    h.page(h.f.feed(rows));
+    h.send('page');
+    await h.check({ kind: 'evidence', evidence: { complete: true } });
+    expect(h.observers.size).toBe(6);
+    h.page(h.f.feed(rows, [...rows, h.f.row('untimed')]));
+    h.send('membership');
+    expect(h.latest()?.kind).toBe('loading');
+    await h.check({ kind: 'unavailable' });
+    expect(h.observers.size).toBe(4);
+    h.close();
+    expect(h.observers.size).toBe(0);
+    expect(h.tokenStop).toHaveBeenCalledTimes(1);
+  });
+});
+
+it.each(['resolve', 'reject'])('cannot act on a late authority read that will %s after reload', async outcome => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    await h.check({ kind: 'evidence' });
+    let settle!: () => void;
+    h.docGet.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = outcome === 'resolve' ? () => resolve(h.f.authorities().user) : () => reject(Error('retired'));
+    }));
+    h.reader.reload();
+    await vi.waitFor(() => expect(settle).toBeTypeOf('function'));
+    h.reader.reload();
+    await h.check({ kind: 'evidence' });
+    const before = [h.states.length, h.docGet.mock.calls.length, h.feedGet.mock.calls.length];
+    settle();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect([h.states.length, h.docGet.mock.calls.length, h.feedGet.mock.calls.length]).toEqual(before);
+    h.loss();
+    expect(h.latest()?.kind).toBe('unavailable');
+    expect(h.observers.size).toBe(0);
+  });
+});
+
+it('withdraws on identity loss, offline and hidden separately; retries only when allowed', async () => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    await h.check({ kind: 'evidence' });
+    h.network.onLine = false;
+    h.browser.dispatchEvent(new Event('offline'));
+    expect(h.latest()?.kind).toBe('unavailable');
+    expect(h.observers.size).toBe(0);
+    h.document.visibilityState = 'hidden';
+    h.network.onLine = true;
+    h.browser.dispatchEvent(new Event('online'));
+    expect(h.latest()?.kind).toBe('unavailable');
+    h.document.visibilityState = 'visible';
+    h.document.dispatchEvent(new Event('visibilitychange'));
+    await h.check({ kind: 'evidence' });
+    h.f.auth.currentUser = { ...h.user };
+    h.user.getIdTokenResult.mockResolvedValueOnce({ ...h.token(), claims: { sub: 'different', email_verified: false } });
+    h.notifyToken();
+    expect(h.latest()?.kind).toBe('loading');
+    const count = h.docGet.mock.calls.length;
+    await h.check({ kind: 'unavailable' });
+    expect(h.docGet).toHaveBeenCalledTimes(count);
+    h.failToken();
+    expect(h.tokenStop).toHaveBeenCalledTimes(1);
+    h.reader.reload();
+    await h.check({ kind: 'evidence' });
+  });
+});
+
+it('can explicitly retry a refused unpaired open, but never accepts a different tuple', async () => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    h.bound.mockReturnValue(undefined);
+    await h.check({ kind: 'unavailable' });
+    expect(h.capturePacketSession).not.toHaveBeenCalled();
+    expect(h.listen).not.toHaveBeenCalled();
+    h.bound.mockReturnValue(h.paired);
+    h.reader.reload();
+    await h.check({ kind: 'evidence' });
+    expect(h.states.map(s => s.kind)).toEqual(['loading', 'unavailable', 'loading', 'evidence']);
+    const calls = h.docGet.mock.calls.length;
+    for (const field of Object.keys(h.paired)) {
+      h.bound.mockReturnValue({ ...h.paired, [field]: {} });
+      h.reader.reload();
+      await h.check({ kind: 'unavailable' });
+      expect(h.observers.size).toBe(0);
+      expect(h.docGet).toHaveBeenCalledTimes(calls);
+    }
+  });
+});
+
+it.each([
+  ['ordered get', 'feed', 0], ['membership get', 'feed', 1],
+  ['before game', 'doc', 3], ['after game', 'doc', 4],
+  ['after config', 'doc', 7]
+] as const)('scope loss retires a reached %s before settlement', async (_, source, index) => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    await h.check({ kind: 'evidence' });
+    const operation = source === 'feed' ? h.feedGet : h.docGet;
+    const original = operation.getMockImplementation()!;
+    let remaining = index;
+    let reject!: (reason: Error) => void;
+    operation.mockImplementation((...args) => {
+      if (remaining-- !== 0) return original(...args);
+      return new Promise((_resolve, rejectRead) => { reject = rejectRead; });
+    });
+    h.reader.reload();
+    await vi.waitFor(() => expect(reject).toBeTypeOf('function'));
+    h.loss();
+    expect(h.latest()?.kind).toBe('unavailable');
+    expect(h.observers.size).toBe(0);
+    const before = [h.states.length, h.docGet.mock.calls.length, h.feedGet.mock.calls.length];
+    reject(Error('retired test read'));
+    h.reader.reload();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect([h.states.length, h.docGet.mock.calls.length, h.feedGet.mock.calls.length]).toEqual(before);
+  });
+});
+
+it.each(['age', 'token'] as const)('withdraws at idle %s expiry without delivery', async kind => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  await harness(async h => {
+    const now = Date.now();
+    h.f.data.game.date = kind === 'age' ? now - 259_200_000 + 1000 : now;
+    if (kind === 'token') h.user.getIdTokenResult.mockResolvedValue({
+      ...h.token(), expirationTime: new Date(now + 1000).toISOString()
+    });
+    await h.check({ kind: 'evidence' });
+    await vi.advanceTimersByTimeAsync(now + 999 - Date.now());
+    expect(h.latest()?.kind).toBe('evidence');
+    await vi.advanceTimersByTimeAsync(kind === 'age' ? 2 : 1);
+    expect(h.latest()?.kind).toBe('unavailable');
+    expect(h.observers.size).toBe(0);
+  });
+});
+
+it('does not extend a stalled load deadline with game or token churn', async () => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    await h.check({ kind: 'evidence' });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    let held = 0;
+    const start = Date.now();
+    h.docGet.mockImplementation(() => { held++; return new Promise(() => {}); });
+    h.reader.reload();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(held).toBe(1);
+    h.f.data.game = { ...h.f.data.game, homeScore: 1 };
+    h.send('game');
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(held).toBe(2);
+    h.notifyToken();
+    await vi.advanceTimersByTimeAsync(start + 9999 - Date.now());
+    expect(held).toBe(3);
+    expect(h.latest()?.kind).toBe('loading');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.latest()?.kind).toBe('unavailable');
+    expect(h.states.map(s => s.kind)).toEqual(['loading', 'evidence', 'loading', 'unavailable']);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(held).toBe(3);
+  });
+});
+
+it.each(['android', 'ios'] as const)('requires native %s bridge identity and resamples on activity change', async platform => {
+  await harness(async h => {
+    h.f.data.game.date = Date.now();
+    const device = nativeFixture(platform);
+    Object.assign(device.host, {
+      location: { protocol: platform === 'android' ? 'https:' : 'capacitor:', hostname: 'localhost' },
+      addEventListener: h.browser.addEventListener.bind(h.browser),
+      removeEventListener: h.browser.removeEventListener.bind(h.browser)
+    });
+    await h.check({ kind: 'unavailable' });
+    expect(h.listen).not.toHaveBeenCalled();
+    device.bridge();
+    const nativeOwner = { ...nativeUser, uid: h.user.uid, emailVerified: false, email: null };
+    device.currentUser = { user: nativeOwner };
+    device.claims = { expirationTime: Date.now() + 60_000, claims: { sub: h.user.uid, email_verified: false } };
+    h.reader.reload();
+    await h.check({ kind: 'evidence' });
+    expect(device.owned.size).toBe(3);
+    const notify = (name: string) => {
+      const listener = [...device.owned.values()].find(call => call.options.eventName === name)!;
+      device.reply(listener, {});
+    };
+    device.state = { isActive: false };
+    notify('appStateChange');
+    expect(h.latest()?.kind).toBe('loading');
+    await h.check({ kind: 'unavailable' });
+    const count = h.docGet.mock.calls.length;
+    expect(h.observers.size).toBe(0);
+    device.state = { isActive: true };
+    device.currentUser = { user: nativeUser };
+    notify('appStateChange');
+    await h.check({ kind: 'unavailable' });
+    expect(h.docGet).toHaveBeenCalledTimes(count);
+    device.currentUser = { user: nativeOwner };
+    notify('authStateChange');
+    await h.check({ kind: 'evidence' });
+    h.reader.close();
+    expect(device.owned.size).toBe(0);
+  });
+});
+
+it.skipIf(process.env.LIVE_PLAYS_AUTH_SMOKE !== '1')('confirms and retires a real Auth and Firestore emulator session', async () => {
+  const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  const dbHost = process.env.FIRESTORE_EMULATOR_HOST;
+  const projectId = 'demo-live-plays';
+  expect(process.env.GCLOUD_PROJECT).toBe(projectId);
+  for (const endpoint of [authHost, dbHost, process.env.FIREBASE_EMULATOR_HUB]) {
+    expect(endpoint).toMatch(/^127\.0\.0\.1:\d+$/);
+  }
+
+  const { randomUUID } = await import('node:crypto');
+  const { JSDOM } = await import('jsdom');
+  const apps = await import('@legacy/vendor/firebase-app.js');
+  const authSdk = await import('@legacy/vendor/firebase-auth.js');
+  const sdk = await import('@legacy/vendor/firebase-firestore.js');
+  const adminSdk = await import('firebase/firestore');
+  const { initializeTestEnvironment } = await import('@firebase/rules-unit-testing');
+  const { bindOwner } = await import('./livePlaysFixture');
+  const suffix = randomUUID();
+  const email = [suffix, 'fixture.invalid'].join('@');
+  const password = 'emulator-only-password';
+  const teamId = `classic-${suffix}`;
+  const gameId = 'game', configId = 'volleyball';
+  const team = `teams/${teamId}`, game = `${team}/games/${gameId}`, config = `${team}/statTrackerConfigs/${configId}`;
+  const port = Number(dbHost!.split(':')[1]);
+  const env = await initializeTestEnvironment({ projectId, firestore: { host: '127.0.0.1', port } });
+  const dom = new JSDOM('', { url: 'http://127.0.0.1' });
+  const created: string[] = [];
+  let cleanup: (() => void) | undefined;
+  let reader: ReturnType<typeof openLegacyLivePlays> | undefined;
+  const app = apps.initializeApp({ projectId, apiKey: 'emulator-only' });
+  const auth = authSdk.initializeAuth(app, { persistence: authSdk.inMemoryPersistence });
+  const db = sdk.initializeFirestore(app, { experimentalForceLongPolling: true });
+  try {
+    vi.stubGlobal('XMLHttpRequest', dom.window.XMLHttpRequest);
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('navigator', dom.window.navigator);
+    Object.defineProperty(dom.window.document, 'visibilityState', { configurable: true, value: 'visible' });
+    authSdk.connectAuthEmulator(auth, `http://${authHost}`, { disableWarnings: true });
+    sdk.connectFirestoreEmulator(db, '127.0.0.1', port);
+    const { user } = await authSdk.createUserWithEmailAndPassword(auth, email, password);
+    const uid: string = user.uid;
+    const binding = bindOwner(db, auth);
+    cleanup = binding.restore;
+    vi.doMock('../../apps/app/src/lib/firebaseAuthRuntime', () => ({ ...authSdk, auth }));
+    const packet = await import('../../apps/app/src/lib/authService');
+    async function create(path: string, fields: Record<string, unknown>) {
+      await env.withSecurityRulesDisabled(async (ctx) => {
+        const store = ctx.firestore();
+        const ref = adminSdk.doc(store, path);
+        await adminSdk.runTransaction(store, async tx => {
+          expect((await tx.get(ref)).exists()).toBe(false);
+          tx.set(ref, fields);
+        });
+        created.push(path);
+      });
+    }
+    await create(team, { ownerId: uid, isPublic: false });
+    await create(config, {});
+    await create(game, { sport: 'volleyball', date: Date.now(), statTrackerConfigId: configId, liveStatus: 'live' });
+
+    let loss = () => {};
+    const states: LegacyLivePlaysState[] = [];
+    reader = openLegacyLivePlays({
+      scope: { uid, teamId, gameId, configId },
+      getBindings: () => binding.bindings,
+      capturePacketSession: packet.capturePacketSession,
+      assertPacketSession: packet.assertPacketSession,
+      isCurrent: () => true,
+      subscribeScopeLoss(notify) { loss = notify; return () => {}; },
+      emit: state => states.push(state)
+    });
+    const latest = () => states.at(-1);
+    const check = (state: unknown) => vi.waitFor(() => expect(latest()).toMatchObject(state), { timeout: 9000 });
+    await check({ kind: 'evidence', evidence: { complete: true, rows: [] } });
+
+    await create(`${game}/liveEvents/late`, { type: 'volleyball', createdAt: adminSdk.Timestamp.now() });
+    await check({ kind: 'evidence', evidence: { complete: true, rows: [{ id: 'late', origin: 'unproven' }] } });
+    expect(states.map(state => state.kind)).toEqual(['loading', 'evidence', 'loading', 'evidence']);
+    await authSdk.signOut(auth);
+    await check({ kind: 'unavailable' });
+    await authSdk.signInWithEmailAndPassword(auth, email, password);
+    reader.reload();
+    await check({ kind: 'evidence' });
+    loss();
+    expect(latest()).toEqual({ kind: 'unavailable', scope: { uid, teamId, gameId, configId }, revision: states.length });
+    reader.reload();
+    expect(latest()?.kind).toBe('unavailable');
+  } finally {
+    reader?.close();
+    cleanup?.();
+    vi.doUnmock('../../apps/app/src/lib/firebaseAuthRuntime');
+    try {
+      if (!auth.currentUser) await authSdk.signInWithEmailAndPassword(auth, email, password).catch(() => {});
+      if (auth.currentUser) await authSdk.deleteUser(auth.currentUser);
+    } finally {
+      try {
+        await env.withSecurityRulesDisabled(async ctx => {
+          for (const path of created.reverse()) await adminSdk.deleteDoc(adminSdk.doc(ctx.firestore(), path));
+        });
+      } finally {
+        await env.cleanup();
+        await sdk.terminate(db);
+        await apps.deleteApp(app);
+        dom.window.close();
+        vi.unstubAllGlobals();
+      }
+    }
+  }
+}, 40_000);
