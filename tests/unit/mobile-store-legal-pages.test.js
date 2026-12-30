@@ -46,6 +46,14 @@ describe('mobile store legal and support pages', () => {
         expect(privacy).not.toContain("adult account holder's contact information");
     });
 
+    it('names the outside services that receive information', () => {
+        const providers = readPage('privacy.html').split('<h2>Service providers</h2>')[1].split('<h2>')[0];
+
+        ['Google Firebase', 'Sentry', 'Google Analytics', 'Gemini', 'YouTube', 'Twitch'].forEach((name) => {
+            expect(providers).toContain(name);
+        });
+    });
+
     it('uses hosted legal pages from the Capacitor app', () => {
         const authPage = readPage('apps/app/src/pages/AuthPage.tsx');
         const profilePage = readPage('apps/app/src/pages/Profile.tsx');
