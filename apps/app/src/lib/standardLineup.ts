@@ -262,7 +262,7 @@ function readRows(game: Raw, { cutoff, resetId }: NonNullable<ReturnType<typeof 
 }
 
 type Sample = { id: string; at: bigint; ms: number; on: string[] };
-type Observation = { min: number; max: number; on: string[] };
+type Observation = { min: number; max: number | null; on: string[] };
 type Gap = { agreed?: Sample; lastOn?: string[]; missing: Observation[]; lostAnchor?: boolean };
 export class LineupEvidence {
   #key: string;
@@ -278,7 +278,7 @@ export class LineupEvidence {
   }
 }
 
-function reconcileGap(previous: Gap | undefined, samples: Sample[], on: string[], ms: number, conflict: boolean): Gap {
+function reconcileGap(previous: Gap | undefined, samples: Sample[], on: string[], ms: number | null, conflict: boolean): Gap {
   const tail = lastOf(samples);
   const missing = [...(previous?.missing ?? [])];
   const agreed =
@@ -305,7 +305,11 @@ function reconcileGap(previous: Gap | undefined, samples: Sample[], on: string[]
   if (!agreed || index >= 0) {
     for (const observation of missing) {
       index = samples.findIndex(
-        (row, i) => i > index && row.ms >= observation.min && row.ms <= observation.max && sameSet(row.on, observation.on)
+        (row, i) =>
+          i > index &&
+          row.ms >= observation.min &&
+          (observation.max === null || row.ms <= observation.max) &&
+          sameSet(row.on, observation.on)
       );
       if (index < 0) return { agreed, missing, lastOn };
     }
@@ -366,10 +370,9 @@ export function readStandardLineup(input: StandardLineupInput): {
   );
   const lineup = game.liveLineup;
   if (
-    !clock ||
-    (lineup === undefined
-      ? !clock.fresh
-      : !object(lineup) || !idList(lineup.onCourt) || (lineup.bench !== undefined && !idList(lineup.bench)))
+    lineup === undefined
+      ? !clock?.fresh
+      : !object(lineup) || !idList(lineup.onCourt) || (lineup.bench !== undefined && !idList(lineup.bench))
   )
     return { result: uncertain, evidence: retain };
   const partition = (onCourt: string[]) => restoreLineup({ liveLineup: { onCourt }, roster: players });
@@ -386,7 +389,7 @@ export function readStandardLineup(input: StandardLineupInput): {
     const on = lineupRow && idList(data.onCourt) ? partition(data.onCourt).onCourt : undefined;
     if (on) latestPartition = on;
     const ms = data.gameClockMs;
-    if (!finite(ms) || ms < lastMs || ms > clock.effectiveClockMs) {
+    if (!finite(ms) || ms < lastMs || (clock && ms > clock.effectiveClockMs)) {
       damaged = true;
       continue;
     }
@@ -406,9 +409,10 @@ export function readStandardLineup(input: StandardLineupInput): {
   }
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
-  const gap = clock.fresh ? { missing: [] } : reconcileGap(previous, samples, selection.onCourt, clock.effectiveClockMs, conflict);
+  // A readable partition can establish a gap even without a usable clock bound.
+  const gap = clock?.fresh ? { missing: [] } : reconcileGap(previous, samples, selection.onCourt, clock?.effectiveClockMs ?? null, conflict);
   const evidence = new LineupEvidence(scopeKey, revision, gap);
-  if (conflict) return { result: uncertain, evidence };
+  if (!clock || conflict) return { result: uncertain, evidence };
 
   const base = {
     status: 'confirmed' as const,

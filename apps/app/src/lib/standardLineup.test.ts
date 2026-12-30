@@ -157,13 +157,21 @@ describe('complete Classic lineup snapshots', () => {
     }
   });
 
-  it('retains a document-first missing change even after the partitions agree again', () => {
+  it.each([
+    ['valid clock', {}],
+    ['malformed duration', { liveClockMs: 'malformed' }],
+    ['missing running anchor', { liveClockRunning: true }]
+  ])('retains a document-first missing change after the partitions agree again (%s)', (_case, clockPatch) => {
     const first = readStandardLineup(fixture(live(3000, ['p', 'q']), start));
-    const pending = readStandardLineup({ ...fixture(live(5000, ['q']), start), previous: first.evidence });
+    const pending = readStandardLineup({ ...fixture({ ...live(5000, ['q']), ...clockPatch }, start), previous: first.evidence });
     expect(pending.result).toEqual({ status: 'uncertain' });
     const returned = { ...fixture(live(10000, ['p', 'q']), start), previous: pending.evidence };
     const stillMissing = readStandardLineup(returned);
-    expect(confirmed(returned).time).toEqual({ p: { status: 'unknown' }, q: { status: 'unknown' } });
+    expect(stillMissing.result).toMatchObject({
+      status: 'confirmed',
+      selection: { onCourt: ['q', 'p'], bench: [] },
+      time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+    });
     returned.previous = stillMissing.evidence;
     const reopened = event('5', 'lineup', 9000, ['p', 'q']);
     reopened.data = { ...reopened.data, description: 'Lineup set', bench: [] };
@@ -173,10 +181,13 @@ describe('complete Classic lineup snapshots', () => {
     expect(confirmed(returned).time).toEqual({ p: value(7000, '00:07'), q: value(10000, '00:10') });
   });
 
-  it('does not turn a reconciled event-first split into a permanent gap', () => {
+  it.each([
+    ['valid clock', {}],
+    ['malformed duration', { liveClockMs: 'malformed' }]
+  ])('does not turn a reconciled event-first split into a permanent gap (%s)', (_case, clockPatch) => {
     const first = readStandardLineup(fixture(live(3000, ['p', 'q']), start));
     const rows = [...start, event('3', 'lineup', 5000, ['q'])];
-    const pending = readStandardLineup({ ...fixture(live(5000, ['p', 'q']), rows), previous: first.evidence });
+    const pending = readStandardLineup({ ...fixture({ ...live(5000, ['p', 'q']), ...clockPatch }, rows), previous: first.evidence });
     expect(pending.result).toEqual({ status: 'uncertain' });
     expect(confirmed({ ...fixture(live(7000, ['q']), rows), previous: pending.evidence }).time).toEqual({
       p: value(5000, '00:05'),
