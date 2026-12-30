@@ -4928,7 +4928,9 @@ describe('DiamondScorebook', () => {
       .mockReturnValueOnce(homeManualId.slice('manual:'.length));
     renderScorebook(snapshot, fixture);
 
-    const setup = within(screen.getByRole('region', { name: 'Set lineups and defense' }));
+    const setupRegion = screen.getByText('Set lineups and defense', { selector: 'h2' }).closest('section');
+    if (!setupRegion) throw new Error('Missing lineup setup section');
+    const setup = within(setupRegion);
     const start = () => setup.getByRole('button', { name: 'Start game' });
     expect(start()).toBeDisabled();
     const away = setup.getByRole('group', { name: 'Away · Wolves' });
@@ -4947,10 +4949,14 @@ describe('DiamondScorebook', () => {
     fireEvent.change(within(home).getByLabelText('Number'), { target: { value: '   ' } });
     fireEvent.click(within(home).getByRole('button', { name: 'Add manual player' }));
 
-    fireEvent.click(within(away).getByRole('button', { name: 'Save away lineup' }));
-    await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(1), { timeout: 5_000 });
-    fireEvent.click(within(home).getByRole('button', { name: 'Save home lineup' }));
-    await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await act(async () => {
+      fireEvent.click(within(away).getByRole('button', { name: 'Save away lineup' }));
+    });
+    expect(fixture.submitCommand).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      fireEvent.click(within(home).getByRole('button', { name: 'Save home lineup' }));
+    });
+    expect(fixture.submitCommand).toHaveBeenCalledTimes(2);
 
     const lineupCalls = fixture.createCommand.mock.calls.map(([input]) => input).filter((input) => input.type === 'set_lineup');
     expect(lineupCalls).toEqual([
@@ -5001,16 +5007,19 @@ describe('DiamondScorebook', () => {
         }
       })
     ]);
-    await screen.findByText('Bears lineup saved. Authoritative revision 9.');
-    const refresh = screen.getByRole('button', { name: 'Refresh authoritative scorebook' });
+    expect(screen.getByText('Bears lineup saved. Authoritative revision 9.')).toBeInTheDocument();
+    const header = within(screen.getByTestId('diamond-scorebook-header'));
+    const refresh = header.getByRole('button', { name: 'Refresh authoritative scorebook' });
     await act(async () => fireEvent.click(refresh));
     const load = vi.mocked(fixture.client.load);
     load.mockResolvedValueOnce(snapshot);
     await act(async () => fireEvent.click(refresh));
 
     fireEvent.click(within(away).getByRole('button', { name: 'Move Guest Nine down' }));
-    fireEvent.click(within(away).getByRole('button', { name: 'Save away lineup' }));
-    await screen.findByText('Wolves lineup saved. Authoritative revision 10.');
+    await act(async () => {
+      fireEvent.click(within(away).getByRole('button', { name: 'Save away lineup' }));
+    });
+    expect(screen.getByText('Wolves lineup saved. Authoritative revision 10.')).toBeInTheDocument();
     const originalAway = lineupCalls[0].payload.entries as Array<Record<string, string | number | boolean>>;
     expect(fixture.createCommand).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -5028,11 +5037,15 @@ describe('DiamondScorebook', () => {
     expect(start()).toBeDisabled();
 
     fireEvent.change(setup.getByLabelText('Wolves P'), { target: { value: 'manual:12345678-1234-4234-9234-123456789abc' } });
-    fireEvent.click(setup.getByRole('button', { name: 'Save away defense' }));
-    await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(4), { timeout: 5_000 });
+    await act(async () => {
+      fireEvent.click(setup.getByRole('button', { name: 'Save away defense' }));
+    });
+    expect(fixture.submitCommand).toHaveBeenCalledTimes(4);
     fireEvent.change(setup.getByLabelText('Bears P'), { target: { value: homeManualId } });
-    fireEvent.click(setup.getByRole('button', { name: 'Save home defense' }));
-    await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(5), { timeout: 5_000 });
+    await act(async () => {
+      fireEvent.click(setup.getByRole('button', { name: 'Save home defense' }));
+    });
+    expect(fixture.submitCommand).toHaveBeenCalledTimes(5);
 
     const defenseCalls = fixture.createCommand.mock.calls
       .map(([input]) => input)
@@ -5047,9 +5060,11 @@ describe('DiamondScorebook', () => {
         payload: { side: 'home', assignments: [{ position: 'P', playerId: homeManualId }] }
       })
     ]);
-    await waitFor(() => expect(start()).toBeEnabled(), { timeout: 5_000 });
-    fireEvent.click(start());
-    await waitFor(() => expect(fixture.submitCommand).toHaveBeenCalledTimes(6), { timeout: 5_000 });
+    expect(start()).toBeEnabled();
+    await act(async () => {
+      fireEvent.click(start());
+    });
+    expect(fixture.submitCommand).toHaveBeenCalledTimes(6);
     expect(fixture.createCommand).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'start', expectedRevision: 12 }));
   });
 
