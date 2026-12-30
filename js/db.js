@@ -850,7 +850,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443417'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443418'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -4967,22 +4967,31 @@ async function deleteSharedScheduleCounterpart(game) {
     }
 }
 
-async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previousGame = null) {
+async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previousGame = null, isCurrent) {
+    if (isCurrent && !isCurrent()) return;
     const sourceRef = doc(db, `teams/${teamId}/games`, gameId);
     const hadCounterpart = !!(previousGame?.sharedScheduleOpponentTeamId && previousGame?.sharedScheduleOpponentGameId);
     const nextShouldMirror = shouldMirrorSharedGame(sourceGame, teamId);
     const opponentTeamChanged = hadCounterpart && previousGame.sharedScheduleOpponentTeamId !== sourceGame.opponentTeamId;
 
-    if (hadCounterpart && (!nextShouldMirror || opponentTeamChanged)) {
+    const shouldDetach = hadCounterpart && (!nextShouldMirror || opponentTeamChanged);
+    if (shouldDetach && !isCurrent) {
         await deleteSharedScheduleCounterpart(previousGame);
         await updateDoc(sourceRef, buildSharedScheduleDetachUpdate());
     }
 
     if (!nextShouldMirror) {
+        if (shouldDetach && isCurrent?.()) {
+            const batch = writeBatch(db);
+            batch.delete(doc(db, `teams/${previousGame.sharedScheduleOpponentTeamId}/games`, previousGame.sharedScheduleOpponentGameId));
+            batch.update(sourceRef, buildSharedScheduleDetachUpdate());
+            await batch.commit();
+        }
         return;
     }
 
     const sourceTeam = await getTeam(teamId, { includeInactive: true });
+    if (isCurrent && !isCurrent()) return;
     if (!sourceTeam) {
         console.warn('Failed to sync shared schedule counterpart: source team not found', teamId);
         return;
@@ -5000,6 +5009,23 @@ async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previou
         sourceGame,
         sharedScheduleId
     });
+
+    if (isCurrent) {
+        // Dispatch the counterpart and its source link together. A retired tracker
+        // must not dispatch another write to finish (or undo) a partial mirror.
+        const batch = writeBatch(db);
+        if (shouldDetach) {
+            batch.delete(doc(db, `teams/${previousGame.sharedScheduleOpponentTeamId}/games`, previousGame.sharedScheduleOpponentGameId));
+        }
+        const target = counterpartRef || doc(collection(db, `teams/${counterpartTeamId}/games`));
+        if (counterpartRef) batch.update(target, mirrorPayload);
+        else batch.set(target, mirrorPayload);
+        batch.update(sourceRef, buildSharedScheduleSourceUpdate({
+            sharedScheduleId, counterpartTeamId, counterpartGameId: target.id
+        }));
+        if (isCurrent()) await batch.commit();
+        return;
+    }
 
     let counterpartGameId = previousGame?.sharedScheduleOpponentGameId || null;
     let createdCounterpartRef = null;
@@ -5056,10 +5082,10 @@ export async function saveGamePlan(teamId, gameId, gamePlan) {
     await updateDoc(docRef, { gamePlan });
 }
 
-export async function updateGame(teamId, gameId, gameData, { isCurrent = () => true } = {}) {
-    if (!isCurrent()) return;
+export async function updateGame(teamId, gameId, gameData, { isCurrent } = {}) {
+    if (isCurrent && !isCurrent()) return;
     const previousGame = await getGame(teamId, gameId);
-    if (!isCurrent()) return;
+    if (isCurrent && !isCurrent()) return;
     const docRef = getGameDocRef(teamId, gameId);
     await updateDoc(docRef, gameData);
     if (isSharedGameSyntheticId(gameId)) {
@@ -5071,9 +5097,9 @@ export async function updateGame(teamId, gameId, gameData, { isCurrent = () => t
         id: gameId
     };
     const shouldSync = shouldMirrorSharedGame(nextGame, teamId) || !!previousGame?.sharedScheduleId;
-    if (shouldSync && isCurrent()) {
+    if (shouldSync && (!isCurrent || isCurrent())) {
         try {
-            await syncSharedScheduleCounterpart(teamId, gameId, nextGame, previousGame);
+            await syncSharedScheduleCounterpart(teamId, gameId, nextGame, previousGame, isCurrent);
         } catch (error) {
             console.warn('Failed to sync shared schedule counterpart:', error);
         }
