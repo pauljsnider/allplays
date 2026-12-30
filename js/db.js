@@ -1,3 +1,4 @@
+import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import {
@@ -849,7 +850,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443416'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443417'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -3172,19 +3173,7 @@ export async function getPlayers(teamId, options = {}) {
     // keep ordering stable and human-friendly on the client.
     const snapshot = await getDocs(collection(db, `teams/${teamId}/players`));
     const players = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-    const sorted = players.sort((a, b) => {
-        const an = (a.number ?? '').toString().trim();
-        const bn = (b.number ?? '').toString().trim();
-        const ai = an === '' ? NaN : Number.parseInt(an, 10);
-        const bi = bn === '' ? NaN : Number.parseInt(bn, 10);
-        const aIsNum = Number.isFinite(ai);
-        const bIsNum = Number.isFinite(bi);
-        if (aIsNum && bIsNum) return ai - bi;
-        if (aIsNum && !bIsNum) return -1;
-        if (!aIsNum && bIsNum) return 1;
-        if (an !== bn) return an.localeCompare(bn);
-        return String(a.name || '').localeCompare(String(b.name || ''));
-    });
+    const sorted = players.sort(compareRosterPlayers);
     return includeInactive ? sorted : sorted.filter(isActivePlayer);
 }
 
@@ -5067,8 +5056,10 @@ export async function saveGamePlan(teamId, gameId, gamePlan) {
     await updateDoc(docRef, { gamePlan });
 }
 
-export async function updateGame(teamId, gameId, gameData) {
+export async function updateGame(teamId, gameId, gameData, { isCurrent = () => true } = {}) {
+    if (!isCurrent()) return;
     const previousGame = await getGame(teamId, gameId);
+    if (!isCurrent()) return;
     const docRef = getGameDocRef(teamId, gameId);
     await updateDoc(docRef, gameData);
     if (isSharedGameSyntheticId(gameId)) {
@@ -5080,7 +5071,7 @@ export async function updateGame(teamId, gameId, gameData) {
         id: gameId
     };
     const shouldSync = shouldMirrorSharedGame(nextGame, teamId) || !!previousGame?.sharedScheduleId;
-    if (shouldSync) {
+    if (shouldSync && isCurrent()) {
         try {
             await syncSharedScheduleCounterpart(teamId, gameId, nextGame, previousGame);
         } catch (error) {

@@ -195,7 +195,7 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
         await create(configPath, { name: 'Fixture Basketball', baseType: 'Basketball', columns: ['Court-Score', 'REB'],
             scoringColumn: 'court-SCORE', periods: [] });
         for (let i = 0; i < 6; i++) await create(team + '/players/entry-' + i, {
-            name: 'Fixture player ' + i, ...(i === 5 ? {} : { number: i })
+            name: 'Fixture player ' + i, ...(i === 5 ? { num: 1 } : { number: i === 0 ? 0 : i + 1 })
         });
         const browser = await startTrackerEntryBrowser({
             project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
@@ -207,7 +207,14 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
         const generated = ['events', 'liveEvents', 'aggregatedStats', 'privatePlayerStats'];
         try {
             for (const width of [390, 1280]) {
-                const { page, close } = await browser.open({ width, credentials: credentials('owner') });
+                const { page, close } = await browser.open({ width, credentials: credentials('owner'), init: () => {
+                    window.SpeechRecognition = class {
+                        start() {
+                            window.fixtureSpeech = { recognition: this, result: this.onresult, end: this.onend, error: this.onerror };
+                        }
+                        stop() { window.fixtureSpeech.stopped = true; }
+                    };
+                } });
                 try {
                     page.on('dialog', dialog => dialog.dismiss());
                     page.on('console', message => { if (message.type() === 'warning' && /^Failed to sync player stats/.test(message.text())) console.warn(message.text()); });
@@ -223,9 +230,44 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                     expect((await db.doc(gamePath).get()).data()).toEqual(before);
                     for (const name of generated) expect((await db.collection(gamePath + '/' + name).get()).size).toBe(0);
                     if (width === 1280) {
+                        const mismatches = await page.evaluate(`(async () => {
+                            const tracker = performance.getEntriesByType('resource').find(entry =>
+                                new URL(entry.name).pathname === '/js/live-tracker.js');
+                            const { resolveMarkedSetup } = await import(tracker.name);
+                            const { splitPlayerStatsByVisibility } = await import('/js/stat-leaderboards.js');
+                            const variants = ['A', 'z', 'ı', 'İ', 'ß', 'ẞ', 'ﬃ', 'ς', 'Σ', 'ſ', 'Å', 'K', '-', ' '];
+                            const keyFor = (config, input) => {
+                                const split = splitPlayerStatsByVisibility(config, { [input]: 2 });
+                                return Object.keys({ ...split.publicStats, ...split.privateStats })[0];
+                            };
+                            const mismatches = [];
+                            for (const prefix of ['a', 'in', 'point', 'court']) for (const a of variants) for (const b of variants) {
+                                const column = prefix + a + b + 'z';
+                                for (const second of ['REB', column.toUpperCase()]) {
+                                    const config = { id: 'config', baseType: 'Basketball', columns: [column, second], scoringColumn: column };
+                                    const source = column.toLowerCase();
+                                    const button = column.toUpperCase().toLowerCase();
+                                    const otherKeys = [second.toLowerCase(), second.toUpperCase().toLowerCase()];
+                                    const key = keyFor(config, source);
+                                    const scores = value => value.toUpperCase() === column.toUpperCase();
+                                    const valid = Boolean(key) && source === button && key === keyFor(config, button)
+                                        && scores(button) && !scores(second) && !scores(otherKeys[1])
+                                        && !otherKeys.some(other => keyFor(config, other) === key);
+                                    const accepted = Boolean(resolveMarkedSetup({ game: { statTrackerConfigId: 'config' }, configs: [config] }));
+                                    if (valid !== accepted) mismatches.push({ column, second, valid, accepted });
+                                }
+                            }
+                            return mismatches;
+                        })()`);
+                        expect(mismatches).toEqual([]);
                         await page.getByRole('button', { name: /auto.fill/i }).click();
                         const scores = page.locator('#live-players button[data-stat="court-score"][data-delta="2"]');
                         await browserExpect(scores).toHaveCount(5);
+                        expect(await scores.evaluateAll(nodes => nodes.map(node => node.dataset.player)))
+                            .toEqual(Array.from({ length: 5 }, (_, i) => 'entry-' + i));
+                        await page.locator('#opponents-tab').click();
+                        await browserExpect(page.locator('[data-opp-stat][data-stat="court-score"][data-delta="2"]')).toHaveCount(3);
+                        await page.locator('#live-tab').click();
                         for (const button of await scores.all()) await browserExpect(button).toBeDisabled();
                         await page.getByRole('button', { name: 'Start', exact: true }).click();
                         await browserExpect(scores.first()).toBeEnabled();
@@ -238,6 +280,31 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                         await expect.poll(scoredEvents, { timeout: 15000 }).toHaveLength(1);
                         expect((await db.doc(gamePath).get()).data().statTrackerConfigId).toBe('live-entry');
                         expect((await db.doc(team + '/games/' + adjacent).get()).data()).toEqual(adjacentBefore);
+
+                        const voice = page.locator('#voice-note-btn');
+                        await voice.click();
+                        await page.evaluate(() => {
+                            window.fixtureSpeech.result({ results: [[{ transcript: 'Current voice note' }]] });
+                            window.fixtureSpeech.end();
+                        });
+                        await browserExpect(voice).toHaveText('Start voice note');
+                        const notes = async () => (await db.collection(gamePath + '/liveEvents').get()).docs
+                            .map(row => row.data()).filter(row => row.type === 'note').map(row => row.note);
+                        await expect.poll(notes).toEqual(['Current voice note']);
+                        await voice.click();
+                        await page.evaluate(() => { location.hash = '#retired'; });
+                        await browserExpect(page.getByRole('alert')).toHaveText('Could not verify this game.');
+                        const detached = await page.evaluate(() => {
+                            const speech = window.fixtureSpeech;
+                            speech.result({ results: [[{ transcript: 'Late voice note' }]] });
+                            speech.error({ error: 'network' });
+                            speech.end();
+                            return speech.stopped && [speech.recognition.onresult, speech.recognition.onerror,
+                                speech.recognition.onend].every(handler => handler === null);
+                        });
+                        expect(detached).toBe(true);
+                        await browserExpect(workspace).toBeHidden();
+                        expect(await notes()).toEqual(['Current voice note']);
                     }
                 } finally { await close(); }
             }
@@ -306,7 +373,8 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
             for (const [columns, scoringColumn, periods] of [
                 [['REB'], null], [['REB'], 'PTS'], [['Court-Score','Court Score'], 'Court-Score'],
                 [['Court Score','Court-Score'], 'Court-Score'], [['PTS','pTs'], null], [['---'], '---'],
-                [['time'], 'time'], [['fouls'], 'fouls'], [['PTS'], ['PTS']], [['PTS'], null, [{}]]
+                [['time'], 'time'], [['fouls'], 'fouls'], [['PTS'], ['PTS']], [['PTS'], null, [{}]], [['Sayı', 'REB'], 'Sayı'], [['Straße', 'REB'], 'Straße'],
+                [['PTS', 'P-T-S'], 'PTS'], [['SS', 'ß'], 'SS']
             ]) {
                 await db.doc(configPath).set({ ...baseConfig, columns, scoringColumn, ...(periods ? { periods } : {}) });
                 await withPage(async page => {
@@ -366,6 +434,35 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                     if (change === 'final') await db.doc(gamePath).set(original);
                 }
             }, holdRoster);
+            const originalTeam = (await db.doc(team).get()).data();
+            const { page: coachPage, close: closeCoach } = await browser.open({ credentials: {
+                email: email('coach'), password
+            }, init: holdRoster });
+            try {
+                await coachPage.goto(address);
+                await coachPage.waitForFunction(() => typeof window.releaseRoster === 'function');
+                await db.doc(team).update({ adminEmails: originalTeam.adminEmails.filter(address => address !== email('coach')) });
+                await coachPage.evaluate(() => window.releaseRoster());
+                await refused(coachPage, 'Tracking unavailable.');
+            } finally {
+                await closeCoach();
+                await db.doc(team).set(originalTeam);
+            }
+            for (const offline of [true, false]) {
+                await withPage(async page => {
+                    await page.goto(address);
+                    await page.waitForFunction(() => typeof window.releaseRoster === 'function');
+                    if (offline) {
+                        await page.evaluate(() => {
+                            Object.defineProperty(navigator, 'onLine', { value: false });
+                            dispatchEvent(new Event('offline'));
+                        });
+                    }
+                    await refused(page, 'Could not verify this game.');
+                    await page.evaluate(() => window.releaseRoster());
+                }, holdRoster);
+            }
+
             // No reused promise: a new document sees the updated saved setup.
             await db.doc(configPath).set({ ...baseConfig, columns: ['POINTS'], scoringColumn: null, periods: ['First'] });
             await withPage(async page => {
@@ -380,6 +477,90 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
             await db.doc(configPath).delete();
         }
     }, 240_000);
+
+    it('keeps a retired Finish from dispatching more writes, touching newer storage or navigating', async () => {
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        const configPath = cfg + 'finish-config';
+        await create(configPath, { name: 'Finish Basketball', baseType: 'Basketball', columns: ['PTS', 'REB'] });
+        try {
+            for (const scenario of ['success', 'rejection', 'current']) {
+                const game = 'finish + & ' + scenario;
+                const gamePath = team + '/games/' + game;
+                const before = { ...raw(), sport: 'Basketball', statTrackerConfigId: 'finish-config' };
+                await create(gamePath, before);
+                const playerPath = team + '/players/finish-player';
+                if (scenario === 'success') await create(playerPath, { name: 'Finish fixture', number: 1 });
+                const { page, close } = await browser.open({ credentials: { email: email('owner'), password }, init: () => {
+                    let calls = 0;
+                    window.trackerFixtureTransactions = () => calls;
+                    window.trackerFixtureTransaction = async run => {
+                        calls++;
+                        if (!window.fixtureHoldFinish || calls !== 1) return run();
+                        const { reject, gate } = window.fixtureHoldFinish;
+                        const result = reject ? undefined : await run();
+                        window.fixtureFinishStarted = true;
+                        try {
+                            await gate;
+                            if (reject) throw Object.assign(new Error('Fixture transport rejection'), { code: 'unavailable' });
+                            return result;
+                        } finally {
+                            setTimeout(() => { window.fixtureFinishSettled = true; }, 0);
+                        }
+                    };
+                } });
+                const address = browser.origin + '/live-tracker.html#' + new URLSearchParams({ teamId, gameId: game, fromHub: '1' });
+                const keys = [buildLiveTrackerStateStorageKey, buildLiveTrackerQueueStorageKey, buildLiveTrackerPendingFinishStorageKey]
+                    .map(key => key(teamId, game));
+                const unexpectedDialogs = [];
+                page.on('dialog', async dialog => { unexpectedDialogs.push(dialog.message()); await dialog.dismiss(); });
+                try {
+                    await page.goto(address);
+                    await browserExpect(page.locator('#tracker-workspace'), 'Finish ' + scenario).toBeVisible({ timeout: 35000 });
+                    if (scenario !== 'current') await page.evaluate(reject => {
+                        const gate = new Promise(resolve => { window.releaseFinish = resolve; });
+                        window.fixtureHoldFinish = { reject, gate };
+                    }, scenario === 'rejection');
+                    await page.locator('#finish-tab').click();
+                    await page.locator('#finish-save').click();
+                    if (scenario === 'current') {
+                        await page.waitForURL(url => url.pathname === '/game.html');
+                        const params = await page.evaluate(`(async () => {
+                            const { getUrlParams } = await import('/js/utils.js');
+                            return getUrlParams();
+                        })()`);
+                        expect(params).toMatchObject({ teamId, gameId: game });
+                        expect((await db.doc(gamePath).get()).data().status).toBe('completed');
+                    } else {
+                        await page.waitForFunction(() => window.fixtureFinishStarted);
+                        await page.evaluate(() => { location.hash = '#retired'; });
+                        await browserExpect(page.getByRole('alert')).toHaveText('Could not verify this game.');
+                        await page.evaluate(keys => {
+                            keys.forEach((key, i) => localStorage.setItem(key, 'newer-' + i));
+                            window.releaseFinish();
+                        }, keys);
+                        await page.waitForFunction(() => window.fixtureFinishSettled);
+                        expect(page.url()).toBe(address.split('#')[0] + '#retired');
+                        expect(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys)).toEqual(['newer-0', 'newer-1', 'newer-2']);
+                        expect(await page.evaluate(() => window.trackerFixtureTransactions())).toBe(1);
+                        expect((await db.doc(gamePath).get()).data()).toEqual(before);
+                    }
+                    expect(unexpectedDialogs).toEqual([]);
+                } finally {
+                    await close();
+                    for (const name of ['events', 'aggregatedStats', 'privatePlayerStats']) {
+                        const rows = await db.collection(gamePath + '/' + name).get();
+                        await Promise.all(rows.docs.map(row => row.ref.delete()));
+                    }
+                }
+            }
+        } finally {
+            await browser.close();
+            await db.doc(team + '/players/finish-player').delete();
+            await db.doc(configPath).delete();
+        }
+    }, 150_000);
 
     it('matches exact-game grants and real rules across the role matrix', async () => {
         for (const role of ['owner', 'admin', 'coach', 'assistant-granted']) {

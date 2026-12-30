@@ -1,8 +1,9 @@
+import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { auth, db } from './firebase.js?v=4433200';
 import { onAuthStateChanged } from './vendor/firebase-auth.js';
 import { doc, collection, getDocFromServer, getDocsFromServer, getCountFromServer, Timestamp } from './vendor/firebase-firestore.js';
-import { createWebTrackerLaunchVerifier } from './tracker-launch-web.js?v=1';
-import { trackerArrivalTarget, requireNoBasketballWork, documentId, record, queryRows, same } from './tracker-launch.js?v=1';
+import { createWebTrackerLaunchVerifier } from './tracker-launch-web.js?v=2';
+import { trackerArrivalTarget, requireNoBasketballWork, documentId, record, queryRows, same, isTrackerAccessDenied } from './tracker-launch.js?v=2';
 
 async function rosterFor(teamId) {
     const path = `teams/${teamId}/players`;
@@ -24,19 +25,13 @@ async function rosterFor(teamId) {
         }
         rows[id] = raw;
         if (raw.active === false || raw.archived === true || raw.deleted === true || raw.isDeleted === true || raw.deletedAt != null) continue;
-        players.push({
-            id, name: raw.name || '', number: String(raw.number ?? raw.num ?? ''),
-            pos: raw.position || raw.pos || '', photoUrl: raw.photoUrl || raw.photo || ''
-        });
+        players.push({ ...raw, id });
     }
-    players.sort((a, b) => {
-        const an = a.number.trim(), bn = b.number.trim();
-        const ai = parseInt(an, 10), bi = parseInt(bn, 10);
-        if (Number.isFinite(ai)) return Number.isFinite(bi) ? ai - bi : -1;
-        if (Number.isFinite(bi)) return 1;
-        return an !== bn ? an.localeCompare(bn) : a.name.localeCompare(b.name);
-    });
-    return { rows, players };
+    players.sort(compareRosterPlayers);
+    return { rows, players: players.map(raw => ({
+        id: raw.id, name: raw.name || '', number: String(raw.number ?? raw.num ?? ''),
+        pos: raw.position || raw.pos || '', photoUrl: raw.photoUrl || raw.photo || ''
+    })) };
 }
 
 async function opponentFor(id) {
@@ -140,7 +135,9 @@ export async function runTrackerArrival(boot, mode, loadTracker) {
         commit({ ...final.inputs, ...final.resolved, teamId, gameId, user, players: fresh.players, opponent });
         revealed = true;
         boot.reveal();
-    } catch {
-        if (generation === boot.generation() && location.href === boot.original) fail();
+    } catch (error) {
+        if (generation === boot.generation() && location.href === boot.original) {
+            fail(isTrackerAccessDenied(error) ? 'Tracking unavailable.' : undefined);
+        }
     }
 }

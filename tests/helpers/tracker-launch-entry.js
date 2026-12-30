@@ -57,7 +57,11 @@ const forward = (name) => async (ref) => {
 };
 export const getDocsFromServer = forward('getDocsFromServer');
 export const getCountFromServer = forward('getCountFromServer');
-export const getDocFromServer = forward('getDocFromServer');`;
+export const getDocFromServer = forward('getDocFromServer');
+export const runTransaction = (db, update, options) => {
+    const run = () => sdk.runTransaction(db, update, options);
+    return window.trackerFixtureTransaction ? window.trackerFixtureTransaction(run) : run();
+};`;
             } else if (path === '/js/firebase-images.js') {
                 bytes = 'export const imageStorage = null; export const ensureImageAuth = async () => {}; export const requireImageAuth = ensureImageAuth;';
             } else if (path.endsWith('.html')) {
