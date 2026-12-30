@@ -24,6 +24,9 @@ type Open = {
   emit: (state: LegacyLivePlaysState) => void;
 };
 type Binding = { [key: string]: unknown; auth: { currentUser: PacketSession['sdk'] }; db: unknown };
+type Identity = Pick<NonNullable<PacketSession['sdk']>, 'email' | 'emailVerified'>;
+type Active = { session: PacketSession; identity: Identity };
+type Native = ReturnType<typeof createLegacyLivePlaysNative>;
 type Key = 'user' | 'team' | 'config' | 'game' | 'page' | 'membership';
 type Snapshot = {
   metadata: { fromCache: boolean; hasPendingWrites: boolean };
@@ -75,9 +78,9 @@ export function openLegacyLivePlays(options: Open) {
     queued = false,
     kind: LegacyLivePlaysState['kind'] | undefined;
   let pin: Binding | undefined, tokenStop: (() => void) | undefined, scopeStop: (() => void) | undefined;
-  let native: ReturnType<typeof createLegacyLivePlaysNative> | undefined;
+  let native: Native | undefined, pendingNative: Native | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let activeSession: PacketSession | undefined, cancelWait: (() => void) | undefined;
+  let active: Active | undefined, cancelWait: (() => void) | undefined;
   let browserStop: (() => void) | undefined;
 
   function advance() {
@@ -106,7 +109,7 @@ export function openLegacyLivePlays(options: Open) {
     }
   }
 
-  function detach(targets: readonly Key[]) {
+  function detach(targets: readonly Key[], retirePending = false) {
     // Unlink the whole retiring set before calling external disposers. A disposer
     // can close or reload, and must never make us touch the replacement targets.
     const removed = targets.map((key) => {
@@ -114,10 +117,13 @@ export function openLegacyLivePlays(options: Open) {
       slots.delete(key);
       return slot;
     });
+    const pending = retirePending ? pendingNative : undefined;
+    if (retirePending) pendingNative = undefined;
     for (const slot of removed) {
       slot?.wake?.();
       dispose(slot?.stop);
     }
+    pending?.dispose();
   }
   const currentGeneration = (g: number) => !dead && g === generation;
   function close(notify = false) {
@@ -125,8 +131,8 @@ export function openLegacyLivePlays(options: Open) {
     dead = true;
     advance();
     clearTimeout(timer);
-    activeSession = undefined;
-    detach([...feedKeys, ...keys]);
+    active = undefined;
+    detach([...feedKeys, ...keys], true);
     dispose(tokenStop);
     dispose(scopeStop);
     dispose(browserStop);
@@ -174,20 +180,38 @@ export function openLegacyLivePlays(options: Open) {
   function bound() {
     return !!pin && !!preflightLegacyLivePlays(context());
   }
+  function identityCurrent(session?: PacketSession, identity?: Identity) {
+    if (!bound() || (session && !sessionCurrent(session))) return false;
+    if (identity) {
+      const user = session?.sdk;
+      if (user?.email !== identity.email || user.emailVerified !== identity.emailVerified) return false;
+      if (isNativeRuntime() ? !native?.isCurrent() : !!native) return false;
+    }
+    return true;
+  }
   function targetsExpired(now = Date.now()) {
     return (!!tokenExpiry && now >= tokenExpiry) || (!!admissionExpiry && now >= admissionExpiry);
   }
   function refuse(all = false, failed?: Key) {
     if (dead) return;
+    const previous = generation;
+    if (!all) {
+      try {
+        all = !active || !identityCurrent(active.session, active.identity);
+      } catch {
+        all = true;
+      }
+    }
+    if (!currentGeneration(previous)) return;
     advance();
     const g = generation;
     deadline = admissionExpiry = 0;
     if (all) {
       tokenExpiry = 0;
-      activeSession = undefined;
+      active = undefined;
     }
     arm();
-    detach(all ? [...feedKeys, ...keys] : failed && !feedKeys.some((key) => key === failed) ? [...feedKeys, failed] : feedKeys);
+    detach(all ? [...feedKeys, ...keys] : failed && !feedKeys.some((key) => key === failed) ? [...feedKeys, failed] : feedKeys, true);
     if (currentGeneration(g)) publish('unavailable');
   }
   function arm() {
@@ -210,13 +234,13 @@ export function openLegacyLivePlays(options: Open) {
     advance();
     const g = generation;
     if (all) {
-      activeSession = undefined;
+      active = undefined;
       tokenExpiry = 0;
     }
     if (all || authority) admissionExpiry = 0;
     if (reset || !deadline) deadline = Date.now() + 10_000;
     arm();
-    if (all || authority) detach(all ? [...feedKeys, ...keys] : feedKeys);
+    detach(all ? [...feedKeys, ...keys] : authority ? feedKeys : [], true);
     if (!currentGeneration(g)) return;
     publish('loading');
     if (!currentGeneration(g) || kind !== 'loading' || queued) return;
@@ -227,20 +251,19 @@ export function openLegacyLivePlays(options: Open) {
     });
   }
 
-  function trusted(session: PacketSession | undefined) {
+  function trusted(session?: PacketSession, identity?: Identity) {
     return (
       foreground() &&
       (!deadline || Date.now() < deadline) &&
       !targetsExpired() &&
-      bound() &&
-      (!session || sessionCurrent(session))
+      identityCurrent(session, identity)
     );
   }
   function deliveryCurrent() {
     const g = generation;
     if (!scoped() || g !== generation) return false;
     try {
-      if (trusted(activeSession) && (!native || native.isCurrent()) && !dead && g === generation) return true;
+      if (trusted(active?.session, active?.identity) && !dead && g === generation) return true;
     } catch {
       /* Retire on an unverifiable current delivery. */
     }
@@ -297,12 +320,9 @@ export function openLegacyLivePlays(options: Open) {
   async function reconcile(g: number) {
     let session: PacketSession | undefined;
     let sampling = false;
-    let identity: Pick<NonNullable<PacketSession['sdk']>, 'email' | 'emailVerified'> | undefined;
     const live = () => !dead && g === generation && scoped() && g === generation;
     const check = () => {
-      const user = session?.sdk;
-      const matches = !identity || (identity.email === user?.email && identity.emailVerified === user?.emailVerified);
-      if (!live() || !trusted(session) || !matches || (identity && isNativeRuntime() && !native?.isCurrent()) || !live()) throw Error();
+      if (!live() || !trusted(active?.session, active?.identity) || (session && !sessionCurrent(session)) || !live()) throw Error();
     };
     const current = () => {
       try {
@@ -372,11 +392,14 @@ export function openLegacyLivePlays(options: Open) {
         let first = true,
           listening = true;
         const initial = pin.auth.currentUser;
+        const initialEmail = initial?.email,
+          initialVerified = initial?.emailVerified;
         const stop = onIdTokenChanged(
           pin.auth,
           (user: unknown) => {
             if (dead || !listening) return;
-            const echo = first && initial === user;
+            const echo = first && initial === user &&
+              initial?.email === initialEmail && initial?.emailVerified === initialVerified;
             first = false;
             if (!echo) refresh(false, true);
           },
@@ -398,37 +421,41 @@ export function openLegacyLivePlays(options: Open) {
           };
       }
       check();
+      sampling = true;
       session = options.capturePacketSession(scope.uid);
       check();
       if (isNativeRuntime() && !native?.isCurrent()) {
-        native?.dispose();
+        const previous = native;
+        native = undefined;
+        previous?.dispose();
         check();
         const bridge = createLegacyLivePlaysNative();
-        native = bridge;
+        pendingNative = bridge;
         let registered = false;
         if (
           !(await step(() =>
             bridge
               .subscribe(
                 () => refresh(false, true),
-                () => native === bridge && (registered ? scoped() : current())
+                () => (registered ? native === bridge && scoped() : pendingNative === bridge && current())
               )
               .then((ok) => {
-                registered = ok && current();
-                return registered;
+                if (!ok || pendingNative !== bridge || !current()) return false;
+                pendingNative = undefined;
+                native = bridge;
+                registered = true;
+                return true;
               })
           ))
         )
           throw Error();
       }
-      sampling = true;
       const first = await sample();
       check();
       sampling = false;
-      activeSession = session;
+      active = { session, identity: first };
       tokenExpiry = first.expires;
       arm();
-      identity = first;
       const owner = preflightLegacyLivePlays(context(first));
       check();
       if (!owner) throw Error();
@@ -487,13 +514,7 @@ export function openLegacyLivePlays(options: Open) {
       publish('evidence', evidence);
     } catch {
       if (live()) {
-        let retain = false;
-        try {
-          retain = !sampling && !!identity && trusted(session) && (!native || native.isCurrent());
-        } catch {
-          /* Uncertain identity means no retained data targets. */
-        }
-        if (live()) refuse(!retain);
+        refuse(sampling || !foreground() || targetsExpired() || !active);
       }
     }
   }

@@ -56,6 +56,7 @@ it('refuses unpaired bindings before touching identity and cannot restart after 
 async function harness(run: (h: ReturnType<typeof controls>) => Promise<void>) {
   const sdk = await import('@legacy/vendor/firebase-firestore.js');
   const f = fixture();
+  f.data.game.date = Date.now();
   await f.auth.authStateReady();
   const authSdk = await import('@legacy/vendor/firebase-auth.js');
   const realOps = { get: sdk.getDocFromServer, listen: sdk.onSnapshot, page: sdk.getDocsFromServer };
@@ -70,7 +71,7 @@ async function harness(run: (h: ReturnType<typeof controls>) => Promise<void>) {
     const latest = () => states.at(-1);
     const uid = f.context.scope.uid;
     const token = () => ({ expirationTime: new Date(Date.now() + 60_000).toISOString(), claims: { sub: uid, email_verified: false } });
-    const user = { uid, email: null, emailVerified: false, getIdTokenResult: vi.fn(async () => token()) };
+    const user = { uid, email: null as string | null, emailVerified: false, getIdTokenResult: vi.fn(async () => token()) };
     vi.spyOn(authSdk, 'getIdTokenResult').mockImplementation((current, force) => current.getIdTokenResult(force));
     f.auth.currentUser = user;
     let notifyToken = (_value: unknown) => {};
@@ -408,6 +409,137 @@ it('reopens on the first reconfirmed authority snapshot after a timeout', async 
     expect(h.observers.size).toBe(6);
   });
 });
+
+it.each(['email', 'emailVerified'] as const)('withdraws on an identical snapshot after in-place %s drift', async field => {
+  await harness(async h => {
+    await h.check({ kind: 'evidence' });
+    if (field === 'email') h.user.email = 'changed@example.invalid';
+    else h.user.emailVerified = true;
+    h.send('game');
+    expect(h.latest()?.kind).toBe('unavailable');
+    expect(h.observers.size).toBe(0);
+    h.user.email = null;
+    h.user.emailVerified = false;
+    h.notifyToken();
+    await h.check({ kind: 'evidence' });
+  });
+});
+
+it.each(['read success', 'read rejection', 'deadline', 'listener error'] as const)(
+  'retires all watches when identity drifts before %s', async boundary => {
+    await harness(async h => {
+      await h.check({ kind: 'evidence' });
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      let settle!: () => void;
+      if (boundary !== 'listener error') {
+        const original = h.docGet.getMockImplementation()!;
+        h.docGet.mockImplementationOnce(target => new Promise((resolve, reject) => {
+          settle = () => boundary === 'read rejection' ? reject(Error('test get rejection')) : resolve(original(target));
+        }));
+        h.page(h.f.feed([h.f.row('refresh')]));
+        h.send('page');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(settle).toBeTypeOf('function');
+        expect(h.observers.size).toBe(6);
+      }
+      if (boundary.startsWith('read')) {
+        h.user.email = 'changed@example.invalid';
+        settle();
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        h.f.auth.currentUser = { ...h.user };
+        if (boundary === 'deadline') await vi.advanceTimersByTimeAsync(10_001);
+        else h.observers.get('membership')!.fail();
+      }
+      expect(h.latest()?.kind).toBe('unavailable');
+      expect(h.observers.size).toBe(0);
+      h.f.auth.currentUser = h.user;
+      h.user.email = null;
+      h.notifyToken();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.latest()?.kind).toBe('evidence');
+      expect(h.observers.size).toBe(6);
+      if (boundary === 'deadline') {
+        const count = h.docGet.mock.calls.length;
+        settle();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.docGet.mock.calls).toHaveLength(count);
+        expect(h.latest()?.kind).toBe('evidence');
+      }
+    });
+  }
+);
+
+it.each(['deadline', 'offline', 'hidden', 'reload', 'registration rejection'] as const)(
+  'retires a partial native registration on %s without touching recovery or unrelated handles', async boundary => {
+    await harness(async h => {
+      await h.check({ kind: 'evidence' });
+      const device = nativeFixture();
+      Object.assign(device.host, { location: { protocol: 'https:', hostname: 'localhost' } });
+      device.bridge();
+      device.currentUser = { user: { ...nativeUser, uid: h.user.uid, emailVerified: false, email: null } };
+      device.claims = { expirationTime: Date.now() + 60_000, claims: { sub: h.user.uid, email_verified: false } };
+      const send = device.cap.nativeCallback.bind(device.cap);
+      const unrelated = send('App', 'addListener', { eventName: 'appStateChange' }, () => {});
+      let held = false;
+      let finish!: () => void;
+      let late: string | undefined;
+      device.cap.nativeCallback = (...args: Parameters<typeof send>) => {
+        if (!held && args[1] === 'addListener' && args[2].eventName === 'authStateChange') {
+          held = true;
+          if (boundary !== 'registration rejection') late = send(...args);
+          return new Promise((resolve, reject) => {
+            finish = () => boundary === 'registration rejection' ? reject(Error('test registration rejection')) : resolve(late);
+          });
+        }
+        return send(...args);
+      };
+      const removed = (id: string) => device.calls.filter(call => call.methodName === 'removeListener' && call.options.callbackId === id);
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      h.reader.reload();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finish).toBeTypeOf('function');
+      const acquired = [...device.owned.keys()].find(id => id !== unrelated && id !== late)!;
+      expect(acquired).toBeDefined();
+      if (boundary === 'deadline') await vi.advanceTimersByTimeAsync(10_001);
+      else if (boundary === 'reload') h.reader.reload();
+      else if (boundary === 'offline') {
+        h.network.onLine = false;
+        h.browser.dispatchEvent(new Event('offline'));
+      } else if (boundary === 'hidden') {
+        h.document.visibilityState = 'hidden';
+        h.document.dispatchEvent(new Event('visibilitychange'));
+      } else {
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(removed(acquired)).toHaveLength(1);
+      expect(device.owned.has(unrelated)).toBe(true);
+      if (boundary !== 'reload') {
+        expect(h.latest()?.kind).toBe('unavailable');
+        expect(h.observers.size).toBe(0);
+        h.network.onLine = true;
+        h.document.visibilityState = 'visible';
+        h.reader.reload();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.latest()?.kind).toBe('evidence');
+      expect(device.owned.size).toBe(late ? 5 : 4);
+      if (late) {
+        const states = h.states.length;
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(removed(late)).toHaveLength(1);
+        expect(h.states).toHaveLength(states);
+      }
+      expect(device.owned.size).toBe(4);
+      h.reader.close();
+      expect([...device.owned.keys()]).toEqual([unrelated]);
+      expect(removed(acquired)).toHaveLength(1);
+      if (late) expect(removed(late)).toHaveLength(1);
+    });
+  }
+);
 
 it.each(['android', 'ios'] as const)('requires native %s bridge identity and resamples on activity change', async platform => {
   await harness(async h => {
