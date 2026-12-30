@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import type { LucideIcon } from 'lucide-react';
 import {
@@ -47,13 +47,19 @@ import {
   createStatTrackerConfigDraft,
   createStatTrackerConfigDraftFromPreset,
   getStatTrackerConfigPresetCatalog,
+  patchStatColumn,
+  removeStatColumn,
   validateStatTrackerConfigDraft,
   type StatTrackerConfigDraft
 } from '../../lib/statTrackerConfigEditor';
+import { PLAYER_STAT_CONFIG_ERROR } from '../../lib/adapters/legacyStatConfig';
 import type { AuthState } from '../../lib/types';
 import { InviteResultCard } from '../parent-tools/shared';
 
-export function MoreTab({ model, auth, staffPermissionsLoading, staffPermissionsError, sponsorsLoading, sponsorsError, onTeamDetailRefresh }: { model: TeamDetailModel; auth: AuthState; staffPermissionsLoading: boolean; staffPermissionsError: string; sponsorsLoading: boolean; sponsorsError: string; onTeamDetailRefresh: () => Promise<void> }) {
+export type ConfigRefresh = { savedConfigId: string; current: () => boolean; retire: () => void };
+type RefreshTeam = (save?: ConfigRefresh) => Promise<void>;
+
+export function MoreTab({ model, auth, staffPermissionsLoading, staffPermissionsError, sponsorsLoading, sponsorsError, onTeamDetailRefresh, reloadVersion }: { reloadVersion?: number; model: TeamDetailModel; auth: AuthState; staffPermissionsLoading: boolean; staffPermissionsError: string; sponsorsLoading: boolean; sponsorsError: string; onTeamDetailRefresh: RefreshTeam }) {
   const statTrackerConfigs = model.statTrackerConfigs || [];
   const orphanedConfigAssignments = model.canManageTeam
     ? model.upcomingEvents.filter((event) => event.type === 'game' && event.statTrackerConfigId && !event.statTrackerConfigExists)
@@ -61,7 +67,7 @@ export function MoreTab({ model, auth, staffPermissionsLoading, staffPermissions
 
   return (
     <div className="space-y-4">
-      {model.canManageTeam ? <StatTrackerConfigsCard teamId={model.team.id} auth={auth} configs={statTrackerConfigs} orphanedAssignments={orphanedConfigAssignments} onSaved={onTeamDetailRefresh} /> : null}
+      {model.canManageTeam ? <StatTrackerConfigsCard key={JSON.stringify([model.team.id, auth.user?.uid, reloadVersion])} teamId={model.team.id} auth={auth} configs={statTrackerConfigs} orphanedAssignments={orphanedConfigAssignments} onSaved={onTeamDetailRefresh} /> : null}
       {model.canManageTeam && !model.staffPermissions && staffPermissionsLoading ? (
         <section className="app-card p-4">
           <div className="flex items-center gap-3 text-sm font-semibold text-gray-600">
@@ -144,51 +150,54 @@ function StatTrackerConfigsCard({
   auth: AuthState;
   configs: TeamDetailModel['statTrackerConfigs'];
   orphanedAssignments: TeamDetailModel['upcomingEvents'];
-  onSaved: () => Promise<void>;
+  onSaved: RefreshTeam;
 }) {
   const safeConfigs = configs || [];
   const presetCatalog = getStatTrackerConfigPresetCatalog();
   const [editingConfigId, setEditingConfigId] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState('blank');
-  const [draft, setDraft] = useState<StatTrackerConfigDraft | null>(null);
+  const [draft, replaceDraft] = useState<StatTrackerConfigDraft | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<{ success: boolean; message: string } | null>(null);
+
+  const revision = useRef(0);
+  const pending = useRef(false);
+  useLayoutEffect(() => () => { revision.current++; }, []);
+
+  function setDraft(next: Parameters<typeof replaceDraft>[0]) {
+    revision.current++;
+    pending.current = false;
+    setSubmitting(false);
+    setStatus(null);
+    replaceDraft(next);
+  }
 
   function openCreateForm() {
     setEditingConfigId('');
     setSelectedPresetId('blank');
     setDraft(createEmptyStatTrackerConfigDraft());
-    setStatus(null);
   }
 
   function openEditForm(config: TeamDetailModel['statTrackerConfigs'][number]) {
-    const nextDraft = createStatTrackerConfigDraft({
-      id: config.id,
-      name: config.name,
-      baseType: config.baseType,
-      columns: config.columns,
-      statDefinitions: config.statDefinitions
-    });
+    const nextDraft = createStatTrackerConfigDraft(config);
+    if (config.invalidSource || nextDraft.invalidSource) {
+      revision.current++;
+      setStatus({ success: false, message: PLAYER_STAT_CONFIG_ERROR });
+      return;
+    }
     setEditingConfigId(config.id);
     setSelectedPresetId('blank');
     setDraft(nextDraft);
-    setStatus(null);
   }
 
-  function closeEditor(options: { keepStatus?: boolean } = {}) {
+  function closeEditor() {
     setEditingConfigId('');
     setSelectedPresetId('blank');
     setDraft(null);
-    if (!options.keepStatus) {
-      setStatus(null);
-    }
   }
 
   function updateColumn(columnUiId: string, patch: { key?: string; label?: string }) {
-    setDraft((currentDraft) => currentDraft ? {
-      ...currentDraft,
-      columns: currentDraft.columns.map((column) => column.uiId === columnUiId ? { ...column, ...patch } : column)
-    } : currentDraft);
+    setDraft(current => current ? patchStatColumn(current, columnUiId, patch) : current);
   }
 
   function moveColumn(columnUiId: string, direction: -1 | 1) {
@@ -205,7 +214,7 @@ function StatTrackerConfigsCard({
   }
 
   async function saveDraft() {
-    if (!draft || submitting) return;
+    if (!draft || pending.current || submitting) return;
 
     const validation = validateStatTrackerConfigDraft(draft);
     if (!validation.valid) {
@@ -214,21 +223,35 @@ function StatTrackerConfigsCard({
     }
 
     const payload = buildStatTrackerConfigPayload(draft);
+    const attempt = ++revision.current;
+    pending.current = true;
     setSubmitting(true);
     setStatus(null);
+    let savedConfigId = editingConfigId;
     try {
       if (editingConfigId) {
         await updateStatTrackerConfigForApp(teamId, editingConfigId, auth.user || null, payload);
       } else {
-        await createStatTrackerConfigForApp(teamId, auth.user || null, payload);
+        savedConfigId = await createStatTrackerConfigForApp(teamId, auth.user || null, payload);
       }
-      await onSaved();
-      setStatus({ success: true, message: editingConfigId ? 'Stat config saved.' : 'Stat config created.' });
-      closeEditor({ keepStatus: true });
     } catch (error: any) {
-      setStatus({ success: false, message: error?.message || 'Unable to save this stat config.' });
-    } finally {
+      if (revision.current !== attempt) return;
+      pending.current = false;
       setSubmitting(false);
+      setStatus({ success: false, message: error?.message || 'Unable to save this stat config.' });
+      return;
+    }
+    if (revision.current !== attempt) return;
+    // The write is committed. Retire the editor now, even if reloading fails.
+    closeEditor();
+    const ticket = revision.current;
+    const current = () => revision.current === ticket;
+    try {
+      if (!savedConfigId) throw new Error('Missing config ID');
+      await onSaved({ savedConfigId, current, retire: () => { if (current()) revision.current++; } });
+      if (current()) setStatus({ success: true, message: editingConfigId ? 'Stat config saved.' : 'Stat config created.' });
+    } catch {
+      if (current()) setStatus({ success: false, message: 'Config saved. Reload to refresh the list.' });
     }
   }
 
@@ -263,7 +286,7 @@ function StatTrackerConfigsCard({
               <input
                 type="text"
                 value={draft.name}
-                onChange={(event) => setDraft((currentDraft) => currentDraft ? { ...currentDraft, name: event.target.value } : currentDraft)}
+                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
                 className="mt-2 min-h-10 w-full rounded-xl border border-primary-200 bg-white px-3 text-sm font-semibold text-gray-950 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
                 placeholder="Basketball Standard"
                 disabled={submitting}
@@ -273,7 +296,7 @@ function StatTrackerConfigsCard({
               <span className="text-[11px] font-black uppercase tracking-[0.04em] text-primary-700">Base sport</span>
               <select
                 value={draft.baseType}
-                onChange={(event) => setDraft((currentDraft) => currentDraft ? { ...currentDraft, baseType: event.target.value } : currentDraft)}
+                onChange={(event) => setDraft({ ...draft, baseType: event.target.value })}
                 className="mt-2 min-h-10 w-full rounded-xl border border-primary-200 bg-white px-3 text-sm font-semibold text-gray-950 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
                 disabled={submitting}
               >
@@ -314,11 +337,13 @@ function StatTrackerConfigsCard({
             <div className="mt-3 space-y-2">
               {draft.columns.length ? draft.columns.map((column, index) => (
                 <div key={column.uiId} className="rounded-xl border border-gray-200 bg-gray-50 p-3">
+                  {column.definition.formula ? <p id={column.uiId} className="text-xs font-semibold text-gray-600">Column changes keep the original formula.</p> : null}
                   <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
                     <label className="block">
                       <span className="text-[11px] font-black uppercase tracking-[0.04em] text-gray-500">Label</span>
                       <input
                         type="text"
+                        aria-describedby={column.definition.formula ? column.uiId : undefined}
                         value={column.label}
                         onChange={(event) => updateColumn(column.uiId, { label: event.target.value })}
                         className="mt-1 min-h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-950 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
@@ -330,6 +355,7 @@ function StatTrackerConfigsCard({
                       <span className="text-[11px] font-black uppercase tracking-[0.04em] text-gray-500">Key</span>
                       <input
                         type="text"
+                        aria-describedby={column.definition.formula ? column.uiId : undefined}
                         value={column.key}
                         onChange={(event) => updateColumn(column.uiId, { key: event.target.value })}
                         className="mt-1 min-h-10 w-full rounded-xl border border-gray-200 bg-white px-3 text-sm font-semibold text-gray-950 outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-100"
@@ -340,7 +366,7 @@ function StatTrackerConfigsCard({
                     <div className="flex gap-2">
                       <button type="button" className="secondary-button !min-h-10 px-3 text-xs" onClick={() => moveColumn(column.uiId, -1)} disabled={submitting || index === 0}>Up</button>
                       <button type="button" className="secondary-button !min-h-10 px-3 text-xs" onClick={() => moveColumn(column.uiId, 1)} disabled={submitting || index === draft.columns.length - 1}>Down</button>
-                      <button type="button" className="secondary-button !min-h-10 px-3 text-xs !border-rose-200 !bg-rose-50 !text-rose-700" onClick={() => setDraft((currentDraft) => currentDraft ? { ...currentDraft, columns: currentDraft.columns.filter((entry) => entry.uiId !== column.uiId) } : currentDraft)} disabled={submitting}>Remove</button>
+                      <button type="button" className="secondary-button !min-h-10 px-3 text-xs !border-rose-200 !bg-rose-50 !text-rose-700" onClick={() => setDraft(current => current ? removeStatColumn(current, column.uiId) : current)} disabled={submitting}>Remove</button>
                     </div>
                   </div>
                 </div>
