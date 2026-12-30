@@ -200,7 +200,10 @@ async function run() {
       { teamId: 'other' }, { opponentTeamId: sibling.id }, { isSharedGame: true }, { trackingEngine: 'diamond-v2' },
       { trackingEngine: ' standard' }, { homeScore: 0 }, { homeScore: '0', awayScore: 0 },
       { status: false }, { liveLineup: { onCourt: ['a'], bench: [42] } }, { liveBaseballState: {} }, { scoreOrientation: 'team-opponent' }, { statTrackerConfigId: 'missing' },
-      { liveResetAt: new Date(1000).toISOString() }, { liveResetEventId: 'no-proof' }]) {
+      { liveResetAt: new Date(1000).toISOString() }, { liveResetEventId: 'no-proof' },
+      { liveLineup: { onCourt: ['a'], bench: ['a'] } },
+      { liveStartedAt: Timestamp.fromMillis(Date.now() + 600000) },
+      { trackingStartedAt: Date.now() + 600000 }]) {
       await game.set({ ...base, ...patch });
       await unchanged(() => deny(owner.call(), 'failed-precondition'));
     }
@@ -267,6 +270,22 @@ async function run() {
     await erase(log);
 
     const eventRef = game.collection('liveEvents');
+    await game.set({ ...base, sport: 'basketball' });
+    const undo = await create(eventRef.doc('sport-evidence'), {
+      type: 'undo', description: 'Undo', createdAt: old, period: 'Set 1', gameClockMs: 0,
+      sport: 'volleyball', servingTeam: 'away', homeScore: 0, awayScore: 0
+    });
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await game.set({ ...base, sport: 'volleyball' });
+    await unchanged(() => ready(owner));
+    await erase(undo);
+    const claimedReset = 'occupied-reset-id';
+    await game.set({ ...base, liveResetAt: old - 1, liveResetEventId: claimedReset });
+    const occupied = await create(eventRef.doc(claimedReset), sparse);
+    await unchanged(() => deny(owner.call(), 'failed-precondition'));
+    await erase(occupied);
+    await unchanged(() => empty(owner));
+    await game.set({ ...base, sport: 'volleyball' });
     const { applyVolleyballServeOutcome } = await import('../../js/live-scorekeeping-volleyball.js');
     const point = await create(eventRef.doc('point'), { ...applyVolleyballServeOutcome({}, 'ace'),
       type: 'volleyball', createdAt: old, gameClockMs: 0 });

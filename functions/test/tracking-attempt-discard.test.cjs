@@ -34,7 +34,7 @@ const { resolveGame, resolveHistory, resolvePeriods } = require('../tracking-att
 
 const ids = { id: 'game', gameId: 'game', teamId: 'team' };
 const fixture = { date: 1000 };
-const resolve = (game, team, catalog) => resolveGame({ ...fixture, ...game }, team || {}, ids, catalog || []);
+const resolve = (game, team, catalog) => resolveGame({ ...fixture, ...game }, team || {}, ids, catalog || [], [11, 0]);
 const doc = (id, data) => ({ id, data });
 
 test('T5: Classic labels and ordered config resolution match the live tracker, with sportless Hub fallback', async () => {
@@ -450,4 +450,142 @@ test('volleyball broadcasts match the producer for both servers, current and ret
       [{ id: 'unsupported', created: [1, 0], data: { ...ace, type, createdAt: 1000, gameClockMs: 0 } }], [], [11, 0]),
     { code: 'failed-precondition' });
   }
+});
+
+const refusal = { code: 'failed-precondition' };
+const evidenceTime = [11, 0];
+const liveRow = (data, id = 'play', created = [3, 0]) => ({
+  id, created, data: { createdAt: 3000, ...data }
+});
+const inspectClassic = (game, rows, mutable = []) =>
+  resolveHistory(game, resolve(game), rows, mutable, evidenceTime);
+
+test('T3: lineup identity is unique across saved and broadcast lists', () => {
+  const clock = { period: 'Q1', gameClockMs: 0, homeScore: 0, awayScore: 0 };
+  const valid = { onCourt: ['a'], bench: [{ playerId: 'b' }] };
+  for (const type of ['lineup', 'reset', 'substitution']) {
+    const play = { ...clock, type, ...valid };
+    assert.equal(inspectClassic({}, [liveRow(play)]).activity, type !== 'reset');
+    for (const lists of [
+      { onCourt: ['a', { id: 'a' }] }, { bench: ['b', { playerId: 'b' }] },
+      { bench: [{ id: 'a', playerId: 'a' }] }, { bench: [{ id: 'b', playerId: 'a' }] },
+      { bench: ['bad/id'] }
+    ]) assert.throws(() => inspectClassic({}, [liveRow({ ...play, ...lists })]), refusal);
+  }
+  for (const liveLineup of [
+    { onCourt: ['a', 'a'], bench: [] }, { onCourt: [], bench: ['b', 'b'] },
+    { onCourt: ['a'], bench: ['a'] }
+  ]) assert.throws(() => resolve({ liveLineup }), refusal);
+});
+
+test('T3: producer goals, sparse and broadcast stats, Hub previous scores and shared sport fields', async () => {
+  const { applyGoalSportScore, buildGoalSportEvent } = await import('../../js/live-scorekeeping-goal-sports.js');
+  const { createBaseballLiveState } = await import('../../js/live-scorekeeping-baseball.js');
+  for (const liveResetAt of [undefined, 5000]) {
+    const game = { sport: 'soccer', liveResetAt };
+    const check = (play) => inspectClassic(game, [liveRow(play)]).activity;
+    const valid = (play) => assert.equal(check(play), liveResetAt === undefined);
+    const invalid = (play) => assert.throws(() => check(play), refusal);
+    for (const teamSide of ['home', 'away']) for (const n of [0, 1, 7, 12]) {
+      for (const player of [null, { id: 'scorer', name: 'Player' }]) {
+        const goal = buildGoalSportEvent({ ...applyGoalSportScore({ homeScore: n, awayScore: n }, teamSide), teamSide, player });
+        valid(goal);
+        for (const change of [{ value: 'bad' }, { value: -1 }, { teamSide: 'bad' },
+          { isOpponent: !goal.isOpponent }, { [teamSide + 'Score']: 0 }, { statKey: {} }, { playerId: [] }]) {
+          invalid({ ...goal, ...change });
+        }
+      }
+    }
+    const sparse = { type: 'stat', stat: 'Foul', value: -1, period: 'H1', playerId: 'p' };
+    valid(sparse);
+    for (const playerId of [undefined, [], {}, 'bad/id']) invalid({ ...sparse, isOpponent: true, playerId });
+    valid({ type: 'stat', statKey: 'foul', value: -1, isOpponent: true });
+    invalid({ type: 'stat', statKey: 'foul', value: 1, isOpponent: true, playerId: {} });
+    const hub = { type: 'score_update', homeScore: 1, awayScore: 0 };
+    valid(hub);
+    valid({ ...hub, previousHomeScore: null, previousAwayScore: 0 });
+    for (const previous of ['bad', -1, 1.5, {}, []]) {
+      for (const field of ['previousHomeScore', 'previousAwayScore']) invalid({ ...hub, [field]: previous });
+    }
+    const clock = { homeScore: 0, awayScore: 0, period: 'H1', gameClockMs: 0 };
+    for (const type of ['clock_start', 'clock_pause', 'clock_sync', 'period_change', 'reset', 'undo']) {
+      const play = { ...clock, type, description: type };
+      assert.equal(check({ ...play, baseballState: null }), type !== 'reset' && !liveResetAt);
+      invalid({ ...play, baseballState: createBaseballLiveState() });
+      invalid({ ...play, sport: 'football' });
+      invalid({ ...play, footballState: {} });
+    }
+    const vUndo = { ...clock, type: 'undo', sport: 'volleyball', servingTeam: 'away', description: 'Undo' };
+    assert.equal(inspectClassic({ ...game, sport: 'volleyball' }, [liveRow(vUndo)]).activity, !liveResetAt);
+    if (!liveResetAt) invalid(vUndo);
+    else valid(vUndo);
+    invalid({ ...vUndo, servingTeam: {} });
+  }
+  const projected = { type: 'goal', text: 'Goal', timestamp: 3000, playerId: null, statKey: 'goals', value: 1 };
+  const check = (data) => inspectClassic({}, [], [{ book: 'events', id: 'finish-log-000001', data }]).activity;
+  assert.equal(check(projected), true);
+  for (const patch of [{ statKey: null }, { value: null }, { value: -1 }]) {
+    assert.throws(() => check({ ...projected, ...patch }), refusal);
+  }
+});
+
+test('T3: participation evidence agrees in both stat books', () => {
+  for (const book of ['aggregatedStats', 'privatePlayerStats']) {
+    const check = (data) => inspectClassic({}, [], [{ book, id: 'p', data }]).activity;
+    for (const data of [{ participated: true, participationStatus: 'appeared' },
+      { participated: false, didNotPlay: true, participationStatus: 'did-not-appear' },
+      { participationStatus: 'appeared' }, { stats: {} }]) assert.equal(check(data), true);
+    for (const data of [{ participated: true, didNotPlay: true },
+      { participated: true, participationStatus: 'did-not-appear' }, { participationStatus: 'invalid' },
+      { participated: false, participationStatus: 'appeared' }, { didNotPlay: true, participationStatus: 'appeared', stats: {} }]) {
+      assert.throws(() => check(data), refusal);
+    }
+  }
+});
+
+test('T3: both tracker start stamps are bounded by the game snapshot read time', () => {
+  const at = (ms) => ({ seconds: Math.floor(ms / 1000), nanoseconds: (ms % 1000) * 1e6, toMillis: () => ms });
+  for (const field of ['liveStartedAt', 'trackingStartedAt']) {
+    const check = (value) => resolveGame({ ...fixture, [field]: value }, {}, ids, [], evidenceTime).activity;
+    for (const v of [undefined, null]) assert.equal(check(v), false);
+    for (const v of [3000, at(3000), at(11000)]) assert.equal(check(v), true);
+    for (const v of [12000, at(12000), at(11001)]) assert.throws(() => check(v), refusal);
+  }
+});
+
+test('T3b: generated timelines distinguish markerless epochs, ties, gaps and overlaps', async () => {
+  const { liveStatsMetadata } = await import('../../js/live-aggregate-stats.js');
+  const { buildLiveResetEvent } = await import('../../js/live-tracker-reset.js');
+  const play = (id, time, created, epoch) => liveRow({
+    type: 'stat', stat: 'Foul', value: 1, playerId: 'p', period: 'Q1', createdAt: time,
+    ...(epoch === undefined ? {} : liveStatsMetadata(epoch ? { liveResetAt: epoch } : {}))
+  }, id, [created / 1000 | 0, (created % 1000) * 1e6]);
+  const game = { liveResetAt: 9000, liveResetEventId: 'b' };
+  // Ordered baseline and all delivery permutations of the same evidence with
+  // optional untagged rows. Missing tags do not resolve a known contradiction.
+  for (const a of [0, 1000, 2000, 2500]) for (const b of [0, 1000, 2000, 2500]) {
+    for (const firstTime of [1800, 2200, 3000]) for (const t of [3000, 3500, 4000]) for (const created of [900, 1500, 2300, 2800]) {
+      for (const gap of [[], [play('legacy', 2800, 2800)]]) {
+        const first = play('x', firstTime, created, a);
+        const second = play('y', t, t, b);
+        const ordered = [first, ...gap, second].sort((x, y) => x.data.createdAt - y.data.createdAt);
+        const prove = (rows) => {
+          if (a >= firstTime || b < a || (b > a && Math.max(firstTime, created) >= b)) {
+            assert.throws(() => inspectClassic(game, rows), refusal);
+          } else {
+            assert.deepEqual(inspectClassic(game, rows), { activity: false, priorEpoch: 'id:b' });
+          }
+        };
+        prove(ordered);
+        prove([...ordered].reverse());
+        prove([second, first, ...gap]);
+      }
+    }
+  }
+  const a = { liveResetAt: 5000, liveResetEventId: 'a' };
+  const early = liveRow({ ...buildLiveResetEvent({}), createdAt: 4000 }, 'a', [4, 0]);
+  const claimsA = play('x', 3000, 3000);
+  Object.assign(claimsA.data, liveStatsMetadata(a));
+  assert.throws(() => inspectClassic(a, [claimsA, early]), refusal);
+  for (const time of [3000, 6000]) assert.throws(() => inspectClassic(a, [play('a', time, time)]), refusal);
 });

@@ -120,7 +120,7 @@ function createTrackingAttemptReader({ getAuth, firestore, documentId, assertSen
       const game = readDoc(await tx.get(firestore.doc(path)), path, true);
       requireEvidence(game.data);
       const catalog = (await scan(tx, firestore, teamPath + '/statTrackerConfigs', documentId, 200, true)).rows;
-      const state = resolveGame(game.data, grants[0].data, { id: gameId, gameId, teamId }, catalog);
+      const state = resolveGame(game.data, grants[0].data, { id: gameId, gameId, teamId }, catalog, game.readVersion);
       const mutable = [];
       for (const book of ['events', 'aggregatedStats', 'privatePlayerStats']) {
         mutable.push(...(await scan(tx, firestore, path + '/' + book, documentId, 450 - mutable.length)).rows);

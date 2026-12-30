@@ -131,14 +131,31 @@ function opponentActivity(book) {
   return activity;
 }
 
+// Persisted lists use IDs; older broadcasts may also carry player objects.
+function validLineupLists(lists, getId) {
+  const seen = new Set();
+  return lists.every((list) => Array.isArray(list) && list.every((player) => {
+    const id = getId(player);
+    if (!validId(id) || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  }));
+}
+
+function broadcastLineupId(player) {
+  if (!plain(player)) return player;
+  const id = player.id ?? player.playerId;
+  if (!optional(player.id, (v) => v === id) || !optional(player.playerId, (v) => v === id)) return null;
+  return id;
+}
+
 function lineupActivity(lineup) {
   if (lineup == null) return false;
-  const playerIds = (v) => Array.isArray(v) && v.every(validId);
-  requireEvidence(plain(lineup) && playerIds(lineup.onCourt) && playerIds(lineup.bench));
+  requireEvidence(plain(lineup) && validLineupLists([lineup.onCourt, lineup.bench], (id) => id));
   return lineup.onCourt.length > 0;
 }
 
-function resolveGame(game, team, ids, configs) {
+function resolveGame(game, team, ids, configs, readVersion) {
   const { hasFinalMarker, canceled, deleted } = getGameNotificationLifecycle(game);
   requireEvidence(!hasFinalMarker && !canceled && !deleted &&
     (!Object.hasOwn(game, 'type') || game.type === 'game') &&
@@ -161,7 +178,8 @@ function resolveGame(game, team, ids, configs) {
     !any(game, 'liveClockMs gameClockMs', (v) => !optional(v, clock)) &&
     !any(game, 'liveHasData liveClockRunning', (v) => !optional(v, bool)) &&
     !any(game, 'period currentPeriod liveClockPeriod', (v) => !optional(v, label)) &&
-    !any(game, 'liveStartedAt trackingStartedAt', (v) => !optional(v, positiveTime)) &&
+    !any(game, 'liveStartedAt trackingStartedAt', (v) => !optional(v,
+      (stamp) => positiveTime(stamp) && millis(stamp) <= versionMs(readVersion))) &&
     optional(game.scoreStreamSessionId, str));
   const resolved = resolvePeriods(game, team, configs);
   const counters = opponentActivity(game.opponentStats);
@@ -189,6 +207,20 @@ function tags(data) {
 // the volleyball outcome. Older events may omit the type entirely.
 const mutableEventTypes = new Set(keys('game_log stat foul goal note sub substitution volleyball'));
 
+function validGoalStat(d) {
+  return d.statKey === 'goals' && d.value === 1 &&
+    optional(d.playerId, validId) && optional(d.isOpponent, bool);
+}
+
+function validParticipation(d) {
+  const status = d.participationStatus;
+  if (!optional(d.participated, bool) || !optional(d.didNotPlay, bool) ||
+      !optional(status, (v) => v === 'appeared' || v === 'did-not-appear')) return false;
+  const appeared = d.participated === true || status === 'appeared';
+  const didNotAppear = d.participated === false || status === 'did-not-appear' || d.didNotPlay === true;
+  return !(appeared && didNotAppear);
+}
+
 function validateMutable(row, state, limit) {
   const { data: d, id } = row;
   if (row.book === 'events') {
@@ -197,11 +229,11 @@ function validateMutable(row, state, limit) {
       optional(d.period, label) && optional(d.type, (type) => mutableEventTypes.has(type)) &&
       (state.volleyball || d.type !== 'volleyball') && optional(d.statKey, label) &&
       optional(d.value, Number.isFinite) && optional(d.playerId, validId) && optional(d.isOpponent, bool));
-    if (d.type === 'stat' || d.statKey != null) requireEvidence(label(d.statKey) && Number.isFinite(d.value));
+    if (d.type === 'goal') requireEvidence(validGoalStat(d));
+    else if (d.type === 'stat' || d.statKey != null) requireEvidence(label(d.statKey) && Number.isFinite(d.value));
   } else {
     requireEvidence(optional(d.playerId, (v) => v === id) && optional(d.playerName, str) &&
-      optional(d.playerNumber, (v) => str(v) || score(v)) && optional(d.participated, bool) &&
-      optional(d.didNotPlay, bool) && optional(d.participationStatus, label) &&
+      optional(d.playerNumber, (v) => str(v) || score(v)) && validParticipation(d) &&
       optional(d.timeMs, clock) && (plain(d.stats) ? Object.values(d.stats).every(Number.isFinite) :
         d.stats === undefined && (typeof d.participated === 'boolean' || typeof d.didNotPlay === 'boolean' || label(d.participationStatus))));
   }
@@ -229,28 +261,46 @@ function validateBroadcast({ data: d, id, created }, limit) {
     (d.homeScore === undefined && d.awayScore === undefined || score(d.homeScore) && score(d.awayScore)));
   const haveScore = score(d.homeScore) && score(d.awayScore);
   const haveClock = haveScore && clock(d.gameClockMs) && label(d.period);
-  const lineup = (v) => Array.isArray(v) && v.every((p) => label(p) || (plain(p) && validId(p.id || p.playerId)));
-  requireEvidence(optional(d.onCourt, lineup) && optional(d.bench, lineup) &&
-    optional(d.description, str) && optional(d.createdBy, validId));
+  requireEvidence(validLineupLists([d.onCourt ?? [], d.bench ?? []], broadcastLineupId) &&
+    optional(d.description, str) && optional(d.createdBy, validId) &&
+    optional(d.sport, str) && optional(d.servingTeam, side) &&
+    !any(d, 'baseballState liveBaseballState footballState liveFootballState', (v) => v != null));
+  const sport = lower(d.sport);
+  requireEvidence(!sport.includes('football') && !['baseball', 'softball'].includes(sport));
+  const volleyball = d.type === 'volleyball' || sport === 'volleyball' || d.servingTeam != null;
+  requireEvidence(!volleyball || !sport || sport === 'volleyball');
   switch (d.type) {
     case 'stat':
-      requireEvidence(Number.isFinite(d.value) && label(d.statKey ?? d.stat) &&
-        (validId(d.playerId) || d.isOpponent === true) && optional(d.isOpponent, bool));
-      if (d.statKey == null) requireEvidence(label(d.period));
+      requireEvidence(Number.isFinite(d.value) && optional(d.isOpponent, bool));
+      if (d.statKey == null) {
+        requireEvidence(label(d.stat) && label(d.period) && validId(d.playerId));
+      } else {
+        requireEvidence(label(d.statKey) && optional(d.playerId, validId) &&
+          (d.playerId != null || d.isOpponent === true));
+      }
       break;
-    case 'score_update': requireEvidence(haveScore); break;
+    case 'score_update':
+      requireEvidence(haveScore && optional(d.previousHomeScore, score) && optional(d.previousAwayScore, score));
+      break;
     case 'clock_start': case 'clock_pause': case 'clock_sync': case 'period_change':
       requireEvidence(haveClock); break;
     case 'reset': requireEvidence(haveClock && !d.homeScore && !d.awayScore && !d.gameClockMs); break;
-    case 'lineup': requireEvidence(lineup(d.onCourt) && lineup(d.bench)); break;
-    case 'sub': case 'substitution': requireEvidence(label(d.description) || lineup(d.onCourt)); break;
-    case 'goal': requireEvidence(haveScore && (label(d.description) || label(d.statKey))); break;
+    case 'lineup': requireEvidence(Array.isArray(d.onCourt) && Array.isArray(d.bench)); break;
+    case 'sub': case 'substitution': requireEvidence(label(d.description) || Array.isArray(d.onCourt)); break;
+    case 'goal': {
+      // Older broadcasts can omit teamSide; the viewer uses isOpponent to
+      // choose the stat book. If both are supplied they must agree.
+      const teamSide = d.isOpponent ? 'away' : 'home';
+      requireEvidence(haveScore && validGoalStat(d) && optional(d.teamSide, (v) => v === teamSide) &&
+        d[teamSide + 'Score'] > 0);
+      break;
+    }
     case 'note': requireEvidence(label(d.description) || label(d.text) || label(d.note)); break;
     case 'undo': case 'log_remove': requireEvidence(label(d.description)); break;
     case 'volleyball': requireEvidence(haveClock && validVolleyballOutcome(d)); break;
     default: requireEvidence(false);
   }
-  return { id, type: d.type, time, created: Math.floor(versionMs(created)), epoch: tags(d) };
+  return { id, type: d.type, volleyball, time, created: Math.floor(versionMs(created)), epoch: tags(d) };
 }
 
 function resolveHistory(game, state, rows, mutable, readVersion) {
@@ -261,6 +311,7 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
     (resetId === '' || validId(resetId)));
   const priorEpoch = resetId ? 'id:' + resetId : rawStamp ? 'time:' + rawStamp : '';
   const items = rows.map((row) => validateBroadcast(row, limit)).sort((a, b) => a.time - b.time);
+  requireEvidence(!resetId || !items.some((row) => row.id === resetId && row.type !== 'reset'));
   const markers = items.filter((row) => row.type === 'reset');
   const latest = markers.at(-1);
   const boundary = rawStamp == null ? latest?.time : Math.floor(rawStamp);
@@ -283,8 +334,11 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
     requireEvidence(epoch === null || epoch === priorEpoch);
   }
   let nextMarker = 0;
-  let lastTaggedGeneration = -1;
+  // Time-only resets have no marker; they precede the retired ID
+  // generations corroborated by the ordered markers. Initial v1 is time 0.
+  let lastGeneration = null;
   let lastTaggedTime;
+  let latestCreatedInGeneration = 0;
   for (const item of items) {
     if (item.type === 'reset') continue;
     while (markers[nextMarker]?.time < item.time) nextMarker++;
@@ -295,24 +349,34 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
       if (item.epoch === null) continue;
       const before = markers[nextMarker - 1];
       const after = markers[nextMarker];
-      let generation = -1;
+      requireEvidence(!resetId || item.epoch !== priorEpoch);
+      let markerIndex = -1;
+      let epochTime = 0;
       if (before && item.epoch === 'id:' + before.id) {
-        generation = nextMarker - 1;
+        markerIndex = nextMarker - 1;
       } else if (after && after.time < boundary && item.epoch === 'id:' + after.id) {
         // The reset stamp was replaced by a later reset. Its late marker
         // can corroborate a tagged play, but never across another marker.
-        generation = nextMarker;
+        markerIndex = nextMarker;
       } else {
         // A time-only generation need not have produced a marker.
-        const epochTime = item.epoch.startsWith('time:') ? Number(item.epoch.slice(5)) : null;
+        epochTime = item.epoch.startsWith('time:') ? Number(item.epoch.slice(5)) : 0;
         requireEvidence(!before && (item.epoch === '' || (epochTime && Math.floor(epochTime) < item.time)));
       }
-      requireEvidence(generation >= lastTaggedGeneration &&
-        (generation === lastTaggedGeneration || item.time !== lastTaggedTime));
-      lastTaggedGeneration = generation;
+      const nextBoundary = markers[markerIndex + 1]?.time ?? boundary;
+      requireEvidence(item.created < nextBoundary);
+      if (lastGeneration) {
+        const order = markerIndex - lastGeneration.markerIndex || epochTime - lastGeneration.epochTime;
+        requireEvidence(order >= 0 && (order === 0 ||
+          (item.time !== lastTaggedTime && (!epochTime ||
+            Math.max(lastTaggedTime, latestCreatedInGeneration) < Math.floor(epochTime)))));
+        if (order > 0) latestCreatedInGeneration = 0;
+      }
+      lastGeneration = { markerIndex, epochTime };
       lastTaggedTime = item.time;
+      latestCreatedInGeneration = Math.max(latestCreatedInGeneration, item.created);
     } else {
-      requireEvidence((item.epoch === null || item.epoch === priorEpoch) && (state.volleyball || item.type !== 'volleyball'));
+      requireEvidence((item.epoch === null || item.epoch === priorEpoch) && (state.volleyball || !item.volleyball));
       activity = true;
     }
   }
