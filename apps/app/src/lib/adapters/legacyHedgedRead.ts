@@ -17,6 +17,8 @@ export type HedgedReadOptions<T> = {
   primaryTimeoutMs?: number;
   fallbackTimeoutMs?: number;
   shouldFallbackAfterPrimaryError?: (error: unknown) => boolean;
+  retireBranch?: (source: HedgedReadResult<T>["source"]) => void;
+  signal?: AbortSignal;
 };
 
 export const raceFirstSuccessfulRead = legacyRaceFirstSuccessfulRead as <T>(

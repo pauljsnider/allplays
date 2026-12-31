@@ -1,3 +1,5 @@
+import { awaitScheduleRead, type ScheduleReadGuard } from '../scheduleReadGuard';
+import { getGuardedPrimaryAppCheckHeaders } from './legacyFirebaseAppCheck';
 import { sendPublicRsvpReminderEmails as legacySendPublicRsvpReminderEmails } from '@legacy/schedule-notifications.js';
 import { normalizeOfficialLinkEmail as legacyNormalizeOfficialLinkEmail, normalizeOfficialLinkPhone as legacyNormalizeOfficialLinkPhone } from '@legacy/admin-user-official-links.js';
 import { getAssignedOfficiatingSlots as legacyGetAssignedOfficiatingSlots, getOpenOfficiatingSlots as legacyGetOpenOfficiatingSlots } from '@legacy/officiating-utils.js';
@@ -202,7 +204,17 @@ export function extractOpponent(summary: unknown, teamName: unknown): string {
     return String(legacyExtractOpponent(summary, teamName) || '').trim();
 }
 
-export async function fetchAndParseCalendar(url: string, options?: { forceRefresh?: boolean }): Promise<LegacyCalendarEvent[]> {
+export async function fetchAndParseCalendar(url: string, options?: { forceRefresh?: boolean; guard?: ScheduleReadGuard }): Promise<LegacyCalendarEvent[]> {
+    const guard = options?.guard;
+    if (guard) {
+        return awaitScheduleRead(guard, async () => normalizeArray<LegacyCalendarEvent>(
+            await legacyFetchAndParseCalendar(url, {
+                ...options,
+                guard,
+                getHeaders: (requestUrl: string) => getGuardedPrimaryAppCheckHeaders({}, requestUrl, () => guard.assertCurrent())
+            }) as LegacyCalendarEvent[]
+        ));
+    }
     return normalizeArray<LegacyCalendarEvent>(await Promise.resolve(options ? legacyFetchAndParseCalendar(url, options) : legacyFetchAndParseCalendar(url)) as LegacyCalendarEvent[]);
 }
 

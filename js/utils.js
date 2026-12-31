@@ -406,7 +406,12 @@ function assertCalendarResponseContentType(response, allowedTypes) {
   }
 }
 
-async function readBoundedCalendarResponseText(response, maxBytes) {
+function observeCalendarCleanup(cleanup) {
+  try { Promise.resolve(cleanup()).catch(() => {}); } catch { /* Best effort. */ }
+}
+
+async function readBoundedCalendarResponseText(response, maxBytes, guard, signal) {
+  guard?.assertCurrent();
   const rawContentLength = String(getCalendarResponseHeader(response, 'content-length') || '');
   const contentLength = Number.parseInt(rawContentLength, 10);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
@@ -417,17 +422,29 @@ async function readBoundedCalendarResponseText(response, maxBytes) {
 
   if (response?.body && typeof response.body.getReader === 'function') {
     const reader = response.body.getReader();
+    let cancelled = false;
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      observeCalendarCleanup(() => reader.cancel());
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
     const decoder = new TextDecoder('utf-8');
     let decoded = '';
     let receivedBytes = 0;
     try {
+      if (signal?.aborted) cancel();
       while (true) {
+        guard?.assertCurrent();
         const { done, value } = await reader.read();
+        guard?.assertCurrent();
+        if (signal?.aborted) throw signal.reason;
         if (done) break;
         const chunk = value instanceof Uint8Array ? value : new Uint8Array(value || []);
         receivedBytes += chunk.byteLength;
         if (receivedBytes > maxBytes) {
-          await reader.cancel().catch(() => {});
+          if (guard) cancel();
+          else await reader.cancel().catch(() => {});
           const error = new Error('Calendar response exceeded the size limit');
           error.code = 'CALENDAR_RESPONSE_LIMIT';
           throw error;
@@ -437,11 +454,16 @@ async function readBoundedCalendarResponseText(response, maxBytes) {
       decoded += decoder.decode();
       return decoded;
     } finally {
+      signal?.removeEventListener('abort', cancel);
       reader.releaseLock?.();
     }
   }
 
+  guard?.assertCurrent();
+  if (signal?.aborted) throw signal.reason;
   const text = await response.text();
+  guard?.assertCurrent();
+  if (signal?.aborted) throw signal.reason;
   if (new TextEncoder().encode(String(text)).byteLength > maxBytes) {
     const error = new Error('Calendar response exceeded the size limit');
     error.code = 'CALENDAR_RESPONSE_LIMIT';
@@ -452,6 +474,7 @@ async function readBoundedCalendarResponseText(response, maxBytes) {
 
 async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
   const forceRefresh = options?.forceRefresh === true;
+  const guard = options?.guard;
   const startedAt = Date.now();
 
   function resolveCalendarFunctionUrl() {
@@ -478,23 +501,44 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
     return DEFAULT_CALENDAR_FETCH_FUNCTION_URL;
   }
 
-  async function fetchWithTimeout(fetchUrl, headers = {}) {
+  async function fetchWithTimeout(fetchUrl, headers = {}, consume) {
+    guard?.assertCurrent();
     const remainingMs = CALENDAR_TOTAL_TIMEOUT_MS - (Date.now() - startedAt);
     if (remainingMs <= 0) {
       throw new DOMException('Calendar request timed out', 'AbortError');
     }
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), Math.min(CALENDAR_ATTEMPT_TIMEOUT_MS, remainingMs));
+    const request = () => fetch(fetchUrl, {
+      signal: controller.signal,
+      headers,
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer'
+    });
+    const abort = () => controller.abort(guard.signal.reason);
+    let rejectOnAbort;
+    const onAbort = () => rejectOnAbort(controller.signal.reason);
     try {
-      return await fetch(fetchUrl, {
-        signal: controller.signal,
-        headers,
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer'
-      });
+      if (!guard) return await request();
+      guard.signal.addEventListener('abort', abort, { once: true });
+      const stopped = new Promise((_, reject) => { rejectOnAbort = reject; });
+      controller.signal.addEventListener('abort', onAbort, { once: true });
+      const owner = async () => {
+        guard.assertCurrent();
+        const response = await request();
+        if (!guard.isCurrent() || controller.signal.aborted) {
+          observeCalendarCleanup(() => response.body?.cancel());
+          guard.assertCurrent();
+          throw controller.signal.reason;
+        }
+        return consume(response, controller.signal);
+      };
+      return await Promise.race([stopped, owner()]);
     } finally {
       clearTimeout(timeoutId);
+      guard?.signal.removeEventListener('abort', abort);
+      controller.signal.removeEventListener('abort', onAbort);
     }
   }
 
@@ -505,8 +549,14 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
       params.set('forceRefresh', 'true');
     }
     const requestUrl = `${calendarFetchFunctionUrl}?${params.toString()}`;
-    const headers = await getPrimaryAppCheckHeaders({}, requestUrl);
-    const response = await fetchWithTimeout(requestUrl, headers);
+    guard?.assertCurrent();
+    const headers = await (guard && options.getHeaders ? options.getHeaders(requestUrl) : getPrimaryAppCheckHeaders({}, requestUrl));
+    return guard ? fetchWithTimeout(requestUrl, headers, readFunctionResponse)
+      : readFunctionResponse(await fetchWithTimeout(requestUrl, headers));
+  }
+
+  async function readFunctionResponse(response, signal) {
+    guard?.assertCurrent();
     const rejectedByStatus = [400, 401, 403, 413, 422, 429].includes(response.status);
     if (!response.ok && rejectedByStatus) {
       const error = new Error(`Function fetch failed: ${response.status} ${response.statusText}`);
@@ -514,8 +564,10 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
       error.calendarFetchNonRetryable = true;
       throw error;
     }
+    guard?.assertCurrent();
     assertCalendarResponseContentType(response, new Set(['application/json', 'text/json']));
-    const rawPayload = await readBoundedCalendarResponseText(response, MAX_CALENDAR_FUNCTION_BYTES);
+    const rawPayload = await readBoundedCalendarResponseText(response, MAX_CALENDAR_FUNCTION_BYTES, guard, signal);
+    guard?.assertCurrent();
     let payload;
     try {
       payload = JSON.parse(rawPayload);
@@ -552,7 +604,7 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
       .map((template) => template.replaceAll('{url}', encodeURIComponent(targetUrl)));
   }
 
-  async function readIcsResponse(response, sourceLabel) {
+  async function readIcsResponse(response, sourceLabel, signal) {
     if (!response.ok) {
       throw new Error(`${sourceLabel} fetch failed: ${response.status} ${response.statusText}`);
     }
@@ -568,14 +620,18 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
       'application/vnd.apple.ical',
       'application/octet-stream'
     ]));
-    return normalizeIcsText(await readBoundedCalendarResponseText(response, MAX_REMOTE_ICS_BYTES));
+    const text = await readBoundedCalendarResponseText(response, MAX_REMOTE_ICS_BYTES, guard, signal);
+    guard?.assertCurrent();
+    return normalizeIcsText(text);
   }
 
   let functionError;
   try {
     const functionIcsText = await fetchViaFunction(normalizedUrl);
+    guard?.assertCurrent();
     return parseICS(normalizeIcsText(functionIcsText));
   } catch (error) {
+    guard?.assertCurrent();
     if (error?.calendarFetchNonRetryable) {
       throw error;
     }
@@ -586,9 +642,13 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
   const proxyUrls = buildConfiguredProxyUrls(normalizedUrl);
   for (const proxyUrl of proxyUrls) {
     try {
-      const response = await fetchWithTimeout(proxyUrl);
-      return parseICS(await readIcsResponse(response, 'Proxy'));
+      const text = guard
+        ? await fetchWithTimeout(proxyUrl, {}, (response, signal) => readIcsResponse(response, 'Proxy', signal))
+        : await readIcsResponse(await fetchWithTimeout(proxyUrl), 'Proxy');
+      guard?.assertCurrent();
+      return parseICS(text);
     } catch (proxyError) {
+      guard?.assertCurrent();
       if (['CALENDAR_RESPONSE_LIMIT', 'CALENDAR_CONTENT_TYPE', 'CALENDAR_ICS_INVALID', 'CALENDAR_PARSE_LIMIT'].includes(proxyError?.code)) {
         throw proxyError;
       }
@@ -602,6 +662,7 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
   // Remote calendar availability is optional for page boot. Surface failures
   // to callers and diagnostics without reporting an expected network/CORS
   // miss as a fatal browser-console error.
+  guard?.assertCurrent();
   console.warn('Calendar import unavailable:', error);
   throw error;
 }
@@ -617,33 +678,37 @@ function drainCalendarFetchQueue() {
   }
 }
 
+const guardedCalendarFetches = new WeakMap();
+
 function startCalendarFetch(job) {
+  job.active = true;
   activeCalendarFetches += 1;
-  Promise.resolve()
-    .then(() => fetchAndParseCalendarOnce(job.normalizedUrl, { forceRefresh: job.forceRefresh }))
-    .then(
-      (events) => job.resolve(events),
-      (error) => job.reject(error)
-    )
-    .then(() => {
-      activeCalendarFetches -= 1;
-      if (calendarFetchInFlight.get(job.inFlightKey) === job.promise) {
-        calendarFetchInFlight.delete(job.inFlightKey);
-      }
-      drainCalendarFetchQueue();
-    });
+  Promise.resolve().then(() => {
+    job.guard?.assertCurrent();
+    return fetchAndParseCalendarOnce(job.normalizedUrl, job);
+  }).then(
+    events => job.finish(true, events),
+    error => job.finish(false, error)
+  );
 }
 
 export function fetchAndParseCalendar(url, options = {}) {
+  const guard = options?.guard;
   let normalizedUrl;
   try {
+    guard?.assertCurrent();
     normalizedUrl = normalizeRemoteCalendarUrl(url);
   } catch (error) {
     return Promise.reject(error);
   }
   const forceRefresh = options?.forceRefresh === true;
   const inFlightKey = `${forceRefresh ? 'refresh' : 'normal'}:${normalizedUrl}`;
-  const existing = calendarFetchInFlight.get(inFlightKey);
+  let inFlight = calendarFetchInFlight;
+  if (guard) {
+    if (!guardedCalendarFetches.has(guard)) guardedCalendarFetches.set(guard, new Map());
+    inFlight = guardedCalendarFetches.get(guard);
+  }
+  const existing = inFlight.get(inFlightKey);
   if (existing) return existing;
 
   if (activeCalendarFetches >= MAX_CONCURRENT_CALENDAR_IMPORTS &&
@@ -659,13 +724,31 @@ export function fetchAndParseCalendar(url, options = {}) {
     resolve = promiseResolve;
     reject = promiseReject;
   });
-  const job = { normalizedUrl, forceRefresh, inFlightKey, promise, resolve, reject };
-  calendarFetchInFlight.set(inFlightKey, promise);
-  if (activeCalendarFetches < MAX_CONCURRENT_CALENDAR_IMPORTS) {
-    startCalendarFetch(job);
-  } else {
-    calendarFetchPending.push(job);
-  }
+  let finished = false;
+  const abort = () => job.finish(false, guard.signal.reason);
+  const job = {
+    normalizedUrl, forceRefresh, guard, getHeaders: options?.getHeaders, active: false,
+    finish(success, result) {
+      if (finished) return;
+      finished = true;
+      guard?.signal.removeEventListener('abort', abort);
+      if (job.active) activeCalendarFetches -= 1;
+      else {
+        const index = calendarFetchPending.indexOf(job);
+        if (index >= 0) calendarFetchPending.splice(index, 1);
+      }
+      if (inFlight.get(inFlightKey) === promise) inFlight.delete(inFlightKey);
+      try { guard?.assertCurrent(); } catch (error) { success = false; result = error; }
+      if (success) resolve(result);
+      else reject(result);
+      drainCalendarFetchQueue();
+    }
+  };
+  inFlight.set(inFlightKey, promise);
+  guard?.signal.addEventListener('abort', abort, { once: true });
+  if (guard?.signal.aborted) abort();
+  else if (activeCalendarFetches < MAX_CONCURRENT_CALENDAR_IMPORTS) startCalendarFetch(job);
+  else calendarFetchPending.push(job);
   return promise;
 }
 
