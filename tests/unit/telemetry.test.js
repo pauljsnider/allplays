@@ -80,6 +80,39 @@ describe('telemetry.js payload handling', () => {
         vi.restoreAllMocks();
     });
 
+    it('latches and rotates independently before attempting the original preference write', () => {
+        const { optOut, optIn } = window.AllPlaysTelemetry;
+        const key = 'allplays.analytics.revision';
+        const storage = window.localStorage;
+        const setItem = storage.setItem.getMockImplementation();
+        const stop = vi.fn();
+        window.addEventListener('allplays:analytics-stop', stop);
+        try {
+            const revision = storage.getItem(key);
+            storage.setItem.mockImplementation((key, value) => {
+                if (key === 'allplays.telemetry.optOut' && value === '1') {
+                    throw new Error('legacy write failed');
+                }
+                setItem(key, value);
+            });
+            expect(() => optOut()).toThrow('legacy write failed');
+            const rotated = storage.getItem(key);
+            expect(rotated).toBeTruthy();
+            expect(rotated).not.toBe(revision);
+            expect(stop).toHaveBeenCalledTimes(1);
+            expect(window.__allplaysTelemetry.analytics.stopped).toBe(true);
+            expect(optIn()).toBeUndefined();
+            expect(storage.getItem(key)).toBe(rotated);
+            expect(window.__allplaysTelemetry.analytics.stopped).toBe(true);
+            expect(() => optOut()).toThrow('legacy write failed');
+            expect(storage.getItem(key)).not.toBe(rotated);
+        } finally {
+            storage.setItem.mockImplementation(setItem);
+            window.removeEventListener('allplays:analytics-stop', stop);
+            storage.clear();
+        }
+    });
+
     it('never sends auth identity or persistent visitor data', async () => {
         telemetryModule.captureTelemetryEvent('test_event_privacy', {
             property: 'private value',

@@ -8,7 +8,7 @@
     <title>Organization Schedule - ALL PLAYS</title>
     <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script type="module" src="/js/telemetry.js?v=4"></script>
+    <script type="module" src="/js/telemetry.js?v=9"></script>
 </head>
 <body class="bg-gray-50 text-gray-900">
     <div id="header-container"></div>
@@ -343,11 +343,11 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { addGame, cancelGame, createOrganizationBlackout, createVenueAvailability, createVenueBlackout, getGame, getGames, getTeam, getTeams, getUserTeamsWithAccess, listOrganizationScheduleControls, postChatMessage } from './js/db.js?v=4433244';
+        import { addGame, cancelGame, createOrganizationBlackout, createVenueAvailability, createVenueBlackout, getGame, getGames, getTeam, getTeams, getUserTeamsWithAccess, listOrganizationScheduleControls, postChatMessage } from './js/db.js?v=4433248';
         import { cancelScheduledGame } from './js/edit-schedule-cancel-game.js?v=5';
         import { parseCsvText } from './js/schedule-csv-import.js?v=2';
-        import { renderHeader, renderFooter, getUrlParams } from './js/utils.js?v=443419';
-        import { checkAuth } from './js/auth.js?v=4433248';
+        import { renderHeader, renderFooter, getUrlParams } from './js/utils.js?v=443423';
+        import { checkAuth } from './js/auth.js?v=4433252';
         import { getTeamAccessInfo } from './js/team-access.js?v=44339';
         import { addDoc, collection, db, deleteDoc, doc, getDocs, Timestamp, updateDoc } from './js/firebase.js?v=4433200';
         import { functions, httpsCallable } from './js/firebase.js?v=4433200';
