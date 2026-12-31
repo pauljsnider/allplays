@@ -1,7 +1,7 @@
 import { getLiveStatsEpoch } from './live-aggregate-stats.js?v=2';
 import { acquireSingleFlightLock, releaseSingleFlightLock } from './live-tracker-integrity.js?v=5';
 import { resolveSummaryRecipient } from './live-tracker-email.js?v=2';
-import { buildFinishCompletionPlan, executeFinishNavigationPlan } from './live-tracker-finish.js?v=12';
+import { buildFinishCompletionPlan, executeFinishNavigationPlan } from './live-tracker-finish.js?v=13';
 import { normalizeLiveTrackerFinishPlan } from './live-tracker-queue.js?v=2';
 
 

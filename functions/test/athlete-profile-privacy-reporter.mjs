@@ -7,7 +7,13 @@ export const expectedCases = Object.freeze([
   'T7–T8 builder delayed SDK read and save reject after account/profile switch',
   'T7–T8 app SDK editor create, interrupted rotation, fresh reopen and same-state edit',
   'T7–T8 app delayed SDK read and save reject after account/profile switch',
-  'T7 real projection finalizes and edits an SDK reservation; hold and account deletion also refuse replay'
+  'T7 real projection finalizes and edits an SDK reservation; hold and account deletion also refuse replay',
+  'Season T1/T2 real callable options and saves match team and player SDK read grants',
+  'Season T2/T4/T6 both SDK writers keep exact snapshots, clips and media across Off, edits and refusal',
+  'Season T3/T4/T6 ordinary saves preserve opaque rows, edit a bound hold and reconcile an uncertain commit',
+  'Season T5 both real Admin transactions retry fresh permission, source, version and verification reads',
+  'Season T1/T5 management and other roles never substitute for a linked pair or profile ownership',
+  'Season T8 fixture collisions and replacement versions are not owned cleanup targets'
 ]);
 
 // Accept only real test-runner events, never text from emulator logs or assertions.

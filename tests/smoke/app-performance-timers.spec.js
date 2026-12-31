@@ -21,6 +21,18 @@ async function installTelemetryCapture(page) {
         window.localStorage.clear();
         window.sessionStorage.clear();
         window.ALLPLAYS_PERFORMANCE_ENABLED = false;
+        window.__ALLPLAYS_CONFIG__ = {
+            firebase: {
+                apiKey: 'preview-smoke-key',
+                authDomain: 'allplays-preview-smoke.firebaseapp.com',
+                projectId: 'allplays-preview-smoke',
+                messagingSenderId: '123456789',
+                appId: '1:123456789:web:previewsmoke'
+            },
+            appCheck: { enabled: false },
+            performanceMonitoringEnabled: false,
+            telemetryEnabled: false
+        };
         window.__capturedTelemetry = [];
         window.AllPlaysTelemetry = {
             capture(name, properties = {}, options = {}) {
@@ -217,8 +229,9 @@ async function mockScheduleAppModules(page) {
                     return { ok: true };
                 }
 
-                export async function loadScheduleStatTrackerConfigsForApp() {
-                    return [{ id: 'tracker-config-1', name: 'Basketball Standard', sport: 'basketball', defaultGameTitle: 'Game' }];
+                export async function loadScheduleStatTrackerConfigsForApp(_team, _user, request) {
+                    const options = [{ id: 'tracker-config-1', name: 'Basketball Standard', sport: 'basketball', defaultGameTitle: 'Game' }];
+                    return request ? { options, sport: 'basketball', capped: false } : options;
                 }
 
                 export async function addTeamCalendarUrl(_teamId, url) {

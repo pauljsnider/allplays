@@ -351,7 +351,7 @@ describe('public pages banner and layout contracts', () => {
 
         expect(gameHtml).toContain('const preferPublicProjection = !currentUser;');
         expect(gameHtml).toContain('getTeam(teamId, { includeInactive: true, preferPublicProjection })');
-        expect(gameHtml).toContain('getGame(teamId, gameId, { exactPublicDiamondReport: true, preferPublicProjection })');
+        expect(gameHtml).toContain('exactPublicDiamondReport: true, preferPublicProjection, reportFreshness: true, exactReportScores: true');
 
         expect(playerHtml).toContain('const preferPublicProjection = !currentUser;');
         expect(playerHtml).toContain('getTeam(teamId, { preferPublicProjection })');

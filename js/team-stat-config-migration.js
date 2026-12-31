@@ -1,4 +1,4 @@
-import { getDefaultStatConfigForSport } from './stat-config-presets.js?v=6';
+import { getDefaultStatConfigForSport } from './stat-config-presets.js?v=7';
 
 function normalizeSportLabel(value) {
     return String(value || '').trim().toLowerCase();

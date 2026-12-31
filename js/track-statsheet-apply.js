@@ -1,4 +1,4 @@
-import { splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=6';
+import { splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=7';
 export function isTrackStatsheetPointsColumn(colOrKey) {
     const upper = String(colOrKey || '').toUpperCase();
     return upper === 'PTS' || upper === 'POINTS' || upper === 'GOALS';

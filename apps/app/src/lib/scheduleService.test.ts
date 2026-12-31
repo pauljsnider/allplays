@@ -77,6 +77,7 @@ vi.mock('./adapters/legacyScheduleDb', async () => ({
   Timestamp: { fromDate: vi.fn((value: Date) => value) },
   getAssignmentClaims: vi.fn(),
   claimOpenOfficiatingSlot: vi.fn(),
+  getConfigs: vi.fn(async () => []),
   getGame: vi.fn(),
   getGames: vi.fn(),
   getLiveEvents: vi.fn(),
@@ -2364,6 +2365,14 @@ describe('scheduled tournament writes', () => {
       opponentTeamPhoto: null,
       createdBy: 'coach-1'
     });
+  });
+
+  it('keeps the literal custom tracker ID zero in the existing create payload', async () => {
+    vi.mocked(addGame).mockResolvedValueOnce('game-1');
+    await createScheduledGameForApp('team-1', {
+      opponent: 'Fixture opponent', startDate: new Date('2030-06-24T18:30:00.000Z'), statTrackerConfigId: '0'
+    }, coachUser);
+    expect(addGame).toHaveBeenCalledExactlyOnceWith('team-1', expect.objectContaining({ statTrackerConfigId: '0' }));
   });
 
   it('preserves a free-text game location without treating it as a venue (#5317)', async () => {
@@ -9655,6 +9664,70 @@ describe('cancelScheduledGameForApp', () => {
     expect(vi.mocked(postSharedGameCancellationNotification)).not.toHaveBeenCalled();
   });
 
+  it('does not notify either team when the source SDK write is denied', async () => {
+    vi.mocked(updateGame).mockRejectedValueOnce(new Error('Source write denied'));
+    await expect(cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user))
+      .rejects.toThrow('Source write denied');
+    expect(postChatMessage).not.toHaveBeenCalled();
+    expect(postSharedGameCancellationNotification).not.toHaveBeenCalled();
+  });
+
+  it('returns a chat warning separately from the completed source write', async () => {
+    vi.mocked(updateGame).mockResolvedValueOnce(undefined);
+    vi.mocked(postChatMessage).mockRejectedValueOnce(new Error('Chat unavailable'));
+    await expect(cancelScheduledGameForApp(event, user)).resolves.toEqual({ cancelled: true, notificationError: 'Chat unavailable' });
+    expect(updateGame).toHaveBeenCalledExactlyOnceWith('team-1', 'game-1', {
+      status: 'cancelled', liveStatus: 'cancelled', cancelledAt: expect.any(Date), cancelledBy: user.uid
+    });
+  });
+
+  it.each(['neither', 'source', 'peer'] as const)('checks source and peer REST cancellation separately (%s denied)', async (denied) => {
+    capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+    vi.mocked(updateGame).mockRejectedValueOnce(new Error('SDK unavailable'));
+    vi.mocked(postChatMessage).mockResolvedValueOnce(undefined as never);
+    vi.mocked(postSharedGameCancellationNotification).mockResolvedValueOnce(undefined as never);
+    const source = '/teams/team-1/games/game-1';
+    const peer = '/teams/team-2/games/game-2';
+    const links = { sharedScheduleId: { stringValue: 'pair' }, sharedScheduleOpponentTeamId: { stringValue: 'team-2' }, sharedScheduleOpponentGameId: { stringValue: 'game-2' } };
+    const writes = new Map<string, Record<string, unknown>>();
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      const path = url.pathname.split('/documents')[1];
+      expect([source, peer]).toContain(path);
+      const method = init.method ?? 'GET';
+      calls.push(`${method} ${path}`);
+      if (method === 'GET') {
+        return new Response(JSON.stringify({ name: url.pathname, fields: path === source ? links : {} }));
+      }
+      expect(method).toBe('PATCH');
+      const fields = JSON.parse(String(init.body)).fields;
+      expect(fields).toEqual({
+        status: { stringValue: 'cancelled' }, liveStatus: { stringValue: 'cancelled' },
+        cancelledAt: { timestampValue: expect.any(String) }, cancelledBy: { stringValue: user.uid }
+      });
+      expect(url.searchParams.getAll('updateMask.fieldPaths').sort()).toEqual(Object.keys(fields).sort());
+      if ((denied === 'source' && path === source) || (denied === 'peer' && path === peer)) {
+        return new Response(JSON.stringify({ error: { message: 'Rules denied write' } }), { status: 403 });
+      }
+      writes.set(path, fields);
+      return new Response('{}');
+    }));
+    try {
+      const cancellation = cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user);
+      if (denied === 'source') await expect(cancellation).rejects.toThrow('Rules denied write');
+      else await expect(cancellation).resolves.toEqual({ cancelled: true, notificationError: null });
+      expect(calls).toEqual([`GET ${source}`, `PATCH ${source}`, ...(denied === 'source' ? [] : [`GET ${peer}`, `PATCH ${peer}`])]);
+      expect(writes.has(source)).toBe(denied !== 'source');
+      expect(writes.has(peer)).toBe(denied === 'neither');
+      expect(postChatMessage).toHaveBeenCalledTimes(denied === 'source' ? 0 : 1);
+      expect(postSharedGameCancellationNotification).toHaveBeenCalledTimes(denied === 'source' ? 0 : 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('requests a counterpart notice for reciprocal shared-game metadata', async () => {
     await cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user);
 
@@ -10224,4 +10297,218 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
     await pending;
     expect(request).toHaveBeenCalledTimes(3);
   });
+});
+
+describe('opt-in tracker inventory', () => {
+  it('does not accept a readable team and a stale app admin flag as inventory admission', async () => {
+    const { loadScheduleStatTrackerConfigsForApp } = await import('./scheduleService');
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    vi.mocked(getTeam).mockResolvedValueOnce({ id: 'team', ownerId: 'other' });
+    const user = { uid: 'u', displayName: '', email: '', roles: [], isAdmin: true };
+    await expect(loadScheduleStatTrackerConfigsForApp('team', user, {
+      purpose: 'single-create', isCurrent: () => true
+    })).rejects.toThrow('Tracker inventory unavailable.');
+    expect(getConfigs).not.toHaveBeenCalled();
+  });
+});
+
+describe('tracker display options are not exact evidence', () => {
+  const user = { uid: 'u', displayName: '', email: '', roles: [] };
+  const event = { teamId: 't', type: 'game' as const, isDbGame: true, isCancelled: false, canUpdateScore: true };
+  const definition = { id: 'effort', label: 'WR', visibility: 'private', formula: 'PTS/2', type: 'derived' };
+  const assigned = { name: 'Z', columns: ['PTS', 'WR'], statDefinitions: [definition] };
+  const first = Array.from({ length: 100 }, (_, i) => ({ id: 'a' + i, name: 'A' + i }));
+  const path = 'teams/t/statTrackerConfigs';
+  const sdkSource = readFileSync(resolve(testDir, '../../../../js/db.js'), 'utf8');
+  const body = sdkSource.slice(sdkSource.indexOf('async function getConfigs('), sdkSource.indexOf('export async function createConfig('));
+  const score = async (patch = {}) =>
+    (await import('./scheduleService')).loadScorekeeperStatTrackerConfigsForApp('t', user, { ...event, ...patch });
+  const staff = async () => (await import('./scheduleService')).loadScheduleStatTrackerConfigsForApp('t', user);
+
+  beforeEach(async () => {
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    vi.mocked(getConfigs).mockReset();
+    vi.mocked(getTeam).mockResolvedValue({ id: 't', ownerId: 'u' });
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('synthetic');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(Error('offline')));
+  });
+  afterEach(async () => {
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    vi.mocked(getConfigs).mockReset().mockResolvedValue([]);
+    vi.mocked(getTeam).mockReset();
+    vi.mocked(getNativeAuthIdToken).mockReset();
+    vi.unstubAllGlobals();
+    capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+  });
+
+  it('rejects nonstaff and ineligible events before listing', async () => {
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    const service = await import('./scheduleService');
+    vi.mocked(getTeam).mockResolvedValue({ id: 't', ownerId: 'other' });
+    await expect(staff()).rejects.toThrow(/permission/);
+    await expect(service.loadScheduleStatTrackerConfigsForApp('t', null)).rejects.toThrow(/sign in/);
+    await expect(service.loadScorekeeperStatTrackerConfigsForApp('t', null, event)).rejects.toThrow(/sign in/);
+    for (const patch of [
+      { teamId: 'other' },
+      { isCancelled: true },
+      { isDbGame: false },
+      { type: 'practice' },
+      { canUpdateScore: false }
+    ]) {
+      await expect(score(patch)).rejects.toThrow(/permission/);
+    }
+    expect(getConfigs).not.toHaveBeenCalled();
+  });
+
+  for (const native of [false, true])
+    it('keeps actual mapping and paging for both roles, native=' + native, async () => {
+      const { getConfigs } = await import('./adapters/legacyScheduleDb');
+      const { normalizeStatTrackerConfig } = await import('./adapters/legacyStatConfig');
+      const { buildStandardTrackerColumns } = await import('./standardTrackerViewModel');
+      const { canDisplayPlayerStatRoute, checkPlayerStatFreshness } = await import('./adapters/legacyPlayerStatVisibility');
+      const docs = [
+        ...first.map(({ id, name }, i) => ({
+          id,
+          data: () => ({
+            name,
+            ...(i === 0 ? { columns: false, statDefinitions: 'bad' } : i === 1 ? { statDefinitions: [{ ...definition, scope: ' ' }] } : {})
+          })
+        })),
+        { id: 'z', data: () => assigned }
+      ];
+      const get = new Function(
+        'normalizeStatTrackerConfig',
+        'collection',
+        'orderBy',
+        'limitQuery',
+        'query',
+        'db',
+        'getDocs',
+        body + '; return getConfigs;'
+      )(
+        normalizeStatTrackerConfig,
+        (_: unknown, key: string) => key,
+        String,
+        Number,
+        (key: string, sort: string, limit: number) => ({ key, sort, limit }),
+        {},
+        async ({ limit }: { limit?: number }) => ({ docs: docs.slice(0, limit) })
+      );
+      const document = (id: string, name: string) => ({
+        name: 'projects/demo-test/databases/(default)/documents/' + path + '/' + id,
+        fields: { name: { stringValue: name } }
+      });
+      const last = document('z', 'Z');
+      const row = {
+        ...last,
+        fields: {
+          ...last.fields,
+          columns: { arrayValue: { values: assigned.columns.map((stringValue) => ({ stringValue })) } },
+          statDefinitions: {
+            arrayValue: {
+              values: [
+                { mapValue: { fields: Object.fromEntries(Object.entries(definition).map(([key, stringValue]) => [key, { stringValue }])) } }
+              ]
+            }
+          }
+        }
+      };
+      const page = first.map(({ id, name }, i) => {
+        const item = document(id, name);
+        if (i === 0) Object.assign(item.fields, { columns: { booleanValue: false }, statDefinitions: { stringValue: 'bad' } });
+        if (i === 1)
+          Object.assign(item.fields, {
+            statDefinitions: {
+              arrayValue: {
+                values: [
+                  {
+                    mapValue: {
+                      fields: {
+                        id: { stringValue: 'effort' },
+                        scope: { stringValue: ' ' },
+                        visibility: { stringValue: 'private' }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          });
+        return item;
+      });
+      let fail = false;
+      const request = vi.fn(async (input: string) => {
+        const next = new URL(input).searchParams.get('pageToken');
+        if (fail && next) throw Error('offline');
+        return { ok: true, json: async () => (next ? { documents: [row] } : { documents: page, nextPageToken: 'more' }) };
+      });
+      vi.stubGlobal('fetch', request);
+      if (native) {
+        capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+        vi.mocked(getConfigs).mockRejectedValue(Error('unavailable'));
+      } else vi.mocked(getConfigs).mockImplementation(get);
+
+      for (const loader of [staff, score]) {
+        const options = await loader();
+        expect(options).toHaveLength(!native && loader === staff ? 100 : 101);
+        expect(options.find((o) => o.id === 'a0')).toMatchObject({ columns: [], statDefinitions: [] });
+        expect(options.find((o) => o.id === 'a1')?.statDefinitions?.[0].scope).toBe(native ? '' : 'player');
+        expect(options.find((o) => o.id === 'a2')).toMatchObject({ columns: [], statDefinitions: [] });
+        if (!native && loader === staff) {
+          expect(options.some((o) => o.id === 'z')).toBe(false);
+          continue;
+        }
+        const option = options[100];
+        expect(option.id).toBe('z');
+        expect(option.statDefinitions?.map((d) => d.id)).toEqual(native ? ['effort'] : ['pts', 'wr', 'effort']);
+        expect(option.statDefinitions?.slice(-1)[0]).toEqual({
+          id: 'effort',
+          label: 'WR',
+          visibility: 'private',
+          acronym: native ? '' : 'WR',
+          scope: native ? '' : 'player'
+        });
+        const columns = buildStandardTrackerColumns(option);
+        expect(canDisplayPlayerStatRoute(option, columns, 'adapted')).toEqual({ ok: true });
+        expect(canDisplayPlayerStatRoute(option, columns, 'public')).toEqual({ ok: false });
+        const gamePath = 'teams/t/games/g';
+        const current = {
+          uid: 'u',
+          session: 's',
+          generation: 1,
+          teamId: 't',
+          gameId: 'g',
+          gamePath,
+          configPath: path + '/z',
+          configId: 'z',
+          config: assigned,
+          epoch: ''
+        };
+        expect(
+          await checkPlayerStatFreshness(current, {
+            current: () => current,
+            getLiveStatsEpoch: () => '',
+            readGame: async () => ({
+              path: gamePath,
+              id: 'g',
+              full: true,
+              exists: true,
+              source: 'server',
+              metadata: { hasPendingWrites: false, fromCache: false },
+              data: { statTrackerConfigId: 'z' }
+            }),
+            readConfig: async () => option
+          })
+        ).toBe('not-ready');
+      }
+      expect(request).toHaveBeenCalledTimes(native ? 4 : 0);
+      if (native) {
+        expect(request.mock.calls[1][0]).toContain(path + '?pageSize=100&orderBy=name&pageToken=more');
+        fail = true;
+      } else {
+        vi.mocked(getConfigs).mockRejectedValue(Error('denied'));
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(Error('offline')));
+      }
+      for (const loader of [staff, score]) expect(await loader()).toEqual([]);
+    });
 });

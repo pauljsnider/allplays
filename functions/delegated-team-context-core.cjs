@@ -561,6 +561,7 @@ module.exports = {
   createListGameDayCandidatesHandler,
   createDelegatedTeamContextHandler,
   getRecordedReplayPaywallSetting,
+  hasRulesManagerGrant,
   resolveDelegatedAccess,
   serializeDelegatedTeamContext
 };

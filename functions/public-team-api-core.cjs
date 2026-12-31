@@ -857,6 +857,12 @@ function strictScore(value) {
   return Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+// Keep the Classic SDK and exact JSON score contract in sync with js/final-game-lock.js.
+function parseFinalReportScore(value) {
+  if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value.trim())) value = Number(value);
+  return strictScore(value);
+}
+
 function sanitizePublicLocation(value) {
   const raw = typeof value === 'string' ? value.replace(/\r/g, '') : '';
   if (!raw.trim()) return '';
@@ -882,19 +888,21 @@ function serializePublicGame(game = {}, options = {}) {
 
   const isHome = game?.isHome !== false;
   const videoLifecycle = getPublicVideoLifecycle(game);
-  // Diamond projections already use ledger-owned venue sides.
-  const scores = game?.trackingEngine === 'diamond-v2'
+  const status = normalizeGameStatus(game);
+  const markers = [game.status, game.liveStatus].map(value =>
+    typeof value === 'string' ? value.trim().toLowerCase() : '');
+  const exactFinal = options.exactReportScores === true && status !== 'cancelled'
+    && !markers.includes('deleted') && game.deleted !== true && game.isDeleted !== true
+    && markers.some(value => ['completed', 'complete', 'final', 'finished'].includes(value));
+  const venue = game.trackingEngine === 'diamond-v2' || (exactFinal && options.sharedGamePath
+    && typeof game.scoreOrientation === 'string' && game.scoreOrientation.trim().toLowerCase() === 'venue');
+  const scores = venue
     ? { teamScore: isHome ? game.homeScore : game.awayScore, opponentScore: isHome ? game.awayScore : game.homeScore }
     : getTeamScorePair(game);
-  // Ordinary Finals use the same per-side selection as the saved game report.
-  const useReportScores = videoLifecycle.isCompleted && game?.trackingEngine !== 'diamond-v2';
-  const teamScore = useReportScores
-    ? strictScore(game.teamScore ?? scores.teamScore)
-    : finiteScore(scores.teamScore);
-  const opponentScore = useReportScores
-    ? strictScore(game.opponentScore ?? scores.opponentScore)
-    : finiteScore(scores.opponentScore);
-  const status = normalizeGameStatus(game);
+  const useReportAliases = !venue && (videoLifecycle.isCompleted || exactFinal);
+  const parseScore = exactFinal ? parseFinalReportScore : useReportAliases ? strictScore : finiteScore;
+  const teamScore = parseScore(useReportAliases ? game.teamScore ?? scores.teamScore : scores.teamScore);
+  const opponentScore = parseScore(useReportAliases ? game.opponentScore ?? scores.opponentScore : scores.opponentScore);
   let sourceStatus = game?.isCancelled === true
     ? 'cancelled'
     : normalizePublicLifecycleStatus(game?.status);
@@ -970,6 +978,7 @@ function serializePublicGame(game = {}, options = {}) {
     location: sanitizePublicLocation(game?.location),
     isHome,
     status,
+    ...(exactFinal && status === 'postponed' ? { reportTerminalStatus: 'completed' } : {}),
     sourceStatus,
     liveStatus,
     teamScore,

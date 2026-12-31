@@ -1,3 +1,5 @@
+import { getReportTerminalStatus, parseFinalReportScore, publicReportTerminalStatus } from '../../js/final-game-lock.js';
+import { buildSharedGameSyntheticId, decodeSharedGameSyntheticId } from '../../js/shared-games.js';
 import { buildGameReportShareUrl } from '../../js/game-share-links.js';
 import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
 import { renderGameVisualsMarkup } from '../../js/public-page-ux.js';
@@ -18,10 +20,10 @@ function readPage(relativePath) {
 // Exercise the shipped mapping on regular (non-Diamond, non-shared) projections.
 const dbSource = readPage('js/db.js');
 const mapperStart = dbSource.indexOf('function mapPublicGameProjection(');
-const mapProjection = new Function('mapExactPublicDiamondEnvelope', `
+const mapProjection = new Function('mapExactPublicDiamondEnvelope', 'decodeSharedGameSyntheticId', 'publicReportTerminalStatus', `
     ${dbSource.slice(mapperStart, dbSource.indexOf('\n}', mapperStart) + 2)}
     return mapPublicGameProjection;
-`)(() => null);
+`)(() => null, decodeSharedGameSyntheticId, publicReportTerminalStatus);
 
 function escapeHtml(value) {
     return String(value)
@@ -63,7 +65,7 @@ function extractWidgetHarness({ getTeam, getGames, getUrlParams }) {
     )(getTeam, getGames, getUrlParams, formatShortDate, formatTime, escapeHtml, resolveGameOpponentLabel);
 }
 
-function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = vi.fn() }) {
+function extractReportHarness({ getGame, document, getUrlParams, subscribeGame = () => () => {}, shareOrCopy = vi.fn() }) {
     const source = readPage('game.html');
     const block = (from, to, offset = 0) => {
         const start = source.indexOf(from, offset);
@@ -76,7 +78,12 @@ function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = v
     // rendering and error handler. Supply independent stats/period inputs locally.
     return new Function('deps', `
         const { getGame, document, getUrlParams, shareOrCopy, getTeamScorePair, resolveGameOpponentLabel,
-            getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml } = deps;
+            getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml, subscribeGame,
+            getReportTerminalStatus, parseFinalReportScore, buildSharedGameSyntheticId, decodeSharedGameSyntheticId } = deps;
+        const window = document.defaultView;
+        const { AbortController, navigator } = window;
+        const authBoundActionController = new AbortController();
+        const clearManagerGameReportOnAuthChange = () => {};
         const getTeam = async () => ({ name: 'Managed', sport: 'Basketball' });
         const getPlayers = async () => [];
         const getUserProfile = async () => null;
@@ -93,6 +100,7 @@ function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = v
         let gameLoadPromise = null, gameLoadedForAuthenticatedUser = false;
         let canManageStatSheet, canEditSummary, canEditStats, canViewDiamondPrivateStats,
             canManageReplayVideo, canRemoveReplayVideoOutsideFinal;
+        ${block('let stopReportObservation', 'let summaryExpanded')}
         ${block('function isCurrentGameLoad(', 'function renewAuthBoundActionLifecycle(')}
         ${block('function resolveGameReportScoreView(', 'function formatMMSS(')}
         ${block('async function loadGame(', '// Render Summary', start)}
@@ -117,12 +125,13 @@ function extractReportHarness({ getGame, document, getUrlParams, shareOrCopy = v
         };
     `)({
         getGame, document, getUrlParams, shareOrCopy, getTeamScorePair, resolveGameOpponentLabel,
-        getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml
+        getGameReplayLifecycle, renderGameVisualsMarkup, buildGameReportShareUrl, escapeHtml, subscribeGame,
+        getReportTerminalStatus, parseFinalReportScore, buildSharedGameSyntheticId, decodeSharedGameSyntheticId
     });
 }
 
 function reportDom() {
-    return new JSDOM('<main><a id="back-link"></a><div id="game-header"></div><div id="game-visuals-section"></div></main>');
+    return new JSDOM('<main><div id="report-load-error" hidden></div><div id="report-content"><a id="back-link"></a><div id="game-header"></div><div id="game-visuals-section"></div></div></main>');
 }
 
 function assertReportLabel(document, expected) {
@@ -309,7 +318,9 @@ describe('scoreboard widget embed', () => {
             if (game === raw) reportHarness.setUid('fixture-coach');
             await reportHarness.loadGame();
             expect(getGame).toHaveBeenCalledWith(teamId, id, {
-                exactPublicDiamondReport: true, preferPublicProjection: game !== raw
+                exactPublicDiamondReport: true, preferPublicProjection: game !== raw,
+                reportFreshness: true, exactReportScores: true, allowCachedReport: true, onReportEvidence: expect.any(Function),
+                reportIsCurrent: expect.any(Function)
             });
             assertReportLabel(report.window.document, expected);
             report.window.document.getElementById('share-report-btn').click();
@@ -512,4 +523,39 @@ describe('scoreboard widget embed', () => {
         expect(document.getElementById('widget-games').textContent).toContain('No live, upcoming, or recent games to show.');
         expect(document.querySelectorAll('#widget-games article')).toHaveLength(0);
     });
+});
+
+it('a timed-out report cannot paint or dispatch follow-up work after one effective URL change', async () => {
+    vi.useFakeTimers();
+    const { window } = reportDom();
+    const route = { teamId: 'team-a', gameId: 'first' };
+    let old;
+    const getGame = vi.fn()
+        .mockImplementationOnce((_team, _game, options) => new Promise(resolve => { old = { resolve, options }; }))
+        .mockResolvedValue({
+            type: 'game', status: ' Final ', liveStatus: 'scheduled', opponent: 'Current club',
+            homeScore: 23, awayScore: 17
+        });
+    const harness = extractReportHarness({
+        getGame, document: window.document, getUrlParams: () => route
+    });
+    const first = harness.loadGame();
+    expect(old.options.reportIsCurrent()).toBe(true);
+    await vi.advanceTimersByTimeAsync(10000);
+    await first;
+    expect(window.document.querySelector('#report-load-error').textContent).toContain('Game status unavailable.');
+    expect(old.options.reportIsCurrent()).toBe(false);
+    route.gameId = 'second';
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    window.dispatchEvent(new window.HashChangeEvent('hashchange'));
+    expect(getGame).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(window.document.querySelector('#game-header').textContent).toContain('Current club');
+    expect(window.document.querySelector('#report-freshness').textContent).toBe('Final');
+    old.resolve({ status: 'live', opponent: 'Stale club', homeScore: 11, awayScore: 6 });
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(getGame).toHaveBeenCalledTimes(2);
+    expect(window.document.querySelector('#game-header').textContent).not.toContain('Stale club');
+    expect(window.document.querySelectorAll('#report-live-actions a')).toHaveLength(0);
+    window.close();
 });

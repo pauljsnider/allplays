@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
@@ -9,14 +10,23 @@ import * as store from 'firebase/firestore';
 import { resolveGameDayEntry } from '../../js/game-day-entry-resolver.js';
 import { createGameDayEntryReads } from '../../js/game-day-entry-reads.js';
 
-vi.mock('../../js/firebase.js?v=4433200', () => ({ db: null, functions: null, httpsCallable: undefined,
-    collection: undefined, collectionGroup: undefined, doc: undefined, query: undefined,
-    orderBy: undefined, where: undefined, getDocs: undefined, getDoc: undefined }));
+const classicBinding = vi.hoisted(() => ({ current: null }));
+vi.mock('../../js/firebase.js?v=4433200', async () => ({
+    ...await import('../../js/vendor/firebase-firestore.js'),
+    db: null, functions: null, auth: null,
+    ...Object.fromEntries(['httpsCallable', 'collection', 'collectionGroup', 'doc', 'query',
+        'orderBy', 'where', 'getDocs', 'getDoc', 'updateDoc'].map(name => [name, (...args) => classicBinding.current[name](...args)]))
+}));
+vi.mock('../../js/firebase-images.js?v=18', () => ({ imageStorage: null, ensureImageAuth: () => {}, requireImageAuth: () => {} }));
+vi.mock('../../js/firebase-app-check-rest.js?v=2', () => ({ getPrimaryAppCheckHeaders: () => ({}) }));
 import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 import { collection, connectFirestoreEmulator, doc, getDocFromServer, getDocsFromServer, getFirestore } from 'firebase/firestore';
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
-import { pickBestGameId } from '../../js/game-day-entry.js';
+import { getGames, getGameDayTeamContext, updateGame } from '../../js/db.js';
+import { buildLineupDraftPayload } from '../../js/game-day-lineup-publish.js';
+import { readRequestedGame, shouldRecoverGame, readSharedGames, remergeWithRecoveredGame } from '../../js/game-day-requested-game.js';
+import { pickBestGameId, normalizeGameDayUrl } from '../../js/game-day-entry.js';
 
 const requireFunctions = createRequire(new URL('../../functions/package.json', import.meta.url));
 const projectId = 'demo-game-day-candidates';
@@ -298,38 +308,154 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('Game Day call
         await expect(score.listGames(root)).rejects.toMatchObject(deniedRead);
     }, 90_000);
 
-    it('uses the shipped SDK for scoped detail and cleans up after both success and rejection', async () => {
-        const control = await client('owner');
+    async function shipped(uid, run) {
         const names = () => shippedApps.getApps().map(app => app.name);
         const baseline = names(), xhr = 'XMLHttpRequest';
         const prior = Object.getOwnPropertyDescriptor(globalThis, xhr);
-        async function shipped(run) {
-            const dom = new JSDOM('', { url: `http://${firestoreHost}` });
-            let app, firestore;
+        const dom = new JSDOM('', { url: `http://${firestoreHost}` });
+        let app, firestore;
+        try {
+            Object.defineProperty(globalThis, xhr, { configurable: true, value: dom.window.XMLHttpRequest });
+            app = shippedApps.initializeApp({ projectId, apiKey: 'emulator-only' }, `shipped-${++appNumber}`);
+            const auth = shippedAuth.initializeAuth(app, { persistence: shippedAuth.inMemoryPersistence });
+            shippedAuth.connectAuthEmulator(auth, `http://${authHost}`, { disableWarnings: true });
+            await shippedAuth.signInWithEmailAndPassword(auth, email(uid), password);
+            firestore = shippedStore.initializeFirestore(app, { experimentalForceLongPolling: true });
+            shippedStore.connectFirestoreEmulator(firestore, '127.0.0.1', Number(firestoreHost.split(':')[1]));
+            const functions = shippedFunctions.getFunctions(app);
+            shippedFunctions.connectFunctionsEmulator(functions, '127.0.0.1', functionsPort);
+            const sdk = { ...shippedStore, db: firestore, auth, functions, httpsCallable: shippedFunctions.httpsCallable };
+            return await run(createGameDayEntryReads(sdk), sdk);
+        } finally {
             try {
-                Object.defineProperty(globalThis, xhr, { configurable: true, value: dom.window.XMLHttpRequest });
-                app = shippedApps.initializeApp({ projectId, apiKey: 'emulator-only' }, `shipped-${++appNumber}`);
-                const auth = shippedAuth.initializeAuth(app, { persistence: shippedAuth.inMemoryPersistence });
-                shippedAuth.connectAuthEmulator(auth, `http://${authHost}`, { disableWarnings: true });
-                await shippedAuth.signInWithEmailAndPassword(auth, email('stream'), password);
-                firestore = shippedStore.initializeFirestore(app, { experimentalForceLongPolling: true });
-                shippedStore.connectFirestoreEmulator(firestore, '127.0.0.1', Number(firestoreHost.split(':')[1]));
-                const functions = shippedFunctions.getFunctions(app);
-                shippedFunctions.connectFunctionsEmulator(functions, '127.0.0.1', functionsPort);
-                return await run(createGameDayEntryReads({ ...shippedStore, db: firestore, functions, httpsCallable: shippedFunctions.httpsCallable }));
+                try { if (firestore) await shippedStore.terminate(firestore); }
+                finally { if (app) await shippedApps.deleteApp(app); }
             } finally {
-                try {
-                    try { if (firestore) await shippedStore.terminate(firestore); }
-                    finally { if (app) await shippedApps.deleteApp(app); }
-                } finally {
-                    dom.window.close();
-                    if (prior) Object.defineProperty(globalThis, xhr, prior);
-                    else delete globalThis[xhr];
-                }
-                expect(names()).toEqual(baseline);
-                expect(Object.getOwnPropertyDescriptor(globalThis, xhr)).toEqual(prior);
+                dom.window.close();
+                if (prior) Object.defineProperty(globalThis, xhr, prior);
+                else delete globalThis[xhr];
             }
+            expect(names()).toEqual(baseline);
+            expect(Object.getOwnPropertyDescriptor(globalThis, xhr)).toEqual(prior);
         }
+    }
+
+    it.each([
+        ['omitted', false], ['omitted', true], ['null', false], ['null', true]
+    ])('keeps an owner on a %s-date game (dated neighbor: %s) through real inventory, callable and draft write', async (shape, withNeighbor) => {
+        const teamId = 'recovery-' + randomUUID();
+        const root = `teams/${teamId}`;
+        const gamePath = `${root}/games/linked`;
+        const neighborPath = `${root}/games/dated`;
+        const initial = { opponent: 'Linked opponent', status: 'scheduled', ...(shape === 'null' ? { date: null } : {}) };
+        const neighbor = { opponent: 'Dated opponent', status: 'scheduled', date: new Date('2040-01-01T00:00:00Z'), gamePlan: { formationId: 'soccer-9v9' } };
+        const created = [];
+        try {
+            const fixtures = [[root, { ownerId: 'owner' }], [gamePath, initial]];
+            if (withNeighbor) fixtures.push([neighborPath, neighbor]);
+            for (const [path, data] of fixtures) {
+                const ref = db.doc(path);
+                await ref.create(data);
+                created.push(ref);
+            }
+            await shipped('owner', async (_reads, sdk) => {
+                classicBinding.current = { ...sdk, doc: (_db, ...args) => sdk.doc(sdk.db, ...args),
+                    collection: (_db, ...args) => sdk.collection(sdk.db, ...args),
+                    collectionGroup: (_db, ...args) => sdk.collectionGroup(sdk.db, ...args),
+                    httpsCallable: (_functions, ...args) => sdk.httpsCallable(sdk.functions, ...args) };
+                const context = await getGameDayTeamContext(teamId, 'linked');
+                expect(context).toMatchObject({ id: teamId, delegatedAccess: { full: true, classicStatsManager: true } });
+                const original = await getGames(teamId);
+                expect(original.some(row => row.id === 'linked')).toBe(shape === 'null');
+                const exactRead = vi.fn(sdk.getDocFromServer);
+                const recover = shouldRecoverGame(context, teamId, 'linked', original);
+                const detail = recover ? await readRequestedGame({ ...sdk, getDoc: exactRead }, teamId, 'linked') : null;
+                const inventory = detail ? [...original, detail] : original;
+                expect(inventory.filter(row => row.id === 'linked')).toHaveLength(1);
+                expect(exactRead).toHaveBeenCalledTimes(shape === 'null' ? 0 : 1);
+                const winner = pickBestGameId(inventory, 'linked');
+                expect(winner).toBe('linked');
+                const replaceState = vi.fn();
+                normalizeGameDayUrl(teamId, winner, { location: { pathname: '/game-day.html', search: withNeighbor ? `?teamId=${teamId}&gameId=dated` : '' }, history: { replaceState } });
+                expect(replaceState).toHaveBeenCalledWith({}, '', `game-day.html?teamId=${teamId}&gameId=linked`);
+
+                const scopedExact = vi.fn(sdk.getDocFromServer);
+                const reads = createGameDayEntryReads({ ...sdk, getDoc: scopedExact });
+                const scoped = await reads.managerGames(teamId, 'linked');
+                expect(scoped.filter(row => row.id === 'linked')).toHaveLength(1);
+                expect(scopedExact).toHaveBeenCalledTimes(shape === 'null' ? 0 : 1);
+                scopedExact.mockClear();
+                const scopedContext = vi.spyOn(reads, 'context');
+                const result = await resolveGameDayEntry({ teamId, requestedGameId: 'linked' }, reads);
+                expect(result).toMatchObject({ kind: 'ready', gameId: 'linked', game: { id: 'linked', opponent: initial.opponent }, grants: { full: true } });
+                expect(scopedExact.mock.calls.map(([ref]) => ref.path)).toEqual(Array(shape === 'null' ? 1 : 2).fill(gamePath));
+                expect(scopedContext.mock.calls).toEqual([[teamId, null], [teamId, 'linked']]);
+                const shared = await readSharedGames({ ...sdk, getDocs: sdk.getDocsFromServer }, teamId, true);
+                expect(shared).toEqual([]);
+
+                const gamePlan = buildLineupDraftPayload({ formationId: 'basketball-5v5', numPeriods: 2 });
+                await updateGame(teamId, winner, { gamePlan });
+                const saved = (await sdk.getDocFromServer(sdk.doc(sdk.db, gamePath))).data();
+                expect(saved).toEqual({ ...initial, gamePlan });
+                expect(Object.hasOwn(saved, 'date')).toBe(shape === 'null');
+                const control = await sdk.getDocFromServer(sdk.doc(sdk.db, neighborPath));
+                if (withNeighbor) {
+                    expect(control.data()).toMatchObject({ opponent: neighbor.opponent, gamePlan: neighbor.gamePlan });
+                } else expect(control.exists()).toBe(false);
+            });
+        } finally {
+            classicBinding.current = null;
+            await Promise.all(created.reverse().map(ref => ref.delete()));
+        }
+    }, 90_000);
+
+    it('requires both real shared queries to suppress an owner mirror and denies an outsider', async () => {
+        const key = 'shared-recovery-' + randomUUID();
+        const home = key + '-home', away = key + '-away';
+        const sharedPath = `leagues/${key}/sharedGames/projected`;
+        const created = [];
+        try {
+            for (const [path, data] of [
+                [`teams/${home}`, { ownerId: 'owner' }],
+                [`teams/${away}`, { ownerId: 'owner' }],
+                [`teams/${home}/games/linked`, { status: 'scheduled', sharedGameId: 'projected' }],
+                [`teams/${away}/games/linked`, { status: 'scheduled', sharedGameId: 'projected' }],
+                [sharedPath, { homeTeamId: home, awayTeamId: away, homeTeamName: 'Home', awayTeamName: 'Away' }]
+            ]) {
+                const ref = db.doc(path);
+                await ref.create(data);
+                created.push(ref);
+            }
+            await shipped('owner', async (reads, sdk) => {
+                for (const [teamId, opponent] of [[home, 'Away'], [away, 'Home']]) {
+                    const getDocs = vi.fn(sdk.getDocsFromServer);
+                    const strict = await readSharedGames({ ...sdk, getDocs }, teamId, true);
+                    expect(getDocs).toHaveBeenCalledTimes(2);
+                    expect(strict).toMatchObject([{ id: 'projected', sharedGamePath: sharedPath }]);
+                    const candidate = await readRequestedGame({ ...sdk, getDoc: sdk.getDocFromServer }, teamId, 'linked');
+                    const merged = remergeWithRecoveredGame([], candidate, strict, teamId);
+                    expect(merged).toMatchObject([{ isSharedGame: true, opponent, sharedGamePath: sharedPath }]);
+                    expect((await reads.managerGames(teamId, 'linked'))[0]).toMatchObject({ id: 'linked' });
+                    expect(await resolveGameDayEntry({ teamId, requestedGameId: 'linked' }, reads)).toMatchObject({
+                        kind: 'ready', gameId: 'shared_' + encodeURIComponent(sharedPath), game: { opponent }
+                    });
+                }
+            });
+            await shipped('new', async (_reads, sdk) => {
+                const getDocs = vi.fn(sdk.getDocsFromServer);
+                await expect(readSharedGames({ ...sdk, getDocs }, home, true)).rejects.toMatchObject({ code: 'permission-denied' });
+                expect(getDocs).toHaveBeenCalledTimes(2);
+                const branchResults = await Promise.allSettled(getDocs.mock.results.map(({ value }) => value));
+                expect(branchResults).toMatchObject(Array(2).fill({ status: 'rejected', reason: { code: 'permission-denied' } }));
+                await expect(readRequestedGame({ ...sdk, getDoc: sdk.getDocFromServer }, home, 'linked')).rejects.toMatchObject({ code: 'permission-denied' });
+            });
+        } finally {
+            await Promise.all(created.reverse().map(ref => ref.delete()));
+        }
+    }, 90_000);
+
+    it('uses the shipped SDK for scoped limited-role detail and cleans up after both success and rejection', async () => {
+        const control = await client('owner');
         const exact = async reads => {
             expect((await reads.context('private-team')).item.teamPermissions).toEqual({ streaming: selected(['stream']) });
             const { items } = await reads.candidates('private-team');
@@ -342,9 +468,9 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('Game Day call
                         grants: { full: false, streaming: true, modes: { streaming: 'selected' } } });
             }
         };
-        await shipped(exact);
-        await expect(shipped(reads => reads.detail('other', { kind: 'ordinary', id: 'game' }))).rejects.toMatchObject({ code: 'permission-denied' });
-        await shipped(exact);
+        await shipped('stream', exact);
+        await expect(shipped('stream', reads => reads.detail('other', { kind: 'ordinary', id: 'game' }))).rejects.toMatchObject({ code: 'permission-denied' });
+        await shipped('stream', exact);
         expect((await control.read(`${team}/games/b`)).exists()).toBe(true);
     }, 90_000);
 });

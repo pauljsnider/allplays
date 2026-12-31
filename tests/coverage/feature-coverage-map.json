@@ -511,6 +511,7 @@
                 "workflow"
             ],
             "legacyPages": [
+                "unsubscribe.html",
                 "team-chat.html"
             ],
             "appPages": [
@@ -535,6 +536,7 @@
                 "notifyConversationChatMessageCreated",
                 "notifyTeamChatMessageCreated",
                 "sendAuthorizedDirectMessage",
+                "unsubscribeParentMarketing",
                 "sendTeamEmail",
                 "sweepStaleNotificationDeviceTokens",
                 "syncTeamNotificationRecipientsOnDeviceWrite",
@@ -549,6 +551,7 @@
                 "functions/test/notification-triggers.test.js",
                 "functions/test/send-category-notification-load.test.js",
                 "functions/test/send-category-notification.test.js",
+                "functions/test/team-email-marketing.test.cjs",
                 "functions/test/team-email-core.test.cjs",
                 "tests/unit/app-chat-email-drafts-service.test.ts",
                 "tests/unit/app-chat-service-recipients.test.js",
@@ -557,7 +560,9 @@
                 "tests/unit/app-notification-inbox-review.test.tsx",
                 "tests/unit/chat-notification-delivery-contract.test.js",
                 "tests/unit/chat-conversation-access-core.test.js",
-                "tests/unit/friend-message-access-core.test.js"
+                "tests/unit/friend-message-access-core.test.js",
+                "tests/unit/parent-marketing-page.test.js",
+                "tests/unit/team-email-send-rules.test.js"
             ],
             "integrationTests": [
                 "apps/app/src/pages/Messages.test.ts",
@@ -565,6 +570,7 @@
                 "tests/unit/app-chat-messages-integration.test.jsx"
             ],
             "workflowTests": [
+                "tests/smoke/unsubscribe.spec.js",
                 "tests/smoke/app-messages.spec.js"
             ],
             "knownGaps": [
@@ -682,6 +688,7 @@
                 "getGameDayEntryContext",
                 "getGameScoringPlayers",
                 "getPublicDiamondGame",
+                "getAthleteSeasonOptions",
                 "getReplayPrivacyMigrationStatus",
                 "listDiamondScorerCandidates",
                 "listDiamondEvents",
@@ -701,6 +708,7 @@
                 "saveAthleteProfileProjection",
                 "saveFinalGameCorrection",
                 "saveGameHighlightClips",
+                "saveParentAthleteProfile",
                 "submitDiamondCommand",
                 "syncGameReplayTiming"
             ],

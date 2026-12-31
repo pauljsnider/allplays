@@ -105,7 +105,8 @@ const location = deps.location;
 const URL = deps.URL;
 const Blob = deps.Blob;
 ` + match[1]
-        .replace(/import\s*\{[\s\S]*?\}\s*from '\.\/js\/db\.js\?v=\d+';/, 'const { getParentDashboardData, redeemParentInvite, getTeam, getTeams, getPlayers, getGames, getTrackedCalendarEventUids, getUnreadChatCounts, getPracticeSessions, upsertPracticePacketCompletion, updateUserProfile, getUserProfile, submitRsvp, submitRsvpForPlayer, getMyRsvps, getRsvpSummaries, createRideOffer, listRideOffersForEvent, requestRideSpot, updateRideRequestStatus, closeRideOffer, cancelRideRequest, getAggregatedStatsForPlayer, createParentMembershipRequest, listMyParentMembershipRequests, listParentTeamFeeRecipients, claimAssignmentSlot, releaseAssignmentClaim, getAssignmentClaims } = deps.db;')
+        .replace(/import\s*\{[\s\S]*?\}\s*from '\.\/js\/db\.js\?v=\d+';/, 'const { getParentDashboardData, redeemParentInvite, getTeam, getTeams, getPlayers, getGames, getTrackedCalendarEventUids, getUnreadChatCounts, getPracticeSessions, upsertPracticePacketCompletion, updateUserProfile, getUserProfile, submitRsvp, submitRsvpForPlayer, getMyRsvps, getRsvpSummaries, createRideOffer, listRideOffersForEvent, requestRideSpot, updateRideRequestStatus, closeRideOffer, cancelRideRequest, getAggregatedStatsForPlayer, createParentMembershipRequest, listParentTeamFeeRecipients, claimAssignmentSlot, releaseAssignmentClaim, getAssignmentClaims } = deps.db;')
+        .replace("import { listMyParentMembershipRequests, cancelParentMembershipRequest, classifyParentMembershipSelection } from './js/parent-membership-cancellation.js?v=1';", 'const { listMyParentMembershipRequests, cancelParentMembershipRequest, classifyParentMembershipSelection } = deps.requests;')
         .replace(/import\s*\{[\s\S]*?\}\s*from '\.\/js\/utils\.js\?v=\d+';/, 'const { renderHeader, renderFooter, escapeHtml, fetchAndParseCalendar, extractOpponent, isPracticeEvent, expandRecurrence, getCalendarEventTrackingId, isTrackedCalendarEvent } = deps.utils;')
         .replace(/import\s*\{[\s\S]*?\}\s*from '\.\/js\/parent-incentives\.js\?v=\d+';/, 'const { getIncentiveRules, saveIncentiveRule: saveIncentiveRuleFn, toggleIncentiveRule: toggleIncentiveRuleFn, retireIncentiveRule: retireIncentiveRuleFn, markGamePaid: markGamePaidFn, unmarkGamePaid: unmarkGamePaidFn, getPaidGames, calculateEarnings, formatCents, getApplicableRulesForGame, getStatOptionsForTeam, renderIncentivesPanel, renderRuleBuilder, getCapSetting, saveCapSetting: saveCapSettingFn } = deps.parentIncentives;')
         .replace("import { functions, httpsCallable } from './js/firebase.js?v=4433200';", '')
@@ -207,6 +208,7 @@ function createEnvironment() {
 
 function createDeps(submitRecorder) {
     return {
+        requests: { async listMyParentMembershipRequests() { return { rows: [], confirmed: true }; } },
         db: {
             async getParentDashboardData() { return { children: [] }; },
             async redeemParentInvite() {},
@@ -239,7 +241,6 @@ function createDeps(submitRecorder) {
             async cancelRideRequest() {},
             async getAggregatedStatsForPlayer() { return null; },
             async createParentMembershipRequest() {},
-            async listMyParentMembershipRequests() { return []; },
             async listParentTeamFeeRecipients() { return []; },
             async claimAssignmentSlot() {},
             async releaseAssignmentClaim() {},

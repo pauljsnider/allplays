@@ -494,14 +494,15 @@ function loadGameEndpoints(firestore, now) {
 async function loadScoreClients(httpsCallable) {
   const read = (path) => readFileSync(join(__dirname, '../..', path), 'utf8');
   const db = read('js/db.js');
-  const { decodeSharedGameSyntheticId } = await import('../../js/shared-games.js');
-  const legacy = new Function('httpsCallable', 'functions', 'decodeSharedGameSyntheticId', [
+  const { buildSharedGameSyntheticId, decodeSharedGameSyntheticId } = await import('../../js/shared-games.js');
+  const { publicReportTerminalStatus } = await import('../../js/final-game-lock.js');
+  const legacy = new Function('httpsCallable', 'functions', 'decodeSharedGameSyntheticId', 'buildSharedGameSyntheticId', 'publicReportTerminalStatus', [
     between(db, 'function mapExactPublicDiamondEnvelope(', 'async function getPublicGamesProjection('),
     between(db, 'async function getPublicGamesProjection(', 'export async function getPublicTeamCalendarEvents('),
     between(db, 'async function getAllPublicProjectionPages(', 'async function getRecurringPracticeMastersForDateRange('),
     between(db, 'function toPublicProjectionDate(', 'const PUBLIC_DIAMOND_UUID_V4_PATTERN'),
     'return { getPublicGamesProjection, getPublicGameProjection };'
-  ].join('\n'))(httpsCallable, {}, decodeSharedGameSyntheticId);
+  ].join('\n'))(httpsCallable, {}, decodeSharedGameSyntheticId, buildSharedGameSyntheticId, publicReportTerminalStatus);
 
   const { stripTypeScriptTypes } = require('node:module');
   const adapter = read('apps/app/src/lib/adapters/legacyPublicTeamsDb.ts');
@@ -522,9 +523,10 @@ test('public score transport stays compatible across real callable, HTTP, and in
   const home = { isPublic: true, name: 'Home Club' };
   const sharedPath = 'sharedGames/match';
   const sharedId = 'shared_' + encodeURIComponent(sharedPath);
-  const shared = { ...makeDoc('match', {
+  const sharedFields = {
     ...game, homeTeamId: 'home', awayTeamId: 'team-1', homeTeamName: home.name, awayTeamName: away.name
-  }), ref: { path: sharedPath }, exists: true };
+  };
+  const shared = { ...makeDoc('match', sharedFields), ref: { path: sharedPath }, exists: true };
   const fixtures = Object.entries({ final: game, explicit: { ...game, visibility: 'public' },
     private: { ...game, private: true }, deleted: { ...game, deleted: true },
     practice: { ...game, type: 'practice' }, incomplete: { ...game, teamScore: false },
@@ -554,10 +556,12 @@ test('public score transport stays compatible across real callable, HTTP, and in
   const api = loadGameEndpoints(firestore, () => now);
   const list = { teamId: 'team-1', from: '2026-07-28', to: '2026-07-28', limit: 500 };
   const detail = (gameId = 'final', teamId = list.teamId) => ({ teamId, gameId });
-  const clients = await loadScoreClients((_, name) => async (request) => ({
-    data: JSON.parse(JSON.stringify(await api[name](name === 'getPublicTeamGamesProjection'
-      ? { ...list, ...request, from: list.from, to: list.to } : request)))
-  }));
+  const requests = [];
+  const clients = await loadScoreClients((_, name) => async (request) => {
+    requests.push({ name, request });
+    return { data: JSON.parse(JSON.stringify(await api[name](name === 'getPublicTeamGamesProjection'
+      ? { ...list, ...request, from: list.from, to: list.to } : request))) };
+  });
   const pair = ({ teamScore, opponentScore, result }) => [teamScore, opponentScore, result];
   const mapped = ({ homeScore, awayScore, scoreOrientation }) => [homeScore, awayScore, scoreOrientation];
 
@@ -624,6 +628,28 @@ test('public score transport stays compatible across real callable, HTTP, and in
       .find((row) => row.id === sharedId), item);
     assert.deepEqual(mapped(await clients.getPublicGameProjection(teamId, sharedId)), [2, 8, 'venue']);
   }
+
+  Object.assign(sharedFields, { homeScore: 0, awayScore: 8, teamScore: 13, opponentScore: 6 });
+  for (const [teamId, expected] of [['home', [0, 8, 'loss']], ['team-1', [8, 0, 'win']]]) {
+    const request = detail(sharedId, teamId);
+    const previous = await api.getPublicGameProjection(request);
+    assert.deepEqual(pair(previous.item), [13, 6, 'win']);
+    for (const exactReportScores of [false, 'true']) {
+      assert.deepEqual(await api.getPublicGameProjection({ ...request, exactReportScores }), previous);
+    }
+    const { item } = await api.getPublicGameProjection({ ...request, exactReportScores: true });
+    assert.deepEqual(pair(item), expected);
+    assert.deepEqual({ ...item, teamScore: 13, opponentScore: 6, result: 'win' }, previous.item);
+    const legacyId = 'shared::' + encodeURIComponent(sharedPath);
+    const report = await clients.getPublicGameProjection(teamId, legacyId, { exactReportScores: true });
+    assert.deepEqual(requests.at(-1), { name: 'getPublicGameProjection', request: { ...request, exactReportScores: true } });
+    assert.deepEqual(mapped(report), [0, 8, 'venue']);
+  }
+  Object.assign(sharedFields, { homeScore: null, status: ' delayed ', liveStatus: ' Final ' });
+  const postponed = await clients.getPublicGameProjection('team-1', sharedId, { exactReportScores: true });
+  const { getReportTerminalStatus } = await import('../../js/final-game-lock.js');
+  assert.deepEqual(mapped(postponed), [null, 8, 'venue']);
+  assert.equal(getReportTerminalStatus(postponed), 'Final');
 
   away.isPublic = false;
   const notFound = { code: 'not-found' };

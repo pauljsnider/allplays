@@ -41,6 +41,11 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+Athlete season options and server saves share exact parent-link and source-read
+checks; retained snapshots belong to the opened profile, not the team. Keep
+the direct editor writers until both new callables, the projection update,
+and the matching rules artifact are verified in the same deployment.
+
 React auth bootstrap is bounded. Parent Tools uses a separate, in-memory link
 check status to distinguish late enrichment from confirmed absence; the timeout
 offers recovery without unlocking a panel or blocking the signed-in shell.
@@ -141,9 +146,13 @@ it must not become an application-data bypass.
 
 The disabled Final score correction service checks local eligibility separately from linked score authority. It resolves reciprocal direct game records from stored links and commits score fields and existing aliases together without running a separate mirror sync. Drafts expose only eligible local counts, and revisions bind the score mode, team and game versions, and complete local catalog and aggregate snapshots (including explicit team totals absence); none of the stat targets can be saved yet.
 
+Only the Classic Match Report opts into exact Final score evidence on the public game callable. The page verifies live actions independently of its report and editor snapshots; a finish retires those actions without replacing the report or its drafts.
+
 The legacy basketball Match Report derives quarter scores from the existing authorized event snapshot; it does not store separate period totals. It omits the table when the snapshot is not current, a required scoring configuration may have changed since the recorded plays, or the quarters cannot independently reconcile with both final scores.
 
 Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot` returns the SDK snapshot unchanged, while existing web and app reports keep using `getTeamStatsForGame` for a stats map. Consumers that need confirmed absence must require both metadata flags to be explicitly false; the reader does not decide freshness.
+
+The dormant Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle.
 
 The unused native fees bridge observes the live Capacitor transport rather than cached plugin proxies. If exact transport identity is lost, new bindings wait for restoration and old listener cleanup; this adapter does not interpret events or decide checkout policy.
 
@@ -154,12 +163,14 @@ The read-only `listParentPracticeSessions` callable checks the original parent p
 ## 4) Reused Patterns
 
 Legacy Team and Edit Schedule lists share `js/schedule-map.js` for deciding when to offer directions. Keep its venue heuristic in parity with React’s `scheduleLogic.ts`; it affects link rendering, not which locations can be saved.
+The React Game hub scopes detail rows to the signed-in user, route game, and explicit shared backing game. During a primary read, only fields confirmed after it began may overlay returned rows; the response still owns membership, permissions, and unrelated data.
 
 Bracket slots are venue-based: resolve completed away games from team-first scores only when explicitly marked as such. Edit Schedule previews without saving; React and installed clients display the persisted slot labels.
 
 The internal practice reader drains Timestamp, text, then numeric dates, and an empty page with a cursor still advances. The text phase scans team document IDs rather than the date index, so long legacy strings are not lost; legacy pages hold one read-only snapshot, not a snapshot across requests.
 
 The dormant linked-Final schedule API in `js/db.js` pins both canonical game records in a server transaction. Its session-bound baseline is single-use for a write attempt; an unconfirmed attempt requires a fresh open, not a fallback or replay.
+The app single-game picker scopes its verified tracker inventory to the active account, effective staff team, and current lookup attempt. The bounded ID-ordered read requires fresh staff proof; its SDK count detects a shifted window but is not transactional. Tournament and Edit keep the ordinary picker read, and assigned scorekeeping keeps its unbounded read.
 
 The dormant tracker launch verifier in `js/tracker-launch.js` requires both an exact-game manager grant and two matching server reads of the raw game/config setup, with bounded history checks. Web and app bind it to their existing SDK; a choice must be rechecked before dispatch or arrival because these reads are not one transaction.
 
@@ -182,7 +193,7 @@ Private web team-detail recovery verifies the current Firebase session and exact
 The React Standard tracker shows a server aggregate of the game’s typed `stat` event documents. The score-matched local session still owns undo history; the aggregate never restores undo or reconstructs events from score or tally totals. The Standard tracker’s visit log is separate in-memory state: player notes never enter the stat session, approved game drafts or backend, and a load or navigation retires the visit.
 Legacy Standard, Standard Basketball and multi-sport Live treat finish summaries as partial updates. Omit the field unless the scorer authorizes the draft (an empty string is an explicit clear); never prefill from persisted report text or reuse consumed intent on retry.
 
-Game Day candidate inventory uses a read-only snapshot and returns only ordinary team-local games supported by both the delegated resolver and the scoped Firestore read policy. Inventory is not authority for subsequent actions; check the specific game separately.
+Game Day candidate inventory uses a read-only snapshot and returns only ordinary team-local games supported by both the delegated resolver and the scoped Firestore read policy. Inventory is not authority for subsequent actions; check the specific game separately. The Classic page and scoped manager reader keep their date-ordered inventories and check only a missing, explicitly linked ordinary game; Firestore omits documents without the ordered field. A recovered mirror requires fresh results from both shared-game perspectives before it can participate in selection.
 
 `getGameDayEntryContext` returns the bounded delegated team projection from a fresh read-only snapshot. Its workspace grants are per-role and independent of schedule visibility: unscoped requests report team-wide authority, while an eligible ordinary game may add confirmed scoring or streaming from the caller's base RSVP. It does not replace general team context or candidate inventory.
 

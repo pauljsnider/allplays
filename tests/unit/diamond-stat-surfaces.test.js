@@ -47,9 +47,11 @@ describe('legacy Diamond stat surface contracts', () => {
             expect(source).toContain('loadCompleteDiamondReportEvents({');
             expect(source).toContain('if (diamondGame) {');
             expect(source).toContain('} else {');
-            expect(source).toContain('collection(db, `teams/${teamId}/games/${gameId}/events`)');
         }
-        expect(gameSource.match(/teams\/\$\{teamId\}\/games\/\$\{gameId\}\/events/g)).toHaveLength(1);
+        expect(gameSource).toContain('const classicGamePath = validatedSharedPath || `teams/${teamId}/games/${gameId}`');
+        expect(gameSource).toContain('collection(db, `${classicGamePath}/events`)');
+        expect(playerSource).toContain('collection(db, `teams/${teamId}/games/${gameId}/events`)');
+        expect(gameSource.match(/\$\{classicGamePath\}\/events/g)).toHaveLength(1);
         expect(playerSource.match(/teams\/\$\{teamId\}\/games\/\$\{gameId\}\/events/g)).toHaveLength(1);
         expect(playerSource).toContain('sourcePlayIds: diamondGame ? [...statData.sourcePlayIds] : null');
         expect(helperSource).toMatch(/await invoke\(["']getPublicDiamondGame["']/);
@@ -95,7 +97,7 @@ describe('legacy Diamond stat surface contracts', () => {
         expect(setupSource.match(/if \(!isAuthBoundActionCurrent\(actionContext\) \|\| isDiamondV2Game\(game\)\) return;/g)).toHaveLength(2);
         expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && readReady) {
                         setupPostGameTeamStatEditor({`);
-        expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && publicStatus === 'fresh') {
+        expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && (validatedSharedPath || publicStatus === 'fresh')) {
                             setupPostGameStatEditor({`);
         expect(setupSource.match(/!canEditStats \|\| !readReady \|\| !gameCompleted/g)).toHaveLength(2);
     });
@@ -109,7 +111,7 @@ describe('legacy Diamond stat surface contracts', () => {
             expect(source).toContain('resolveDiamondStatConfigsForGames({');
             expect(source).toContain('allplays/diamond-stat-config-unavailable');
             expect(source).toContain('Diamond statistic definitions could not be verified.');
-            expect(source).toContain('aria-label="Retry loading Diamond statistic definitions"');
+            expect(source).toMatch(/aria-label(?:=|["'], )["']Retry loading Diamond statistic definitions["']/);
             expect(source).toContain('min-h-11');
             expect(source).toContain('window.location.reload()');
             expect(source).not.toContain('getPublicDiamondStatCatalog(');
