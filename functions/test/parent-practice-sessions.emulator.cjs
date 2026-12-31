@@ -723,17 +723,25 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
           }
           for (const [input, response] of controls) {
             await resetRoster();
-            // The second SDK transaction is reached only after the practice
-            // query resolves. Change the fixture before that fresh real read.
-            let transactions = 0;
+            // Count proof snapshots, not the stored list pager's transaction.
+            // Change the fixture before the second proof's first real read.
+            let verifications = 0;
             const transaction = db.runTransaction.bind(db);
-            const held = t.mock.method(db, 'runTransaction', async (...args) => {
-              if (++transactions === 2) await apply();
-              return transaction(...args);
-            });
+            const held = t.mock.method(db, 'runTransaction', (read, options) => transaction(tx => {
+              const getAll = tx.getAll.bind(tx);
+              let counted = false;
+              tx.getAll = async (...refs) => {
+                if (!counted && refs[0]?.path === profiles[1].path) {
+                  counted = true;
+                  if (++verifications === 2) await apply();
+                }
+                return getAll(...refs);
+              };
+              return read(tx);
+            }, options));
             try {
               await check(run(input, second), response, allowed, placement + ', final');
-              assert.equal(transactions, 2, placement);
+              assert.equal(verifications, 2, placement);
               ++matrixChecks;
             } finally {
               held.mock.restore();
