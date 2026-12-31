@@ -180,7 +180,7 @@ export function renderHeader(container, user) {
 
     // Keep shared-header logout on the same auth bundle as page consumers.
     navLogout.addEventListener('click', async () => {
-      const { logout } = await import('./auth.js?v=4433246');
+      const { logout } = await import('./auth.js?v=4433247');
       await logout();
       window.location.href = 'index.html';
     });
@@ -200,7 +200,7 @@ export function renderHeader(container, user) {
   // Global search: injected into the shared header in one place.
   // Lazy-import to avoid adding weight to initial render and to avoid circular deps.
   try {
-    import('./global-search.js?v=443398')
+    import('./global-search.js?v=443399')
       .then(({ setupHeaderSearch }) => {
         if (typeof setupHeaderSearch === 'function') {
           setupHeaderSearch({ user, headerContainer: container });
@@ -606,19 +606,135 @@ async function fetchAndParseCalendarOnce(normalizedUrl, options = {}) {
   throw error;
 }
 
-/**
- * Fetch and parse an ICS calendar file
- * @param {string} url - URL to the .ics file
- * @returns {Promise<Array>} Array of parsed calendar events
- */
+// Read delivered bytes, not a potentially compressed transfer size. CORS can
+// expose Content-Length while hiding Content-Encoding, even for gzip.
+export async function readPacketCalendarResponse(response, op) {
+  op.check();
+  const encoding = response.headers.get('Content-Encoding');
+  const length = response.headers.get('Content-Length');
+  const compare = response.type === 'basic' && (encoding === null || /^identity$/i.test(encoding))
+    && length !== null && /^\d+$/.test(length);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  op.check();
+  const reader = response.body.getReader();
+  let released = false;
+  function release(cancel) {
+    if (released) return;
+    released = true;
+    op.signal.removeEventListener('abort', abort);
+    if (cancel) {
+      try { Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* best effort */ }
+    }
+    try { reader.releaseLock(); } catch { /* already detached */ }
+  }
+  function abort() { release(true); }
+  op.signal.addEventListener('abort', abort);
+  try {
+    let bytes = 0, text = '';
+    for (;;) {
+      const { done, value } = await op.step(() => reader.read());
+      op.check();
+      if (done === true && value === undefined) break;
+      // Accept byte arrays across realms, but not other typed views.
+      if (done !== false || !ArrayBuffer.isView(value) ||
+          Object.prototype.toString.call(value) !== '[object Uint8Array]') throw new Error();
+      bytes += value.byteLength;
+      if (bytes > MAX_CALENDAR_FUNCTION_BYTES) throw new Error();
+      text += decoder.decode(value, { stream: true });
+    }
+    if (compare && bytes !== Number(length)) throw new Error();
+    text += decoder.decode();
+    release(false);
+    return text;
+  } finally {
+    release(true);
+  }
+}
+
+async function loadPacketCalendar(requestUrl, op, parse) {
+  const headers = await op.step(() => op.headers(requestUrl));
+  const response = await op.step(() => fetch(requestUrl, {
+    method: 'GET', headers, signal: op.signal, credentials: 'omit',
+    referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error'
+  }));
+  op.check();
+  if (response.url !== requestUrl || response.redirected !== false || response.status !== 200 ||
+      response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    throw new Error();
+  }
+  const text = await op.step(() => readPacketCalendarResponse(response, op));
+  op.check();
+  const payload = JSON.parse(text);
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+      Object.keys(payload).length !== 4 ||
+      !['ok', 'source', 'fetchedAt', 'icsText'].every(key => Object.prototype.hasOwnProperty.call(payload, key)) ||
+      payload.ok !== true || payload.source !== 'live' ||
+      typeof payload.fetchedAt !== 'string' || new Date(payload.fetchedAt).toISOString() !== payload.fetchedAt ||
+      typeof payload.icsText !== 'string' || new TextEncoder().encode(payload.icsText).byteLength > MAX_REMOTE_ICS_BYTES) {
+    throw new Error();
+  }
+  op.check();
+  return parse(payload.icsText, op.check);
+}
+
+// Private jobs share display capacity, never a display promise or its result.
+export function fetchPacketCalendar(url, op, parse) {
+  return new Promise((resolve, reject) => {
+    op.check();
+    const params = new URLSearchParams({ url: normalizeRemoteCalendarUrl(url), forceRefresh: 'true' });
+    const requestUrl = DEFAULT_CALENDAR_FETCH_FUNCTION_URL + '?' + params;
+    let active = false, ended = false;
+    function finish(rows) {
+      if (ended) return;
+      ended = true;
+      op.signal.removeEventListener('abort', stop);
+      if (active) {
+        activeCalendarFetches -= 1;
+        drainCalendarFetchQueue();
+      } else {
+        const index = calendarFetchPending.indexOf(job);
+        if (index !== -1) calendarFetchPending.splice(index, 1);
+      }
+      if (rows) resolve(rows);
+      else reject(new Error());
+    }
+    function stop() { finish(); }
+    const job = {
+      startPacket() {
+        active = true;
+        try {
+          op.check();
+          Promise.resolve()
+            .then(() => op.step(() => loadPacketCalendar(requestUrl, op, parse)))
+            .then(finish, stop);
+        } catch { stop(); }
+      }
+    };
+    op.check();
+    if (activeCalendarFetches >= MAX_CONCURRENT_CALENDAR_IMPORTS &&
+        calendarFetchPending.length >= MAX_PENDING_CALENDAR_IMPORTS) return stop();
+    op.signal.addEventListener('abort', stop);
+    calendarFetchPending.push(job);
+    drainCalendarFetchQueue();
+  });
+}
+
+let drainingCalendars = false;
 function drainCalendarFetchQueue() {
-  while (activeCalendarFetches < MAX_CONCURRENT_CALENDAR_IMPORTS && calendarFetchPending.length > 0) {
-    startCalendarFetch(calendarFetchPending.shift());
+  if (drainingCalendars) return;
+  drainingCalendars = true;
+  try {
+    while (activeCalendarFetches < MAX_CONCURRENT_CALENDAR_IMPORTS && calendarFetchPending.length > 0) {
+      startCalendarFetch(calendarFetchPending.shift());
+    }
+  } finally {
+    drainingCalendars = false;
   }
 }
 
 function startCalendarFetch(job) {
   activeCalendarFetches += 1;
+  if (Object.prototype.hasOwnProperty.call(job, 'startPacket')) return job.startPacket();
   Promise.resolve()
     .then(() => fetchAndParseCalendarOnce(job.normalizedUrl, { forceRefresh: job.forceRefresh }))
     .then(

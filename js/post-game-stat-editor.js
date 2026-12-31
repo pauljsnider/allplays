@@ -1,4 +1,4 @@
-import { buildConfiguredStatFields } from './game-report-stats.js?v=10';
+import { buildConfiguredStatFields } from './game-report-stats.js?v=11';
 import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=5';
 
 const DEFAULT_POST_GAME_STAT_FIELDS = [
