@@ -1,8 +1,8 @@
 import { isTeamActive } from './team-visibility.js?v=2';
 import { isLegacyTrackingEngine } from './tracking-engine.js';
-import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=9';
+import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=10';
 import { validatePlayerStatConfig } from './player-stat-config-validation.js';
-import { resolveLiveStatConfig, resolveLiveStatColumns, resolveGoalSportTrackerProfile } from './live-game-state.js?v=97';
+import { resolveLiveStatConfig, resolveLiveStatColumns, resolveGoalSportTrackerProfile } from './live-game-state.js?v=98';
 import { getGoalSportProfile } from './live-sport-config.js';
 import {
     buildLiveTrackerQueueStorageKey, buildLiveTrackerPendingFinishStorageKey, buildLiveTrackerStateStorageKey

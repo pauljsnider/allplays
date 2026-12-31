@@ -26,13 +26,16 @@ describe('privacy-preserving observability contract', () => {
                 .filter((name) => name.endsWith('.html'))
                 .map((name) => `${directory}/${name}`)
         ));
-        const trackedSources = fs.readFileSync('js/utils.js', 'utf8')
-            + [...rootHtml, ...nestedHtml]
-                .map((path) => fs.readFileSync(path, 'utf8'))
-                .join('\n');
-
-        expect(trackedSources).not.toContain('telemetry.js?v=3');
-        expect(trackedSources).toContain('telemetry.js?v=6');
+        const direct = [...rootHtml, ...nestedHtml].flatMap((path) =>
+            [...fs.readFileSync(path, 'utf8').matchAll(/telemetry\.js[^"'\s]*/g)].map(([url]) => url)
+        );
+        expect(direct.length).toBeGreaterThan(31);
+        expect([...new Set(direct)]).toEqual(['telemetry.js?v=9']);
+        const fallback = fs.readFileSync('js/utils.js', 'utf8');
+        expect([...fallback.matchAll(/telemetry\.js[^"'\s]*/g)].map(([url]) => url))
+            .toEqual(['telemetry.js?v=9']);
+        expect(fs.readFileSync('scripts/build-help-workflow-html-loop.mjs', 'utf8'))
+            .toContain('./js/help-workflow-chrome.js?v=14');
         expect(client).toContain("from './telemetry-utils.js?v=3'");
     });
 

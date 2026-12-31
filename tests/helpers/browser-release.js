@@ -18,15 +18,15 @@ const minimum = Object.freeze({
 });
 
 export const current = Object.freeze({
-    'js/tracker-arrival.js': '10', 'js/tracker-launch.js': '10', 'js/tracker-launch-web.js': '10',
-    'js/help-workflow-chrome.js': '13',
-    'js/db.js': '4433250', 'js/auth.js': '4433254', 'js/utils.js': '443425',
-    'js/admin.js': '443396', 'js/badge-controller.js': '21', 'js/certificates/studio.js': '443419',
-    'js/live-game.js': '443420', 'js/live-game-overlay.js': '126', 'js/live-tracker.js': '443377',
-    'js/team-fees-admin.js': '443415', 'js/team-media.js': '44578', 'js/track-basketball.js': '443371',
-    'js/tracking-items-admin.js': '443413', 'js/team-staff-permissions.js': '443398', 'js/team-admin-banner.js': '443400',
-    'js/global-search.js': '443406', 'js/live-game-state.js': '97', 'js/track-finish.js': '14',
-    'js/stat-leaderboards.js': '9', 'js/stat-config-presets.js': '9', 'js/team-stat-config-migration.js': '9',
+    'js/tracker-arrival.js': '11', 'js/tracker-launch.js': '11', 'js/tracker-launch-web.js': '11',
+    'js/help-workflow-chrome.js': '14',
+    'js/db.js': '4433251', 'js/auth.js': '4433255', 'js/utils.js': '443426',
+    'js/admin.js': '443397', 'js/badge-controller.js': '22', 'js/certificates/studio.js': '443420',
+    'js/live-game.js': '443421', 'js/live-game-overlay.js': '127', 'js/live-tracker.js': '443378',
+    'js/team-fees-admin.js': '443416', 'js/team-media.js': '44579', 'js/track-basketball.js': '443372',
+    'js/tracking-items-admin.js': '443414', 'js/team-staff-permissions.js': '443399', 'js/team-admin-banner.js': '443401',
+    'js/global-search.js': '443407', 'js/live-game-state.js': '98', 'js/track-finish.js': '15',
+    'js/stat-leaderboards.js': '10', 'js/stat-config-presets.js': '10', 'js/team-stat-config-migration.js': '10',
     'js/firebase.js': '4433200', 'js/firebase-images.js': '18',
     'js/rsvp-summary.js': '2', 'js/game-day-rsvp-breakdown.js': '3',
     'js/global-search-visibility.js': '44336', 'js/team-visibility.js': '2'

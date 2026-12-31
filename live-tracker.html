@@ -38,7 +38,7 @@
     #tracker-arrival-exit:not([hidden]) { display: inline-grid; text-decoration: underline; }
     [data-tracker-arrival] #tracker-workspace { display: none; }
   </style>
-  <script type="module" src="/js/telemetry.js?v=4"></script>
+  <script type="module" src="/js/telemetry.js?v=9"></script>
 </head>
 <body class="min-h-screen text-ink font-body">
   <section id="tracker-arrival-status" hidden>
@@ -443,10 +443,10 @@
 
   </div>
   <script type="module">
-    const loadTracker = () => import('./js/live-tracker.js?v=443377');
+    const loadTracker = () => import('./js/live-tracker.js?v=443378');
     const boot = window.trackerArrivalBoot;
     if (boot) {
-      import('./js/tracker-arrival.js?v=10').then(({ runTrackerArrival }) =>
+      import('./js/tracker-arrival.js?v=11').then(({ runTrackerArrival }) =>
         runTrackerArrival(boot, 'basketball', loadTracker)
       ).catch(() => { if (!boot.generation()) boot.fail(); });
     } else {

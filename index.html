@@ -13,7 +13,7 @@
   <link rel="canonical" href="https://allplays.ai/">
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-3J13LHWFT3"></script>
   <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','G-3J13LHWFT3');</script>
-  <script type="module" src="/js/telemetry.js?v=4"></script>
+  <script type="module" src="/js/telemetry.js?v=9"></script>
   <title>ALL PLAYS — Talk to it. It runs the season.</title>
   <meta name="twitter:description" content="ALL PLAYS is the AI-native youth sports platform. Talk to it and it runs the season — schedules, RSVPs, live stats, and streams — from the app or from ChatGPT and Claude.">
 
@@ -678,7 +678,7 @@
   <script type="module">
     // Render the real site header immediately (Firebase-free), then boot the live homepage on the
     // deployed site. Firebase is disabled on localhost, so live data + auth-aware nav only run in prod.
-    import { renderHeader, formatDate, formatTime } from './js/utils.js?v=443425';
+    import { renderHeader, formatDate, formatTime } from './js/utils.js?v=443426';
     import { bootHomepage } from './js/homepage-boot.js?v=1';
     renderHeader(document.getElementById('header-container'), null);
     bootHomepage({
@@ -686,7 +686,7 @@
       initOptions: { renderHeader, formatDate, formatTime },
       loadDependencies: async () => {
         const [{ checkAuth, getRedirectUrl }, { getPublicHomepageGames }, { initHomepage }] = await Promise.all([
-          import('./js/auth.js?v=4433254'),
+          import('./js/auth.js?v=4433255'),
           import('./js/public-homepage-games.js?v=2'),
           import('./js/homepage.js?v=6')
         ]);

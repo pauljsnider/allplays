@@ -255,7 +255,7 @@
         }
       }
     </style>
-  <script type="module" src="/js/telemetry.js?v=4"></script>
+  <script type="module" src="/js/telemetry.js?v=9"></script>
   <script type="module" src="./js/help-context.js?v=2"></script>
 </head>
 <body class="flex flex-col min-h-screen">
@@ -387,7 +387,7 @@
     </main>
     <div id="footer-container"></div>
     <script type="module">
-      import { checkAuth, renderHeader, renderFooter } from './js/help-workflow-chrome.js?v=13';
+      import { checkAuth, renderHeader, renderFooter } from './js/help-workflow-chrome.js?v=14';
       renderHeader(document.getElementById('header-container'), null);
       renderFooter(document.getElementById('footer-container'));
       checkAuth((user) => {
