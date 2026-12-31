@@ -809,6 +809,12 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                     let release;
                     const held = new Promise(resolve => { release = resolve; });
                     window.fixtureReleaseScore = release;
+                    window.fixtureActiveTransactions = 0;
+                    window.trackerFixtureTransaction = async run => {
+                        window.fixtureActiveTransactions++;
+                        try { return await run(); }
+                        finally { window.fixtureActiveTransactions--; }
+                    };
                     window.trackerFixtureRead = async (method, path, value) => {
                         if (method === 'getDoc' && path === sourceTeamPath && !window.fixtureScoreWaiting) {
                             window.fixtureScoreWaiting = true;
@@ -830,6 +836,8 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                 const mirror = peers.doc(linked.sharedScheduleOpponentGameId);
                 await expect.poll(async () => [(await source.get()).data().homeScore, (await mirror.get()).data().awayScore],
                     { timeout: 15000 }).toEqual([4, 4]);
+                await page.waitForFunction(() => window.fixtureActiveTransactions === 0);
+                expect([(await source.get()).data().homeScore, (await mirror.get()).data().awayScore]).toEqual([4, 4]);
                 await expect.poll(async () => (await source.collection('liveEvents').where('statKey', '==', 'pts').get()).size)
                     .toBe(2);
 

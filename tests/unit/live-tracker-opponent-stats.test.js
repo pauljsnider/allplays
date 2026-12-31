@@ -1,3 +1,4 @@
+import * as trackerWriteOrder from '../../js/tracker-write-order.js';
 import { releaseVersion } from '../helpers/browser-release.js';
 import * as statVisibility from '../../js/stat-leaderboards.js';
 import { createFinishSummaryDraft } from '../../js/track-finish-summary.js';
@@ -150,6 +151,7 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
   source = source.replace(/import[^;]+from '\.\/live-aggregate-stats\.js[^']*';/, 'const { getLiveStatsEpoch, readLiveStatsForWrite } = deps.liveAggregateStats;')
     .replace(/import[^;]+from '\.\/live-aggregate-persistence\.js[^']*';/, 'const { persistLiveAggregateSnapshot, persistLiveEpochWrites, clearResetPrivateStats } = deps.liveAggregatePersistence;');
   let rewritten = source.replace("import { getTeamScorePair } from './season-record.js';", `const getTeamScorePair = ${getTeamScorePair.toString()};`);
+  rewritten = replaceNamedImportByModulePath(rewritten, './tracker-write-order.js', 'const { orderTrackerWrite, waitForTrackerWrites } = deps.trackerWriteOrder;');
   rewritten = replaceNamedImportByModulePath(rewritten, './track-finish-summary.js', 'const { createFinishSummaryDraft } = deps;');
   rewritten = replaceNamedImportByModulePath(
     rewritten,
@@ -317,7 +319,7 @@ async function bootLiveTracker({
   const { document } = createEnvironment();
   const scheduledTimeouts = new Map();
   let nextTimeoutId = 1;
-  const deps = {
+  const deps = { trackerWriteOrder,
     liveAggregateStats, liveAggregatePersistence, statVisibility,
     db: {
       getTeam: async () => ({}),
