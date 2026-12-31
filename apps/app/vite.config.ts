@@ -85,7 +85,7 @@ export default defineConfig(({ mode }) => {
           // The shell's public actions and deferred schedule services share this
           // small helper; keep it from importing the entire team-data chunk.
           if (normalizedId.endsWith('/src/lib/scheduleReadGuard.ts')) {
-            return 'schedule-read-guard';
+            return 'app-shell-auth';
           }
           if (/\/node_modules\/(?:react|react-dom|react-router|react-router-dom|lucide-react)\//.test(normalizedId)) {
             return 'app-shell-vendor';
