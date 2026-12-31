@@ -44,7 +44,7 @@ function makeHarness(page) {
     const preview = get(modal ? 'emailPreview' : 'email-text');
     const bindings = {
         document, window: { location: { set href(url) { navigate(url); } } }, setTimeout: schedule,
-        arrivalBoot: undefined, markedPlayable: () => true, runTrackerTransaction: noop,
+        arrivalBoot: undefined, markedSnapshotRetry: null, markedPlayable: () => true, runTrackerTransaction: noop,
         alert, console: { log: noop, warn: noop, error: noop },
         currentTeamId: 'team-test', currentGameId: 'game-test',
         currentTeam: { name: teamName, notificationEmail: teamAddress },
