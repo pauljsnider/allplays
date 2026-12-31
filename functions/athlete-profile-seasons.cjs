@@ -3,7 +3,11 @@
 const { isDeepStrictEqual: equal } = require('node:util');
 const { hasRulesManagerGrant } = require('./delegated-team-context-core.cjs');
 const { hasRestrictedRosterFieldValues } = require('./player-share-preview-core.cjs');
+const { isStrictPublicTeam, normalizeTeamId } = require('./public-team-api-core.cjs');
+const { isOpportunityTeamDiscoverable } = require('./public-opportunities-core.cjs');
 
+const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
+const PUBLIC_SCOPE = 'public-games';
 const ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION = 1;
 
 const map = value => !!value && Object.getPrototypeOf(value) === Object.prototype;
@@ -119,31 +123,70 @@ async function seasonScope(transaction, firestore, uid, token) {
   async function readTeam({ teamId }) {
     if (!teams.has(teamId)) teams.set(teamId, get('teams/' + teamId).then(team => {
       const manager = !!team && hasRulesManagerGrant(team, uid, user, token);
-      return { manager, team: manager || indexIncludes(user?.parentTeamIds, teamId) ? team : null };
+      return { manager, rawTeam: team, team: manager || indexIncludes(user?.parentTeamIds, teamId) ? team : null };
     }));
     return teams.get(teamId);
   }
-  async function readSource(identity) {
-    const { manager, team } = await readTeam(identity);
-    if (!team) return null;
+  async function readSource(identity, editor = false) {
+    const { manager, rawTeam, team: canonical } = await readTeam(identity);
     const { teamId, playerId } = identity;
+    const team = canonical || (editor && normalizeTeamId(teamId) === teamId &&
+      playerId.length <= 128 && playerId.trim() === playerId &&
+      [user?.parentTeamIds, user?.parentPlayerKeys].every(index => index === undefined || Array.isArray(index) || map(index)) &&
+      isStrictPublicTeam(rawTeam) && isOpportunityTeamDiscoverable(rawTeam) ? rawTeam : null);
+    if (!team) return null;
     const player = await get('teams/' + teamId + '/players/' + playerId);
     return player && (manager || indexIncludes(user?.parentPlayerKeys, teamId + '::' + playerId) ||
-      (team.isPublic === true && !hasRestrictedRosterFieldValues(player))) ? team : null;
+      (team.isPublic === true && !hasRestrictedRosterFieldValues(player))) ? { team, canonical: !!canonical } : null;
   }
   return { linked, readTeam, readSource };
 }
 
-function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError }) {
+function seasonUnavailable(HttpsError) {
+  return new HttpsError('failed-precondition', 'A selected season is unavailable.', { reason: 'season-unavailable' });
+}
+
+// Opaque or duplicate rows can be kept exactly but cannot provide public retention.
+// An ambiguous legacy key may still describe this pair; do not count it as a new pair.
+function publicChoice(stored, identity, team) {
+  const matches = stored.filter(({ row }) => {
+    if (pair(row) && equal(tuple(row), identity)) return true;
+    const resolved = rowPair(row);
+    if (resolved) return equal(resolved, identity);
+    return map(row) && row.seasonKey === identity.teamId + '::' + identity.playerId &&
+      optional(row, 'teamId', value => value === identity.teamId) &&
+      optional(row, 'playerId', value => value === identity.playerId);
+  });
+  if (!matches.length) return team.athleteProfilesEnabled !== false;
+  return matches.length === 1 && equal(matches[0].identity, identity) &&
+    validLimitedRow(matches[0].row) && !Object.hasOwn(matches[0].row.statEvidence, 'publicManifest');
+}
+
+async function freshManifest({ build, transaction, identity, team, HttpsError }) {
+  try {
+    const games = await build(transaction, identity.teamId, team);
+    const manifest = { ...identity, readComplete: true, games };
+    if (Buffer.byteLength(JSON.stringify(manifest)) > MAX_MANIFEST_BYTES) throw new Error();
+    return manifest;
+  } catch {
+    throw new HttpsError('unavailable', 'Public season games are unavailable.');
+  }
+}
+
+function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError, loadPublicManifest }) {
   return async (data, context = {}) => {
     noStore(context);
     const uid = await enabledUid(auth, context, HttpsError);
-    if (!exact(data) && !(exact(data, 'profileId') && segment(data.profileId))) {
+    const editor = !!loadPublicManifest && map(data) && data.editor === true &&
+      Object.keys(data).every(field => ['editor', 'profileId', 'manifestFor'].includes(field)) &&
+      optional(data, 'profileId', segment) &&
+      optional(data, 'manifestFor', value => exact(value, 'teamId', 'playerId') && pair(value));
+    if (!editor && !exact(data) && !(exact(data, 'profileId') && segment(data.profileId))) {
       throw new HttpsError('invalid-argument', 'Invalid athlete profile options request.');
     }
     try {
       const result = await firestore.runTransaction(async transaction => {
-        let opened = null, stored = [];
+        let opened = null, stored = [], rows = [];
         if (data.profileId) {
           const snap = await transaction.get(firestore.doc('athleteProfiles/' + data.profileId));
           const profile = readData(snap);
@@ -152,10 +195,23 @@ function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError }) {
           }
           opened = baseline(snap, profile);
           stored = opened.selection;
+          if (editor) rows = retainedRows(profile);
         }
         const scope = await seasonScope(transaction, firestore, uid, context.auth.token);
         const retained = new Set(stored.filter(pair).map(key));
+        let manifest;
         const options = await Promise.all([...scope.linked.values()].map(async identity => {
+          if (editor) {
+            const source = await scope.readSource(identity, true);
+            const publicEligible = source && !source.canonical && publicChoice(rows, identity, source.team);
+            if (publicEligible && equal(data.manifestFor, identity)) {
+              manifest = await freshManifest({ build: loadPublicManifest, transaction, identity, team: source.team, HttpsError });
+            }
+            return { ...identity, linked: true, retained: retained.has(key(identity)),
+              status: publicEligible ? 'available' : !source?.canonical ? 'unavailable' :
+                source.team.athleteProfilesEnabled === false ? 'off' : 'available',
+              ...(publicEligible ? { scope: PUBLIC_SCOPE } : {}) };
+          }
           const { team } = await scope.readTeam(identity);
           return { ...identity, linked: true, retained: retained.has(key(identity)),
             status: !team ? 'unavailable' : team.athleteProfilesEnabled === false ? 'off' : 'available' };
@@ -165,7 +221,8 @@ function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError }) {
             options.push({ ...identity, linked: false, retained: true, status: 'unavailable' });
           }
         }
-        return { baseline: opened, options };
+        if (editor && data.manifestFor && !manifest) throw seasonUnavailable(HttpsError);
+        return { baseline: opened, options, ...(manifest ? { manifest } : {}) };
       }, { readOnly: true });
       await enabledUid(auth, context, HttpsError);
       return result;
@@ -189,11 +246,19 @@ const validAverage = value => Number.isFinite(value) || (typeof value === 'strin
 const validCareerSummary = summary => validTotals(summary, 'totalMinutes')
   && optional(summary, 'statAverages', stats => statMap(stats, validAverage));
 
-async function verifySeasons({ transaction, firestore, uid, token, existing, profile, selection, HttpsError }) {
+function validLimitedRow(row) {
+  const evidence = row.statEvidence;
+  return map(evidence) && evidence.scope === PUBLIC_SCOPE && evidence.visibility === 'public' &&
+    evidence.complete === false && evidence.readComplete === true &&
+    Number.isSafeInteger(row.gamesPlayed) && row.gamesPlayed >= 0 &&
+    (row.totalTimeMs === null ? row.playingTimeComplete === false :
+      Number.isFinite(row.totalTimeMs) && row.totalTimeMs >= 0) &&
+    statMap(row.statTotals, Number.isFinite) && Array.isArray(row.gameClips) && !row.gameClips.length;
+}
+
+async function verifySeasons({ transaction, firestore, uid, token, existing, profile, selection, HttpsError, loadPublicManifest }) {
   const invalid = () => { throw new HttpsError('invalid-argument', 'Invalid athlete season selection or summary.'); };
-  const unavailable = () => {
-    throw new HttpsError('failed-precondition', 'A selected season is unavailable.', { reason: 'season-unavailable' });
-  };
+  const unavailable = () => { throw seasonUnavailable(HttpsError); };
   const stored = retainedRows(existing);
   const byPair = new Map(stored.filter(value => pair(value.identity)).map(value => [key(value.identity), value.row]));
   const used = new Set(), needsSource = [];
@@ -217,7 +282,12 @@ async function verifySeasons({ transaction, firestore, uid, token, existing, pro
         !validTotals(row, 'totalTimeMs') || row.gameClips.some(clip =>
           (Object.hasOwn(clip, 'teamId') && clip.teamId !== identity.teamId) ||
           !['startMs', 'endMs'].every(field => optional(clip, field, nullableNumber)))) invalid();
-    needsSource.push({ identity, id, retained: byPair.has(id) });
+    const marked = row.statEvidence?.scope === PUBLIC_SCOPE;
+    if (selection && !marked && row.statEvidence && Object.hasOwn(row.statEvidence, 'publicManifest')) invalid();
+    if (selection && marked && (!validLimitedRow(row) || profile.careerSummary.statEvidence?.complete !== false ||
+      (row.totalTimeMs === null && (profile.careerSummary.totalMinutes !== null ||
+        profile.careerSummary.playingTimeComplete !== false)))) invalid();
+    needsSource.push({ identity, id, retained: byPair.has(id), index, marked });
     return row;
   });
   if (!needsSource.length) return seasons;
@@ -228,9 +298,28 @@ async function verifySeasons({ transaction, firestore, uid, token, existing, pro
       throw new HttpsError('permission-denied', 'A selected season is not linked to your account.');
     }
   }
-  const sources = await Promise.all(needsSource.map(({ identity }) => scope.readSource(identity)));
-  if (sources.some(team => !team)) unavailable();
-  const off = needsSource.filter(({ retained }, i) => !retained && sources[i].athleteProfilesEnabled === false)
+  const sources = await Promise.all(needsSource.map(({ identity, marked }) =>
+    scope.readSource(identity, !!loadPublicManifest && marked)));
+  const inventories = new Map();
+  const build = (tx, teamId, team) => {
+    if (!inventories.has(teamId)) inventories.set(teamId, loadPublicManifest(tx, teamId, team));
+    return inventories.get(teamId);
+  };
+  if (sources.some(source => !source)) unavailable();
+  for (const [i, { index, identity, marked }] of needsSource.entries()) {
+    const source = sources[i];
+    if (!selection || !marked) continue;
+    if (!loadPublicManifest || source.canonical || !publicChoice(stored, identity, source.team)) unavailable();
+    const manifest = await freshManifest({ build, transaction, identity, team: source.team, HttpsError });
+    const row = seasons[index], { publicManifest, ...statEvidence } = row.statEvidence;
+    if (!equal(publicManifest, manifest)) unavailable();
+    const completed = game => [game.sourceStatus, game.liveStatus].some(status => ['completed', 'final'].includes(status));
+    const eligible = manifest.games.filter(game => !game.trackingEngine || completed(game)).length;
+    if (row.gamesPlayed > eligible || (!eligible && (row.totalTimeMs !== 0 || Object.keys(row.statTotals).length))) invalid();
+    seasons[index] = { ...row, statEvidence };
+  }
+  const off = needsSource.filter(({ retained, marked }, i) => !retained && (!selection || !marked) &&
+    sources[i].team.athleteProfilesEnabled === false)
     .map(({ identity }) => identity);
   if (off.length) throw new HttpsError('failed-precondition', 'A selected team is not accepting new seasons.',
     { reason: 'season-off', seasons: off });
