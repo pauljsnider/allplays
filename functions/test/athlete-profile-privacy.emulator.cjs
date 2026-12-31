@@ -5,7 +5,7 @@ const { before, test } = require('node:test');
 const { randomUUID } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { stripTypeScriptTypes } = require('node:module');
-const { bucketNames, projectId, host, ports, isolatedAdmin, canonicalUrl, loopbackUrl } = require('./athlete-profile-privacy-local.cjs');
+const { bucketNames, projectId, host, ports, isolatedAdmin, removeSeasonFixtures, canonicalUrl, loopbackUrl } = require('./athlete-profile-privacy-local.cjs');
 const adminApp = isolatedAdmin();
 const db = adminApp.firestore();
 const { initializeApp, deleteApp } = require('firebase/app');
@@ -626,19 +626,7 @@ function seasonFixtures(t) {
         if (![404, 412].includes(Number(error.code))) throw error;
       }
     }
-    const entries = [...owned].reverse();
-    for (let i = 0; i < entries.length; i += 100) {
-      const group = entries.slice(i, i + 100);
-      await db.runTransaction(async tx => {
-        const snapshots = await tx.getAll(...group.map(([path]) => db.doc(path)));
-        for (const [index, current] of snapshots.entries()) {
-          const [, { created, version }] = group[index];
-          if (current.exists && current.createTime.isEqual(created) && current.updateTime.isEqual(version)) {
-            tx.delete(current.ref);
-          }
-        }
-      });
-    }
+    await removeSeasonFixtures(db, owned);
   });
   return {
     async create(path, data) {
@@ -1037,6 +1025,7 @@ test('Season T5 both real Admin transactions retry fresh permission, source, ver
 
 test('Season T8 fixture collisions and replacement versions are not owned cleanup targets', short, async t => {
   const records = seasonFixtures(t);
+  const untouched = await records.create('teams/' + randomUUID(), { marker: 'owned' });
   const ref = await records.create('teams/' + randomUUID(), { marker: 'original' });
   const created = await ref.get();
   await assert.rejects(records.create(ref.path, { marker: 'collision' }), { code: 6 });
@@ -1050,6 +1039,7 @@ test('Season T8 fixture collisions and replacement versions are not owned cleanu
   const [meta] = await object.file.getMetadata();
   assert.notEqual(meta.generation, object.generation);
   t.after(async () => {
+    assert.equal((await untouched.get()).exists, false);
     const [bytes] = await object.file.download();
     assert.deepEqual(bytes, nextBytes);
     await object.file.delete({ ifGenerationMatch: meta.generation });

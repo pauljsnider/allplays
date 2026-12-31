@@ -246,6 +246,80 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
         });
     }, 30_000);
 
+    it.each([['UID owner', { ownerId: 'owner-1' }, 'owner-1', false],
+        ['absent owner ID', {}, 'legacy-manager', true],
+        ['empty owner ID', { ownerId: '' }, 'legacy-manager', true],
+        ['verified admin', { ownerId: 'owner-1', adminEmails: [' legacy-manager@example.com '] }, 'listed-manager', true],
+        ['strict admin', { ownerId: 'owner-1' }, 'admin-1', false]
+    ])('persists Classic Final corrections through the actual SDK for %s', async (_label, owner, uid, verified) => {
+        const teamId = 'classic-correction';
+        const gameId = 'final';
+        const teamPath = `teams/${teamId}`;
+        const gamePath = `${teamPath}/games/${gameId}`;
+        const publicPath = `${gamePath}/aggregatedStats/p1`;
+        const privatePath = `${gamePath}/privatePlayerStats/p1`;
+        const totalsPath = `${gamePath}/teamStats/team`;
+        const email = 'legacy-manager@example.com';
+        const config = {
+            name: 'A Classic tracker',
+            statDefinitions: [
+                { id: 'pts', scope: 'player', visibility: 'public' },
+                { id: 'effort', scope: 'player', visibility: 'private' }
+            ]
+        };
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            const db = context.firestore();
+            await setDoc(doc(db, teamPath), { ...owner, ownerEmail: email, ownerEmailLower: email, active: true });
+            await setDoc(doc(db, gamePath), { status: 'completed', liveStatus: 'completed', visibility: 'public' });
+            await setDoc(doc(db, `${teamPath}/statTrackerConfigs/catalog`), config);
+        });
+        const db = authedDb(uid, email, verified);
+        const api = await bindCanonicalReaders(db);
+        const receipt = vi.fn();
+        await expect(api.getTeam(teamId, { onCanonicalRead: receipt })).resolves.toMatchObject({ id: teamId });
+        expect(receipt).toHaveBeenCalledWith({ path: teamPath, metadata: { fromCache: false, hasPendingWrites: false } });
+        receipt.mockClear();
+        await expect(api.getGame(teamId, gameId, { onCanonicalRead: receipt })).resolves.toMatchObject({ id: gameId });
+        expect(receipt).toHaveBeenCalledWith({ path: gamePath, metadata: { fromCache: false, hasPendingWrites: false } });
+        const catalog = await getDocsFromServer(query(collection(db, `${teamPath}/statTrackerConfigs`), orderBy('name')));
+        expect(catalog.docs.map(entry => entry.id)).toEqual(['catalog']);
+        const payload = { expectedEpoch: '', statTrackerConfig: catalog.docs[0].data(), timeMs: 500, stats: { pts: 14, effort: 0 } };
+        const read = path => getDocFromServer(doc(db, path)).then(snap => snap.data());
+        expect(await read(publicPath)).toBeUndefined();
+        expect(await read(privatePath)).toBeUndefined();
+        expect((await api.getTeamStatsForGameSnapshot(teamId, gameId)).exists()).toBe(false);
+        await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', payload);
+        expect(await read(publicPath)).toMatchObject({ stats: { pts: 14 }, timeMs: 500, participated: true });
+        expect(await read(privatePath)).toMatchObject({ stats: { effort: 0 } });
+        expect(await read(publicPath)).not.toHaveProperty('stats.effort');
+        await api.setCompletedGameTeamStats(teamId, gameId, { stats: { rebounds: 3, turnovers: 8 } });
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            await updateDoc(doc(context.firestore(), totalsPath), { marker: 'kept' });
+        });
+        await api.setCompletedGameTeamStats(teamId, gameId, { stats: { turnovers: 5 } });
+        const totals = { stats: { rebounds: 3, turnovers: 5 }, marker: 'kept', updatedAt: expect.any(Timestamp) };
+        expect(await read(totalsPath)).toMatchObject(totals);
+        await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, didNotPlay: true, stats: { pts: 0, effort: 0 }, timeMs: 0 });
+        expect(await read(publicPath)).toMatchObject({ stats: { pts: 0 }, timeMs: 0, participated: false, didNotPlay: true });
+        expect(await read(privatePath)).toMatchObject({ stats: { effort: 0 }, didNotPlay: true });
+        for (const pts of [11, 12]) {
+            await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, stats: { pts } });
+            expect(await read(publicPath)).toMatchObject({ stats: { pts }, timeMs: 500 });
+            expect(await read(privatePath)).toBeUndefined();
+        }
+        expect(await read(totalsPath)).toMatchObject(totals);
+        await expect(api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, expectedEpoch: 'older' }))
+            .rejects.toThrow('Tracking reset changed');
+        expect(await read(publicPath)).toMatchObject({ stats: { pts: 12 } });
+        expect(await read(privatePath)).toBeUndefined();
+        await testEnv.withSecurityRulesDisabled(async (context) => {
+            await updateDoc(doc(context.firestore(), gamePath), { badgeScoreControl: true });
+        });
+        await assertFails(api.setCompletedGamePlayerStats(teamId, gameId, 'p1', payload));
+        await assertFails(api.setCompletedGameTeamStats(teamId, gameId, { stats: { turnovers: 9 } }));
+        expect(await read(totalsPath)).toMatchObject(totals);
+    });
+
     it('keeps canonical profile reads scoped to the subject and global admin', async () => {
         const path = 'users/unrelated-1';
         await assertSucceeds(getDoc(doc(authedDb('unrelated-1'), path)));
