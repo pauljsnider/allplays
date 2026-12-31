@@ -70,7 +70,8 @@ import {
     where as legacyFirebaseWhere
 } from '@legacy/firebase.js';
 
-import { documentId, endBefore, getCountFromServer, getDocFromServer, getDocsFromServer, waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
+import { getApp } from '@legacy/vendor/firebase-app.js';
+import { documentId, endBefore, getCountFromServer, getDocFromServer, getDocsFromServer, getFirestore, queryEqual, refEqual, waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
 
 import * as packet from '@legacy/parent-packet-completion.js';
 
@@ -130,6 +131,59 @@ async function readTrackerQuery(path: string, limit: number, source: ReturnType<
         throw Error('Unverified tracker query');
     }
     return { snapshot, rows: Array.from(snapshot.docs, row => verifiedTrackerRow(row, path + '/' + row.id)) };
+}
+
+export function isDefaultPracticeBinding(app: unknown, firestore: unknown) {
+    return app === getApp() && firestore === db && db.app === app && getFirestore(app) === db;
+}
+
+type ServerStep = <T>(start: () => Promise<T>, requireSdk: true) => Promise<T>;
+
+// Keep server reads and aggregate I/O distinguishable from invalid evidence.
+export class CheckedPracticeSdkFailure extends Error {
+    constructor(readonly cause: unknown) { super('Practice SDK read failed'); }
+}
+
+function rejectedPracticeRead(cause: unknown): never {
+    throw new CheckedPracticeSdkFailure(cause);
+}
+
+export async function readCheckedPracticeQuery(path: string, match: { eventId: string } | { id: string } | null, cap: number,
+    step: ServerStep, validate: (row: { path: string; id: string; data: unknown }) => void) {
+    const source = query(collection(db, path), ...(match === null ? [] : 'eventId' in match
+        ? [where('eventId', '==', match.eventId), legacyFirebaseLimit(1)]
+        : [where(documentId(), '==', match.id)]));
+    const { snapshot, rows } = await step(() => readTrackerQuery(path, cap, source).catch(error => {
+        // Validation errors have no SDK status code and must never restart on REST.
+        if (typeof error?.code === 'string') rejectedPracticeRead(error);
+        throw error;
+    }), true);
+    const docs = snapshot.docs;
+    if (source.firestore !== db || snapshot.query.firestore !== db || !queryEqual(snapshot.query, source) ||
+        rows.some((row, i) => !Object.prototype.hasOwnProperty.call(docs, i) ||
+            docs[i].exists() !== true || !refEqual(docs[i].ref, doc(db, row.path)))) {
+        throw Error('Unverified practice query');
+    }
+    rows.forEach(validate);
+    // Snapshot metadata alone does not reveal a pending delete that removes a row.
+    // Compare with the same server query, without waiting for unrelated writes.
+    const count = await step<import('firebase/firestore').AggregateQuerySnapshot<{ count: import('firebase/firestore').AggregateField<number> }>>(
+        () => getCountFromServer(source).catch(rejectedPracticeRead), true);
+    const size = count.data().count;
+    if (count.query.firestore !== db || !queryEqual(count.query, source) || !Number.isSafeInteger(size) || size !== rows.length) {
+        throw Error('Unverified practice count');
+    }
+}
+
+export async function readCheckedPracticeDocument(path: string, step: ServerStep) {
+    const ref = doc(db, path);
+    const snapshot: TrackerSnapshot = await step(() => getDocFromServer(ref).catch(rejectedPracticeRead), true);
+    const exists = snapshot.exists();
+    if (!trackerClean(snapshot.metadata) || snapshot.ref.firestore !== db || !refEqual(snapshot.ref, ref) ||
+        snapshot.ref.path !== path || snapshot.id !== ref.id || (exists !== true && exists !== false)) {
+        throw Error('Unverified practice document');
+    }
+    return exists ? verifiedTrackerRow(snapshot, path) : null;
 }
 
 export async function readTrackerRows(path: string, limit: number) {

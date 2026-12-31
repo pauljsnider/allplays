@@ -148,6 +148,8 @@ The disabled Final score correction service checks local eligibility separately 
 
 Only the Classic Match Report opts into exact Final score evidence on the public game callable. The page verifies live actions independently of its report and editor snapshots; a finish retires those actions without replacing the report or its drafts.
 
+The Classic Standard tracker keeps its draft in a page-local visit bound to the signed-in UID and parsed game route. Repeat profile deliveries recheck access without replacing the draft; a retired visit cannot start a new write or resume a transaction callback, though an already dispatched commit may settle.
+
 The legacy basketball Match Report derives quarter scores from the existing authorized event snapshot; it does not store separate period totals. It omits the table when the snapshot is not current, a required scoring configuration may have changed since the recorded plays, or the quarters cannot independently reconcile with both final scores.
 
 Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot` returns the SDK snapshot unchanged, while existing web and app reports keep using `getTeamStatsForGame` for a stats map. Consumers that need confirmed absence must require both metadata flags to be explicitly false; the reader does not decide freshness.
@@ -178,6 +180,8 @@ notification handling use exact Firestore versions, not a client-set reset ID al
 Classic and React schedules share `js/schedule-map.js` for Google Maps eligibility and URL construction. Forecast still requires the original venue or address test; neither decision restricts what can be saved.
 
 The dormant Schedule read lifetime is local to one attempt: retire it at invalidation and pass the same guard through the Schedule slot and calendar importer. Provider cleanup belongs to the retiring attempt and must not hold up the next one.
+
+Dormant practice readers return physical IDs and separate a complete display list from an exact owned completion query. On the SDK, a same-query server count checks snapshot cardinality without a global write barrier; it cannot substitute for row evidence or imply grant, publication, or write authority.
 
 The React Game hub scopes detail rows to the signed-in user, route game, and explicit shared backing game. During a primary read, only fields confirmed after it began may overlay returned rows; the response still owns membership, permissions, and unrelated data.
 

@@ -4040,7 +4040,8 @@ test('jump to action stays an ordinary link for new tabs and as a fallback', asy
         page.context().waitForEvent('page'),
         jump.click({ modifiers: ['ControlOrMeta'] })
     ]);
-    await expect.poll(() => popup.url()).toBe(href);
+    // Read the tab itself: Playwright can still report an empty or about:blank frame URL.
+    await expect.poll(() => popup.evaluate(() => location.href).catch(() => null)).toBe(href);
     await popup.close();
     expect(page.url()).toBe(start);
 
