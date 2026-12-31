@@ -195,7 +195,7 @@ function mutationReceiptFor(request) {
   return getAthleteProfileProjectionMutationRecord(request);
 }
 
-function makeHandler({ seed = {}, authUsers = {}, hooks, assertSensitiveWrite = async () => {} } = {}) {
+function makeHandler({ seed = {}, authUsers = {}, hooks, assertSensitiveWrite = async () => {}, loadPublicManifest } = {}) {
   const firestore = makeFirestore({
     [REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH]: readyMigrationControl(),
     [ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH]: readyProfileBoundary(),
@@ -228,7 +228,7 @@ function makeHandler({ seed = {}, authUsers = {}, hooks, assertSensitiveWrite = 
     serverTimestamp: () => ({ __op: 'serverTimestamp' }),
     delete: () => ({ __op: 'delete' })
   };
-  const deps = { firestore, auth, FieldValue, HttpsError, assertSensitiveWrite };
+  const deps = { firestore, auth, FieldValue, HttpsError, assertSensitiveWrite, loadPublicManifest };
   return {
     firestore,
     options: createAthleteSeasonOptionsHandler(deps),
@@ -1019,5 +1019,82 @@ test('both writers refuse malformed reservation timestamps and mixed summary edi
       assert.deepEqual(firestore.snapshot(profilePath), stored);
     }
     assert.equal(hooks.committedWrites || 0, 0);
+  }
+});
+
+test('ordinary limited saves preserve unknown career fields and keep proofs out of storage', async t => {
+  const { summarizeAthleteProfileCareer } = await import('../../js/athlete-profile-utils.js');
+  const pairs = [seasonPair, { teamId: 'team-2', playerId: 'player-2' }];
+  const inventory = [{ sourceStatus: 'completed' }];
+  const limited = (pair, fields) => ({
+    ...pair, gamesPlayed: 1, gameClips: [], ...fields,
+    statEvidence: { scope: 'public-games', visibility: 'public', complete: false, readComplete: true,
+      ...(fields.playingTimeComplete === false && { omittedOrIncompleteStatKeys: ['H'] }) }
+  });
+  const unknown = limited(pairs[0], { totalTimeMs: null, playingTimeComplete: false, statTotals: {} });
+  const known = limited(pairs[1], { totalTimeMs: 0, statTotals: { H: 0 } });
+  const withProof = row => ({ ...row, statEvidence: { ...row.statEvidence, publicManifest: {
+    teamId: row.teamId, playerId: row.playerId, readComplete: true, games: inventory
+  } } });
+
+  const cases = [
+    ['career minutes', input => Object.assign(input.profile.careerSummary, { totalMinutes: 0, playingTimeComplete: true })],
+    ['career total', input => { input.profile.careerSummary.statTotals.H = 0; }],
+    ['career average', input => { input.profile.careerSummary.statAverages.H = '0.0'; }],
+    ['career proof', input => { input.profile.careerSummary.statEvidence = withProof(known).statEvidence; }],
+    ['season minutes', input => { input.profile.seasons.find(row => row.teamId === unknown.teamId).totalTimeMs = 0; }, true],
+    ['season total', input => { input.profile.seasons.find(row => row.teamId === unknown.teamId).statTotals.H = 0; }, true],
+    ['known zero']
+  ];
+  for (const keepA of [true, false]) for (const reverse of [false, true]) {
+    for (const [name, corrupt, changesA] of cases) {
+      if (keepA && changesA) continue;
+      await t.test(name + '; ' + (keepA ? 'keep' : 'refresh') + ' A; ' + (reverse ? 'B first' : 'A first'), async () => {
+        const a = corrupt ? unknown : limited(pairs[0], { totalTimeMs: 0, statTotals: {} });
+        const b = corrupt ? { ...known, totalTimeMs: 60_000, statTotals: { H: 2 } } : known;
+        const initial = baseProfile({ seasons: [a], gameClips: [], careerSummary: summarizeAthleteProfileCareer([a]) });
+        const reads = [];
+        const hooks = { read(ref) { reads.push(ref.path); return ref.get(); } };
+        const { firestore, ordinary, options } = makeHandler({
+          hooks, loadPublicManifest: async () => inventory,
+          seed: { [profilePath]: { ...initial, parentUserId: 'parent-1' }, [parentPath]: { parentOf: pairs },
+            'teams/team-1': { isPublic: true }, 'teams/team-2': { isPublic: true }, 'teams/team-2/players/player-2': {} }
+        });
+        const { baseline } = await readOptions(options);
+        const before = await firestore.doc(profilePath).get();
+        const selected = reverse ? [b, a] : [a, b];
+        const careerSummary = summarizeAthleteProfileCareer(selected);
+        const save = ordinaryRequest({
+          ...initial, seasons: selected.map(row => row === a && keepA ? row : withProof(row)), careerSummary
+        }, baseline, reverse ? [...pairs].reverse() : pairs);
+
+        if (corrupt) {
+          const bad = structuredClone(save);
+          corrupt(bad);
+          const originalBad = structuredClone(bad);
+          await assert.rejects(ordinary(bad, context()), { code: 'invalid-argument' });
+          assert.deepEqual(bad, originalBad);
+          assert.deepEqual((await firestore.doc(profilePath).get()).updateTime, before.updateTime);
+          assert.deepEqual(firestore.snapshot(profilePath), before.data());
+          assert.equal(hooks.committedWrites || 0, 0);
+        }
+        const originalSave = structuredClone(save);
+        reads.length = 0;
+        assert.deepEqual(await ordinary(save, context()), { profileId: 'profile-1' });
+        assert.equal(hooks.committedWrites, 2);
+        assert.deepEqual(save, originalSave);
+        const stored = firestore.snapshot(profilePath);
+        assert.deepEqual(stored.seasons, selected);
+        assert.deepEqual(stored.careerSummary, summarizeAthleteProfileCareer(stored.seasons));
+        assert.equal(stored.careerSummary.statEvidence.publicManifest, undefined);
+        assert.ok(stored.seasons.every(row => !Object.hasOwn(row.statEvidence, 'publicManifest')));
+        if (keepA) assert.ok(!reads.some(path => path === 'teams/team-1' || path.startsWith('teams/team-1/')));
+        if (!corrupt) {
+          assert.equal(stored.careerSummary.totalMinutes, 0);
+          assert.equal(stored.careerSummary.statTotals.H, 0);
+          assert.equal(stored.careerSummary.statAverages.H, '0.0');
+        }
+      });
+    }
   }
 });

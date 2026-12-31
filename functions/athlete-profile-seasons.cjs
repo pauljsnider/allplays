@@ -256,6 +256,19 @@ function validLimitedRow(row) {
     statMap(row.statTotals, Number.isFinite) && Array.isArray(row.gameClips) && !row.gameClips.length;
 }
 
+const omittedStatKeys = evidence => Array.isArray(evidence?.omittedOrIncompleteStatKeys)
+  ? evidence.omittedOrIncompleteStatKeys.filter(key => typeof key === 'string') : [];
+const includesOmittedStat = (stats, keys) => stats && keys.some(key => Object.hasOwn(stats, key));
+
+function consistentLimitedCareer(summary, seasons) {
+  const evidence = summary.statEvidence;
+  if (evidence?.complete !== false || Object.hasOwn(evidence, 'publicManifest')) return false;
+  if (seasons.some(row => row?.playingTimeComplete === false) &&
+    (summary.totalMinutes !== null || summary.playingTimeComplete !== false)) return false;
+  const omitted = [...new Set(seasons.flatMap(row => omittedStatKeys(row?.statEvidence)))];
+  return !includesOmittedStat(summary.statTotals, omitted) && !includesOmittedStat(summary.statAverages, omitted);
+}
+
 async function verifySeasons({ transaction, firestore, uid, token, existing, profile, selection, HttpsError, loadPublicManifest }) {
   const invalid = () => { throw new HttpsError('invalid-argument', 'Invalid athlete season selection or summary.'); };
   const unavailable = () => { throw seasonUnavailable(HttpsError); };
@@ -284,12 +297,15 @@ async function verifySeasons({ transaction, firestore, uid, token, existing, pro
           !['startMs', 'endMs'].every(field => optional(clip, field, nullableNumber)))) invalid();
     const marked = row.statEvidence?.scope === PUBLIC_SCOPE;
     if (selection && !marked && row.statEvidence && Object.hasOwn(row.statEvidence, 'publicManifest')) invalid();
-    if (selection && marked && (!validLimitedRow(row) || profile.careerSummary.statEvidence?.complete !== false ||
-      (row.totalTimeMs === null && (profile.careerSummary.totalMinutes !== null ||
-        profile.careerSummary.playingTimeComplete !== false)))) invalid();
+    if (selection && marked && (!validLimitedRow(row) ||
+      (row.playingTimeComplete === false && row.totalTimeMs !== null) ||
+      includesOmittedStat(row.statTotals, omittedStatKeys(row.statEvidence)))) invalid();
     needsSource.push({ identity, id, retained: byPair.has(id), index, marked });
     return row;
   });
+  // Check the resulting selection, including exact keeps, without re-reading their sources.
+  if (selection && needsSource.some(({ marked }) => marked) &&
+    !consistentLimitedCareer(profile.careerSummary, seasons)) invalid();
   if (!needsSource.length) return seasons;
   const scope = await seasonScope(transaction, firestore, uid, token);
   for (const { id, retained } of needsSource) {
