@@ -28,6 +28,7 @@ import { ScheduleEventHeader } from '../components/schedule/ScheduleEventHeader'
 import { EventSectionNav } from '../components/schedule/EventSectionNav';
 import { PlayerSwitcher } from '../components/schedule/PlayerSwitcher';
 import { RideshareSection } from '../components/schedule/RideshareSection';
+import { getRideChildChoices } from '../hooks/schedule/useScheduleRideOffers';
 import { Status } from '../components/schedule/ScheduleStatus';
 import { StaffRsvpBreakdownPanel } from '../components/schedule/StaffRsvpBreakdownPanel';
 import { StaffRsvpReminderPanel } from '../components/schedule/StaffRsvpReminderPanel';
@@ -222,6 +223,23 @@ function isPublicGameField(field: ConfirmedGameField) {
     || clockFields.some((key) => key === field);
 }
 
+function indexRideshareChildren(rows: ParentScheduleEvent[]) {
+  const byGame = new Map<string, ParentScheduleEvent[]>();
+  for (const row of rows) {
+    const key = rideshareGameKey(row);
+    const gameRows = byGame.get(key) ?? [];
+    gameRows.push(row);
+    byGame.set(key, gameRows);
+  }
+  return new Map(Array.from(byGame, ([key, gameRows]) => [
+    key, new Set(getRideChildChoices(gameRows).map(({ childId }) => childId))
+  ]));
+}
+
+function rideshareGameKey(row: ParentScheduleEvent) {
+  return JSON.stringify([row.teamId, row.id]);
+}
+
 function sameGameChild(a: ParentScheduleEvent, b: ParentScheduleEvent) {
   return a.eventKey === b.eventKey || Boolean(a.childId && a.childId === b.childId);
 }
@@ -298,6 +316,8 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
     : null);
   const [rows, setRows] = useState<DetailRows>(() => ({ events: initialHandoff?.events ?? [], confirmed: new Map() }));
   const { events } = rows;
+  const latestEvents = useRef(events);
+  useLayoutEffect(() => { latestEvents.current = events; }, [events]);
   const setEvents = useCallback((update: ParentScheduleEvent[] | ((events: ParentScheduleEvent[]) => ParentScheduleEvent[])) => {
     setRows((current) => ({ ...current, events: typeof update === 'function' ? update(current.events) : update }));
   }, []);
@@ -372,11 +392,29 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
 
   const applyLoadedEvent = useCallback((
     result: ParentScheduleLoadResult,
-    loadGeneration: number
+    loadGeneration: number,
+    rideBaseline: ParentScheduleEvent[] = []
   ) => {
     setRows((current) => {
+      if (!scopeCurrent.current || loadGenerationRef.current !== loadGeneration) return current;
       const matchingRows = current.events.filter(matchesGame);
-      const events = result.events.map((event) => {
+      const currentRideChildren = indexRideshareChildren(current.events);
+      const incomingRideChildren = indexRideshareChildren(result.events);
+      const events = result.events.map((incoming) => {
+        // A background detail response owns the row, but not a newer panel aggregate.
+        const matches = (row: ParentScheduleEvent) => row.teamId === incoming.teamId && row.id === incoming.id
+          && row.childId === incoming.childId && row.eventKey === incoming.eventKey;
+        const baseline = rideBaseline.find(matches);
+        const latest = current.events.find(matches);
+        const key = rideshareGameKey(incoming);
+        const currentChildren = currentRideChildren.get(key);
+        const incomingChildren = incomingRideChildren.get(key);
+        const sameChildren = currentChildren?.size === incomingChildren?.size
+          && (!currentChildren || [...currentChildren].every((id) => incomingChildren?.has(id)));
+        const event = sameChildren && baseline && latest?.rideshareSummary && latest.rideshareSummary !== baseline.rideshareSummary
+          && latest.isTeamAdmin === incoming.isTeamAdmin && latest.isDbGame === incoming.isDbGame
+          && latest.isCancelled === incoming.isCancelled
+          ? { ...incoming, rideshareSummary: latest.rideshareSummary } : incoming;
         if (!matchesGame(event)) return event;
         const matched = matchingRows.find((row) => sameGameChild(row, event));
         const source = matched ?? matchingRows.find((row) => current.confirmed.has(row.eventKey));
@@ -400,9 +438,8 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
       return { events, confirmed: new Map() };
     });
     hasLoadedEventRef.current = result.events.length > 0;
-    if (!selectedChildId && result.events[0]?.childId) {
-      setSelectedChildId(result.events[0].childId);
-    }
+    const firstChildId = result.events[0]?.childId;
+    if (firstChildId) setSelectedChildId((current) => current || firstChildId);
     const optionalBaselines = new Map(result.events.map((event) => [event.eventKey, {
       rideshareSummary: event.rideshareSummary,
       assignments: event.assignments,
@@ -417,6 +454,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
       if (loadGenerationRef.current !== loadGeneration || !scopeCurrent.current) return;
       const hydratedByKey = new Map(hydrated.events.map((event) => [event.eventKey, event]));
       setEvents((current) => current.map((event) => {
+        if (loadGenerationRef.current !== loadGeneration || !scopeCurrent.current) return event;
         const optionalBaseline = optionalBaselines.get(event.eventKey);
         const hydratedEvent = hydratedByKey.get(event.eventKey);
         if (!optionalBaseline || !hydratedEvent) return event;
@@ -437,10 +475,11 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         };
       }));
     }).catch(() => undefined);
-  }, [matchesGame, selectedChildId, setEvents]);
+  }, [matchesGame, setEvents]);
 
   const loadEvent = useCallback(async () => {
     if (!scopeCurrent.current) return;
+    const rideBaseline = latestEvents.current;
     const loadGeneration = ++loadGenerationRef.current;
     if (!auth.user) {
       setInitialLoadPending(false);
@@ -468,7 +507,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
           ignoreStale: true,
           onSuccess: (result) => {
             if (!scopeCurrent.current || loadGenerationRef.current !== loadGeneration) return;
-            applyLoadedEvent(result, loadGeneration);
+            applyLoadedEvent(result, loadGeneration, rideBaseline);
           },
           shouldHandleError: () => scopeCurrent.current,
           onError: () => {
@@ -501,12 +540,12 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
     const cachedEvents = auth.user?.uid && !sharedGamePath
       ? resolveCachedParentScheduleEvents(auth.user.uid, decodedTeamId, decodedEventId)
       : [];
+    latestEvents.current = cachedEvents;
     if (cachedEvents.length > 0) {
       setEvents(cachedEvents);
       hasLoadedEventRef.current = true;
-      if (!selectedChildId && cachedEvents[0]?.childId) {
-        setSelectedChildId(cachedEvents[0].childId);
-      }
+      const firstChildId = cachedEvents[0]?.childId;
+      if (firstChildId) setSelectedChildId((current) => current || firstChildId);
       setInitialLoadPending(false);
     } else {
       setEvents([]);
@@ -734,12 +773,18 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
           : { label: rsvpLabels[rsvp], className: rsvpBadgeClasses[rsvp] };
   const title = getScheduleTitle(selectedEvent);
   const hasPracticePacket = selectedEvent.type === 'practice' && Boolean(selectedEvent.practiceHomePacketSummary);
-  const attentionItems = getAttentionItems(selectedEvent, rsvp).filter((item) => item.section !== 'availability' && item.title !== 'Practice packet ready');
-  const sections = getEventDetailSections(selectedEvent);
+  // The owner identifies the requested route; the service may have resolved an alias.
+  const rideRowsCurrent = shareRowsCurrent && selectedEvent.teamId === decodedTeamId && selectedEvent.id === events[0]?.id;
+  const sectionEvent = rideRowsCurrent ? selectedEvent : { ...selectedEvent, rideshareSummary: null };
+  const attentionItems = getAttentionItems(sectionEvent, rsvp).filter((item) => item.section !== 'availability' && item.title !== 'Practice packet ready');
+  const sections = getEventDetailSections(sectionEvent);
   const sectionIds = new Set(sections.map((section) => section.id));
   const defaultSection = getDefaultEventDetailSection(selectedEvent);
-  const resolvedActiveSection = activeSection && sectionIds.has(activeSection)
-    ? activeSection
+  // Back/Forward may replace the query before the passive section sync.
+  const routeSection = parseRequestedEventDetailSection(searchParams.get('section'));
+  const intent = activeSection === 'rideshare' || routeSection === 'rideshare' ? routeSection : activeSection;
+  const resolvedActiveSection = intent && (sectionIds.has(intent) || (intent === 'rideshare' && !rideRowsCurrent))
+    ? intent
     : sectionIds.has(defaultSection)
       ? defaultSection
       : sections[0]?.id || 'availability';
@@ -891,7 +936,9 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
             }}
           />
         ) : null}
-        {resolvedActiveSection === 'rideshare' ? <RideshareSection /> : null}
+        {resolvedActiveSection === 'rideshare' ? (
+          rideRowsCurrent ? <RideshareSection /> : <div role="status">Loading rideshare offers</div>
+        ) : null}
         {resolvedActiveSection === 'assignments' ? (
           <AssignmentsSection onClaimBlocked={() => {
             resumeAssignmentsAfterRsvpRef.current = {

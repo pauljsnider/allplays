@@ -152,6 +152,8 @@ The legacy basketball Match Report derives quarter scores from the existing auth
 
 Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot` returns the SDK snapshot unchanged, while existing web and app reports keep using `getTeamStatsForGame` for a stats map. Consumers that need confirmed absence must require both metadata flags to be explicitly false; the reader does not decide freshness.
 
+In website Classic Finals, an assigned tracker is selected by the returned Firestore document ID. Display can use that row even when it disagrees with the older selector, which still governs opponent labels; the correction editors and assigned period totals also require fresh, compatible catalog evidence.
+
 The dormant Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle.
 
 The unused native fees bridge observes the live Capacitor transport rather than cached plugin proxies. If exact transport identity is lost, new bindings wait for restoration and old listener cleanup; this adapter does not interpret events or decide checkout policy.
@@ -159,10 +161,19 @@ The unused native fees bridge observes the live Capacitor transport rather than 
 Legacy team creation publishes a per-owner, same-origin browser revision after the team write. The app fences Home and My Teams cache requests with that revision; the marker contains no team data and does not grant access.
 
 The read-only `listParentPracticeSessions` callable checks the original parent profile before session reads and again after projection. An indexed legacy link also needs exact active team and roster evidence read together with its live profile in a read-only snapshot; the final check must prove the same child, even if the link was normalized in the meantime. Its mixed-date pager has phase-specific cursors (an empty page can still advance); exact event lookups use the same parent-safe projection without a date cutoff.
+Its dormant list mode accepts `{ teamId, order: "stored-v1", limit: 1 }` with optional existing ISO bounds. It delivers stored-date descending and ID-descending order for eligible rows (strings, Timestamps, then numbers). The response remains `{teamId, items, limit, nextCursor}`. Omit the cursor initially; then echo `order`, team and bounds with the opaque cursor verbatim, even after empty pages. Limits can change (1–150, default 100); only explicit null completes the chain. Append in delivery order without sorting, deduping or downgrading. Reject duplicate IDs, repeated cursors or incomplete chains; restart from page one on an invalidated position (pages are not a multi-request snapshot).
+The default list and its cursors remain unchanged. Exact reads use `{ teamId, eventId, limit: 1 }` without `order` and can legitimately select a different row. Before adopting this mode in either schedule, require the deployed continuation and exact-read receipt in [#6666](https://github.com/pauljsnider/allplays/issues/6666), including a pair of strings sharing the first 1,500 indexed bytes.
+
+
+The dormant Classic tracking-attempt preview reads one bounded Admin transaction
+and rechecks grant versions and live Auth before replying. A confirmation binds
+one snapshot; it is not permission to discard anything or a reservation.
 
 ## 4) Reused Patterns
 
 Legacy Team and Edit Schedule lists share `js/schedule-map.js` for deciding when to offer directions. Keep its venue heuristic in parity with React’s `scheduleLogic.ts`; it affects link rendering, not which locations can be saved.
+
+The dormant Schedule read lifetime is local to one attempt: retire it at invalidation and pass the same guard through the Schedule slot and calendar importer. Provider cleanup belongs to the retiring attempt and must not hold up the next one.
 The React Game hub scopes detail rows to the signed-in user, route game, and explicit shared backing game. During a primary read, only fields confirmed after it began may overlay returned rows; the response still owns membership, permissions, and unrelated data.
 
 Bracket slots are venue-based: resolve completed away games from team-first scores only when explicitly marked as such. Edit Schedule previews without saving; React and installed clients display the persisted slot labels.
@@ -225,6 +236,12 @@ The dormant transition coordinator uses exact Firestore snapshot metadata for
 intent and commits a receipt atomically with the profile change. Read-only replay
 requires an exact predecessor/successor witness from the profile update event,
 not an audit timestamp or a later profile read.
+
+The checked athlete-season editor contract can verify a fresh public game
+inventory for an exact linked, readable player without canonical team access.
+The inventory is transient, not proof of stat values or historical scope;
+unclassified saved rows stay exact and neither editor adopts this path until
+the same-ID compatibility and deployed-rules receipts pass.
 
 ## 5) Deployment and Trust Flow
 

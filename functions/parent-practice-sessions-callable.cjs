@@ -170,7 +170,7 @@ function createListParentPracticeSessionsHandler({ firestore, FirestoreTimestamp
       throw new HttpsError('unauthenticated', 'Sign in to continue.');
     }
 
-    let request, exact;
+    let request, exact, order;
     try {
       request = captureMap(data);
       exact = Object.hasOwn(request, 'eventId');
@@ -179,6 +179,11 @@ function createListParentPracticeSessionsHandler({ firestore, FirestoreTimestamp
             !isRequestId(request.teamId, 128) || !isRequestId(request.eventId, 256) ||
             (Object.hasOwn(request, 'limit') && request.limit !== 1)) throw new InvalidPracticeRequest();
       } else {
+        if (Object.hasOwn(request, 'order')) {
+          order = request.order;
+          if (order !== 'stored-v1') throw new InvalidPracticeRequest();
+          delete request.order;
+        }
         validatePracticeListEnvelope(InvalidPracticeRequest, request);
       }
     } catch (error) {
@@ -212,7 +217,7 @@ function createListParentPracticeSessionsHandler({ firestore, FirestoreTimestamp
           .where('eventId', '==', request.eventId).limit(1).get();
         page = { docs, limit: 1, nextCursor: null };
       } else {
-        page = await readPracticePage(readers, request);
+        page = await readPracticePage(readers, request, order);
       }
       response = { teamId, items: page.docs.map(projectParentPracticeSession), limit: page.limit,
         nextCursor: page.nextCursor };

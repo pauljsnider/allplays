@@ -32,18 +32,23 @@ async function withPracticeFixture(run) {
     await batch.commit();
     for (const [key] of entries) owned.add(sessions(id).doc(key));
   };
-  const create = async (path, data) => {
+  const create = async entries => {
+    const batch = db.batch();
+    for (const [ref, fields] of entries) batch.create(ref, fields);
+    await batch.commit();
+    for (const [ref] of entries) owned.add(ref);
+  };
+  const createDoc = async (path, data) => {
     const ref = db.doc(path);
-    await ref.create(data);
-    owned.add(ref);
+    await create([[ref, data]]);
     return ref;
   };
-  const seedProfile = (uid, data) => create('users/' + uid, data);
+  const seedProfile = (uid, data) => createDoc('users/' + uid, data);
   const read = input => readPracticeTimePage({
     firestore: db, FirestoreTimestamp: Timestamp, documentId: FieldPath.documentId, HttpsError
   }, { teamId, ...input });
   try {
-    return await run({ db, teamId, sessions, seed, seedProfile, create, read, mixed: (input, firestore = db) =>
+    return await run({ db, teamId, sessions, seed, seedProfile, create, createDoc, read, mixed: (input, firestore = db) =>
       readPracticePage({ firestore, FirestoreTimestamp: Timestamp, documentId: FieldPath.documentId, HttpsError },
         { teamId, ...input }) });
   } finally {
@@ -152,10 +157,10 @@ test('T10: emulator guard, validation, rejected run cleanup and same-emulator re
   const failure = new Error('intentional fixture rejection');
   let oldTeam;
   try {
-    await assert.rejects(withPracticeFixture(async ({ db, teamId, seed, read }) => {
+    await assert.rejects(withPracticeFixture(async ({ db, teamId, sessions, create, read }) => {
       oldTeam = teamId;
       await db.doc(controlPath).set({ sentinel: true });
-      await seed(teamId, [['row', { date: at(0) }]]);
+      await create([[sessions(teamId).doc('row'), { date: at(0) }]]);
       const leap = '2024-02-29T00:00:00.000Z';
       assert.deepEqual(ids(await read({ startDate: leap, endDate: leap })), []);
       assert.deepEqual(ids(await read({ startDate: iso(0), endDate: iso(WIDTH * 1000) })), ['row']);
@@ -373,9 +378,177 @@ test('T1a/T1b: replay installed timeline create, linked update and event upsert 
     assert.deepEqual((await db.getAll(...refs)).map(doc => doc.data()), before.map(doc => doc.data()));
   }));
 
+async function verifyStoredOrder({ db, teamId, sessions, create, run, first, profiles, other, unrelated }) {
+  const { readFileSync } = require('node:fs');
+  const { stripTypeScriptTypes } = require('node:module');
+  const { initializeTestEnvironment } = require('@firebase/rules-unit-testing');
+  const sdk = require('firebase/firestore');
+  const readSource = path => readFileSync(new URL('../../' + path, 'file://' + __filename), 'utf8');
+  const sourceBody = (source, name) => source.match(new RegExp('^function ' + name + '\\([^]*?^}', 'm'))[0];
+  const classic = readSource('parent-dashboard.html');
+  const react = readSource('apps/app/src/lib/scheduleService.ts');
+  const { filterVisiblePracticeSessions } = await import('../../js/parent-dashboard-practice-sessions.js');
+  const { resolvePracticePacketContextForEvent } = await import('../../js/parent-dashboard-packets.js');
+  const toDateSafe = v => v?.toDate ? v.toDate() : new Date(v);
+  // Execute the shipped event maps and resolvers, rather than recreating their tie-break.
+  const classicSelect = new Function('practiceSessions', 'dbGames', 'filterVisiblePracticeSessions', 'toDateSafe',
+    classic.slice(classic.indexOf('const visibleSessions = filterVisiblePracticeSessions(practiceSessions, dbGames)'),
+      classic.indexOf('// DB games for this team')) + '\nreturn resolvePracticeSession(dbGames[0], null);');
+  const reactMapStart = react.indexOf('const visibleSessions = filterVisiblePracticeSessions(practiceSessions || [], scheduleGames)');
+  const reactMap = react.slice(reactMapStart, react.indexOf('for (const game of scheduleGames)', reactMapStart));
+  const reactSelect = new Function('practiceSessions', 'scheduleGames', 'filterVisiblePracticeSessions', 'normalizeScheduleDate',
+    stripTypeScriptTypes(sourceBody(react, 'resolvePracticeSessionForEvent') + '\n' + reactMap) +
+    '\nreturn resolvePracticeSessionForEvent(scheduleGames[0], null, sessionsByEventId, sessions, matchedSessionIds);');
+  const summary = new Function(stripTypeScriptTypes(sourceBody(react, 'getPracticePacketSummary')) +
+    '\nreturn getPracticePacketSummary;')();
+  const decode = require('../parent-practice-session-projection-core.cjs').decodePracticeDate;
+  const directSource = readSource('js/db.js');
+  const getDirect = (client, name) => new Function('db', 'getDocs', 'collection', 'query', 'where', 'orderBy', 'Timestamp', 'limitQuery',
+    directSource.match(new RegExp('export async function ' + name + '\\([^]*?^}', 'm'))[0].replace('export ', '') +
+    '\nreturn ' + name + ';')(client, sdk.getDocsFromServer, sdk.collection, sdk.query, sdk.where, sdk.orderBy, sdk.Timestamp, sdk.limit);
+  const event = { type: 'practice', id: 'saved' };
+  const packetResult = rows => {
+    const classicSession = classicSelect(rows, [event], filterVisiblePracticeSessions, toDateSafe);
+    const resolved = resolvePracticePacketContextForEvent({ ...event, practiceSessionId: classicSession.id },
+      rows.map(row => ({ sessionId: row.id, homePacket: row.homePacketContent })));
+    const reactSession = reactSelect(rows, [event], filterVisiblePracticeSessions, toDateSafe);
+    return [resolved.sessionId, resolved.homePacket.blocks[0].title, reactSession.id,
+      reactSession.homePacketContent.blocks[0].title, summary(reactSession.homePacketContent)];
+  };
+  const utc = '2024-02-29T00:00:00.000Z', offset = '2024-02-29T01:00:00.000+01:00';
+  const ms = Date.parse(utc), second = ms / 1000;
+  const cases = [
+    [[['a', utc], ['z', utc]], ['z', 'a']],
+    [[['a', offset], ['z', utc]], ['a', 'z']],
+    [[['a', utc], ['z', offset]], ['z', 'a']],
+    [[['a', at(second)], ['z', at(second)]], ['z', 'a']],
+    [[['a', at(second, 500000)], ['z', at(second)]], ['a', 'z']],
+    [[['a', ms], ['z', ms]], ['z', 'a']],
+    [[['a', ms + 0.25], ['z', ms]], ['a', 'z']],
+    [[['m', utc], ['z', at(second)], ['a', ms]], ['m', 'z', 'a']],
+    [[['m', utc], ['z', at(second)]], ['m', 'z']]
+  ];
+  const scopeIds = cases.map((_, i) => teamId + '-stored-' + i);
+  const edge = teamId + '-edges';
+  const owner = randomUUID();
+  await profiles[0].update({
+    parentTeamIds: [teamId, ...scopeIds, edge],
+    parentOf: [teamId, ...scopeIds, edge].map(id => ({ teamId: id, playerId: 'player-a' }))
+  });
+  const env = await initializeTestEnvironment({ projectId: 'demo-allplays' });
+  async function drainStored(id, input, changeLimit) {
+    const req = { teamId: id, order: 'stored-v1', ...input };
+    let next;
+    const items = [], seen = new Set();
+    do {
+      const limit = next && changeLimit ? changeLimit : req.limit;
+      const page = await run({ ...req, ...(limit !== undefined && { limit }), ...(next && { cursor: next }) });
+      assert.deepEqual(Object.keys(page).sort(), ['items', 'limit', 'nextCursor', 'teamId']);
+      assert.equal(page.limit, limit ?? 100);
+      items.push(...page.items);
+      next = roundTrip(page.nextCursor);
+      if (next !== null) {
+        assert.deepEqual(Object.keys(next).sort(), next.kind === 'storedTime' ?
+          ['after', 'endDate', 'kind', 'startDate', 'teamId', 'upper'] : ['afterId', 'endDate', 'kind', 'startDate', 'teamId']);
+        const serial = JSON.stringify(next);
+        assert(!seen.has(serial) && seen.size < 250);
+        seen.add(serial);
+      }
+      assert(!JSON.stringify(page).includes('private-canary'));
+    } while (next !== null);
+    return items;
+  }
+  try {
+    const client = env.authenticatedContext(first).firestore();
+    const list = getDirect(client, 'getPracticeSessions');
+    const exact = getDirect(client, 'getPracticeSessionByEvent');
+    for (const [i, [dates, expected]] of cases.entries()) {
+      const id = scopeIds[i];
+      await create(dates.map(([key, date]) => [sessions(id).doc(key), { eventId: event.id, date,
+        homePacketGenerated: true, private: 'private-canary', homePacketContent: {
+          blocks: [{ type: 'drill', title: 'Block ' + key, duration: 6 }]
+        } }]));
+      const before = await sessions(id).get();
+      const direct = await list(id);
+      assert.deepEqual(direct.map(row => row.id), expected);
+      const wanted = expected.at(-1);
+      assert.deepEqual(packetResult(direct), [wanted, 'Block ' + wanted, wanted, 'Block ' + wanted, '1 drill · 6 min']);
+      const items = await drainStored(id, { limit: 1 });
+      assert.deepEqual(items.map(row => row.id), expected);
+      assert.deepEqual(packetResult(items), packetResult(direct));
+      const exactResult = (await run({ teamId: id, eventId: event.id })).items[0];
+      assert.equal(exactResult.id, (await exact(id, event.id)).id);
+      assert.equal(exactResult.homePacketContent.blocks[0].title, 'Block ' + exactResult.id);
+      if (i === 1) assert.notEqual(exactResult.id, wanted);
+      assert.deepEqual((await run({ teamId: id, eventId: 'missing' })).items, []);
+      if (i === 0) {
+        assert.deepEqual(await list(id, { startDate: new Date(ms), endDate: new Date(ms) }), []);
+        assert.equal((await exact(id, event.id)).id, 'a');
+        const oldFirst = await run({ teamId: id, limit: 1 });
+        const oldSecond = await run({ teamId: id, limit: 1, cursor: roundTrip(oldFirst.nextCursor) });
+        assert.equal(oldSecond.items[0].id, 'a'); // legacy ID-ascending text, not stored order
+        assert.equal((await run({ teamId: id, limit: 1, cursor: roundTrip(oldSecond.nextCursor) })).items[0].id, 'z');
+        await assert.rejects(run({ teamId: id, order: 'stored-v1' }, unrelated), { code: 'permission-denied' });
+      }
+      const after = await sessions(id).get();
+      assert.deepEqual(after.docs.map(doc => [doc.data(), doc.updateTime]), before.docs.map(doc => [doc.data(), doc.updateTime]));
+    }
+
+    // Shared 1500-byte indexed prefix; the actual SDK order is the oracle.
+    const edgeRows = [
+      ...Array.from({ length: 152 }, (_, i) => ['tie-' + i.toString().padStart(3, '0'), utc]),
+      ['é', utc], ['ä', utc], ['prefix-a', ' '.repeat(1520) + '2024-02-29 00:00:00Z'],
+      ['prefix-z', ' '.repeat(1520) + '2024-02-29 01:00:00+01:00'],
+      ['bad', 'invalid'], ['empty', ''], ['one-sided', '1990-01-01T00:00:00Z'], ['bound-offset', '2024-03-01T00:00:00+01:00'],
+      ['old-ts', at(-2208988800)], ['ts-exclude', at(second, 1000)], ['ts-include', at(second)],
+      ['fraction', -1.75], ['zero', 0], ['null', null], ['bool', true], ['missing', undefined]
+    ];
+    await create([
+      [db.doc('teams/' + edge), { ownerId: owner }],
+      ...edgeRows.map(([key, date]) => [sessions(edge).doc(key), date === undefined ? {} : { date }])
+    ]);
+    const edgeBefore = await sessions(edge).get();
+    const direct = await list(edge);
+    for (const [bounds, limit, nextLimit] of [[{}, 1, 150], [{}, undefined], [{}, 150],
+      [{ startDate: utc }, 1, 150], [{ endDate: utc }, 150, 1],
+      [{ startDate: '2024-02-29T00:00:00.000Z', endDate: '2024-02-29T23:00:00.000Z' }, 150],
+      [{ startDate: iso(-1), endDate: iso(-1) }, 1]]) {
+      const expected = direct.filter(row => {
+        const decoded = decode(row.date instanceof sdk.Timestamp ? at(row.date.seconds, row.date.nanoseconds) : row.date);
+        // Stored Timestamp comparisons use the exact tuple, not the projection's ms rounding.
+        const instant = row.date instanceof sdk.Timestamp ? row.date.toMillis() : Date.parse(decoded);
+        return decoded !== null && (!bounds.startDate || instant >= Date.parse(bounds.startDate)) &&
+          (!bounds.endDate || instant <= Date.parse(bounds.endDate));
+      }).map(row => row.id);
+      const items = await drainStored(edge, { ...bounds, ...(limit !== undefined && { limit }) }, nextLimit);
+      assert.deepEqual(items.map(row => row.id), expected);
+      assert.equal(new Set(items.map(row => row.id)).size, items.length);
+    }
+    // Check the prefix pair on adjacent limit-one pages, independently of the bulk ties.
+    const pair = teamId + '-prefix';
+    await profiles[0].update({ parentTeamIds: [teamId, ...scopeIds, edge, pair],
+      parentOf: [teamId, ...scopeIds, edge, pair].map(id => ({ teamId: id, playerId: 'player-a' })) });
+    await create(edgeRows.filter(([key]) => key.startsWith('prefix-')).map(([key, date]) => [sessions(pair).doc(key), { date }]));
+    const pairDirect = await list(pair);
+    assert.equal(pairDirect.length, 2);
+    assert(pairDirect.every(row => decode(row.date) === utc));
+    assert.deepEqual((await drainStored(pair, { limit: 1 })).map(row => row.id), pairDirect.map(row => row.id));
+
+    for (const actor of [env.unauthenticatedContext(), env.authenticatedContext(unrelated)]) {
+      await assert.rejects(getDirect(actor.firestore(), 'getPracticeSessions')(edge), { code: 'permission-denied' });
+    }
+    assert.equal((await getDirect(env.authenticatedContext(owner).firestore(), 'getPracticeSessions')(edge)).length, direct.length);
+    assert.deepEqual((await sessions(edge).get()).docs.map(doc => [doc.data(), doc.updateTime]),
+      edgeBefore.docs.map(doc => [doc.data(), doc.updateTime]));
+    assert.equal((await run({ teamId: other, eventId: 'duplicate' }, unrelated)).items[0].title, 'Other team');
+  } finally {
+    await env.cleanup();
+  }
+}
+
 // Last: the real index holds the default Firestore instance from this fixture.
 test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', () =>
-  withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile, create }) => {
+  withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile, create, createDoc }) => {
     const { listParentPracticeSessions } = require('../index.js');
     const other = teamId + '-other';
     const context = (uid, provider = 'password') =>
@@ -388,9 +561,9 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     const legacy = { role: 'coach', parentTeamIds: [teamId, other],
       parentOf: [...extras, legacyPlayer, legacyPlayer, { teamId: other, playerId: 'player-c' }],
       parentPlayerKeys: [...extras, legacyPlayer].map(link => teamId + '::' + link.childId) };
-    const team = await create('teams/' + teamId, { isPublic: false });
-    const player = await create(team.path + '/players/player-b', { active: true });
-    const privateProfile = await create(player.path + '/private/profile',
+    const team = await createDoc('teams/' + teamId, { isPublic: false });
+    const player = await createDoc(team.path + '/players/player-b', { active: true });
+    const privateProfile = await createDoc(player.path + '/private/profile',
       { parents: [{ uid: second, status: 'accepted' }] });
     const profiles = [
       await seedProfile(first, profile),
@@ -448,6 +621,14 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     } while (cursor !== null);
     assert.deepEqual(items, [draft, text, cancelled, millis]);
     assert(pages.some(page => !page.items.length && page.nextCursor !== null));
+    const ordered = { ...req, order: 'stored-v1' };
+    const orderedFirst = await run(ordered);
+    assert(orderedFirst.items.length && orderedFirst.nextCursor);
+    assert.deepEqual(await run(ordered, second), orderedFirst);
+    const orderedResume = { ...ordered, cursor: roundTrip(orderedFirst.nextCursor) };
+    const orderedSecond = await run(orderedResume);
+    assert(orderedSecond.items.length);
+    assert.deepEqual(await run(orderedResume, second), orderedSecond);
     const startDate = '2024-02-29T23:30:00.000Z';
     const bounded = { ...req, startDate, endDate: startDate };
     assert.deepEqual((await run(bounded)).items, [draft]);
@@ -469,7 +650,7 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     assert.deepEqual(await run(req, second), pages[0]);
     await privateProfile.update({ parents: [{ uid: second, status: 'revoked' }] });
     await player.update({ parentUserId: second });
-    for (const input of [req, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
+    for (const input of [req, orderedResume, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
     await privateProfile.delete();
     assert.deepEqual(await run(req, second), pages[0]);
     await team.update({ archived: true });
@@ -482,4 +663,5 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     await profiles[0].set(profile);
     assert.deepEqual(await run(resume), pages[1]);
     assert.deepEqual((await run(exact)).items, [blank('f-undated', { eventId: 'duplicate' })]);
+    await verifyStoredOrder({ db, teamId, sessions, create, run, first, profiles, other, unrelated });
   }));

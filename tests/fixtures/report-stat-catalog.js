@@ -47,3 +47,35 @@ export const reportCatalogCases = cases.map(([name, rows, game, winner]) => ({
   name, rows, game: { statTrackerConfigId: '', ...game }, fields: winners[winner],
   teamLabel: winner === 'alpha' ? 'Team losses' : 'TURNOVERS'
 }));
+
+// Website reports select the assigned snapshot identity, not an embedded ID.
+export const exactReportCatalogCases = [
+  ...reportCatalogCases.map(fixture => {
+    const missing = !!fixture.game.statTrackerConfigId
+      && !catalogEntries(fixture.rows, [{ field: 'name', direction: 'asc' }])
+        .some(([id]) => id === fixture.game.statTrackerConfigId);
+    return {
+      ...fixture,
+      playerFields: missing ? winners.none : fixture.fields,
+      opponentFields: fixture.fields,
+      teamCells: [[missing ? 'TURNOVERS' : fixture.teamLabel, '0']],
+      refused: missing
+    };
+  }),
+  ...['a-peer', 'z-peer', null].map(peerId => ({
+    name: peerId ? 'tied embedded ID ' + peerId : 'only the embedded ID is returned',
+    rows: [
+      ...(peerId ? [['exact', { ...alpha, columns: ['PTS'], statDefinitions: [
+        { id: 'turnovers', label: 'Lost', scope: 'team', visibility: 'public' }
+      ] }]] : []),
+      [peerId || 'a-peer', { ...zulu, name: 'Alpha', id: 'exact' }]
+    ],
+    game: { statTrackerConfigId: ' exact ' },
+    playerFields: peerId ? [['points', 'PTS']] : winners.none,
+    opponentFields: peerId === 'z-peer' ? [['points', 'PTS']] : winners.zulu,
+    teamCells: peerId ? [['Lost', '0']] : [
+      ['TURNOVERS', '0'], ['QA__TOUCH', '0'], ['QA_TOUCH', '19'], ['QATOUCH', '2']
+    ],
+    refused: peerId !== 'z-peer'
+  }))
+];

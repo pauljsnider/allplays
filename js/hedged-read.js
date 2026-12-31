@@ -27,10 +27,18 @@ export function raceFirstSuccessfulRead({
     fallbackDelayMs = 750,
     primaryTimeoutMs = 5000,
     fallbackTimeoutMs = primaryTimeoutMs,
+    retireBranch, signal,
     shouldFallbackAfterPrimaryError = () => true
 }) {
     if (typeof primary !== 'function' || typeof fallback !== 'function') {
         return Promise.reject(new TypeError('Both primary and fallback read functions are required.'));
+    }
+
+    if (retireBranch || signal) {
+        return raceWithBranchLifetimes({
+            primary, fallback, label, fallbackDelayMs, primaryTimeoutMs, fallbackTimeoutMs,
+            shouldFallbackAfterPrimaryError, retireBranch, signal
+        });
     }
 
     let fallbackDelayTimerId;
@@ -123,5 +131,92 @@ export function raceFirstSuccessfulRead({
             fallbackError = error;
             fail();
         });
+    });
+}
+
+function raceWithBranchLifetimes({
+    primary, fallback, label, fallbackDelayMs, primaryTimeoutMs, fallbackTimeoutMs,
+    shouldFallbackAfterPrimaryError, retireBranch, signal
+}) {
+    return new Promise((resolve, reject) => {
+        const branches = {
+            primary: { work: primary, timeout: primaryTimeoutMs },
+            fallback: { work: fallback, timeout: fallbackTimeoutMs }
+        };
+        let terminal = false;
+        let delay;
+        let primaryError;
+        const schedule = (work, ms) => setTimeout(work, Math.max(0, Number(ms) || 0));
+        function close(source) {
+            const branch = branches[source];
+            if (branch.closed) return;
+            branch.closed = true;
+            clearTimeout(branch.timer);
+            retireBranch?.(source);
+        }
+        function finish(succeeded, result) {
+            if (terminal) return;
+            terminal = true;
+            clearTimeout(delay);
+            signal?.removeEventListener('abort', abort);
+            for (const source of ['primary', 'fallback']) {
+                try { close(source); } catch (error) {
+                    if (succeeded) { succeeded = false; result = error; }
+                }
+            }
+            if (signal?.aborted) reject(signal.reason);
+            else if (succeeded) resolve(result);
+            else reject(result);
+        }
+        function abort() { finish(false, signal.reason); }
+        function startFallback() {
+            if (terminal || branches.fallback.started || signal?.aborted) return;
+            branches.fallback.started = true;
+            clearTimeout(delay);
+            branches.fallback.timer = schedule(
+                () => settle('fallback', false, createTimeoutError(`${label} fallback`)), fallbackTimeoutMs);
+            Promise.resolve().then(() => dispatch('fallback'));
+        }
+        function settle(source, succeeded, result) {
+            const branch = branches[source];
+            if (terminal || branch.closed || signal?.aborted) return;
+            try {
+                close(source);
+                if (terminal || signal?.aborted) return;
+                if (succeeded) return finish(true, { value: result, source, primaryError });
+                branch.error = result;
+                if (source === 'primary') {
+                    primaryError = result;
+                    const eligible = shouldFallbackAfterPrimaryError(result);
+                    if (terminal || signal?.aborted) return;
+                    if (!eligible) return finish(false, result);
+                    startFallback();
+                }
+                if (branches.primary.closed && branches.fallback.closed) {
+                    finish(false, branches.fallback.error || primaryError || new Error(`${label} failed.`));
+                }
+            } catch (error) {
+                finish(false, error);
+            }
+        }
+        function dispatch(source) {
+            if (terminal || signal?.aborted || branches[source].closed) return;
+            try {
+                const work = branches[source].work;
+                Promise.resolve(work()).then(
+                    value => settle(source, true, value),
+                    error => settle(source, false, error)
+                );
+            } catch (error) {
+                settle(source, false, error);
+            }
+        }
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) return abort();
+        dispatch('primary');
+        if (!terminal && !branches.primary.closed) {
+            branches.primary.timer = schedule(() => settle('primary', false, createTimeoutError(label)), primaryTimeoutMs);
+            delay = schedule(startFallback, fallbackDelayMs);
+        }
     });
 }
