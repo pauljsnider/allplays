@@ -2160,3 +2160,27 @@ test('private replay cleanup triggers opt into retry delivery before migration',
     /cleanupPrivateReplayArchiveOnSharedGameDelete[\s\S]*?\.document\('\{path=\*\*\}\/sharedGames/
   );
 });
+
+test('Classic exact Diamond score evidence distinguishes a blank venue total from a committed zero', async () => {
+  const path = 'teams/team-1/games/game-1';
+  const request = { teamId: 'team-1', gameId: 'game-1' };
+  function fixture(change) {
+    return loadCallables({
+      'teams/team-1': { isPublic: true, active: true, name: 'Home Club' },
+      [path]: publicDiamondGame('team-1', 'game-1', {
+        isHome: false, homeScore: ' ', awayScore: 8, teamScore: 13, opponentScore: 6
+      }),
+      'teams/team-1/statTrackerConfigs/baseball-public': PUBLIC_DIAMOND_CONFIG
+    }, {
+      firestoreBeforeRead({ path: readPath, readCount, write }) {
+        if (change && readPath === path && readCount === 3) write(path, { homeScore: 0 }, { merge: true });
+      }
+    }).callables;
+  }
+  const score = ({ item }) => [item.teamScore, item.opponentScore, item.result];
+  assert.deepEqual(score(await fixture(true).getPublicGameProjection(request, {})), [8, 0, 'win']);
+  const exact = { ...request, exactReportScores: true };
+  assert.deepEqual(score(await fixture(false).getPublicGameProjection(exact, {})), [8, null, null]);
+  await assert.rejects(fixture(true).getPublicGameProjection(exact, {}), error =>
+    error.code === 'unavailable' && error.details?.reason === 'public-game-projection-changed');
+});

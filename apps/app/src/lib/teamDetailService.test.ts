@@ -228,6 +228,7 @@ import {
   buildTeamDetailModel,
   createRosterParentInviteForApp,
   createStatTrackerConfigForApp,
+  updateStatTrackerConfigForApp,
   deleteTeamForApp,
   isEligiblePrivateCalendarSubscriberForApp,
   loadParentTeamDetail,
@@ -407,6 +408,205 @@ beforeEach(() => {
 });
 
 describe('createStatTrackerConfigForApp', () => {
+  it.each([true, false])('does not share an outstanding native inventory (old read succeeds: %s)', async (succeeds) => {
+    let resolve!: (response: Response) => void;
+    let reject!: (error: Error) => void;
+    const stale = new Promise<Response>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    dbMocks.getConfigs.mockRejectedValueOnce(Error('SDK unavailable'));
+    vi.mocked(fetch).mockReturnValueOnce(stale);
+    const old = loadParentTeamDetail('team-1', null);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await updateStatTrackerConfigForApp('team-1', savedConfigId, owner, config);
+    firebaseMocks.getDocs.mockResolvedValueOnce(server('Cached', true));
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ documents: [document] }));
+    const current = refresh();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await current).statTrackerConfigs[0].name).toBe('Newest');
+    if (succeeds) {
+      resolve(Response.json({ documents: [{ ...document, fields: { name: { stringValue: 'Old' } } }] }));
+      await old;
+    } else {
+      reject(Error('offline'));
+      await expect(old).rejects.toThrow('offline');
+    }
+    expect((await loadParentTeamDetail('team-1', null)).statTrackerConfigs[0].name).toBe('Newest');
+  });
+
+  it.each([true, false])('fences season retries begun before the editor refresh (success: %s)', async (succeeds) => {
+    let finish!: (rows: any[]) => void;
+    let fail!: (error: Error) => void;
+    const pending = new Promise<any[]>((yes, no) => {
+      finish = yes;
+      fail = no;
+    });
+    dbMocks.getGames.mockResolvedValueOnce([buildTeamDiamondGame('one')]);
+    dbMocks.getConfigs.mockResolvedValueOnce([]).mockReturnValueOnce(pending);
+    const old = loadParentTeamDetail('team-1', null);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dbMocks.getConfigs).toHaveBeenCalledTimes(2);
+    const exact = { ...config, id: 'baseball', name: 'Season' };
+    dbMocks.getConfigs.mockResolvedValue([exact]);
+    firebaseMocks.getDocs.mockResolvedValueOnce(server('Current'));
+    expect((await refresh()).statTrackerConfigs.map((row) => row.name)).toEqual(['Current', 'Custom config']);
+    if (succeeds) finish([exact]);
+    else {
+      vi.mocked(fetch).mockRejectedValueOnce(Error('offline'));
+      fail(Error('offline'));
+    }
+    await old;
+    const reopened = await loadParentTeamDetail('team-1', null);
+    expect(reopened.statTrackerConfigs.map((row) => row.name)).toEqual(['Current', 'Custom config']);
+  });
+
+  it('uses resource names for native create and keeps unknown acknowledgements committed', async () => {
+    for (const name of [document.name, undefined, 'other/saved', document.name + '/extra']) {
+      dbMocks.createConfig.mockRejectedValueOnce(Error('SDK unavailable'));
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json({ ...document, name }));
+      await expect(createStatTrackerConfigForApp('team-1', owner, config)).resolves.toBe(name === document.name ? 'saved' : '');
+    }
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
+
+  it('carries a source verdict when raw data is available', async () => {
+    dbMocks.getConfigs.mockResolvedValueOnce([
+      { id: 'bad', ...config, statDefinitions: [null] },
+      { id: 'legacy', columns: ['PTS'] }
+    ]);
+    const result = await loadParentTeamDetail('team-1', null);
+    expect(result.statTrackerConfigs.find((row) => row.id === 'bad')?.invalidSource).toBe(true);
+    expect(result.statTrackerConfigs.find((row) => row.id === 'legacy')?.invalidSource).toBeFalsy();
+  });
+
+  const owner = { uid: 'owner-1' } as AuthUser;
+  const config = { name: 'Game', baseType: 'Custom', columns: ['PTS'], statDefinitions: [{ id: 'pts' }] };
+  const savedConfigId = 'saved';
+  const refresh = () => loadParentTeamDetail('team-1', null, { savedConfigId });
+  const server = (name: string, fromCache = false, hasPendingWrites = false) => ({
+    metadata: { fromCache, hasPendingWrites },
+    docs: [
+      { id: savedConfigId, data: () => ({ ...config, id: 'not-the-id', name }) },
+      { id: 'legacy', data: () => ({}) }
+    ]
+  });
+  const document = {
+    name: 'projects/test-project/databases/(default)/documents/teams/team-1/statTrackerConfigs/saved',
+    fields: { name: { stringValue: 'Newest' }, id: { stringValue: 'wrong' } }
+  };
+
+  it('requires access then checks both writers before dispatch', async () => {
+    const actual = await vi.importActual<typeof import('../../../../js/team-access.js')>('../../../../js/team-access.js');
+    vi.mocked(hasFullTeamAccess).mockImplementation(actual.hasFullTeamAccess);
+    for (const write of [
+      (user: AuthUser | null, data: any) => createStatTrackerConfigForApp('team-1', user, data),
+      (user: AuthUser | null, data: any) => updateStatTrackerConfigForApp('team-1', savedConfigId, user, data)
+    ]) {
+      for (const user of [null, { uid: 'other' } as AuthUser]) await expect(write(user, null)).rejects.toThrow('permission');
+      const a = { id: 'A' },
+        b = { id: 'a', scope: 'team' };
+      for (const rows of [
+        null,
+        undefined,
+        {},
+        [null],
+        [{}],
+        Array(1),
+        [{ id: '!' }],
+        [{ id: 3 }],
+        [{ ...a, formula: false }],
+        [{ ...a, label: 4 }],
+        [{ ...a, visibility: 'other' }],
+        [{ ...a, scope: 'both' }],
+        [a, b],
+        [b, a]
+      ]) {
+        await expect(write(owner, { ...config, statDefinitions: rows })).rejects.toThrow('Check the stat configuration');
+      }
+      await expect(write(owner, null)).rejects.toThrow('Check the stat configuration');
+    }
+    expect(dbMocks.createConfig).not.toHaveBeenCalled();
+    expect(dbMocks.updateConfig).not.toHaveBeenCalled();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    dbMocks.createConfig.mockResolvedValueOnce(savedConfigId);
+    await expect(createStatTrackerConfigForApp('team-1', owner, { ...config, statDefinitions: [{ id: 'A' }, { id: 'A' }] })).resolves.toBe(
+      savedConfigId
+    );
+    expect(dbMocks.createConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a late failed create', async () => {
+    dbMocks.createConfig.mockImplementationOnce(() => new Promise((_, reject) => window.setTimeout(() => reject(Error('offline')), 5100)));
+    const failure = expect(createStatTrackerConfigForApp('team-1', owner, config)).rejects.toThrow('offline');
+    await vi.advanceTimersByTimeAsync(5200);
+    await failure;
+    expect(dbMocks.createConfig).toHaveBeenCalledTimes(1);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('checks clean server metadata and resource identities (cached: %s)', async (cached) => {
+    firebaseMocks.getDocs.mockResolvedValueOnce(server('Old', cached, !cached));
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(Response.json({ documents: [document], nextPageToken: 'next' }))
+      .mockResolvedValueOnce(Response.json({}));
+    const result = await refresh();
+    expect(result.statTrackerConfigs).toMatchObject([{ id: savedConfigId, name: 'Newest' }]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of vi.mocked(fetch).mock.calls) expect(init?.cache).toBe('no-store');
+    firebaseMocks.getDocs.mockResolvedValueOnce(server('Current'));
+    expect((await refresh()).statTrackerConfigs).toMatchObject([{ id: savedConfigId, name: 'Current' }, { id: 'legacy' }]);
+  });
+
+  it('requires complete pages and the actual saved ID on both transports', async () => {
+    firebaseMocks.getDocs.mockResolvedValue({ ...server('Old'), docs: [{ id: 'other', data: () => ({ id: savedConfigId }) }] });
+    for (const last of [
+      null,
+      [],
+      { documents: {} },
+      { nextPageToken: null },
+      { nextPageToken: 'next' },
+      { documents: [document] },
+      { documents: [{ name: 'wrong/path', fields: {} }] },
+      { documents: [{ name: document.name + '2', fields: [] }] },
+      'bad json',
+      'offline'
+    ]) {
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(Response.json({ documents: [document], nextPageToken: 'next' }))
+        .mockResolvedValueOnce(
+          typeof last === 'string' ? new Response(last, { status: last === 'offline' ? 503 : 200 }) : Response.json(last)
+        );
+      await expect(refresh()).rejects.toThrow();
+    }
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json({ documents: [{ ...document, name: document.name + '2', fields: { id: { stringValue: savedConfigId } } }] })
+    );
+    await expect(refresh()).rejects.toThrow();
+    firebaseMocks.getDocs.mockResolvedValueOnce(server('Recovered'));
+    expect((await refresh()).statTrackerConfigs[1].name).toBe('Recovered');
+  });
+
+  it.each(['before', 'during', 'reset'])('keeps late loads out of refreshed inventory: %s', async (when) => {
+    let release!: (rows: any[]) => void;
+    const held = new Promise<any[]>((resolve) => {
+      release = resolve;
+    });
+    const save = () => updateStatTrackerConfigForApp('team-1', savedConfigId, owner, config);
+    if (when === 'during') await save();
+    dbMocks.getConfigs.mockReturnValueOnce(held);
+    const old = loadParentTeamDetail('team-1', null);
+    if (when === 'before') await save();
+    if (when === 'reset') __resetTeamDetailBaseSnapshotCacheForTests();
+    firebaseMocks.getDocs.mockResolvedValueOnce(server('Current'));
+    await refresh();
+    release([{ ...config, id: savedConfigId, name: 'Old' }]);
+    await old;
+    expect((await loadParentTeamDetail('team-1', null)).statTrackerConfigs[0].name).toBe('Current');
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();

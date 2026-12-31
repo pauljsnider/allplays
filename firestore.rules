@@ -3784,9 +3784,11 @@ service cloud.firestore {
                      canListManagedTeamDocument(resource.data);
       allow create: if isVerifiedForSensitiveWrite() &&
                        request.resource.data.ownerId == request.auth.uid &&
+                       !('athleteProfilesEnabled' in request.resource.data) &&
                        hasNoClientCalendarCredentialFields(request.resource.data);
       allow update: if isVerifiedForSensitiveWrite() &&
                        preservesTeamLifecycleUnlessOwner() &&
+                       !changesAny(['athleteProfilesEnabled']) &&
                        ((isTeamOwnerOrGlobalAdmin(teamId) && keepsOwnerControlledTeamPrivilegeFieldsImmutable()) ||
                         (isTeamOwnerOrAdmin(teamId) && keepsTeamPrivilegeFieldsImmutable()));
       allow delete: if isVerifiedForSensitiveWrite() && isGlobalAdmin();

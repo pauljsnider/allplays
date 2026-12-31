@@ -4827,8 +4827,8 @@ function getEventStatusLabel(event: ParentScheduleEvent) {
   const status = String(event.status || '').toLowerCase();
   if (event.isCancelled || status === 'cancelled' || status === 'canceled'
     || liveStatus === 'cancelled' || liveStatus === 'canceled') return 'Cancelled';
+  if (isFinalGame(event) || isFinalGame(event.rawReplayLifecycle)) return 'Final';
   if (isActiveGameForLive(event)) return 'Live now';
-  if (liveStatus === 'completed' || status === 'completed' || status === 'final') return 'Final';
   if (!event.isDbGame) return 'Calendar';
   return event.type === 'practice' ? 'Scheduled' : 'Upcoming';
 }

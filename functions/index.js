@@ -629,8 +629,11 @@ const {
 const {
   ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH,
   createAthleteProfileProjectionSaveHandler,
+  createParentAthleteProfileSaveHandler,
   isAthleteProfileProjectionBoundaryReady
 } = require('./athlete-profile-projection-core.cjs');
+const { createAthleteSeasonOptionsHandler } = require('./athlete-profile-seasons.cjs');
+const { readPublicSeasonGames } = require('./athlete-profile-public-games.cjs');
 const {
   createStructuredMediaWriteHandler
 } = require('./structured-media-write-core.cjs');
@@ -739,6 +742,17 @@ const finalGameCorrection = createFinalGameCorrection({
 });
 exports.beginFinalGameCorrection = functions.https.onCall(finalGameCorrection.begin);
 exports.saveFinalGameCorrection = functions.https.onCall(finalGameCorrection.save);
+// Preview stays dormant until the separate activation rollout.
+const DISCARD_TRACKING_ATTEMPT_ENABLED = false;
+exports.discardTrackingAttempt = functions.https.onCall(require('./tracking-attempt-discard.cjs').createDiscardTrackingAttempt({
+  enabled: DISCARD_TRACKING_ATTEMPT_ENABLED,
+  firestore,
+  documentId: () => admin.firestore.FieldPath.documentId(),
+  getAuth: () => admin.auth(),
+  HttpsError: functions.https.HttpsError,
+  assertSensitiveEmailVerified
+}));
+
 
 const createNativeWebAuthToken = createNativeWebAuthTokenHandler({
   getAuth: () => admin.auth(),
@@ -894,13 +908,18 @@ const diamondScorebookAiHandlers = createDiamondScorebookAiHandlers({
   logger: functions.logger,
   resolveDelegatedAccess
 });
-const saveAthleteProfileProjectionHandler = createAthleteProfileProjectionSaveHandler({
+const athleteProfileSaveDeps = {
   firestore,
   auth: admin.auth(),
   FieldValue: FirestoreFieldValue,
   HttpsError: functions.https.HttpsError,
-  assertSensitiveWrite: assertSensitiveEmailVerified
-});
+  assertSensitiveWrite: assertSensitiveEmailVerified,
+  loadPublicManifest: (transaction, teamId, team) => readPublicSeasonGames({
+    firestore, transaction, teamId, team, maxDocuments: PUBLIC_TEAM_API_MAX_GAME_SCAN_DOCUMENTS,
+    loadServerReplayProjection, decodePublicSharedGamePath
+  })
+};
+const saveAthleteProfileProjectionHandler = createAthleteProfileProjectionSaveHandler(athleteProfileSaveDeps);
 const mutateStructuredMediaIdentityHandler = createStructuredMediaWriteHandler({
   firestore,
   auth: admin.auth(),
@@ -6341,6 +6360,8 @@ exports.getPublicTeamPassStatus = functions.https.onCall(async (data, context = 
 });
 
 exports.saveAthleteProfileProjection = functions.https.onCall(saveAthleteProfileProjectionHandler);
+exports.getAthleteSeasonOptions = functions.https.onCall(createAthleteSeasonOptionsHandler(athleteProfileSaveDeps));
+exports.saveParentAthleteProfile = functions.https.onCall(createParentAthleteProfileSaveHandler(athleteProfileSaveDeps));
 // Roll back #6504 registration as a unit until the witness retry policy has
 // a reviewed production deployment path. This is separate from new starts.
 const ATHLETE_PROFILE_PRIVACY_REGISTERED = false;
@@ -10056,7 +10077,7 @@ async function loadPublicDiamondProjectionState({ teamId, gameId, sharedPath = '
   });
 }
 
-async function getPublicGameProjection(teamId, gameId, team) {
+async function getPublicGameProjection(teamId, gameId, team, exactReportScores = false) {
   const sharedPath = decodePublicSharedGamePath(gameId);
   const canonicalGameId = sharedPath ? '' : normalizeTeamId(gameId);
   if (!sharedPath && !canonicalGameId) return null;
@@ -10084,7 +10105,12 @@ async function getPublicGameProjection(teamId, gameId, team) {
       : privateProjectedGame;
     if (!displayGame) return null;
     const finalState = await loadPublicDiamondProjectionState({ teamId, gameId, sharedPath });
-    if (!finalState || finalState.coherenceToken !== initial.coherenceToken) {
+    const exactScoreEvidence = state => {
+      const item = serializePublicGame(state.displayGame, { exactReportScores, sharedGamePath: sharedPath });
+      return JSON.stringify([item?.teamScore, item?.opponentScore, item?.reportTerminalStatus, item?.status]);
+    };
+    if (!finalState || finalState.coherenceToken !== initial.coherenceToken
+      || (exactReportScores && exactScoreEvidence(initial) !== exactScoreEvidence(finalState))) {
       throw publicDiamondProjectionUnavailable('public-game-projection-changed');
     }
     const exactGame = {
@@ -10098,6 +10124,7 @@ async function getPublicGameProjection(teamId, gameId, team) {
       recordedReplayMarkerOnly: true,
       opponentStatKeys: finalState.opponentStatKeys,
       includeDiamondIdentity: true,
+      exactReportScores,
       sharedGamePath: sharedPath,
       diamondPublicTeamStats: finalState.diamondStats.publicTeamStats
     });
@@ -10112,6 +10139,8 @@ async function getPublicGameProjection(teamId, gameId, team) {
   const opponentStatKeysByGameId = await getPublicOpponentStatKeysByGameId(teamId, [game]);
   return serializePublicGame(game, {
     team,
+    exactReportScores,
+    sharedGamePath: sharedPath,
     recordedReplayMarkerOnly: true,
     opponentStatKeys: opponentStatKeysByGameId.get(String(game.id || game.gameId || ''))
   });
@@ -21646,7 +21675,7 @@ exports.getPublicGameProjection = functions
   const teamSnap = await firestore.doc(`teams/${teamId}`).get();
   if (!teamSnap.exists) throwOpportunityError('not-found', 'Public game not found.');
   const team = { id: teamId, ...(teamSnap.data() || {}) };
-  const game = await getPublicGameProjection(teamId, gameId, team);
+  const game = await getPublicGameProjection(teamId, gameId, team, data?.exactReportScores === true);
   if (!game) throwOpportunityError('not-found', 'Public game not found.');
   return { item: game };
 });

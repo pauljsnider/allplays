@@ -584,16 +584,6 @@ export function Schedule({ auth }: { auth: AuthState }) {
     setSelectedPlayerId(String(searchParams.get('playerId') || '').trim());
   }, [searchParams]);
 
-  useEffect(() => {
-    if (searchParams.get('staffTools') !== '1') return;
-    setStaffToolsRequested(true);
-    if (isDesktopWeb) {
-      setDesktopStaffToolsOpen(true);
-    } else {
-      setMobileStaffToolsOpen(true);
-    }
-  }, [isDesktopWeb, searchParams]);
-
   const refreshSchedule = async (force = false, { forceStaffDiscovery = force } = {}) => {
     if (!auth.user) return null;
     rsvpHydrationScopeVersionRef.current += 1;
@@ -1201,6 +1191,17 @@ export function Schedule({ auth }: { auth: AuthState }) {
   useEffect(() => {
     if (!isDesktopWeb || !hasManageableScheduleTeams) setDesktopStaffToolsOpen(false);
   }, [hasManageableScheduleTeams, isDesktopWeb]);
+
+  // A cold staff link can arrive before discovery finds the first manageable team.
+  useEffect(() => {
+    if (!hasManageableScheduleTeams || searchParams.get('staffTools') !== '1') return;
+    setStaffToolsRequested(true);
+    if (isDesktopWeb) {
+      setDesktopStaffToolsOpen(true);
+    } else {
+      setMobileStaffToolsOpen(true);
+    }
+  }, [hasManageableScheduleTeams, isDesktopWeb, searchParams]);
 
   const handleExport = async () => {
     if (exportPendingRef.current) return;

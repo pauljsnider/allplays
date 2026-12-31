@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
@@ -99,6 +100,70 @@ describe.skipIf(hosts.every((host) => !host))('athlete privacy rules artifact pa
                 try { await env.cleanup(); } finally { if (adminApp) await deleteApp(adminApp); }
             }
         }, 60000);
+
+        it('reserves the season setting without changing ordinary team edits or deletes', async () => {
+            const admin = getFirestore(adminApp);
+            const team = admin.doc('teams/' + randomUUID());
+            const owner = randomUUID(), delegate = randomUUID(), global = randomUUID(), parent = randomUUID();
+            const prefix = id => 'users/' + id;
+            const globalDoc = admin.doc(prefix(global)), parentDoc = admin.doc(prefix(parent));
+            const owned = new Map();
+            const create = async (ref, data) => owned.set(ref, (await ref.create(data)).writeTime);
+            const agreedPatch = async (db, ref, patch) => {
+                const previous = owned.get(ref);
+                await updateDoc(doc(db, ref.path), patch);
+                const current = await ref.get();
+                expect(current.updateTime.isEqual(previous)).toBe(false);
+                expect(Object.fromEntries(Object.keys(patch).map(key => [key, current.get(key)]))).toEqual(patch);
+                expect(current.createTime.isEqual(created)).toBe(true);
+                owned.set(ref, current.updateTime);
+            };
+            const delegateEmail = delegate + '@fixture.invalid';
+            const account = (id, email) => env.authenticatedContext(id, { email_verified: true, ...(email && { email }) }).firestore();
+            let created;
+            try {
+                await create(globalDoc, { isAdmin: true });
+                await create(parentDoc, { parentTeamIds: [team.id] });
+                const ownerDb = account(owner);
+                const original = { ownerId: owner, adminEmails: [delegateEmail], name: 'Synthetic' };
+                for (const value of [true, false, null]) {
+                    await deny(setDoc(doc(ownerDb, team.path), { ...original, athleteProfilesEnabled: value }));
+                    expect((await team.get()).exists).toBe(false);
+                }
+                await setDoc(doc(ownerDb, team.path), original);
+                const first = await team.get();
+                created = first.createTime;
+                owned.set(team, first.updateTime);
+                const actors = [ownerDb, account(delegate, delegateEmail), account(global),
+                    account(parent), account(randomUUID()), env.unauthenticatedContext().firestore()];
+                for (const db of actors) {
+                    await deny(updateDoc(doc(db, team.path), { athleteProfilesEnabled: false }));
+                    expect((await team.get()).updateTime.isEqual(first.updateTime)).toBe(true);
+                }
+                owned.set(team, (await team.update({ athleteProfilesEnabled: false }, { lastUpdateTime: first.updateTime })).writeTime);
+                for (const db of actors) {
+                    for (const value of [true, null, deleteField()]) {
+                        await deny(updateDoc(doc(db, team.path), { athleteProfilesEnabled: value }));
+                    }
+                    await deny(setDoc(doc(db, team.path), original));
+                    const rejected = await team.get();
+                    expect(rejected.updateTime.isEqual(owned.get(team))).toBe(true);
+                    expect(rejected.get('athleteProfilesEnabled')).toBe(false);
+                }
+                await agreedPatch(actors[0], team, { name: 'Owner changed' });
+                await agreedPatch(actors[1], team, { name: 'Delegate changed' });
+                await agreedPatch(actors[2], team, { name: 'Admin changed', athleteProfilesEnabled: false });
+                for (const db of actors.slice(3)) await deny(updateDoc(doc(db, team.path), { name: 'Not allowed' }));
+                await deny(deleteDoc(doc(actors[0], team.path)));
+                await deleteDoc(doc(actors[2], team.path));
+                expect((await team.get()).exists).toBe(false);
+            } finally {
+                for (const [ref, version] of owned) await admin.runTransaction(async tx => {
+                    const current = await tx.get(ref);
+                    if (current.exists && current.updateTime.isEqual(version)) tx.delete(ref);
+                });
+            }
+        }, 30000);
 
         it('keeps fresh client reads and writes scoped to the held profile (T1/T5)', async () => {
             await seed({ [profile()]: publicProfile, [profile(sibling)]: publicProfile });

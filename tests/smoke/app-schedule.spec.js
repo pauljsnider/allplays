@@ -433,10 +433,20 @@ async function mockScheduleModules(page, options = {}) {
                     return { id: 'practice-created' };
                 }
 
-                export async function loadScheduleStatTrackerConfigsForApp() {
-                    return [
-                        { id: 'tracker-config-1', label: 'Basketball Standard', sport: 'basketball', defaultGameTitle: 'Game' }
+                export async function loadScheduleStatTrackerConfigsForApp(_team, _user, request) {
+                    const options = [
+                        { id: 'tracker-config-1', name: 'Basketball Standard', label: 'Basketball Standard', sport: 'basketball', defaultGameTitle: 'Game' }
                     ];
+                    if (!request && ${Boolean(options.failFirstTournamentLookup)}) {
+                        window.__scheduleCalls.tournamentLookups = (window.__scheduleCalls.tournamentLookups || 0) + 1;
+                        if (window.__scheduleCalls.tournamentLookups === 1) return [];
+                    }
+                    if (request && ${Boolean(options.holdTrackerLookup)}) {
+                        const result = await new Promise(resolve => { window.finishTrackerLookup = resolve; });
+                        if (result === 'offline') throw new Error('Offline');
+                        return { options: result || [], sport: 'basketball', capped: false };
+                    }
+                    return request ? { options, sport: 'basketball', capped: false } : options;
                 }
 
                 export async function loadScorekeeperStatTrackerConfigsForApp() {
@@ -659,7 +669,7 @@ async function mockScheduleModules(page, options = {}) {
                             })
                             ${extraUpcomingEvents ? `,\n                            ${extraUpcomingEvents}` : ''}
                             ${extraPastEvents ? `,\n                            ${extraPastEvents}` : ''}
-                        ].filter((event) => !window.__scheduleCalls.deletions?.some((deleted) => deleted.id === event.id))
+                        ].filter((event) => !${Boolean(options.emptySchedule)} && !window.__scheduleCalls.deletions?.some((deleted) => deleted.id === event.id))
                     };
                 }
 
@@ -2096,9 +2106,84 @@ test('iOS-sized staff schedule keeps tools collapsed below the event list', asyn
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
 
+for (const width of [390, 1280]) {
+    test.describe(`Single-game tracker inventory at ${width}px`, () => {
+        test.use({ timezoneId: 'America/Los_Angeles' });
+        test('gates the first submit, retries from failure and confirms a backdated game', async ({ page, baseURL }) => {
+            await page.setViewportSize({ width, height: 844 });
+            const url = appUrl(baseURL, width === 390 ? '/schedule?scope=staff&staffTools=1&staffSection=add' : '/schedule');
+            await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin
+                ? route.fallback() : route.abort());
+            const errors = captureUnexpectedPageErrors(page);
+            await mockScheduleModules(page, {
+                isCoach: true, staffManageable: true, holdTrackerLookup: true, emptySchedule: width === 390
+            });
+            await page.goto(url, { waitUntil: 'domcontentloaded' });
+            if (width !== 390) await page.getByRole('button', { name: /Manage schedule/ }).click();
+            const game = page.getByRole('region', { name: 'Create game' });
+            const opponent = game.getByLabel('Opponent');
+            const tracker = game.getByLabel('Tracker config');
+            const submit = game.getByRole('button', { name: 'Create game', exact: true });
+            const confirm = game.getByRole('button', { name: 'Create game anyway' });
+            const retry = game.getByRole('button', { name: 'Retry' });
+
+            await expect(tracker).toBeDisabled();
+            await expect(submit).toBeDisabled();
+            await opponent.fill('Fixture visitors');
+            await game.getByLabel('Starts').fill('2026-05-19T23:30');
+            await game.getByLabel('Ends').fill('2026-05-20T01:00');
+            await game.getByLabel('Arrival').fill('2026-05-19T23:00');
+            await game.getByLabel('Location').fill('Fixture court');
+            await game.getByLabel('Notes').fill('Fixture note');
+            await game.getByLabel('Home / away').selectOption('away');
+            await game.getByLabel('Competition').selectOption('tournament');
+            await game.getByLabel('Counts toward season record').uncheck();
+            await opponent.press('Enter');
+            await expect(confirm).toHaveCount(0);
+
+            await page.waitForFunction(() => typeof window.finishTrackerLookup === 'function');
+            await page.evaluate(() => window.finishTrackerLookup('offline'));
+            await expect(game.getByRole('alert')).toHaveText('Could not load tracker configs.');
+            await expect(submit).toBeDisabled();
+            await retry.focus();
+            await retry.press('Enter');
+            await expect(retry).toBeFocused();
+            await page.evaluate(() => window.finishTrackerLookup([]));
+            await expect(game.getByRole('status')).toHaveText('No tracker configs found.');
+            await expect(submit).toBeEnabled();
+            await opponent.press('Enter');
+            await expect(confirm).toBeEnabled();
+
+            await retry.click();
+            await expect(confirm).toBeDisabled();
+            await opponent.press('Enter');
+            expect(await page.evaluate(() => window.__scheduleCalls.gameCreates || [])).toEqual([]);
+            await page.evaluate(() => window.finishTrackerLookup([
+                { id: 'a', name: 'Same' }, { id: 'b', name: 'Same' }, { id: 'c', name: 'Same (a)' }
+            ]));
+            await expect(tracker).toHaveValue('');
+            await tracker.selectOption('b');
+            await expect(tracker.locator('option:checked')).toHaveText('Same (b)');
+            await expect(game.getByRole('status')).toHaveText('Selected: Same (b).');
+            await confirm.click();
+            await expect.poll(() => page.evaluate(() => {
+                const form = window.__scheduleCalls.gameCreates?.[0]?.form;
+                return form && JSON.parse(JSON.stringify(form));
+            })).toMatchObject({
+                opponent: 'Fixture visitors', location: 'Fixture court', notes: 'Fixture note',
+                startDate: '2026-05-20T06:30:00.000Z', endDate: '2026-05-20T08:00:00.000Z', arrivalTime: '2026-05-20T06:00:00.000Z',
+                isHome: false, competitionType: 'tournament', countsTowardSeasonRecord: false, statTrackerConfigId: 'b'
+            });
+            await expect(page.getByText('Game created and schedule refreshed.')).toBeVisible();
+            expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
+            expect(errors).toEqual([]);
+        });
+    });
+}
+
 test('iOS-sized staff schedule submits every row in a multi-game tournament block', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await mockScheduleModules(page, { isCoach: true, staffManageable: true });
+    await mockScheduleModules(page, { isCoach: true, staffManageable: true, failFirstTournamentLookup: true });
     await page.goto(appUrl(baseURL, '/schedule'), { waitUntil: 'domcontentloaded' });
 
     await expect(mobileScheduleFilter(page)).toBeVisible({ timeout: 15000 });
@@ -2117,6 +2202,12 @@ test('iOS-sized staff schedule submits every row in a multi-game tournament bloc
     await expect(page.getByText('Game 2')).toBeVisible();
     await page.getByLabel('Game 2 opponent').fill('Lions');
     await page.getByLabel('Game 2 location').fill('Field 2');
+    await page.getByRole('button', { name: 'Retry tracker lookup' }).click();
+    await page.getByLabel('Game 2 tracker config').selectOption('tracker-config-1');
+    await expect(page.getByLabel('Game 1 opponent')).toHaveValue('Tigers');
+    await expect(page.getByLabel('Game 2 opponent')).toHaveValue('Lions');
+    expect(await page.evaluate(() => window.__scheduleCalls.tournamentLookups)).toBe(2);
+    expect(await page.evaluate(() => window.__scheduleCalls.tournamentCreates || [])).toEqual([]);
     await page.getByRole('button', { name: 'Create tournament', exact: true }).click();
 
     await expect.poll(async () => page.evaluate(() => {
@@ -2124,12 +2215,14 @@ test('iOS-sized staff schedule submits every row in a multi-game tournament bloc
         return call ? {
             teamId: call.teamId,
             opponents: call.form.games.map((game) => game.opponent),
-            locations: call.form.games.map((game) => game.location)
+            locations: call.form.games.map((game) => game.location),
+            configs: call.form.games.map((game) => game.statTrackerConfigId)
         } : null;
     })).toEqual({
         teamId: 'team-1',
         opponents: ['Tigers', 'Lions'],
-        locations: ['Main Gym', 'Field 2']
+        locations: ['Main Gym', 'Field 2'],
+        configs: ['', 'tracker-config-1']
     });
     await expect(page.getByText('Tournament created and schedule refreshed.')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Add tournament for Bears' })).toHaveCount(0);

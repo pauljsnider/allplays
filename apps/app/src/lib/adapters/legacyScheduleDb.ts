@@ -123,13 +123,34 @@ function trackerCollectionQuery(path: string, limit: number, before?: string) {
         ...(before === undefined ? [] : [endBefore(before)]), legacyFirebaseLimit(limit));
 }
 
-export async function readTrackerRows(path: string, limit: number) {
-    const snapshot: TrackerQuerySnapshot = await getDocsFromServer(trackerCollectionQuery(path, limit));
+async function readTrackerQuery(path: string, limit: number, source: ReturnType<typeof query>) {
+    const snapshot: TrackerQuerySnapshot = await getDocsFromServer(source);
     if (!trackerClean(snapshot?.metadata) || !Array.isArray(snapshot.docs) || snapshot.docs.length > limit ||
         snapshot.size !== snapshot.docs.length || snapshot.empty !== (snapshot.size === 0)) {
         throw Error('Unverified tracker query');
     }
-    return Array.from(snapshot.docs, row => verifiedTrackerRow(row, path + '/' + row.id));
+    return { snapshot, rows: Array.from(snapshot.docs, row => verifiedTrackerRow(row, path + '/' + row.id)) };
+}
+
+export async function readTrackerRows(path: string, limit: number) {
+    return (await readTrackerQuery(path, limit, trackerCollectionQuery(path, limit))).rows;
+}
+
+export async function readTrackerNameWindow(path: string, limit: number) {
+    const collectionRef = collection(db, path);
+    const order = legacyFirebaseOrderBy('name');
+    const tie = legacyFirebaseOrderBy(documentId());
+    const bound = legacyFirebaseLimit(limit);
+    const source = query(collectionRef, order, tie, bound);
+    const { snapshot, rows } = await readTrackerQuery(path, limit, source);
+    const last = rows.length === limit ? snapshot.docs[limit - 1] : undefined;
+    return {
+        rows,
+        async count() {
+            const count = await getCountFromServer(last ? query(collectionRef, order, tie, endBefore(last), bound) : source);
+            return count.data().count as unknown;
+        }
+    };
 }
 
 export async function countTrackerRows(path: string, limit: number, before?: string) {

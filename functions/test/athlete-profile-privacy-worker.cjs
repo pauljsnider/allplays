@@ -17,8 +17,10 @@ grpc.getInterceptingCall = function (interceptors, method, ...rest) {
     let selected = false;
     return new InterceptingCall(next(options), {
       sendMessage(message, send) {
-        selected = message.writes?.some(write => write.update?.name.includes('/athleteProfilePrivacyReceipts/') &&
-          write.update.fields?.profileId?.stringValue === state.profileId);
+        selected = message.writes?.some(write => state.seasonSave
+          ? write.update?.name.endsWith('/athleteProfiles/' + state.profileId)
+          : write.update?.name.includes('/athleteProfilePrivacyReceipts/') &&
+            write.update.fields?.profileId?.stringValue === state.profileId);
         if (selected) state.sends++;
         send(message);
       },
@@ -42,7 +44,6 @@ const firestore = app.firestore();
 const functions = require('firebase-functions/v1');
 const { FieldValue } = require('firebase-admin/firestore');
 const { registerAthleteProfilePrivacy } = require('../athlete-profile-privacy-callable.cjs');
-const { createAthleteProfileProjectionSaveHandler } = require('../athlete-profile-projection-core.cjs');
 const { createDeletedAthleteProfilePrivacyHandler } = require('../account-deletion-core.cjs');
 const { createVerifiedEmailSensitiveActionGuard } = require('../verified-email-policy.cjs');
 const HttpsError = functions.https.HttpsError;
@@ -90,7 +91,11 @@ Object.assign(exports, registerAthleteProfilePrivacy(functions, deps));
 exports.startUnmodifiedFixture = registerAthleteProfilePrivacy(functions, { ...deps, enabled: true }).updateAthleteProfilePrivacy;
 exports.startFixture = registerAthleteProfilePrivacy(functions, { ...fixtureDeps, enabled: true }).updateAthleteProfilePrivacy;
 exports.recoverFixture = registerAthleteProfilePrivacy(functions, fixtureDeps).updateAthleteProfilePrivacy;
-exports.saveAthleteProfileProjection = functions.https.onCall(createAthleteProfileProjectionSaveHandler(deps));
+const deployed = require('../index.js');
+for (const name of ['getPublicTeamProfile', 'getPublicTeamGamesProjection', 'getPublicGameProjection',
+  'getAthleteSeasonOptions', 'saveParentAthleteProfile', 'saveAthleteProfileProjection']) {
+  exports[name] = deployed[name];
+}
 const cleanup = createDeletedAthleteProfilePrivacyHandler(deps);
 exports.cleanupDeletedAthleteProfilePrivacy = functions.firestore.document('athleteProfiles/{profileId}')
   .onDelete(async snapshot => {
@@ -113,6 +118,61 @@ exports.cleanupDeletedAthleteProfilePrivacy = functions.firestore.document('athl
 const { createAthleteProfilePrivacyHandler, createAthletePrivacyReceiptWitness } = require('../athlete-profile-privacy-core.cjs');
 const transitionWithLoss = createAthleteProfilePrivacyHandler({ ...fixtureDeps, enabled: true });
 const gate = profileId => firestore.doc('privacyTestGates/' + profileId);
+const saveFault = new AsyncLocalStorage();
+const runTransaction = firestore.runTransaction.bind(firestore);
+firestore.runTransaction = (callback, options) => {
+  const active = saveFault.getStore();
+  if (!active) return runTransaction(callback, options);
+  const { config, outcome } = active;
+  return runTransaction(async tx => {
+    const attempt = ++outcome.attempts;
+    if (attempt === 2 && config.change) {
+      const { path, patch, remove, version } = config.change;
+      const target = firestore.doc(path);
+      await runTransaction(async other => {
+        const current = await other.get(target);
+        const same = version ? current.exists && current.updateTime.isEqual(version) : !current.exists;
+        if (!same) throw new Error('Fixture target changed before retry.');
+        if (remove) other.delete(target);
+        else if (current.exists) other.update(target, patch);
+        else other.create(target, patch);
+      });
+    }
+    if (attempt === 2 && config.disable) await app.auth().updateUser(config.uid, { disabled: true });
+    const transaction = attempt === 2 && (config.readFailure || config.failQuery) ? {
+      get(ref) {
+        if ((config.readFailure && ref.path === config.readFailure) || (config.failQuery && !ref.path)) {
+          throw new Error('Synthetic second read failure');
+        }
+        return tx.get(ref);
+      },
+      set: tx.set.bind(tx)
+    } : tx;
+    const result = await callback(transaction);
+    if (attempt === 1 && config.fault !== 'lose') {
+      const retry = config.fault === 'retry';
+      throw Object.assign(new Error('Synthetic transaction failure'), { code: retry ? status.ABORTED : status.PERMISSION_DENIED });
+    }
+    return result;
+  }, options);
+};
+
+exports.seasonSaveFaultFixture = functions.https.onCall(async ({ projection, payload }, context) => {
+  const control = gate(payload.profileId);
+  const controlSnap = await control.get();
+  const config = controlSnap.data();
+  if (config?.uid !== context.auth?.uid) throw new HttpsError('permission-denied', 'Fixture not owned.');
+  const outcome = { profileId: payload.profileId, attempts: 0, sends: 0, accepted: 0, seasonSave: true };
+  const handler = projection ? deployed.saveAthleteProfileProjection : deployed.saveParentAthleteProfile;
+  try {
+    return await saveFault.run({ config, outcome }, () => config.fault === 'lose'
+      ? loss.run(outcome, () => handler.run(payload, context)) : handler.run(payload, context));
+  } finally {
+    await control.update({ attempts: outcome.attempts, sends: outcome.sends, accepted: outcome.accepted },
+      { lastUpdateTime: controlSnap.updateTime });
+  }
+});
+
 exports.loseCommitFixture = functions.https.onCall(async (data, context) => {
   const state = { profileId: data.profileId, sends: 0, accepted: 0 };
   return loss.run(state, async () => {

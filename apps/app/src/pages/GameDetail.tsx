@@ -74,7 +74,7 @@ export function GameDetail({ auth }: { auth: AuthState }) {
           if (cancelled) return
 
           const matchedEvent = detail.events.find((event) => event.childId === targetRoute.childId) || detail.events[0]
-          storeScheduleEventDetailHandoff(auth.user.uid, targetRoute.teamId, targetRoute.eventId, detail)
+          storeScheduleEventDetailHandoff(auth.user.uid, targetRoute.teamId, targetRoute.eventId, detail, sharedGamePath)
 
           setState({
             loading: false,
