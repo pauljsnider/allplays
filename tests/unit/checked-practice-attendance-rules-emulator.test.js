@@ -405,6 +405,49 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('checked practice
         }
     }, 30000);
 
+    it.each([false, true].flatMap(native => [false, true].map(failRead => [native, failRead])))
+    ('suppresses automatic readback after the editor retires (native=%s, read fails=%s)', async (native, failRead) => {
+        const identity = await principal('owner', native);
+        const editor = new AbortController(), operation = caller();
+        const target = db.doc(sessions + '/z'), sibling = await raw('a');
+        const { model } = await open(identity, pinned, caller(editor));
+        let entered, releaseRead, running;
+        const reading = new Promise(resolve => { entered = resolve; });
+        const gate = new Promise(resolve => { releaseRead = resolve; });
+        let held = false;
+        try {
+            intercept = async call => {
+                if (!held && commits().length && call.payload.documents?.[0].endsWith('/practiceSessions/z')) {
+                    held = true;
+                    entered();
+                    await gate;
+                    if (failRead) throw new Error('Fixture readback failed');
+                }
+                return call.body;
+            };
+            running = service.submitCheckedPracticeAttendance(identity, operation, model, changes('present'));
+            expect(await Promise.race([reading.then(() => 'reading'), running.then(() => 'settled')])).toBe('reading');
+            expect(commits().map(call => call.status)).toEqual([200]);
+            editor.abort();
+            releaseRead();
+            const retiredOutcome = await running;
+            const replacement = await reconcile(identity);
+            expect(retiredOutcome).toBeUndefined();
+            expect(operation.signal.aborted).toBe(false);
+            const persisted = await raw('z');
+            expect(leaf(persisted, 'attendance', 'players').arrayValue.values[0].mapValue.fields.status)
+                .toEqual({ stringValue: 'present' });
+            expect(replacement).toMatchObject({ status: 'saved', model: { players: [{ status: 'present' }] } });
+            expect(commits()).toHaveLength(1);
+            expect(await raw('z')).toEqual(persisted);
+            expect(await raw('a')).toEqual(sibling);
+        } finally {
+            releaseRead();
+            await running?.catch(() => {});
+            await target.set(originalAttendance());
+        }
+    }, 30000);
+
     it.each([false, true])('reconciles a lost acknowledgement and never sends a replacement write (native=%s)', async native => {
         const identity = await principal('owner', native), request = caller(), target = db.doc(sessions + '/z');
         const { model } = await open(identity, pinned, request);

@@ -489,7 +489,7 @@ async function submit(original: PacketSession, caller: Caller, work: Work, consu
       ? outcome ?? unavailable : undefined;
   }
   if (!outcome || outcome.status !== 'ready' || !live(original, guarded, target.project, caller.deadline)) return undefined;
-  return reconcile(original, caller, binding.baseline.input, attempt, binding.caller.signal);
+  return reconcile(original, caller, binding.baseline.input, attempt, binding.caller.signal, binding.caller);
 }
 
 export function reconcileCheckedPracticeAttendance(original: PacketSession, caller: Caller, input: Target) {
@@ -503,16 +503,21 @@ export function reconcileCheckedPracticeAttendance(original: PacketSession, call
   return reconcile(original, bounded(caller), scope, attempt, caller.signal);
 }
 
-async function reconcile(original: PacketSession, caller: Caller, input: Target, attempt: Attempt, ownerSignal: AbortSignal) {
+async function reconcile(original: PacketSession, caller: Caller, input: Target, attempt: Attempt,
+  ownerSignal: AbortSignal, editor?: Caller) {
   const { target } = attempt;
+  // Automatic readback still belongs to the submitting editor. A later explicit
+  // check uses its own scope and can reconcile the same dispatched write.
+  const reader = editor ? { ...caller, isCurrent: () => caller.isCurrent() &&
+    live(original, editor, target.project) } : caller;
   if (!attempt.settlement) {
-    const proof = await proveCheckedPracticeManager(original, caller, target.teamId);
-    if (!proof || !live(original, caller, target.project, caller.deadline)) return undefined;
+    const proof = await proveCheckedPracticeManager(original, reader, target.teamId);
+    if (!proof || !live(original, reader, target.project, reader.deadline)) return undefined;
     if (proof.status !== 'ready') return undefined;
     return { status: owns(attempt) ? 'pending' : 'unavailable' } as const;
   }
   const check = attempt.check = Symbol();
-  const guarded = { ...caller, isCurrent: () => caller.isCurrent() && owns(attempt) && attempt.check === check };
+  const guarded = { ...reader, isCurrent: () => reader.isCurrent() && owns(attempt) && attempt.check === check };
   const scope = { teamId: target.teamId, eventId: target.eventId, selection: attempt.pin, childId: input.childId };
   const current = await checkedPracticeRead(original, guarded, target.teamId,
     wire => passes(wire, original, scope, false, target.sessionId, true));
