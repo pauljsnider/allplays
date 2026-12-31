@@ -67,13 +67,13 @@ describe('legacy Diamond stat surface contracts', () => {
 
         expect(gameSource).toContain('const diamondGame = isDiamondV2Game(game);');
         expect(gameSource).toContain('if (diamondGame) {');
-        expect(gameSource).toContain('canEditStats = false;');
+        expect(gameSource).toContain('canReadClassicTeamStats = false;');
         expect(gameSource).toContain('getActivationPinnedDiamondStatCatalog({');
         expect(gameSource).toContain('resolveDiamondPublicTeamStatDocument');
         expect(gameSource).toContain("statVisibility === 'manager-internal'");
         expect(gameSource).toContain('const legacyParallelReads = !diamondGame ? {');
-        expect(gameSource).toContain('teamStats: canEditStats ? readClassicSection(');
-        expect(gameSource).toContain('if (diamondGame || !isActiveReport() || !canEditStats');
+        expect(gameSource).toContain('teamStats: canReadClassicTeamStats ? readClassicSection(');
+        expect(gameSource).toContain('if (diamondGame || !canEditClassicStats()');
         expect(gameSource).toContain('loadCompleteDiamondManagerStats');
         expect(playerSource).toContain('resolveDiamondStatConfigsForGames({');
         expect(playerSource).toContain('prepareDiamondStatDocumentForSeason(data, allowedStatIds');
@@ -93,13 +93,15 @@ describe('legacy Diamond stat surface contracts', () => {
         const setupSource = gameSource.slice(setupStart, setupEnd);
 
         expect(setupStart).toBeGreaterThan(-1);
-        expect(setupSource.match(/if \(isDiamondV2Game\(game\) \|\| !canEditStats/g)).toHaveLength(2);
+        expect(setupSource.match(/if \(isDiamondV2Game\(game\) \|\| !readReady \|\| !isEditorCurrent\(\)/g)).toHaveLength(2);
         expect(setupSource.match(/if \(!isEditorCurrent\(\) \|\| isDiamondV2Game\(game\)\) return;/g)).toHaveLength(2);
-        expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && readReady) {
+        expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && readReady && classicScope.current()) {
                         setupPostGameTeamStatEditor({`);
         expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && publicStatus === 'fresh') {
                             setupPostGameStatEditor({`);
-        expect(setupSource.match(/!canEditStats \|\| !readReady \|\| !gameCompleted/g)).toHaveLength(2);
+        expect(setupSource).toContain('!isEditableClassicFinal(freshGame, teamId, gameId, freshGameReceipt)');
+        expect(setupSource).toContain("game.type !== 'practice' && !isDiamondV2Game(game)");
+        expect(setupSource.match(/canEditClassicStats\(\) && isAuthBoundActionCurrent\(actionContext\)/g)).toHaveLength(2);
     });
 
     it('requires activation-matched configs, retries bounded failures, and exposes an accessible retry action', () => {
