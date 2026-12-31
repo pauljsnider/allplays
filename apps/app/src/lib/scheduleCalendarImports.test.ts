@@ -150,7 +150,7 @@ describe('Schedule import ownership', () => {
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce({ ok: true, headers: new Headers({ 'content-type': 'application/json' }), text } as unknown as Response)
       .mockRejectedValueOnce(new Error('current function transport failure'))
-      .mockResolvedValueOnce(new Response('BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:proxy\nDTSTART:20270101T000000Z\nEND:VEVENT\nEND:VCALENDAR', {
+      .mockResolvedValueOnce(new Response('BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:proxy\nDTSTART:20270101T000000Z\nSUMMARY:Proxy fixture\nEND:VEVENT\nEND:VCALENDAR', {
         headers: { 'content-type': 'text/calendar' }
       }))
       .mockResolvedValueOnce(Response.json({}, { status: 403 }));
