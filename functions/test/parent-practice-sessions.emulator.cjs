@@ -623,12 +623,20 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     assert(pages.some(page => !page.items.length && page.nextCursor !== null));
     const ordered = { ...req, order: 'stored-v1' };
     const orderedFirst = await run(ordered);
-    assert(orderedFirst.items.length && orderedFirst.nextCursor);
-    assert.deepEqual(await run(ordered, second), orderedFirst);
+    assert(orderedFirst.nextCursor);
     const orderedResume = { ...ordered, cursor: roundTrip(orderedFirst.nextCursor) };
-    const orderedSecond = await run(orderedResume);
-    assert(orderedSecond.items.length);
-    assert.deepEqual(await run(orderedResume, second), orderedSecond);
+    const orderedItems = [];
+    cursor = undefined;
+    let orderedPages = 0;
+    do {
+      const input = { ...ordered, ...(cursor && { cursor }) };
+      const page = await run(input);
+      assert.deepEqual(await run(input, second), page);
+      orderedItems.push(...page.items);
+      cursor = roundTrip(page.nextCursor);
+      assert(++orderedPages < 15);
+    } while (cursor !== null);
+    assert.deepEqual(orderedItems.map(item => item.id).sort(), items.map(item => item.id).sort());
     const startDate = '2024-02-29T23:30:00.000Z';
     const bounded = { ...req, startDate, endDate: startDate };
     assert.deepEqual((await run(bounded)).items, [draft]);
