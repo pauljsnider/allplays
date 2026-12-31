@@ -1,3 +1,4 @@
+import { isScheduleMapLocation, mapLink, supportsScheduleForecast } from './adapters/legacyScheduleMap';
 import type { AuthUser } from './types';
 import { formatLongDate, formatShortDate, formatTimeOfDay } from './datetime';
 import type { ReplayArchiveState, YouTubeReplayVideo } from './youtubeReplay';
@@ -1689,27 +1690,19 @@ export function buildScheduleAgendaText(events: ParentScheduleEvent[]) {
   }).join('\n');
 }
 
-// Free text is valid for scheduling. Require more than a word count, comma or digit
-// before offering to send it to an external search.
+export { supportsScheduleForecast };
+
 export function looksLikeVenueLocation(location: string | null | undefined) {
-  const normalized = String(location || '').trim();
-  if (!normalized || /^tbd\b/i.test(normalized)) return false;
-  if (/^\d+[a-z]?\s+\p{L}/iu.test(normalized)) return true;
-  return /\b(gym|gymnasium|fields?|fieldhouse|courts?|park|center|centre|school|stadium|arena|complex|dome|rink|pool|track|diamond|pavilion|hall|club|sportsplex|turf)\b(?!['’])/i.test(normalized);
+  return isScheduleMapLocation(location);
 }
 
 export function getScheduleMapHref(location: string | null | undefined) {
-  const normalized = String(location || '').trim();
-  if (!looksLikeVenueLocation(normalized)) return '';
-  const url = new URL('https://www.google.com/maps/search/');
-  url.searchParams.set('api', '1');
-  url.searchParams.set('query', normalized);
-  return url.toString();
+  return mapLink(location) ?? '';
 }
 
 export function getScheduleForecastHref(location: string | null | undefined, date?: Date | null) {
   const normalizedLocation = String(location || '').trim();
-  if (!looksLikeVenueLocation(normalizedLocation)) return '';
+  if (!supportsScheduleForecast(normalizedLocation)) return '';
 
   let query = `weather in ${normalizedLocation}`;
   if (date) {

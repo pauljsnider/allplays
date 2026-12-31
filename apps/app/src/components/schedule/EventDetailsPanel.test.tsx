@@ -19,6 +19,20 @@ it('shows a practice location without game labels or links to a household', () =
 
   rerender(<EventDetailsPanel event={{ ...event, type: 'game', location: 'Main Gym' }} open />);
   expect(screen.getByText('Exhibition')).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Directions' })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'Forecast' })).toBeTruthy();
+  const query = (name: string, key: string) =>
+    new URL((screen.getByRole('link', { name }) as HTMLAnchorElement).href).searchParams.get(key);
+  expect(query('Directions', 'query')).toBe('Main Gym');
+  expect(query('Forecast', 'q')).toBe('weather in Main Gym');
+
+  rerender(<EventDetailsPanel event={event} open />);
+  expect(screen.queryByRole('link')).toBeNull();
+  const imported: ParentScheduleEvent = { ...event, id: 'ics-venue', sourceType: 'calendar',
+    isDbGame: false, location: 'Étoile, Nord & Co #12 East', locationDetail: 'Field 42' };
+  rerender(<EventDetailsPanel event={imported} open={false} />);
+  expect(screen.queryByRole('link')).toBeNull();
+  rerender(<EventDetailsPanel event={imported} open />);
+  expect(query('Directions', 'query')).toBe(imported.location);
+  expect(screen.getByText(/Field 42/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Directions' }).getAttribute('rel')).toBe('noreferrer');
+  expect(screen.queryByRole('link', { name: 'Forecast' })).toBeNull();
 });

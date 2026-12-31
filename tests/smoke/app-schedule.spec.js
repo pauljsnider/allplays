@@ -250,7 +250,8 @@ async function mockScheduleModules(page, options = {}) {
                         type: overrides.type || 'game',
                         date: overrides.date,
                         endDate: overrides.endDate || new Date(overrides.date.getTime() + 60 * 60 * 1000),
-                        location: overrides.location || 'Main Gym',
+                        location: overrides.location || ${JSON.stringify(options.gameLocation || 'Main Gym')},
+                        locationDetail: overrides.locationDetail || null,
                         opponent: overrides.opponent || 'Falcons',
                         opponentTeamId: overrides.opponentTeamId ?? (linkedOpponent ? 'opp-team-1' : null),
                         opponentTeamName: overrides.opponentTeamName || (linkedOpponent ? 'Ravens Academy' : null),
@@ -651,6 +652,7 @@ async function mockScheduleModules(page, options = {}) {
                                 childName: 'Pat',
                                 date: new Date('${practiceDate}'),
                                 title: 'Practice',
+                                location: ${JSON.stringify(options.practiceLocation || 'Main Gym')},
                                 opponent: 'TBD',
                                 practiceSessionId: 'session-1',
                                 practiceHomePacketSummary: '2 drills · 20 min',
@@ -1747,6 +1749,66 @@ test('web schedule desktop layout stays dense and keeps schedule workflows visib
     await expect(firstCard.getByRole('link', { name: 'Game details' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBe(true);
 });
+
+
+for (const width of [390, 1280]) {
+    test(`app restores directions for named schedule venues at ${width}px`, async ({ page, context, baseURL }, testInfo) => {
+        await page.setViewportSize({ width, height: 844 });
+        const location = 'Oak & Étoile #12 East';
+        const route = appUrl(baseURL, '/schedule');
+        const origin = new URL(route).origin;
+        const requests = [];
+        await page.route('**/*', request => new URL(request.request().url()).origin === origin
+            ? request.fallback() : request.abort());
+        await context.route('https://www.google.com/maps/search/**', request => {
+            requests.push(new URL(request.request().url()).searchParams.get('query'));
+            return request.fulfill({ body: 'Local Maps fixture' });
+        });
+        await mockScheduleModules(page, { gameLocation: location, practiceLocation: 'Dad’s' });
+        await page.goto(route, { waitUntil: 'domcontentloaded' });
+        const isPhone = width === 390;
+        const cards = page.locator(isPhone ? '.schedule-event-row-mobile' : '.schedule-event-card');
+        const game = cards.filter({ hasText: 'vs. Falcons' }).first();
+        const household = cards.filter({ hasText: 'Dad’s' }).first();
+        const directions = card => isPhone ? card.getByRole('button', { name: /Directions to/ })
+            : card.getByRole('link', { name: 'Map', exact: true });
+        await expect(directions(game)).toBeVisible();
+        await expect(household).toBeVisible();
+        await expect(directions(household)).toHaveCount(0);
+        await expect(game.getByRole('link', { name: 'Forecast' })).toHaveCount(0);
+        expect(requests).toEqual([]);
+        if (!isPhone) {
+            expect(new URL(await directions(game).getAttribute('href')).searchParams.get('query')).toBe(location);
+            await expect(directions(game)).toHaveAttribute('rel', 'noreferrer');
+        } else {
+            await expect(directions(game)).toHaveAccessibleName('Directions to vs. Falcons at ' + location);
+        }
+        await page.screenshot({ path: testInfo.outputPath('app-schedule-maps.png') });
+        const popupPromise = page.waitForEvent('popup');
+        await directions(game).click();
+        const popup = await popupPromise;
+        await expect(popup.getByText('Local Maps fixture')).toBeVisible();
+        await popup.close();
+        expect(requests).toEqual([location]);
+        await expect(page).toHaveURL(route);
+
+        const detailUrl = appUrl(baseURL, '/schedule/team-1/game-1?childId=player-1');
+        await page.goto(detailUrl);
+        for (let pass = 0; pass < 2; pass++) {
+            await expect(page.locator('.event-summary-card').getByRole('heading', { name: 'vs. Falcons' })).toBeVisible();
+            if (isPhone) {
+                await expect(page.getByRole('link', { name: 'Directions' })).toHaveCount(0);
+                await page.getByRole('button', { name: 'Details', exact: true }).click();
+            }
+            const detailDirections = page.getByRole('link', { name: 'Directions' });
+            await expect(detailDirections).toBeVisible();
+            expect(new URL(await detailDirections.getAttribute('href')).searchParams.get('query')).toBe(location);
+            await expect(page.getByRole('link', { name: 'Forecast' })).toHaveCount(0);
+            if (pass === 0) await page.reload();
+        }
+        expect(requests).toEqual([location]);
+    });
+}
 
 test('iOS-sized schedule smoke covers list, event nav, and rideshare without overflow', async ({ page, baseURL }) => {
     await page.setViewportSize({ width: 390, height: 844 });

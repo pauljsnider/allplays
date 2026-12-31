@@ -79,6 +79,7 @@ export async function addPractice(teamId, practiceData) {
 export async function updateEvent(teamId, eventId, updates) {
     if (!state().persistPracticeUpdates) return;
     if (teamId !== 'team-1' || eventId !== 'saved-practice') throw new Error('Wrong fixture event');
+    if (state().practiceSaveError) throw new Error(state().practiceSaveError);
     localStorage.setItem('fixture-practice-location', updates.location);
 }
 export async function deleteEvent() {}
@@ -551,70 +552,92 @@ test.describe('edit schedule imported calendar rows', () => {
         expect(params.get('eventTitle')).toBe('Evening Practice');
     });
 
-    test('keeps Maps decisions current after saving free text in Edit Schedule', async ({ page }, testInfo) => {
-        await registerRoutes(page, { realPracticeSubmit: true });
-        await page.clock.setFixedTime(new Date('2029-12-01T12:00:00Z'));
-        const errors = [];
-        page.on('pageerror', error => errors.push(error.message));
-        await page.addInitScript((state) => { window.__editScheduleTestState = state; }, buildState({
-            persistPracticeUpdates: true,
-            dbEvents: [
-                { id: 'saved-practice', type: 'practice', title: 'Saved Practice',
-                    date: '2030-04-04T19:00:00Z', end: '2030-04-04T20:00:00Z', location: 'Main Gym' },
-                { id: 'saved-game', type: 'game', opponent: 'Saved Game',
-                    date: '2030-04-06T19:00:00Z', location: 'TBD Gym' }
-            ],
-            calendarEventsByUrl: {
-                'https://calendar.test/team.ics': [
-                    { uid: 'external-practice', dtstart: '2030-04-05T19:00:00Z',
-                        summary: 'Imported Practice', location: "Dad's & <Annex>" },
-                    { uid: 'external-game', dtstart: '2030-04-07T19:00:00Z',
-                        summary: 'vs Imported Game', location: '123 Main St' }
-                ]
-            }
-        }));
-        const url = `${serverOrigin}/edit-schedule.html#teamId=team-1`;
-        const list = page.locator('#schedule-list');
-        const filter = name => page.getByRole('button', { name, exact: true }).click();
-        const row = name => list.locator(':scope > div').filter({ hasText: name });
-        const maps = name => row(name).locator('a[href^="https://www.google.com/maps/"]');
-        const linked = async (name, location) => {
-            await expect(maps(name)).toHaveAccessibleName(location);
-            expect(new URL(await maps(name).getAttribute('href')).searchParams.get('query')).toBe(location);
-        };
-        const plain = async (name, location) => {
-            await expect(row(name).getByText(location, { exact: true })).toBeVisible();
-            await expect(maps(name)).toHaveCount(0);
-        };
+    for (const width of [390, 1280]) {
+        test(`keeps Maps decisions current after saving free text in Edit Schedule at ${width}px`, async ({ page }, testInfo) => {
+            await page.setViewportSize({ width, height: 844 });
+            await registerRoutes(page, { realPracticeSubmit: true });
+            await page.clock.setFixedTime(new Date('2029-12-01T12:00:00Z'));
+            const errors = [];
+            page.on('pageerror', error => errors.push(error.message));
+            await page.addInitScript((state) => { window.__editScheduleTestState = state; }, buildState({
+                persistPracticeUpdates: true,
+                dbEvents: [
+                    { id: 'saved-practice', type: 'practice', title: 'Saved Practice',
+                        date: '2030-04-04T19:00:00Z', end: '2030-04-04T20:00:00Z', location: 'Legacy East' },
+                    { id: 'saved-game', type: 'game', opponent: 'Saved Game',
+                        date: '2030-04-06T19:00:00Z', location: 'TBD Gym' }
+                ],
+                calendarEventsByUrl: {
+                    'https://calendar.test/team.ics': [
+                        { uid: 'external-practice', dtstart: '2030-04-05T19:00:00Z',
+                            summary: 'Imported Practice', location: "Dad's & <Annex>" },
+                        { uid: 'external-game', dtstart: '2030-04-07T19:00:00Z',
+                            summary: 'vs Imported Game', location: 'Blue Valley Rec' }
+                    ]
+                }
+            }));
+            const url = `${serverOrigin}/edit-schedule.html#teamId=team-1`;
+            const list = page.locator('#schedule-list');
+            const filter = name => page.getByRole('button', { name, exact: true }).click();
+            const row = name => list.locator(':scope > div').filter({ hasText: name });
+            const maps = name => row(name).locator('a[href^="https://www.google.com/maps/"]');
+            const linked = async (name, location) => {
+                await expect(maps(name)).toHaveAccessibleName(location);
+                expect(new URL(await maps(name).getAttribute('href')).searchParams.get('query')).toBe(location);
+            };
+            const plain = async (name, location) => {
+                await expect(row(name).getByText(location, { exact: true })).toBeVisible();
+                await expect(maps(name)).toHaveCount(0);
+            };
 
-        await page.goto(url);
-        await filter('Upcoming Games');
-        await plain('Saved Game', 'TBD Gym');
-        await linked('Imported Game', '123 Main St');
-        await filter('Upcoming Practices');
-        await plain('Imported Practice', "Dad's & <Annex>");
-        await linked('Saved Practice', 'Main Gym');
-        await page.screenshot({ path: testInfo.outputPath('edit-practices.png') });
-
-        const household = 'Dad’s & <Annex>';
-        for (const location of [household, '123 Main St']) {
-            await row('Saved Practice').getByRole('button', { name: 'Edit', exact: true }).click();
-            await page.locator('#practiceLocation').fill(location);
-            await page.locator('#practice-notify-team').uncheck();
-            await page.locator('#submit-practice-btn').click();
-            await expect.poll(() => page.evaluate(() => localStorage.getItem('fixture-practice-location'))).toBe(location);
+            await page.goto(url);
+            await filter('Upcoming Games');
+            await plain('Saved Game', 'TBD Gym');
+            await linked('Imported Game', 'Blue Valley Rec');
             await filter('Upcoming Practices');
-            if (location === household) await plain('Saved Practice', location);
-            else await linked('Saved Practice', location);
+            await plain('Imported Practice', "Dad's & <Annex>");
+            await linked('Saved Practice', 'Legacy East');
+            await page.screenshot({ path: testInfo.outputPath('edit-practices.png') });
 
+            const household = 'Dad’s & <Annex>';
+            await row('Saved Practice').getByRole('button', { name: 'Edit', exact: true }).click();
+            await expect(page.locator('#practiceLocation')).toHaveValue('Legacy East');
+            await page.locator('#practiceLocation').fill(household);
+            await page.locator('#practice-notify-team').uncheck();
+            await page.evaluate(() => { window.__editScheduleTestState.practiceSaveError = 'Offline fixture'; });
+            const failure = page.waitForEvent('dialog');
+            const submit = page.locator('#submit-practice-btn').click();
+            const dialog = await failure;
+            expect(dialog.message()).toContain('Offline fixture');
+            await dialog.dismiss();
+            await submit;
+            expect(await page.evaluate(() => localStorage.getItem('fixture-practice-location'))).toBeNull();
             await page.reload();
             await filter('Upcoming Practices');
-            await expect(row('Saved Practice')).toHaveCount(1);
-            if (location === household) await plain('Saved Practice', location);
-            else await linked('Saved Practice', location);
-        }
-        expect(errors).toEqual([]);
-    });
+            await linked('Saved Practice', 'Legacy East');
+
+            let previous = 'Legacy East';
+            for (const location of [household, 'Miller’s #7 North']) {
+                await row('Saved Practice').getByRole('button', { name: 'Edit', exact: true }).click();
+                await expect(page.locator('#practiceLocation')).toHaveValue(previous);
+                await page.locator('#practiceLocation').fill(location);
+                await page.locator('#practice-notify-team').uncheck();
+                await page.locator('#submit-practice-btn').click();
+                await expect.poll(() => page.evaluate(() => localStorage.getItem('fixture-practice-location'))).toBe(location);
+                await filter('Upcoming Practices');
+                if (location === household) await plain('Saved Practice', location);
+                else await linked('Saved Practice', location);
+
+                previous = location;
+                await page.reload();
+                await filter('Upcoming Practices');
+                await expect(row('Saved Practice')).toHaveCount(1);
+                if (location === household) await plain('Saved Practice', location);
+                else await linked('Saved Practice', location);
+            }
+            expect(errors).toEqual([]);
+        });
+    }
 
     test('coalesces double taps and reuses the materialized game after cancelling the chooser', async ({ page }) => {
         const pageErrors = [];

@@ -1,14 +1,24 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { getScheduleMapHref } from '../../apps/app/src/lib/scheduleLogic.ts';
+import { getScheduleMapHref, looksLikeVenueLocation } from '../../apps/app/src/lib/scheduleLogic.ts';
+import * as appMap from '../../apps/app/src/lib/adapters/legacyScheduleMap.ts';
 import { mapLink } from '../../js/schedule-map.js';
 import { escapeHtml } from '../../js/utils.js';
 import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
 import { teamScheduleHelpers } from './team-schedule-extract.js';
 
-const negative = ["Dad's", 'Dad’s', 'Coach Example', 'TBD', '  tBd Gym ', 'Park’s', 'Park\'s', '   ', '', null, undefined, 42];
-const positive = ['Main Gym', '123 Main St', '12B École St', '  North & South Gym #2  '];
+const negative = [
+    "Dad's", 'Dad’s', 'Dad’s #7 North', "Mom's house", "Grandma's", 'Nana’s place', 'Dad',
+    'Dad’s & <Annex>', 'Coach Example', 'Example, Fixture', 'Sam’s home', 'Park’s', "Park's",
+    'Home', 'Away', 'TBA', 'Location TBD', 'TBD', '  tBd Gym ', 'tBd: Main Gym', '#42 &',
+    '   ', '', null, undefined, 42
+];
+const positive = [
+    'Riverside Minerals #8 North', "Miller's #7 North", 'Miller’s #7 North', 'Legacy East',
+    'Blue Valley Rec', 'Prairie Star', '  Oak & Étoile #12 East  ', 'Aster',
+    'Main Gym', 'Home Field', 'Dad’s Gym', '123 Main St', '12B École St', '  North & South Gym #2  '
+];
 function assertMapsQuery(href, location) {
     const url = new URL(href);
     expect(url.origin + url.pathname).toBe('https://www.google.com/maps/search/');
@@ -20,12 +30,16 @@ it.each([...negative.map(location => [location, false]), ...positive.map(locatio
     'matches the React map decision for %s', (location, link) => {
         const legacy = mapLink(location);
         const react = getScheduleMapHref(location);
+        expect(looksLikeVenueLocation(location)).toBe(link);
+        expect(appMap.isScheduleMapLocation(location)).toBe(link);
         if (link) {
             assertMapsQuery(legacy, location);
             assertMapsQuery(react, location);
+            assertMapsQuery(appMap.mapLink(location), location);
         } else {
             expect(react).toBe('');
             expect(legacy).toBeNull();
+            expect(appMap.mapLink(location)).toBeNull();
         }
     }
 );
@@ -47,7 +61,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=1';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -57,15 +71,15 @@ describe.each([
         const card = document.createElement('div');
         const event = { id: 'fixture', opponent: 'Fixture', date: new Date('2030-04-04T19:00:00Z') };
         const household = `Household's "${'A'.repeat(120)}" & <Annex>`;
-        const venue = '  Main Gym "A" & <Annex> #2  ';
+        const venues = [...positive.slice(0, 6), '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;
-            for (const location of [venue, ...negative.slice(0, 4), household, null, '', '  ', venue]) {
+            for (const location of [venues[0], household, ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {
                 event.location = location;
                 card.innerHTML = render(event, 0);
                 const links = card.querySelectorAll('a[href^="https://www.google.com/maps/"]');
-                expect(links).toHaveLength(location === venue ? 1 : 0);
-                if (location === venue) {
+                expect(links).toHaveLength(venues.includes(location) ? 1 : 0);
+                if (venues.includes(location)) {
                     assertMapsQuery(links[0].href, location);
                     expect(links[0].textContent).toBe(location);
                     expect(links[0].target).toBe('_blank');
@@ -74,11 +88,23 @@ describe.each([
                 if (location) expect(card.textContent).toContain(location);
                 expect(card.querySelector('annex')).toBeNull();
                 if (isTeam) {
-                    expect(card.querySelector('span.truncate')?.textContent).toBe(location === venue ? undefined : (location || ''));
+                    expect(card.querySelector('span.truncate')?.textContent).toBe(venues.includes(location) ? undefined : (location || ''));
                 } else {
                     expect(card.querySelector('.text-sm.text-gray-600').textContent.trim()).toBe((location || 'TBD').trim());
                 }
             }
         }
     });
+});
+
+it('keeps the Classic day modal text-only for a Maps-eligible venue', () => {
+    const source = readFileSync('team.html', 'utf8');
+    const definition = source.match(/^        function renderModalEvent\([\s\S]*?^        }/m)[0];
+    const render = new Function('escapeHtml', 'formatDate', 'formatTime', 'isCompletedScheduleGame',
+        definition + '\nreturn renderModalEvent;')(escapeHtml, () => '', () => '', () => false);
+    const card = document.createElement('div');
+    const location = 'Oak & Étoile #12 East';
+    card.innerHTML = render({ location });
+    expect(card.textContent).toContain(location);
+    expect(card.querySelector('a')).toBeNull();
 });
