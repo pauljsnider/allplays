@@ -3085,7 +3085,7 @@ for (const width of [320, 1280]) {
                 import { setLivePlaysAppUid } from '/src/lib/livePlaysScope.ts';
                 export function openStandardLivePlays({ scope, emit, subscribeScopeLoss }) {
                     let revision = 0;
-                    const publish = kind => emit({ scope, revision: ++revision, kind, evidence: { expiresAt: Date.now() + 5000 } });
+                    const publish = kind => emit({ scope, revision: ++revision, kind, evidence: { expiresAt: Date.now() + 5000, game: { liveClockRunning: { kind: 'value', value: false } } } });
                     const close = subscribeScopeLoss(() => publish('unavailable'));
                     window.retirePreview = () => setLivePlaysAppUid(null);
                     publish('unavailable');
