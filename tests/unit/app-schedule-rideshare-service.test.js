@@ -40,6 +40,7 @@ const authMocks = vi.hoisted(() => ({
             }
         }
     },
+    getNativeAuthUserId: vi.fn(),
     getNativeAuthIdToken: vi.fn()
 }));
 
@@ -250,7 +251,8 @@ describe('React app schedule rideshare service integration', () => {
             fallbackGameIds: [],
             requesterUserId: 'user-1',
             childIds: ['player-1'],
-            canManageTeamRequests: false
+            canManageTeamRequests: false,
+            assertCurrent: expect.any(Function)
         });
         expect(loaded[0]).toMatchObject({
             id: 'offer-1',

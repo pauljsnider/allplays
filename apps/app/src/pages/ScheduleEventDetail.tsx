@@ -294,8 +294,10 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
   const decodedTeamId = decodeURIComponent(teamId);
   const decodedEventId = decodeURIComponent(eventId);
   const eventRouteScopeKey = `${decodedTeamId}::${decodedEventId}`;
+  const loadGenerationRef = useRef(0);
   const scopeCurrent = useRef(false);
   useLayoutEffect(() => {
+    ++loadGenerationRef.current;
     scopeCurrent.current = true;
     return () => { scopeCurrent.current = false; };
   }, []);
@@ -338,7 +340,6 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
   const selectSectionRef = useRef<(sectionId: EventDetailSectionId) => void>(() => undefined);
   const [initialLoadPending, setInitialLoadPending] = useState(() => !initialHandoff);
   const hasLoadedEventRef = useRef(Boolean(initialHandoff?.events.length));
-  const loadGenerationRef = useRef(0);
   const { loading, error, clearError, setError, run: runPrimaryLoad } = useAsyncOperation();
 
   const replaceEventRouteParams = (updates: { section?: EventDetailSectionId; childId?: string; panel?: GameHubPanelId | null }) => {
@@ -450,32 +451,46 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
       ...result,
       events: result.events.map((event) => ({ ...event }))
     };
-    void hydrateParentScheduleEventOptionalDetails(optionalSnapshot).then((hydrated) => {
-      if (loadGenerationRef.current !== loadGeneration || !scopeCurrent.current) return;
+    const children = indexRideshareChildren(optionalSnapshot.events);
+    const isCurrent = () => scopeCurrent.current && loadGenerationRef.current === loadGeneration;
+    void hydrateParentScheduleEventOptionalDetails(optionalSnapshot, { userId: auth.user?.uid || '', isCurrent }).then((hydrated) => {
+      if (!isCurrent()) return;
       const hydratedByKey = new Map(hydrated.events.map((event) => [event.eventKey, event]));
-      setEvents((current) => current.map((event) => {
-        if (loadGenerationRef.current !== loadGeneration || !scopeCurrent.current) return event;
-        const optionalBaseline = optionalBaselines.get(event.eventKey);
-        const hydratedEvent = hydratedByKey.get(event.eventKey);
-        if (!optionalBaseline || !hydratedEvent) return event;
-        return {
-          ...event,
-          ...(event.rideshareSummary === optionalBaseline.rideshareSummary
-            ? { rideshareSummary: hydratedEvent.rideshareSummary }
-            : {}),
-          ...(event.assignments === optionalBaseline.assignments
-            && event.openAssignmentCount === optionalBaseline.openAssignmentCount
-            && event.assignmentClaimsHydrated === optionalBaseline.assignmentClaimsHydrated
-            ? {
-              assignments: hydratedEvent.assignments,
-              openAssignmentCount: hydratedEvent.openAssignmentCount,
-              assignmentClaimsHydrated: hydratedEvent.assignmentClaimsHydrated
-            }
-            : {})
-        };
-      }));
+      setEvents((current) => {
+        if (!isCurrent()) return current;
+        const liveChildren = indexRideshareChildren(current);
+        return current.map((event) => {
+          const optionalBaseline = optionalBaselines.get(event.eventKey);
+          const hydratedEvent = hydratedByKey.get(event.eventKey);
+          if (!optionalBaseline || !hydratedEvent) return event;
+          const key = rideshareGameKey(event);
+          const expected = children.get(key);
+          const live = liveChildren.get(key);
+          const applyRide = event.rideshareSummary === optionalBaseline.rideshareSummary
+            && event.teamId === hydratedEvent.teamId && event.id === hydratedEvent.id && event.childId === hydratedEvent.childId
+            && event.isTeamAdmin === hydratedEvent.isTeamAdmin && event.isDbGame === hydratedEvent.isDbGame
+            && event.isCancelled === hydratedEvent.isCancelled
+            && expected?.size === live?.size && (!expected || [...expected].every(id => live?.has(id)))
+            && (!hydrated.canApplyRide || hydrated.canApplyRide(hydratedEvent));
+          return {
+            ...event,
+            ...(applyRide
+              ? { rideshareSummary: hydratedEvent.rideshareSummary }
+              : {}),
+            ...(event.assignments === optionalBaseline.assignments
+              && event.openAssignmentCount === optionalBaseline.openAssignmentCount
+              && event.assignmentClaimsHydrated === optionalBaseline.assignmentClaimsHydrated
+              ? {
+                assignments: hydratedEvent.assignments,
+                openAssignmentCount: hydratedEvent.openAssignmentCount,
+                assignmentClaimsHydrated: hydratedEvent.assignmentClaimsHydrated
+              }
+              : {})
+          };
+        });
+      });
     }).catch(() => undefined);
-  }, [matchesGame, setEvents]);
+  }, [auth.user?.uid, matchesGame, setEvents]);
 
   const loadEvent = useCallback(async () => {
     if (!scopeCurrent.current) return;

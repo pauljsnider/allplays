@@ -126,7 +126,7 @@ import {
   profileHasParentScope
 } from './parentAccessScope';
 import type { PacketOperation } from './parentPacketTransport';
-import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, packetToken, type PacketSession } from './authService';
+import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, getNativeAuthUserId, packetToken, type PacketSession } from './authService';
 import { nativePackets, runPacketOperation, sdkPackets } from './parentPacketTransport';
 import { callNativeFirebaseFunction } from './nativeCallable';
 import { startUxTimer } from './uxTiming';
@@ -175,7 +175,7 @@ import { getLiveScoreBlockReason, isFinalGame, LiveScorePublishingClosedError } 
 export { parseRecurringPracticeOccurrenceId } from './scheduleLogic';
 import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput, LineupPlayerRsvpStatus } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
-import { getAppDataCacheInvalidationToken, getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleScopeCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
+import { getAppDataCacheInvalidationToken, getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleScopeCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData, loadCachedAppData, subscribeAppDataCacheClear } from './appDataCache';
 import { toAppServiceError } from './appErrors';
 import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
@@ -386,7 +386,22 @@ type RideRequestReadScope = {
   canManageTeamRequests: boolean;
 };
 
-const rideOfferCacheKeysByEvent = new Map<string, Set<string>>();
+type RideCacheOwner = { sdk: typeof firebaseAuth.currentUser; uid: string };
+const rideOfferCacheKeysByEvent = new Map<string, Map<string, RideCacheOwner>>();
+let rideDetailGeneration = 0;
+
+// One identity per registered value key, never one per reader or mount.
+subscribeAppDataCacheClear((prefix) => {
+  if (!prefix) return rideOfferCacheKeysByEvent.clear();
+  for (const [base, keys] of rideOfferCacheKeysByEvent) {
+    for (const key of keys.keys()) if (key.startsWith(prefix)) keys.delete(key);
+    if (!keys.size) rideOfferCacheKeysByEvent.delete(base);
+  }
+});
+
+function rideKeyPart(value: string) {
+  return value.replace(/%/g, '%25').replace(/:/g, '%3A').replace(/,/g, '%2C');
+}
 
 function normalizeRideRequestReadScope(scope: Partial<RideRequestReadScope> = {}): RideRequestReadScope {
   return {
@@ -397,10 +412,10 @@ function normalizeRideRequestReadScope(scope: Partial<RideRequestReadScope> = {}
 }
 
 function getScheduleEventRideOffersCacheKey(teamId: string, eventId: string, scope?: Partial<RideRequestReadScope>) {
-  const baseKey = `${getScheduleEventHydrationCacheKey(teamId, eventId)}:ride-offers`;
+  const baseKey = `${getScheduleEventHydrationCacheKey(rideKeyPart(teamId), rideKeyPart(eventId))}:ride-offers`;
   if (!scope) return baseKey;
   const normalized = normalizeRideRequestReadScope(scope);
-  return `${baseKey}:${normalized.canManageTeamRequests ? 'manager' : 'parent'}:${normalized.requesterUserId}:${normalized.childIds.join(',')}`;
+  return `${baseKey}:${normalized.canManageTeamRequests ? 'manager' : 'parent'}:${rideKeyPart(normalized.requesterUserId)}:${normalized.childIds.map(rideKeyPart).join(',')}`;
 }
 
 function getScheduleEventAssignmentClaimsCacheKey(teamId: string, eventId: string) {
@@ -410,7 +425,7 @@ function getScheduleEventAssignmentClaimsCacheKey(teamId: string, eventId: strin
 function invalidateScheduleEventRideOffersCache(event: Pick<ParentScheduleEvent, 'teamId' | 'id'>) {
   const baseKey = getScheduleEventRideOffersCacheKey(event.teamId, event.id);
   invalidateCachedAppData(baseKey);
-  (rideOfferCacheKeysByEvent.get(baseKey) || new Set()).forEach((cacheKey) => invalidateCachedAppData(cacheKey));
+  rideOfferCacheKeysByEvent.get(baseKey)?.forEach((_, cacheKey) => invalidateCachedAppData(cacheKey));
   rideOfferCacheKeysByEvent.delete(baseKey);
 }
 
@@ -1132,8 +1147,9 @@ function getFirestoreBaseUrl(projectId = getProjectId()) {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
 }
 
-async function getNativeHeaders(requestUrl: string, forceRefresh = false) {
+async function getNativeHeaders(requestUrl: string, forceRefresh = false, assertCurrent?: () => void) {
   const token = await getNativeAuthIdToken(forceRefresh);
+  assertCurrent?.();
   if (!token) {
     throw new Error('Native auth token is unavailable.');
   }
@@ -1151,7 +1167,7 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}, asse
     const isReadOnly = method === 'GET' || path.includes(':runQuery');
     const execute = async (forceRefresh: boolean) => {
       assertCurrent?.();
-      const headers = await getNativeHeaders(url, forceRefresh);
+      const headers = await getNativeHeaders(url, forceRefresh, assertCurrent);
       assertCurrent?.();
       return withTimeout(fetch(url, {
         ...init,
@@ -1824,9 +1840,11 @@ async function readWithNativeFallback<T>(
   label: string,
   primary: () => Promise<T>,
   fallback: () => Promise<T>,
-  timeoutMs = primaryDataTimeoutMs
+  timeoutMs = primaryDataTimeoutMs,
+  retireBranch?: (source: 'primary' | 'fallback') => void
 ): Promise<T> {
   const result = await raceFirstSuccessfulRead({
+    ...(retireBranch ? { retireBranch } : {}),
     primary,
     fallback,
     label,
@@ -2920,19 +2938,19 @@ function getReplayArchiveFingerprint(value: unknown) {
   return JSON.stringify(toReplayFingerprintValue(value));
 }
 
-function isSharedReplayMutationTarget(gameId: string, game: Record<string, unknown>) {
+export function isSharedScheduleTarget(gameId: string, field: (key: string) => unknown) {
   const hasShareMarker = (value: unknown) => value !== null && value !== undefined && value !== '';
   return gameId.startsWith('shared_')
     || gameId.startsWith('sharedh_')
     || gameId.startsWith('shared::')
-    || game.isSharedGame === true
-    || hasShareMarker(game.sharedGameId)
-    || hasShareMarker(game.sharedGamePath)
-    || hasShareMarker(game._sharedGamePath)
-    || hasShareMarker(game.sharedScheduleId)
-    || hasShareMarker(game.sharedScheduleSourceTeamId)
-    || hasShareMarker(game.sharedScheduleOpponentTeamId)
-    || hasShareMarker(game.sharedScheduleOpponentGameId);
+    || field('isSharedGame') === true
+    || hasShareMarker(field('sharedGameId'))
+    || hasShareMarker(field('sharedGamePath'))
+    || hasShareMarker(field('_sharedGamePath'))
+    || hasShareMarker(field('sharedScheduleId'))
+    || hasShareMarker(field('sharedScheduleSourceTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentGameId'));
 }
 
 async function persistGameReplayVideo(
@@ -2961,7 +2979,7 @@ async function persistGameReplayVideo(
         throw new GameReplayPreconditionError('This game is no longer available. Refresh Schedule and try again.');
       }
       const currentGame = snapshot.data() || {};
-      if (isSharedReplayMutationTarget(gameId, currentGame)) {
+      if (isSharedScheduleTarget(gameId, key => currentGame[key])) {
         throw new GameReplayPreconditionError('Replay links must be managed from the original team game, not a shared schedule copy.');
       }
       const currentReplayState = getReplayArchiveState(currentGame);
@@ -4512,25 +4530,31 @@ async function loadNativeRideRequestsForOffer(teamId: string, gameId: string, of
   return requests.filter(Boolean) as FirestoreDocument[];
 }
 
-async function loadRideOffers(teamId: string, gameId: string, fallbackGameIds: string[] = [], readScope: Partial<RideRequestReadScope> = {}, assertCurrent?: () => void) {
-  assertCurrent?.();
-  const scope = normalizeRideRequestReadScope(readScope);
+async function loadRideOffers(teamId: string, gameId: string, scope: RideRequestReadScope, checkOwner: () => void) {
+  const fallbackGameIds: string[] = [];
+  const retired = new Set<string>();
+  const checkBranch = (source: string) => () => {
+    if (retired.has(source)) throw new Error('Rideshare read finished.');
+    checkOwner();
+  };
+  const assertCurrent = checkBranch('fallback');
+  const assertPrimary = checkBranch('primary');
   return readWithNativeFallback(
     `ride offers ${teamId}/${gameId}`,
     async () => {
-      assertCurrent?.();
+      assertPrimary();
       return listRideOffersForEvent(teamId, gameId, {
         fallbackGameIds,
         requesterUserId: scope.requesterUserId,
         childIds: scope.childIds,
         canManageTeamRequests: scope.canManageTeamRequests,
-        ...(assertCurrent ? { assertCurrent } : {})
+        assertCurrent: assertPrimary
       });
     },
     async () => {
       const candidateIds = [gameId, ...fallbackGameIds].filter(Boolean);
       for (const candidateId of candidateIds) {
-        assertCurrent?.();
+        assertCurrent();
         const offers = await nativeListCollection(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(candidateId)}/rideOffers`, { assertCurrent });
         const withRequests = await Promise.all(offers.map(async (offer) => ({
           ...offer,
@@ -4542,7 +4566,9 @@ async function loadRideOffers(teamId: string, gameId: string, fallbackGameIds: s
         }
       }
       return [];
-    }
+    },
+    primaryDataTimeoutMs,
+    (source) => retired.add(source)
   );
 }
 
@@ -4707,7 +4733,7 @@ function getScheduleSourceLabel(game: any) {
   return 'ALL PLAYS schedule';
 }
 
-function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
+export function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
   // The shared expander copies the master, then sets end only when it can calculate one.
   return expandRecurrence({
     ...game,
@@ -5556,16 +5582,13 @@ function resolveMyRsvpNotesByChildForGame(allScheduleEvents: ParentScheduleEvent
 }
 
 async function hydrateEventDetails(events: ParentScheduleEvent[], user: AuthUser, includeOptionalDetails = true) {
-  const uniqueEventKeys = [...new Set(
-    events
-      .filter((event) => event.isDbGame && !event.isCancelled && event.teamId && event.id)
-      .map((event) => `${event.teamId}::${event.id}`)
-  )];
+  const uniqueEvents = new Map(events
+    .filter((event) => event.isDbGame && !event.isCancelled && event.teamId && event.id)
+    .map((event) => [JSON.stringify([event.teamId, event.id]), event]));
 
   const authoritativeRsvpEvents: ParentScheduleEvent[] = [];
   const authoritativeRsvpResponseEvents: ParentScheduleEvent[] = [];
-  await Promise.all(uniqueEventKeys.map(async (key) => {
-    const [teamId, gameId] = key.split('::');
+  await Promise.all([...uniqueEvents.values()].map(async ({ teamId, id: gameId }) => {
     const matchingEvents = events.filter((event) => event.teamId === teamId && event.id === gameId);
     const firstEvent = matchingEvents[0];
     if (!firstEvent) return;
@@ -5590,8 +5613,8 @@ async function hydrateEventDetails(events: ParentScheduleEvent[], user: AuthUser
     const myRsvpByChild = resolveMyRsvpByChildForGame(events, teamId, gameId, rsvps, user.uid);
     const myRsvpNotesByChild = resolveMyRsvpNotesByChildForGame(events, teamId, gameId, rsvps, user.uid);
     const summary = firstEvent.rsvpSummary || summarizeRsvps(rsvps);
-    const rideshareSummary = hydration.offersLoaded
-      ? getEventRideshareSummary(hydration.offers) as ScheduleRideSummary
+    const rideshareSummary = hydration.ride?.isCurrent()
+      ? getEventRideshareSummary(hydration.ride.offers) as ScheduleRideSummary
       : null;
     const assignments = hydration.claimsLoaded
       ? mergeAssignmentsWithClaims(firstEvent.assignments, hydration.claims) as ScheduleAssignment[]
@@ -5614,7 +5637,7 @@ async function hydrateEventDetails(events: ParentScheduleEvent[], user: AuthUser
         authoritativeRsvpEvents.push(event);
       }
       event.rsvpSummary = summary;
-      if (hydration.offersLoaded) {
+      if (rideshareSummary) {
         event.rideshareSummary = rideshareSummary;
       }
       if (assignments) {
@@ -5638,26 +5661,50 @@ function shouldEagerlyHydrateParentHomeEvent(event: ParentScheduleEvent, nowMs =
     && eventTime <= nowMs + parentHomeHydrationLookAheadMs;
 }
 
-function loadCachedRideOffers(
-  teamId: string, gameId: string, readScope: Partial<RideRequestReadScope>, force = false, isCurrent?: () => boolean
+type RideReadOwner = { isCurrent: () => boolean; userId?: string; inFlightScope: string };
+
+function rideSessionUid() {
+  return compactString(isNativeRuntime() ? getNativeAuthUserId() : firebaseAuth.currentUser?.uid);
+}
+
+async function loadCachedRideOffers(
+  teamId: string, gameId: string, readScope: Partial<RideRequestReadScope>, force = false, caller?: RideReadOwner
 ) {
-  const assertCurrent = isCurrent ? () => {
-    if (!isCurrent()) throw new Error('Rideshare view changed.');
-  } : undefined;
   const scope = normalizeRideRequestReadScope(readScope);
+  const sdk = firebaseAuth.currentUser;
+  const uid = rideSessionUid();
+  const expected = caller?.userId || scope.requesterUserId;
+  if ((caller?.userId && caller.userId !== uid) || (expected && sdk && sdk.uid !== expected)
+    || (expected && uid && uid !== expected) || (caller && !caller.isCurrent())) {
+    throw new Error('Rideshare view changed.');
+  }
+
   const baseKey = getScheduleEventRideOffersCacheKey(teamId, gameId);
   const cacheKey = getScheduleEventRideOffersCacheKey(teamId, gameId, scope);
-  if (!rideOfferCacheKeysByEvent.has(baseKey)) rideOfferCacheKeysByEvent.set(baseKey, new Set());
-  rideOfferCacheKeysByEvent.get(baseKey)?.add(cacheKey);
-  return loadCachedAppData(
+  const keys = rideOfferCacheKeysByEvent.get(baseKey) ?? new Map<string, RideCacheOwner>();
+  rideOfferCacheKeysByEvent.set(baseKey, keys);
+  const previous = keys.get(cacheKey);
+  const owner = previous && previous.sdk === sdk && previous.uid === uid ? previous : { sdk, uid };
+  if (previous && previous !== owner) invalidateCachedAppData(cacheKey);
+  keys.set(cacheKey, owner);
+
+  const ownsKey = () => rideOfferCacheKeysByEvent.get(baseKey)?.get(cacheKey) === owner
+    && firebaseAuth.currentUser === sdk && rideSessionUid() === uid;
+  const isCurrent = () => ownsKey() && (!caller || caller.isCurrent());
+  const assertCurrent = () => {
+    if (!isCurrent()) throw new Error('Rideshare view changed.');
+  };
+  const offers = await loadCachedAppData(
     cacheKey,
-    () => loadRideOffers(teamId, gameId, [], scope, assertCurrent),
+    () => loadRideOffers(teamId, gameId, scope, assertCurrent),
     {
       ttlMs: scheduleHydrationCacheTtlMs, persist: false, force,
-      // Ordinary consumers must not join a read whose lifetime belongs to a panel.
-      ...(isCurrent ? { inFlightScope: 'rideshare-panel', shouldCache: isCurrent } : {})
+      inFlightScope: caller?.inFlightScope, shouldCache: isCurrent
     }
   );
+  // The panel owns delivery of already dispatched reads. Hydration can still
+  // be waiting on claims or notes, including for cache hits and joined loads.
+  return { offers, isCurrent, ownsKey };
 }
 
 function loadCachedAssignmentClaims(teamId: string, gameId: string) {
@@ -5696,8 +5743,7 @@ async function loadCachedEventHydrationDetails(
   return {
     rsvps: rsvpsResult.status === 'fulfilled' ? rsvpsResult.value : [],
     rsvpsLoaded: rsvpsResult.status === 'fulfilled',
-    offers: offersResult?.status === 'fulfilled' ? offersResult.value : [],
-    offersLoaded: offersResult?.status === 'fulfilled',
+    ride: offersResult?.status === 'fulfilled' && offersResult.value.isCurrent() ? offersResult.value : null,
     claims: claimsResult?.status === 'fulfilled' ? claimsResult.value : {},
     claimsLoaded: claimsResult?.status === 'fulfilled'
   };
@@ -5728,37 +5774,41 @@ async function loadCachedOwnEventHydrationDetails(events: ParentScheduleEvent[],
   return {
     rsvps: rsvpsResult.status === 'fulfilled' ? rsvpsResult.value : [],
     rsvpsLoaded: rsvpsResult.status === 'fulfilled',
-    offers: offersResult?.status === 'fulfilled' ? offersResult.value : [],
-    offersLoaded: offersResult?.status === 'fulfilled',
+    ride: offersResult?.status === 'fulfilled' && offersResult.value.isCurrent() ? offersResult.value : null,
     claims: claimsResult?.status === 'fulfilled' ? claimsResult.value : {},
     claimsLoaded: claimsResult?.status === 'fulfilled'
   };
 }
 
-export async function hydrateParentScheduleEventOptionalDetails(schedule: ParentScheduleLoadResult): Promise<ParentScheduleLoadResult> {
+export async function hydrateParentScheduleEventOptionalDetails(
+  schedule: ParentScheduleLoadResult, view?: { userId: string; isCurrent: () => boolean }
+) {
+  const caller = view && { ...view, inFlightScope: 'ride-detail:' + ++rideDetailGeneration };
+  const userId = compactString(firebaseAuth.currentUser?.uid);
+  const rideChecks = new Map<ParentScheduleEvent, () => boolean>();
   const hydratedSchedule = {
     ...schedule,
     events: schedule.events.map((event) => ({ ...event }))
   };
   const uniqueEvents = [...new Map(hydratedSchedule.events
     .filter((event) => event.isDbGame && !event.isCancelled && event.teamId && event.id)
-    .map((event) => [`${event.teamId}::${event.id}`, event])).values()];
+    .map((event) => [JSON.stringify([event.teamId, event.id]), event])).values()];
 
   await Promise.all(uniqueEvents.map(async (firstEvent) => {
     const matchingEvents = hydratedSchedule.events.filter((event) => event.teamId === firstEvent.teamId && event.id === firstEvent.id);
-    const userId = compactString(firebaseAuth.currentUser?.uid);
     const canManageTeamRequests = matchingEvents.some((event) => event.isTeamAdmin === true);
     const [offersResult, claimsResult] = await Promise.allSettled([
       loadCachedRideOffers(firstEvent.teamId, firstEvent.id, {
         requesterUserId: userId,
         childIds: matchingEvents.map((event) => event.childId),
         canManageTeamRequests
-      }),
+      }, false, caller),
       loadCachedAssignmentClaims(firstEvent.teamId, firstEvent.id)
     ]);
     matchingEvents.forEach((event) => {
-      if (offersResult.status === 'fulfilled') {
-        event.rideshareSummary = getEventRideshareSummary(offersResult.value) as ScheduleRideSummary;
+      if (offersResult.status === 'fulfilled' && offersResult.value.isCurrent()) {
+        rideChecks.set(event, offersResult.value.isCurrent);
+        event.rideshareSummary = getEventRideshareSummary(offersResult.value.offers) as ScheduleRideSummary;
       }
       if (claimsResult.status === 'fulfilled') {
         event.assignments = mergeAssignmentsWithClaims(event.assignments, claimsResult.value) as ScheduleAssignment[];
@@ -5767,7 +5817,10 @@ export async function hydrateParentScheduleEventOptionalDetails(schedule: Parent
       }
     });
   }));
-  return hydratedSchedule;
+  return {
+    ...hydratedSchedule,
+    ...(view && { canApplyRide: (event: ParentScheduleEvent) => rideChecks.get(event)?.() === true })
+  };
 }
 
 export async function hydrateParentScheduleDetails(schedule: ParentScheduleLoadResult, user: AuthUser | null): Promise<ParentScheduleLoadResult> {
@@ -9547,7 +9600,7 @@ export async function releaseParentScheduleAssignmentClaim(event: ParentSchedule
   invalidateScheduleEventAssignmentClaimsCache(event);
 }
 
-function getPracticePacketSessionId(event: ParentScheduleEvent) {
+function getPracticePacketSessionId(event: Pick<ParentScheduleEvent, 'id' | 'practiceSessionId'>) {
   return compactString(event.practiceSessionId) || compactString(event.id);
 }
 
@@ -9589,7 +9642,7 @@ async function loadPracticeSessionForAttendance(event: ParentScheduleEvent) {
   );
 }
 
-function buildStaffPracticeAttendance(session: any, players: any[], event: ParentScheduleEvent): StaffPracticeAttendance {
+export function buildStaffPracticeAttendance(session: any, players: any[], event: Pick<ParentScheduleEvent, 'id' | 'teamId' | 'practiceSessionId'>): StaffPracticeAttendance {
   const attendancePlayers = Array.isArray(session?.attendance?.players) ? session.attendance.players : [];
   const attendanceByPlayerId = new Map(attendancePlayers
     .map((player: any) => {
@@ -10309,11 +10362,13 @@ export async function loadParentScheduleRideOffers(
   isCurrent?: () => boolean
 ) {
   if (!event.isDbGame || event.isCancelled) return [];
-  return normalizeRideOffers(await loadCachedRideOffers(event.teamId, event.id, {
+  const ride = await loadCachedRideOffers(event.teamId, event.id, {
     requesterUserId: compactString(user?.uid),
     childIds: childEvents.filter((entry) => entry.teamId === event.teamId).map((entry) => entry.childId),
     canManageTeamRequests: event.isTeamAdmin === true
-  }, force, isCurrent));
+  }, force, isCurrent && { isCurrent, inFlightScope: 'rideshare-panel' });
+  if (!ride.ownsKey()) throw new Error('Rideshare view changed.');
+  return normalizeRideOffers(ride.offers);
 }
 
 export async function createParentScheduleRideOffer(event: ParentScheduleEvent, user: AuthUser, input: RideOfferInput) {

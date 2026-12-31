@@ -117,6 +117,7 @@ function buildNotificationTestEnv({
     sendEachErrors = [],
     notificationInboxDocs = {},
     docGetErrors = {},
+    readDiscardReceipt = null,
     rejectedNotificationInboxUids = [],
     deferNotificationInboxOperations = false,
     transactionErrors = [],
@@ -356,6 +357,9 @@ function buildNotificationTestEnv({
             path,
             id: String(path).split('/').pop(),
             async get() {
+                if (path.startsWith('trackingDiscardReceipts/') && readDiscardReceipt) {
+                    return readDiscardReceipt(path);
+                }
                 const pathGetErrors = pendingDocGetErrors.get(path);
                 const pathGetError = pathGetErrors?.shift();
                 if (pathGetError) throw pathGetError;
