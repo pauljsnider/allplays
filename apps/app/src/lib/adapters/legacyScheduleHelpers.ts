@@ -1,5 +1,4 @@
 import { awaitScheduleRead, type ScheduleReadGuard } from '../scheduleReadGuard';
-import { getGuardedPrimaryAppCheckHeaders } from './legacyFirebaseAppCheck';
 import { sendPublicRsvpReminderEmails as legacySendPublicRsvpReminderEmails } from '@legacy/schedule-notifications.js';
 import { normalizeOfficialLinkEmail as legacyNormalizeOfficialLinkEmail, normalizeOfficialLinkPhone as legacyNormalizeOfficialLinkPhone } from '@legacy/admin-user-official-links.js';
 import { getAssignedOfficiatingSlots as legacyGetAssignedOfficiatingSlots, getOpenOfficiatingSlots as legacyGetOpenOfficiatingSlots } from '@legacy/officiating-utils.js';
@@ -211,7 +210,11 @@ export async function fetchAndParseCalendar(url: string, options?: { forceRefres
             await legacyFetchAndParseCalendar(url, {
                 ...options,
                 guard,
-                getHeaders: (requestUrl: string) => getGuardedPrimaryAppCheckHeaders({}, requestUrl, () => guard.assertCurrent())
+                getHeaders: async (requestUrl: string) => {
+                    guard.assertCurrent();
+                    const { getGuardedPrimaryAppCheckHeaders } = await import('./legacyFirebaseAppCheck');
+                    return getGuardedPrimaryAppCheckHeaders({}, requestUrl, () => guard.assertCurrent());
+                }
             }) as LegacyCalendarEvent[]
         ));
     }

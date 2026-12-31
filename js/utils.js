@@ -683,6 +683,15 @@ const guardedCalendarFetches = new WeakMap();
 function startCalendarFetch(job) {
   job.active = true;
   activeCalendarFetches += 1;
+  if (!job.guard) {
+    // Preserve Classic settlement ordering: ordinary callers resolve before
+    // the coalesced request leaves the map and grants the next slot.
+    Promise.resolve()
+      .then(() => fetchAndParseCalendarOnce(job.normalizedUrl, job))
+      .then(job.resolve, job.reject)
+      .then(job.release);
+    return;
+  }
   Promise.resolve().then(() => {
     job.guard?.assertCurrent();
     return fetchAndParseCalendarOnce(job.normalizedUrl, job);
@@ -727,8 +736,8 @@ export function fetchAndParseCalendar(url, options = {}) {
   let finished = false;
   const abort = () => job.finish(false, guard.signal.reason);
   const job = {
-    normalizedUrl, forceRefresh, guard, getHeaders: options?.getHeaders, active: false,
-    finish(success, result) {
+    normalizedUrl, forceRefresh, guard, getHeaders: options?.getHeaders, active: false, resolve, reject,
+    release() {
       if (finished) return;
       finished = true;
       guard?.signal.removeEventListener('abort', abort);
@@ -738,10 +747,14 @@ export function fetchAndParseCalendar(url, options = {}) {
         if (index >= 0) calendarFetchPending.splice(index, 1);
       }
       if (inFlight.get(inFlightKey) === promise) inFlight.delete(inFlightKey);
+      drainCalendarFetchQueue();
+    },
+    finish(success, result) {
+      if (finished) return;
       try { guard?.assertCurrent(); } catch (error) { success = false; result = error; }
       if (success) resolve(result);
       else reject(result);
-      drainCalendarFetchQueue();
+      job.release();
     }
   };
   inFlight.set(inFlightKey, promise);
