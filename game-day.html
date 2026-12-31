@@ -507,13 +507,12 @@
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
         import * as firebase from './js/firebase.js?v=4433200';
         import { createGameDayStats } from './js/game-day-stat-guard.js?v=1';
-        import * as api from './js/db.js?v=4433244';
         import * as sdk from './js/vendor/firebase-firestore.js';
         import { doc, getDocFromServer, serverTimestamp, setDoc } from './js/vendor/firebase-firestore.js';
         import {
             getGameDayTeamContext, getGame, subscribeGame, getPlayers,
             getRsvpBreakdownByPlayer, getMyRsvp, getGames,
-            getConfigs, updateGame, logStatEvent,
+            getConfigs, updateGame, logStatEvent, getDelegatedTeamContext,
             broadcastLiveEvent, subscribeLiveEvents, getLiveEvents, subscribeAggregatedStats,
             setGameLiveStatus, submitRsvpForPlayer, postChatMessage
         } from './js/db.js?v=4433244';
@@ -2822,7 +2821,7 @@ Respond ONLY with valid JSON.`;
         // ==================== STATS VIEW ====================
         function mountStats() {
             if (fullLegacy && pageCurrent()) statsGrid ??= createGameDayStats({
-                state, current: pageCurrent, session: String(session), firebase, api, sdk, document
+                state, current: pageCurrent, session: String(session), firebase, api: { getDelegatedTeamContext, broadcastLiveEvent }, sdk, document
             });
         }
 

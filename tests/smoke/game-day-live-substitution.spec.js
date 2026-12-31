@@ -80,6 +80,7 @@ async function installModuleMocks(page) {
             return clone(loadStore().team);
         }
 
+        export async function getDelegatedTeamContext() { return clone(loadStore().team); }
         export async function getGameDayTeamContext(teamId, gameId = null) {
             const store = loadStore();
             store.teamContextCalls = store.teamContextCalls || [];
