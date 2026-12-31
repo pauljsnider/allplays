@@ -619,10 +619,15 @@
                 actions.replaceChildren();
                 unsubscribe?.();
             };
-            function interrupt(terminal = '') {
+            function interrupt(terminal = '', { recoverable = false } = {}) {
                 if (!current() || lifecycle.signal.aborted) return;
                 const focusLost = actions.contains(document.activeElement);
-                stop();
+                if (recoverable) {
+                    actions.replaceChildren();
+                    confirmed = false;
+                } else {
+                    stop();
+                }
                 outcome.hidden = true;
                 status.textContent = (terminal
                     ? terminal + ' · Previous score shown. Reload report for the saved result.'
@@ -661,11 +666,15 @@
                     clearTimeout(timer);
                     if (!confirmed) actions.append(template.content.cloneNode(true));
                     confirmed = true;
+                    outcome.hidden = false;
+                    reload.hidden = true;
                     status.textContent = '';
                 }, handleError, {
                     reportFreshness: true, exactReportScores: true,
                     publicProjection: game.isPublicProjection === true,
-                    onUnverified: () => { if (confirmed) interrupt(); },
+                    // A local write can emit an unverified snapshot before its server acknowledgment.
+                    // Retire the controls, not the listener: only fresh evidence can restore them.
+                    onUnverified: () => { if (confirmed) interrupt('', { recoverable: true }); },
                     onProjectionPollStart: () => { if (confirmed) timer = setTimeout(interrupt, 10000); }
                 });
             } catch (error) {

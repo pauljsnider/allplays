@@ -146,9 +146,20 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
             ${report ? `
             import { onSnapshot as sdkOnSnapshot } from '/js/vendor/firebase-firestore.js';
             window.reportObserverCounts = { attached: 0, detached: 0 };
+            window.pendingReportActionCounts = [];
             export function onSnapshot(ref, ...args) {
                 const isReportGame = ref.path.includes('/games/');
                 if (isReportGame) window.reportObserverCounts.attached++;
+                if (isReportGame && args[0]?.includeMetadataChanges) {
+                    const handleSnapshot = args[1];
+                    args[1] = snapshot => {
+                        handleSnapshot(snapshot);
+                        if (snapshot.metadata.hasPendingWrites) {
+                            window.pendingReportActionCounts.push(
+                                document.querySelectorAll('#report-live-actions a').length);
+                        }
+                    };
+                }
                 const stop = sdkOnSnapshot(ref, ...args);
                 return () => {
                     if (isReportGame) window.reportObserverCounts.detached++;
@@ -813,6 +824,46 @@ for (const width of [360, 1280]) {
         expect(diagnostics.errors).toEqual([]);
     });
 }
+
+test('Classic live report recovers after a recap save and still observes a separate finish', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 900 });
+    await seed(0);
+    const before = await read(gamePath);
+    const diagnostics = await boot(page, 'owner', { url: '/game.html#teamId=team-1&gameId=game-1' });
+    const liveNow = page.getByRole('link', { name: 'Live Now' });
+    const viewLive = page.getByRole('link', { name: 'View Live' });
+    const freshness = page.locator('#report-freshness');
+    const reload = page.getByRole('button', { name: 'Reload report' });
+    await expect(liveNow).toBeVisible();
+    await expect(viewLive).toBeVisible();
+
+    const summary = 'The Comets are still playing.';
+    const draft = page.locator('#summary-textarea');
+    await draft.fill(summary);
+    await page.getByRole('button', { name: 'Save Summary' }).click();
+    await expect(page.locator('#game-summary')).toContainText(summary);
+    expect(await read(gamePath)).toEqual({ ...before, summary });
+    const pendingActionCounts = await page.evaluate(() => window.pendingReportActionCounts);
+    expect(pendingActionCounts.length).toBeGreaterThan(0);
+    expect(pendingActionCounts.every(count => count === 0)).toBe(true);
+    await expect(liveNow).toBeVisible();
+    await expect(viewLive).toBeVisible();
+    await expect(freshness).toBeEmpty();
+    await expect(reload).toBeHidden();
+    expect(await page.evaluate(() => window.reportObserverCounts)).toEqual({ attached: 1, detached: 0 });
+
+    // Write the finish through a separate Firestore client, not the page watching it.
+    const finish = { status: 'completed', liveStatus: 'completed', homeScore: 23, awayScore: 17 };
+    await privileged(db => updateDoc(doc(db, gamePath), finish));
+    await expect(freshness).toContainText('Final · Previous score shown');
+    await expect(liveNow).toHaveCount(0);
+    await expect(viewLive).toHaveCount(0);
+    await expect(reload).toBeVisible();
+    await expect(page.locator('#game-summary')).toContainText(summary);
+    expect(await page.evaluate(() => window.reportObserverCounts)).toEqual({ attached: 1, detached: 1 });
+    expect(await read(gamePath)).toEqual({ ...before, summary, ...finish });
+    expect(diagnostics.errors).toEqual([]);
+});
 
 test('Classic shared Finals read physical venue and event rows on both legacy link formats', async ({ page, context }) => {
     await seed(0);
