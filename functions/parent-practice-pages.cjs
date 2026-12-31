@@ -5,18 +5,16 @@ const { isPracticeAnchorId, validatePracticeListEnvelope, readPracticeTimePage }
 const { decodePracticeDate } = require('./parent-practice-session-projection-core.cjs');
 
 const WINDOW_MS = 366 * 86400000;
-const LEGACY_KEYS = ['kind', 'teamId', 'startDate', 'endDate', 'afterId'];
+const SCOPE_KEYS = ['kind', 'teamId', 'startDate', 'endDate'];
 
-function legacyPosition(cursor, kind, scope, invalid) {
+function hasPositionFields(cursor, scope, fields) {
+  if (cursor === null || typeof cursor !== 'object') return false;
   const prototype = Object.getPrototypeOf(cursor);
   const keys = Reflect.ownKeys(cursor);
-  if ((prototype !== null && prototype !== Object.prototype) || keys.length !== LEGACY_KEYS.length ||
-      !keys.every(key => LEGACY_KEYS.includes(key) &&
-        Object.hasOwn(Object.getOwnPropertyDescriptor(cursor, key), 'value')) ||
-      (kind !== 'text' && kind !== 'millis') ||
-      cursor.teamId !== scope.teamId || cursor.startDate !== scope.startDate || cursor.endDate !== scope.endDate ||
-      (cursor.afterId !== null && !isPracticeAnchorId(cursor.afterId))) throw invalid();
-  return cursor.afterId;
+  return (prototype === null || prototype === Object.prototype) && keys.length === fields.length &&
+    keys.every(key => fields.includes(key) &&
+      Object.hasOwn(Object.getOwnPropertyDescriptor(cursor, key), 'value')) &&
+    cursor.teamId === scope.teamId && cursor.startDate === scope.startDate && cursor.endDate === scope.endDate;
 }
 
 function numericRange(collection, idField, startMillis, endMillis) {
@@ -34,13 +32,13 @@ function numericRange(collection, idField, startMillis, endMillis) {
   };
 }
 
-function selectCandidates(candidates, kind, limit, startMillis, endMillis) {
+function selectCandidates(candidates, text, limit, startMillis, endMillis) {
   const selected = [];
   let min = Infinity, max = -Infinity, consumed = 0;
   for (const candidate of candidates) {
     if (consumed === limit) break;
     const value = candidate.get('date');
-    if (kind === 'text' ? typeof value === 'string' : Number.isFinite(value)) {
+    if (text ? typeof value === 'string' : Number.isFinite(value)) {
       const decoded = decodePracticeDate(value);
       if (decoded !== null) {
         const instant = Date.parse(decoded);
@@ -70,35 +68,61 @@ async function hydrate(tx, selected) {
 }
 
 // Internal only: callers must authorize the team and project full snapshots.
-async function readPracticePage(deps, request) {
+async function readPracticePage(deps, request, order) {
   const { firestore, documentId, HttpsError } = deps;
   const { teamId, startDate, endDate, startMillis, endMillis, limit, cursor } =
     validatePracticeListEnvelope(HttpsError, request);
   const scope = { teamId, startDate, endDate };
   const continuation = (kind, afterId = null) => ({ kind, ...scope, afterId });
-  const kind = cursor === null ? 'time' : Object.getOwnPropertyDescriptor(cursor, 'kind')?.value;
-  if (kind === 'time') {
+  const invalid = () => new HttpsError('invalid-argument', 'Invalid practice request.');
+  if (order !== undefined && order !== 'stored-v1') throw invalid();
+  const stored = order === 'stored-v1';
+  const kind = cursor === null ? (stored ? 'storedText' : 'time') :
+    Object.getOwnPropertyDescriptor(cursor, 'kind')?.value;
+  if (kind === 'time' && !stored) {
     const page = await readPracticeTimePage(deps, request);
     return page.nextCursor === null ? { ...page, nextCursor: continuation('text') } : page;
   }
-  const invalid = () => new HttpsError('invalid-argument', 'Invalid practice request.');
-  if (kind !== 'text' && kind !== 'millis') throw invalid();
-  const afterId = legacyPosition(cursor, kind, scope, invalid);
+  if (kind === 'storedTime' && stored) {
+    if (!hasPositionFields(cursor, scope, [...SCOPE_KEYS, 'upper', 'after'])) throw invalid();
+    const { cursor: _cursor, ...timeRequest } = request;
+    if (cursor.upper === null) {
+      if (cursor.after !== null) throw invalid();
+    } else {
+      timeRequest.cursor = { ...cursor, kind: 'time' };
+    }
+    const page = await readPracticeTimePage(deps, timeRequest);
+    return { ...page, nextCursor: page.nextCursor === null ? continuation('storedMillis') :
+      { ...page.nextCursor, kind: 'storedTime' } };
+  }
+  const textKind = stored ? 'storedText' : 'text';
+  const millisKind = stored ? 'storedMillis' : 'millis';
+  if (kind !== textKind && kind !== millisKind) throw invalid();
+  if (cursor !== null && (!hasPositionFields(cursor, scope, [...SCOPE_KEYS, 'afterId']) ||
+      (cursor.afterId !== null && !isPracticeAnchorId(cursor.afterId)))) throw invalid();
+  const afterId = cursor?.afterId ?? null;
+  const text = kind === textKind;
   const collection = firestore.collection('teams/' + teamId + '/practiceSessions');
   const idField = documentId();
   const numeric = numericRange(collection, idField, startMillis, endMillis);
   return firestore.runTransaction(async tx => {
-    let query = kind === 'text' ? collection.orderBy(idField, 'asc').select('date') : numeric.query();
+    // Filter by storage type, not by the spelling of an ISO bound.
+    let query = !text ? numeric.query() : stored
+      ? collection.where('date', '>=', '').orderBy('date', 'desc').orderBy(idField, 'desc').select('date')
+      : collection.orderBy(idField, 'asc').select('date');
     if (afterId !== null) {
       const [anchor] = await tx.getAll(collection.doc(afterId), { fieldMask: ['date'] });
-      if (!anchor?.exists || (kind === 'millis' && !numeric.includes(anchor.get('date')))) throw invalid();
+      if (!anchor?.exists || (!text && !numeric.includes(anchor.get('date'))) ||
+          (text && stored && typeof anchor.get('date') !== 'string')) throw invalid();
       query = query.startAfter(anchor);
     }
     const { docs: candidates } = await tx.get(query.limit(limit + 1));
-    const { selected, consumed } = selectCandidates(candidates, kind, limit, startMillis, endMillis);
+    const { selected, consumed } = selectCandidates(candidates, text, limit, startMillis, endMillis);
     let nextCursor = null;
     if (consumed < candidates.length) {
       nextCursor = continuation(kind, candidates[consumed - 1].id);
+    } else if (kind === 'storedText') {
+      nextCursor = { kind: 'storedTime', ...scope, upper: null, after: null };
     } else if (kind === 'text' && (await tx.get(numeric.query().limit(1))).docs.length) {
       nextCursor = continuation('millis');
     }

@@ -12,7 +12,7 @@ import {
     signInWithEmailLink,
     updatePassword
 } from './firebase.js?v=4433200';
-import { validateAccessCode, markAccessCodeAsUsed, updateUserProfile, redeemParentInvite, redeemHouseholdInvite, redeemCoParentInvite, redeemFriendInvite, rollbackParentInviteRedemption, getUserProfile, getUserTeams, getTeam, listMyParentMembershipRequests, normalizeParentScopeLinks } from './db.js?v=4433241';
+import { validateAccessCode, markAccessCodeAsUsed, updateUserProfile, redeemParentInvite, redeemHouseholdInvite, redeemCoParentInvite, redeemFriendInvite, rollbackParentInviteRedemption, getUserProfile, getUserTeams, getTeam, listMyParentMembershipRequests, normalizeParentScopeLinks } from './db.js?v=4433244';
 import { executeEmailPasswordSignup } from './signup-flow.js?v=16';
 import { redeemAdminInviteAcceptance, redeemAdminInviteAtomically } from './admin-invite.js?v=17';
 import { mergeApprovedParentMembershipRequests } from './parent-membership-utils.js?v=3';
@@ -23,7 +23,7 @@ import {
     queuePasswordResetEmail
 } from './auth-email.js?v=13';
 import { loadAuthProfileViaRest } from './auth-profile-rest.js?v=2';
-import { raceFirstSuccessfulRead } from './hedged-read.js?v=1';
+import { raceFirstSuccessfulRead } from './hedged-read.js?v=2';
 import {
     applyHydratedAuthState,
     buildAuthSessionSnapshot,

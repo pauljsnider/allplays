@@ -1,10 +1,11 @@
+import { deferred } from '../test/deferred';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const capacitorMocks = vi.hoisted(() => ({
   isNativePlatform: vi.fn(() => false),
   isPluginAvailable: vi.fn(() => false)
 }));
-const filesystemMocks = vi.hoisted(() => ({ writeFile: vi.fn() }));
+const filesystemMocks = vi.hoisted(() => ({ writeFile: vi.fn(), deleteFile: vi.fn() }));
 const shareMocks = vi.hoisted(() => ({ canShare: vi.fn(), share: vi.fn() }));
 
 vi.mock('@capacitor/core', () => ({ Capacitor: capacitorMocks }));
@@ -17,7 +18,8 @@ vi.mock('@capacitor/share', () => ({ Share: shareMocks }));
 vi.mock('@capacitor/app-launcher', () => ({ AppLauncher: { openUrl: vi.fn() } }));
 vi.mock('@capacitor/browser', () => ({ Browser: { open: vi.fn() } }));
 
-import { copyPublicText, exportCsvFile, sharePublicUrl } from './publicActions';
+import { copyPublicText, exportCalendarIcsFile, exportCsvFile, openPublicUrl, sharePublicUrl } from './publicActions';
+import { createScheduleReadLifetime } from './scheduleReadGuard';
 
 describe('public CSV export', () => {
   beforeEach(() => {
@@ -197,4 +199,104 @@ describe('public share and copy attempts', () => {
       expect(document.querySelector('textarea')).toBeNull();
     }
   );
+});
+
+describe('guarded calendar delivery', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    capacitorMocks.isNativePlatform.mockReturnValue(false);
+    capacitorMocks.isPluginAvailable.mockReturnValue(false);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+  it.each([
+    ['capability', 'resolve'], ['write', 'resolve'], ['write', 'reject'],
+    ['share', 'resolve'], ['share', 'reject']
+  ] as const)('retires while native %s is pending, then observes %s', async (phase, outcome) => {
+    capacitorMocks.isNativePlatform.mockReturnValue(true);
+    capacitorMocks.isPluginAvailable.mockReturnValue(true);
+    const a = createScheduleReadLifetime();
+    const b = createScheduleReadLifetime();
+    const held = deferred<unknown>();
+    shareMocks.canShare.mockResolvedValue({ value: true });
+    filesystemMocks.writeFile.mockResolvedValue({ uri: 'cache://new' });
+    shareMocks.share.mockResolvedValue({});
+    filesystemMocks.deleteFile.mockRejectedValue(new Error('synthetic delete failure'));
+    const plugin = phase === 'capability' ? shareMocks.canShare : phase === 'write' ? filesystemMocks.writeFile : shareMocks.share;
+    plugin.mockReturnValueOnce(held.promise);
+    const old = exportCalendarIcsFile('schedule.ics', 'Old 🥎\r\n', { guard: a.guard });
+    await vi.waitFor(() => expect(plugin).toHaveBeenCalledOnce());
+    a.retire();
+    await expect(old).rejects.toBe(a.guard.signal.reason);
+    await expect(exportCalendarIcsFile('schedule.ics', 'New 🥎\r\n', { guard: b.guard })).resolves.toBe('shared');
+    expect(filesystemMocks.deleteFile).not.toHaveBeenCalled();
+    expect(shareMocks.share).toHaveBeenLastCalledWith(expect.objectContaining({ files: ['cache://new'] }));
+    const paths = filesystemMocks.writeFile.mock.calls.map(([request]) => request.path);
+    held[outcome](phase === 'write' ? { uri: 'cache://old' } : { value: true });
+    if (phase === 'capability') {
+      await Promise.resolve();
+      expect(paths).toHaveLength(1);
+      expect(filesystemMocks.writeFile).toHaveBeenCalledOnce();
+      expect(filesystemMocks.deleteFile).not.toHaveBeenCalled();
+    } else {
+      expect(paths).toHaveLength(2);
+      expect(paths[0]).not.toBe(paths[1]);
+      await vi.waitFor(() => expect(filesystemMocks.deleteFile).toHaveBeenCalledExactlyOnceWith({ directory: 'CACHE', path: paths[0] }));
+    }
+    expect(shareMocks.share).toHaveBeenCalledTimes(phase === 'share' ? 2 : 1);
+    expect(filesystemMocks.writeFile).toHaveBeenLastCalledWith({
+      path: paths[paths.length - 1], data: 'New 🥎\r\n', directory: 'CACHE', encoding: 'utf8', recursive: true
+    });
+  });
+
+  it.each(['append', 'click'] as const)('owns only its blob and link when %s retires it', async phase => {
+    vi.useFakeTimers();
+    const { guard, retire } = createScheduleReadLifetime();
+    const url = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:owned');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(retire);
+    const append = document.body.appendChild.bind(document.body);
+    const appendSpy = vi.spyOn(document.body, 'appendChild').mockImplementation(node => {
+      const result = append(node);
+      if (phase === 'append') retire();
+      return result;
+    });
+    await expect(exportCalendarIcsFile('fixture', 'Équipe 🥎\r\n', { guard })).rejects.toBe(guard.signal.reason);
+    const anchor = appendSpy.mock.calls[0][0] as HTMLAnchorElement;
+    expect(anchor.isConnected).toBe(false);
+    expect(anchor.download).toBe('fixture.ics');
+    expect(url).toHaveBeenCalledWith(expect.objectContaining({ type: 'text/calendar;charset=utf-8' }));
+    expect(click).toHaveBeenCalledTimes(phase === 'click' ? 1 : 0);
+    expect(revoke).toHaveBeenCalledTimes(phase === 'click' ? 0 : 1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:owned');
+  });
+
+  it('does not navigate or close a dispatched popup when the click retires its owner', async () => {
+    const { guard, retire } = createScheduleReadLifetime();
+    const tabDocument = document.implementation.createHTMLDocument();
+    const close = vi.fn();
+    vi.spyOn(window, 'open').mockReturnValue({ document: tabDocument, close } as unknown as Window);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(retire);
+    await expect(openPublicUrl('https://example.test/feed', { guard })).rejects.toBe(guard.signal.reason);
+    expect(click).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(tabDocument.querySelector('a')).toBeNull();
+  });
+
+  it('detaches a pending clipboard operation without starting the fallback on rejection', async () => {
+    const { guard, retire } = createScheduleReadLifetime();
+    const held = deferred<void>();
+    const writeText = vi.fn(() => held.promise);
+    vi.spyOn(globalThis, 'navigator', 'get').mockReturnValue({ clipboard: { writeText } } as unknown as Navigator);
+    const result = copyPublicText('Équipe 🥎', { guard });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('Équipe 🥎');
+    retire();
+    await expect(result).rejects.toBe(guard.signal.reason);
+    held.reject(new Error('late clipboard rejection'));
+    await Promise.resolve();
+    expect(document.querySelector('textarea')).toBeNull();
+  });
 });
