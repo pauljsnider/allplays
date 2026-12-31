@@ -322,7 +322,7 @@ async function run() {
     });
     const publicGameRef = doc(visitor.clientDb, game.path);
     const publicPointRef = doc(visitor.clientDb, retainedPoint.path);
-    assert.equal((await getDoc(publicGameRef)).data().awayScore, 1);
+    await assert.rejects(getDoc(publicGameRef), { code: 'permission-denied' });
     assert.equal((await getDoc(publicPointRef)).data().type, 'score_update');
     const retiredBefore = await retainedPoint.get();
     const savedBefore = await game.get();
@@ -374,7 +374,7 @@ async function run() {
     const retained = await retainedPoint.get();
     assert.ok(retained.updateTime.isEqual(retiredBefore.updateTime));
     assert.deepEqual(retained.data(), retiredBefore.data());
-    assert.equal((await getDoc(publicGameRef)).data().status, 'scheduled');
+    await assert.rejects(getDoc(publicGameRef), { code: 'permission-denied' });
     assert.equal((await getDoc(publicPointRef)).data().type, 'score_update');
     assert.equal((await getDoc(doc(visitor.clientDb, marker.path))).data().type, 'reset');
     for (const { clientDb } of [visitor, deniedActors.at(-1), coach, owner, emailAdmin, global]) {
