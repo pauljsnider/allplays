@@ -1,4 +1,4 @@
-import { escapeHtml } from './utils.js?v=443416';
+import { escapeHtml } from './utils.js?v=443418';
 import {
     gameCountsTowardSeasonRecord,
     getTeamScorePair,

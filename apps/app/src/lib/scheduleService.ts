@@ -1194,9 +1194,9 @@ function encodeFirestoreValue(value: any): Record<string, unknown> {
   return { stringValue: String(value) };
 }
 
-async function nativeGetDocument(path: string) {
+async function nativeGetDocument(path: string, assertCurrent?: () => void) {
   try {
-    return mapFirestoreDocument(await nativeFirestoreRequest(`/${path}`) as NativeFirestoreDocument);
+    return mapFirestoreDocument(await nativeFirestoreRequest(`/${path}`, {}, assertCurrent) as NativeFirestoreDocument);
   } catch (error: any) {
     if (isNativeDocumentNotFound(error)) {
       return null;
@@ -1211,6 +1211,7 @@ function isNativeDocumentNotFound(error: unknown) {
 }
 
 async function nativeListCollection(path: string, options: {
+  assertCurrent?: () => void;
   pageSize?: number;
   orderBy?: string;
   stopAfterFullPage?: boolean;
@@ -1222,7 +1223,7 @@ async function nativeListCollection(path: string, options: {
     : null;
   const documents = await listNativeFirestoreCollectionPages<NativeFirestoreDocument>(
     path,
-    nativeFirestoreRequest,
+    (requestPath) => nativeFirestoreRequest(requestPath, {}, options.assertCurrent),
     {
       ...(pageSize ? { pageSize } : {}),
       ...(options.stopAfterFullPage ? { stopAfterFullPage: true } : {}),
@@ -4488,17 +4489,18 @@ function isRideRequestReadDenied(error: unknown) {
   return status === 403 || code.includes('permission-denied') || message.includes('permission denied') || message.includes('missing or insufficient permissions');
 }
 
-async function loadNativeRideRequestsForOffer(teamId: string, gameId: string, offer: FirestoreDocument, scope: RideRequestReadScope) {
+async function loadNativeRideRequestsForOffer(teamId: string, gameId: string, offer: FirestoreDocument, scope: RideRequestReadScope, assertCurrent?: () => void) {
+  assertCurrent?.();
   const requestsPath = `teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(gameId)}/rideOffers/${encodeURIComponent(offer.id)}/requests`;
   if (scope.canManageTeamRequests || compactString(offer.driverUserId) === scope.requesterUserId) {
-    return nativeListCollection(requestsPath);
+    return nativeListCollection(requestsPath, { assertCurrent });
   }
   if (!scope.requesterUserId || scope.childIds.length === 0) return [];
 
   const requests = await Promise.all(scope.childIds.map(async (childId) => {
     const requestId = `${scope.requesterUserId}__${childId}`;
     try {
-      return await nativeGetDocument(`${requestsPath}/${encodeURIComponent(requestId)}`);
+      return await nativeGetDocument(`${requestsPath}/${encodeURIComponent(requestId)}`, assertCurrent);
     } catch (error) {
       if (isNativeDocumentNotFound(error)) return null;
       // A stale or no-longer-linked child scope can be denied. Treat that exact
@@ -4510,24 +4512,30 @@ async function loadNativeRideRequestsForOffer(teamId: string, gameId: string, of
   return requests.filter(Boolean) as FirestoreDocument[];
 }
 
-async function loadRideOffers(teamId: string, gameId: string, fallbackGameIds: string[] = [], readScope: Partial<RideRequestReadScope> = {}) {
+async function loadRideOffers(teamId: string, gameId: string, fallbackGameIds: string[] = [], readScope: Partial<RideRequestReadScope> = {}, assertCurrent?: () => void) {
+  assertCurrent?.();
   const scope = normalizeRideRequestReadScope(readScope);
   return readWithNativeFallback(
     `ride offers ${teamId}/${gameId}`,
-    () => Promise.resolve(listRideOffersForEvent(teamId, gameId, {
-      fallbackGameIds,
-      requesterUserId: scope.requesterUserId,
-      childIds: scope.childIds,
-      canManageTeamRequests: scope.canManageTeamRequests
-    })),
+    async () => {
+      assertCurrent?.();
+      return listRideOffersForEvent(teamId, gameId, {
+        fallbackGameIds,
+        requesterUserId: scope.requesterUserId,
+        childIds: scope.childIds,
+        canManageTeamRequests: scope.canManageTeamRequests,
+        ...(assertCurrent ? { assertCurrent } : {})
+      });
+    },
     async () => {
       const candidateIds = [gameId, ...fallbackGameIds].filter(Boolean);
       for (const candidateId of candidateIds) {
-        const offers = await nativeListCollection(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(candidateId)}/rideOffers`);
+        assertCurrent?.();
+        const offers = await nativeListCollection(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(candidateId)}/rideOffers`, { assertCurrent });
         const withRequests = await Promise.all(offers.map(async (offer) => ({
           ...offer,
           sourceGameId: candidateId,
-          requests: await loadNativeRideRequestsForOffer(teamId, candidateId, offer, scope)
+          requests: await loadNativeRideRequestsForOffer(teamId, candidateId, offer, scope, assertCurrent)
         })));
         if (withRequests.length > 0 || candidateId === candidateIds[candidateIds.length - 1]) {
           return withRequests;
@@ -5630,7 +5638,12 @@ function shouldEagerlyHydrateParentHomeEvent(event: ParentScheduleEvent, nowMs =
     && eventTime <= nowMs + parentHomeHydrationLookAheadMs;
 }
 
-function loadCachedRideOffers(teamId: string, gameId: string, readScope: Partial<RideRequestReadScope>) {
+function loadCachedRideOffers(
+  teamId: string, gameId: string, readScope: Partial<RideRequestReadScope>, force = false, isCurrent?: () => boolean
+) {
+  const assertCurrent = isCurrent ? () => {
+    if (!isCurrent()) throw new Error('Rideshare view changed.');
+  } : undefined;
   const scope = normalizeRideRequestReadScope(readScope);
   const baseKey = getScheduleEventRideOffersCacheKey(teamId, gameId);
   const cacheKey = getScheduleEventRideOffersCacheKey(teamId, gameId, scope);
@@ -5638,8 +5651,12 @@ function loadCachedRideOffers(teamId: string, gameId: string, readScope: Partial
   rideOfferCacheKeysByEvent.get(baseKey)?.add(cacheKey);
   return loadCachedAppData(
     cacheKey,
-    () => loadRideOffers(teamId, gameId, [], scope),
-    { ttlMs: scheduleHydrationCacheTtlMs, persist: false }
+    () => loadRideOffers(teamId, gameId, [], scope, assertCurrent),
+    {
+      ttlMs: scheduleHydrationCacheTtlMs, persist: false, force,
+      // Ordinary consumers must not join a read whose lifetime belongs to a panel.
+      ...(isCurrent ? { inFlightScope: 'rideshare-panel', shouldCache: isCurrent } : {})
+    }
   );
 }
 
@@ -10287,14 +10304,16 @@ async function nativeCancelRideRequestForChild(event: ParentScheduleEvent, offer
 export async function loadParentScheduleRideOffers(
   event: ParentScheduleEvent,
   user: AuthUser | null = firebaseAuth.currentUser as AuthUser | null,
-  childEvents: ParentScheduleEvent[] = [event]
+  childEvents: ParentScheduleEvent[] = [event],
+  force = false,
+  isCurrent?: () => boolean
 ) {
   if (!event.isDbGame || event.isCancelled) return [];
   return normalizeRideOffers(await loadCachedRideOffers(event.teamId, event.id, {
     requesterUserId: compactString(user?.uid),
     childIds: childEvents.filter((entry) => entry.teamId === event.teamId).map((entry) => entry.childId),
     canManageTeamRequests: event.isTeamAdmin === true
-  }));
+  }, force, isCurrent));
 }
 
 export async function createParentScheduleRideOffer(event: ParentScheduleEvent, user: AuthUser, input: RideOfferInput) {

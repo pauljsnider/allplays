@@ -147,7 +147,7 @@ describe('guarded hedge reentry and failure', () => {
     beforeEach(() => vi.useFakeTimers());
     afterEach(() => vi.useRealTimers());
 
-    it.each(['before', 'primary', 'predicate', 'hook', 'delay'] )('retires exactly once on abort at %s', async phase => {
+    it.each(['before', 'primary', 'predicate', 'hook', 'delay'])('retires exactly once on abort at %s', async phase => {
         const owner = new AbortController();
         const reason = new Error('retired');
         const retire = () => owner.abort(reason);

@@ -75,6 +75,73 @@ describe('Schedule import ownership', () => {
     });
   });
 
+  it('keeps the 50+50 lower limit, sheds a queued attempt and preserves FIFO and modes', async () => {
+    const active = Array.from({ length: 50 }, () => deferred<Response>());
+    const calls: string[] = [];
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(request => {
+      const parsed = new URL(String(request));
+      const target = parsed.searchParams.get('url')!;
+      const id = new URL(target).pathname;
+      calls.push(id + (parsed.searchParams.has('forceRefresh') ? ':force' : ''));
+      const match = /^\/active-(\d+)/.exec(id);
+      return match ? active[Number(match[1])].promise : Promise.resolve(calendar(id));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const occupying = active.map((_, index) => classicImport(`https://calendar.example.test/active-${index}`));
+    const retired = createScheduleReadLifetime();
+    const current = createScheduleReadLifetime();
+    const old = fetchAndParseCalendar(url, { guard: retired.guard });
+    const waiting = Array.from({ length: 49 }, (_, index) =>
+      classicImport(`https://calendar.example.test/pending-${index}`));
+    expect(classicImport('webcal://calendar.example.test/pending-0')).toBe(waiting[0]);
+    await expect(fetchAndParseCalendar(url, { guard: current.guard })).rejects.toMatchObject({ code: 'CALENDAR_IMPORT_QUEUE_FULL' });
+    retired.retire();
+    await expect(old).rejects.toBe(retired.guard.signal.reason);
+    const retry = fetchAndParseCalendar(url, { guard: current.guard, forceRefresh: true });
+    await expect(fetchAndParseCalendar(url, { guard: current.guard })).rejects.toMatchObject({ code: 'CALENDAR_IMPORT_QUEUE_FULL' });
+    await vi.waitFor(() => expect(calls).toHaveLength(50));
+    active.forEach(hold => hold.resolve(calendar('active')));
+    await Promise.all([...occupying, ...waiting]);
+    await expect(retry).resolves.toMatchObject([{ uid: '/schedule.ics' }]);
+    expect(calls.slice(50)).toEqual([
+      ...Array.from({ length: 49 }, (_, index) => `/pending-${index}`),
+      '/schedule.ics:force'
+    ]);
+  });
+
+  it.each(['initialization', 'token'] as const)('suppresses late App Check %s failure without function or proxy dispatch', async phase => {
+    const { guard, retire } = createScheduleReadLifetime();
+    const held = deferred<void>();
+    const getter = vi.fn(() => phase === 'token' ? held.promise : Promise.resolve());
+    vi.stubGlobal('__allplaysPrimaryFirebaseOptions', { projectId: 'synthetic-project' });
+    vi.stubGlobal('__allplaysPrimaryAppCheckInitialization', phase === 'initialization' ? held.promise : undefined);
+    vi.stubGlobal('__allplaysPrimaryAppCheckTokenGetter', getter);
+    vi.stubGlobal('__ALLPLAYS_CONFIG__', {
+      calendarFetchFunctionUrl: 'https://us-central1-synthetic-project.cloudfunctions.net/fetchCalendarIcs',
+      calendarProxyUrlTemplates: ['https://proxy.example.test/?url={url}']
+    });
+    const fetchMock = vi.fn(async () => calendar('new'));
+    vi.stubGlobal('fetch', fetchMock);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const status = vi.fn();
+    globalThis.addEventListener('allplays:app-check-status', status);
+    try {
+      const old = withCalendarImportSlot(() => fetchAndParseCalendar(url, { guard }), guard);
+      if (phase === 'token') await vi.waitFor(() => expect(getter).toHaveBeenCalledOnce());
+      else await Promise.resolve();
+      retire();
+      await expect(old).rejects.toBe(guard.signal.reason);
+      held.reject(new Error('late provider failure'));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(warn).not.toHaveBeenCalled();
+      expect(status).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(getter).toHaveBeenCalledTimes(phase === 'token' ? 1 : 0);
+    } finally {
+      globalThis.removeEventListener('allplays:app-check-status', status);
+    }
+  });
+
   it('releases waiting and just-granted Schedule slots without dispatching retired jobs', async () => {
     const holds = Array.from({ length: 50 }, () => deferred<void>());
     const active = holds.map(hold => withCalendarImportSlot(() => hold.promise));
