@@ -1,3 +1,4 @@
+import { parsePacketCalendar } from '@legacy/packet-calendar.js';
 import { sendPublicRsvpReminderEmails as legacySendPublicRsvpReminderEmails } from '@legacy/schedule-notifications.js';
 import { normalizeOfficialLinkEmail as legacyNormalizeOfficialLinkEmail, normalizeOfficialLinkPhone as legacyNormalizeOfficialLinkPhone } from '@legacy/admin-user-official-links.js';
 import { getAssignedOfficiatingSlots as legacyGetAssignedOfficiatingSlots, getOpenOfficiatingSlots as legacyGetOpenOfficiatingSlots } from '@legacy/officiating-utils.js';
@@ -5,6 +6,7 @@ import {
     expandRecurrence as legacyExpandRecurrence,
     extractOpponent as legacyExtractOpponent,
     fetchAndParseCalendar as legacyFetchAndParseCalendar,
+    fetchPacketCalendar,
     generateSeriesId as legacyGenerateSeriesId,
     getCalendarEventTrackingId as legacyGetCalendarEventTrackingId,
     isPracticeEvent as legacyIsPracticeEvent,
@@ -321,4 +323,26 @@ export function applyPracticeRecurrenceFields(payload: {
         ...payload,
         generateSeriesId: payload.generateSeriesId || generateSeriesId
     }) as Record<string, any>;
+}
+
+type PacketZone = 'UTC' | 'America/Chicago';
+type PacketOccurrence = {
+    id: string;
+    uid: string;
+    summary: string;
+    dtstart: Date;
+    dtend: Date | null;
+    recurrenceId: Date | null;
+    startZone: PacketZone;
+    anchorZone: PacketZone | null;
+    isCancelled: boolean;
+};
+
+export function importPacketCalendar(url: string, operation: {
+    check: () => void;
+    step: <T>(start: () => Promise<T>) => Promise<T>;
+    signal: AbortSignal;
+    headers: (requestUrl: string) => Promise<Record<string, string>>;
+}): Promise<PacketOccurrence[]> {
+    return fetchPacketCalendar(url, operation, parsePacketCalendar);
 }
