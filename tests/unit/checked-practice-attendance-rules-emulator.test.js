@@ -47,8 +47,16 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('checked practice
     const email = role => uid(role) + '@practice.invalid';
     const localFetch = globalThis.fetch;
     let app, admin, db, adminAuth, dom, service, captured;
-    let intercept, replyStatus;
+    let intercept, replyStatus, beforeForward;
 
+    const originalAttendance = () => ({
+        eventId, attendancePlayers: 1, aiContext: { attendanceSummary: { present: 1 }, presentPlayerIds: ['a'], unrelated: 2 },
+        attendance: { rosterSize: 2, players: [
+            { playerId: 'a', status: 'late', checkedInAt: 0, note: null,
+                extras: { wide: 9007199254740993n, precise: new Timestamp(1, 123456789), signed: -0 } },
+            { playerId: 'z', status: 'absent' }
+        ] }, packet: { title: 'Fixture Packet' }
+    });
     async function create(path, value) {
         await db.doc(path).create(value);
         paths.push(path);
@@ -76,14 +84,7 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('checked practice
         await create(roster + '/a', { number: 0, name: 'Fixture Active' });
         await create(roster + '/z', { name: 'Fixture Archived', archived: true });
         await create(sessions + '/a', { eventId, attendance: { players: [] } });
-        await create(sessions + '/z', {
-            eventId, attendancePlayers: 1, aiContext: { attendanceSummary: { present: 1 }, presentPlayerIds: ['a'], unrelated: 2 },
-            attendance: { rosterSize: 2, players: [
-                { playerId: 'a', status: 'late', checkedInAt: 0, note: null,
-                    extras: { wide: 9007199254740993n, precise: new Timestamp(1, 123456789), signed: -0 } },
-                { playerId: 'z', status: 'absent' }
-            ] }, packet: { title: 'Fixture Packet' }
-        });
+        await create(sessions + '/z', originalAttendance());
         dom = new JSDOM('', { url: 'http://' + firestoreHost });
         vi.stubGlobal('window', dom.window);
         vi.stubGlobal('document', dom.window.document);
@@ -101,12 +102,14 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('checked practice
             if (url.origin === 'http://' + authHost || url.origin === 'http://' + firestoreHost) return localFetch(destination, init);
             expect(url.origin).toBe('https://firestore.googleapis.com');
             expect(url.pathname).toMatch(new RegExp('^' + root.replace(/[()]/g, '\\$&') +
-                '(:batchGet|/teams/' + teamId + ':(runQuery|runAggregationQuery))$'));
+                '(:batchGet|:commit|/teams/' + teamId + ':(runQuery|runAggregationQuery))$'));
             expect(init).toMatchObject({ method: 'POST', cache: 'no-store', redirect: 'error' });
             const headers = new Headers(init.headers);
             expect(headers.get('Authorization')).toMatch(/^Bearer [\w.-]+$/);
             const payload = JSON.parse(init.body);
-            const response = await localFetch(new URL(url.pathname, 'http://' + firestoreHost), init);
+            if (url.pathname.endsWith(':commit')) expect(init.signal).toBeUndefined();
+            const forward = () => localFetch(new URL(url.pathname, 'http://' + firestoreHost), init);
+            const response = beforeForward ? await beforeForward({ url, payload, forward }) : await forward();
             const call = { url: url.pathname, payload, status: response.status };
             calls.push(call);
             let body = await response.json();
@@ -117,7 +120,7 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('checked practice
     }, 60000);
 
     afterEach(async () => {
-        intercept = replyStatus = null;
+        intercept = replyStatus = beforeForward = null;
         binding.holdBarrier = null;
         binding.barriers = 0;
         binding.native = false;
@@ -206,6 +209,263 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('checked practice
             await expect(open(session)).resolves.toEqual({ status: 'unavailable' });
         }
     }, 30000);
+
+    const changes = (status, extra = {}) => ({ source: 'schedule', teamId, eventId, sessionId: 'z',
+        changes: [{ playerId: 'a', status }], ...extra });
+    const reconcile = (identity, request = caller()) => service.reconcileCheckedPracticeAttendance(identity, request,
+        { teamId, eventId, sessionId: 'z' });
+    const commits = () => calls.filter(call => call.url.endsWith(':commit'));
+    const leaf = (document, ...keys) => keys.reduce((fields, key) => fields?.mapValue?.fields[key], { mapValue: { fields: document.fields } });
+    const raw = async (id) => {
+        const name = root.slice(4) + '/teams/' + teamId + '/practiceSessions/' + id;
+        const response = await localFetch('http://' + firestoreHost + root + ':batchGet', {
+            method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ documents: [name] })
+        });
+        expect(response.status).toBe(200);
+        return (await response.json())[0].found;
+    };
+
+    it.each([false, true])('saves sparse typed marks and reopens at the persisted version (native=%s)', async native => {
+        const identity = await principal('owner', native);
+        const request = caller();
+        const target = db.doc(sessions + '/z');
+        const before = originalAttendance();
+        before.aiContext.attendanceSummary = { present: 0, checkedIn: 1, opaque: Buffer.from([0, 255]) };
+        before.attendance.players[0].extras.reference = db.doc(team);
+        // Firestore REST distinguishes integral doubles from integers. Seed one
+        // through the typed API, not the SDK number serializer.
+        await target.set(before);
+        const seed = await raw('z');
+        expect(Object.is(leaf(seed, 'attendance', 'players').arrayValue.values[0].mapValue.fields.extras.mapValue.fields.signed.doubleValue, -0)).toBe(true);
+        const sink = 'http://' + firestoreHost + root + ':commit';
+        const attendance = leaf(seed, 'attendance');
+        const extra = attendance.mapValue.fields.players.arrayValue.values[0].mapValue.fields.extras.mapValue.fields;
+        extra.integral = { doubleValue: 7 };
+        extra.fraction = { doubleValue: 3.5 };
+        const fixtureWrite = await localFetch(sink, {
+            method: 'POST', headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+            body: JSON.stringify({ writes: [{ update: { name: seed.name, fields: { attendance } },
+                updateMask: { fieldPaths: ['attendance'] } }] }, (key, value) =>
+                    key === 'doubleValue' && Object.is(value, -0) ? '-0' : value).replace(/"doubleValue":"-0"/g, '"doubleValue":-1e-400')
+        });
+        expect(fixtureWrite.status).toBe(200);
+        const baseline = await raw('z'), sibling = await raw('a');
+        const originalRows = leaf(baseline, 'attendance', 'players').arrayValue.values;
+        try {
+            const { model } = await open(identity, pinned, request);
+            const submit = (draft, patch) => service.submitCheckedPracticeAttendance(identity, caller(), draft, patch);
+            const mark = changes('present');
+            await expect(submit({ ...model }, mark)).resolves.toEqual({ status: 'invalid' });
+            const change = mark.changes[0];
+            for (const bad of [
+                { ...change, note: undefined }, { ...change, status: 'not_marked' },
+                { ...change, playerId: 'z' }, { ...change, teamId }, { ...change, playerId: 'missing' }
+            ]) {
+                for (const rows of [[change, bad], [bad, change]]) {
+                    await expect(submit(model, changes('present', { changes: rows }))).resolves.toEqual({ status: 'invalid' });
+                }
+            }
+            await expect(submit(model, changes('present', { changes: [change, change] }))).resolves.toEqual({ status: 'invalid' });
+            await expect(submit(model, changes('present', { changes: [change, ,] }))).resolves.toEqual({ status: 'invalid' });
+            expect(commits()).toHaveLength(0);
+            expect(await raw('z')).toEqual(baseline);
+            const running = submit(model, mark);
+            mark.changes[0].status = 'absent';
+            const saved = await running;
+            expect(saved).toMatchObject({ status: 'saved', model: { players: [{ status: 'present', checkedInAt: 0 }] } });
+            expect(saved.model).not.toBe(model);
+            expect(commits()).toHaveLength(1);
+            const [write] = commits()[0].payload.writes;
+            expect(write.update.name).toBe(baseline.name);
+            expect(write.currentDocument).toEqual({ updateTime: baseline.updateTime.replace(/(\.\d{6})Z$/, '$1000Z') });
+            expect(write.updateMask.fieldPaths).toEqual(['attendance.players', 'attendance.rosterSize', 'attendance.checkedInCount',
+                'attendance.editedAt', 'attendance.updatedAt', 'attendancePlayers', 'aiContext.presentPlayerIds',
+                'aiContext.attendanceSummary', 'updatedAt']);
+            const persisted = await raw('z');
+            const rows = leaf(persisted, 'attendance', 'players').arrayValue.values;
+            expect(rows[1]).toEqual(originalRows[1]);
+            const savedExtras = rows[0].mapValue.fields.extras.mapValue.fields;
+            expect(savedExtras).toEqual(extra);
+            expect(savedExtras.integral).toEqual({ doubleValue: 7 });
+            expect(Object.is(savedExtras.signed.doubleValue, -0)).toBe(true);
+            expect(leaf(persisted, 'packet')).toEqual(leaf(baseline, 'packet'));
+            expect(leaf(persisted, 'aiContext', 'unrelated')).toEqual(leaf(baseline, 'aiContext', 'unrelated'));
+            const counts = leaf(persisted, 'aiContext', 'attendanceSummary').mapValue.fields;
+            expect(counts).toEqual({ present: { integerValue: '1' }, absent: { integerValue: '1' },
+                late: { integerValue: '0' }, checkedIn: { integerValue: '1' }, opaque: { bytesValue: 'AP8=' } });
+            await expect(submit(model, changes('absent'))).resolves.toEqual({ status: 'invalid' });
+            await expect(submit(saved.model, changes('not_marked', { source: 'confirmed-ai' })))
+                .resolves.toMatchObject({ status: 'saved', model: { checkedInCount: 0 } });
+            const undone = await raw('z');
+            expect(leaf(undone, 'attendance', 'players').arrayValue.values).toEqual([originalRows[1]]);
+            expect(leaf(undone, 'aiContext', 'attendanceSummary').mapValue.fields.checkedIn).toEqual({ integerValue: '0' });
+            expect(await raw('a')).toEqual(sibling);
+        } finally {
+            await target.set(originalAttendance());
+        }
+    }, 30000);
+
+    it.each([false, true].flatMap(native => ['pin', 'winner', 'roster'].map(drift => [native, drift])))
+    ('keeps both keys when an unacknowledged POST can still land (native=%s, drift=%s)', async (native, drift) => {
+        const identity = await principal('owner', native);
+        const scope = new AbortController(), request = caller(scope);
+        const game = db.doc(event), target = db.doc(sessions + '/z'), siblingRef = db.doc(sessions + '/a');
+        const a = db.doc(roster + '/a'), z = db.doc(roster + '/z');
+        const gameBaseline = (await game.get()).data(), siblingData = (await siblingRef.get()).data();
+        const baseline = await raw('z');
+        if (drift === 'winner') await siblingRef.update({ eventId: 'other' });
+        let held, observed;
+        const dispatched = new Promise(resolve => { observed = resolve; });
+        try {
+            const { model } = await open(identity, drift === 'winner' ? undefined : pinned, request);
+            beforeForward = ({ url, forward }) => {
+                if (!url.pathname.endsWith(':commit')) return forward();
+                expect(held).toBeUndefined();
+                held = forward;
+                observed();
+                return Promise.reject(new Error('Fixture transport disconnected before forwarding'));
+            };
+            const running = service.submitCheckedPracticeAttendance(identity, request, model, changes('present'));
+            await dispatched;
+            await expect(running).resolves.toEqual({ status: 'unresolved' });
+            scope.abort();
+            if (drift === 'pin') await game.update({ practiceSessionId: 'a' });
+            if (drift === 'winner') await siblingRef.set(siblingData);
+            if (drift === 'roster') {
+                const swap = db.batch();
+                await swap.update(a, { archived: true }).update(z, { archived: false }).commit();
+            }
+            const sibling = await raw('a'), replacement = caller();
+            const before = calls.length;
+            await expect(reconcile(identity, replacement)).resolves.toEqual({ status: 'unresolved' });
+            expect(calls.slice(before).filter(call => call.payload.documents?.[0] === baseline.name)).toHaveLength(2);
+            expect(await raw('z')).toEqual(baseline);
+            const { model: other } = await open(identity, drift === 'roster' ? pinned : undefined, replacement);
+            await expect(service.submitCheckedPracticeAttendance(identity, replacement, other,
+                changes('absent', { sessionId: other.sessionId,
+                    changes: [{ playerId: other.players[0].playerId, status: 'absent' }] }))).resolves.toEqual({ status: 'busy' });
+            const reply = await held();
+            expect(reply.status).toBe(200);
+            await expect(reconcile(identity, replacement)).resolves.toEqual({ status: 'conflict' });
+            expect(leaf(await raw('z'), 'attendance', 'players').arrayValue.values[0].mapValue.fields.status)
+                .toEqual({ stringValue: 'present' });
+            expect(await raw('a')).toEqual(sibling);
+        } finally {
+            await game.set(gameBaseline);
+            if (drift === 'winner') await siblingRef.set(siblingData);
+            if (drift === 'roster') {
+                const restore = db.batch();
+                restore.set(a, { number: 0, name: 'Fixture Active' }).set(z, { name: 'Fixture Archived', archived: true });
+                await restore.commit();
+            }
+            await target.set(originalAttendance());
+        }
+    }, 30000);
+
+    it.each([false, true])('does not rebase a late POST over a competing Firestore update (native=%s)', async native => {
+        const identity = await principal('owner', native), request = caller();
+        const target = db.doc(sessions + '/z'), sibling = await raw('a');
+        const baseline = await raw('z'), draft = (await open(identity, pinned, request)).model;
+        let block, observed, laterResponse;
+        const held = new Promise(resolve => { observed = resolve; });
+        const gate = new Promise(resolve => { block = resolve; });
+        try {
+            beforeForward = async ({ url, forward }) => {
+                if (url.pathname.endsWith(':commit')) {
+                    observed();
+                    await gate;
+                    laterResponse = await forward();
+                    return laterResponse;
+                }
+                return forward();
+            };
+            const pending = service.submitCheckedPracticeAttendance(identity, request, draft, changes('present'));
+            await held;
+            await expect(reconcile(identity)).resolves.toEqual({ status: 'pending' });
+            const other = (await open(identity, pinned)).model;
+            await expect(service.submitCheckedPracticeAttendance(identity, caller(), other, changes('absent')))
+                .resolves.toEqual({ status: 'busy' });
+            const baselineData = originalAttendance();
+            baselineData.attendance.players[0].status = 'absent';
+            await target.update({ attendance: baselineData.attendance });
+            const winner = await raw('z');
+            expect(winner.updateTime).not.toBe(baseline.updateTime);
+            block();
+            await expect(pending).resolves.toEqual({ status: 'conflict' });
+            expect(laterResponse.status).not.toBe(200);
+            expect(commits()).toHaveLength(1);
+            expect(await raw('z')).toEqual(winner);
+            expect(await raw('a')).toEqual(sibling);
+            await expect(service.submitCheckedPracticeAttendance(identity, caller(), other, changes('late')))
+                .resolves.toEqual({ status: 'invalid' });
+        } finally {
+            block();
+            await target.set(originalAttendance());
+        }
+    }, 30000);
+
+    it.each([false, true])('reconciles a lost acknowledgement and never sends a replacement write (native=%s)', async native => {
+        const identity = await principal('owner', native), request = caller(), target = db.doc(sessions + '/z');
+        const { model } = await open(identity, pinned, request);
+        const sibling = await raw('a');
+        try {
+            intercept = call => {
+                if (!call.url.endsWith(':commit')) return call.body;
+                expect(call.status).toBe(200);
+                throw new Error('Fixture dropped the response after commit');
+            };
+            const change = changes('absent');
+            change.changes[0].note = '';
+            const saved = await service.submitCheckedPracticeAttendance(identity, request, model, change);
+            expect(saved).toMatchObject({ status: 'saved', model: { players: [{ status: 'absent', checkedInAt: null, note: null }] } });
+            expect(commits()).toHaveLength(1);
+            expect(await raw('a')).toEqual(sibling);
+        } finally {
+            await target.set(originalAttendance());
+        }
+    }, 30000);
+
+    it.each([false, true])('requires an explicit single retry with identical stamps after a proved rejection (native=%s)', async native => {
+        const identity = await principal('owner', native), request = caller(), target = db.doc(sessions + '/z');
+        const { model } = await open(identity, pinned, request), baseline = await raw('z');
+        try {
+            let bounced = 0;
+            beforeForward = ({ url, forward }) => {
+                if (url.pathname.endsWith(':commit') && ++bounced === 1)
+                    return new Response(JSON.stringify({ error: { code: 401, status: 'UNAUTHENTICATED', message: 'Fixture rejection' } }),
+                        { status: 401, headers: { 'Content-Type': 'application/json' } });
+                return forward();
+            };
+            const result = await service.submitCheckedPracticeAttendance(identity, request, model, changes('present'));
+            expect(result.status).toBe('retryable');
+            expect(await raw('z')).toEqual(baseline);
+            expect(commits()).toHaveLength(1);
+            const retry = service.retryCheckedPracticeAttendance(identity, caller(), result.retry);
+            await expect(service.retryCheckedPracticeAttendance(identity, request, result.retry)).resolves.toEqual({ status: 'invalid' });
+            await expect(retry).resolves.toMatchObject({ status: 'saved' });
+            expect(commits()).toHaveLength(2);
+            expect(commits()[0].payload).toEqual(commits()[1].payload);
+        } finally {
+            await target.set(originalAttendance());
+        }
+    }, 30000);
+
+    it.each([false, true])('does not write through a demoted checked editor (native=%s)', async native => {
+        const identity = await principal('admin', native), request = caller();
+        const result = await open(identity, pinned, request);
+        expect(result.status).toBe('ready');
+        const baseline = await raw('z');
+        await db.doc('users/' + uid('admin')).update({ isAdmin: false });
+        try {
+            expect((await service.submitCheckedPracticeAttendance(identity, request, result.model, changes('present')))?.status)
+                .toMatch(/^(not-manager|unavailable)$/);
+            expect(commits()).toHaveLength(0);
+            expect(await raw('z')).toEqual(baseline);
+        } finally {
+            await db.doc('users/' + uid('admin')).update({ isAdmin: true });
+        }
+    });
 
     const masterPath = team + '/games/past';
     const recurringPractice = { type: 'practice', isSeriesMaster: true,
