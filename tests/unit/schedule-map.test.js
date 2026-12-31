@@ -31,6 +31,12 @@ const possessiveCases = [
     [' (use side door)', false], [' — knock first', false], [' / back door', false],
     [' • please wait', false], [': call on arrival', false], ['… ring twice', false],
     [' use side door', false], [' knock twice', false], [' house use side door', false], [' place KNOCK FIRST', false], [' HOME please wait outside', false],
+    [' house at the end of the road', false], [' HOME AT THE END OF THE ROAD', false],
+    [' place by the blue mailbox', false], [' house across from the fountain', false],
+    [' home behind our building', false], [' place next to a red barn', false],
+    [' home near their driveway', false], [' house around the corner', false],
+    [' House at Riverbend', true], [' Place by Oak & Étoile', true],
+    [' House at #7 North', true], [' House at 42 North', true],
     [' house back door', false], [' Home call on arrival', false], [' Place-East', true],
     [' & Sons', true], [' Houseboat', true], [' Home-Court Annex', true], [' Place2', true]
 ];
@@ -84,7 +90,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=5';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=6';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -97,7 +103,7 @@ describe.each([
         const personal = ["Coach Taylor's house", "Coach Taylor's house.", "Coach Taylor's house (use side door)",
             'Taylor’s home, back door', 'Taylor’s place — knock first', "Coach Taylor's", "Parents' house", 'Grandparents’ place',
             "Coach Taylor's house / use side door", 'Taylor’s home • back door', 'Coach Taylor’s (use side door)',
-            "Parents' — knock first", 'Grandparents’ / back door', 'Taylor’s house use side door'];
+            "Parents' — knock first", 'Grandparents’ / back door', 'Taylor’s house use side door', 'Taylor’s house at the end of the road', "Parents' place by the blue mailbox"];
         const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;

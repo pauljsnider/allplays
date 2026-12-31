@@ -1764,7 +1764,7 @@ for (const width of [390, 1280]) {
             requests.push(new URL(request.request().url()).searchParams.get('query'));
             return request.fulfill({ body: 'Local Maps fixture' });
         });
-        const householdLocation = width === 390 ? 'Grandparents’ (use side door)' : 'Taylor’s home use side door';
+        const householdLocation = width === 390 ? 'Grandparents’ (use side door)' : 'Taylor’s home by the blue mailbox';
         await mockScheduleModules(page, { gameLocation: location, practiceLocation: householdLocation });
         await page.goto(route, { waitUntil: 'domcontentloaded' });
         const isPhone = width === 390;

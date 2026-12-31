@@ -24,7 +24,9 @@ it('shows a practice location without game labels or links to a household', () =
   expect(query('Directions', 'query')).toBe('Main Gym');
   expect(query('Forecast', 'q')).toBe('weather in Main Gym');
 
-  rerender(<EventDetailsPanel event={event} open />);
+  const relativeNote = 'Taylor’s place next to a red barn';
+  rerender(<EventDetailsPanel event={{ ...event, location: relativeNote }} open />);
+  expect(screen.getByText(relativeNote)).toBeTruthy();
   expect(screen.queryByRole('link')).toBeNull();
   const imported: ParentScheduleEvent = { ...event, id: 'ics-venue', sourceType: 'calendar',
     isDbGame: false, location: 'Étoile, Nord & Co #12 East', locationDetail: 'Field 42' };
