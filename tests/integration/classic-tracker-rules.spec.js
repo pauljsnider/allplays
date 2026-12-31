@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { getEditConfigAccessDecision } from '../../js/edit-config-access.js';
 import { getStatConfigPresetOptions, getStatConfigPresetById } from '../../js/stat-config-presets.js';
 import { normalizeStatTrackerConfig } from '../../js/stat-leaderboards.js';
@@ -85,6 +86,7 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
     const user = uid ? { uid, email: `${uid}@example.com`, emailVerified: true, displayName: uid, ...profile } : null;
     const editor = url === editorUrl;
     const report = url.startsWith('/game.html');
+    const day = url.startsWith('/game-day.html');
     if (!editor) await page.addInitScript(() => {
         const add = EventTarget.prototype.addEventListener;
         EventTarget.prototype.addEventListener = function (type, callback, options) {
@@ -112,9 +114,12 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
     });
     await page.exposeFunction('__contractCallable', async (name, data) => {
         try {
+            if (day && name === 'getPublicTeamGamesProjection') {
+                return { data: { games: [{ id: 'game-1', startsAt: '2026-10-01T12:00:00Z', liveStatus: 'live' }] } };
+            }
             if (editor && name === 'getPublicTeamProfile') return { data: { item: { id: 'team-1', name: 'Contract Comets', active: true } } };
             if (name !== 'getDelegatedTeamContext') throw Object.assign(new Error('Unsupported callable'), { code: 'permission-denied' });
-            return { data: await callable(data, { auth: user ? { uid, token: { email: user.email } } : null }) };
+            return { data: await callable(data, { auth: user ? { uid, token: { email: user.email, email_verified: user.emailVerified } } : null }) };
         } catch (error) { return { error: { code: `functions/${error.code}`, message: error.message } }; }
     });
     if (!editor) await page.exposeFunction('__afterLivePage', async () => {
@@ -142,7 +147,33 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
             export const db = getFirestore(app);
             connectFirestoreEmulator(db, '127.0.0.1', ${port}, ${user ? JSON.stringify({ mockUserToken: { sub: uid, email: user.email, email_verified: user.emailVerified } }) : '{}'});
             export const auth = { currentUser: ${JSON.stringify(user)} };
-            export const onAuthStateChanged = (instance, callback) => callback(instance.currentUser);
+            export const onAuthStateChanged = (instance, callback) => {
+                const observers = window.rawObservers ??= new Set();
+                observers.add(callback);
+                callback(instance.currentUser);
+                return () => observers.delete(callback);
+            };
+            ${day ? `
+            import * as sdk from '/js/vendor/firebase-firestore.js';
+            window.network = online => online ? sdk.enableNetwork(db) : sdk.disableNetwork(db);
+            window.switchRaw = user => {
+                auth.currentUser = user;
+                for (const observe of window.rawObservers) observe(user);
+            };
+            window.callbacks = 0;
+            export function runTransaction(db, callback, options) {
+                return sdk.runTransaction(db, tx => {
+                    window.callbacks++;
+                    return callback(tx);
+                }, options);
+            }
+            export async function addDoc(ref, value) {
+                if (window.pauseEvent && ref.path.endsWith('/liveEvents')) {
+                    window.pauseEvent = false;
+                    await sdk.disableNetwork(db);
+                }
+                return sdk.addDoc(ref, value);
+            }` : ''}
             ${report ? `
             import { onSnapshot as sdkOnSnapshot } from '/js/vendor/firebase-firestore.js';
             window.reportObserverCounts = { attached: 0, detached: 0 };
@@ -192,14 +223,14 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
                 return snapshot;
             }`}
         ` });
-        if (url.pathname === '/js/auth.js') return route.fulfill({ contentType: 'text/javascript', body: `export function checkAuth(callback) { callback(${JSON.stringify(user)}); }` });
+        if (url.pathname === '/js/auth.js') return route.fulfill({ contentType: 'text/javascript', body: `export function checkAuth(callback) { window.hydrate = callback; callback(${JSON.stringify(user)}); }` });
         if (url.pathname === '/js/firebase-images.js') return route.fulfill({ contentType: 'text/javascript', body: 'export const imageStorage = null; export async function ensureImageAuth() {} export async function requireImageAuth() {}' });
         if (url.pathname === '/js/telemetry.js') return route.fulfill({ contentType: 'text/javascript', body: '' });
         if (url.pathname === '/js/utils.js') return route.fulfill({ contentType: 'text/javascript', body: `
             export function renderHeader() {} export function renderFooter() {}
-            export function getUrlParams() { return Object.fromEntries(new URLSearchParams(location.hash.slice(1))); }
+            export function getUrlParams() { return Object.fromEntries([...new URLSearchParams(location.search), ...new URLSearchParams(location.hash.slice(1))]); }
             export function escapeHtml(value) { const e = document.createElement('span'); e.textContent = String(value ?? ''); return e.innerHTML; }
-            export function formatDate() { return 'October 1'; }
+            export function formatTime() {} export function formatDate() { return 'October 1'; }
             export function formatShortDate() { return 'Oct 1'; }
             export async function shareOrCopy() { return { status: 'copied' }; }
             export function resolveZip() { throw new Error('ZIP export is outside this contract'); }
@@ -1145,4 +1176,337 @@ test('Classic shared Finals read physical venue and event rows on both legacy li
     }
     expect(await read(path)).toEqual(before);
     expect((await read(`${path}/aggregatedStats/p1`)).stats).toEqual({ pts: 0 });
+});
+
+const dayUrl = '/game-day.html#teamId=team-1&gameId=game-1';
+const publicRow = id => gamePath + '/aggregatedStats/' + id;
+const events = () => privileged(async db => (await getDocs(collection(db, gamePath + '/liveEvents'))).docs.map(d => d.data()));
+const cell = (page, id) => page.locator('#stats-player-table button').nth(id - 1);
+async function openStats(page, uid = 'owner', url = dayUrl) {
+    const diagnostics = await boot(page, uid, { url });
+    await expect(page.locator('#gd-stats-btn')).toBeVisible({ timeout: 10000 });
+    await page.locator('#gd-stats-btn').click();
+    expect(diagnostics.errors).toEqual([]);
+}
+test('Game Day preserves explicit zero and records one event', async ({ page }) => {
+    await seed(0);
+    await privileged(db => updateDoc(doc(db, publicRow('p1')), { stats: { pts: 0, PTS: 8, other: 0.5 }, minutes: 12 }));
+    await openStats(page);
+    await expect(cell(page, 1)).toBeEnabled();
+    await expect(cell(page, 1)).toHaveText('0');
+    await cell(page, 1).evaluate(b => { b.click(); b.click(); });
+    const undo = page.getByRole('button', { name: 'Undo Last' });
+    await expect(undo).toBeEnabled();
+    await expect(cell(page, 1)).toHaveText('1');
+    expect(await read(publicRow('p1'))).toMatchObject({ stats: { pts: 1, PTS: 8, other: 0.5 }, minutes: 12 });
+    await undo.evaluate(b => { b.click(); b.click(); });
+    await expect(cell(page, 1)).toHaveText('0');
+    await expect(undo).toBeDisabled();
+    expect(await events()).toMatchObject([{ type: 'stat', playerId: 'p1', stat: 'PTS', value: 1 }]);
+});
+
+const undoDay = page => page.locator('#stats-undo');
+const dayStatus = page => page.locator('#stats-status');
+const teamDoc = 'teams/team-1';
+const settings = configPath + '/config-1';
+const patch = (path, fields) => privileged(db => updateDoc(doc(db, path), fields));
+
+for (const uid of ['owner', 'staff', 'platform', 'legacy']) test('Game Day manager read, add, reverse and reopen: ' + uid, async ({ page }) => {
+    await seed(0);
+    if (uid === 'legacy') await patch(teamDoc, { ownerId: '', ownerEmail: uid + '@example.com' });
+    if (uid === 'platform') await privileged(db => setDoc(doc(db, 'users', uid), { isAdmin: true }));
+    await privileged(db => deleteDoc(doc(db, publicRow('p1'))));
+    await patch(publicRow('p2'), { stats: { PTS: 4 } });
+    await page.setViewportSize({ width: uid === 'owner' ? 390 : 1280, height: 850 });
+    await openStats(page, uid);
+    await expect(page).toHaveURL(staticOrigin + '/game-day.html?teamId=team-1&gameId=game-1');
+    const button = cell(page, 1);
+    await expect(button).toBeEnabled();
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(undoDay(page)).toBeEnabled();
+    await expect(button).toBeFocused();
+    expect((await read(publicRow('p1'))).stats).toEqual({ pts: 1 });
+    await undoDay(page).click();
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveText('0');
+    expect((await read(publicRow('p1'))).stats).toEqual({ pts: 0 });
+    await cell(page, 2).click();
+    await expect(undoDay(page)).toBeEnabled();
+    expect((await read(publicRow('p2'))).stats).toEqual({ pts: 5, PTS: 4 });
+    await page.reload();
+    await page.locator('#gd-stats-btn').click();
+    await expect(cell(page, 2)).toBeEnabled();
+    await expect(cell(page, 2)).toHaveText('5');
+    await expect(undoDay(page)).toBeDisabled();
+    await cell(page, 2).click();
+    await expect(undoDay(page)).toBeEnabled();
+    expect((await read(publicRow('p2'))).stats).toEqual({ pts: 6, PTS: 4 });
+    expect((await events()).map(e => e.playerId).sort()).toEqual(['p1', 'p2', 'p2']);
+    expect(await read(gamePath)).toMatchObject({ homeScore: 3, awayScore: 5, liveClockMs: 60000 });
+});
+
+test('Game Day policy changes, missing assignment, empty and mixed settings', async ({ page }) => {
+    await seed(0);
+    await page.setViewportSize({ width: 390, height: 800 });
+    await openStats(page);
+    const table = page.locator('#stats-player-table');
+    await expect(cell(page, 1)).toBeEnabled();
+    await patch(settings, { columns: ['PTS', 'WR'], statDefinitions: [{ label: 'WR', id: 'effort', visibility: 'private' }] });
+    await expect(dayStatus(page)).toContainText('Private player stats require the full tracker.');
+    await expect(table).not.toContainText('WR');
+    await expect(cell(page, 1)).toBeEnabled();
+    await patch(settings, { columns: ['WR'] });
+    await expect(table.locator('button')).toHaveCount(0);
+    await expect(table).not.toContainText('WR');
+    await patch(settings, { columns: [] });
+    await expect(dayStatus(page)).toContainText('No stats configured.');
+    await patch(gamePath, { statTrackerConfigId: 'missing' });
+    await expect(dayStatus(page)).toContainText('Player stats unavailable.');
+    await expect(table).not.toContainText('Goals');
+    await patch(gamePath, { statTrackerConfigId: null });
+    await expect(table).toContainText('GoalsAssists');
+    await expect(cell(page, 1)).toBeEnabled();
+    await cell(page, 1).click();
+    await expect(undoDay(page)).toBeEnabled();
+    expect((await read(publicRow('p1'))).stats).toEqual({ goals: 1, pts: 3 });
+});
+
+test('Game Day holds the confirmed event offline past the deadline and reconnects once', async ({ page }) => {
+    await seed(0);
+    await openStats(page);
+    await page.evaluate(() => window.pauseEvent = true);
+    await cell(page, 1).click();
+    await expect(dayStatus(page)).toContainText('Live update pending.');
+    await expect(undoDay(page)).toBeDisabled();
+    expect((await read(publicRow('p1'))).stats.pts).toBe(4);
+    expect(await events()).toHaveLength(0);
+    await expect(dayStatus(page)).toContainText('Live update not confirmed.', { timeout: 12000 });
+    await page.evaluate(() => window.network(true));
+    await expect(undoDay(page)).toBeEnabled();
+    await undoDay(page).click();
+    await expect(cell(page, 1)).toHaveText('3');
+    await expect(undoDay(page)).toBeDisabled();
+    await expect.poll(events).toHaveLength(1);
+    expect((await read(publicRow('p1'))).stats.pts).toBe(3);
+});
+
+for (const race of ['row', 'reset', 'assignment', 'add response', 'undo response']) {
+    test('Game Day single attempt at Commit: ' + race, async ({ page }) => {
+        await seed(0);
+        await openStats(page);
+        const reverse = race === 'undo response';
+        if (reverse) {
+            await cell(page, 1).click();
+            await expect(undoDay(page)).toBeEnabled();
+        }
+        const other = env.authenticatedContext('owner').firestore();
+        const competing = { row: [publicRow('p1'), { stats: { pts: 12 } }],
+            reset: [gamePath, { liveResetEventId: 'next' }], assignment: [gamePath, { statTrackerConfigId: 'missing' }] }[race];
+        const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+        let commits = 0;
+        await page.route('http://' + address + '/**/documents:commit**', async route => {
+            if (route.request().method() !== 'POST' || commits++) return route.continue();
+            arrived.resolve();
+            await release.promise;
+            if (competing) return route.continue();
+            const response = await route.fetch();
+            expect(response.ok()).toBe(true);
+            await route.abort('failed');
+        });
+        await (reverse ? undoDay(page) : cell(page, 1)).click();
+        await arrived.promise;
+        try {
+            await expect(undoDay(page)).toBeDisabled();
+            if (competing) await updateDoc(doc(other, competing[0]), competing[1]);
+        } finally { release.resolve(); }
+        if (['assignment', 'reset'].includes(race)) await expect(dayStatus(page)).toContainText('unavailable');
+        else {
+            await expect(cell(page, 1)).toBeEnabled();
+            await expect(cell(page, 1)).toHaveText(race === 'row' ? '12' : reverse ? '3' : '4');
+        }
+        await expect(undoDay(page)).toBeDisabled();
+        expect(await page.evaluate(() => window.callbacks)).toBe(reverse ? 2 : 1);
+        expect(commits).toBe(1);
+        expect((await read(publicRow('p1'))).stats.pts).toBe(race === 'row' ? 12 : race === 'add response' ? 4 : 3);
+        expect(await events()).toHaveLength(reverse ? 1 : 0);
+        if (race === 'row' || !competing) {
+            await cell(page, 1).click();
+            await expect(undoDay(page)).toBeEnabled();
+            expect((await read(publicRow('p1'))).stats.pts).toBe(race === 'row' ? 13 : reverse ? 4 : 5);
+        }
+    });
+}
+
+for (const uid of ['delegate', 'confirmed']) test('Game Day handoff keeps permitted scoring: ' + uid, async ({ page }) => {
+    await seed(0);
+    if (uid === 'confirmed') {
+        await patch(teamDoc, { 'teamPermissions.scorekeeping': { mode: 'all_confirmed' } });
+        await privileged(db => setDoc(doc(db, 'users/' + uid), { isAdmin: false, parentTeamIds: ['team-1'] }));
+        await privileged(db => setDoc(doc(db, gamePath + '/rsvps/' + uid), { userId: uid, response: 'going' }));
+    }
+    const result = await boot(page, uid, { url: dayUrl });
+    await expect(page.getByText('Open scorekeeper')).toHaveAttribute('href', /track-basketball.html/);
+    await expect(page.locator('#gd-stats-btn')).toBeHidden();
+    const client = env.authenticatedContext(uid).firestore();
+    await updateDoc(doc(client, publicRow('p1')), { 'stats.pts': 6 });
+    expect((await read(publicRow('p1'))).stats.pts).toBe(6);
+    await assertFails(updateDoc(doc(client, settings), { columns: [] }));
+    expect(result.errors).toEqual([]);
+});
+
+test('Game Day manager checks use scoped grants independently of readable settings', async () => {
+    await seed(0);
+    await patch(teamDoc, { isPublic: false, assistantCoachIds: ['assistant'],
+        'teamPermissions.videography': { mode: 'selected', memberIds: ['video'] },
+        'teamPermissions.streaming': { mode: 'selected', memberIds: ['stream'] } });
+    await privileged(async db => {
+        for (const uid of ['linked', 'coparent']) await setDoc(doc(db, 'users/' + uid), {
+            parentTeamIds: ['team-1'], parentOf: [{ teamId: 'team-1', playerId: 'p2' }]
+        });
+        await setDoc(doc(db, 'teams/other'), { ownerId: 'otherCoach' });
+        await updateDoc(doc(db, teamDoc + '/players/p2'), { userId: 'player' });
+    });
+    for (const uid of ['assistant', 'volunteer', 'official', 'linked', 'coparent', 'player', 'otherCoach',
+        'newcomer', 'video', 'stream', 'outsider', 'staff', null]) {
+        const token = { email: uid + '@example.com', email_verified: uid !== 'staff' };
+        const reply = await callable({ teamId: 'team-1', gameId: 'game-1' }, { auth: uid && { uid, token } })
+            .catch(error => { expect(['permission-denied', 'unauthenticated']).toContain(error.code); return null; });
+        expect(reply?.item.delegatedAccess.classicStatsManager).not.toBe(true);
+        const db = (uid ? env.authenticatedContext(uid, token) : env.unauthenticatedContext()).firestore();
+        expect((await getDoc(doc(db, settings))).exists()).toBe(true);
+        await assertFails(getDoc(doc(db, teamDoc + '/players/p1')));
+        await assertFails(updateDoc(doc(db, publicRow('p1')), { 'stats.pts': 6 }));
+    }
+    expect((await read(publicRow('p1'))).stats.pts).toBe(3);
+});
+
+test('Game Day signs out to the existing auth destination', async ({ page }) => {
+    await boot(page, null, { url: dayUrl });
+    await expect(page).toHaveURL(/app\/#\/auth/);
+    await expect(page.getByText('Local authentication destination')).toBeVisible();
+});
+
+for (const tracking of ['badge', 'diamond-v2']) test('Game Day keeps scoring ownership: ' + tracking, async ({ page }) => {
+    await seed(0);
+    await patch(gamePath, tracking === 'badge' ? { badgeScoreControl: true } : { trackingEngine: tracking });
+    await boot(page, 'owner', { url: dayUrl });
+    if (tracking === 'badge') {
+        await page.locator('#gd-stats-btn').click();
+        await expect(page.locator('#stats-player-table')).toContainText('PTS');
+    } else await expect(page.getByText('Open scorekeeper')).toHaveAttribute('href', /diamond/);
+    await expect(page.locator('#stats-player-table button')).toHaveCount(0);
+    await assertFails(updateDoc(doc(env.authenticatedContext('owner').firestore(), publicRow('p1')), { 'stats.pts': 8 }));
+    expect(await events()).toHaveLength(0);
+});
+
+for (const prefix of ['shared_', 'shared::']) test('Game Day physical read-only counts: ' + prefix, async ({ page }) => {
+    await seed(0);
+    const path = 'organizations/fixture/sharedGames/physical';
+    await privileged(async db => {
+        await setDoc(doc(db, path), { homeTeamId: 'team-1', awayTeamId: 'team-2', type: 'game',
+            date: new Date('2099-10-01'), liveStatus: 'live', statTrackerConfigId: 'config-1' });
+        await setDoc(doc(db, path + '/aggregatedStats/p1'), { stats: { pts: 42 } });
+    });
+    const id = prefix + encodeURIComponent(path);
+    await openStats(page, 'owner', dayUrl.replace('game-1', encodeURIComponent(id)));
+    await expect(page.locator('#stats-player-table')).toContainText('42');
+    await expect(page.locator('#stats-player-table button')).toHaveCount(0);
+    expect(await read(teamDoc + '/games/' + id + '/aggregatedStats/p1')).toBeNull();
+    expect(await events()).toHaveLength(0);
+});
+
+test('Game Day existing rows preserve exact integer siblings; validated reset clears the old map', async ({ page }) => {
+    await seed(0);
+    const { Firestore } = createRequire(new URL('../../functions/package.json', import.meta.url))('firebase-admin/firestore');
+    const server = new Firestore({ projectId, host: address, ssl: false, useBigInt: true });
+    try {
+        const ref = server.doc(publicRow('p1'));
+        const sibling = 9007199254740993n;
+        await ref.update({ stats: { PTS: 4, exact: sibling, fractional: 1.25 }, minutes: 33 });
+        await openStats(page);
+        await cell(page, 1).click();
+        await expect(undoDay(page)).toBeEnabled();
+        expect((await ref.get()).data().stats).toEqual({ PTS: 4n, pts: 5n, exact: sibling, fractional: 1.25 });
+        await undoDay(page).click();
+        await expect(cell(page, 1)).toHaveText('4');
+        expect((await ref.get()).data().stats).toEqual({ PTS: 4n, pts: 4n, exact: sibling, fractional: 1.25 });
+        await patch(gamePath, { liveResetEventId: 'reset' });
+        await expect(cell(page, 1)).toHaveAccessibleName('Player 1 PTS 0');
+        await cell(page, 1).click();
+        await expect(undoDay(page)).toBeEnabled();
+        const saved = (await ref.get()).data();
+        expect(saved.stats).toEqual({ pts: 1n });
+        expect(saved).toMatchObject({ liveStatsEpoch: 'id:reset', liveStatsVersion: 1n, minutes: 33n });
+        await page.reload();
+        await page.locator('#gd-stats-btn').click();
+        await expect(cell(page, 1)).toHaveAccessibleName('Player 1 PTS 1');
+        expect(await events()).toHaveLength(2);
+    } finally { await server.terminate(); }
+});
+
+test('Game Day raw retirement precedes hydration and persisted return remounts once', async ({ page }) => {
+    await seed(0);
+    await openStats(page);
+    await cell(page, 1).click();
+    await expect(undoDay(page)).toBeEnabled();
+    await page.evaluate(() => {
+        window.switchRaw(null);
+        window.switchRaw({ uid: 'owner' });
+    });
+    await expect(undoDay(page)).toBeDisabled();
+    await expect(page.locator('#stats-player-table button')).toHaveCount(0);
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => window.hydrate({ uid: 'owner' }))]);
+    await page.locator('#gd-stats-btn').click();
+    await expect(cell(page, 1)).toHaveText('4');
+    await expect(undoDay(page)).toBeDisabled();
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    await expect(page.locator('#stats-player-table button')).toHaveCount(0);
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() =>
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))]);
+    await page.locator('#gd-stats-btn').click();
+    await expect(cell(page, 1)).toBeEnabled();
+    expect(await page.evaluate(() => window.rawObservers.size)).toBe(1);
+    expect(await events()).toHaveLength(1);
+});
+
+test('Game Day rechecks a withdrawn manager grant before updating', async ({ page }) => {
+    await seed(0);
+    await openStats(page);
+    await expect(cell(page, 1)).toBeEnabled();
+    await patch(teamDoc, { ownerId: 'replacement' });
+    const button = cell(page, 1);
+    if (await button.isEnabled().catch(() => false)) await button.evaluate(b => b.click());
+    await expect(page.locator('#stats-player-table button')).toHaveCount(0);
+    expect(await events()).toHaveLength(0);
+    expect((await read(publicRow('p1'))).stats.pts).toBe(3);
+    await assertFails(updateDoc(doc(env.authenticatedContext('owner').firestore(), publicRow('p1')), { 'stats.pts': 4 }));
+});
+
+test('Game Day recovered game and normal game keep their own totals and note through Back', async ({ page }) => {
+    await seed(0);
+    const linked = teamDoc + '/games/linked';
+    await privileged(async db => {
+        await setDoc(doc(db, linked), { type: 'game', opponent: 'Linked', liveStatus: 'live', statTrackerConfigId: 'config-1' });
+        await setDoc(doc(db, linked + '/aggregatedStats/p1'), { stats: { pts: 18 } });
+        for (const path of [gamePath, linked]) {
+            await setDoc(doc(db, path + '/coachNotes/main'), { text: path === linked ? 'Fixture A' : 'Fixture B' });
+        }
+    });
+    await openStats(page, 'owner', dayUrl.replace('game-1', 'linked'));
+    const check = async linked => {
+        await expect(page.locator('#subbanner-title')).toContainText(linked ? 'Linked' : 'Rockets');
+        await expect(page.locator('#coaches-only-note-input')).toHaveValue(linked ? 'Fixture A' : 'Fixture B');
+        await expect(cell(page, 1)).toHaveText(linked ? '18' : '3');
+        await expect(cell(page, 1)).toBeEnabled();
+        await expect(undoDay(page)).toBeDisabled();
+    };
+    await check(true);
+    await page.goto('/game-day.html?teamId=team-1&gameId=game-1');
+    await page.locator('#gd-stats-btn').click();
+    await check(false);
+    await page.goBack();
+    await page.locator('#gd-stats-btn').click();
+    await check(true);
+    expect(await events()).toHaveLength(0);
 });
