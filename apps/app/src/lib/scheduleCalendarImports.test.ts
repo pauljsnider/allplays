@@ -114,7 +114,8 @@ describe('Schedule import ownership', () => {
     const held = deferred<void>();
     const getter = vi.fn(() => phase === 'token' ? held.promise : Promise.resolve());
     vi.stubGlobal('__allplaysPrimaryFirebaseOptions', { projectId: 'synthetic-project' });
-    vi.stubGlobal('__allplaysPrimaryAppCheckInitialization', phase === 'initialization' ? held.promise : undefined);
+    const initialize = vi.fn(held.promise.then.bind(held.promise));
+    vi.stubGlobal('__allplaysPrimaryAppCheckInitialization', phase === 'initialization' ? { then: initialize } : undefined);
     vi.stubGlobal('__allplaysPrimaryAppCheckTokenGetter', getter);
     vi.stubGlobal('__ALLPLAYS_CONFIG__', {
       calendarFetchFunctionUrl: 'https://us-central1-synthetic-project.cloudfunctions.net/fetchCalendarIcs',
@@ -128,7 +129,7 @@ describe('Schedule import ownership', () => {
     try {
       const old = withCalendarImportSlot(() => fetchAndParseCalendar(url, { guard }), guard);
       if (phase === 'token') await vi.waitFor(() => expect(getter).toHaveBeenCalledOnce());
-      else await Promise.resolve();
+      else await vi.waitFor(() => expect(initialize).toHaveBeenCalledOnce());
       retire();
       await expect(old).rejects.toBe(guard.signal.reason);
       held.reject(new Error('late provider failure'));
@@ -140,6 +141,32 @@ describe('Schedule import ownership', () => {
     } finally {
       globalThis.removeEventListener('allplays:app-check-status', status);
     }
+  });
+
+  it('retains proxy recovery and policy errors without starting a proxy for retired text', async () => {
+    const { guard, retire } = createScheduleReadLifetime();
+    const held = deferred<string>();
+    const text = vi.fn(() => held.promise);
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce({ ok: true, headers: new Headers({ 'content-type': 'application/json' }), text } as unknown as Response)
+      .mockRejectedValueOnce(new Error('current function transport failure'))
+      .mockResolvedValueOnce(new Response('BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:proxy\nDTSTART:20270101T000000Z\nEND:VEVENT\nEND:VCALENDAR', {
+        headers: { 'content-type': 'text/calendar' }
+      }))
+      .mockResolvedValueOnce(Response.json({}, { status: 403 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const old = fetchAndParseCalendar(url, { guard });
+    await vi.waitFor(() => expect(text).toHaveBeenCalledOnce());
+    retire();
+    await expect(old).rejects.toBe(guard.signal.reason);
+    held.resolve('unparseable stale data');
+    const current = createScheduleReadLifetime().guard;
+    await expect(fetchAndParseCalendar(url, { guard: current })).resolves.toMatchObject([{ uid: 'proxy' }]);
+    await expect(fetchAndParseCalendar(url, { guard: current })).rejects.toMatchObject({ code: 'CALENDAR_FUNCTION_REJECTED' });
+    expect(warn).toHaveBeenCalledOnce();
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls[2][0]).toBe(`https://proxy.example.test/?url=${encodeURIComponent(url)}`);
   });
 
   it('releases waiting and just-granted Schedule slots without dispatching retired jobs', async () => {
