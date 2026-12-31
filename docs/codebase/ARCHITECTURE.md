@@ -165,9 +165,10 @@ Its dormant list mode accepts `{ teamId, order: "stored-v1", limit: 1 }` with op
 The default list and its cursors remain unchanged. Exact reads use `{ teamId, eventId, limit: 1 }` without `order` and can legitimately select a different row. Before adopting this mode in either schedule, require the deployed continuation and exact-read receipt in [#6666](https://github.com/pauljsnider/allplays/issues/6666), including a pair of strings sharing the first 1,500 indexed bytes.
 
 
-The dormant Classic tracking-attempt preview reads one bounded Admin transaction
-and rechecks grant versions and live Auth before replying. A confirmation binds
-one snapshot; it is not permission to discard anything or a reservation.
+The dormant Classic tracking-attempt callable rechecks current management authority
+and binds a confirmation to one bounded snapshot. Discard atomically writes the
+fixture, public reset marker and private receipt; fresh verification and delayed
+notification handling use exact Firestore versions, not a client-set reset ID alone.
 
 ## 4) Reused Patterns
 
