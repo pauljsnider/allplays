@@ -69,6 +69,8 @@ event clock by timestamp within the current reset, preferring events on ties.
 Replay uses the recorded timeline instead. For manual score updates, the overlay
 derives the display side from the raw before/after scores before orienting the
 scoreboard totals; the side is not persisted or used for player attribution.
+Both Classic basketball viewers derive stat-card badges from the current venue
+and ownership at render time, independently of stored score order and replay action IDs.
 The legacy baseball and softball tracker keeps controls and nested inning scores
 in venue order. Only its persisted top-level scores are team-first; Finish
 passes a venue-ordered copy of the just-completed game to immediate bracket
@@ -167,7 +169,7 @@ The read-only `listParentPracticeSessions` callable checks the original parent p
 Its dormant list mode accepts `{ teamId, order: "stored-v1", limit: 1 }` with optional existing ISO bounds. It delivers stored-date descending and ID-descending order for eligible rows (strings, Timestamps, then numbers). The response remains `{teamId, items, limit, nextCursor}`. Omit the cursor initially; then echo `order`, team and bounds with the opaque cursor verbatim, even after empty pages. Limits can change (1–150, default 100); only explicit null completes the chain. Append in delivery order without sorting, deduping or downgrading. Reject duplicate IDs, repeated cursors or incomplete chains; restart from page one on an invalidated position (pages are not a multi-request snapshot).
 The default list and its cursors remain unchanged. Exact reads use `{ teamId, eventId, limit: 1 }` without `order` and can legitimately select a different row. Before adopting this mode in either schedule, require the deployed continuation and exact-read receipt in [#6666](https://github.com/pauljsnider/allplays/issues/6666), including a pair of strings sharing the first 1,500 indexed bytes.
 
-The dormant checked practice attendance reader uses the original SDK or native credential on the same Firestore REST path. Each unbounded query is paired with a count at its exact read time (not a multi-document snapshot); only the original immutable editor model holds the private typed baseline. This reader has no Schedule, AI, or MCP callers until the guarded update is ready.
+The dormant checked practice attendance reader uses the original SDK or native credential on the same Firestore REST path. Each unbounded query is paired with a count at its exact read time (not a multi-document snapshot); only the original immutable editor model holds the private typed baseline. The dormant writer uses one exact-path masked REST commit with an update-time precondition; game links and roster membership are checked separately and are not atomic with that commit. Both in-memory exclusion keys survive caller retirement until authorized readback can resolve the attempt; reload or restart is not evidence that the write stopped.
 
 
 The dormant Classic tracking-attempt callable rechecks current management authority
@@ -180,6 +182,7 @@ notification handling use exact Firestore versions, not a client-set reset ID al
 Legacy Team and Edit Schedule lists share `js/schedule-map.js` for deciding when to offer directions. Keep its venue heuristic in parity with React’s `scheduleLogic.ts`; it affects link rendering, not which locations can be saved.
 
 The dormant Schedule read lifetime is local to one attempt: retire it at invalidation and pass the same guard through the Schedule slot and calendar importer. Provider cleanup belongs to the retiring attempt and must not hold up the next one.
+Dormant practice readers return physical IDs and separate a complete display list from an exact owned completion query. On the SDK, a same-query server count checks snapshot cardinality without a global write barrier; it cannot substitute for row evidence or imply grant, publication, or write authority.
 The React Game hub scopes detail rows to the signed-in user, route game, and explicit shared backing game. During a primary read, only fields confirmed after it began may overlay returned rows; the response still owns membership, permissions, and unrelated data.
 
 Bracket slots are venue-based: resolve completed away games from team-first scores only when explicitly marked as such. Edit Schedule previews without saving; React and installed clients display the persisted slot labels.

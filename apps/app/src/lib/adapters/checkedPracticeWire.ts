@@ -28,6 +28,44 @@ function validateFields(raw: unknown): asserts raw is PracticeFields {
   evidence(fields(copy));
 }
 
+export type PracticeSettlement = { kind: 'unknown' | 'rejected' } | { kind: 'acknowledged'; version: string };
+const uncertain = { kind: 'unknown' } as const;
+const rejections: Record<number, string> = {
+  400: 'FAILED_PRECONDITION', 401: 'UNAUTHENTICATED', 403: 'PERMISSION_DENIED', 404: 'NOT_FOUND', 409: 'ABORTED'
+};
+
+async function settle(response: Response, target: string, version: string): Promise<PracticeSettlement> {
+  evidence(response.url === target && !response.redirected);
+  const reply: unknown = await response.json();
+  if (response.status !== 200) {
+    envelope(reply, 'error');
+    envelope(reply.error, 'code', 'status', 'message', 'details');
+    return rejections[response.status] && reply.error.code === response.status &&
+      reply.error.status === rejections[response.status] && typeof reply.error.message === 'string' &&
+      (!has(reply.error, 'details') || Array.isArray(reply.error.details)) ? { kind: 'rejected' } : uncertain;
+  }
+  envelope(reply, 'writeResults', 'commitTime');
+  evidence(Array.isArray(reply.writeResults) && reply.writeResults.length === 1);
+  const [write] = reply.writeResults;
+  envelope(write, 'updateTime');
+  const acknowledged = instant(write.updateTime);
+  evidence(version < acknowledged && acknowledged <= instant(reply.commitTime));
+  return { kind: 'acknowledged', version: acknowledged };
+}
+
+function untilRetired(settled: Promise<void>, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const done = () => { signal.removeEventListener('abort', done); resolve(); };
+    if (signal.aborted) return done();
+    signal.addEventListener('abort', done, { once: true });
+    void settled.then(done, done);
+  });
+}
+
+const attendanceMask = ['attendance.players', 'attendance.rosterSize', 'attendance.checkedInCount',
+  'attendance.editedAt', 'attendance.updatedAt', 'attendancePlayers', 'aiContext.presentPlayerIds',
+  'aiContext.attendanceSummary', 'updatedAt'];
+
 function wire(op: PacketOperation, project: string, teamId: string) {
   const { original, check, step } = op, sdk = original.sdk;
   const root = `projects/${project}/databases/(default)/documents/`;
@@ -81,7 +119,7 @@ function wire(op: PacketOperation, project: string, teamId: string) {
     evidence(!parent.startsWith(team + '/') || !has(data, 'teamId') || data.teamId.stringValue === teamId);
     return { id, name: raw.name, version, fields: data };
   }
-  async function exact(parent: 'teams' | 'users' | 'games' | 'practiceSessions', id: string) {
+  async function exact(parent: 'teams' | 'users' | 'games' | 'practiceSessions', id: string, observed?: (time: string) => void) {
     evidence(trackerId(id));
     const path = parent === 'teams' || parent === 'users' ? parent : team + '/' + parent;
     const name = root + path + '/' + id;
@@ -92,10 +130,12 @@ function wire(op: PacketOperation, project: string, teamId: string) {
     const time = instant(frame.readTime);
     if (has(frame, 'missing')) {
       evidence(!has(frame, 'found') && frame.missing === name);
+      observed?.(time);
       return null;
     }
     const row = document(frame.found, path, id);
     evidence(row.version <= time);
+    observed?.(time);
     return row;
   }
   async function all(collectionId: 'players' | 'practiceSessions', eventId?: string) {
@@ -146,7 +186,35 @@ function wire(op: PacketOperation, project: string, teamId: string) {
     evidence(results === 1);
     return rows;
   }
-  return { exact, all, token, facts: validateToken, project, check,
+  async function commit(id: string, version: string, patch: PracticeFields, markDispatched: () => void,
+    report: (settlement: PracticeSettlement) => void) {
+    evidence(trackerId(id) && instant(version) === version);
+    const target = url + ':commit';
+    // Keep negative zero in the typed Double. The loopback REST JSON parser
+    // canonicalizes signed decimal zero; a negative subnormal rounds to -0.
+    // This matches only a doubleValue token, not escaped text in a Value.
+    const body = JSON.stringify({ writes: [{ update: { name: root + team + '/practiceSessions/' + id, fields: patch },
+      updateMask: { fieldPaths: attendanceMask }, currentDocument: { updateTime: version } }] },
+    (key, value: unknown) => key === 'doubleValue' && Object.is(value, -0) ? '-0' : value)
+      .replace(/"doubleValue":"-0"/g, '"doubleValue":-1e-400');
+    const credential = await token();
+    const headers = await step(() => getGuardedPrimaryAppCheckHeaders({
+      Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json'
+    }, target, check));
+    evidence(await token() === credential && (!sdk || lastSdkToken === credential));
+    check();
+    validateToken(credential);
+    markDispatched();
+    // The caller can stop waiting, but it cannot prove the server stopped.
+    try {
+      const settled = fetch(target, { method: 'POST', body, headers, cache: 'no-store', redirect: 'error' })
+        .then(response => settle(response, target, version)).catch(() => uncertain).then(report);
+      await untilRetired(settled, op.signal);
+    } catch {
+      report(uncertain);
+    }
+  }
+  return { exact, all, commit, token, facts: validateToken, project, check,
     confirmCredential: async () => {
       const current = await token();
       evidence(!sdk || current === lastSdkToken);
@@ -156,17 +224,19 @@ function wire(op: PacketOperation, project: string, teamId: string) {
 
 export type PracticeWire = ReturnType<typeof wire>;
 
+export function checkPracticeCaller(original: PacketSession, caller: Caller, project: string | undefined,
+  deadline = caller.deadline) {
+  evidence(!caller.signal.aborted && Date.now() < deadline && caller.isCurrent() === true &&
+    firebaseAuth.app?.options?.projectId === project && (!original.sdk || firebaseAuth.app === db.app));
+  assertPacketSession(original, !!original.sdk, true);
+}
+
 export async function checkedPracticeRead<T>(original: PacketSession, caller: Caller, teamId: string,
   work: (reader: PracticeWire) => Promise<T>) {
   const { sdk, uid, provider } = original;
-  const { signal, isCurrent } = caller;
-  const { deadline } = caller;
+  const { signal, deadline } = caller;
   const project = firebaseAuth.app?.options?.projectId;
-  const check = () => {
-    evidence(!signal.aborted && Date.now() < deadline && isCurrent() === true &&
-      firebaseAuth.app?.options?.projectId === project && (!sdk || firebaseAuth.app === db.app));
-    assertPacketSession(original, !!sdk, true);
-  };
+  const check = () => checkPracticeCaller(original, caller, project, deadline);
   try {
     check();
     evidence(trackerId(project) && trackerId(teamId) && trackerId(uid) &&

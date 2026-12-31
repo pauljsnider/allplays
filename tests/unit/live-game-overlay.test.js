@@ -1,7 +1,10 @@
+import { JSDOM } from 'jsdom';
+import { basketballPlayDisplay } from '../../js/live-basketball-play.js';
+import { rosterPlayerHref, setLinkedText } from '../../js/live-game-overlay-links.js';
 import { releaseVersion } from '../helpers/browser-release.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { createOverlayState, getOverlayLineup } from '../../js/live-game-overlay-model.js';
+import { createOverlayState, formatOverlayClock, getOverlayLineup, normalizeOverlayEvent } from '../../js/live-game-overlay-model.js';
 import { completeAuthNavigation } from '../../apps/app/src/lib/authNextRoute.ts';
 
 const html = readFileSync(new URL('../../live-game-overlay.html', import.meta.url), 'utf8');
@@ -526,5 +529,68 @@ describe('replay dock contract', () => {
         const handler = script.slice(script.indexOf("jump.addEventListener('click'"), script.indexOf('controls.appendChild(jump)'));
         for (const key of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey']) expect(handler).toContain(key);
         expect(handler).toContain('if (jumpToActionInPlace(jump, event.id)) click.preventDefault();');
+    });
+});
+
+describe('basketball play cards', () => {
+    it('renders venue and signed points without changing attribution or numeric score slots', () => {
+        const document = new JSDOM('').window.document;
+        const buildCard = new Function('document', 'uiState', 'basketballPlayDisplay', 'formatOverlayClock',
+            'rosterPlayerHref', 'setLinkedText', `
+                ${extractFunction(source, 'createTextElement')}
+                ${extractFunction(source, 'trackedPlayerHref')}
+                ${extractFunction(source, 'eventPresentation')}
+                ${extractFunction(source, 'updateEventCardPresentation')}
+                ${extractFunction(source, 'setEventText')}
+                ${extractFunction(source, 'renderEventCard')}
+                return renderEventCard;
+            `);
+        for (const game of [{ isHome: false, scoreOrientation: 'venue' }, { isHome: false, scoreOrientation: 'team-opponent' },
+            { isHome: true }, { isHome: null }, {}]) {
+            const uiState = {
+                teamId: 'fixture-team',
+                game: { game: { ...game, homeScore: 7, awayScore: 12, sport: ' ' },
+                    team: { sport: ' Basketball ' }, playerMap: new Map([['p0', {}]]) }
+            };
+            const render = buildCard(document, uiState, basketballPlayDisplay, formatOverlayClock, rosterPlayerHref,
+                (element, text, href) => setLinkedText(element, text, href, document));
+            for (const ownership of [{}, { isOpponent: true }, { isOpponent: true, opponentPlayerName: 'Fixture Rival' }]) {
+                const side = Boolean(ownership.isOpponent) !== (game.isHome === false) ? 'Away' : 'Home';
+                for (const [key, value, label] of [
+                    ['REB', 1, ''], ['PtS', -1, 'Undo -1'], ['pOiNtS', '-2', 'Undo -2'],
+                    ['pts', 1, '+1'], ['pts', '2', '+2'], ['pts', 3, '+3'],
+                    ...[0, '0', undefined, '', 'invalid', Infinity].map(value => ['pts', value, 'SCORE'])
+                ]) {
+                    const event = Object.freeze(normalizeOverlayEvent({
+                        id: 'fixture-event', type: 'stat', statKey: key, value, description: 'Fixture play',
+                        playerId: 'p0', playerNumber: '0', homeScore: 7, awayScore: 12,
+                        ...(ownership.isOpponent ? {} : { playerName: 'Fixture Player' }), ...ownership
+                    }));
+                    const card = render(event);
+                    expect(card.querySelector('.event-side-tag').textContent).toBe(side);
+                    expect(card.dataset.tone).toBe(side.toLowerCase() + (label ? '-score' : ''));
+                    expect(card.querySelector('.event-label')?.textContent || '').toBe(label);
+                    expect(card.querySelector('.event-description').textContent).toBe(event.description);
+                    expect(card.querySelector('.event-player a')?.getAttribute('href') ?? null).toBe(
+                        ownership.isOpponent ? null : 'player.html#teamId=fixture-team&playerId=p0'
+                    );
+                    if (!ownership.isOpponent) expect(card.querySelector('.event-player').textContent).toBe('#0 Fixture Player');
+                }
+            }
+
+            for (const event of [
+                { type: 'score_update', scoreSide: 'home' }, { type: 'score_update', scoreSide: 'away' },
+                { type: 'score_update' }, { type: 'clock_pause' }, { type: 'undo' }, { type: 'log_remove' },
+                { type: 'substitution', isOpponent: true }, { type: 'goal', isOpponent: true, statKey: 'goals' }
+            ]) {
+                const row = normalizeOverlayEvent(event);
+                const before = render(row).outerHTML;
+                expect(render(row).dataset.tone).toBe(row.tone);
+                const basketball = uiState.game.team.sport;
+                uiState.game.team.sport = 'soccer';
+                expect(render(row).outerHTML).toBe(before);
+                uiState.game.team.sport = basketball;
+            }
+        }
     });
 });
