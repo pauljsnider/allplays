@@ -27,11 +27,12 @@ const row = (date = '2026-01-01T00:00:00.000Z', title = 'Practice') => ({
   updateTime: Timestamp.fromMillis(1)
 });
 
-function setup(steps = {}, profile = valid) {
+function setup(steps = {}, profile = valid, roster = {}) {
+  const verifications = [];
   const stages = [], queries = [], profiles = { parent: profile, second: valid };
   async function read(stage, fallback) {
     stages.push(stage);
-    return Object.hasOwn(steps, stage) ? await steps[stage]() : fallback();
+    return Object.hasOwn(steps, stage) ? await steps[stage](fallback) : fallback();
   }
   function query(ops = []) {
     const result = { ops, get: async () => {
@@ -46,7 +47,7 @@ function setup(steps = {}, profile = valid) {
     return result;
   }
   const firestore = {
-    doc(path) { return { get: () => read(path, () => {
+    doc(path) { return { path, get: () => read(path, () => {
       const data = profiles[path.split('/')[1]];
       return { exists: data !== undefined, data: () => data };
     }) }; },
@@ -58,12 +59,21 @@ function setup(steps = {}, profile = valid) {
       assert.deepEqual(options, { readOnly: true });
       const result = await run({
         get: async q => ({ docs: await read(q.ops.at(-1)[1] === 1 ? 'numeric' : 'candidates', () => []) }),
-        getAll: (...args) => read(args.at(-1).fieldMask ? 'anchor' : 'hydrate', () => [])
+        getAll: (...args) => {
+          const { fieldMask } = args.pop();
+          const paths = args.map(ref => ref.path);
+          if (!paths[0]?.startsWith('users/')) return read(fieldMask ? 'anchor' : 'hydrate', () => []);
+          verifications.push({ paths, fieldMask });
+          return read('verify', () => paths.map(path => {
+            const data = path.startsWith('users/') ? profiles[path.split('/')[1]] : roster[path];
+            return { ref: { path }, exists: data !== undefined, data: () => data };
+          }));
+        }
       });
       return read('complete', () => result);
     }
   };
-  return { stages, queries, profiles, call: createListParentPracticeSessionsHandler({
+  return { stages, queries, profiles, roster, verifications, call: createListParentPracticeSessionsHandler({
     firestore, FirestoreTimestamp: Timestamp, HttpsError, documentId: () => '__name__'
   }) };
 }
@@ -231,5 +241,188 @@ test('T12: every reader failure is atomic and only deliberate validation has tha
     steps.exact = () => [row(undefined, 'Recovered')];
     assert.equal((await call(exact, context())).items[0].title, 'Recovered');
     assert.equal(stages.at(-1), 'users/parent');
+  }
+});
+
+const aliasProfile = { parentTeamIds: [teamId], parentPlayerKeys: ['team::player'],
+  parentOf: [{ teamId, childId: 'player' }] };
+
+test('legacy relationship returns the identical projection in all modes', async () => {
+  const roster = {
+    'teams/team': {},
+    'teams/team/players/player': {},
+    'teams/team/players/player/private/profile': { parents: [{ accountUserId: 'parent', status: 'accepted' }] }
+  };
+  for (const input of [list, { ...list, cursor: cursor() }, exact, { ...exact, eventId: 'missing' }]) {
+    const steps = { exact: () => input.eventId === 'event' ? [row()] : [] };
+    const legacy = setup(steps, aliasProfile, roster);
+    const canonical = setup(steps);
+    assert.deepEqual(await legacy.call(input, context()), await canonical.call(input, context()));
+    assert.equal(legacy.verifications.length, 2);
+    assert.equal(canonical.verifications.length, 0);
+  }
+});
+
+const teamPath = 'teams/team';
+const playerPath = teamPath + '/players/player';
+const privatePath = playerPath + '/private/profile';
+const liveRoster = () => ({
+  [teamPath]: { isPublic: true },
+  [playerPath]: { guardianUserId: 'parent' }
+});
+
+test('legacy access needs an exact indexed, active and uncontradicted roster relationship', async () => {
+  const alias = aliasProfile.parentOf[0];
+  for (const [profile, changes] of [
+    [{ ...aliasProfile, parentPlayerKeys: ['team::other'] }, {}],
+    [{ ...aliasProfile, parentTeamIds: [] }, {}],
+    [{ ...aliasProfile, parentOf: [{ ...alias, playerId: null }, alias] }, {}],
+    [{ ...aliasProfile, parentOf: [{ ...alias, playerId: 'other' }, { teamId, childId: 'different' }] }, {}],
+    [{ ...aliasProfile, parentOf: [link('other')] }, {}],
+    [{ ...aliasProfile, parentOf: [] }, {}],
+    [aliasProfile, { [teamPath]: undefined }],
+    [aliasProfile, { [teamPath]: { status: ' Disabled ' } }],
+    [aliasProfile, { [playerPath]: undefined }],
+    [aliasProfile, { [playerPath]: { guardianUserId: 'parent', archived: true } }],
+    [aliasProfile, { [playerPath]: { parentUserId: 'parent', status: 'inactive' } }],
+    [aliasProfile, { [playerPath]: { parents: [{ userId: 'parent', uid: 'other' }] } }],
+    [aliasProfile, { [playerPath]: {}, [privatePath]: { parents: [{ uid: 'parent', status: 'pending' }] } }],
+    ...[{ status: 'removed' }, { status: 'revoked' }, { revoked: true }, { removedAt: 0 },
+      { revokedAt: Timestamp.fromMillis(1) }].map(fields => [aliasProfile, {
+      [privatePath]: { parents: [{ parentUserId: 'parent', ...fields }] }
+    }])
+  ]) {
+    const { call, queries } = setup({}, profile, { ...liveRoster(), ...changes });
+    await rejects(call(exact, context()), 'permission-denied');
+    assert.deepEqual(queries, []);
+  }
+  for (const parentOf of [[alias, link()], [link(), alias], [link(), { ...alias, childId: 'other' }]]) {
+    const { call, verifications } = setup({}, { ...aliasProfile, parentOf }, liveRoster());
+    assert.equal((await call(exact, context())).teamId, teamId);
+    assert.deepEqual(verifications.map(({ paths }) => paths),
+      Array(2).fill(['users/parent', teamPath, playerPath, privatePath]));
+  }
+});
+
+test('snapshot proof uses masked, exact unique refs, batches and current profile only', async () => {
+  const aliases = Array.from({ length: 10 }, (_, i) => ({ teamId, childId: 'nonmatch-' + i }));
+  for (const reverse of [false, true]) {
+    const parentOf = [...aliases, aliasProfile.parentOf[0], aliasProfile.parentOf[0]];
+    if (reverse) parentOf.reverse();
+    const profile = { ...aliasProfile, parentOf, parentPlayerKeys: parentOf.map(l => teamId + '::' + l.childId) };
+    const { call, verifications } = setup({}, profile, liveRoster());
+    await call(exact, context());
+    assert.deepEqual(verifications.map(({ paths }) => paths.length), reverse ? [22, 4] : [22, 4, 4]);
+    for (const { paths, fieldMask } of verifications) {
+      assert.equal(new Set(paths).size, paths.length);
+      assert.deepEqual(fieldMask, ['parentTeamIds', 'parentOf', 'parentPlayerKeys', 'active', 'archived',
+        'status', 'parentUserId', 'guardianUserId', 'parents']);
+    }
+  }
+  const { call, queries } = setup({ 'users/parent': () => ({ exists: true, data: () => aliasProfile }) },
+    { ...aliasProfile, parentPlayerKeys: [] }, liveRoster());
+  await rejects(call(exact, context()), 'permission-denied');
+  assert.deepEqual(queries, []);
+});
+
+test('verification fails closed on incomplete, wrong-path, duplicate and undecodable SDK reads', async () => {
+  for (const failRead of [1, 2]) {
+    for (const corrupt of [() => { throw new Error('transport'); }, docs => docs.slice(1),
+      docs => docs.map(d => ({ ...d, ref: { path: 'unexpected' } })),
+      docs => docs.fill(docs[0], 1), docs => docs.map(d => ({ ...d, data: () => 'undecodable' }))]) {
+      let reads = 0;
+      const steps = { verify: fallback => {
+        const snapshots = fallback();
+        return ++reads === failRead ? corrupt(snapshots) : snapshots.reverse();
+      } };
+      const { call, queries } = setup(steps, aliasProfile, liveRoster());
+      await rejects(call(exact, context()), 'unavailable');
+      assert.equal(queries.length, failRead - 1);
+      assert.equal((await call(exact, context())).teamId, teamId);
+    }
+  }
+});
+
+test('held legacy success requires the same independently verified child after selection', async () => {
+  const changes = [
+    ({ profiles }) => { delete profiles.parent; },
+    ({ profiles }) => { profiles.parent = { parentTeamIds: [teamId] }; },
+    ({ profiles }) => { profiles.parent = { ...aliasProfile, parentOf: [link(teamId, 'other')] }; },
+    ({ profiles }) => { profiles.parent = { ...aliasProfile, parentTeamIds: [] }; },
+    ({ profiles }) => { profiles.parent = { ...aliasProfile, parentPlayerKeys: [] }; },
+    ({ roster }) => { roster[teamPath] = { archived: true }; },
+    ({ roster }) => { roster[playerPath] = { ...roster[playerPath], active: false }; },
+    ({ roster }) => { roster[playerPath] = {}; },
+    ({ roster }) => { roster[privatePath] = { parents: [{ uid: 'parent', revoked: true }] }; },
+    ({ profiles }) => { profiles.parent = { ...aliasProfile, parentOf: [link()] }; }
+  ];
+  for (const [input, stage, docs] of [[list, 'seed', []],
+    [{ ...list, cursor: cursor('text', 'old') }, 'candidates', [row()]],
+    [{ ...list, cursor: cursor('millis') }, 'candidates', []],
+    [exact, 'exact', [row()]], [{ ...exact, eventId: 'missing' }, 'exact', []]]) {
+    for (const [index, change] of changes.entries()) {
+      const started = Promise.withResolvers(), held = Promise.withResolvers();
+      const steps = { [stage]: () => { started.resolve(); return held.promise; },
+        anchor: () => [row()], hydrate: () => [row()] };
+      const fixture = setup(steps, aliasProfile, liveRoster());
+      const auth = context();
+      const old = fixture.call(input, auth);
+      await started.promise;
+      auth.auth.uid = 'second';
+      change(fixture);
+      const normalizes = index === changes.length - 1;
+      const checked = normalizes ? old : rejects(old, 'permission-denied');
+      delete steps[stage];
+      if (index % 2 === 0) held.resolve(docs);
+      assert.equal((await fixture.call(exact, auth)).teamId, teamId);
+      if (index % 2 === 1) held.resolve(docs);
+      await checked;
+      fixture.profiles.parent = aliasProfile;
+      delete fixture.roster[privatePath];
+      Object.assign(fixture.roster, liveRoster());
+      assert.equal((await fixture.call(exact, context())).teamId, teamId);
+    }
+  }
+});
+
+test('both removal writers are authoritative, including when an alias survives without its key', async () => {
+  const { buildUpdatedUserParentGrants } = require('../parent-link-removal-core.cjs');
+  const { buildRevokedParentAccess, buildRevokedPrivatePlayerAccess } = require('../household-access-core.cjs');
+  const canonical = link(teamId, 'sibling'), alias = aliasProfile.parentOf[0];
+  const rosterRemoval = (profile, playerId) => buildUpdatedUserParentGrants(profile, teamId, playerId);
+  const householdRemoval = (profile, playerId) => buildRevokedParentAccess(profile, { teamId, playerId });
+  for (const remove of [rosterRemoval, householdRemoval]) {
+    for (const first of ['player', 'sibling']) {
+      // Canonical sibling is deliberately first and independently confirmed.
+      const mixed = { ...aliasProfile, parentOf: [canonical, alias],
+        parentPlayerKeys: [...aliasProfile.parentPlayerKeys, 'team::sibling'] };
+      const waiting = Promise.withResolvers(), held = Promise.withResolvers();
+      const steps = { exact: () => { waiting.resolve(); return held.promise; } };
+      const oldContact = { parents: [{ userId: 'parent' }] };
+      const roster = { [teamPath]: {}, [playerPath]: {}, [privatePath]: oldContact,
+        [teamPath + '/players/sibling']: {}, [teamPath + '/players/sibling/private/profile']: oldContact };
+      const fixture = setup(steps, mixed, roster);
+      const pending = fixture.call(exact, context());
+      await waiting.promise;
+      fixture.profiles.parent = remove(mixed, first);
+      const removed = teamPath + '/players/' + first + '/private/profile';
+      fixture.roster[removed] = remove === householdRemoval ?
+        buildRevokedPrivatePlayerAccess(oldContact, 'parent') : { parents: [] };
+      assert.deepEqual(fixture.roster[removed].parents, []);
+      delete steps.exact;
+      const keptKey = first === 'player' ? 'team::sibling' : 'team::player';
+      const survivorWorks = first === 'player' || remove === rosterRemoval;
+      assert.equal(fixture.profiles.parent.parentPlayerKeys.includes(keptKey), survivorWorks);
+      if (survivorWorks) assert.equal((await fixture.call(exact, context())).teamId, teamId);
+      else await rejects(fixture.call(exact, context()), 'permission-denied');
+      const checked = first === 'player' ? pending : rejects(pending, 'permission-denied');
+      held.resolve([row()]);
+      await checked;
+      const last = first === 'player' ? 'sibling' : 'player';
+      // The household writer targets canonical rows and does not remove
+      // an alias by ID; use the actual roster writer for that last link.
+      fixture.profiles.parent = (last === 'player' ? rosterRemoval : remove)(fixture.profiles.parent, last);
+      await rejects(fixture.call(exact, context()), 'permission-denied');
+    }
   }
 });

@@ -27,29 +27,33 @@ async function withPracticeFixture(run) {
     const batch = db.batch();
     for (const [key, fields] of entries) {
       const ref = sessions(id).doc(key);
-      owned.add(ref);
-      batch.set(ref, fields);
+      batch.create(ref, fields);
     }
     await batch.commit();
+    for (const [key] of entries) owned.add(sessions(id).doc(key));
   };
-  const seedProfile = async (uid, data) => {
-    const ref = db.doc('users/' + uid);
+  const create = async (path, data) => {
+    const ref = db.doc(path);
+    await ref.create(data);
     owned.add(ref);
-    await ref.set(data);
     return ref;
   };
+  const seedProfile = (uid, data) => create('users/' + uid, data);
   const read = input => readPracticeTimePage({
     firestore: db, FirestoreTimestamp: Timestamp, documentId: FieldPath.documentId, HttpsError
   }, { teamId, ...input });
   try {
-    return await run({ db, teamId, sessions, seed, seedProfile, read, mixed: (input, firestore = db) =>
+    return await run({ db, teamId, sessions, seed, seedProfile, create, read, mixed: (input, firestore = db) =>
       readPracticePage({ firestore, FirestoreTimestamp: Timestamp, documentId: FieldPath.documentId, HttpsError },
         { teamId, ...input }) });
   } finally {
     try {
       const cleanup = db.batch();
       for (const ref of owned) cleanup.delete(ref);
-      if (owned.size) await cleanup.commit();
+      if (owned.size) {
+        await cleanup.commit();
+        assert((await db.getAll(...owned)).every(doc => !doc.exists), 'owned fixtures were not removed');
+      }
     } finally {
       try { await db.terminate(); } finally { await deleteApp(app); }
     }
@@ -371,7 +375,7 @@ test('T1a/T1b: replay installed timeline create, linked update and event upsert 
 
 // Last: the real index holds the default Firestore instance from this fixture.
 test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', () =>
-  withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile }) => {
+  withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile, create }) => {
     const { listParentPracticeSessions } = require('../index.js');
     const other = teamId + '-other';
     const context = (uid, provider = 'password') =>
@@ -379,10 +383,18 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     const [first, second, unrelated, inconsistent] = Array.from({ length: 4 }, () => randomUUID());
     const link = { teamId, playerId: 'player-a' };
     const profile = { parentTeamIds: [teamId], parentOf: [link] };
+    const legacyPlayer = { teamId, childId: 'player-b' };
+    const extras = Array.from({ length: 10 }, (_, i) => ({ teamId, childId: 'stale-' + i }));
+    const legacy = { role: 'coach', parentTeamIds: [teamId, other],
+      parentOf: [...extras, legacyPlayer, legacyPlayer, { teamId: other, playerId: 'player-c' }],
+      parentPlayerKeys: [...extras, legacyPlayer].map(link => teamId + '::' + link.childId) };
+    const team = await create('teams/' + teamId, { isPublic: false });
+    const player = await create(team.path + '/players/player-b', { active: true });
+    const privateProfile = await create(player.path + '/private/profile',
+      { parents: [{ uid: second, status: 'accepted' }] });
     const profiles = await Promise.all([
       seedProfile(first, profile),
-      seedProfile(second, { role: 'coach', parentTeamIds: [teamId, other],
-        parentOf: [{ teamId, playerId: 'player-b' }, { teamId: other, playerId: 'player-c' }] }),
+      seedProfile(second, legacy),
       seedProfile(unrelated, { parentTeamIds: [other], parentOf: [{ teamId: other, playerId: 'player-d' }] }),
       seedProfile(inconsistent, { ...profile, parentOf: [{ teamId, childId: 'player-e' }] })
     ]);
@@ -401,7 +413,7 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     ];
     await seed(teamId, rows);
     await seed(other, [['a', { eventId: 'duplicate', title: 'Other team' }]]);
-    const refs = [...profiles, ...rows.map(([id]) => sessions(teamId).doc(id)), sessions(other).doc('a')];
+    const refs = [team, player, privateProfile, ...profiles, ...rows.map(([id]) => sessions(teamId).doc(id)), sessions(other).doc('a')];
     const state = async () => (await db.getAll(...refs)).map(doc => [doc.data(), doc.updateTime]);
     const before = await state();
     const run = (input, uid = first) => listParentPracticeSessions.run(input, context(uid));
@@ -453,6 +465,17 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
       for (const uid of [unrelated, inconsistent]) await assert.rejects(run(input, uid), { code: 'permission-denied' });
     }
     assert.deepEqual(await state(), before);
+    await profiles[1].update({ parentOf: [...legacy.parentOf].reverse() });
+    assert.deepEqual(await run(req, second), pages[0]);
+    await privateProfile.update({ parents: [{ uid: second, status: 'revoked' }] });
+    await player.update({ parentUserId: second });
+    for (const input of [req, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
+    await privateProfile.delete();
+    assert.deepEqual(await run(req, second), pages[0]);
+    await team.update({ archived: true });
+    await assert.rejects(run(exact, second), { code: 'permission-denied' });
+    await team.update({ archived: false });
+    assert.deepEqual(await run(exact, second), await run(exact));
     const resume = { ...req, cursor: pages[0].nextCursor };
     await profiles[0].update({ parentOf: [] });
     for (const input of [resume, exact]) await assert.rejects(run(input), { code: 'permission-denied' });
