@@ -162,6 +162,10 @@ Legacy team creation publishes a per-owner, same-origin browser revision after t
 
 The read-only `listParentPracticeSessions` callable checks the original parent profile before session reads and again after projection. Its mixed-date pager has phase-specific cursors (an empty page can still advance); exact event lookups use the same parent-safe projection without a date cutoff.
 
+The dormant Classic tracking-attempt preview reads one bounded Admin transaction
+and rechecks grant versions and live Auth before replying. A confirmation binds
+one snapshot; it is not permission to discard anything or a reservation.
+
 ## 4) Reused Patterns
 
 Legacy Team and Edit Schedule lists share `js/schedule-map.js` for deciding when to offer directions. Keep its venue heuristic in parity with React’s `scheduleLogic.ts`; it affects link rendering, not which locations can be saved.

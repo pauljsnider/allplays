@@ -25,10 +25,20 @@ if (process.env.GCLOUD_PROJECT !== '${projectId}' || process.env.FIRESTORE_EMULA
     || process.env.FIREBASE_AUTH_EMULATOR_HOST !== '${host}:9499') throw new Error('Isolated scoring emulators required');
 const functions = require('firebase-functions/v1');
 const admin = require('firebase-admin');
-const { Firestore } = require('firebase-admin/firestore');
+const { Firestore, FieldPath } = require('firebase-admin/firestore');
 admin.initializeApp({ projectId: '${projectId}', credential: { getAccessToken: async () => ({ access_token: 'local-emulator-only', expires_in: 3600 }) } });
 const { registerGameScoringPlayers } = require(${JSON.stringify(join(root, 'functions/game-scoring-players-callable.cjs'))});
-exports.getGameScoringPlayers = registerGameScoringPlayers(functions.https, new Firestore({ projectId: '${projectId}' }));
+const firestore = new Firestore({ projectId: '${projectId}' });
+exports.getGameScoringPlayers = registerGameScoringPlayers(functions.https, firestore);
+const { createDiscardTrackingAttempt } = require(${JSON.stringify(join(root, 'functions/tracking-attempt-discard.cjs'))});
+const { createVerifiedEmailSensitiveActionGuard } = require(${JSON.stringify(join(root, 'functions/verified-email-policy.cjs'))});
+const HttpsError = functions.https.HttpsError;
+const preview = (enabled) => functions.https.onCall(createDiscardTrackingAttempt({
+  enabled, firestore, documentId: () => FieldPath.documentId(), getAuth: () => admin.auth(),
+  HttpsError, assertSensitiveEmailVerified: createVerifiedEmailSensitiveActionGuard({ firestore, HttpsError })
+}));
+exports.discardTrackingAttempt = preview(true);
+exports.dormantDiscardTrackingAttempt = preview(false);
 `);
   writeFileSync(join(dir, 'firebase.json'), JSON.stringify({
     functions: { source: '.', ignore: ['node_modules', 'firebase.json'] },
@@ -38,7 +48,8 @@ exports.getGameScoringPlayers = registerGameScoringPlayers(functions.https, new 
     CI: 'true', GCLOUD_PROJECT: projectId, FIREBASE_CLI_DISABLE_TELEMETRY: '1' };
   const result = spawnSync(join(root, 'node_modules/.bin/firebase'), [
     'emulators:exec', '--config', join(dir, 'firebase.json'), '--project', projectId,
-    '--only', 'auth,firestore,functions', `node --test ${JSON.stringify(join(root, 'functions/test/game-scoring-players.emulator.cjs'))}`
+    '--only', 'auth,firestore,functions', `node --test --test-concurrency=1 ${['game-scoring-players', 'tracking-attempt-discard']
+      .map((name) => JSON.stringify(join(root, 'functions/test', name + '.emulator.cjs'))).join(' ')}`
   ], { cwd: dir, stdio: 'inherit', env });
   process.exitCode = result.status ?? 1;
 } finally {
