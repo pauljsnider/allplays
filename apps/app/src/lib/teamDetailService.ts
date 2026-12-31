@@ -1,3 +1,4 @@
+import { PLAYER_STAT_CONFIG_ERROR, validatePlayerStatConfig } from './adapters/legacyStatConfig';
 import { getTeamBannerUrl } from './adapters/legacyTeamBanner';
 import { readParentPlayer, readParentTeam, readParentRoster } from './adapters/parentAccessDb';
 import {
@@ -118,7 +119,8 @@ import {
   playerListsParent,
   withParentAccessRetry
 } from './parentAccessScope';
-import { listNativeFirestoreCollectionPages } from './nativeFirestoreListPager';
+import { listNativeFirestoreCollectionPages, nativeFirestoreListDefaultPageSize } from './nativeFirestoreListPager';
+import { trackerId, trackerRestPage, trackerRestRow } from './scheduleTrackerInventory';
 import { normalizeOptionalHttpUrl, parseTeamLivestreamInput } from './teamLinks';
 import { normalizePracticeTitle, type ParentScheduleEvent } from './scheduleLogic';
 import type { AuthUser } from './types';
@@ -275,6 +277,7 @@ export type TeamDetailEvent = {
 };
 
 export type TeamDetailStatTrackerConfig = {
+  invalidSource?: boolean;
   id: string;
   name: string;
   baseType: string;
@@ -608,6 +611,14 @@ function requireCurrentTeamSession(session: WebAuthSession) {
 
 type FirestoreDocument = Record<string, any> & { id: string };
 
+// Replacing a token retires even reads that reused the previous snapshot.
+const configGenerations = new Map<string, symbol>();
+function configGeneration(teamId: string) {
+  const key = cleanString(teamId);
+  if (!configGenerations.has(key)) configGenerations.set(key, Symbol());
+  return configGenerations.get(key)!;
+}
+
 const teamDetailBaseSnapshotCache = new Map<string, TeamDetailBaseSnapshot>();
 const teamDetailInsightsCache = new Map<string, { user: AuthUser | null; session: WebAuthSession | null; request: Promise<TeamDetailInsightsPayload> }>();
 const privilegedTeamPlayersCache = new Map<string, Promise<any[]>>();
@@ -625,6 +636,7 @@ type RelevantTeamMembersCacheEntry = {
 const relevantTeamMembersCache = new Map<string, RelevantTeamMembersCacheEntry>();
 
 export function __resetTeamDetailBaseSnapshotCacheForTests() {
+  configGenerations.clear();
   teamDetailBaseSnapshotCache.clear();
   teamDetailInsightsCache.clear();
   privilegedTeamPlayersCache.clear();
@@ -697,12 +709,13 @@ function cacheTeamDetailBaseSnapshot(snapshot: TeamDetailBaseSnapshot) {
 
 async function loadTeamDetailBaseSnapshot(
   teamId: string,
-  options: { includeGamesAndConfigs?: boolean; user?: AuthUser | null; refreshTeam?: boolean } = {}
+  options: { savedConfigId?: string; includeGamesAndConfigs?: boolean; user?: AuthUser | null; refreshTeam?: boolean } = {}
 ): Promise<TeamDetailBaseSnapshot & { accessUser: AuthUser | null; recoverySession?: WebAuthSession }> {
   const normalizedTeamId = cleanString(teamId);
+  const generation = configGeneration(normalizedTeamId);
   const includeGamesAndConfigs = options.includeGamesAndConfigs !== false;
   const cachedSnapshot = teamDetailBaseSnapshotCache.get(normalizedTeamId);
-  if (!options.refreshTeam && !options.user?.uid && cachedSnapshot?.team && (!includeGamesAndConfigs || (cachedSnapshot.gamesLoaded && cachedSnapshot.configsLoaded))) {
+  if (!options.savedConfigId && !options.refreshTeam && !options.user?.uid && cachedSnapshot?.team && (!includeGamesAndConfigs || (cachedSnapshot.gamesLoaded && cachedSnapshot.configsLoaded))) {
     return { ...cachedSnapshot, accessUser: null };
   }
 
@@ -714,9 +727,9 @@ async function loadTeamDetailBaseSnapshot(
         : loadTeamGames(normalizedTeamId)
       : Promise.resolve(cachedSnapshot?.games || []),
     includeGamesAndConfigs
-      ? cachedSnapshot?.configsLoaded
+      ? cachedSnapshot?.configsLoaded && !options.savedConfigId
         ? Promise.resolve(cachedSnapshot.configs)
-        : loadTeamConfigs(normalizedTeamId)
+        : loadTeamConfigs(normalizedTeamId, options.savedConfigId)
       : Promise.resolve(cachedSnapshot?.configs || [])
   ]);
 
@@ -732,7 +745,16 @@ async function loadTeamDetailBaseSnapshot(
   // This team-only cache cannot hold scoped, private or recovered data.
   if (recoverySession) requireCurrentTeamSession(recoverySession);
   if (!linkedPlayersOnly && !recoverySession && team && (isNativeRuntime() || team.isPublic !== false)) {
-    cacheTeamDetailBaseSnapshot(snapshot);
+    const current = teamDetailBaseSnapshotCache.get(normalizedTeamId);
+    if (configGenerations.get(normalizedTeamId) !== generation) {
+      // A newer save, verified list or cache reset owns this team's snapshot.
+      if (options.savedConfigId) throw new Error('Settings refresh superseded.');
+    } else if (!includeGamesAndConfigs) {
+      cacheTeamDetailBaseSnapshot({ ...snapshot, configs: current?.configs ?? [], configsLoaded: !!current?.configsLoaded });
+    } else {
+      if (options.savedConfigId) configGenerations.set(normalizedTeamId, Symbol());
+      cacheTeamDetailBaseSnapshot(snapshot);
+    }
   }
   // Caller-specific access must never enter the shared team cache.
   return { ...snapshot, accessUser, recoverySession };
@@ -761,7 +783,7 @@ async function getNativeHeaders(requestUrl: string, forceRefresh = false, sessio
   );
 }
 
-async function nativeFirestoreRequest(path: string, init: RequestInit = {}, session?: WebAuthSession) {
+async function nativeFirestoreRequest(path: string, init: RequestInit = {}, session?: WebAuthSession, strictJson = false) {
   const url = `${getFirestoreBaseUrl()}${path}`;
   const runRequest = async () => {
     const method = String(init.method || 'GET').toUpperCase();
@@ -785,7 +807,7 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}, sess
     if (response.status === 401) {
       response = await execute(true);
     }
-    const payload = session && response.ok ? await response.json() : await response.json().catch(() => ({}));
+    const payload = (session || strictJson) && response.ok ? await response.json() : await response.json().catch(() => ({}));
     if (session) requireCurrentTeamSession(session);
     if (!response.ok) {
       const error = new Error(payload?.error?.message || `Firestore request failed (${response.status}).`) as Error & { status?: number };
@@ -880,12 +902,7 @@ async function nativeCreateDocument(path: string, data: Record<string, unknown>)
     acc[key] = encodeFirestoreValue(data[key]);
     return acc;
   }, {});
-  return decodeFirestoreDocument(
-    await nativeFirestoreRequest(`/${path}`, {
-      method: 'POST',
-      body: JSON.stringify({ fields })
-    })
-  );
+  return nativeFirestoreRequest(`/${path}`, { method: 'POST', body: JSON.stringify({ fields }) });
 }
 
 async function nativeRunQuery(collectionId: string, fieldPath: string, op: 'EQUAL' | 'ARRAY_CONTAINS', value: string) {
@@ -1148,7 +1165,53 @@ async function loadTeamGames(teamId: string) {
   );
 }
 
-async function loadTeamConfigs(teamId: string) {
+function configDocumentId(teamId: string, document: any) {
+  const prefix = `projects/${getProjectId()}/databases/(default)/documents/teams/${teamId}/statTrackerConfigs/`;
+  const id = typeof document?.name === 'string' && document.name.startsWith(prefix) ? document.name.slice(prefix.length) : '';
+  return trackerId(id) ? id : '';
+}
+
+// Acknowledgement reads must establish completeness before winning the read hedge.
+async function loadSavedConfigs(teamId: string, savedId: string) {
+  const unavailable = new Error('Unable to refresh stat configurations.');
+  function verified(rows: { id: string; data: unknown }[]) {
+    const ids = new Set(rows.map((row) => row.id));
+    if (!ids.has(savedId) || ids.size !== rows.length) throw unavailable;
+    return rows.map(({ id, data }) => {
+      if (!trackerId(id) || !data || typeof data !== 'object' || Array.isArray(data)) throw unavailable;
+      const valid = validatePlayerStatConfig(data);
+      return normalizeStatTrackerConfig({ ...data, id, ...(!valid && { invalidSource: true, statDefinitions: [] }) });
+    });
+  }
+  return readWithNativeFallback(
+    `saved team configs ${teamId}`,
+    async () => {
+      const snapshot = await getDocs(query(collection(db, `teams/${teamId}/statTrackerConfigs`)));
+      if (snapshot.metadata?.fromCache !== false || snapshot.metadata?.hasPendingWrites !== false) throw unavailable;
+      return verified(snapshot.docs.map((doc: any) => ({ id: doc.id, data: doc.data() })));
+    },
+    async () => {
+      const root = `projects/${getProjectId()}/databases/(default)/documents/`;
+      const parent = `teams/${teamId}/statTrackerConfigs`;
+      const seen = new Set<string>();
+      const rows = await listNativeFirestoreCollectionPages(`teams/${encodeURIComponent(teamId)}/statTrackerConfigs`, async (path) => {
+        const raw = await nativeFirestoreRequest(path, { cache: 'no-store' }, undefined, true);
+        const page = trackerRestPage(raw, nativeFirestoreListDefaultPageSize);
+        const documents = page.documents.map((doc) => {
+          const row = trackerRestRow(doc, root, parent);
+          if (seen.has(row.id)) throw unavailable;
+          seen.add(row.id);
+          return row;
+        });
+        return { ...page, documents };
+      });
+      return verified(rows);
+    }
+  );
+}
+
+async function loadTeamConfigs(teamId: string, savedConfigId?: string) {
+  if (savedConfigId) return loadSavedConfigs(teamId, savedConfigId);
   return readWithNativeFallback(
     `team configs ${teamId}`,
     () => Promise.resolve(getConfigs(teamId)),
@@ -2270,7 +2333,8 @@ export async function createStatTrackerConfigForApp(teamId: string, user: AuthUs
     throw new Error('You do not have permission to edit this team.');
   }
 
-  const normalizedConfig = normalizeStatTrackerConfig(input || {});
+  if (!validatePlayerStatConfig(input)) throw new Error(PLAYER_STAT_CONFIG_ERROR);
+  const normalizedConfig = normalizeStatTrackerConfig(input);
   normalizedConfig.createdAt = new Date();
 
   const label = `create stat tracker config ${normalizedTeamId}`;
@@ -2286,10 +2350,12 @@ export async function createStatTrackerConfigForApp(teamId: string, user: AuthUs
       created = { id: await createPromise };
     } else {
       logger.warn('Falling back to REST.', { label, error });
-      created = await nativeCreateDocument(`teams/${encodeURIComponent(normalizedTeamId)}/statTrackerConfigs`, normalizedConfig);
+      const document = await nativeCreateDocument(`teams/${encodeURIComponent(normalizedTeamId)}/statTrackerConfigs`, normalizedConfig);
+      created = { id: configDocumentId(normalizedTeamId, document) };
     }
   }
 
+  configGenerations.set(normalizedTeamId, Symbol());
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
   return cleanString((created as any)?.id);
 }
@@ -2310,7 +2376,8 @@ export async function updateStatTrackerConfigForApp(
     throw new Error('You do not have permission to edit this team.');
   }
 
-  const normalizedConfig = normalizeStatTrackerConfig(input || {});
+  if (!validatePlayerStatConfig(input)) throw new Error(PLAYER_STAT_CONFIG_ERROR);
+  const normalizedConfig = normalizeStatTrackerConfig(input);
   normalizedConfig.updatedAt = new Date();
 
   await writeWithNativeFallback(
@@ -2323,6 +2390,7 @@ export async function updateStatTrackerConfigForApp(
       )
   );
 
+  configGenerations.set(normalizedTeamId, Symbol());
   invalidateTeamDetailBaseSnapshotCache(normalizedTeamId);
 }
 
@@ -2524,6 +2592,7 @@ function resolveTeamDetailSeasonStatConfig({
 }
 
 async function resolveTeamDetailSeasonStatConfigWithFreshRetry({
+  generation,
   teamId,
   games,
   configs
@@ -2531,6 +2600,7 @@ async function resolveTeamDetailSeasonStatConfigWithFreshRetry({
   teamId: string;
   games: Record<string, any>[];
   configs: Record<string, any>[];
+  generation: symbol;
 }) {
   const initialResolution = resolveTeamDetailSeasonStatConfig({ teamId, games, configs });
   const hasDiamond = games.some((game) => isDiamondV2Game(game));
@@ -2549,7 +2619,7 @@ async function resolveTeamDetailSeasonStatConfigWithFreshRetry({
     configs: freshConfigs
   });
   const cachedSnapshot = teamDetailBaseSnapshotCache.get(cleanString(teamId));
-  if (cachedSnapshot) {
+  if (cachedSnapshot && generation === configGenerations.get(cleanString(teamId))) {
     cacheTeamDetailBaseSnapshot(
       freshResolution
         ? { ...cachedSnapshot, configs: freshConfigs, configsLoaded: true }
@@ -3278,8 +3348,9 @@ function buildCoverageAwareRosterStatisticsTable({
 export async function loadParentTeamDetail(
   teamId: string,
   user: AuthUser | null,
-  options: { includeDeferredData?: boolean } = {}
+  options: { includeDeferredData?: boolean; savedConfigId?: string } = {}
 ): Promise<TeamDetailModel> {
+  const generation = configGeneration(teamId);
   const includeDeferredData = options.includeDeferredData === true;
   const {
     team: loadedTeam,
@@ -3288,7 +3359,7 @@ export async function loadParentTeamDetail(
     configs,
     accessUser,
     recoverySession
-  } = await loadTeamDetailBaseSnapshot(teamId, { includeGamesAndConfigs: true, user });
+  } = await loadTeamDetailBaseSnapshot(teamId, { includeGamesAndConfigs: true, user, savedConfigId: options.savedConfigId });
   const team = recoverySession ? loadedTeam : await recoverAuthoritativeManagedTeam(teamId, user, loadedTeam);
 
   if (!team) throw new Error('Team not found.');
@@ -3301,6 +3372,7 @@ export async function loadParentTeamDetail(
   const completedGames = (Array.isArray(games) ? games : []).filter(isCompletedGame);
   const completedGameIds = completedGames.map((game: any) => cleanString(game.id || game.gameId)).filter(Boolean);
   const seasonStatConfigRead = await resolveTeamDetailSeasonStatConfigWithFreshRetry({
+    generation,
     teamId,
     games: completedGames,
     configs
@@ -3465,6 +3537,7 @@ export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): P
   if (cached && cached.user === user && cached.session === session) return cached.request;
 
   const request = (async () => {
+    const generation = configGeneration(normalizedTeamId);
     const { team, players, games, configs, accessUser, recoverySession } = await loadTeamDetailBaseSnapshot(normalizedTeamId, { user });
 
     if (!team) throw new Error('Team not found.');
@@ -3490,6 +3563,7 @@ export function loadTeamDetailInsights(teamId: string, user: AuthUser | null): P
     });
     const completedGamesHaveDiamond = completedGames.some((game) => isDiamondV2Game(game));
     const aggregateStatConfigRead = await resolveTeamDetailSeasonStatConfigWithFreshRetry({
+      generation,
       teamId: normalizedTeamId,
       games: completedGames,
       configs
@@ -4436,11 +4510,12 @@ function buildTeamStatTrackerConfigs(configs: any[], games: any[]) {
 }
 
 function normalizeTeamStatTrackerConfig(config: any): TeamDetailStatTrackerConfig {
+  const invalidSource = config?.invalidSource === true || !validatePlayerStatConfig(config);
   const rawColumns = extractStatColumnNames(config?.columns);
   const normalized = normalizeStatTrackerConfig({
     ...config,
     columns: rawColumns,
-    statDefinitions: Array.isArray(config?.statDefinitions) ? config.statDefinitions : []
+    statDefinitions: invalidSource ? [] : config.statDefinitions ?? []
   });
   const columnNames = dedupeStrings(
     normalized.columns.length
@@ -4452,6 +4527,7 @@ function normalizeTeamStatTrackerConfig(config: any): TeamDetailStatTrackerConfi
   const baseType = cleanString(config?.baseType) || 'Custom';
 
   return {
+    ...(invalidSource && { invalidSource }),
     id: cleanString(config?.id || config?.configId),
     name: cleanString(config?.name) || `${baseType} config`,
     baseType,

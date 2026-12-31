@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { appSettings } from '../integration/stat-config-loopback.js';
+import settings from '../fixtures/player-stat-visibility.json';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildPrivateAiLaunchPrompt } from '../../apps/app/src/lib/privateAiLaunch.ts';
 
@@ -107,6 +109,8 @@ const scheduleMocks = vi.hoisted(() => ({
 }));
 
 const teamMocks = vi.hoisted(() => ({
+    createStatTrackerConfigForApp: vi.fn(),
+    updateStatTrackerConfigForApp: vi.fn(),
     applyRosterImportPlanForApp: vi.fn(),
     createRosterParentInviteForApp: vi.fn(),
     loadParentTeamDetail: vi.fn(),
@@ -7877,4 +7881,39 @@ describe('resource packet AI confirmation boundary', () => {
         expect(result.data).toMatchObject({ externalVideoContentAvailable: false, evidenceMeaning: expect.stringContaining('not proof of watching') });
         expect(resourcePacketMocks.resourcePacketCommand).not.toHaveBeenCalled();
     });
+});
+
+describe('confirmed stat settings', () => {
+    for (const nested of [true, false]) for (const update of [true, false]) {
+        it(`checks and forwards ${nested ? 'nested' : 'direct'} ${update ? 'updates' : 'creates'}`, async () => {
+            const team = { ownerId: authUser.uid };
+            const write = vi.fn(async () => 'saved');
+            const service = appSettings({ team, createConfig: write, updateConfig: write });
+            teamMocks.createStatTrackerConfigForApp.mockImplementation(service.create);
+            teamMocks.updateStatTrackerConfigForApp.mockImplementation(service.update);
+            const route = { teamId: 'team-1', ...(update && { configId: 'saved' }) };
+            const confirm = config => executeConfirmedToolForTest(authUser, {
+                name: 'save_stat_configuration', args: { ...route, ...nested ? { config } : config }
+            });
+            for (const { valid, config } of [...Object.values(settings),
+                { valid: false, config: { statDefinitions: settings.conflict.config.statDefinitions.slice().reverse() } },
+                ...[null, {}, [null], [{ id: 1 }], [{ id: 'A', formula: 3 }], [{ id: 'A', visibility: 'other' }]]
+                    .map(statDefinitions => ({ valid: false, config: { statDefinitions } }))]) {
+                write.mockClear();
+                const result = await confirm({ name: 'Training', columns: ['PTS'], ...config });
+                expect(result).toMatchObject(valid ? { ok: true } : { ok: false, error: 'Check the stat configuration before saving.' });
+                expect(write).toHaveBeenCalledTimes(valid ? 1 : 0);
+                if (valid) {
+                    const data = write.mock.calls[0].at(-1);
+                    expect(Object.keys(data).sort()).toEqual([
+                        'name', 'columns', 'statDefinitions', update ? 'updatedAt' : 'createdAt',
+                        ...nested ? [] : Object.keys(route), ...config.baseType ? ['baseType'] : []
+                    ].sort());
+                }
+            }
+            team.ownerId = 'other';
+            await expect(confirm(settings.create.config)).resolves.toMatchObject({ ok: false, error: expect.stringContaining('permission') });
+            expect(write).not.toHaveBeenCalled();
+        });
+    }
 });
