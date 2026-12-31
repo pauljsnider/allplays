@@ -286,29 +286,30 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
         }
     }, 45_000);
 
+    async function held(write, check) {
+        const state = hold = { started: deferred(), release: deferred() };
+        const pending = write();
+        pending.catch(() => {});
+        let timer;
+        try {
+            await Promise.race([state.started.promise, new Promise((_, reject) => {
+                timer = setTimeout(() => reject(Error('Expected SDK write to reach the hold gate')), 6000);
+            })]);
+            expect(hold).toBe(state);
+            await check();
+        } finally {
+            clearTimeout(timer);
+            hold = null;
+            state.release.resolve();
+            await pending;
+        }
+    }
+
     it('holds a real SDK write without blocking sibling readers and rejects a pending-delete overlay', async () => {
         await login('owner');
         await make(owner('b'), finishRow('owner','b'));
         expect((await store.doc(owner('a')).get()).exists).toBe(false);
         ownedPaths.push(owner('a'));
-        async function held(write, check) {
-            const state = hold = { started: deferred(), release: deferred() };
-            const pending = write();
-            pending.catch(() => {});
-            let timer;
-            try {
-                await Promise.race([state.started.promise, new Promise((_, reject) => {
-                    timer = setTimeout(() => reject(Error('Expected SDK write to reach the hold gate')), 6000);
-                })]);
-                expect(hold).toBe(state);
-                await check();
-            } finally {
-                clearTimeout(timer);
-                hold = null;
-                state.release.resolve();
-                await pending;
-            }
-        }
         await held(() => sdk.setDoc(sdk.doc(binding.db, owner('a')), finishRow('owner','a')), async () => {
             expect((await status('sdk','b')).rows[0].path).toBe(owner('b'));
             expect((await status('sdk','c')).rows).toEqual([]);
@@ -326,6 +327,24 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
             field: { fieldPath: '__name__' }, op: 'EQUAL',
             value: { referenceValue: 'projects/demo-allplays/databases/(default)/documents/' + owner('a') }
         });
+    }, 25_000);
+
+    it('restores exact completion evidence after a held SDK delete is denied', async () => {
+        // This parent can query the team but has no player grant to delete the row.
+        await login('parent');
+        const path = completions + '/' + uid('parent') + '__a';
+        const before = await status('sdk', 'a');
+        expect(before.rows.map(row => row.path)).toEqual([path]);
+        const stored = await store.doc(path).get();
+        await held(
+            () => expect(sdk.deleteDoc(sdk.doc(binding.db, path))).rejects.toHaveProperty('code', 'permission-denied'),
+            async () => {
+                await expect(status('sdk', 'a')).rejects.toThrow(unavailable);
+                expect((await store.doc(path).get()).data()).toEqual(stored.data());
+            }
+        );
+        expect(await status('sdk', 'a')).toEqual(before);
+        expect((await store.doc(path).get()).updateTime.isEqual(stored.updateTime)).toBe(true);
     }, 25_000);
 
     it('checks real multipage responses, refuses partial results, then allows a fresh exact read', async () => {
