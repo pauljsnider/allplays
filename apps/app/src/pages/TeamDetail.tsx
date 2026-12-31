@@ -46,6 +46,7 @@ import { PREMIUM_FEATURES, PREMIUM_SCOPES } from '../lib/premiumAccessService';
 import { usePremiumFeatureAccess } from '../lib/usePremiumFeatureAccess';
 import { useRefreshOnResume } from '../lib/useRefreshOnResume';
 import { loadInsightsTab } from './team-detail/insightsTabLoader';
+import type { ConfigRefresh } from './team-detail/MoreTab';
 import { loadMoreTab } from './team-detail/moreTabLoader';
 import { getLoadedRosterTab, loadRosterTab } from './team-detail/rosterTabLoader';
 import TeamVideos from './team-detail/TeamVideos';
@@ -459,11 +460,14 @@ function TeamDetailSession({ auth }: { auth: AuthState }) {
     let cancelled = false;
     async function loadDeferredTeamCollections() {
       if (!teamId || !hasTeamModel || detailCollectionsLoaded || detailCollectionsLoadingRef.current || detailCollectionsError || activeTab !== 'more') return;
+      const context = refreshContextRef.current;
+      const request = ++refreshRequestRef.current;
+      const current = () => !cancelled && context === refreshContextRef.current && request >= (context?.lastApplied ?? 0);
       setDetailCollectionsLoading(true);
       setDetailCollectionsError('');
       try {
         const nextModel = await loadParentTeamDetail(teamId, authUserRef.current, { includeDeferredData: false });
-        if (!cancelled) {
+        if (current()) {
           setModel((currentModel) => currentModel ? {
             ...nextModel,
             leaderboards: currentModel.leaderboards,
@@ -475,7 +479,7 @@ function TeamDetailSession({ auth }: { auth: AuthState }) {
           setDetailCollectionsLoaded(true);
         }
       } catch (loadError: any) {
-        if (!cancelled) {
+        if (current()) {
           setDetailCollectionsError(loadError?.message || 'Unable to load team schedule and settings.');
         }
       } finally {
@@ -632,13 +636,17 @@ function TeamDetailSession({ auth }: { auth: AuthState }) {
     return scheduleTeamTabScrollPositionReset();
   }, [teamId, activeTab]);
 
-  async function refreshTeamDetail() {
+  async function refreshTeamDetail(save?: ConfigRefresh) {
     const context = refreshContextRef.current;
-    if (!teamId || !context || context.reloadVersion !== reloadVersion) return;
+    if (!teamId || !context || context.reloadVersion !== reloadVersion) return save?.retire();
     const request = ++refreshRequestRef.current;
+    function canPublish() {
+      return context && refreshContextRef.current === context && request >= context.lastApplied && (!save || save.current());
+    }
     const nextModel = detailCollectionsLoaded || activeTab === 'more'
-      ? await loadParentTeamDetail(teamId, auth.user, { includeDeferredData: false })
+      ? await loadParentTeamDetail(teamId, auth.user, { includeDeferredData: false, ...(save && { savedConfigId: save.savedConfigId }) })
       : await loadParentTeamDetailBootstrap(teamId, auth.user, { includeOverviewSchedule: false });
+    if (!canPublish()) return save?.retire();
     const mergedModel = {
       ...nextModel,
       leaderboards: model?.leaderboards || nextModel.leaderboards,
@@ -652,7 +660,7 @@ function TeamDetailSession({ auth }: { auth: AuthState }) {
       ? await loadTeamStaffPermissions(teamId, auth.user)
       : mergedModel.staffPermissions;
     // An earlier read must not roll back a refresh that has already applied.
-    if (refreshContextRef.current !== context || request < context.lastApplied) return;
+    if (!canPublish()) return save?.retire();
     context.lastApplied = request;
     setModel({ ...mergedModel, staffPermissions });
     setStaffPermissionsError('');
@@ -842,7 +850,7 @@ function TeamDetailSession({ auth }: { auth: AuthState }) {
         }} /> : (
           <ErrorBoundary name="team-detail-more" onRetry={() => setMoreTabRetryVersion((current) => current + 1)}>
             <Suspense fallback={<div className="app-card p-4 text-sm font-semibold text-gray-500" role="status" aria-label="Loading more" aria-live="polite">Loading more…</div>}>
-              <LazyMoreTab model={model} auth={auth} staffPermissionsLoading={staffPermissionsLoading} staffPermissionsError={staffPermissionsError} sponsorsLoading={sponsorsLoading} sponsorsError={sponsorsError} onTeamDetailRefresh={refreshTeamDetail} />
+              <LazyMoreTab reloadVersion={reloadVersion} model={model} auth={auth} staffPermissionsLoading={staffPermissionsLoading} staffPermissionsError={staffPermissionsError} sponsorsLoading={sponsorsLoading} sponsorsError={sponsorsError} onTeamDetailRefresh={refreshTeamDetail} />
             </Suspense>
           </ErrorBoundary>
         )

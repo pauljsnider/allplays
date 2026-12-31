@@ -54,3 +54,12 @@ test('tracking-attempt export is a dormant v1 callable in the actual discovery s
     [service.getUser, store.runTransaction, store.getAll] = original;
   }
 });
+
+test('season options and both athlete profile saves are discovered as non-retry callables', () => {
+  for (const name of ['getAthleteSeasonOptions', 'saveParentAthleteProfile', 'saveAthleteProfileProjection']) {
+    const endpoint = deployed[name].__endpoint;
+    assert.ok(endpoint.callableTrigger, name);
+    assert.equal(endpoint.eventTrigger, undefined, name);
+    assert.equal(deployed[name].__trigger?.failurePolicy, undefined, name);
+  }
+});

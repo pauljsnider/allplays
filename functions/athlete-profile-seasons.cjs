@@ -1,0 +1,241 @@
+'use strict';
+
+const { isDeepStrictEqual: equal } = require('node:util');
+const { hasRulesManagerGrant } = require('./delegated-team-context-core.cjs');
+const { hasRestrictedRosterFieldValues } = require('./player-share-preview-core.cjs');
+
+const ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION = 1;
+
+const map = value => !!value && Object.getPrototypeOf(value) === Object.prototype;
+const exact = (value, ...keys) => map(value) && Object.keys(value).length === keys.length &&
+  keys.every(key => Object.hasOwn(value, key));
+const segment = value => typeof value === 'string' && !!value && Buffer.byteLength(value) <= 1500 &&
+  !value.includes('/') && value !== '.' && value !== '..' && !/^__.*__$/s.test(value);
+const tuple = ({ teamId, playerId }) => ({ teamId, playerId });
+const pair = row => map(row) && Object.hasOwn(row, 'teamId') && Object.hasOwn(row, 'playerId') &&
+  segment(row.teamId) && segment(row.playerId);
+const key = row => JSON.stringify([row.teamId, row.playerId]);
+// Rules membership matches list values or map keys, including a false map value.
+const indexIncludes = (index, value) => Array.isArray(index) ? index.includes(value) :
+  map(index) && Object.hasOwn(index, value);
+
+async function enabledUid(auth, context, HttpsError) {
+  const uid = context?.auth?.uid;
+  if (!segment(uid)) throw new HttpsError('unauthenticated', 'Sign in to continue.');
+  let user;
+  try {
+    user = await auth.getUser(uid);
+  } catch (error) {
+    if (error?.code !== 'auth/user-not-found') {
+      throw new HttpsError('unavailable', 'The signed-in account could not be verified.');
+    }
+  }
+  if (user?.uid !== uid) throw new HttpsError('unauthenticated', 'The signed-in account no longer exists.');
+  if (user.disabled === true) throw new HttpsError('permission-denied', 'This account is disabled.');
+  return uid;
+}
+
+function noStore(context) {
+  const response = context?.rawRequest?.res;
+  const set = response?.setHeader || response?.set;
+  set?.call(response, 'Cache-Control', 'private, no-store, max-age=0');
+}
+
+// Read successful absences separately from incomplete/failed reads.
+function readData(snapshot) {
+  if (snapshot?.exists === false) return null;
+  const data = snapshot?.exists === true ? snapshot.data() : null;
+  if (!map(data)) throw new Error('Incomplete profile read');
+  return data;
+}
+
+const saved = profile => !!profile && (Object.hasOwn(profile, 'athlete') ||
+  Array.isArray(profile.seasons) || profile.profileProjectionSchemaVersion === ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION);
+
+function rowPair(row) {
+  if (!map(row)) return null;
+  if (pair(row)) {
+    return !Object.hasOwn(row, 'seasonKey') || row.seasonKey === row.teamId + '::' + row.playerId ? tuple(row) : null;
+  }
+  if (typeof row.seasonKey !== 'string' || Buffer.byteLength(row.seasonKey) > 3002) return null;
+  let resolved = null;
+  for (let i = row.seasonKey.indexOf('::'); i >= 0; i = row.seasonKey.indexOf('::', i + 1)) {
+    const teamId = row.seasonKey.slice(0, i), playerId = row.seasonKey.slice(i + 2);
+    if (!segment(teamId) || !segment(playerId) ||
+        (Object.hasOwn(row, 'teamId') && row.teamId !== teamId) ||
+        (Object.hasOwn(row, 'playerId') && row.playerId !== playerId)) continue;
+    if (resolved) return null;
+    resolved = { teamId, playerId };
+  }
+  return resolved;
+}
+
+function retainedRows(profile) {
+  const rows = Array.isArray(profile?.seasons) ? profile.seasons : [];
+  const pairs = rows.map(rowPair), seen = new Set(), duplicates = new Set();
+  for (const value of pairs.filter(Boolean)) {
+    if (seen.has(key(value))) duplicates.add(key(value));
+    seen.add(key(value));
+  }
+  return rows.map((row, savedIndex) => {
+    const value = pairs[savedIndex];
+    return { row, identity: value && !duplicates.has(key(value)) ? value : { savedIndex } };
+  });
+}
+
+const wireTime = value => Number.isSafeInteger(value?.seconds) &&
+  Number.isInteger(value.nanoseconds) && value.nanoseconds >= 0 && value.nanoseconds < 1e9 ?
+  { seconds: value.seconds, nanoseconds: value.nanoseconds } : null;
+function versions(snapshot) {
+  const createTime = wireTime(snapshot.createTime), updateTime = wireTime(snapshot.updateTime);
+  if (!createTime || !updateTime || createTime.seconds > updateTime.seconds ||
+    (createTime.seconds === updateTime.seconds && createTime.nanoseconds > updateTime.nanoseconds)) {
+    throw new Error('Incomplete profile version');
+  }
+  return { createTime, updateTime };
+}
+
+function baseline(snapshot, profile) {
+  const tagged = field => {
+    if (!Object.hasOwn(profile, field)) return { state: 'absent' };
+    const value = profile[field];
+    if (value === null) return { state: 'null' };
+    const serialized = field === 'updatedAt' ? wireTime(value) : value;
+    if (field === 'updatedAt' ? !serialized : typeof serialized !== 'string') throw new Error('Invalid audit field');
+    return { state: 'value', value: serialized };
+  };
+  if (!segment(snapshot.id)) throw new Error('Invalid profile snapshot ID');
+  return { profileId: snapshot.id, ...versions(snapshot), updatedAt: tagged('updatedAt'),
+    privacy: tagged('privacy'), selection: retainedRows(profile).map(({ identity }) => identity) };
+}
+
+async function seasonScope(transaction, firestore, uid, token) {
+  const get = async path => readData(await transaction.get(firestore.doc(path)));
+  const user = await get('users/' + uid);
+  const links = user && Object.hasOwn(user, 'parentOf') ? user.parentOf : [];
+  if (!Array.isArray(links) || links.some(row => !map(row))) throw new Error('Incomplete parent links');
+  const linked = new Map(links.filter(pair).map(row => [key(row), tuple(row)]));
+  const teams = new Map();
+  async function readTeam({ teamId }) {
+    if (!teams.has(teamId)) teams.set(teamId, get('teams/' + teamId).then(team => {
+      const manager = !!team && hasRulesManagerGrant(team, uid, user, token);
+      return { manager, team: manager || indexIncludes(user?.parentTeamIds, teamId) ? team : null };
+    }));
+    return teams.get(teamId);
+  }
+  async function readSource(identity) {
+    const { manager, team } = await readTeam(identity);
+    if (!team) return null;
+    const { teamId, playerId } = identity;
+    const player = await get('teams/' + teamId + '/players/' + playerId);
+    return player && (manager || indexIncludes(user?.parentPlayerKeys, teamId + '::' + playerId) ||
+      (team.isPublic === true && !hasRestrictedRosterFieldValues(player))) ? team : null;
+  }
+  return { linked, readTeam, readSource };
+}
+
+function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError }) {
+  return async (data, context = {}) => {
+    noStore(context);
+    const uid = await enabledUid(auth, context, HttpsError);
+    if (!exact(data) && !(exact(data, 'profileId') && segment(data.profileId))) {
+      throw new HttpsError('invalid-argument', 'Invalid athlete profile options request.');
+    }
+    try {
+      const result = await firestore.runTransaction(async transaction => {
+        let opened = null, stored = [];
+        if (data.profileId) {
+          const snap = await transaction.get(firestore.doc('athleteProfiles/' + data.profileId));
+          const profile = readData(snap);
+          if (!saved(profile) || profile.parentUserId !== uid) {
+            throw new HttpsError('permission-denied', 'You do not own a saved athlete profile at this ID.');
+          }
+          opened = baseline(snap, profile);
+          stored = opened.selection;
+        }
+        const scope = await seasonScope(transaction, firestore, uid, context.auth.token);
+        const retained = new Set(stored.filter(pair).map(key));
+        const options = await Promise.all([...scope.linked.values()].map(async identity => {
+          const { team } = await scope.readTeam(identity);
+          return { ...identity, linked: true, retained: retained.has(key(identity)),
+            status: !team ? 'unavailable' : team.athleteProfilesEnabled === false ? 'off' : 'available' };
+        }));
+        for (const identity of stored) {
+          if (!pair(identity) || !scope.linked.has(key(identity))) {
+            options.push({ ...identity, linked: false, retained: true, status: 'unavailable' });
+          }
+        }
+        return { baseline: opened, options };
+      }, { readOnly: true });
+      await enabledUid(auth, context, HttpsError);
+      return result;
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      throw new HttpsError('unavailable', 'Athlete profile options are unavailable.');
+    }
+  };
+}
+
+const optional = (value, key, validate) => !Object.hasOwn(value, key) || validate(value[key]);
+const nullableNumber = value => value === null || Number.isFinite(value);
+const statMap = (value, validate) => map(value) && Object.values(value).every(validate);
+const validTotals = (value, timeKey) => optional(value, 'gamesPlayed', Number.isFinite)
+  && optional(value, timeKey, nullableNumber)
+  && optional(value, 'statTotals', stats => statMap(stats, Number.isFinite));
+
+// The editor serializes per-game averages as decimal strings via toFixed.
+const validAverage = value => Number.isFinite(value) || (typeof value === 'string'
+  && /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(value) && Number.isFinite(Number(value)));
+const validCareerSummary = summary => validTotals(summary, 'totalMinutes')
+  && optional(summary, 'statAverages', stats => statMap(stats, validAverage));
+
+async function verifySeasons({ transaction, firestore, uid, token, existing, profile, selection, HttpsError }) {
+  const invalid = () => { throw new HttpsError('invalid-argument', 'Invalid athlete season selection or summary.'); };
+  const unavailable = () => {
+    throw new HttpsError('failed-precondition', 'A selected season is unavailable.', { reason: 'season-unavailable' });
+  };
+  const stored = retainedRows(existing);
+  const byPair = new Map(stored.filter(value => pair(value.identity)).map(value => [key(value.identity), value.row]));
+  const used = new Set(), needsSource = [];
+  const seasons = profile.seasons.map((row, index) => {
+    const identity = selection ? selection[index] : rowPair(row);
+    const opaque = selection ?
+      exact(identity, 'savedIndex') && Number.isSafeInteger(identity.savedIndex) &&
+        stored[identity.savedIndex]?.identity.savedIndex === identity.savedIndex ? identity.savedIndex : -1 :
+      stored.findIndex((value, i) => !pair(value.identity) && !used.has(i) && equal(row, value.row));
+    if (opaque >= 0) {
+      if (used.has(opaque) || !equal(row, stored[opaque].row)) invalid();
+      used.add(opaque);
+      return stored[opaque].row;
+    }
+    if (!pair(identity) || (selection && !exact(identity, 'teamId', 'playerId'))) invalid();
+    const id = key(identity);
+    if (used.has(id)) invalid();
+    used.add(id);
+    if (byPair.has(id) && equal(row, byPair.get(id))) return byPair.get(id);
+    if (!pair(row) || !equal(rowPair(row), identity) || !Array.isArray(row.gameClips) ||
+        !validTotals(row, 'totalTimeMs') || row.gameClips.some(clip =>
+          (Object.hasOwn(clip, 'teamId') && clip.teamId !== identity.teamId) ||
+          !['startMs', 'endMs'].every(field => optional(clip, field, nullableNumber)))) invalid();
+    needsSource.push({ identity, id, retained: byPair.has(id) });
+    return row;
+  });
+  if (!needsSource.length) return seasons;
+  const scope = await seasonScope(transaction, firestore, uid, token);
+  for (const { id, retained } of needsSource) {
+    if (!scope.linked.has(id)) {
+      if (retained) unavailable();
+      throw new HttpsError('permission-denied', 'A selected season is not linked to your account.');
+    }
+  }
+  const sources = await Promise.all(needsSource.map(({ identity }) => scope.readSource(identity)));
+  if (sources.some(team => !team)) unavailable();
+  const off = needsSource.filter(({ retained }, i) => !retained && sources[i].athleteProfilesEnabled === false)
+    .map(({ identity }) => identity);
+  if (off.length) throw new HttpsError('failed-precondition', 'A selected team is not accepting new seasons.',
+    { reason: 'season-off', seasons: off });
+  return seasons;
+}
+
+module.exports = { ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION, baseline, createAthleteSeasonOptionsHandler, enabledUid, exact, noStore, readData,
+  saved, segment, validCareerSummary, verifySeasons, versions };

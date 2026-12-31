@@ -1,5 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const server = vi.hoisted(() => ({ getDoc: vi.fn(), getDocs: vi.fn(), count: vi.fn(), flush: vi.fn() }));
+vi.mock('@legacy/vendor/firebase-firestore.js', async original => ({
+    ...await original<object>(),
+    documentId: () => '__id__',
+    endBefore: (id: string) => ({ before: id }),
+    getDocFromServer: server.getDoc,
+    getDocsFromServer: server.getDocs,
+    getCountFromServer: server.count,
+    waitForPendingWrites: server.flush
+}));
+
 vi.mock('@legacy/db.js', () => ({
     addGame: vi.fn(),
     addEvent: vi.fn(),
@@ -70,8 +81,8 @@ vi.mock('@legacy/firebase.js', () => ({
 }));
 
 import { addGame as legacyAddGame, deleteEvent as legacyDeleteEvent, deleteGame as legacyDeleteGame, deleteSeries as legacyDeleteSeries, getConfigs as legacyGetConfigs, getGame as legacyGetGame, getLiveEvents as legacyGetLiveEvents, getTeam as legacyGetTeam, getTeams as legacyGetTeams } from '@legacy/db.js';
-import { collection, doc, getDoc, getDocs, httpsCallable, limit, orderBy, query, where } from '@legacy/firebase.js';
-import { addGame, deleteEvent, deleteGame, deleteSeries, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, buildSingleLegacyTournamentGameDocument, getConfigs, getCurrentPracticeSessions, getDelegatedTeamContext, getLiveEvents, getOfficialLinkedTeamIds, getStaffTeams, LegacyTournamentGameAdapterValidationError } from './legacyScheduleDb';
+import { collection, db, doc, getDoc, getDocs, httpsCallable, limit, orderBy, query, where } from '@legacy/firebase.js';
+import { countTrackerRows, readTrackerDocument, readTrackerRows, waitForTrackerWrites, addGame, deleteEvent, deleteGame, deleteSeries, buildLegacyTournamentGameDocument, buildLegacyTournamentGameDocuments, buildSingleLegacyTournamentGameDocument, getConfigs, getCurrentPracticeSessions, getDelegatedTeamContext, getLiveEvents, getOfficialLinkedTeamIds, getStaffTeams, LegacyTournamentGameAdapterValidationError } from './legacyScheduleDb';
 
 const buildValidLegacyGamePayload = (overrides: Record<string, unknown> = {}) => ({
     type: 'game',
@@ -456,4 +467,66 @@ it('keeps exact packet helpers separate from staff listing', async () => {
     expect(db.getPracticePacketCompletions).not.toHaveBeenCalled();
     await adapter.getPracticePacketCompletions('t', 's');
     expect(db.getPracticePacketCompletions).toHaveBeenCalledWith('t', 's');
+});
+
+
+describe('shipped schedule inventory adapter', () => {
+    const path = 'teams/fixture-team', collectionPath = path + '/statTrackerConfigs';
+    const clean = { fromCache: false, hasPendingWrites: false };
+    const snapshot = (path: string) => ({
+        metadata: clean, ref: { firestore: db, path, id: path.slice(path.lastIndexOf('/') + 1) },
+        id: path.slice(path.lastIndexOf('/') + 1), exists: () => true, data: () => ({ name: 'Fixture' })
+    });
+    beforeEach(() => {
+        vi.resetAllMocks();
+        vi.mocked(doc).mockReturnValue('exact reference');
+        vi.mocked(query).mockReturnValue('exact query');
+        vi.mocked(collection).mockReturnValue('exact collection');
+        vi.mocked(orderBy).mockImplementation((field: string, direction: string) => ({ field, direction }));
+        vi.mocked(limit).mockImplementation((limit: number) => ({ limit }));
+    });
+
+    it('selects the exact server doc, ID query and capped prefix count', async () => {
+        const item = snapshot(collectionPath + '/0');
+        server.getDoc.mockResolvedValue(snapshot(path));
+        server.getDocs.mockResolvedValue({ metadata: clean, docs: [item], size: 1, empty: false });
+        server.count.mockResolvedValue({ data: () => ({ count: 99 }) });
+        await waitForTrackerWrites();
+        await expect(readTrackerDocument(path)).resolves.toMatchObject({ path, id: 'fixture-team' });
+        await expect(readTrackerRows(collectionPath, 100)).resolves.toEqual([
+            { path: item.ref.path, id: '0', data: { name: 'Fixture' } }
+        ]);
+        await expect(countTrackerRows(collectionPath, 100, '0')).resolves.toBe(99);
+        expect(server.flush).toHaveBeenCalledExactlyOnceWith(db);
+        expect(doc).toHaveBeenCalledExactlyOnceWith(db, path);
+        expect(server.getDoc).toHaveBeenCalledExactlyOnceWith('exact reference');
+        expect(collection).toHaveBeenNthCalledWith(1, db, collectionPath);
+        expect(query).toHaveBeenNthCalledWith(1, 'exact collection', { field: '__id__', direction: 'asc' }, { limit: 100 });
+        expect(query).toHaveBeenNthCalledWith(2, 'exact collection', { field: '__id__', direction: 'asc' }, { before: '0' }, { limit: 100 });
+        expect(server.count).toHaveBeenCalledExactlyOnceWith('exact query');
+    });
+
+    it.each([
+        {}, { fromCache: true, hasPendingWrites: false }, { fromCache: false, hasPendingWrites: true },
+        { fromCache: 0, hasPendingWrites: false }
+    ])('rejects unverified metadata at each SDK snapshot layer (%j)', async metadata => {
+        const item = snapshot(collectionPath + '/0');
+        server.getDoc.mockResolvedValue({ ...snapshot(path), metadata });
+        await expect(readTrackerDocument(path)).rejects.toThrow('Unverified tracker document');
+        server.getDocs.mockResolvedValueOnce({ docs: [item], size: 1, empty: false, metadata });
+        await expect(readTrackerRows(collectionPath, 100)).rejects.toThrow('Unverified tracker query');
+        server.getDocs.mockResolvedValueOnce({ docs: [{ ...item, metadata }], size: 1, empty: false, metadata: clean });
+        await expect(readTrackerRows(collectionPath, 100)).rejects.toThrow('Unverified tracker document');
+    });
+
+    it('rejects missing, mismatched and incoherent server snapshots', async () => {
+        server.getDoc.mockResolvedValueOnce({ ...snapshot(path), exists: () => false });
+        server.getDoc.mockResolvedValueOnce(snapshot('teams/different'));
+        await expect(readTrackerDocument(path)).rejects.toThrow('Unverified tracker document');
+        await expect(readTrackerDocument(path)).rejects.toThrow('Unverified tracker document');
+        server.getDocs.mockResolvedValueOnce({ metadata: clean, docs: [], size: 1, empty: true });
+        await expect(readTrackerRows(collectionPath, 100)).rejects.toThrow('Unverified tracker query');
+        server.getDocs.mockResolvedValueOnce({ metadata: clean, docs: [snapshot('teams/different/statTrackerConfigs/0')], size: 1, empty: false });
+        await expect(readTrackerRows(collectionPath, 100)).rejects.toThrow('Unverified tracker document');
+    });
 });

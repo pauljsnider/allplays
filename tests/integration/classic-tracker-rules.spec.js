@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-testing';
 import { collection, deleteDoc, disableNetwork, doc, getDoc, getDocs, limit, orderBy, query, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 import { createServer } from 'node:http';
-import { configPath, createUrl, emulatorPort, freshConfigs, loopback, nativeCreate, projectId } from './stat-config-loopback.js';
+import { appSettings, configPath, createUrl, emulatorPort, freshConfigs, loopback, nativeCreate, projectId } from './stat-config-loopback.js';
 import contextCore from '../../functions/delegated-team-context-core.cjs';
 
 // Never point this harness at a real project or silently omit the rules engine.
@@ -462,11 +462,237 @@ test.describe('settings editor', () => {
     const editSeed = page => page.locator('.edit-btn[data-id="target"]');
     const empty = { alerts: [], errors: [] };
 
+    const asymmetric = {
+        name: 'Training', baseType: 'Basketball', columns: ['PTS', 'Rate_2', 'Load_1'],
+        statDefinitions: [
+            { id: 'pts', label: 'PTS', topStat: true },
+            { id: 'Rate_2', label: 'New Rate', acronym: 'NR', visibility: 'private', formula: 'PTS/3',
+                group: 'Attack', precision: 0, format: 'percentage', rankingOrder: 'asc' },
+            { id: 'Load_1', label: 'Training Load', acronym: 'TL', visibility: 'private' },
+            { id: 'total', label: 'Total', scope: 'team' }
+        ]
+    };
+    const owner = { uid: 'owner' };
+    function browserApp(page) {
+        const bind = method => (...args) => page.evaluate(async ({ method, args }) => {
+            const loaded = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/js/db.js');
+            if (!loaded || new URL(loaded.name).origin !== location.origin) throw Error('Missing local SDK binding');
+            const db = await import(loaded.name);
+            return db[method](...args);
+        }, { method, args });
+        const getDocs = async path => {
+            const { metadata, rows } = await page.evaluate(async path => {
+                const loaded = performance.getEntriesByType('resource').find(entry => new URL(entry.name).pathname === '/js/firebase.js');
+                if (!loaded || new URL(loaded.name).origin !== location.origin) throw Error('Missing local SDK binding');
+                const sdk = await import(loaded.name);
+                const snapshot = await sdk.getDocs(sdk.query(sdk.collection(sdk.db, path)));
+                const { fromCache, hasPendingWrites } = snapshot.metadata;
+                return { metadata: { fromCache, hasPendingWrites }, rows: snapshot.docs.map(d => [d.id, d.data()]) };
+            }, path);
+            return { metadata, docs: rows.map(([id, data]) => ({ id, data: () => data })) };
+        };
+        return appSettings({ createConfig: bind('createConfig'), updateConfig: bind('updateConfig'), getConfigs: bind('getConfigs'), getDocs });
+    }
+
+    for (const classicFirst of [true, false]) test('two-client repeat save: ' + (classicFirst ? 'Classic first' : 'app first'), async ({ page }) => {
+        const source = 'teams/other/statTrackerConfigs/source';
+        await privileged(async db => {
+            await setDoc(doc(db, 'teams/other'), { ownerId: 'owner', name: 'Other', active: true });
+            await setDoc(doc(db, source), asymmetric);
+        });
+        const diagnostics = await boot(page, 'owner', { url: editorUrl });
+        await expect(page.locator('#import-config-select')).toContainText('Training');
+        const app = browserApp(page);
+        const normalized = normalizeStatTrackerConfig(asymmetric);
+        let id;
+        if (classicFirst) {
+            await page.selectOption('#import-config-select', 'other::source');
+            await page.click('#load-import-config-btn');
+            await page.click('#save-config-btn');
+            await expect(page.locator('#configName')).toHaveValue('');
+            id = Object.keys(await readConfigs()).find(key => key !== 'original');
+        } else {
+            id = await app.create('team-1', owner, app.payload(app.draft(asymmetric)));
+        }
+        const first = await readConfigs();
+        const createdAt = first[id].createdAt;
+        expect(createdAt).toBeInstanceOf(Timestamp);
+        expect(first).toEqual({ original: control, [id]: { ...normalized, createdAt, ...(classicFirst && { scoringColumn: 'PTS' }) } });
+        await page.reload();
+        const edit = page.locator('.edit-btn[data-id="' + id + '"]');
+        await expect(edit).toBeVisible();
+        const columns = asymmetric.columns.slice().reverse();
+        const name = 'Reordered';
+        if (classicFirst) {
+            const draft = app.draft((await app.read()).find(config => config.id === id));
+            draft.columns.reverse();
+            draft.name = name;
+            await app.update('team-1', id, owner, app.payload(draft));
+        } else {
+            await edit.click();
+            await page.fill('#columns', columns.join(', '));
+            await page.fill('#configName', name);
+            await page.click('#save-config-btn');
+            await expect(page.locator('#configName')).toHaveValue('');
+        }
+        const expected = normalizeStatTrackerConfig({ ...asymmetric, name, columns });
+        const stored = { ...expected, createdAt, updatedAt: expect.any(Timestamp), scoringColumn: 'PTS' };
+        expect(await readConfigs()).toEqual({ original: control, [id]: stored });
+        await page.reload();
+        await edit.click();
+        await expect(page.locator('#configName')).toHaveValue(name);
+        const reopened = (await app.read()).find(config => config.id === id);
+        expect(normalizeStatTrackerConfig(app.payload(app.draft(reopened)))).toEqual(expected);
+        await page.click('#save-config-btn');
+        await expect(page.locator('#configName')).toHaveValue('');
+        expect(await readConfigs()).toEqual({ original: control, [id]: stored });
+        expect(await read(source)).toEqual(asymmetric);
+        expect(diagnostics).toEqual(empty);
+    });
+
+    test('app presets and older settings reopen in Classic and app', async ({ page }) => {
+        test.setTimeout(90000);
+        const diagnostics = await boot(page, 'owner', { url: editorUrl });
+        await expect(page.locator('#import-config-select')).toContainText('Original');
+        const app = browserApp(page);
+        const expected = { original: control };
+        for (const { id } of getStatConfigPresetOptions()) {
+            const draft = app.preset(id);
+            const config = getStatConfigPresetById(id);
+            if (!config.columns.length) {
+                config.columns.push('PTS');
+                draft.columns.push(...app.draft(config).columns);
+            }
+            const key = await app.create('team-1', owner, app.payload(draft));
+            expected[key] = { ...normalizeStatTrackerConfig(config), createdAt: expect.any(Timestamp) };
+            expect(await readConfigs()).toEqual(expected);
+        }
+        await page.reload();
+        for (const [key, config] of Object.entries(expected)) {
+            await page.locator('.edit-btn[data-id="' + key + '"]').click();
+            await page.press('#configName', 'Enter');
+            await expect(page.locator('#configName')).toHaveValue('');
+            const next = normalizeStatTrackerConfig(config);
+            expected[key] = { ...next, updatedAt: expect.any(Timestamp), ...(config.baseType === 'Basketball' && key !== 'original' && { scoringColumn: 'PTS' }) };
+            expect(await readConfigs()).toEqual(expected);
+            const draft = app.draft((await app.read()).find(row => row.id === key));
+            const payload = app.payload(draft);
+            expect(normalizeStatTrackerConfig(payload)).toEqual({ name: next.name, baseType: next.baseType,
+                columns: next.columns, statDefinitions: next.statDefinitions });
+            await app.update('team-1', key, owner, payload);
+            expect(await readConfigs()).toEqual(expected);
+        }
+        expect(diagnostics).toEqual(empty);
+    });
+
+    test('acknowledgement reads use the full server inventory and document keys', async ({ page }) => {
+        const diagnostics = await boot(page, 'owner', { url: editorUrl });
+        await expect(page.locator('#import-config-select')).toContainText('Original');
+        const app = browserApp(page);
+        const id = await app.create('team-1', owner, app.payload(app.draft(asymmetric)));
+        const sparse = { id, configId: id, columns: ['PTS'] };
+        await privileged(db => setDoc(doc(db, configPath, 'sparse'), sparse));
+        const docs = await readConfigs();
+        const rows = await app.read(id);
+        expect(rows.map(row => row.id).sort()).toEqual(Object.keys(docs).sort());
+        expect(rows.find(row => row.id === 'sparse').name).toBe('Custom config');
+        expect(rows.find(row => row.id === id).statDefinitions).toEqual(docs[id].statDefinitions);
+        await privileged(db => deleteDoc(doc(db, configPath, id)));
+        await expect(app.read(id)).rejects.toThrow('Unable to refresh');
+        expect(await readConfigs()).toEqual({ original: control, sparse });
+        expect(diagnostics).toEqual(empty);
+    });
+
+    test('app transport keeps one snapshot through delayed fallback and paged readback', async () => {
+        const bridge = loopback(address);
+        const data = normalizeStatTrackerConfig(asymmetric);
+        const pagePeers = Array.from({ length: 100 }, (_, index) => 'peer-' + index);
+        await privileged(async db => {
+            await setDoc(doc(db, configPath, 'A B'), base);
+            await Promise.all(pagePeers.map(id => setDoc(doc(db, configPath, id), { id: 'other', columns: ['PTS'] })));
+        });
+        const before = await readConfigs();
+        expect(Object.keys(before)).toHaveLength(102);
+        for (const update of [false, true]) {
+            const reached = Promise.withResolvers();
+            const resume = Promise.withResolvers();
+            let attempts = 0;
+            const stopped = async () => {
+                attempts++;
+                reached.resolve();
+                await resume.promise;
+                throw Error('SDK stopped before dispatch');
+            };
+            const app = appSettings({ bridge, createConfig: stopped, updateConfig: stopped });
+            const input = app.payload(app.draft(asymmetric));
+            const pending = update ? app.update('team-1', 'A B', owner, input) : app.create('team-1', owner, input);
+            await Promise.race([reached.promise, pending]);
+            input.columns[0] = 'Late';
+            input.statDefinitions[1].precision = 5;
+            resume.resolve();
+            const createdId = await pending;
+            const id = update ? 'A B' : createdId;
+            expect(attempts).toBe(1);
+            before[id] = update ? { ...base, ...data, updatedAt: expect.any(Timestamp) } : { ...data, createdAt: expect.any(Timestamp) };
+            expect(await readConfigs()).toEqual(before);
+            const all = await app.read(id);
+            expect(all.map(item => item.id).sort()).toEqual(Object.keys(before).sort());
+            expect(normalizeStatTrackerConfig(app.payload(app.draft(all.find(item => item.id === id))))).toEqual(data);
+        }
+        expect(bridge.calls.map(call => call.method)).toEqual(['POST', 'GET', 'GET', 'PATCH', 'GET', 'GET']);
+    });
+
+    async function nativeSettings(user, team, write) {
+        const bridge = loopback(address, user);
+        const stop = async () => { throw Error('SDK stopped before dispatch'); };
+        const app = appSettings({ bridge, team, createConfig: stop, updateConfig: stop });
+        const path = configPath + '/A B';
+        const seeded = { ...base, scoringColumn: 'PTS' };
+        const before = { original: control, target: base, 'A B': seeded };
+        await privileged(db => setDoc(doc(db, path), seeded));
+        const fromServer = () => freshConfigs((user ? env.authenticatedContext(user.uid, {
+            email: user.email, email_verified: user.emailVerified
+        }) : env.unauthenticatedContext()).firestore());
+        expect(await fromServer()).toEqual(before);
+        const payload = app.payload(app.draft(asymmetric));
+        const expected = normalizeStatTrackerConfig(asymmetric);
+        let created;
+        for (const update of [false, true]) {
+            const result = update ? app.update('team-1', 'A B', user, payload) : app.create('team-1', user, payload);
+            if (write) {
+                const id = await result;
+                if (!update) {
+                    expect(id).toMatch(/^[A-Za-z0-9]{20}$/);
+                    created = id;
+                    before[id] = { ...expected, createdAt: expect.any(Timestamp) };
+                } else before['A B'] = { ...expected, scoringColumn: 'PTS', updatedAt: expect.any(Timestamp) };
+                const reopened = (await app.read(update ? 'A B' : created)).find(item => item.id === (update ? 'A B' : created));
+                expect(normalizeStatTrackerConfig(app.payload(app.draft(reopened)))).toEqual(expected);
+            } else if (user?.uid.startsWith('unverified')) {
+                await expect(result).rejects.toMatchObject({ status: 403 });
+            } else {
+                await expect(result).rejects.toThrow(/permission/);
+                if (user) await expect(app.direct(update, payload)).rejects.toMatchObject({ status: 403 });
+            }
+            expect(await fromServer()).toEqual(before);
+        }
+        if (user) {
+            const mutations = bridge.calls.filter(call => call.method !== 'GET');
+            expect(mutations.map(call => call.method)).toEqual(['POST', 'PATCH']);
+            expect(mutations.map(call => call.status)).toEqual(write ? [200, 200] : [403, 403]);
+            if (write) expect(mutations[1].masks.sort()).toEqual(['baseType', 'columns', 'name', 'statDefinitions', 'updatedAt']);
+        }
+        await privileged(async db => {
+            await deleteDoc(doc(db, path));
+            if (created) await deleteDoc(doc(db, configPath, created));
+        });
+    }
+
     for (const [uid, entry, write] of [
         ['owner', true, true], ['staff', true, true], ['platform', true, true],
         ['legacy', false, true], ['padded', false, true], ['unverifiedAdmin', true, false],
         ...['unverifiedOwner', 'mismatch', 'different', 'assistant', 'otherCoach', 'scorekeeper',
-            'stream', 'linked', 'unlinked', 'player', 'newcomer', null].map(uid => [uid, false, false])
+            'stream', 'volunteer', 'linked', 'unlinked', 'player', 'newcomer', null].map(uid => [uid, false, false])
     ]) test('settings entry and independent writes: ' + (uid || 'visitor'), async ({ page }) => {
         const email = uid + '@example.com';
         const emailVerified = !uid?.startsWith('unverified');
@@ -489,6 +715,29 @@ test.describe('settings editor', () => {
         });
         const user = uid && { uid, email, ...profile };
         expect(getEditConfigAccessDecision(user, team, 'team-1').allowed).toBe(entry);
+        await nativeSettings(user, team, write);
+        const identity = uid ? env.authenticatedContext(uid, { email, email_verified: emailVerified }) : env.unauthenticatedContext();
+        const db = identity.firestore();
+        const sdk = appSettings({ team,
+            createConfig: (_, payload) => setDoc(doc(db, configPath, 'app'), payload).then(() => 'app'),
+            updateConfig: (_, id, payload) => updateDoc(doc(db, configPath, id), payload)
+        });
+        await privileged(db => setDoc(doc(db, configPath, 'edit'), base));
+        const persisted = { original: control, target: base, edit: base };
+        for (const update of [false, true]) {
+            const result = update ? sdk.update('team-1', 'edit', user, input) : sdk.create('team-1', user, input);
+            if (write) {
+                await result;
+                if (update) persisted.edit = { ...base, ...normalizeStatTrackerConfig(input), updatedAt: expect.any(Timestamp) };
+                else persisted.app = { ...normalizeStatTrackerConfig(input), createdAt: expect.any(Timestamp) };
+            } else if (uid?.startsWith('unverified')) await assertFails(result);
+            else await expect(result).rejects.toThrow(/permission/);
+            expect(await freshConfigs(db)).toEqual(persisted);
+        }
+        await privileged(async db => {
+            await deleteDoc(doc(db, configPath, 'edit'));
+            if (write) await deleteDoc(doc(db, configPath, 'app'));
+        });
         const diagnostics = await boot(page, uid, { url: editorUrl, profile });
         if (!entry || !write) {
             if (uid) {
@@ -659,6 +908,13 @@ test.describe('settings editor', () => {
         await page.fill('#columns', 'PTS');
         await page.fill('#configName', 'Another');
         await page.click('#save-config-btn');
+        // The picker can still show the previous error, and saves counts dispatch, not commit.
+        await expect.poll(async () => {
+            const configs = await readConfigs();
+            return Object.entries(configs).some(([key, config]) => !Object.hasOwn(after, key) && config.name === 'Another');
+        }).toBe(true);
+        await expect(page.locator('#config-list').getByRole('heading', { name: 'Another', exact: true })).toBeVisible();
+        await expect.poll(() => page.evaluate(() => window.failRead)).toBe(0);
         await expect(page.locator('#import-config-select')).toContainText('Unable to load reusable schemas');
         expect(await saves(page)).toBe(3);
         const final = await readConfigs();

@@ -41,6 +41,11 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+Athlete season options and server saves share exact parent-link and source-read
+checks; retained snapshots belong to the opened profile, not the team. Keep
+the direct editor writers until both new callables, the projection update,
+and the matching rules artifact are verified in the same deployment.
+
 React auth bootstrap is bounded. Parent Tools uses a separate, in-memory link
 check status to distinguish late enrichment from confirmed absence; the timeout
 offers recovery without unlocking a panel or blocking the signed-in shell.
@@ -145,6 +150,8 @@ The legacy basketball Match Report derives quarter scores from the existing auth
 
 Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot` returns the SDK snapshot unchanged, while existing web and app reports keep using `getTeamStatsForGame` for a stats map. Consumers that need confirmed absence must require both metadata flags to be explicitly false; the reader does not decide freshness.
 
+The dormant Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle.
+
 The unused native fees bridge observes the live Capacitor transport rather than cached plugin proxies. If exact transport identity is lost, new bindings wait for restoration and old listener cleanup; this adapter does not interpret events or decide checkout policy.
 
 Legacy team creation publishes a per-owner, same-origin browser revision after the team write. The app fences Home and My Teams cache requests with that revision; the marker contains no team data and does not grant access.
@@ -164,6 +171,7 @@ Bracket slots are venue-based: resolve completed away games from team-first scor
 The internal practice reader drains Timestamp, text, then numeric dates, and an empty page with a cursor still advances. The text phase scans team document IDs rather than the date index, so long legacy strings are not lost; legacy pages hold one read-only snapshot, not a snapshot across requests.
 
 The dormant linked-Final schedule API in `js/db.js` pins both canonical game records in a server transaction. Its session-bound baseline is single-use for a write attempt; an unconfirmed attempt requires a fresh open, not a fallback or replay.
+The app single-game picker scopes its verified tracker inventory to the active account, effective staff team, and current lookup attempt. The bounded ID-ordered read requires fresh staff proof; its SDK count detects a shifted window but is not transactional. Tournament and Edit keep the ordinary picker read, and assigned scorekeeping keeps its unbounded read.
 
 The dormant tracker launch verifier in `js/tracker-launch.js` requires both an exact-game manager grant and two matching server reads of the raw game/config setup, with bounded history checks. Web and app bind it to their existing SDK; a choice must be rechecked before dispatch or arrival because these reads are not one transaction.
 

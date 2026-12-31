@@ -70,7 +70,7 @@ import {
     where as legacyFirebaseWhere
 } from '@legacy/firebase.js';
 
-import { waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
+import { documentId, endBefore, getCountFromServer, getDocFromServer, getDocsFromServer, waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
 
 import * as packet from '@legacy/parent-packet-completion.js';
 
@@ -94,6 +94,69 @@ export const increment = legacyFirebaseIncrement;
 export const serverTimestamp = legacyFirebaseServerTimestamp;
 export const deleteField = legacyFirebaseDeleteField;
 export const Timestamp = legacyFirebaseTimestamp;
+
+type TrackerSnapshot = import('firebase/firestore').DocumentSnapshot;
+type TrackerQuerySnapshot = import('firebase/firestore').QuerySnapshot;
+function trackerClean(metadata: import('firebase/firestore').SnapshotMetadata | undefined) {
+    return metadata?.fromCache === false && metadata?.hasPendingWrites === false;
+}
+
+function verifiedTrackerRow(snapshot: TrackerSnapshot, path: string) {
+    const id = path.slice(path.lastIndexOf('/') + 1);
+    if (!trackerClean(snapshot?.metadata) || snapshot.ref?.firestore !== db ||
+        snapshot.ref?.path !== path || snapshot.ref.id !== id || snapshot.id !== id || !snapshot.exists()) {
+        throw Error('Unverified tracker document');
+    }
+    return { path, id, data: snapshot.data() as unknown };
+}
+
+export function waitForTrackerWrites(): Promise<void> {
+    return waitForPendingWrites(db);
+}
+
+export async function readTrackerDocument(path: string) {
+    return verifiedTrackerRow(await getDocFromServer(doc(db, path)), path);
+}
+
+function trackerCollectionQuery(path: string, limit: number, before?: string) {
+    return query(collection(db, path), legacyFirebaseOrderBy(documentId(), 'asc'),
+        ...(before === undefined ? [] : [endBefore(before)]), legacyFirebaseLimit(limit));
+}
+
+async function readTrackerQuery(path: string, limit: number, source: ReturnType<typeof query>) {
+    const snapshot: TrackerQuerySnapshot = await getDocsFromServer(source);
+    if (!trackerClean(snapshot?.metadata) || !Array.isArray(snapshot.docs) || snapshot.docs.length > limit ||
+        snapshot.size !== snapshot.docs.length || snapshot.empty !== (snapshot.size === 0)) {
+        throw Error('Unverified tracker query');
+    }
+    return { snapshot, rows: Array.from(snapshot.docs, row => verifiedTrackerRow(row, path + '/' + row.id)) };
+}
+
+export async function readTrackerRows(path: string, limit: number) {
+    return (await readTrackerQuery(path, limit, trackerCollectionQuery(path, limit))).rows;
+}
+
+export async function readTrackerNameWindow(path: string, limit: number) {
+    const collectionRef = collection(db, path);
+    const order = legacyFirebaseOrderBy('name');
+    const tie = legacyFirebaseOrderBy(documentId());
+    const bound = legacyFirebaseLimit(limit);
+    const source = query(collectionRef, order, tie, bound);
+    const { snapshot, rows } = await readTrackerQuery(path, limit, source);
+    const last = rows.length === limit ? snapshot.docs[limit - 1] : undefined;
+    return {
+        rows,
+        async count() {
+            const count = await getCountFromServer(last ? query(collectionRef, order, tie, endBefore(last), bound) : source);
+            return count.data().count as unknown;
+        }
+    };
+}
+
+export async function countTrackerRows(path: string, limit: number, before?: string) {
+    const snapshot = await getCountFromServer(trackerCollectionQuery(path, limit, before));
+    return snapshot.data().count as unknown;
+}
 
 export type FinalRecapPatch = { summary: string; summaryUpdatedAt: Date; summaryUpdatedBy: string };
 type WriteRef = { path: string; id: string; firestore: unknown; converter: unknown };

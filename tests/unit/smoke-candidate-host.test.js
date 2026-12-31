@@ -14,6 +14,7 @@ const candidateOrigin = 'https://candidate.example.test';
 const successfulHtmlByPath = {
     '/': '<!doctype html><title>ALL PLAYS</title><body></body>',
     '/app/': '<!doctype html><title>ALL PLAYS APP</title><main id="root"></main>',
+    '/unsubscribe.html': '<!doctype html><title>Email preferences · ALL PLAYS</title><main><p id="status"></p></main>',
     '/teams.html': '<!doctype html><title>Browse Teams - ALL PLAYS</title><div id="teams-list"></div>',
     '/privacy.html': '<!doctype html><title>Privacy Policy | ALL PLAYS</title><main><h1>Privacy Policy</h1></main>',
     '/terms.html': '<!doctype html><title>Terms of Use | ALL PLAYS</title><main><h1>Terms of Use</h1></main>',
@@ -117,6 +118,7 @@ describe('candidate host public smoke', () => {
 
         expect(normalizeCandidateOrigin('https://candidate.example.test/')).toBe(candidateOrigin);
         expect(verifiedUrls).toEqual([
+            `${candidateOrigin}/unsubscribe.html`,
             `${candidateOrigin}/`,
             `${candidateOrigin}/app/#/auth`,
             `${candidateOrigin}/teams.html`,
@@ -161,7 +163,7 @@ describe('candidate host public smoke', () => {
             }
         });
 
-        await expect(smokeCandidateHost(candidateOrigin, { fetchImpl })).resolves.toHaveLength(14);
+        await expect(smokeCandidateHost(candidateOrigin, { fetchImpl })).resolves.toHaveLength(15);
     });
 
     it('rejects an HSTS policy below the configured max-age', async () => {

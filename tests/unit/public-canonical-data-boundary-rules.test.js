@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs';
 import {
     classicBroadcast, ids, resetClassicGame, stored, watchClassicGame, watchTargets, withClassicEmulator, withClassicProducer
 } from './helpers/classic-volleyball-emulator.js';
+import * as classicAuth from '../../js/vendor/firebase-auth.js';
+import * as classicStore from '../../js/vendor/firebase-firestore.js';
+import { openLegacyLivePlays } from '../../apps/app/src/lib/adapters/legacyLivePlays';
 import { initializeAuth, inMemoryPersistence } from '../../js/vendor/firebase-auth.js';
 import { bindOwner } from './livePlaysFixture';
 import { preflightLegacyLivePlays, admitLegacyLivePlays, finishLegacyLivePlays, sameLegacyLivePlaysBaseline }
@@ -271,7 +274,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             return first;
         };
 
-        async function seed(gameId) {
+        async function seed(gameId, withRows = true) {
             const gamePath = gamePathFor(gameId);
             await testEnv.withSecurityRulesDisabled(async context => {
                 const db = context.firestore();
@@ -280,7 +283,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                 batch.set(doc(db, userPath), { isAdmin: false });
                 batch.set(doc(db, configPath), { baseType: 'Volleyball', columns: [] });
                 batch.set(doc(db, gamePath), game);
-                for (const id of ['seed-a', 'seed-b']) {
+                for (const id of withRows ? ['seed-a', 'seed-b'] : []) {
                     batch.set(doc(db, gamePath, 'liveEvents', id), {
                         type: 'volleyball', createdBy: uid, createdAt: new Timestamp(1000, 123456000)
                     });
@@ -290,6 +293,182 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             const db = authedDb(uid, claims.email, false);
             return { db, gamePath, ref: doc(db, gamePath), paths: { userPath, teamPath, configPath, gamePath } };
         }
+
+        async function withReader(client, identity, gameId, exercise, deliver = (_target, snapshot, next) => next(snapshot)) {
+            client.app.options.apiKey = 'synthetic';
+            const auth = initializeAuth(client.app, { persistence: inMemoryPersistence });
+            await auth.authStateReady();
+            const { uid, claims } = identity;
+            const user = { uid, email: claims.email ?? null, emailVerified: claims.email_verified };
+            Object.defineProperty(auth, 'currentUser', { configurable: true, value: user });
+            const originalListen = classicStore.onSnapshot;
+            const active = new Map();
+            const listen = vi.spyOn(classicStore, 'onSnapshot').mockImplementation((target, metadata, next, fail) => {
+                const stop = originalListen(target, metadata, snapshot => deliver(target, snapshot, next), fail);
+                expect(active.has(target)).toBe(false);
+                active.set(target, stop);
+                return () => { expect(active.delete(target)).toBe(true); stop(); };
+            });
+            const get = vi.spyOn(classicStore, 'getDocsFromServer');
+            const token = vi.spyOn(classicAuth, 'getIdTokenResult').mockImplementation(async (current, force) => {
+                expect(current).toBe(user);
+                expect(force).toBe(false);
+                return { claims: { sub: uid, ...claims }, expirationTime: new Date(Date.now() + 60_000).toISOString() };
+            });
+            const tokenListener = vi.spyOn(auth, 'onIdTokenChanged').mockImplementation(next => {
+                queueMicrotask(() => next(user));
+                return () => {};
+            });
+            const binding = bindOwner(client.db, auth);
+            const states = [];
+            const open = () => openLegacyLivePlays({
+                scope: { uid, teamId, gameId, configId: 'volleyball' },
+                getBindings: () => binding.bindings,
+                capturePacketSession: () => ({ uid, sdk: user }),
+                assertPacketSession: (session, requireSdk) => {
+                    expect(requireSdk).toBe(true);
+                    expect(session.sdk).toBe(auth.currentUser);
+                },
+                subscribeScopeLoss: () => () => {},
+                isCurrent: () => true,
+                emit: state => states.push(state)
+            });
+            let reader = open();
+            const reopen = () => {
+                const retired = reader;
+                retired.close();
+                expect(active.size).toBe(0);
+                states.length = 0;
+                reader = open();
+                return retired;
+            };
+            const evidenceContext = () => ({
+                scope: states[0].scope, getBindings: () => binding.bindings, now: Date.now(),
+                session: { uid, email: user.email, emailVerified: user.emailVerified }
+            });
+            const state = () => states.at(-1);
+            const check = (expected, start = 0) => vi.waitFor(() => {
+                expect(states.length).toBeGreaterThan(start);
+                expect(state()).toMatchObject(expected);
+            }, { timeout: 9000 });
+            try {
+                return await exercise({ states, state, check, reader, active, listen, get, reopen, evidenceContext });
+            } finally {
+                reader.close();
+                expect(active.size).toBe(0);
+                binding.restore();
+                tokenListener.mockRestore();
+                token.mockRestore();
+                listen.mockRestore();
+                get.mockRestore();
+                delete client.app.options.apiKey;
+            }
+        }
+
+        async function webEmulator(run) {
+            const web = Object.assign(new EventTarget(), { location: { protocol: 'http:', hostname: 'fixture' } });
+            vi.stubGlobal('window', web);
+            vi.stubGlobal('document', Object.assign(new EventTarget(), { visibilityState: 'visible' }));
+            vi.stubGlobal('navigator', { onLine: true });
+            try { await withClassicEmulator(testEnv, {}, run); }
+            finally { vi.unstubAllGlobals(); }
+        }
+
+        it('separates Classic manager admission from exact Firestore access and recovers after a terminal denial', async () => {
+            const gameId = 'reader-role-table', gamePath = gamePathFor(gameId);
+            const config = { baseType: 'Volleyball' };
+            const adminWrite = work => testEnv.withSecurityRulesDisabled(context => work(context.firestore()));
+            await webEmulator(scope => scope.withClient({ ...owner, name: 'reader-control' }, async observer => {
+                for (const [role, team, profile, verified, allowed, readable] of [
+                    ['owner', {}, undefined, false, true, true],
+                    ['legacy', { ownerId: undefined, ownerEmail: 'identityEmail', ownerEmailLower: 'identityEmail' }, undefined, true, true, true],
+                    ['empty-owner', { ownerId: '', ownerEmail: 'identityEmail' }, undefined, true, true, true],
+                    ['coach', { adminEmails: ['identityEmail'] }, undefined, true, true, true],
+                    ['assistant', { adminEmails: [' lowerEmail '] }, undefined, true, true, true],
+                    ['admin', {}, { isAdmin: true }, false, true, true],
+                    ['title-only', {}, { role: 'coach' }, true, false, false],
+                    ['scorekeeper', { teamPermissions: { scorekeeping: { mode: 'selected', memberIds: ['scorekeeper'] } } }, undefined, true, false, true],
+                    ['confirmed', { teamPermissions: { scorekeeping: { mode: 'all_confirmed' } } }, undefined, true, false, true],
+                    ['video-helper', { teamPermissions: { videography: { mode: 'selected', memberIds: ['video-helper'] } } }, undefined, true, false, true],
+                    ['parent', {}, { parentTeamIds: [teamId] }, true, false, true],
+                    ['second-parent', {}, { parentTeamIds: [teamId] }, true, false, true],
+                    ['player', {}, {}, true, false, false],
+                    ['visitor', {}, undefined, false, false, false],
+                    ['newcomer', {}, {}, true, false, false],
+                    ['other-coach', {}, { role: 'coach', coachOf: ['other-team'] }, true, false, false],
+                    ['unverified', { ownerId: '', ownerEmail: 'identityEmail' }, undefined, false, false, false],
+                    ['profile-email', { adminEmails: ['identityEmail'] }, { email: 'identityEmail' }, false, false, false],
+                    ['nonboolean', {}, { isAdmin: 'true' }, true, false, false],
+                    ['wrong-case', { adminEmails: ['upperEmail'] }, undefined, true, false, false],
+                    ['two-spaces', { adminEmails: ['  identityEmail '] }, undefined, true, false, false],
+                    ['tab', { adminEmails: ['	identityEmail'] }, undefined, true, false, false],
+                    ['aliases', { ownerId: '', ownerEmail: 'identityEmail', ownerEmailLower: 'otherAlias' }, undefined, true, false, false],
+                    ['replaced', { ownerEmail: 'identityEmail' }, undefined, true, false, false]
+                ]) {
+                    const roleUid = role === 'owner' ? uid : role;
+                    const email = fixtureEmail(role.toUpperCase()[0] + role.slice(1));
+                    const expand = text => typeof text === 'string' ? text.replace('identityEmail', email)
+                        .replace('lowerEmail', email.toLowerCase()).replace('upperEmail', email.toUpperCase()) : text;
+                    const fields = Object.fromEntries(Object.entries({ ownerId: uid, isPublic: false, ...team })
+                        .filter(([, value]) => value !== undefined)
+                        .map(([key, value]) => [key, Array.isArray(value) ? value.map(expand) : expand(value)]));
+                    await adminWrite(async db => {
+                        const batch = writeBatch(db);
+                        batch.set(doc(db, teamPath), fields);
+                        batch.set(doc(db, configPath), config);
+                        batch.set(doc(db, gamePath), game);
+                        if (profile) batch.set(doc(db, 'users', roleUid), { ...profile, ...('email' in profile ? { email } : {}) });
+                        if (role === 'confirmed') batch.set(doc(db, gamePath, 'rsvps', roleUid), { response: 'confirmed' });
+                        await batch.commit();
+                    });
+                    const identity = { uid: roleUid, claims: { email, email_verified: verified } };
+                    await scope.withClient(identity, client => withReader(client, identity, gameId, async reader => {
+                        const expected = allowed ? { kind: 'evidence', evidence: { rows: [], complete: true } } : { kind: 'unavailable' };
+                        await reader.check(expected);
+                        const events = client.sdk.collection(client.db, gamePath, 'liveEvents');
+                        if (allowed) {
+                            expect(reader.active.size).toBe(6);
+                            expect(reader.get).toHaveBeenCalledTimes(2);
+                        } else {
+                            expect(reader.listen.mock.calls.every(([target]) => target.type === 'document')).toBe(true);
+                            expect(reader.get).not.toHaveBeenCalled();
+                        }
+                        const exactGame = client.sdk.getDocFromServer(client.sdk.doc(client.db, gamePath));
+                        if (readable) await exactGame.catch(error => { throw new Error(`Exact game denied for ${role}`, { cause: error }); });
+                        else await expect(exactGame, role).rejects.toMatchObject({ code: "permission-denied" });
+                        if (role === 'parent') expect((await exactGame).exists()).toBe(true);
+                        if (role === 'visitor') {
+                            await adminWrite(db => updateDoc(doc(db, configPath), { isPublic: true }));
+                            await assertSucceeds(client.sdk.getDocFromServer(client.sdk.doc(client.db, configPath)));
+                            await assertFails(client.sdk.getDocsFromServer(client.sdk.query(events, client.sdk.limit(20))));
+                        }
+                        if (role === 'coach') {
+                            const marker = reader.states.length;
+                            const oldCount = reader.listen.mock.calls.length;
+                            await adminWrite(db => updateDoc(doc(db, teamPath), { adminEmails: [] }));
+                            await reader.check({ kind: 'unavailable' }, marker);
+                            expect([...reader.active.keys()].every(target => target.type === 'document')).toBe(true);
+                            await adminWrite(db => updateDoc(doc(db, teamPath), { adminEmails: [email] }));
+                            reader.reader.reload();
+                            await reader.check(expected, marker + 1);
+                            expect(reader.listen.mock.calls.length).toBeGreaterThan(oldCount);
+                        }
+                        if (role === 'owner') {
+                            const watch = watchTargets(observer, { game: observer.sdk.doc(observer.db, gamePath) });
+                            try {
+                                await watch.sample();
+                                reader.reader.close();
+                                expect(reader.active.size).toBe(1); // Only the separate observer remains.
+                                await adminWrite(db => updateDoc(doc(db, gamePath), { homeScore: 5 }));
+                                await watch.sample(snapshot => snapshot.game.data().homeScore === 5);
+                            } finally {
+                                watch.dispose();
+                            }
+                        }
+                    }));
+                }
+            }));
+        }, 120_000);
 
         it('evaluates exact independent confirmed Classic reads without activating a reader', async () => {
             const gameId = 'evaluator', configId = 'volleyball';
@@ -460,6 +639,159 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                             expect((await getDocFromServer(ref)).data()).toEqual(rootBefore);
                         }))));
         }, 30_000);
+
+        it.each([
+            ['rally', 'game-first'], ['rally', 'feed-first'],
+            ['undo', 'game-first'], ['undo', 'feed-first'],
+            ['denied-undo', 'game-first']
+        ])('confirms only unproven evidence when a genuine Classic %s settles after reset (%s)', async (action, order) => {
+            const gameId = `reader-${action}-${order}`;
+            const { db, paths, ref } = await seed(gameId, false);
+            const trace = [], publish = classicBroadcast(db, trace);
+            const undo = action.includes('undo');
+            const denied = action.startsWith('denied');
+            await webEmulator(scope => scope.withClient({ ...owner, name: 'reader-independent' }, observer =>
+                scope.withClient(owner, client => withClassicProducer({ db, teamId, gameId, uid, game }, async producer => {
+                    if (undo) {
+                        const rally = await producer.prepare('rally');
+                        await rally.flushScore();
+                        await rally.release(publish);
+                    }
+                    const held = await producer.prepare(undo ? 'undo' : 'rally');
+                    const matching = await held.flushScore();
+                    const wire = watchClassicGame(observer, paths);
+                    const pending = new Map(), paused = new Set();
+                    const channel = target => target.type === 'query' ? 'feed' : target.path === paths.gamePath ? 'game' : undefined;
+                    const deliver = (target, snapshot, next) => {
+                        if (paused.has(channel(target))) pending.set(target, { snapshot, next });
+                        else next(snapshot);
+                    };
+                    const release = (reader, name) => {
+                        paused.delete(name);
+                        for (const [target, { snapshot, next }] of pending) {
+                            if (channel(target) !== name) continue;
+                            pending.delete(target);
+                            if (reader.active.has(target)) next(snapshot);
+                        }
+                    };
+                    try {
+                        const before = await wire.sample();
+                        await withReader(client, owner, gameId, async reader => {
+                            async function checkExact(watched, start = 0) {
+                                const { sdk, db } = client;
+                                const events = sdk.collection(db, paths.gamePath, 'liveEvents');
+                                const read = path => sdk.getDocFromServer(sdk.doc(db, path));
+                                const [user, team, config, game, page, membership] = await Promise.all([
+                                    read(paths.userPath), read(paths.teamPath), read(paths.configPath), read(paths.gamePath),
+                                    sdk.getDocsFromServer(sdk.query(events,
+                                        sdk.orderBy('createdAt', 'desc'), sdk.orderBy(sdk.documentId(), 'desc'), sdk.limit(20))),
+                                    sdk.getDocsFromServer(sdk.query(events, sdk.orderBy(sdk.documentId()), sdk.limit(20)))
+                                ]);
+                                const exact = { user, team, config, game, page, membership };
+                                for (const [key, value] of Object.entries(exact)) expect(stored(value), key).toEqual(stored(watched[key]));
+                                const context = reader.evidenceContext();
+                                const admitted = admitLegacyLivePlays(preflightLegacyLivePlays(context), context, exact, exact);
+                                expect(admitted).not.toBeNull();
+                                const expected = finishLegacyLivePlays(admitted.handle, context, exact, exact);
+                                expect(expected).not.toBeNull();
+                                await reader.check({ kind: 'evidence', evidence: { rows: expected.rows } }, start);
+                                const { baseline, ...data } = reader.state().evidence;
+                                const { baseline: expectedBaseline, ...expectedData } = expected;
+                                expect(sameLegacyLivePlaysBaseline(baseline, expectedBaseline)).toBe(true);
+                                expect(data).toEqual(expectedData);
+                                expect(data.rows.map(row => row.id)).toEqual(ids(watched.page).reverse());
+                                expect(data.rows.every(row => row.origin === 'unproven' && !('description' in row))).toBe(true);
+                                return data.rows;
+                            }
+
+                            await checkExact(before);
+                            if (!undo) expect(reader.state().evidence).toMatchObject({ complete: true, rows: [] });
+                            paused.add('game').add('feed');
+                            const count = reader.states.length;
+                            await resetClassicGame(ref, game, payload => publish(teamId, gameId, payload), marker);
+                            await updateDoc(ref, { ...matching, liveHasData: true, liveStatus: 'live', period: 'Set 1' });
+                            const afterReset = await wire.sample(s => s.game.data().liveHasData === true
+                                && s.game.data().liveResetEventId === marker.eventId && ids(s.page).includes(marker.eventId));
+
+                            let genuine;
+                            if (denied) {
+                                const reject = classicBroadcast(authedDb(outsider.uid, outsider.claims.email, false), []);
+                                await expect(held.release(reject)).rejects.toMatchObject({ code: 'permission-denied' });
+                                expect(stored((await wire.sample()).page)).toEqual(stored(afterReset.page));
+                            } else {
+                                genuine = await held.release(publish);
+                                const observed = await wire.sample(s => ids(s.page).includes(genuine.id) && ids(s.membership).includes(genuine.id));
+                                const raw = observed.page.docs.find(row => row.id === genuine.id).data();
+                                expect(raw).toMatchObject({ homeScore: matching.homeScore, awayScore: matching.awayScore,
+                                    servingTeam: matching.servingTeam, period: 'Set 1' });
+                                expect(raw).not.toHaveProperty('liveStatsEpoch');
+                                expect(stored(observed.game)).toEqual(stored(afterReset.game));
+                            }
+
+                            // Contradictory tags are separate controlled rows, never edits of the real Classic write.
+                            const epoch = `id:${marker.eventId}`;
+                            await testEnv.withSecurityRulesDisabled(async context => {
+                                const store = context.firestore(), batch = writeBatch(store);
+                                for (const [id, tag] of [['copied', epoch], ['mixed', 'id:older-reset']]) {
+                                    batch.set(doc(store, paths.gamePath, 'liveEvents', id), {
+                                        ...matching, type: 'volleyball', period: 'Set 1', createdAt: serverTimestamp(),
+                                        liveStatsEpoch: tag, liveStatsVersion: 1, description: 'private-control'
+                                    });
+                                }
+                                batch.update(doc(store, paths.gamePath), { liveStatsEpoch: epoch, liveStatsVersion: 1 });
+                                await batch.commit();
+                            });
+                            const after = await wire.sample(s => s.game.data().liveStatsEpoch === epoch &&
+                                ['copied', 'mixed'].every(id => ids(s.page).includes(id) && ids(s.membership).includes(id)));
+                            const waiting = target => pending.get(target)?.snapshot;
+                            const deliveredFinal = name => {
+                                const targets = [...reader.active.keys()].filter(target => channel(target) === name);
+                                expect(targets).toHaveLength(name === 'game' ? 1 : 2);
+                                for (const target of targets) {
+                                    const snapshot = waiting(target);
+                                    expect(snapshot?.metadata.fromCache).toBe(false);
+                                    expect(snapshot?.metadata.hasPendingWrites).toBe(false);
+                                    if (name === 'game') expect(stored(snapshot)).toEqual(stored(after.game));
+                                    else expect(ids(snapshot)).toContain('mixed');
+                                }
+                            };
+                            await vi.waitFor(() => { deliveredFinal('game'); deliveredFinal('feed'); }, { timeout: 9000 });
+                            expect(reader.states).toHaveLength(count);
+                            const first = order === 'game-first' ? 'game' : 'feed';
+                            release(reader, first);
+                            expect(reader.state()).toEqual({ kind: 'loading', scope: reader.state().scope, revision: count + 1 });
+                            if (first === 'game') {
+                                // The authority change retires old feed handles synchronously. Wait
+                                // for the first fresh, still-gated registration before releasing them.
+                                expect([...reader.active.keys()].every(target => target.type === 'document')).toBe(true);
+                                await vi.waitFor(() => expect([...reader.active.keys()].some(target => channel(target) === 'feed')).toBe(true),
+                                    { timeout: 9000 });
+                                expect(reader.state().kind).toBe('loading');
+                                release(reader, 'feed');
+                            } else {
+                                // A changed feed cannot pair with the retained pre-reset game.
+                                await reader.check({ kind: 'unavailable' }, count);
+                                release(reader, 'game');
+                            }
+                            const rows = await checkExact(after, count + 1);
+                            expect(reader.states.slice(count).map(state => state.kind)).toEqual(first === 'game'
+                                ? ['loading', 'evidence'] : ['loading', 'unavailable', 'loading', 'evidence']);
+                            expect(rows.find(row => row.id === 'copied').liveStatsEpoch).toEqual({ kind: 'value', value: epoch });
+                            expect(rows.find(row => row.id === 'mixed').liveStatsEpoch).toEqual({ kind: 'value', value: 'id:older-reset' });
+                            if (genuine) expect(rows.find(row => row.id === genuine.id).liveStatsEpoch).toEqual({ kind: 'missing' });
+
+                            const retired = reader.reopen();
+                            retired.reload();
+                            expect(reader.state()).toMatchObject({ kind: 'loading', revision: 1 });
+                            await checkExact(await wire.sample());
+                            expect(reader.states.map(state => state.kind)).toEqual(['loading', 'evidence']);
+                            expect(reader.active.size).toBe(6);
+                        }, deliver);
+                    } finally {
+                        wire.dispose();
+                    }
+                }))));
+        }, 60_000);
 
         it('recovers only matching explicit IDs; preserves immutable rows and original denials', async () => {
             const gameId = 'explicit-marker';
