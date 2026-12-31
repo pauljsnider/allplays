@@ -36,7 +36,7 @@ function validFields(fields: unknown): fields is Record<string, FirestoreValue> 
   return record(fields) && !Object.hasOwnProperty.call(fields, '__proto__') && Object.values(fields).every(validValue);
 }
 
-function isFirestoreTimestamp(value: unknown) {
+export function isFirestoreTimestamp(value: unknown) {
   if (typeof value !== 'string') return false;
   // Firestore responses use UTC RFC 3339 with up to nanosecond precision.
   const match = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?Z$/.exec(value);
@@ -359,7 +359,7 @@ function envelope(value: unknown, ...keys: string[]): asserts value is Record<st
 
 // validFields checks single-kind values recursively. Keep wire-only kinds opaque;
 // never turn links into reads or round a timestamp through milliseconds.
-function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
+export function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decodeValue(value)]));
 }
 

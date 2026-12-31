@@ -55,6 +55,7 @@ describe('raw Firebase REST App Check coverage', () => {
 
         expect(inventoriedCallers).toEqual([
             'apps/app/src/lib/accountDeletionService.ts',
+            'apps/app/src/lib/adapters/checkedPracticeWire.ts',
             'apps/app/src/lib/authService.ts',
             'apps/app/src/lib/chatService.ts',
             'apps/app/src/lib/nativeCoachesOnlyGameNotes.ts',
@@ -79,6 +80,14 @@ describe('raw Firebase REST App Check coverage', () => {
 
         expect(source).toContain('getPrimaryAppCheckHeaders');
         expect(source).toMatch(/getPrimaryAppCheckHeaders\([\s\S]*?(requestUrl|endpoint)/);
+    });
+
+    it('uses the checked primary-project headers for attendance reads on the original request lifetime', () => {
+        const source = readFileSync(new URL('../../apps/app/src/lib/adapters/checkedPracticeWire.ts', import.meta.url), 'utf8');
+
+        expect(source).toContain("from './legacyFirebaseAppCheck'");
+        expect(source).toMatch(/const headers = await step\(\(\) => getGuardedPrimaryAppCheckHeaders\(\{[\s\S]*?\}, target, check\)\)/);
+        expect(source).toMatch(/fetch\(target, \{[^}]*headers, signal: op\.signal/);
     });
 
     it('keeps web profile uploads on the independent image client without using it for native REST', () => {
