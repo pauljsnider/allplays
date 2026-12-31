@@ -2373,6 +2373,8 @@ Write the match report now:`, excludePlayingTime);
             tableStatsMap = statsMap,
             didNotPlayMap,
             timeMap,
+            tableDidNotPlayMap = didNotPlayMap,
+            tableTimeMap = timeMap,
             resolvedConfig,
             rerenderTable,
             readReady,
@@ -2509,8 +2511,8 @@ Write the match report now:`, excludePlayingTime);
                     tableStatsMap[player.id] = publicStats;
                     statsMap[player.id] = { ...(payload.stats || {}) };
                     didNotPlayMap[player.id] = payload.didNotPlay === true;
-                    pendingDidNotPlayMap[player.id] = payload.didNotPlay === true;
-                    timeMap[player.id] = payload.timeMs || 0;
+                    pendingDidNotPlayMap[player.id] = tableDidNotPlayMap[player.id] = payload.didNotPlay === true;
+                    tableTimeMap[player.id] = timeMap[player.id] = payload.timeMs || 0;
                     rerenderTable();
                     saved = true;
                 } catch (error) {
@@ -2586,6 +2588,19 @@ Write the match report now:`, excludePlayingTime);
 
         function hasFreshCanonicalReportRead(receipt, path) {
             return receipt?.path === path && isFreshReportSnapshot(receipt);
+        }
+
+        function hasDelegatedClassicManagerGrant(team, teamId) {
+            return team?.id === teamId && team.isDelegatedTeamContext === true
+                && team.delegatedAccess?.full === true && team.delegatedAccess?.classicStatsManager === true;
+        }
+
+        function isEditableClassicFinal(game, teamId, gameId, receipt) {
+            return game?.id === gameId && game.type !== 'practice' && !isDiamondV2Game(game)
+                && getReportTerminalStatus(game) === 'Final'
+                && game.isPublicProjection !== true && game.isSharedGame !== true && !decodeSharedGameSyntheticId(gameId)
+                && hasFreshCanonicalReportRead(receipt, `teams/${teamId}/games/${gameId}`)
+                && (game.status === 'completed' || game.liveStatus === 'completed') && game.badgeScoreControl !== true;
         }
 
         function bindClassicEditorScope({ teamId, gameId, generation, expectedUid, signal }) {
@@ -2750,10 +2765,7 @@ Write the match report now:`, excludePlayingTime);
                             const delegatedTeam = await getDelegatedTeamContext(teamId, gameId, { includeInactive: true });
                             if (!isCurrentGameLoad(generation, expectedUid)) return;
                             if (delegatedTeam) {
-                                delegatedManager = delegatedTeam.id === teamId
-                                    && delegatedTeam.isDelegatedTeamContext === true
-                                    && delegatedTeam.delegatedAccess?.full === true
-                                    && delegatedTeam.delegatedAccess?.classicStatsManager === true;
+                                delegatedManager = hasDelegatedClassicManagerGrant(delegatedTeam, teamId);
                                 const delegatedAccess = delegatedTeam.isDelegatedTeamContext === true
                                     && delegatedTeam.delegatedAccess?.full === true
                                     ? { hasAccess: true, accessLevel: 'full', exitUrl: 'dashboard.html' }
@@ -3281,7 +3293,7 @@ Write the match report now:`, excludePlayingTime);
                         && teamStats[fieldName] != null && String(teamStats[fieldName]).trim() !== '');
                     const rerenderTeamStats = () => renderTeamStatsSection({ game, teamStats, teamStatFields });
                     rerenderTeamStats();
-                    if (!diamondGame && legacyCatalogResolved && readReady) {
+                    if (!diamondGame && legacyCatalogResolved && readReady && classicScope.current()) {
                         setupPostGameTeamStatEditor({ teamId, gameId, game, teamStats, teamStatFields, rerenderTeamStats, readReady, canEditClassicStats, editorSignal: classicScope.signal });
                     }
                 }
@@ -3518,10 +3530,7 @@ Write the match report now:`, excludePlayingTime);
                 let eventsLoadStatus = 'complete';
                 const { signal: reportSignal } = captureAuthBoundActionContext();
                 const isActiveReport = () => !reportSignal.aborted && !reportFailed && isCurrentGameLoad(generation, expectedUid);
-                const editableClassicFinal = !diamondGame && final && game.id === gameId
-                    && game.isPublicProjection !== true && game.isSharedGame !== true && !decodeSharedGameSyntheticId(gameId)
-                    && !lastKnownReport && hasFreshCanonicalReportRead(gameReceipt, `teams/${teamId}/games/${gameId}`)
-                    && (game.status === 'completed' || game.liveStatus === 'completed') && game.badgeScoreControl !== true;
+                const editableClassicFinal = !lastKnownReport && isEditableClassicFinal(game, teamId, gameId, gameReceipt);
                 const canEditClassicStats = () => classicScope.current() && isActiveReport()
                     && canReadClassicTeamStats && editableClassicFinal
                     && (delegatedManager || freshProfileAdmin || hasClassicTeamManagerGrant(canonicalTeam, auth.currentUser));
@@ -3549,6 +3558,88 @@ Write the match report now:`, excludePlayingTime);
                     } catch (error) {
                         if (canEditClassicStats()) console.error('Error fetching private player stats:', error);
                     }
+                }
+                // The cached report and unrelated drafts stay intact. Re-entry gets a
+                // new editor scope and reads; never revive the pagehide-aborted handlers.
+                if (expectedUid && editableClassicFinal && canReadClassicTeamStats) {
+                    let restoreEditors = false;
+                    window.addEventListener('pagehide', () => { restoreEditors = true; }, { signal: reportSignal });
+                    window.addEventListener('pageshow', async (event) => {
+                        if (!event.persisted || !restoreEditors || !isActiveReport() || reportPageRetired) return;
+                        restoreEditors = false;
+                        const scope = bindClassicEditorScope({ teamId, gameId, generation, expectedUid, signal: reportSignal });
+                        const current = () => scope.current() && isActiveReport();
+                        if (!current()) return;
+
+                        let freshGameReceipt, freshTeamReceipt, freshProfileReceipt, serverReport = false;
+                        const optionalRead = (promise) => promise.catch(() => null);
+                        try {
+                            const [freshGame, freshTeam, profile] = await Promise.all([
+                                readVerifiedGameReport(teamId, gameId, false, current, scope.signal,
+                                    evidence => { serverReport = evidence === 'server'; }, receipt => { freshGameReceipt = receipt; }),
+                                optionalRead(getTeam(teamId, { includeInactive: true, preferPublicProjection: false,
+                                    onCanonicalRead: receipt => { freshTeamReceipt = receipt; } })),
+                                optionalRead(getUserProfile(expectedUid, { onCanonicalRead: receipt => { freshProfileReceipt = receipt; } }))
+                            ]);
+                            if (!current() || !serverReport || !isEditableClassicFinal(freshGame, teamId, gameId, freshGameReceipt)) return;
+                            const profileAdmin = profile?.isAdmin === true
+                                && hasFreshCanonicalReportRead(freshProfileReceipt, `users/${expectedUid}`);
+                            const accessUser = { uid: expectedUid, email: auth.currentUser.email,
+                                emailVerified: auth.currentUser.emailVerified, isAdmin: profileAdmin,
+                                parentOf: profile?.parentOf, coachOf: profile?.coachOf };
+                            const access = freshTeam ? getTeamAccessInfo(accessUser, { ...freshTeam, id: teamId }) : null;
+                            const directTeam = freshTeam?.id === teamId && freshTeam.isPublicProjection !== true
+                                && hasFreshCanonicalReportRead(freshTeamReceipt, `teams/${teamId}`) ? freshTeam : null;
+                            const fallbackTeam = !access?.hasAccess ? await getDelegatedTeamContext(teamId, gameId, { includeInactive: true }) : null;
+                            const canEdit = () => current() && (access?.hasAccess
+                                ? access.accessLevel === 'full' && (profileAdmin || hasClassicTeamManagerGrant(directTeam, auth.currentUser))
+                                : hasDelegatedClassicManagerGrant(fallbackTeam, teamId));
+                            if (!canEdit()) return;
+
+                            const catalog = await getDocs(query(collection(db, `teams/${teamId}/statTrackerConfigs`), orderBy('name')));
+                            if (!canEdit() || !isFreshReportSnapshot(catalog)) return;
+                            const selection = selectClassicReportCatalog(catalog.docs, freshGame, fallbackTeam || freshTeam || resolvedTeam);
+                            if (!selection.compatible) return;
+                            const config = selection.config;
+
+                            await Promise.allSettled([
+                                (async () => {
+                                    const [roster, publicRows] = await Promise.all([
+                                        getPlayers(teamId, { includeInactive: true }),
+                                        getDocs(collection(db, publicPlayerStatsPath))
+                                    ]);
+                                    if (!canEdit() || !roster.length || !isFreshReportSnapshot(publicRows)) return;
+                                    const privateRows = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`));
+                                    if (!canEdit() || !isFreshReportSnapshot(privateRows)) return;
+                                    const editorTime = {}, editorDidNotPlay = {};
+                                    const editorStats = Object.fromEntries(publicRows.docs.map(row => {
+                                        const data = row.data() || {};
+                                        editorTime[row.id] = data.timeMs || 0;
+                                        editorDidNotPlay[row.id] = data.didNotPlay === true;
+                                        return [row.id, data.stats || {}];
+                                    }));
+                                    privateRows.forEach(row => {
+                                        editorStats[row.id] = { ...editorStats[row.id], ...(row.data()?.stats || {}) };
+                                    });
+                                    setupPostGameStatEditor({ teamId, gameId, game: freshGame, players: roster, statsMap: editorStats,
+                                        tableStatsMap: statsMap, didNotPlayMap: editorDidNotPlay, timeMap: editorTime,
+                                        tableDidNotPlayMap: didNotPlayMap, tableTimeMap: timeMap, resolvedConfig: config,
+                                        rerenderTable: renderStatsTable, readReady: true, canEditClassicStats: canEdit, editorSignal: scope.signal });
+                                })(),
+                                (async () => {
+                                    const snapshot = await getTeamStatsForGameSnapshot(teamId, gameId);
+                                    if (!canEdit() || !isFreshReportSnapshot(snapshot)) return;
+                                    const freshStats = snapshot.exists() ? snapshot.data()?.stats || {} : {};
+                                    const fields = resolvePostGameTeamStatFields({ resolvedConfig: config, teamStats: freshStats });
+                                    setupPostGameTeamStatEditor({ teamId, gameId, game: freshGame, teamStats: freshStats, teamStatFields: fields,
+                                        rerenderTeamStats: () => renderTeamStatsSection({ game: freshGame, teamStats: freshStats, teamStatFields: fields }),
+                                        readReady: true, canEditClassicStats: canEdit, editorSignal: scope.signal });
+                                })()
+                            ]);
+                        } catch (error) {
+                            if (current()) console.warn('Unable to reverify Classic stat editors:', error);
+                        }
+                    }, { signal: reportSignal });
                 }
                 // Advance Classic sections independently so read failures never erase a draft.
                 async function readClassicSection(read, apply, update) {
