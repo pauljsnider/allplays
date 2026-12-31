@@ -27,7 +27,7 @@ type RideChildChoice = {
   childName: string;
 };
 
-function getRideChildChoices(events: ParentScheduleEvent[]): RideChildChoice[] {
+export function getRideChildChoices(events: ParentScheduleEvent[]): RideChildChoice[] {
   const byId = new Map<string, RideChildChoice>();
   events.forEach((event) => {
     if (!event.childId || byId.has(event.childId)) return;

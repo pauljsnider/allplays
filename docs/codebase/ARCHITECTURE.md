@@ -152,6 +152,8 @@ The legacy basketball Match Report derives quarter scores from the existing auth
 
 Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot` returns the SDK snapshot unchanged, while existing web and app reports keep using `getTeamStatsForGame` for a stats map. Consumers that need confirmed absence must require both metadata flags to be explicitly false; the reader does not decide freshness.
 
+In website Classic Finals, an assigned tracker is selected by the returned Firestore document ID. Display can use that row even when it disagrees with the older selector, which still governs opponent labels; the correction editors and assigned period totals also require fresh, compatible catalog evidence.
+
 The dormant Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle.
 
 The unused native fees bridge observes the live Capacitor transport rather than cached plugin proxies. If exact transport identity is lost, new bindings wait for restoration and old listener cleanup; this adapter does not interpret events or decide checkout policy.
@@ -225,6 +227,12 @@ The dormant transition coordinator uses exact Firestore snapshot metadata for
 intent and commits a receipt atomically with the profile change. Read-only replay
 requires an exact predecessor/successor witness from the profile update event,
 not an audit timestamp or a later profile read.
+
+The checked athlete-season editor contract can verify a fresh public game
+inventory for an exact linked, readable player without canonical team access.
+The inventory is transient, not proof of stat values or historical scope;
+unclassified saved rows stay exact and neither editor adopts this path until
+the same-ID compatibility and deployed-rules receipts pass.
 
 ## 5) Deployment and Trust Flow
 

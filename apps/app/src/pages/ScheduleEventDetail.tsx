@@ -28,6 +28,7 @@ import { ScheduleEventHeader } from '../components/schedule/ScheduleEventHeader'
 import { EventSectionNav } from '../components/schedule/EventSectionNav';
 import { PlayerSwitcher } from '../components/schedule/PlayerSwitcher';
 import { RideshareSection } from '../components/schedule/RideshareSection';
+import { getRideChildChoices } from '../hooks/schedule/useScheduleRideOffers';
 import { Status } from '../components/schedule/ScheduleStatus';
 import { StaffRsvpBreakdownPanel } from '../components/schedule/StaffRsvpBreakdownPanel';
 import { StaffRsvpReminderPanel } from '../components/schedule/StaffRsvpReminderPanel';
@@ -222,6 +223,23 @@ function isPublicGameField(field: ConfirmedGameField) {
     || clockFields.some((key) => key === field);
 }
 
+function indexRideshareChildren(rows: ParentScheduleEvent[]) {
+  const byGame = new Map<string, ParentScheduleEvent[]>();
+  for (const row of rows) {
+    const key = rideshareGameKey(row);
+    const gameRows = byGame.get(key) ?? [];
+    gameRows.push(row);
+    byGame.set(key, gameRows);
+  }
+  return new Map(Array.from(byGame, ([key, gameRows]) => [
+    key, new Set(getRideChildChoices(gameRows).map(({ childId }) => childId))
+  ]));
+}
+
+function rideshareGameKey(row: ParentScheduleEvent) {
+  return JSON.stringify([row.teamId, row.id]);
+}
+
 function sameGameChild(a: ParentScheduleEvent, b: ParentScheduleEvent) {
   return a.eventKey === b.eventKey || Boolean(a.childId && a.childId === b.childId);
 }
@@ -380,13 +398,20 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
     setRows((current) => {
       if (!scopeCurrent.current || loadGenerationRef.current !== loadGeneration) return current;
       const matchingRows = current.events.filter(matchesGame);
+      const currentRideChildren = indexRideshareChildren(current.events);
+      const incomingRideChildren = indexRideshareChildren(result.events);
       const events = result.events.map((incoming) => {
         // A background detail response owns the row, but not a newer panel aggregate.
         const matches = (row: ParentScheduleEvent) => row.teamId === incoming.teamId && row.id === incoming.id
           && row.childId === incoming.childId && row.eventKey === incoming.eventKey;
         const baseline = rideBaseline.find(matches);
         const latest = current.events.find(matches);
-        const event = baseline && latest?.rideshareSummary && latest.rideshareSummary !== baseline.rideshareSummary
+        const key = rideshareGameKey(incoming);
+        const currentChildren = currentRideChildren.get(key);
+        const incomingChildren = incomingRideChildren.get(key);
+        const sameChildren = currentChildren?.size === incomingChildren?.size
+          && (!currentChildren || [...currentChildren].every((id) => incomingChildren?.has(id)));
+        const event = sameChildren && baseline && latest?.rideshareSummary && latest.rideshareSummary !== baseline.rideshareSummary
           && latest.isTeamAdmin === incoming.isTeamAdmin && latest.isDbGame === incoming.isDbGame
           && latest.isCancelled === incoming.isCancelled
           ? { ...incoming, rideshareSummary: latest.rideshareSummary } : incoming;
@@ -413,9 +438,8 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
       return { events, confirmed: new Map() };
     });
     hasLoadedEventRef.current = result.events.length > 0;
-    if (!selectedChildId && result.events[0]?.childId) {
-      setSelectedChildId(result.events[0].childId);
-    }
+    const firstChildId = result.events[0]?.childId;
+    if (firstChildId) setSelectedChildId((current) => current || firstChildId);
     const optionalBaselines = new Map(result.events.map((event) => [event.eventKey, {
       rideshareSummary: event.rideshareSummary,
       assignments: event.assignments,
@@ -451,7 +475,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         };
       }));
     }).catch(() => undefined);
-  }, [matchesGame, selectedChildId, setEvents]);
+  }, [matchesGame, setEvents]);
 
   const loadEvent = useCallback(async () => {
     if (!scopeCurrent.current) return;
@@ -520,9 +544,8 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
     if (cachedEvents.length > 0) {
       setEvents(cachedEvents);
       hasLoadedEventRef.current = true;
-      if (!selectedChildId && cachedEvents[0]?.childId) {
-        setSelectedChildId(cachedEvents[0].childId);
-      }
+      const firstChildId = cachedEvents[0]?.childId;
+      if (firstChildId) setSelectedChildId((current) => current || firstChildId);
       setInitialLoadPending(false);
     } else {
       setEvents([]);

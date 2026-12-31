@@ -451,3 +451,53 @@ it('keeps the active import selection and edit across refused replacements', asy
     e.submit();
     expect(e.updateConfig).toHaveBeenCalledWith('a', 'first', original);
 });
+
+it('replays the saved create and update rows into the exact Final catalog', async () => {
+    const path = 'teams/a/statTrackerConfigs';
+    const neighbor = { name: 'Tie', columns: ['REB'], id: 'target' };
+    const rows = new Map([['a-peer', neighbor]]);
+    const addDoc = vi.fn(async ({ path: collection }, values) => {
+        expect(collection).toBe(path);
+        rows.set('target', structuredClone(values));
+        return { id: 'target' };
+    });
+    const updateDoc = vi.fn(async ({ path: document }, values) => {
+        expect(document).toBe(path + '/target');
+        rows.set('target', { ...rows.get('target'), ...structuredClone(values) });
+    });
+    const sdk = {
+        normalizeStatTrackerConfig: stats.normalizeStatTrackerConfig,
+        db: {}, collection: (_db, path) => ({ path }),
+        Timestamp: { now: () => 1 }, addDoc, updateDoc
+    };
+    const { dbWriter } = await import('../fixtures/completed-game-writer.js');
+    const { selectClassicReportCatalog, resolveReportStatColumns } = await import('../../js/game-report-stats.js');
+    const getConfigs = () => [...rows].map(([id, stored]) => ({ ...stored, id }));
+    const e = await editor({ getConfigs, createConfig: dbWriter('createConfig', sdk), updateConfig: dbWriter('updateConfig', sdk) });
+    e.type('configName', 'Tie');
+    e.type('columns', 'PTS');
+    e.submit();
+    await flush();
+    expect(addDoc).toHaveBeenCalledTimes(1);
+    expect(rows.get('target')).not.toHaveProperty('id');
+
+    function assertReport(header) {
+        const docs = [...rows].map(([id, data]) => ({ id, data: () => data }));
+        const { config, opponentConfig, compatible } = selectClassicReportCatalog(docs, { statTrackerConfigId: 'target' });
+        expect(opponentConfig.columns).toEqual(['REB']);
+        expect(compatible).toBe(false);
+        expect(resolveReportStatColumns({ resolvedConfig: config, statsMap: { player: { points: 23 } } }))
+            .toEqual({ statKeys: ['points'], statLabels: { points: header } });
+    }
+    assertReport('PTS');
+
+    // Choose the actual row to put the form into update mode.
+    e.el("config-list").querySelector(".edit-btn[data-id=target]").click();
+    e.type('columns', 'POINTS');
+    e.submit();
+    await flush();
+    expect(updateDoc).toHaveBeenCalledTimes(1);
+    expect(rows.get('a-peer')).toEqual(neighbor);
+    expect(rows.get('target')).not.toHaveProperty('id');
+    assertReport('POINTS');
+});

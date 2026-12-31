@@ -10,3 +10,12 @@ export const reportCatalogCases: {
   fields: [key: string, label: string][];
   teamLabel: string;
 }[];
+export const exactReportCatalogCases: {
+  name: string;
+  rows: CatalogRow[];
+  game: Record<string, string>;
+  playerFields: [key: string, label: string][];
+  opponentFields: [key: string, label: string][];
+  teamCells: [label: string, value: string][];
+  refused: boolean;
+}[];

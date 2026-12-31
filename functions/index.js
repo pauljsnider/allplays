@@ -633,6 +633,7 @@ const {
   isAthleteProfileProjectionBoundaryReady
 } = require('./athlete-profile-projection-core.cjs');
 const { createAthleteSeasonOptionsHandler } = require('./athlete-profile-seasons.cjs');
+const { readPublicSeasonGames } = require('./athlete-profile-public-games.cjs');
 const {
   createStructuredMediaWriteHandler
 } = require('./structured-media-write-core.cjs');
@@ -901,7 +902,11 @@ const athleteProfileSaveDeps = {
   auth: admin.auth(),
   FieldValue: FirestoreFieldValue,
   HttpsError: functions.https.HttpsError,
-  assertSensitiveWrite: assertSensitiveEmailVerified
+  assertSensitiveWrite: assertSensitiveEmailVerified,
+  loadPublicManifest: (transaction, teamId, team) => readPublicSeasonGames({
+    firestore, transaction, teamId, team, maxDocuments: PUBLIC_TEAM_API_MAX_GAME_SCAN_DOCUMENTS,
+    loadServerReplayProjection, decodePublicSharedGamePath
+  })
 };
 const saveAthleteProfileProjectionHandler = createAthleteProfileProjectionSaveHandler(athleteProfileSaveDeps);
 const mutateStructuredMediaIdentityHandler = createStructuredMediaWriteHandler({

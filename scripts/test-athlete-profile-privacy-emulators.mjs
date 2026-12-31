@@ -1,9 +1,10 @@
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { expectedCases, verifiedOutput } from '../functions/test/athlete-profile-privacy-reporter.mjs';
+import { expectedCases, baselineCases, verifiedOutput } from '../functions/test/athlete-profile-privacy-reporter.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
@@ -30,20 +31,42 @@ try {
       hub: at(4502), logging: at(4602), ui: { enabled: false }, singleProjectMode: true
     }
   }));
+  const baseline = process.argv[2] === '--baseline' && process.argv.length === 3;
+  if (process.argv.length !== 2 && !baseline) throw new Error('Invalid privacy test mode');
+  const expected = baseline ? baselineCases : expectedCases;
   const env = {
     PATH: process.env.PATH, HOME: process.env.HOME, JAVA_HOME: process.env.JAVA_HOME,
-    CI: 'true', GCLOUD_PROJECT: projectId, FIREBASE_CLI_DISABLE_TELEMETRY: '1'
+    CI: 'true', GCLOUD_PROJECT: projectId, FIREBASE_CLI_DISABLE_TELEMETRY: '1',
+    ...(baseline && { ATHLETE_PRIVACY_CASES: 'baseline' })
   };
-  const result = spawnSync(join(root, 'node_modules/.bin/firebase'), [
-    'emulators:exec', '--config', join(dir, 'firebase.json'), '--project', projectId,
-    '--only', 'auth,firestore,functions,storage',
-    'node --test ' + ['--test-reporter', join(root, 'functions/test/athlete-profile-privacy-reporter.mjs'),
-      '--test-reporter-destination', report, join(root, 'functions/test/athlete-profile-privacy.emulator.cjs')]
-      .map(arg => JSON.stringify(arg)).join(' ')
-  ], { cwd: dir, env, stdio: 'ignore' });
-  if (!verifiedOutput(result, readFileSync(report, 'utf8'))) throw new Error();
-  for (const name of expectedCases) console.log('PASS ' + name);
-  console.log(`Athlete privacy emulator tests: ${expectedCases.length} passed, 0 failed, 0 skipped, 0 cancelled`);
+  const variants = baseline ? ['raw'] : ['raw', 'staged-compatibility'];
+  for (const variant of variants) {
+    if (variant === 'staged-compatibility') {
+      const compat = join(dir, 'compat-source.rules');
+      for (const [script, input, output] of [
+        ['build-certificate-defaults-compat-rules.mjs', join(root, 'firestore.rules'), compat],
+        ['compact-firestore-rules.mjs', compat, join(dir, 'firestore.rules')]
+      ]) {
+        const build = spawnSync(process.execPath, [join(root, 'scripts', script), input, output], { cwd: root, env });
+        if (build.status !== 0 || build.error) throw new Error('Compatibility rules build failed');
+      }
+    }
+    const digest = createHash('sha256').update(readFileSync(join(dir, 'firestore.rules'))).digest('hex');
+    rmSync(report, { force: true });
+    const result = spawnSync(join(root, 'node_modules/.bin/firebase'), [
+      'emulators:exec', '--config', join(dir, 'firebase.json'), '--project', projectId,
+      '--only', 'auth,firestore,functions,storage',
+      'node --test ' + [
+        ...(baseline ? ['--test-name-pattern', '^Public season baseline '] : []),
+        '--test-reporter', join(root, 'functions/test/athlete-profile-privacy-reporter.mjs'),
+        '--test-reporter-destination', report, join(root, 'functions/test/athlete-profile-privacy.emulator.cjs')
+      ].map(arg => JSON.stringify(arg)).join(' ')
+    ], { cwd: dir, env, stdio: 'ignore' });
+    if (!verifiedOutput(result, readFileSync(report, 'utf8'), expected)) throw new Error();
+    console.log(`${variant} Firestore rules SHA-256: ${digest}`);
+    for (const name of expected) console.log('PASS ' + name);
+    console.log(`Athlete privacy emulator tests: ${expected.length} passed, 0 failed, 0 skipped, 0 cancelled (${variant})`);
+  }
 } catch {
   console.error('Athlete privacy emulator suite did not complete with all required cases passing.');
   process.exitCode = 1;

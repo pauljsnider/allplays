@@ -7,7 +7,7 @@ import { mapScheduleEventRecord } from '../lib/firestore/mappers';
 import { readFileSync } from 'node:fs';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ScheduleGameFormInput } from '../lib/scheduleService';
+import type { ParentScheduleLoadResult, ScheduleGameFormInput } from '../lib/scheduleService';
 import type { SavedMobileVoiceNote } from '../lib/gameWrapupService';
 
 const scheduleServiceMocks = vi.hoisted(() => ({
@@ -8771,6 +8771,59 @@ describe('mounted rideshare sessions', () => {
     await act(async () => optional.resolve(detail));
     expect(screen.getByText('Check rideshare')).toBeTruthy();
     expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the selected player and open draft when an old-link background refresh finishes', async () => {
+    const primary = pending<ParentScheduleLoadResult>();
+    service.resolveCachedParentScheduleEvents.mockReturnValueOnce(players);
+    service.loadParentScheduleEventDetail.mockReturnValueOnce(primary.promise);
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText(offer.note);
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Second' }));
+    await screen.findByText(offer.note);
+    expect(within(screen.getByText(offer.note).closest('article')!).getByRole<HTMLSelectElement>('combobox').value).toBe('p2');
+    fireEvent.click(button('Offer Ride'));
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'current draft' } });
+    await act(async () => primary.resolve({ events: players, children: [] }));
+    expect(ready()).toBe('true');
+    expect(within(screen.getByText(offer.note).closest('article')!).getByRole<HTMLSelectElement>('combobox').value).toBe('p2');
+    expect(screen.getByDisplayValue('current draft')).toBeInTheDocument();
+    fireEvent.click(button('Save'));
+    await screen.findByText('Ride offer saved.');
+    expect(service.createParentScheduleRideOffer).toHaveBeenCalledWith(
+      expect.objectContaining({ childId: 'p2' }), auth.user, { seatCapacity: 3, direction: 'to', note: 'current draft' }
+    );
+  });
+
+  it.each(['removed', 'added', 'reordered'])('reconciles panel totals when eligible players are %s during refresh', async (change) => {
+    const primary = pending<ParentScheduleLoadResult>();
+    const optional = pending<ParentScheduleLoadResult>();
+    const refreshed = pending<any[]>();
+    const first = players[0];
+    const incoming = change === 'removed' ? [first] : [players[1], first];
+    const emptySummary = getScheduleRideshareSummary([]);
+    service.resolveCachedParentScheduleEvents.mockReturnValueOnce(change === 'added' ? [first] : players);
+    service.loadParentScheduleEventDetail.mockReturnValueOnce(primary.promise);
+    service.hydrateParentScheduleEventOptionalDetails.mockReturnValueOnce(optional.promise);
+    load.mockResolvedValueOnce([{ ...offer, requests: [{ ...offer.requests[0], childId: change === 'added' ? first.childId : 'p2' }] }]);
+    if (change !== 'reordered') load.mockReturnValueOnce(refreshed.promise);
+    renderScheduleEventDetailWithLocation(route + '&childId=player-1');
+    await screen.findByText(offer.note);
+    const requests = () => screen.getByText('Requests').nextElementSibling?.textContent;
+    expect(requests()).toBe('1');
+    await act(async () => primary.resolve({ events: incoming, children: [] }));
+    await act(async () => optional.resolve({
+      events: incoming.map((row) => ({ ...row, rideshareSummary: emptySummary })), children: []
+    }));
+    if (change !== 'reordered') {
+      await act(async () => refreshed.reject(new Error('offline')));
+      expect(button('Retry rideshare')).toBeInTheDocument();
+    }
+    expect(requests()).toBe(change === 'reordered' ? '1' : '0');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Availability' })[0]);
+    if (change === 'reordered') expect(await screen.findByText('Check rideshare')).toBeInTheDocument();
+    else expect(screen.queryByText('Check rideshare')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(change === 'reordered' ? 1 : 2);
   });
 
   it('retires the tab at the navigation commit and supports Back, Forward and re-entry', async () => {
