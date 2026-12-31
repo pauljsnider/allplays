@@ -844,11 +844,15 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                 // Drop the browser connection, not the emulator or the test reader.
                 await page.context().setOffline(true);
                 try {
+                    const offlineSave = page.waitForEvent('console', {
+                        predicate: message => message.text().includes('Failed to sync live scores:'),
+                        timeout: 30000
+                    });
                     await score.click();
                     await browserExpect(page.locator('#score-line')).toHaveText('6 — 0');
                     await score.click();
                     await browserExpect(page.locator('#score-line')).toHaveText('8 — 0');
-                    await page.waitForTimeout(750); // Let the score and stat debounces fire offline.
+                    await offlineSave;
                     expect((await source.get()).data().homeScore).toBe(4);
                 } finally {
                     await page.context().setOffline(false);
