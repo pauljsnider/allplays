@@ -6,6 +6,26 @@ export function supportsScheduleForecast(location) {
     return /\b(gym|gymnasium|fields?|fieldhouse|courts?|park|center|centre|school|stadium|arena|complex|dome|rink|pool|track|diamond|pavilion|hall|club|sportsplex|turf)\b(?!['’])/i.test(normalized);
 }
 
+// Read the suffix at each possessive boundary, not apostrophes inside names.
+function isPossessiveHouseholdLabel(location) {
+    const noteSeparator = /^(?![-‐‑'’][\p{L}\p{M}\p{N}])[\p{P}\p{S}]/u;
+    const arrivalInstruction = /^(?:please|use|knock|ring|buzz|wait|enter|call|text|meet|come|go|turn|pull|leave|bring|(?:front|back|side|rear)\s+(?:door|entrance|gate))(?=$|\s|[\p{P}\p{S}])/iu;
+    for (const { index, 0: possessive } of location.matchAll(/(?:\S['’]s|s['’])(?=$|\s|[\p{P}\p{S}])/giu)) {
+        const suffix = location.slice(index + possessive.length).trimStart();
+        if (!suffix) return true;
+        // Bare possessive notes start at a separator; preserve numbered fields and named partners.
+        if (arrivalInstruction.test(suffix)) return true;
+        if (noteSeparator.test(suffix) && !/^(?:#\s*\d|&\s*\p{L})/u.test(suffix)) return true;
+
+        const descriptor = /^(?:house|home|place)(?=$|\s|[\p{P}\p{S}])/iu.exec(suffix);
+        if (!descriptor) continue;
+        const afterDescriptor = suffix.slice(descriptor[0].length);
+        const rest = afterDescriptor.trimStart();
+        if (!rest || noteSeparator.test(rest) || (rest !== afterDescriptor && arrivalInstruction.test(rest))) return true;
+    }
+    return false;
+}
+
 // Free text remains valid for scheduling, even when it is not a destination.
 function isMapDestination(normalized) {
     if (!normalized || /^tbd\b/i.test(normalized)) return false;
@@ -14,9 +34,7 @@ function isMapDestination(normalized) {
     if (!/\p{L}/u.test(normalized) || /^(home|away|tba|location\s+tbd)$/i.test(normalized)) return false;
     if (/^(dad|mom|grandma|grandpa|mum|papa|nana)(?:['’]s\b|$)/iu.test(normalized)) return false;
     if (/^household['’]s\b/iu.test(normalized)) return false;
-    // Match singular and plural possessives, with or without a household descriptor.
-    // A punctuation or symbol starts a note; an adjoining name character does not.
-    if (/(?:\S['’]s|s['’])(?:$|\s+(?:house|home|place)(?:$|\s*(?![-‐‑'’][\p{L}\p{M}\p{N}])[\p{P}\p{S}]))/iu.test(normalized)) return false;
+    if (isPossessiveHouseholdLabel(normalized)) return false;
     if (/^coach\s+[\p{L}\p{M}]+$/iu.test(normalized)) return false;
     if (/^[\p{L}\p{M}]+,\s+[\p{L}\p{M}]+$/u.test(normalized)) return false;
     return true;
