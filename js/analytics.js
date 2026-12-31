@@ -149,6 +149,7 @@ export function initializeAnalytics() {
     const pending = [];
     let ended = false, paused = false, viewed = false, crossed = false;
     let current, pin, proof, queueCount = 0, top = document.scrollingElement?.scrollTop ?? 0;
+    let sawOptIn = false;
     let storage, entryRevision, context, frameUrl, initial, restore = 0;
 
     function shutdown() {
@@ -176,7 +177,9 @@ export function initializeAnalytics() {
 
     function eligible() {
         const value = storage.getItem(PREFERENCE);
-        return !excluded(initial) && !excluded(new URL(location.href)) && (value === null || value === '0');
+        if (value === '0') sawOptIn = true;
+        return !excluded(initial) && !excluded(new URL(location.href)) &&
+            (value === '0' || (value === null && !sawOptIn));
     }
 
     function evidence() {
@@ -185,19 +188,21 @@ export function initializeAnalytics() {
         const api = data(window, 'AllPlaysTelemetry');
         const optOut = data(api, 'optOut', true);
         if (data(singleton, 'started') !== true || data(signal, 'stopped') !== false ||
+            data(signal, 'ready') !== true ||
             data(signal, 'api') !== api || data(signal, 'optOut') !== optOut || typeof optOut !== 'function') throw new Error();
+        if (data(signal, 'sawOptIn') === true) sawOptIn = true;
         return { singleton, signal, api, optOut };
     }
 
     function check(active) {
         if (ended || paused || (active && current !== active)) return false;
         try {
-            if (!eligible()) throw new Error();
             if (proof) {
                 const now = evidence();
                 if (Object.keys(proof).some((key) => proof[key] !== now[key]) ||
                     storage.getItem(REVISION) !== pin) throw new Error();
             } else if (storage.getItem(REVISION) !== entryRevision) throw new Error();
+            if (!eligible()) throw new Error();
             if (active && (!active.frame.isConnected || (active.doc &&
                 (active.frame.contentDocument !== active.doc || active.doc.URL !== frameUrl)))) throw new Error();
             return true;
@@ -269,7 +274,7 @@ export function initializeAnalytics() {
     const start = safe(() => {
         if (!check()) return;
         const candidate = evidence();
-        if (data(candidate.signal, 'revision') !== entryRevision) return stop();
+        if (!eligible() || data(candidate.signal, 'revision') !== entryRevision) return stop();
         // Test availability without consulting or changing first-party's memoized probe.
         const probe = '__allplays_analytics_storage_test__';
         storage.setItem(probe, '1');
@@ -301,7 +306,10 @@ export function initializeAnalytics() {
             if (event.key === null || event.key === REVISION ||
                 (event.key === PREFERENCE && (event.newValue !== '0' ||
                     (event.oldValue !== null && event.oldValue !== '0')))) stop();
-            else if (event.key === PREFERENCE) check();
+            else if (event.key === PREFERENCE) {
+                sawOptIn = true;
+                check();
+            }
         });
         for (const event of ['allplays:navigation', 'popstate', 'hashchange']) listen(event, () => check());
         listen('pagehide', (event) => {
@@ -323,24 +331,25 @@ export function initializeAnalytics() {
                 else if (document.readyState === 'complete') start();
             }), 0);
         });
-        listen('resize', baseline);
+        listen('resize', () => { if (check()) baseline(); });
         listen('scroll', () => {
             const element = document.scrollingElement;
-            if (!element) return;
+            if (!element || !check()) return;
             const old = top;
             const { scrollTop, scrollHeight, clientHeight } = element;
             top = scrollTop;
             const threshold = scrollHeight * 0.9;
             if (!crossed && scrollTop > old && scrollHeight > clientHeight &&
-                old + clientHeight < threshold && scrollTop + clientHeight >= threshold && check()) {
+                old + clientHeight < threshold && scrollTop + clientHeight >= threshold) {
                 crossed = true;
                 pending.push(['scroll', { percent_scrolled: 90 }]);
                 drain(current);
             }
         });
         window.AllPlaysAnalytics = { track: safe((name, details = {}) => {
+            if (!check()) return;
             const copy = sanitizeAnalyticsEvent(name, details);
-            if (copy && queueCount < 20 && check()) {
+            if (copy && queueCount < 20) {
                 queueCount++;
                 pending.push([name, copy]);
                 drain(current);

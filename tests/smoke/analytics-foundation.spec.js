@@ -80,7 +80,8 @@ async function fixture(context, baseURL, options = {}) {
         if (request.isNavigationRequest() && url.pathname !== framePath && !options.product) {
             return route.fulfill({
                 contentType: 'text/html',
-                body: `<!doctype html><title>Untrusted title</title><style>body{margin:0;height:${options.fit ? '100%' : '10000px'}}</style>
+                body: `<!doctype html><title>Untrusted title</title><style>body{margin:0;height:${options.fit ? '100%' : '10000px'}}
+                    ${options.fit ? 'header{height:60px;overflow:hidden}' : ''}</style>
                     <header></header><button onclick="this.textContent='Clicked'">Ready</button>
                     ${options.holdLoad ? '<img src="/held.png?hold=' + (url.searchParams.get('hold') === 'peer' ? 'peer' : 'first') + '" alt="">' : ''}
                     <script>
@@ -117,7 +118,7 @@ async function start(page, { order = 'direct', after, duplicate, controller = tr
             const { renderHeader } = await import(utilsUrl);
             renderHeader(document.querySelector('header'), null);
         };
-        const direct = () => import('/js/telemetry.js?v=7');
+        const direct = () => import('/js/telemetry.js?v=8');
         if (order === 'fallback') {
             await fallback();
             // The shared header starts a dynamic import without awaiting it.
@@ -207,7 +208,7 @@ for (const [origin, path, order] of [
         }]);
         expect(traffic.vendor).toEqual([sdkUrl]);
         const scripts = traffic.assets.filter(({ path }) => path === '/js/telemetry.js');
-        expect(scripts.map(({ query }) => query)).toEqual(['?v=7']);
+        expect(scripts.map(({ query }) => query)).toEqual(['?v=8']);
         expect(scripts[0].type).toMatch(/javascript/);
         expect(scripts[0].body).toEqual(await readFile('js/telemetry.js'));
         expect(await page.evaluate(() => window.firstApi === window.AllPlaysTelemetry)).toBe(true);
@@ -252,7 +253,7 @@ test('nested documents cannot initialize Analytics', async ({ page, context, bas
     await page.goto(primary + '/nested.html');
     await page.frameLocator('iframe').getByRole('button', { name: 'Ready' }).waitFor();
     await page.frames()[1].evaluate(async () => {
-        await import('/js/telemetry.js?v=7');
+        await import('/js/telemetry.js?v=8');
         (await import('/js/analytics.js')).initializeAnalytics();
     });
     expect(traffic.vendor).toEqual([]);
@@ -415,7 +416,7 @@ test('staged Classic and React entries do not activate the new controller or fra
         const response = await page.goto(primary + path);
         expect(response.ok()).toBe(true);
         if (path !== '/app/') {
-            await expect.poll(() => traffic.assets.filter((asset) => asset.path === '/js/telemetry.js').at(-1)?.query).toBe('?v=7');
+            await expect.poll(() => traffic.assets.filter((asset) => asset.path === '/js/telemetry.js').at(-1)?.query).toBe('?v=8');
         }
         expect(traffic.vendor.length - previous).toBe(Number(tagged));
         expect(await page.evaluate(() => typeof window.AllPlaysAnalytics)).toBe('undefined');
@@ -499,6 +500,122 @@ for (const missing of ['revision', 'preference']) {
     });
 }
 
+for (const [free, cached] of [[70, true], [87, false], [100, false]]) {
+    test(`opt-out preserves the legacy preference and queue with ${free} quota units left (cached probe: ${cached})`, async ({ page, context, baseURL }) => {
+        const traffic = await fixture(context, baseURL);
+        await page.goto(primary + '/family.html' + (cached ? '' : '?telemetry=1'));
+        await start(page, { controller: false });
+        const observed = await page.evaluate(async ({ free, pref, rev }) => {
+            const api = window.AllPlaysTelemetry;
+            await api.flush();
+            localStorage.setItem('x', 'x'.repeat(5 * 1024 * 1024 - free - 1));
+            api.capture('workflow_before');
+            let result;
+            try { result = String(api.optOut()); } catch (error) { result = error.name; }
+            const stored = localStorage.getItem(pref);
+            const revision = localStorage.getItem(rev);
+            localStorage.removeItem('x');
+            api.optIn();
+            api.capture('workflow_after');
+            await api.flush();
+            return { result, stored, revision, reserve: localStorage.getItem('allplays.analytics.reserve') };
+        }, { free, pref, rev });
+        expect(observed).toEqual({ result: 'undefined', stored: '1', revision: free < 100 ? null :
+            expect.stringMatching(/^[0-9a-f-]{36}$/), reserve: null });
+        expect(traffic.firstParty.flatMap(({ events }) => events.map(({ name }) => name))
+            .filter((name) => name.startsWith('workflow_'))).toEqual(['workflow_after']);
+    });
+}
+
+for (const fault of ['quota', 'getter', 'deferred-quota', 'none']) {
+    test(`only successful first-party startup can authorize Analytics (${fault})`, async ({ page, context, baseURL }) => {
+        const traffic = await fixture(context, baseURL);
+        await page.goto(primary + '/game.html');
+        const result = await page.evaluate(async (fault) => {
+            const deferred = fault === 'deferred-quota';
+            if (deferred) Object.defineProperty(document, 'readyState', { configurable: true, value: 'loading' });
+            if (fault === 'quota' || deferred) {
+                sessionStorage.setItem('x', 'x'.repeat(5 * 1024 * 1024 - 45));
+            } else if (fault === 'getter') {
+                Object.defineProperty(window, 'sessionStorage', { get() { throw Error('session getter'); } });
+            }
+            let result = 'loaded';
+            try { await import('/js/telemetry.js?v=8'); } catch (error) { result = error.name; }
+            if (deferred) {
+                delete document.readyState;
+                window.addEventListener('error', (event) => { result = event.error.name; event.preventDefault(); }, { once: true });
+                document.dispatchEvent(new Event('DOMContentLoaded'));
+            }
+            (await import('/js/analytics.js')).initializeAnalytics();
+            return result;
+        }, fault);
+        expect(result).toBe(fault.includes('quota') ? 'QuotaExceededError' : fault === 'getter' ? 'Error' : 'loaded');
+        if (fault === 'none') {
+            await ready(page);
+            expect(traffic.vendor).toEqual([sdkUrl]);
+        } else {
+            await expect(frame(page)).toHaveCount(0);
+            expect(traffic.vendor).toEqual([]);
+        }
+    });
+}
+
+for (const when of ['before', 'after']) {
+    test(`first-party probe failure ${when} attachment stops Analytics independently`, async ({ page, context, baseURL }) => {
+        const traffic = await fixture(context, baseURL);
+        await page.goto(primary + '/game.html?telemetry=1');
+        await start(page, { controller: when === 'after' });
+        if (when === 'after') await ready(page);
+        await page.evaluate(() => {
+            const original = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+                if (this === localStorage && key === '__allplays_storage_test__') throw Error('first-party probe only');
+                return original.call(this, key, value);
+            };
+            window.AllPlaysTelemetry.optIn();
+        });
+        if (when === 'before') await page.evaluate(async () => (await import('/js/analytics.js')).initializeAnalytics());
+        await expect(frame(page)).toHaveCount(0);
+        expect(traffic.vendor).toEqual(when === 'after' ? [sdkUrl] : []);
+    });
+}
+
+for (const source of ['startup', 'same document', 'child document', 'restore']) {
+    test(`removing an observed opt-in stops the synchronous handoff (${source})`, async ({ page, context, baseURL }) => {
+        const traffic = await fixture(context, baseURL, source === 'startup' ? { state: { preference: '0' } } : {});
+        await page.goto(primary + '/game.html');
+        if (source === 'startup') {
+            await page.evaluate(async (pref) => {
+                await import('/js/telemetry.js?v=8');
+                localStorage.removeItem(pref);
+            }, pref);
+        }
+        await start(page);
+        if (source === 'startup') {
+            await expect(frame(page)).toHaveCount(0);
+            expect(traffic.vendor).toEqual([]);
+            return;
+        }
+        await ready(page);
+        const result = await page.evaluate(({ source, pref, rev }) => {
+            window.AllPlaysTelemetry.optIn();
+            window.AllPlaysAnalytics.track('login', { role: 'coach' });
+            const revision = localStorage.getItem(rev);
+            const child = document.createElement('iframe');
+            document.body.append(child);
+            const writer = source === 'child document' ? child.contentWindow : window;
+            if (source === 'restore') dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+            writer.eval(`localStorage.removeItem(${JSON.stringify(pref)})`);
+            if (source === 'restore') dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+            window.AllPlaysAnalytics.track('login', { role: 'coach' });
+            return [revision === localStorage.getItem(rev), window.commands.filter((entry) => entry[1] === 'login').length];
+        }, { source, pref, rev });
+        expect(result).toEqual([true, 1]);
+        await expect(frame(page)).toHaveCount(0);
+        expect(traffic.vendor).toEqual([sdkUrl]);
+    });
+}
+
 test('an unrelated local key or session preference does not stop a fitting page, but a clear does', async ({ page, context, baseURL }) => {
     const traffic = await fixture(context, baseURL, { fit: true });
     await page.goto(primary + '/game.html');
@@ -511,9 +628,16 @@ test('an unrelated local key or session preference does not stop a fitting page,
         sessionStorage.setItem(key, '1');
     }, pref);
     await page.setViewportSize({ width: 800, height: 700 });
-    await threshold(page, 100);
+    const geometry = await page.evaluate(async () => {
+        const { scrollHeight, clientHeight } = document.scrollingElement;
+        scrollTo(0, scrollHeight);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { scrollHeight, clientHeight, scrollTop: document.scrollingElement.scrollTop };
+    });
+    expect(geometry.scrollHeight).toBeLessThanOrEqual(geometry.clientHeight);
+    expect(geometry.scrollTop).toBe(0);
     await page.evaluate(() => window.AllPlaysAnalytics.track('share_link_copied', { share_kind: 'replay' }));
-    await expect.poll(() => names(page)).toEqual(['page_view', 'share_link_copied']);
+    expect(await names(page)).toEqual(['page_view', 'share_link_copied']);
     await peer.evaluate(() => localStorage.clear());
     await expect(frame(page)).toHaveCount(0);
     expect(traffic.vendor).toEqual([sdkUrl]);

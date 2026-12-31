@@ -30,12 +30,12 @@ describe('privacy-preserving observability contract', () => {
             [...fs.readFileSync(path, 'utf8').matchAll(/telemetry\.js[^"'\s]*/g)].map(([url]) => url)
         );
         expect(direct.length).toBeGreaterThan(31);
-        expect([...new Set(direct)]).toEqual(['telemetry.js?v=7']);
+        expect([...new Set(direct)]).toEqual(['telemetry.js?v=8']);
         const fallback = fs.readFileSync('js/utils.js', 'utf8');
         expect([...fallback.matchAll(/telemetry\.js[^"'\s]*/g)].map(([url]) => url))
-            .toEqual(['telemetry.js?v=7']);
+            .toEqual(['telemetry.js?v=8']);
         expect(fs.readFileSync('scripts/build-help-workflow-html-loop.mjs', 'utf8'))
-            .toContain('./js/help-workflow-chrome.js?v=8');
+            .toContain('./js/help-workflow-chrome.js?v=9');
         expect(client).toContain("from './telemetry-utils.js?v=3'");
     });
 
