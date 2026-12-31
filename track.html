@@ -1593,7 +1593,14 @@ Write the match report now:`;
             // An accepted traversal already owns its entry. Replacing rather
             // than pushing leaves the browser's Forward destination intact.
             if (acceptedTraversal) history.replaceState({ trackingPage: true }, '', acceptedUrl);
-            else history.pushState({ trackingPage: true }, '', acceptedUrl);
+            else {
+                // Mark the tab's first entry before adding our guard. Later,
+                // history.length will also count games in Forward history.
+                if (history.length === 1) {
+                    history.replaceState({ ...history.state, trackerStart: true }, '', acceptedUrl);
+                }
+                history.pushState({ trackingPage: true }, '', acceptedUrl);
+            }
         }
 
         function navigateTracker(event) {
@@ -1608,15 +1615,15 @@ Write the match report now:`;
                 if (trackerReady) ensureHistoryGuard();
                 return;
             }
-            if (checkGameActivity() && auth.currentUser?.uid === visit?.uid &&
-                !confirm('You have an active game in progress. Any unsaved data will be lost. Do you want to leave?')) {
-                history.pushState({ trackingPage: true }, '', acceptedUrl);
+            const stay = checkGameActivity() && auth.currentUser?.uid === visit?.uid &&
+                !confirm('You have an active game in progress. Any unsaved data will be lost. Do you want to leave?');
+            // Two entries (original + guard) also cover older unmarked tabs.
+            if (sentinelBack && (history.state?.trackerStart || history.length === 2)) {
+                // Return to our guard without losing the draft or Forward history.
+                history.forward();
                 return;
             }
-
-            if (sentinelBack && history.length === 2) {
-                // A directly opened page can have only its original entry and
-                // our sentinel. There is nowhere else to go in that tab.
+            if (stay) {
                 history.pushState({ trackingPage: true }, '', acceptedUrl);
                 return;
             }

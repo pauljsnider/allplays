@@ -82,7 +82,7 @@ async function seed(count = 41, { reset = false, legacy = false } = {}) {
     });
 }
 
-async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfirm = false, url = trackerUrl, profile = {}, classicUsers = {}, confirmClassic = () => acceptConfirm } = {}) {
+async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfirm = false, firstEntry = false, url = trackerUrl, profile = {}, classicUsers = {}, confirmClassic = () => acceptConfirm } = {}) {
     const user = uid ? { uid, email: `${uid}@example.com`, emailVerified: true, displayName: uid, ...classicUsers[uid], ...profile } : null;
     const editor = url === editorUrl;
     const report = url.startsWith('/game.html');
@@ -299,7 +299,13 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
         if (url.pathname === '/app/') return route.fulfill({ body: 'Local authentication destination' });
         return route.continue();
     });
-    await page.goto(url);
+    if (firstEntry) {
+        // Playwright's goto normally leaves about:blank behind the tracker.
+        const target = new URL(url, staticOrigin).href;
+        await Promise.all([page.waitForURL(target), page.evaluate(href => location.replace(href), target)]);
+    } else {
+        await page.goto(url);
+    }
     return { alerts, errors };
 }
 
@@ -1462,6 +1468,42 @@ test('Standard track.html preserves Forward after accepting Back to a different 
         expect(await f.list(`${f.second}/events`)).toEqual([]);
     });
 });
+
+for (const firstEntry of [true, false]) {
+    test(`Standard track.html second Back ${firstEntry ? 'keeps a draft with only Forward history' : 'exits to a real prior page'}`, async ({ page }) => {
+        await withStandardFixture({}, async f => {
+            if (!firstEntry) {
+                await page.route('**/prior.html', route => route.fulfill({ contentType: 'text/html', body: '<h1>Prior page</h1>' }));
+                await page.goto('/prior.html');
+            }
+            const diagnostics = await boot(page, f.owner, { url: f.url, classicUsers: f.classicUsers, acceptConfirm: true, firstEntry });
+            const title = page.locator('#game-title');
+            await expect(title).toHaveText('vs. Synthetic opponent');
+            await page.evaluate(() => { location.hash = 'gameId=b'; });
+            await expect(title).toHaveText('vs. Replacement opponent');
+            await page.goBack();
+            await expect(title).toHaveText('vs. Synthetic opponent');
+            await page.locator('#startBtn').click();
+            await page.locator("[onclick=\"incrementStat('p1', 'pts', 1, false)\"]").click();
+            await expect(page.locator('#home-score')).toHaveText('5');
+            await page.goBack();
+            if (firstEntry) {
+                await expect(title).toHaveText('vs. Synthetic opponent');
+                await expect(page.locator('#home-score')).toHaveText('5');
+                await expect(page.locator('#stopBtn')).toBeEnabled();
+                await expect.poll(() => page.evaluate(() => history.state?.trackingPage)).toBe(true);
+                await page.locator('#undoLastBtn').click();
+                await expect(page.locator('#home-score')).toHaveText('4');
+                await page.goForward();
+                await expect(title).toHaveText('vs. Replacement opponent');
+            } else {
+                await expect(page.getByRole('heading', { name: 'Prior page' })).toBeVisible();
+            }
+            expect(diagnostics.errors).toEqual([]);
+            expect(await f.list(`${f.path}/events`)).toEqual([]);
+        });
+    });
+}
 
 test('Standard track.html does not resume a Finish transaction read under a replacement UID', async ({ page }) => {
     await withStandardFixture({}, async f => {
