@@ -1764,12 +1764,13 @@ for (const width of [390, 1280]) {
             requests.push(new URL(request.request().url()).searchParams.get('query'));
             return request.fulfill({ body: 'Local Maps fixture' });
         });
-        await mockScheduleModules(page, { gameLocation: location, practiceLocation: 'Dad’s' });
+        const householdLocation = 'Coach Taylor’s house (use side door)';
+        await mockScheduleModules(page, { gameLocation: location, practiceLocation: householdLocation });
         await page.goto(route, { waitUntil: 'domcontentloaded' });
         const isPhone = width === 390;
         const cards = page.locator(isPhone ? '.schedule-event-row-mobile' : '.schedule-event-card');
         const game = cards.filter({ hasText: 'vs. Falcons' }).first();
-        const household = cards.filter({ hasText: 'Dad’s' }).first();
+        const household = cards.filter({ hasText: householdLocation }).first();
         const directions = card => isPhone ? card.getByRole('button', { name: /Directions to/ })
             : card.getByRole('link', { name: 'Map', exact: true });
         await expect(directions(game)).toBeVisible();
