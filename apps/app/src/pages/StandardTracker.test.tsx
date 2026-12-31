@@ -266,7 +266,10 @@ describe('StandardTracker', () => {
     }
     expect(statTrackingMocks.getLastService().recordEvent).not.toHaveBeenCalled();
     expect(statTrackingMocks.getLastService().undoLastEvent).not.toHaveBeenCalled();
-    expect(window.localStorage.setItem).not.toHaveBeenCalled();
+    // The shared telemetry storage-availability probe immediately removes its test key.
+    expect(vi.mocked(window.localStorage.setItem).mock.calls.filter(
+      ([key, value]) => key !== '__allplays_storage_test__' || value !== '1'
+    )).toEqual([]);
     expect(countStatEvents).toHaveBeenCalledTimes(1);
   });
 

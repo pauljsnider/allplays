@@ -58,8 +58,9 @@ export function projectVolleyballView(
     ...(game.opponentStatsPresent ? { opponentStats: null } : {}),
     ...(start ? { liveStartedAt: ms(start) } : {})
   };
-  const score = (pair: { homeScore: number; awayScore: number }) => {
-    const { teamScore, opponentScore } = getTeamScorePair({ ...orientation, ...pair });
+  // The event normalizer returns scores in the game’s stored order.
+  const score = ({ homeScore, awayScore }: { homeScore: number; awayScore: number }) => {
+    const { teamScore, opponentScore } = getTeamScorePair({ ...orientation, homeScore, awayScore });
     return isHome ? [teamScore, opponentScore] : [opponentScore, teamScore];
   };
   const scores = score({ homeScore: home ?? 0, awayScore: away ?? 0 });

@@ -375,6 +375,53 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             finally { vi.unstubAllGlobals(); }
         }
 
+        it.each([true, false])('projects saved Classic rallies into Standard venue order (isHome=%s)', async isHome => {
+            const gameId = isHome ? 'classic-venue-home' : 'classic-venue-away';
+            const { db, ref, paths } = await seed(gameId, false);
+            const started = { ...game, isHome, homeScore: 0, awayScore: 0, liveStartedAt: Timestamp.now() };
+            await setDoc(ref, started);
+            const publish = classicBroadcast(db);
+            await webEmulator(scope => scope.withClient(owner, async client => {
+                await withClassicProducer({ db, teamId, gameId, uid, game: started }, async producer => {
+                    for (const outcome of ['home_point', 'away_point', 'home_point']) {
+                        const rally = await producer.prepare('rally', outcome);
+                        await rally.flushScore();
+                        await rally.release(publish);
+                    }
+                });
+
+                const wire = watchClassicGame(client, paths);
+                try {
+                    const saved = await wire.sample();
+                    expect(saved.game.data()).toMatchObject({
+                        homeScore: 2, awayScore: 1, scoreOrientation: 'team-opponent', liveStartedAt: expect.anything()
+                    });
+                    const rallies = saved.page.docs;
+                    expect(rallies).toHaveLength(3);
+                    for (const rally of rallies) expect(rally.data()).not.toHaveProperty('scoreOrientation');
+                    const projected = reader => projectVolleyballView(reader.state().evidence, () => ({ effectiveClockMs: 0 }));
+                    await withReader(client, owner, gameId, async reader => {
+                        await reader.check({ kind: 'evidence', evidence: { complete: true, rows: Array(3).fill(expect.anything()) } });
+                        const managed = isHome ? 'Home' : 'Away';
+                        const opponent = isHome ? 'Away' : 'Home';
+                        expect(projected(reader)).toMatchObject({
+                            home: isHome ? 2 : 1, away: isHome ? 1 : 2, yourTeam: managed, set: 'Set 1', serve: managed,
+                            plays: [...rallies].reverse().map(({ id }, i) => ({
+                                id, label: `${i === 1 ? opponent : managed} point`
+                            }))
+                        });
+
+                        const count = reader.states.length;
+                        await updateDoc(ref, { homeScore: 3 });
+                        await reader.check({ kind: 'evidence', evidence: { game: { homeScore: { value: 3 } } } }, count);
+                        expect(projected(reader)).toBeNull();
+                    });
+                } finally {
+                    wire.dispose();
+                }
+            }));
+        }, 30_000);
+
         it('separates Classic manager admission from exact Firestore access and recovers after a terminal denial', async () => {
             const gameId = 'reader-role-table', gamePath = gamePathFor(gameId);
             const config = { baseType: 'Volleyball' };
