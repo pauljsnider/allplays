@@ -6,29 +6,30 @@ import * as runtime from './nativeRuntime';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { Timestamp, GeoPoint, Bytes, doc, getFirestore } from 'firebase/firestore';
 import { capturePacketSession, packetToken } from './authService';
-import { readPacketFeed, readPacketInventory as inventory, runPacketOperation as run, sdkPackets as sdk, nativePackets as rest } from './parentPacketTransport';
+import { readCheckedPractice as checked, readPacketFeed, readPacketInventory as inventory, runPacketOperation as run, sdkPackets as sdk, nativePackets as rest } from './parentPacketTransport';
 
 import { calendar, single, series, first, second, chicago, override } from '../../../../tests/fixtures/packet-calendar.js';
 import { fetchAndParseCalendar as display, getCalendarEventTrackingId } from './adapters/legacyScheduleHelpers';
 import * as parser from '@legacy/packet-calendar.js';
 import { DEFAULT_CALENDAR_FETCH_FUNCTION_URL as endpoint } from '@legacy/utils.js';
 
-const { auth, read, save, check, token } = vi.hoisted(() => ({
-  auth: { currentUser: null as unknown, app: { options: { projectId: 'demo-allplays' } } },
-  read: vi.fn(), save: vi.fn(), check: vi.fn(), token: vi.fn()
-}));
+const { auth, primaryDb, read, save, check, token } = vi.hoisted(() => {
+  const auth = { currentUser: null as unknown, app: { options: { projectId: 'demo-allplays' } } };
+  return { auth, primaryDb: { app: auth.app }, read: vi.fn(), save: vi.fn(), check: vi.fn(), token: vi.fn() };
+});
 const { raw, ref } = vi.hoisted(() => ({ raw: vi.fn(), ref: vi.fn() }));
+vi.mock('@legacy/vendor/firebase-app.js', async load => ({ ...await load<object>(), getApp: () => auth.app }));
 vi.mock('./firebaseAuthRuntime', () => ({ auth, onAuthStateChanged: vi.fn() }));
 vi.mock('./adapters/legacyFirebaseAppCheck', async load => ({ ...await load<object>(), getPrimaryAppCheckHeaders: check }));
 const plugin = vi.hoisted(() => ({ addListener: vi.fn(), getCurrentUser: vi.fn(), getIdToken: vi.fn() }));
 vi.mock('@capacitor-firebase/authentication', () => ({ FirebaseAuthentication: plugin }));
 vi.mock('./adapters/legacyScheduleDb', async () => ({
-  db: {}, Timestamp: (await import('firebase/firestore')).Timestamp, doc: ref, collection: ref, collectionGroup: ref,
+  db: primaryDb, Timestamp: (await import('firebase/firestore')).Timestamp, doc: ref, collection: ref, collectionGroup: ref,
   where: (...args: unknown[]) => args, query: (...args: unknown[]) => args, getDoc: raw, getDocs: raw,
   ...await import('@legacy/parent-packet-completion.js'), upsertPracticePacketCompletion: save
 }));
 vi.mock('@legacy/firebase.js?v=4433200', () => ({ auth, db: {}, doc: (_: unknown, ...parts: string[]) => parts.join('/') }));
-vi.mock('@legacy/vendor/firebase-firestore.js', () => ({ getDocFromServer: read }));
+vi.mock('@legacy/vendor/firebase-firestore.js', () => ({ getDocFromServer: read, getFirestore: () => primaryDb }));
 const uid = 'u?%', target = { teamId: 't%', sessionId: 's?', childId: '球' };
 const input = { parentUserId: uid, childId: target.childId };
 const id = uid + '__球', path = 'teams/t%/practiceSessions/s?/packetCompletions/' + id;
@@ -1150,4 +1151,143 @@ describe('packet feed', () => {
     expect(request).toHaveBeenCalledTimes(100);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+describe('checked practice REST evidence', () => {
+  const team = { teamId: target.teamId };
+  const parent = 'https://firestore.googleapis.com/v1/' + base + 'teams/t%25';
+  const list = parent + '/practiceSessions/s%3F/packetCompletions?pageSize=100';
+  const readTime = '2026-01-02T03:04:05.123456789Z';
+  const serveOnce = (payload: unknown, status = 200) => request.mockImplementationOnce(async u => response(u, payload, status));
+  const completions = () => checked(capture(), caller(), 'rest', { kind: 'completions', ...target });
+  const exact = () => checked(capture(), caller(), 'rest', { kind: 'owned', ...target });
+
+  it('keeps an exact timed empty status independent of the authorized list', async () => {
+    serveOnce({ documents: [document] });
+    expect(await completions()).toEqual({ kind: 'completions', rows: [{ path, id, data: { ...input, status: 'completed' } }] });
+    expect(request.mock.calls[0][0]).toBe(list);
+    serveOnce([{ readTime }]);
+    expect(await exact()).toEqual({ kind: 'owned', rows: [] });
+    const [address, sent] = request.mock.calls[1];
+    expect(address).toBe(parent + '/practiceSessions/s%3F:runQuery');
+    expect(JSON.parse(sent.body)).toEqual({ structuredQuery: {
+      from: [{ collectionId: 'packetCompletions' }],
+      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }
+    } });
+  });
+
+  it.each([false, null, {}, 'none'])('rejects supplied non-array page documents %s before delivery', async documents => {
+    serveOnce({ documents: [document], nextPageToken: 'next' });
+    serveOnce({ documents });
+    await expect(completions()).rejects.toThrow('Practice packet unavailable.');
+    expect(request.mock.calls.map(([u]) => u)).toEqual([list, list + '&pageToken=next']);
+    serveOnce({});
+    expect((await completions()).rows).toEqual([]);
+  });
+
+  it('keeps the filter and limit for the projected recheck and discards a shadow ID', async () => {
+    const winner = { name: base + 'teams/t%/practiceSessions/physical', fields: { eventId: str('ali/as') } };
+    const args = { ...team, eventId: 'ali/as' };
+    for (const kind of ['initial','recheck'] as const) {
+      serveOnce([{ readTime, document: kind === 'initial' ? { ...winner, fields: { ...winner.fields, id: str('shadow') } } : winner }]);
+      const result = await checked(capture(), caller(), 'rest', { ...args, kind });
+      expect(result).toEqual({ kind, rows: [{ id: 'physical', path: 'teams/t%/practiceSessions/physical', data: { eventId: 'ali/as' } }] });
+    }
+    const [initial, recheck] = request.mock.calls.map(([address, init]) => {
+      expect(address).toBe(parent + ':runQuery');
+      return JSON.parse(init.body).structuredQuery;
+    });
+    expect(initial).toEqual({
+      from: [{ collectionId: 'practiceSessions' }],
+      where: { fieldFilter: { field: { fieldPath: 'eventId' }, op: 'EQUAL', value: str('ali/as') } }, limit: 1
+    });
+    expect(recheck).toEqual({ ...initial, select: { fields: ['eventId','homePacketGenerated','homePacketContent'].map(fieldPath => ({ fieldPath })) } });
+  });
+
+  it.each([[], [{ done: true }], [{ readTime: '2001-02-29T00:00:00Z' }], [{ document: { ...document, name: name + 'x' } }]].map(payload => ({ payload })))(
+    'rejects untimed, malformed or wrong-path exact evidence %j', async ({ payload }) => {
+      serveOnce(payload);
+      await expect(exact()).rejects.toThrow('Practice packet unavailable.');
+    }
+  );
+  it('follows an empty intermediate page and rejects a nonterminal result at the cap', async () => {
+    serveOnce({ nextPageToken: 'empty-page' });
+    serveOnce({ documents: [document] });
+    expect((await completions()).rows).toHaveLength(1);
+    expect(request.mock.calls[1][0]).toBe(list + '&pageToken=empty-page');
+
+    function pages(terminal: boolean) {
+      let page = 0;
+      request.mockImplementation(async address => {
+        const documents = Array.from({ length: 100 }, (_, i) => {
+          const childId = String(page * 100 + i);
+          return { name: name.slice(0, name.lastIndexOf('/') + 1) + uid + '__' + childId, fields: { ...fields, childId: str(childId) } };
+        });
+        page++;
+        return response(address, { documents, ...((page < 20 || !terminal) && { nextPageToken: String(page) }) });
+      });
+    }
+    pages(true);
+    expect((await completions()).rows).toHaveLength(2000);
+    pages(false);
+    await expect(completions()).rejects.toThrow('Practice packet unavailable.');
+  });
+
+  it('rejects disagreement across overlapping projections without issuing a winner GET', async () => {
+    const physical = base + 'teams/t%/practiceSessions/standalone';
+    const raw = { name: physical, fields: { eventId: str('ali/as'), date: str('2030-01-01') } };
+    serveOnce([{ readTime, document: raw }]);
+    serveOnce([{ readTime, document: { ...raw, fields: { ...raw.fields, date: str('2030-01-02') } } }]);
+    await expect(checked(capture(), caller(), 'rest', {
+      ...team, kind: 'candidates', matches: [{ by: 'alias', value: 'ali/as' }, { by: 'id', value: 'standalone' }]
+    })).rejects.toThrow('Practice packet unavailable.');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.every(([, init]) => init.method === 'POST')).toBe(true);
+  });
+
+  it('refreshes once only after a current explicit 401', async () => {
+    serveOnce({}, 401);
+    serveOnce([{ readTime }]);
+    expect((await exact()).rows).toEqual([]);
+    expect(token.mock.calls).toEqual([[false], [true]]);
+    token.mockClear();
+    serveOnce({}, 401);
+    serveOnce({}, 401);
+    await expect(exact()).rejects.toThrow('Practice packet unavailable.');
+    expect(token.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it('does not infer ownership by splitting a colliding composite ID', async () => {
+    const childId = 'branch__ball', composite = uid + '__' + childId;
+    const row = {
+      name: name.slice(0, name.lastIndexOf('/') + 1) + composite,
+      fields: { ...fields, parentUserId: str(uid + '__branch'), childId: str('ball') }
+    };
+    serveOnce({ documents: [row] });
+    expect((await completions()).rows[0].id).toBe(composite);
+    serveOnce([{ readTime, document: row }]);
+    await expect(checked(capture(), caller(), 'rest', { kind: 'owned', ...target, childId })).rejects.toThrow('Practice packet unavailable.');
+  });
+
+  it('retires same-UID sign-in and primary-app replacements before delivering stale pages', async () => {
+    for (const change of ['same UID', 'primary app']) {
+      const started = deferred<void>(), oldPage = deferred<Response>();
+      request.mockImplementationOnce(async () => { started.resolve(); return oldPage.promise; });
+      const old = completions();
+      const refused = expect(old).rejects.toThrow('Practice packet unavailable.');
+      const previous = auth.app;
+      try {
+        await started.promise;
+        if (change === 'same UID') replace();
+        else auth.app = { ...previous };
+        await refused;
+      } finally {
+        auth.app = previous;
+        serveOnce({});
+        expect((await completions()).rows).toEqual([]);
+        oldPage.resolve(response(list, { documents: [document] }));
+      }
+    }
+  });
+
 });

@@ -174,6 +174,7 @@ one snapshot; it is not permission to discard anything or a reservation.
 Legacy Team and Edit Schedule lists share `js/schedule-map.js` for deciding when to offer directions. Keep its venue heuristic in parity with React’s `scheduleLogic.ts`; it affects link rendering, not which locations can be saved.
 
 The dormant Schedule read lifetime is local to one attempt: retire it at invalidation and pass the same guard through the Schedule slot and calendar importer. Provider cleanup belongs to the retiring attempt and must not hold up the next one.
+Dormant practice readers return physical IDs and separate a complete display list from an exact owned completion query. On the SDK, a same-query server count checks snapshot cardinality without a global write barrier; it cannot substitute for row evidence or imply grant, publication, or write authority.
 The React Game hub scopes detail rows to the signed-in user, route game, and explicit shared backing game. During a primary read, only fields confirmed after it began may overlay returned rows; the response still owns membership, permissions, and unrelated data.
 
 Bracket slots are venue-based: resolve completed away games from team-first scores only when explicitly marked as such. Edit Schedule previews without saving; React and installed clients display the persisted slot labels.
