@@ -4,6 +4,7 @@ type ScheduleEventDetailHandoff = {
   userId: string;
   teamId: string;
   eventId: string;
+  sharedGamePath: string;
   result: ParentScheduleLoadResult;
 };
 
@@ -13,12 +14,13 @@ export function storeScheduleEventDetailHandoff(
   userId: string,
   teamId: string,
   eventId: string,
-  result: ParentScheduleLoadResult
+  result: ParentScheduleLoadResult,
+  sharedGamePath = ''
 ) {
-  pendingHandoff = { userId, teamId, eventId, result };
+  pendingHandoff = { userId, teamId, eventId, result, sharedGamePath: sharedGamePath.trim() };
 }
 
-export function consumeScheduleEventDetailHandoff(userId: string, teamId: string, eventId: string) {
+export function consumeScheduleEventDetailHandoff(userId: string, teamId: string, eventId: string, sharedGamePath = '') {
   const handoff = pendingHandoff;
   pendingHandoff = null;
 
@@ -27,6 +29,7 @@ export function consumeScheduleEventDetailHandoff(userId: string, teamId: string
     || handoff.userId !== userId
     || handoff.teamId !== teamId
     || handoff.eventId !== eventId
+    || handoff.sharedGamePath !== sharedGamePath.trim()
   ) {
     return null;
   }
@@ -34,12 +37,13 @@ export function consumeScheduleEventDetailHandoff(userId: string, teamId: string
   return handoff.result;
 }
 
-export function peekScheduleEventDetailHandoff(userId: string, teamId: string, eventId: string) {
+export function peekScheduleEventDetailHandoff(userId: string, teamId: string, eventId: string, sharedGamePath = '') {
   if (
     !pendingHandoff
     || pendingHandoff.userId !== userId
     || pendingHandoff.teamId !== teamId
     || pendingHandoff.eventId !== eventId
+    || pendingHandoff.sharedGamePath !== sharedGamePath.trim()
   ) {
     return null;
   }

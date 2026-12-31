@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   clearScheduleEventDetailHandoffForTest,
   consumeScheduleEventDetailHandoff,
+  peekScheduleEventDetailHandoff,
   storeScheduleEventDetailHandoff
 } from './scheduleEventDetailHandoff';
 import type { ParentScheduleLoadResult } from './scheduleService';
@@ -21,6 +22,17 @@ describe('schedule event detail handoff', () => {
 
     expect(consumeScheduleEventDetailHandoff('user-1', 'team-1', 'event-1')).toBe(result);
     expect(consumeScheduleEventDetailHandoff('user-1', 'team-1', 'event-1')).toBeNull();
+  });
+
+  it('binds an explicit shared-game handoff to its trimmed source', () => {
+    const scope = ['user-1', 'team-1', 'event-1'] as const;
+    const source = 'teams/source/games/game';
+    storeScheduleEventDetailHandoff(...scope, result, ` ${source} `);
+    expect(peekScheduleEventDetailHandoff(...scope)).toBeNull();
+    expect(peekScheduleEventDetailHandoff(...scope, 'teams/another/games/game')).toBeNull();
+    expect(peekScheduleEventDetailHandoff(...scope, source)).toBe(result);
+    expect(consumeScheduleEventDetailHandoff(...scope, source)).toBe(result);
+    expect(consumeScheduleEventDetailHandoff(...scope, source)).toBeNull();
   });
 
   it.each([

@@ -664,7 +664,7 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
 
                 export async function loadParentScheduleAssignments() { return []; }
                 export async function loadParentScheduleRideOffers() { return []; }
-                export async function loadScheduleStatTrackerConfigsForApp() { return []; }
+                export async function loadScheduleStatTrackerConfigsForApp(_team, _user, request) { return request ? { options: [], sport: null, capped: false } : []; }
                 export async function loadScheduledPracticeSeriesForEdit() { return null; }
                 export async function loadParentPracticePacket() { return null; }
                 export async function loadStaffPracticePacket() { return null; }

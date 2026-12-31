@@ -258,7 +258,10 @@ beforeEach(() => {
         staffTeams: [],
         isPartial: true
     });
-    scheduleMocks.loadScheduleStatTrackerConfigsForApp.mockResolvedValue([{ id: 'cfg-basketball', name: 'Basketball' }]);
+    scheduleMocks.loadScheduleStatTrackerConfigsForApp.mockImplementation(async (_team, _user, request) => {
+        const options = [{ id: 'cfg-basketball', name: 'Basketball' }];
+        return request ? { options, sport: null, capped: false } : options;
+    });
     scheduleMocks.removeTeamCalendarUrl.mockResolvedValue({ removed: true, calendarUrls: [] });
     scheduleMocks.generateScheduleAiImportRows.mockResolvedValue({ rows: [], errors: [] });
     vi.spyOn(window, 'confirm').mockReturnValue(true);
@@ -886,14 +889,10 @@ describe('React app desktop Schedule controls', () => {
                 event({ eventKey: 'team-2::game-2::player-2', id: 'game-2', teamId: 'team-2', teamName: 'Wolves', childId: 'player-2', childName: 'Sam', isTeamStaff: true })
             ]
         });
-        scheduleMocks.loadScheduleStatTrackerConfigsForApp.mockImplementation(async (teamId) => {
-            if (teamId === 'team-1') {
-                return [{ id: 'cfg-team-1', name: 'Bears Tracker' }];
-            }
-            if (teamId === 'team-2') {
-                return [{ id: 'cfg-team-2', name: 'Wolves Tracker' }];
-            }
-            return [];
+        scheduleMocks.loadScheduleStatTrackerConfigsForApp.mockImplementation(async (teamId, _user, request) => {
+            const options = teamId === 'team-1' ? [{ id: 'cfg-team-1', name: 'Bears Tracker' }]
+                : teamId === 'team-2' ? [{ id: 'cfg-team-2', name: 'Wolves Tracker' }] : [];
+            return request ? { options, sport: null, capped: false } : options;
         });
 
         const { container } = await renderSchedule();

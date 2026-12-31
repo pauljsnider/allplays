@@ -161,13 +161,14 @@ The read-only `listParentPracticeSessions` callable checks the original parent p
 ## 4) Reused Patterns
 
 Legacy Team and Edit Schedule lists share `js/schedule-map.js` for deciding when to offer directions. Keep its venue heuristic in parity with React’s `scheduleLogic.ts`; it affects link rendering, not which locations can be saved.
+The React Game hub scopes detail rows to the signed-in user, route game, and explicit shared backing game. During a primary read, only fields confirmed after it began may overlay returned rows; the response still owns membership, permissions, and unrelated data.
 
 Bracket slots are venue-based: resolve completed away games from team-first scores only when explicitly marked as such. Edit Schedule previews without saving; React and installed clients display the persisted slot labels.
 
 The internal practice reader drains Timestamp, text, then numeric dates, and an empty page with a cursor still advances. The text phase scans team document IDs rather than the date index, so long legacy strings are not lost; legacy pages hold one read-only snapshot, not a snapshot across requests.
 
 The dormant linked-Final schedule API in `js/db.js` pins both canonical game records in a server transaction. Its session-bound baseline is single-use for a write attempt; an unconfirmed attempt requires a fresh open, not a fallback or replay.
-The opt-in single-game tracker inventory requires fresh team and staff proof on both sides of a bounded ID-ordered read. The SDK count detects a shifted window from an unsettled deletion, but does not make the read transactional; the picker and assigned scorekeeper still use their existing paths.
+The app single-game picker scopes its verified tracker inventory to the active account, effective staff team, and current lookup attempt. The bounded ID-ordered read requires fresh staff proof; its SDK count detects a shifted window but is not transactional. Tournament and Edit keep the ordinary picker read, and assigned scorekeeping keeps its unbounded read.
 
 The dormant tracker launch verifier in `js/tracker-launch.js` requires both an exact-game manager grant and two matching server reads of the raw game/config setup, with bounded history checks. Web and app bind it to their existing SDK; a choice must be rechecked before dispatch or arrival because these reads are not one transaction.
 

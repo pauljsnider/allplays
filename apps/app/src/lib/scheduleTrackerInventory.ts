@@ -4,8 +4,8 @@ import type { FirestoreValue } from './firestore/types';
 export const trackerInventoryLimit = 100;
 export type TrackerInventoryRow = { path: string; id: string; data: unknown };
 export type TrackerInventoryOption = { id: string; name: string; baseType: string | null; columns: string[] };
-export type TrackerInventory = { options: TrackerInventoryOption[]; sport: string | null; capped: boolean };
-export type TrackerInventoryRequest = { purpose: 'single-create'; isCurrent: () => boolean };
+export type TrackerInventory = { options: TrackerInventoryOption[]; sport: string | null; capped: boolean; nameWindowOnly?: boolean };
+export type TrackerInventoryRequest = { purpose: 'single-create'; isCurrent: () => boolean; includeNameWindow?: boolean };
 
 export function evidence(value: unknown): asserts value {
   if (!value) throw Error('Tracker inventory unavailable.');
@@ -106,7 +106,7 @@ export function trackerOptions(options: TrackerInventoryOption[], sport: string 
   return {
     options: options.sort((a, b) => names.compare(a.name, b.name) || compareIds(a.id, b.id)),
     sport,
-    capped: options.length === trackerInventoryLimit
+    capped: options.length >= trackerInventoryLimit
   };
 }
 

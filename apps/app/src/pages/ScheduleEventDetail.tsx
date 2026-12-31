@@ -16,6 +16,7 @@ import { exportCalendarIcsFile } from '../lib/publicActions';
 import { buildParentScheduleEventIcs } from '../lib/parentToolsService';
 import { type AppServiceError, toAppServiceError } from '../lib/appErrors';
 import { handleLazyPageLoadError } from '../lib/lazyPage';
+import { isFinalGame } from '../lib/liveScoreEligibility';
 import { useAsyncOperation } from '../lib/useAsyncOperation';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { EventDetailPageSkeleton } from '../components/PageSkeletons';
@@ -197,11 +198,18 @@ function createLazyScheduleGameHubPrivateNotes() {
 
 let LazyScheduleGameHubPrivateNotes = createLazyScheduleGameHubPrivateNotes();
 
+const clockFields = ['liveClockMs', 'liveClockRunning', 'liveClockPeriod', 'liveClockUpdatedAt', 'period'] as const;
+const lifecycleFields = ['status', 'liveStatus'] as const;
+const cancellationFields = [...lifecycleFields, 'isCancelled', 'availabilityLocked'] as const;
 type ConfirmedGamePatch = Partial<Pick<ParentScheduleEvent,
   'homeScore' | 'awayScore' | 'status' | 'liveStatus' | 'postGameNotes' | 'summary' | 'practiceFeedItems'
->> & { statSheetPhotoUrl?: string };
+  | 'liveClockMs' | 'liveClockRunning' | 'liveClockPeriod' | 'liveClockUpdatedAt' | 'isCancelled' | 'availabilityLocked'
+>> & { statSheetPhotoUrl?: string; period?: string | null };
 type ConfirmedGameField = keyof ConfirmedGamePatch;
-type GameFieldRevisions = Partial<Record<ConfirmedGameField, number>>;
+type DetailRows = {
+  events: ParentScheduleEvent[];
+  confirmed: ReadonlyMap<string, ReadonlySet<ConfirmedGameField>>;
+};
 
 function canRetainConfirmedArtifacts(incoming: ParentScheduleEvent, previous: ParentScheduleEvent) {
   return incoming.canUpdateScore
@@ -210,14 +218,27 @@ function canRetainConfirmedArtifacts(incoming: ParentScheduleEvent, previous: Pa
 }
 
 function isPublicGameField(field: ConfirmedGameField) {
-  return field === 'homeScore' || field === 'awayScore' || field === 'status' || field === 'liveStatus';
+  return field === 'homeScore' || field === 'awayScore' || cancellationFields.some((key) => key === field)
+    || clockFields.some((key) => key === field);
 }
 
-function patchConfirmedGame(event: ParentScheduleEvent, patch: ConfirmedGamePatch): ParentScheduleEvent {
-  const lifecycle = {
-    ...('status' in patch ? { status: patch.status } : {}),
-    ...('liveStatus' in patch ? { liveStatus: patch.liveStatus } : {})
-  };
+function sameGameChild(a: ParentScheduleEvent, b: ParentScheduleEvent) {
+  return a.eventKey === b.eventKey || Boolean(a.childId && a.childId === b.childId);
+}
+
+function isCancelledOrDeleted(event: ParentScheduleEvent) {
+  return event.isCancelled || [event.status, event.liveStatus, event.rawReplayLifecycle?.status, event.rawReplayLifecycle?.liveStatus]
+    .some((value) => ['cancelled', 'canceled', 'deleted'].includes(String(value ?? '').trim().toLowerCase()));
+}
+
+function patchConfirmedGame(
+  event: ParentScheduleEvent,
+  patch: ConfirmedGamePatch,
+  raw: ParentScheduleEvent['rawReplayLifecycle'] = patch
+): ParentScheduleEvent {
+  const lifecycle = Object.fromEntries(lifecycleFields
+    .filter((key) => key in patch && Object.prototype.hasOwnProperty.call(raw, key))
+    .map((key) => [key, raw[key]]));
   return {
     ...event,
     ...patch,
@@ -225,7 +246,27 @@ function patchConfirmedGame(event: ParentScheduleEvent, patch: ConfirmedGamePatc
   };
 }
 
+function activeLifecycleFields(event: ParentScheduleEvent) {
+  const raw = event.rawReplayLifecycle;
+  return raw && isActiveGameForLive({ ...event, date: undefined })
+    ? lifecycleFields.filter((key) => ['live', 'in_progress', 'in-progress'].some((value) => value === raw[key]))
+    : [];
+}
+
+function pickGameFields(row: ConfirmedGamePatch, fields: Iterable<ConfirmedGameField>): ConfirmedGamePatch {
+  return Object.fromEntries(Array.from(fields, (field) => [field, row[field]]));
+}
+
 export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
+  const { teamId = '', eventId = '' } = useParams();
+  const [searchParams] = useSearchParams();
+  const sharedGamePath = String(searchParams.get('sharedGamePath') || '').trim();
+  // A different backing game or principal must never render the retired rows or panels.
+  const gameScope = JSON.stringify([auth.user?.uid, decodeURIComponent(teamId), decodeURIComponent(eventId), sharedGamePath]);
+  return <ScopedScheduleEventDetail key={gameScope} auth={auth} sharedGamePath={sharedGamePath} />;
+}
+
+function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; sharedGamePath: string }) {
   const { teamId = '', eventId = '' } = useParams();
   const navigate = useNavigate();
   const { state } = useLocation();
@@ -235,24 +276,14 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const decodedTeamId = decodeURIComponent(teamId);
   const decodedEventId = decodeURIComponent(eventId);
   const eventRouteScopeKey = `${decodedTeamId}::${decodedEventId}`;
-  const scoreScope = useMemo(() => ({
-    userId: auth.user?.uid,
-    teamId: decodedTeamId,
-    eventId: decodedEventId
-  }), [auth.user?.uid, decodedTeamId, decodedEventId]);
-  const gameConfirmationRef = useRef<{ scope: typeof scoreScope | null; revisions: GameFieldRevisions }>({
-    scope: scoreScope, revisions: {}
-  });
+  const scopeCurrent = useRef(false);
   useLayoutEffect(() => {
-    gameConfirmationRef.current = { scope: scoreScope, revisions: {} };
-    return () => {
-      gameConfirmationRef.current = { scope: null, revisions: {} };
-    };
-  }, [scoreScope]);
+    scopeCurrent.current = true;
+    return () => { scopeCurrent.current = false; };
+  }, []);
   const matchesGame = useCallback((event: ParentScheduleEvent) =>
-    event.type === 'game' && event.teamId === scoreScope.teamId && event.id === scoreScope.eventId,
-  [scoreScope]);
-  const sharedGamePath = String(searchParams.get('sharedGamePath') || '').trim();
+    event.type === 'game' && event.isDbGame && event.teamId === decodedTeamId && event.id === decodedEventId,
+  [decodedTeamId, decodedEventId]);
   const [GameHubSection, setGameHubSection] = useState(() => LazyScheduleGameHubSection);
   const [GameHubPrivateNotes, setGameHubPrivateNotes] = useState(() => LazyScheduleGameHubPrivateNotes);
   const retryScheduleGameHubSection = useCallback(() => {
@@ -262,21 +293,16 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
     setGameHubSection(LazyScheduleGameHubSection);
     setGameHubPrivateNotes(LazyScheduleGameHubPrivateNotes);
   }, []);
-  const initialHandoffScopeRef = useRef({
-    userId: auth.user?.uid || '',
-    teamId: decodedTeamId,
-    eventId: decodedEventId
-  });
-  const initialHandoffRef = useRef(
-    auth.user?.uid
-      ? peekScheduleEventDetailHandoff(auth.user.uid, decodedTeamId, decodedEventId)
-      : null
-  );
-  const initialHandoffAppliedRef = useRef(false);
-  const [events, setEvents] = useState<ParentScheduleEvent[]>(() => initialHandoffRef.current?.events || []);
+  const [initialHandoff] = useState(() => auth.user?.uid
+    ? peekScheduleEventDetailHandoff(auth.user.uid, decodedTeamId, decodedEventId, sharedGamePath)
+    : null);
+  const [rows, setRows] = useState<DetailRows>(() => ({ events: initialHandoff?.events ?? [], confirmed: new Map() }));
+  const { events } = rows;
   const latestEvents = useRef(events);
   useLayoutEffect(() => { latestEvents.current = events; }, [events]);
-  const [eventListOwner, setEventListOwner] = useState(() => initialHandoffRef.current ? scoreScope : null);
+  const setEvents = useCallback((update: ParentScheduleEvent[] | ((events: ParentScheduleEvent[]) => ParentScheduleEvent[])) => {
+    setRows((current) => ({ ...current, events: typeof update === 'function' ? update(current.events) : update }));
+  }, []);
   const [selectedChildId, setSelectedChildId] = useState(searchParams.get('childId') || '');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<EventDetailSectionId | null>(() => (
@@ -292,15 +318,10 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const selectedEventKeyRef = useRef<string | null>(null);
   const eventRouteScopeKeyRef = useRef(eventRouteScopeKey);
   const selectSectionRef = useRef<(sectionId: EventDetailSectionId) => void>(() => undefined);
-  const [initialLoadPending, setInitialLoadPending] = useState(() => !initialHandoffRef.current);
-  const hasLoadedEventRef = useRef(Boolean(initialHandoffRef.current?.events.length));
+  const [initialLoadPending, setInitialLoadPending] = useState(() => !initialHandoff);
+  const hasLoadedEventRef = useRef(Boolean(initialHandoff?.events.length));
   const loadGenerationRef = useRef(0);
-  const { loading, error, clearError, invalidate, setError, run: runPrimaryLoad } = useAsyncOperation();
-  useLayoutEffect(() => {
-    invalidate();
-    clearError();
-    setStatusMessage(null);
-  }, [scoreScope, invalidate, clearError]);
+  const { loading, error, clearError, setError, run: runPrimaryLoad } = useAsyncOperation();
 
   const replaceEventRouteParams = (updates: { section?: EventDetailSectionId; childId?: string; panel?: GameHubPanelId | null }) => {
     const nextParams = new URLSearchParams(searchParams);
@@ -354,40 +375,43 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const applyLoadedEvent = useCallback((
     result: ParentScheduleLoadResult,
     loadGeneration: number,
-    confirmedFields: ConfirmedGameField[] = [],
     rideBaseline: ParentScheduleEvent[] = []
   ) => {
-    if (confirmedFields.length || rideBaseline.length) {
-      // The incoming rows own identity, permissions and unrelated details.
-      // Read confirmed values from current state so a subsequent edit wins.
-      setEvents((current) => {
-        if (gameConfirmationRef.current.scope !== scoreScope || loadGenerationRef.current !== loadGeneration) return current;
-        const matchingRows = current.filter(matchesGame);
-        return result.events.map((incoming) => {
-          // A background detail response owns the row, but not a newer panel aggregate.
-          const matches = (row: ParentScheduleEvent) => row.teamId === incoming.teamId && row.id === incoming.id
-            && row.childId === incoming.childId && row.eventKey === incoming.eventKey;
-          const baseline = rideBaseline.find(matches);
-          const latest = current.find(matches);
-          const event = baseline && latest?.rideshareSummary && latest.rideshareSummary !== baseline.rideshareSummary
-            && latest.isTeamAdmin === incoming.isTeamAdmin && latest.isDbGame === incoming.isDbGame
-            && latest.isCancelled === incoming.isCancelled
-            ? { ...incoming, rideshareSummary: latest.rideshareSummary } : incoming;
-          if (!confirmedFields.length || !matchesGame(event) || event.isCancelled) return event;
-          const confirmed: (ParentScheduleEvent & ConfirmedGamePatch) | undefined =
-            matchingRows.find((row) => row.eventKey === event.eventKey) ?? matchingRows[0];
-          if (!confirmed || confirmed.isCancelled) return event;
-          const retainArtifacts = canRetainConfirmedArtifacts(event, confirmed);
-          const patch = Object.fromEntries(confirmedFields
-            .filter((field) => retainArtifacts || isPublicGameField(field))
-            .map((field) => [field, confirmed[field]]));
-          return patchConfirmedGame(event, patch);
+    setRows((current) => {
+      if (!scopeCurrent.current || loadGenerationRef.current !== loadGeneration) return current;
+      const matchingRows = current.events.filter(matchesGame);
+      const events = result.events.map((incoming) => {
+        // A background detail response owns the row, but not a newer panel aggregate.
+        const matches = (row: ParentScheduleEvent) => row.teamId === incoming.teamId && row.id === incoming.id
+          && row.childId === incoming.childId && row.eventKey === incoming.eventKey;
+        const baseline = rideBaseline.find(matches);
+        const latest = current.events.find(matches);
+        const event = baseline && latest?.rideshareSummary && latest.rideshareSummary !== baseline.rideshareSummary
+          && latest.isTeamAdmin === incoming.isTeamAdmin && latest.isDbGame === incoming.isDbGame
+          && latest.isCancelled === incoming.isCancelled
+          ? { ...incoming, rideshareSummary: latest.rideshareSummary } : incoming;
+        if (!matchesGame(event)) return event;
+        const matched = matchingRows.find((row) => sameGameChild(row, event));
+        const source = matched ?? matchingRows.find((row) => current.confirmed.has(row.eventKey));
+        const fields = source && current.confirmed.get(source.eventKey);
+        if (!source || !fields) return event;
+        if (fields.has('isCancelled')) {
+          return isCancelledOrDeleted(event)
+            ? { ...event, availabilityLocked: true }
+            : patchConfirmedGame(event, { status: 'cancelled', liveStatus: 'cancelled', isCancelled: true, availabilityLocked: true });
+        }
+        if (isCancelledOrDeleted(event)) return event;
+        const final = isFinalGame(event) || isFinalGame(event.rawReplayLifecycle);
+        const completion = fields.has('status') && isFinalGame(source);
+        const retained = Array.from(fields).filter((field) => {
+          if (clockFields.some((key) => key === field)) return !final && !completion;
+          if (lifecycleFields.some((key) => key === field)) return !final || completion;
+          return isPublicGameField(field) || (matched && canRetainConfirmedArtifacts(event, matched));
         });
+        return patchConfirmedGame(event, pickGameFields(source, retained), source.rawReplayLifecycle ?? {});
       });
-    } else {
-      setEvents(result.events);
-    }
-    setEventListOwner(scoreScope);
+      return { events, confirmed: new Map() };
+    });
     hasLoadedEventRef.current = result.events.length > 0;
     if (!selectedChildId && result.events[0]?.childId) {
       setSelectedChildId(result.events[0].childId);
@@ -403,10 +427,10 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
       events: result.events.map((event) => ({ ...event }))
     };
     void hydrateParentScheduleEventOptionalDetails(optionalSnapshot).then((hydrated) => {
-      if (loadGenerationRef.current !== loadGeneration || gameConfirmationRef.current.scope !== scoreScope) return;
+      if (loadGenerationRef.current !== loadGeneration || !scopeCurrent.current) return;
       const hydratedByKey = new Map(hydrated.events.map((event) => [event.eventKey, event]));
       setEvents((current) => current.map((event) => {
-        if (loadGenerationRef.current !== loadGeneration || gameConfirmationRef.current.scope !== scoreScope) return event;
+        if (loadGenerationRef.current !== loadGeneration || !scopeCurrent.current) return event;
         const optionalBaseline = optionalBaselines.get(event.eventKey);
         const hydratedEvent = hydratedByKey.get(event.eventKey);
         if (!optionalBaseline || !hydratedEvent) return event;
@@ -427,17 +451,19 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         };
       }));
     }).catch(() => undefined);
-  }, [matchesGame, scoreScope, selectedChildId]);
+  }, [matchesGame, selectedChildId, setEvents]);
 
   const loadEvent = useCallback(async () => {
-    if (gameConfirmationRef.current.scope !== scoreScope) return;
+    if (!scopeCurrent.current) return;
     const rideBaseline = latestEvents.current;
-    const revisionsAtStart = { ...gameConfirmationRef.current.revisions };
     const loadGeneration = ++loadGenerationRef.current;
     if (!auth.user) {
       setInitialLoadPending(false);
       return;
     }
+    // Only confirmations ordered after this request can override its response.
+    // Keep the markers and the row updates in the same state queue.
+    setRows((current) => ({ ...current, confirmed: new Map() }));
     setStatusMessage(null);
     clearError();
     const hasExistingEvent = hasLoadedEventRef.current;
@@ -456,68 +482,43 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
           rethrow: false,
           ignoreStale: true,
           onSuccess: (result) => {
-            const { scope, revisions } = gameConfirmationRef.current;
-            if (scope !== scoreScope || loadGenerationRef.current !== loadGeneration) return;
-            const confirmedFields = (Object.keys(revisions) as ConfirmedGameField[])
-              .filter((field) => revisions[field] !== revisionsAtStart[field]);
-            applyLoadedEvent(result, loadGeneration, confirmedFields, rideBaseline);
+            if (!scopeCurrent.current || loadGenerationRef.current !== loadGeneration) return;
+            applyLoadedEvent(result, loadGeneration, rideBaseline);
           },
-          shouldHandleError: () => gameConfirmationRef.current.scope === scoreScope,
+          shouldHandleError: () => scopeCurrent.current,
           onError: () => {
             if (!hasExistingEvent) {
               setEvents([]);
-              setEventListOwner(null);
               hasLoadedEventRef.current = false;
             }
           }
         }
       );
     } finally {
-      if (loadGenerationRef.current === loadGeneration && gameConfirmationRef.current.scope === scoreScope) {
+      if (loadGenerationRef.current === loadGeneration && scopeCurrent.current) {
         setInitialLoadPending(false);
       }
     }
-  }, [applyLoadedEvent, auth.user, clearError, decodedEventId, decodedTeamId, runPrimaryLoad, scoreScope, sharedGamePath]);
+  }, [applyLoadedEvent, auth.user, clearError, decodedEventId, decodedTeamId, runPrimaryLoad, setEvents, sharedGamePath]);
 
   useEffect(() => {
-    hasLoadedEventRef.current = false;
-    const initialHandoffScope = initialHandoffScopeRef.current;
-    if (
-      initialHandoffRef.current
-      && initialHandoffScope.userId === auth.user?.uid
-      && initialHandoffScope.teamId === decodedTeamId
-      && initialHandoffScope.eventId === decodedEventId
-    ) {
-      hasLoadedEventRef.current = initialHandoffRef.current.events.length > 0;
-      if (!initialHandoffAppliedRef.current) {
-        consumeScheduleEventDetailHandoff(auth.user.uid, decodedTeamId, decodedEventId);
-        const loadGeneration = ++loadGenerationRef.current;
-        applyLoadedEvent(initialHandoffRef.current, loadGeneration);
-        initialHandoffAppliedRef.current = true;
-        setInitialLoadPending(false);
-      }
-      return;
+    if (auth.user?.uid) {
+      consumeScheduleEventDetailHandoff(auth.user.uid, decodedTeamId, decodedEventId, sharedGamePath);
     }
-    initialHandoffRef.current = null;
-    const handedOffDetail = auth.user?.uid
-      ? consumeScheduleEventDetailHandoff(auth.user.uid, decodedTeamId, decodedEventId)
-      : null;
-    if (handedOffDetail) {
-      const loadGeneration = ++loadGenerationRef.current;
-      applyLoadedEvent(handedOffDetail, loadGeneration);
+    if (initialHandoff) {
+      applyLoadedEvent(initialHandoff, ++loadGenerationRef.current);
       setInitialLoadPending(false);
       return;
     }
     // Warm-start from cached parent schedule data when the same event was just
     // rendered in Schedule/Home, so in-app navigation shows content immediately
     // and only true cold loads fall back to the full-page skeleton (#2649).
-    const cachedEvents = auth.user?.uid
+    const cachedEvents = auth.user?.uid && !sharedGamePath
       ? resolveCachedParentScheduleEvents(auth.user.uid, decodedTeamId, decodedEventId)
       : [];
     latestEvents.current = cachedEvents;
     if (cachedEvents.length > 0) {
       setEvents(cachedEvents);
-      setEventListOwner(scoreScope);
       hasLoadedEventRef.current = true;
       if (!selectedChildId && cachedEvents[0]?.childId) {
         setSelectedChildId(cachedEvents[0].childId);
@@ -525,7 +526,6 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
       setInitialLoadPending(false);
     } else {
       setEvents([]);
-      setEventListOwner(null);
       hasLoadedEventRef.current = false;
       setInitialLoadPending(true);
     }
@@ -568,7 +568,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const requestedChildId = searchParams.get('childId');
   const waitingForChild = Boolean(requestedChildId && requestedChildId !== selectedEvent?.childId
     && events.some((event) => event.childId === requestedChildId));
-  const shareRowsCurrent = Boolean(auth.user?.uid && eventListOwner === scoreScope && !waitingForChild);
+  const shareRowsCurrent = Boolean(auth.user?.uid && !waitingForChild);
   selectedEventKeyRef.current = selectedEvent?.eventKey || null;
   eventRouteScopeKeyRef.current = eventRouteScopeKey;
   if (
@@ -598,65 +598,63 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
     });
   }, [decodedEventId, decodedTeamId, initialLoadPending, loading, searchParams, selectedEvent]);
 
-  const updateEvents = useCallback((updater: (current: ParentScheduleEvent[]) => ParentScheduleEvent[]) => {
-    setEvents((current) => updater(current));
-  }, []);
+  const updateEvents = setEvents;
 
-  const confirmGamePatch = useCallback((patch: ConfirmedGamePatch) => {
-    const confirmation = gameConfirmationRef.current;
-    if (confirmation.scope !== scoreScope) return;
-    for (const field of Object.keys(patch) as ConfirmedGameField[]) {
-      confirmation.revisions[field] = (confirmation.revisions[field] ?? 0) + 1;
-    }
-    setEvents((current) => current.map((event) => {
-      if (!matchesGame(event) || event.isCancelled) return event;
-      const allowedPatch = selectedEvent && canRetainConfirmedArtifacts(event, selectedEvent)
-        ? patch
-        : Object.fromEntries(Object.entries(patch).filter(([field]) => isPublicGameField(field as ConfirmedGameField)));
-      return patchConfirmedGame(event, allowedPatch);
-    }));
-  }, [matchesGame, scoreScope, selectedEvent]);
+  const confirmGamePatch = useCallback((patch: ConfirmedGamePatch, clockUpdate = false) => {
+    if (!scopeCurrent.current) return;
+    const hasClock = clockFields.some((field) => Object.prototype.hasOwnProperty.call(patch, field));
+    const completion = isFinalGame(patch);
+    const hasArtifacts = Object.keys(patch).some((field) => !isPublicGameField(field as ConfirmedGameField));
+    const originatingRows = hasArtifacts ? events.filter(matchesGame) : [];
+    setRows((current) => {
+      const confirmed = new Map(current.confirmed);
+      const events = current.events.map((event) => {
+        if (!matchesGame(event)) return event;
+        const cancelled = isCancelledOrDeleted(event);
+        if (cancelled && !patch.isCancelled) return event;
+        if (clockUpdate && (isFinalGame(event) || isFinalGame(event.rawReplayLifecycle))) return event;
+        const originating = originatingRows.find((row) => sameGameChild(row, event));
+        const keepArtifacts = !hasArtifacts || (originating && selectedEvent
+          && canRetainConfirmedArtifacts(event, originating) && canRetainConfirmedArtifacts(event, selectedEvent));
+        let allowed = cancelled ? { availabilityLocked: true } : keepArtifacts
+          ? patch
+          : pickGameFields(patch, (Object.keys(patch) as ConfirmedGameField[]).filter(isPublicGameField));
+        let raw: ParentScheduleEvent['rawReplayLifecycle'] = allowed;
+        if (hasClock && !('liveStatus' in allowed)) {
+          const source = activeLifecycleFields(event).length ? event : selectedEvent;
+          const activeFields = source ? activeLifecycleFields(source) : [];
+          if (source && activeFields.length) {
+            allowed = { ...allowed, ...pickGameFields(source, activeFields) };
+            raw = source.rawReplayLifecycle;
+          }
+        }
+        const fields = new Set(confirmed.get(event.eventKey));
+        if (completion) clockFields.forEach((field) => fields.delete(field));
+        (Object.keys(allowed) as ConfirmedGameField[]).forEach((field) => fields.add(field));
+        // Even if the read already reflected cancellation, only its lock changes;
+        // subsequent overlays still know that cancellation was confirmed.
+        if (patch.isCancelled) fields.add('isCancelled');
+        confirmed.set(event.eventKey, fields);
+        return patchConfirmedGame(event, allowed, raw);
+      });
+      return { events, confirmed };
+    });
+  }, [events, matchesGame, selectedEvent]);
 
   const handleScoreUpdated = useCallback((homeScore: number, awayScore: number) => {
     confirmGamePatch({ homeScore, awayScore });
   }, [confirmGamePatch]);
 
   const handleLiveClockUpdated = useCallback((payload: Partial<ParentScheduleEvent> & { period?: string | null }) => {
-    if (gameConfirmationRef.current.scope !== scoreScope) return;
-    setEvents((current) => current.map((event) => (
-      event.teamId === decodedTeamId && event.id === decodedEventId
-        ? {
-          ...event,
-          ...payload,
-          rawReplayLifecycle: {
-            ...event.rawReplayLifecycle,
-            ...(Object.prototype.hasOwnProperty.call(payload, 'type') ? { type: payload.type } : {}),
-            ...(Object.prototype.hasOwnProperty.call(payload, 'status') ? { status: payload.status } : {}),
-            ...(Object.prototype.hasOwnProperty.call(payload, 'liveStatus') ? { liveStatus: payload.liveStatus } : {})
-          }
-        }
-        : event
-    )));
-  }, [decodedEventId, decodedTeamId, scoreScope]);
+    const fields = clockFields.filter((field) => payload[field] !== undefined);
+    const patch = pickGameFields(payload, fields);
+    if (payload.liveStatus === 'live') patch.liveStatus = 'live';
+    if (fields.length || patch.liveStatus) confirmGamePatch(patch, true);
+  }, [confirmGamePatch]);
 
   const handleGameCancelled = useCallback(() => {
-    setEvents((current) => current.map((event) => (
-      event.teamId === decodedTeamId && event.id === decodedEventId
-        ? {
-          ...event,
-          status: 'cancelled',
-          liveStatus: 'cancelled',
-          rawReplayLifecycle: {
-            ...event.rawReplayLifecycle,
-            status: 'cancelled',
-            liveStatus: 'cancelled'
-          },
-          isCancelled: true,
-          availabilityLocked: true
-        }
-        : event
-    )));
-  }, [decodedEventId, decodedTeamId]);
+    confirmGamePatch({ status: 'cancelled', liveStatus: 'cancelled', isCancelled: true, availabilityLocked: true });
+  }, [confirmGamePatch]);
 
   const handlePracticeOccurrenceCancelled = useCallback(() => {
     setEvents((current) => current.map((event) => (
@@ -664,7 +662,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         ? { ...event, status: 'cancelled', isCancelled: true, availabilityLocked: true }
         : event
     )));
-  }, [decodedEventId, decodedTeamId]);
+  }, [decodedEventId, decodedTeamId, setEvents]);
 
   const handleEventDeleted = useCallback(() => {
     navigate(schedulePath, { replace: true });
@@ -676,7 +674,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         ? { ...event, gamePlan }
         : event
     )));
-  }, [decodedEventId, decodedTeamId]);
+  }, [decodedEventId, decodedTeamId, setEvents]);
 
   const handleReplayVideoUpdated = useCallback((replayVideo: YouTubeReplayVideo | null, rawReplayState: ReplayArchiveState) => {
     setEvents((current) => current.map((event) => (
@@ -688,7 +686,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
         }
         : event
     )));
-  }, [decodedEventId, decodedTeamId]);
+  }, [decodedEventId, decodedTeamId, setEvents]);
 
   const handleWrapupCompleted = useCallback((payload: { homeScore: number; awayScore: number; postGameNotes: string; summary?: string; practiceFeedItems?: PracticeFeedItem[] }) => {
     confirmGamePatch({
@@ -1315,8 +1313,8 @@ function getEventStatusLabel(event: ParentScheduleEvent) {
   const status = String(event.status || '').toLowerCase();
   if (event.isCancelled || status === 'cancelled' || status === 'canceled'
     || liveStatus === 'cancelled' || liveStatus === 'canceled') return 'Cancelled';
+  if (isFinalGame(event) || isFinalGame(event.rawReplayLifecycle)) return 'Final';
   if (isActiveGameForLive(event)) return 'Live now';
-  if (liveStatus === 'completed' || status === 'completed' || status === 'final') return 'Final';
   if (!event.isDbGame) return 'Calendar';
   return event.type === 'practice' ? 'Scheduled' : 'Upcoming';
 }

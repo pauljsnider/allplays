@@ -7974,6 +7974,9 @@ describe('ScheduleEventDetail Live Score refresh reconciliation', () => {
     ]) {
       mock.mockReset();
     }
+    scheduleServiceMocks.updateLiveGameClockState.mockReset();
+    scheduleServiceMocks.cancelScheduledGameForApp.mockReset();
+    scheduleHubMocks.buildGameHubDestinations.mockClear();
     scheduleHubMocks.buildGameHubDestinations.mockReturnValue([]);
   });
 
@@ -7998,6 +8001,144 @@ describe('ScheduleEventDetail Live Score refresh reconciliation', () => {
     }));
     return { detail, resolveDetail, rejectDetail };
   }
+
+  it.each([false, true])('retains a paused OT3 anchor and raw live through a pending refresh (read first: %s)', async (readFirst) => {
+    const rawReplayLifecycle = { type: 'game', liveStatus: 'live' };
+    const active = liveScoreGame(1, { status: undefined, rawReplayLifecycle, liveClockMs: 0, liveClockRunning: true, liveClockPeriod: 'OT3', liveClockUpdatedAt: new Date() });
+    const incoming = { ...active, status: 'scheduled', liveStatus: 'scheduled', rawReplayLifecycle: { type: 'game', status: 'scheduled' }, location: 'Refreshed court' };
+    const sibling = { ...incoming, childId: 'player-2', childName: 'Second player', eventKey: 'second-child' };
+    scheduleServiceMocks.resolveCachedParentScheduleEvents.mockReturnValueOnce([active]);
+    let release!: (value: { events: typeof active[]; children: [] }) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    let save!: (value: object) => void;
+    scheduleServiceMocks.updateLiveGameClockState.mockReturnValueOnce(new Promise((resolve) => { save = resolve; }));
+    scheduleServiceMocks.loadHomeScoringPlayers.mockResolvedValue([]);
+    renderScheduleEventDetailWithRouteControls();
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause clock' }));
+    await waitFor(() => expect(save).toBeTypeOf('function'));
+    const settleRead = () => act(async () => release({ events: [incoming, sibling], children: [] }));
+    if (readFirst) await settleRead();
+    const anchor = new Date();
+    await act(async () => save({ liveClockMs: 0, liveClockRunning: false, liveClockPeriod: 'OT3', liveClockUpdatedAt: anchor, period: 'OT3', notes: 'Not part of the clock' }));
+    if (!readFirst) await settleRead();
+    const expected = {
+      liveClockMs: 0, liveClockRunning: false, liveClockPeriod: 'OT3', liveClockUpdatedAt: anchor, period: 'OT3',
+      location: 'Refreshed court', liveStatus: 'live', rawReplayLifecycle: { type: 'game', status: 'scheduled', liveStatus: 'live' }
+    };
+    expect(screen.getByText('Live now', { exact: true })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Start clock' })).toBeEnabled();
+    expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).toMatchObject(expected);
+    expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).not.toHaveProperty('notes', 'Not part of the clock');
+    fireEvent.click(screen.getByRole('button', { name: 'Second player' }));
+    expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).toMatchObject(expected);
+  });
+
+  it.each(['confirmed', 'denied'] as const)('reconciles a %s cancellation across both children without protecting unrelated fields', async (outcome) => {
+    const { detail, resolveDetail } = deferCachedScoreRefresh(1);
+    const first = detail.events[0];
+    const incoming = { ...first, status: 'scheduled', liveStatus: 'scheduled', rawReplayLifecycle: { type: 'game', status: 'scheduled' }, homeScore: 8, liveClockMs: 7000 };
+    const sibling = { ...incoming, childId: 'player-2', childName: 'Second player', eventKey: 'second-child' };
+    if (outcome === 'confirmed') {
+      scheduleServiceMocks.cancelScheduledGameForApp.mockResolvedValueOnce({ notificationError: 'Chat offline' });
+    } else {
+      scheduleServiceMocks.cancelScheduledGameForApp.mockRejectedValueOnce(new Error('Denied cancellation'));
+    }
+    renderScheduleEventDetailWithRouteControls();
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel game' }));
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Confirm cancel game' })).getByRole('button', { name: 'Cancel game' }));
+    await screen.findByText(outcome === 'confirmed' ? /Game cancelled, but team chat notification failed: Chat offline/ : 'Denied cancellation');
+    await act(async () => resolveDetail({ ...detail, events: [incoming, sibling] }));
+    const expected = outcome === 'confirmed'
+      ? { status: 'cancelled', liveStatus: 'cancelled', isCancelled: true, availabilityLocked: true, rawReplayLifecycle: { type: 'game', status: 'cancelled', liveStatus: 'cancelled' } }
+      : { status: 'scheduled', isCancelled: false, availabilityLocked: false, rawReplayLifecycle: incoming.rawReplayLifecycle };
+    expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).toMatchObject({ ...expected, homeScore: 8, liveClockMs: 7000 });
+    fireEvent.click(screen.getByRole('button', { name: 'Second player' }));
+    expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).toMatchObject(expected);
+    if (outcome === 'confirmed') expect(screen.queryByRole('button', { name: 'Cancel game' })).not.toBeInTheDocument();
+  });
+
+  it.each((['raw Final', 'display Final', 'raw deletion', 'removed'] as const).flatMap((terminal) => [false, true].map((confirmFirst) => ({ terminal, confirmFirst }))))('does not let Start override $terminal (confirmation first: $confirmFirst)', async ({ terminal, confirmFirst }) => {
+    const { detail, resolveDetail } = deferCachedScoreRefresh(1);
+    const rawReplayLifecycle = terminal === 'raw Final' ? { type: 'game', liveStatus: ' Final ' }
+      : terminal === 'raw deletion' ? { type: 'game', status: 'deleted' }
+      : { type: 'game', status: 'scheduled' };
+    const incoming = { ...detail.events[0], status: 'scheduled', liveStatus: terminal === 'display Final' ? 'final' : 'scheduled', rawReplayLifecycle, liveClockMs: 3000 };
+    let settle!: (value: object) => void;
+    scheduleServiceMocks.updateLiveGameClockState.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
+    renderScheduleEventDetailWithRouteControls();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start clock' }));
+    await waitFor(() => expect(scheduleServiceMocks.updateLiveGameClockState).toHaveBeenCalled());
+    await act(async () => {
+      const confirm = () => settle({ liveStatus: 'live', liveClockMs: 0, liveClockRunning: true });
+      if (confirmFirst) confirm();
+      resolveDetail({ ...detail, events: terminal === 'removed' ? [] : [incoming] });
+      if (!confirmFirst) confirm();
+    });
+    if (terminal === 'removed') {
+      expect(screen.getByText('This event is not available for your account.')).toBeVisible();
+      expect(screen.queryByRole('button', { name: 'Pause clock' })).toBeNull();
+    } else {
+      expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).toMatchObject({
+        liveStatus: incoming.liveStatus, liveClockMs: 3000, rawReplayLifecycle
+      });
+      if (terminal.endsWith('Final')) expect(screen.getByText('Final', { exact: true })).toBeVisible();
+    }
+  });
+
+  it('retires a saved-game scope on explicit source change and does not warm it with the generic cache', async () => {
+    const { detail, resolveDetail } = deferCachedScoreRefresh(1);
+    const source = 'teams/another-team/games/other-game';
+    let resolveShared!: (value: typeof detail) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockReturnValueOnce(new Promise((resolve) => { resolveShared = resolve; }));
+    let settle!: (value: object) => void;
+    scheduleServiceMocks.updateLiveGameClockState.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
+    function SourceHarness() {
+      const navigate = useNavigate();
+      return <>
+        <button onClick={() => navigate(`/schedule/team-1/game-1?section=game&sharedGamePath=${encodeURIComponent(source)}`)}>Change game source</button>
+        <ScheduleEventDetail auth={auth} />
+      </>;
+    }
+    render(<MemoryRouter initialEntries={['/schedule/team-1/game-1?section=game']}>
+      <Routes><Route path="/schedule/:teamId/:eventId" element={<SourceHarness />} /></Routes>
+    </MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Start clock' }));
+    await waitFor(() => expect(scheduleServiceMocks.updateLiveGameClockState).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: 'Change game source' }));
+    expect(screen.queryByText('Main Gym', { exact: true })).toBeNull();
+    expect(screen.queryByTestId('live-game-clock-panel')).toBeNull();
+    expect(scheduleServiceMocks.resolveCachedParentScheduleEvents).toHaveBeenCalledTimes(1);
+    expect(scheduleServiceMocks.loadParentScheduleEventDetail).toHaveBeenLastCalledWith(auth.user, { teamId: 'team-1', eventId: 'game-1', sharedGamePath: source });
+    await act(async () => {
+      settle({ liveStatus: 'live', liveClockMs: 999, liveClockRunning: true });
+      resolveDetail(detail);
+      resolveShared({ ...detail, events: [{ ...detail.events[0], location: 'Shared court', liveClockMs: 3, liveClockRunning: false }] });
+    });
+    expect((await screen.findAllByText('Shared court', { exact: true })).length).toBeGreaterThan(0);
+    expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).toMatchObject({ liveClockMs: 3, liveClockRunning: false });
+    expect(screen.queryByText('Clock running.')).toBeNull();
+  });
+
+  it.each(['committed', 'no transition', 'post failed'] as const)('merges a score and %s publication without taking clock ownership', async (outcome) => {
+    const lifecycle = { type: 'game', status: 'scheduled', liveStatus: 'scheduled' };
+    const game = liveScoreGame(1, { ...lifecycle, rawReplayLifecycle: lifecycle, liveClockMs: 0 });
+    scheduleServiceMocks.resolveCachedParentScheduleEvents.mockReturnValueOnce([game]);
+    let finish!: (result: { events: typeof game[]; children: [] }) => void;
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    scheduleServiceMocks.updateGameScore.mockImplementation(async (_team, _game, score) => score);
+    if (outcome === 'post failed') scheduleServiceMocks.publishLiveScoreUpdateEvent.mockRejectedValueOnce(new Error('Publication refused'));
+    else scheduleServiceMocks.publishLiveScoreUpdateEvent.mockResolvedValueOnce(outcome === 'committed' ? { committedLifecycle: { liveStatus: 'live' } } : {});
+    renderScheduleEventDetailWithRouteControls();
+    const editor = within(await screen.findByTestId('live-score-editor'));
+    fireEvent.click(editor.getByRole('button', { name: 'Away score up' }));
+    await editor.findByText(/^Score autosaved/, {}, { timeout: 2000 });
+    await act(async () => finish({ events: [{ ...game, liveClockMs: 5650, liveClockRunning: false }], children: [] }));
+    const liveStatus = outcome === 'committed' ? 'live' : 'scheduled';
+    expect(scheduleHubMocks.buildGameHubDestinations.mock.lastCall?.[0]).toMatchObject({
+      homeScore: 3, awayScore: 2, liveStatus, liveClockMs: 5650, liveClockRunning: false,
+      rawReplayLifecycle: { ...lifecycle, liveStatus }
+    });
+  });
 
   function expectHubScore(score: string) {
     expect(screen.getByText(score, { selector: 'div.text-2xl.tabular-nums' })).toBeInTheDocument();
@@ -8070,7 +8211,7 @@ describe('ScheduleEventDetail Live Score refresh reconciliation', () => {
 
     await act(async () => resolveDetail({ ...detail, events: [incoming, second, otherTeam] }));
     expect(screen.getAllByText('Refreshed court').length).toBeGreaterThan(0);
-    const expectCompleted = (raw: object) => {
+    const expectCompleted = (raw: object, existingChild = true) => {
       expectHubScore('0-3');
       expect(screen.getAllByText('Final', { exact: true }).length).toBeGreaterThan(0);
       expect(scheduleHubMocks.buildGameHubDestinations).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -8078,8 +8219,8 @@ describe('ScheduleEventDetail Live Score refresh reconciliation', () => {
         rawReplayLifecycle: { ...raw, status: 'completed', liveStatus },
         summary: 'Refreshed summary',
         ...(flow === 'wrap-up'
-          ? { postGameNotes: '' }
-          : { statSheetPhotoUrl: withPhoto ? photo : incoming.statSheetPhotoUrl })
+          ? { postGameNotes: existingChild ? '' : incoming.postGameNotes }
+          : { statSheetPhotoUrl: existingChild && withPhoto ? photo : incoming.statSheetPhotoUrl })
       }));
     };
     expectCompleted({ type: 'game' });
@@ -8089,7 +8230,7 @@ describe('ScheduleEventDetail Live Score refresh reconciliation', () => {
     expect(scheduleHubMocks.buildGameHubDestinations).toHaveBeenLastCalledWith(expect.objectContaining({ rideshareSummary }));
     if (flow === 'wrap-up') expect(screen.getByText(success)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Player 2' }));
-    expectCompleted({});
+    expectCompleted({}, false);
     fireEvent.click(screen.getByRole('button', { name: 'Player 3' }));
     expect(scheduleHubMocks.buildGameHubDestinations).toHaveBeenLastCalledWith(expect.objectContaining({
       teamId: 'another-team', homeScore: 9, status: 'scheduled', rawReplayLifecycle
@@ -8425,7 +8566,7 @@ describe('Game Hub share ownership during detail transitions', () => {
     clearScheduleEventDetailHandoffForTest();
   });
 
-  it.each(['route', 'child'] as const)('blocks an attempted share on a retained row in the first %s commit', async (change) => {
+  it.each(['route', 'child'] as const)('blocks sharing on the old row in the first %s commit', async (change) => {
     const first = buildEvent({ isTeamStaff: false });
     const child = buildEvent({ isTeamStaff: false, eventKey: 'second-child', childId: 'player-2', location: 'Child Court' });
     const next = buildEvent({ isTeamStaff: false, eventKey: 'next-game', id: 'game-2', location: 'Next Court' });
@@ -8462,7 +8603,7 @@ describe('Game Hub share ownership during detail transitions', () => {
     </MemoryRouter>);
     fireEvent.click(await screen.findByRole('button', { name: 'Share match report' }));
     fireEvent.click(screen.getByRole('button', { name: 'Switch scope' }));
-    expect(oldRowWasVisible).toBe(true);
+    expect(oldRowWasVisible).toBe(change === 'child');
     expect(share).toHaveBeenCalledTimes(1);
     await act(async () => rejectOld(new Error('denied')));
     expect(writeText).not.toHaveBeenCalled();
