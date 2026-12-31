@@ -22,13 +22,13 @@ describe('standard tracker cancelled game guard', () => {
 
     it('re-checks cancellation before Save & Complete writes completed status', () => {
         const source = readTrackPage();
-        const latestGameGuardIndex = source.indexOf('const latestGame = await getGame(currentTeamId, currentGameId);');
+        const latestGameGuardIndex = source.indexOf('const latestGame = await getGame(teamId, gameId);');
         const finishWriteIndex = source.indexOf('await commitStandardTrackerFinishData({');
 
         expect(latestGameGuardIndex).toBeGreaterThan(-1);
         expect(finishWriteIndex).toBeGreaterThan(-1);
         expect(latestGameGuardIndex).toBeLessThan(finishWriteIndex);
-        expect(source).toContain('if (isCancelledGame(latestGame || currentGame))');
+        expect(source).toContain('if (isCancelledGame(latestGame || game))');
         expect(source).toContain('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
     });
 });

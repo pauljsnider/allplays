@@ -1,3 +1,4 @@
+// Keep shared lifecycle and routing independent of the server-only Admin SDK.
 function normalizeScheduleStatus(value) {
   return String(value || '').trim().toLowerCase();
 }

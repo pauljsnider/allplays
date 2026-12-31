@@ -156,8 +156,17 @@ describe('standard and Basketball Beta epoch-safe finish', () => {
     });
     it.each(['../../track.html', '../../js/track-basketball.js'])('pins %s to the loaded session, not a newly fetched reset', path => {
         const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-        expect(source).toContain('expectedEpoch: getLiveStatsEpoch(currentGame)');
-        expect(source).toContain('runTransaction,');
+        if (path.endsWith('track.html')) {
+            const submit = source.slice(source.indexOf("finishForm.addEventListener('submit'"));
+            expect(submit.indexOf('const game = currentGame;')).toBeLessThan(submit.indexOf('const epoch = getLiveStatsEpoch(game);'));
+            expect(submit.indexOf('const epoch = getLiveStatsEpoch(game);')).toBeGreaterThan(-1);
+            expect(submit.indexOf('const epoch = getLiveStatsEpoch(game);')).toBeLessThan(submit.indexOf('const latestGame = await getGame(teamId, gameId);'));
+            expect(submit).toContain('expectedEpoch: epoch');
+            expect(submit).toContain('runTransaction: visitTransaction(scope)');
+        } else {
+            expect(source).toContain('expectedEpoch: getLiveStatsEpoch(currentGame)');
+            expect(source).toContain('runTransaction,');
+        }
         expect(source).toContain('readLiveStatsForWrite(');
         expect(source).not.toContain('expectedEpoch: getLiveStatsEpoch(latestGame)');
     });
@@ -316,7 +325,9 @@ describe('standard/Beta reset publication', () => {
         const source = readFileSync(new URL(path, import.meta.url), 'utf8');
         const resetCall = source.indexOf('const resetPatch = await resetStandardTrackerData(');
         expect(resetCall).toBeGreaterThan(0);
-        expect(source.indexOf('Object.assign(currentGame, resetPatch)', resetCall)).toBeGreaterThan(resetCall);
+        const patch = source.indexOf(path.endsWith('track.html') ? 'Object.assign(game, resetPatch)' : 'Object.assign(currentGame, resetPatch)', resetCall);
+        expect(patch).toBeGreaterThan(resetCall);
+        if (path.endsWith('track.html')) expect(source.slice(resetCall, patch)).toContain('if (!owns(scope)) return;');
     });
 });
 
@@ -382,7 +393,11 @@ function trackerFixture(beta, { existing = true, confirmClear = true, before, op
           slice("finishForm.addEventListener('submit'", "document.getElementById('startBtn').addEventListener") +
           'trackerReady = true; return { start: startTimer, pause: stopTimer, reset: resetTimer, cancel: cancelGame, edit: window.updateOpponentName, shot: window.incrementStat, undo: window.undoLogEntry, finish: () => finishForm.submit({ preventDefault() {} }) };';
     const handlers = new Function(...Object.keys(context), `
-        let homeScore = 0, awayScore = 0, isFinishing = false, finishSubmissionActive = false;
+        let homeScore = 0, awayScore = 0, isFinishing = false, finishSubmissionActive = false, reportTimeout;
+        const visit = { teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
+        const owns = scope => visit === scope;
+        const assertVisit = scope => { if (!owns(scope)) throw Error('Unexpected visit'); };
+        ${beta ? '' : slice('function visitTransaction(', 'function retireVisit(')}
         const finishForm = document.getElementById('finish-form'), modal = document.getElementById('finish-modal');
         function setFinishSubmissionActive(active) { finishSubmissionActive = active; setTrackerBusy(active); }
         ${code}

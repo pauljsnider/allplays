@@ -630,11 +630,11 @@ describe('standard tracker finish batch limits', () => {
         expect(source).toContain('gameState.playerParticipationByPlayerId[doc.id]');
 
         const helperAwaitIndex = source.indexOf('await commitStandardTrackerFinishData({');
-        const participationParamIndex = source.indexOf('playerParticipationByPlayerId: gameState.playerParticipationByPlayerId', helperAwaitIndex);
+        const participationParamIndex = source.indexOf('playerParticipationByPlayerId: draft.playerParticipationByPlayerId', helperAwaitIndex);
         const successLogIndex = source.indexOf("console.log('Game data saved successfully')", helperAwaitIndex);
         const finishingFlagIndex = source.indexOf('isFinishing = true;', helperAwaitIndex);
         const mailtoRedirectIndex = source.indexOf('window.location.href = mailto;', helperAwaitIndex);
-        const gameRedirectIndex = source.indexOf('window.location.href = `game.html#teamId=${currentTeamId}&gameId=${currentGameId}`;', helperAwaitIndex);
+        const gameRedirectIndex = source.indexOf('window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;', helperAwaitIndex);
         const catchIndex = source.indexOf('} catch (error) {', helperAwaitIndex);
         const alertIndex = source.indexOf("alert('Error finishing game: ' + error.message);", catchIndex);
 
@@ -809,7 +809,12 @@ async function setupFinishDialog({ notificationEmail = 'team@example.test', summ
     const { manualEmail, isFinishing } = await runBodyWithContext(`
         let trackerBusy = false, trackerNeedsReload = false, trackerReady = true;
         ${source.slice(source.indexOf('        function isTrackerInputBlocked('), source.indexOf('        async function clearTrackedGame('))}
-        let isFinishing = false;
+        let isFinishing = false, reportTimeout;
+        const visit = { teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
+        const owns = scope => visit === scope;
+        const assertVisit = scope => { if (!owns(scope)) throw Error('Unexpected visit'); };
+        ${source.slice(source.indexOf('        function visitTransaction('), source.indexOf('        function retireVisit('))}
+        ${source.slice(source.indexOf('        function checkGameActivity('), source.indexOf("        window.addEventListener('beforeunload'"))}
         const finishSummaryDraft = createFinishSummaryDraft(
             document.getElementById('gameSummary'), document.getElementById('update-report-summary'));
         function generateEmailBody(finalHomeScore, finalAwayScore, summary = '') {
