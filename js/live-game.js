@@ -1,3 +1,5 @@
+import { basketballPlayDisplay, basketballPlaySide } from './live-basketball-play.js?v=1';
+
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
 import { getTeamScorePair } from './season-record.js';
 import {
@@ -2003,7 +2005,9 @@ function renderPlayByPlay(event, isNew = false) {
 
   // System events (clock, period changes) don't have a side
   const isSystemEvent = ['clock_pause', 'clock_start', 'period_change', 'undo', 'log_remove', 'clock_sync'].includes(event.type);
-  const sideClass = isSystemEvent ? 'border-slate' : (event.isOpponent ? 'event-away' : 'event-home');
+  const display = basketballPlayDisplay(state.game, state.team, event);
+  const side = display?.side ?? (event.isOpponent ? 'away' : 'home');
+  const sideClass = isSystemEvent ? 'border-slate' : `event-${side}`;
   card.className = `bg-slate/50 rounded-lg p-3 border-l-4 ${sideClass} ${isNew ? 'event-slide' : ''}`;
   if (event.id) card.dataset.eventId = event.id;
   const opponentLabel = [
@@ -2014,12 +2018,15 @@ function renderPlayByPlay(event, isNew = false) {
   // Only show side badge for stat/substitution events, not system events
   let sideBadge = '';
   if (!isSystemEvent) {
-    sideBadge = event.isOpponent
+    sideBadge = side === 'away'
       ? '<span class="event-side-tag away-color">AWAY</span>'
       : '<span class="event-side-tag home-color">HOME</span>';
   }
   const statKey = String(event.statKey || '').toLowerCase();
-  const scoringBadge = event.type === 'goal' || statKey === 'goals'
+  const pointsColor = display?.points === 3 ? 'text-gold' : side === 'away' ? 'away-color' : 'home-color';
+  const scoringBadge = display?.isPoints
+    ? (display.pointsLabel ? `<span class="text-2xl font-bold ${pointsColor}">${escapeHtml(display.pointsLabel)}</span>` : '')
+    : event.type === 'goal' || statKey === 'goals'
     ? '<span class="text-2xl font-bold text-teal">GOAL</span>'
     : (statKey === 'pts' && event.value ? `<span class="text-2xl font-bold ${event.value === 3 ? 'text-gold' : 'text-teal'}">+${event.value}</span>` : '');
 
@@ -3160,6 +3167,7 @@ function handleGameUpdate(gameDoc) {
     && state.game?.trackingEngine !== DIAMOND_ENGINE
     && gameDoc.trackingEngine !== DIAMOND_ENGINE
     && isManagedTeamInAwaySlot(state.game) !== isManagedTeamInAwaySlot(gameDoc);
+  const presentationChanged = basketballPlaySide(state.game, state.team) !== basketballPlaySide(gameDoc, state.team);
   state.game = isCancelled && gameDoc.liveStatus === 'live'
     ? { ...gameDoc, liveStatus: 'cancelled' }
     : gameDoc;
@@ -3174,6 +3182,7 @@ function handleGameUpdate(gameDoc) {
     // The retained scores belong to the teams, not the previous DOM slots.
     [state.homeScore, state.awayScore] = [state.awayScore, state.homeScore];
   }
+  if (presentationChanged) rerenderPlayFeed();
   if (gameDoc.liveLineup) {
     state.onCourt = Array.isArray(gameDoc.liveLineup.onCourt) ? gameDoc.liveLineup.onCourt : state.onCourt;
     state.bench = Array.isArray(gameDoc.liveLineup.bench) ? gameDoc.liveLineup.bench : state.bench;

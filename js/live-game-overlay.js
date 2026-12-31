@@ -1,3 +1,5 @@
+import { basketballPlayDisplay, basketballPlaySide } from './live-basketball-play.js?v=1';
+
 import { loadReplayActionSource } from './replay-action-source.js?v=10';
 import {
     buildReplayActionUrl, createOverlayReplayActions,
@@ -703,11 +705,23 @@ function trackedPlayerHref(playerId) {
     return uiState.isDemo ? null : rosterPlayerHref(uiState.teamId, playerId, uiState.game?.playerMap);
 }
 
+function eventPresentation(event) {
+    const display = basketballPlayDisplay(uiState.game?.game, uiState.game?.team, event);
+    return {
+        side: display?.side ?? (event.manualScoreSide === undefined
+            ? (event.isOpponent ? 'away' : 'home')
+            : event.manualScoreSide),
+        tone: display ? display.side + (event.tone.endsWith('-score') || display.isPoints ? '-score' : '') : event.tone,
+        label: display?.isPoints ? display.pointsLabel || 'SCORE' : event.label
+    };
+}
+
 function renderEventCard(event, isNew = false) {
+    const { side, tone, label } = eventPresentation(event);
     const item = document.createElement('li');
     item.className = 'event-card';
     item.dataset.eventId = event.id;
-    item.dataset.tone = event.tone;
+    item.dataset.tone = tone;
     item.dataset.new = String(isNew);
 
     const meta = document.createElement('div');
@@ -717,14 +731,11 @@ function renderEventCard(event, isNew = false) {
     const context = document.createElement('div');
     context.className = 'event-context';
     context.appendChild(createTextElement('span', '', `${displayPeriod} · ${formatOverlayClock(displayClockMs)}`));
-    const side = event.manualScoreSide === undefined
-        ? (event.isOpponent ? 'away' : 'home')
-        : event.manualScoreSide;
-    if (side && event.tone !== 'system') {
+    if (side && tone !== 'system') {
         context.appendChild(createTextElement('span', 'event-side-tag', side === 'away' ? 'Away' : 'Home'));
     }
     meta.appendChild(context);
-    if (event.label) meta.appendChild(createTextElement('span', 'event-label', event.label));
+    if (label) meta.appendChild(createTextElement('span', 'event-label', label));
     item.appendChild(meta);
     item.appendChild(createTextElement('p', 'event-description', event.description));
 
@@ -869,12 +880,16 @@ function renderReplayActionLists() {
     }
 }
 
-function renderEvents() {
+function setEventText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+}
+
+function renderEvents({ contextOnly = false } = {}) {
     const state = uiState.game;
     if (!state) return;
     const latestId = state.latestEvent?.id || null;
     const isNewLatest = Boolean(
-        latestId &&
+        !contextOnly && latestId &&
         latestId !== uiState.latestRenderedEventId &&
         (uiState.latestRenderedEventId || uiState.hasLiveEventSnapshot || uiState.isReplay)
     );
@@ -901,16 +916,19 @@ function renderEvents() {
 
     const latest = state.latestEvent;
     if (latest) {
-        elements.heroEvent.dataset.tone = latest.tone;
-        elements.heroEventLabel.textContent = latest.label || 'Latest play';
-        elements.heroEventDescription.textContent = latest.description;
-        elements.heroEventTime.textContent = `${latest.period || state.period || '—'} · ${formatOverlayClock(latest.gameClockMs ?? state.gameClockMs)}`;
+        const { tone, label } = eventPresentation(latest);
+        elements.heroEvent.dataset.tone = tone;
+        setEventText(elements.heroEventLabel, label || 'Latest play');
+        if (!contextOnly) {
+            setEventText(elements.heroEventDescription, latest.description);
+            setEventText(elements.heroEventTime, `${latest.period || state.period || '—'} · ${formatOverlayClock(latest.gameClockMs ?? state.gameClockMs)}`);
+        }
         if (isNewLatest) {
             const { homeScore, awayScore } = displayedScore();
             elements.screenReaderUpdate.textContent = `${latest.description}. Score ${homeScore} to ${awayScore}.`;
             playAnnouncer.announceEvent(latest, { playbackSessionId: uiState.isReplay ? 'replay' : 'live' });
         }
-    } else {
+    } else if (!contextOnly) {
         elements.heroEvent.dataset.tone = 'system';
         elements.heroEventLabel.textContent = uiState.isReplay && uiState.replayHistoryStatus === 'failed'
             ? 'Replay unavailable'
@@ -3170,6 +3188,8 @@ async function startRealMode(params) {
                 game: uiState.game.game,
                 players: resolvedPlayers
             });
+            const presentationChanged = basketballPlaySide(uiState.game.game, uiState.game.team)
+                !== basketballPlaySide(uiState.game.game, context.team);
             uiState.game.team = context.team;
             uiState.game.players = context.players;
             uiState.game.playerMap = context.playerMap;
@@ -3179,6 +3199,11 @@ async function startRealMode(params) {
             uiState.game.awayPhoto = context.awayPhoto;
             if (!uiState.game.sport) uiState.game.sport = context.sport;
             if (!uiState.game.periods && context.periods) uiState.game.periods = context.periods;
+            if (presentationChanged) {
+                renderEvents({ contextOnly: true });
+                uiState.replayActionRenderKey = null;
+                renderReplayActionLists();
+            }
             renderScoreboard();
             renderLineup();
             renderLeaders();

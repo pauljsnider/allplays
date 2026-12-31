@@ -69,6 +69,8 @@ event clock by timestamp within the current reset, preferring events on ties.
 Replay uses the recorded timeline instead. For manual score updates, the overlay
 derives the display side from the raw before/after scores before orienting the
 scoreboard totals; the side is not persisted or used for player attribution.
+Both Classic basketball viewers derive stat-card badges from the current venue
+and ownership at render time, independently of stored score order and replay action IDs.
 The legacy baseball and softball tracker keeps controls and nested inning scores
 in venue order. Only its persisted top-level scores are team-first; Finish
 passes a venue-ordered copy of the just-completed game to immediate bracket
