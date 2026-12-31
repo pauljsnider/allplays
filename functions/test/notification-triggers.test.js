@@ -3595,7 +3595,7 @@ for (const category of ['schedule', 'practice', 'liveScore', 'liveChat', 'mentio
 
 test('discard notification proof is exact, retries before delivery, and does not affect ordinary routing', async () => {
     const { Timestamp } = require('firebase-admin/firestore');
-    const { discardIdWithTag, discardProjection, discardMarker, discardReceipt } = require('../game-notification-core.cjs');
+    const { discardIdWithTag, discardProjection, discardMarker, discardReceipt } = require('../tracking-discard-proof.cjs');
     const uid = 'coach-1';
     const path = 'teams/team-1/games/game-1';
     const tupleDigest = 'a'.repeat(64);

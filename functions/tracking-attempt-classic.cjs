@@ -1,6 +1,6 @@
 'use strict';
 
-const { exactStoredEqual, hasDiscardableLifecycle } = require('./game-notification-core.cjs');
+const { exactStoredEqual, hasDiscardableLifecycle } = require('./tracking-discard-proof.cjs');
 const { getTeamScorePair } = require('./score-orientation-core.cjs');
 
 const plain = (v) => v != null && [Object.prototype, null].includes(Object.getPrototypeOf(v));

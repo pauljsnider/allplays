@@ -6,8 +6,9 @@ const require = createRequire(import.meta.url);
 const functionsSource = readFileSync(new URL('../../functions/index.js', import.meta.url), 'utf8');
 const scheduleNotificationUtils = require('../../functions/schedule-notification-utils.cjs');
 
-const { detectGameNotificationCategory, discardNotificationCandidate, matchesDiscardReceipt, normalizeScheduleStatus, valuesDiffer } =
+const { detectGameNotificationCategory, normalizeScheduleStatus, valuesDiffer } =
     require('../../functions/game-notification-core.cjs');
+const { discardNotificationCandidate, matchesDiscardReceipt } = require('../../functions/tracking-discard-proof.cjs');
 
 const payloadStart = functionsSource.indexOf('function truncateNotificationBody');
 const payloadEnd = functionsSource.indexOf('function getReminderDueAt');

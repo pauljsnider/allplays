@@ -5,7 +5,7 @@ const { FieldValue, Timestamp } = require('firebase-admin/firestore');
 const {
   parseDiscardId, discardIdWithTag, exactStoredEqual, discardProjection, discardMarker,
   discardReceipt, matchesDiscardReceipt
-} = require('./game-notification-core.cjs');
+} = require('./tracking-discard-proof.cjs');
 const { hasTeamAdminAccess } = require('./team-admin-access-core.cjs');
 const {
   PreviewError, requireEvidence, plain, validId, validEpoch, exactVersion, compareVersion, resolveGame, resolveHistory, strictlyBeforeReset

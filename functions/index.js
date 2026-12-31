@@ -497,12 +497,11 @@ const {
 } = require('./schedule-notification-utils.cjs');
 const {
   detectGameNotificationCategory,
-  discardNotificationCandidate,
-  matchesDiscardReceipt,
   normalizeScheduleStatus,
   toNumericScore,
   valuesDiffer
 } = require('./game-notification-core.cjs');
+const { discardNotificationCandidate, matchesDiscardReceipt } = require('./tracking-discard-proof.cjs');
 const {
   normalizeOpenOfficiatingSlotClaimInput,
   normalizeOfficiatingAssignmentResponseInput,
