@@ -10061,7 +10061,7 @@ async function loadPublicDiamondProjectionState({ teamId, gameId, sharedPath = '
   });
 }
 
-async function getPublicGameProjection(teamId, gameId, team) {
+async function getPublicGameProjection(teamId, gameId, team, exactReportScores = false) {
   const sharedPath = decodePublicSharedGamePath(gameId);
   const canonicalGameId = sharedPath ? '' : normalizeTeamId(gameId);
   if (!sharedPath && !canonicalGameId) return null;
@@ -10089,7 +10089,12 @@ async function getPublicGameProjection(teamId, gameId, team) {
       : privateProjectedGame;
     if (!displayGame) return null;
     const finalState = await loadPublicDiamondProjectionState({ teamId, gameId, sharedPath });
-    if (!finalState || finalState.coherenceToken !== initial.coherenceToken) {
+    const exactScoreEvidence = state => {
+      const item = serializePublicGame(state.displayGame, { exactReportScores, sharedGamePath: sharedPath });
+      return JSON.stringify([item?.teamScore, item?.opponentScore, item?.reportTerminalStatus, item?.status]);
+    };
+    if (!finalState || finalState.coherenceToken !== initial.coherenceToken
+      || (exactReportScores && exactScoreEvidence(initial) !== exactScoreEvidence(finalState))) {
       throw publicDiamondProjectionUnavailable('public-game-projection-changed');
     }
     const exactGame = {
@@ -10103,6 +10108,7 @@ async function getPublicGameProjection(teamId, gameId, team) {
       recordedReplayMarkerOnly: true,
       opponentStatKeys: finalState.opponentStatKeys,
       includeDiamondIdentity: true,
+      exactReportScores,
       sharedGamePath: sharedPath,
       diamondPublicTeamStats: finalState.diamondStats.publicTeamStats
     });
@@ -10117,6 +10123,8 @@ async function getPublicGameProjection(teamId, gameId, team) {
   const opponentStatKeysByGameId = await getPublicOpponentStatKeysByGameId(teamId, [game]);
   return serializePublicGame(game, {
     team,
+    exactReportScores,
+    sharedGamePath: sharedPath,
     recordedReplayMarkerOnly: true,
     opponentStatKeys: opponentStatKeysByGameId.get(String(game.id || game.gameId || ''))
   });
@@ -21651,7 +21659,7 @@ exports.getPublicGameProjection = functions
   const teamSnap = await firestore.doc(`teams/${teamId}`).get();
   if (!teamSnap.exists) throwOpportunityError('not-found', 'Public game not found.');
   const team = { id: teamId, ...(teamSnap.data() || {}) };
-  const game = await getPublicGameProjection(teamId, gameId, team);
+  const game = await getPublicGameProjection(teamId, gameId, team, data?.exactReportScores === true);
   if (!game) throwOpportunityError('not-found', 'Public game not found.');
   return { item: game };
 });
