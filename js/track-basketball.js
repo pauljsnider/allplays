@@ -1,18 +1,18 @@
 import { createFinishSummaryDraft } from './track-finish-summary.js?v=1';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getGameDayTeamContext, getGame, getPlayers, getConfigs, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './db.js?v=4433247';
+import { getGameDayTeamContext, getGame, getPlayers, getConfigs, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './db.js?v=4433248';
 import { db } from './firebase.js?v=4433200';
-import { getUrlParams, escapeHtml } from './utils.js?v=443422';
-import { checkAuth } from './auth.js?v=4433251';
+import { getUrlParams, escapeHtml } from './utils.js?v=443423';
+import { checkAuth } from './auth.js?v=4433252';
 import { writeBatch, runTransaction, serverTimestamp, doc, setDoc, addDoc } from './firebase.js?v=4433200';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
 import { canApplySubstitution, applySubstitution, canApplySubstitutionQueue, canApplyQueuedSubstitution, resolveFinalScoreForCompletion } from './live-tracker-integrity.js?v=5';
 import { resolveFinalScore, resolveSummaryRecipient } from './live-tracker-email.js?v=2';
-import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=13';
+import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=14';
 import { getLiveStatsEpoch, readLiveStatsForWrite, liveStatsMatchEpoch } from './live-aggregate-stats.js?v=2';
-import { getPrivatePlayerStatIds } from './stat-leaderboards.js?v=8';
+import { getPrivatePlayerStatIds } from './stat-leaderboards.js?v=9';
 import { hasScorekeepingTeamAccess } from './team-access.js?v=44339';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
 

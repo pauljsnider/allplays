@@ -3,8 +3,8 @@ import {
   getPublicDiamondStatCatalog
 } from './diamond-stat-presentation.js?v=7';
 
-import { resolveLiveStatConfig } from './live-game-state.js?v=94';
-import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=8';
+import { resolveLiveStatConfig } from './live-game-state.js?v=95';
+import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=9';
 
 export function selectClassicReportCatalog(docs, game, team) {
   const rows = docs.map(doc => ({ id: doc.id, data: doc.data() }));

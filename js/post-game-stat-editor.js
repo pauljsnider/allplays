@@ -1,5 +1,5 @@
-import { buildConfiguredStatFields } from './game-report-stats.js?v=11';
-import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=8';
+import { buildConfiguredStatFields } from './game-report-stats.js?v=13';
+import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=9';
 
 const DEFAULT_POST_GAME_STAT_FIELDS = [
     { fieldName: 'pts', label: 'PTS' },

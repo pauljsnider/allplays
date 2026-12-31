@@ -82,6 +82,11 @@ export default defineConfig(({ mode }) => {
       output: {
         manualChunks(id) {
           const normalizedId = id.split(path.sep).join('/');
+          // The shell's public actions and deferred schedule services share this
+          // small helper; keep it from importing the entire team-data chunk.
+          if (normalizedId.endsWith('/src/lib/scheduleReadGuard.ts')) {
+            return 'app-shell-auth';
+          }
           if (/\/node_modules\/(?:react|react-dom|react-router|react-router-dom|lucide-react)\//.test(normalizedId)) {
             return 'app-shell-vendor';
           }

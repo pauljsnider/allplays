@@ -1,3 +1,4 @@
+import { importPacketCalendar } from './adapters/legacyScheduleHelpers';
 import type { DocumentSnapshot, QuerySnapshot, SnapshotMetadata, Timestamp } from 'firebase/firestore';
 import { assertPacketSession, firebaseAuth, packetToken, type PacketSession } from './authService';
 import { isNativeRuntime } from './nativeRuntime';
@@ -533,4 +534,24 @@ export async function readPacketInventory(original: PacketSession, caller: Calle
       return inventoryPass(op, scope, false);
     }
   });
+}
+
+// The caller supplies the confirmed team and its original operation context.
+// Snapshot just the selected primitive before any caller callback can run.
+export function readPacketFeed(original: PacketSession, caller: Caller, team: InventoryRow, index: number) {
+  let selected: unknown;
+  try {
+    const urls = team.data.calendarUrls;
+    if (Array.isArray(urls) && Number.isInteger(index) && index >= 0 && index < urls.length &&
+        Object.prototype.hasOwnProperty.call(urls, index)) selected = urls[index];
+  } catch {
+    return Promise.reject(Error('Practice packet unavailable.'));
+  }
+  if (typeof selected !== 'string' || !selected.trim()) return Promise.reject(Error('Practice packet unavailable.'));
+  return runPacketOperation(original, caller, ({ check, step, signal }) =>
+    importPacketCalendar(selected, {
+      check, step, signal,
+      headers: requestUrl => getGuardedPrimaryAppCheckHeaders({}, requestUrl, check)
+    })
+  );
 }
