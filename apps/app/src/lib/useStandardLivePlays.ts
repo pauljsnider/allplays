@@ -1,8 +1,33 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useHref, useLocation } from 'react-router-dom';
+import { getLazyChunkRetryUrl } from './lazyPage';
 import { isLivePlaysAppUid, subscribeLivePlaysAppUid } from './livePlaysScope';
 import type { openStandardLivePlays } from './adapters/legacyLivePlaysHost';
 import type { LegacyLivePlaysState } from './adapters/legacyLivePlays';
+
+type Host = typeof import('./adapters/legacyLivePlaysHost');
+let alternateHost: Promise<Host> | undefined;
+let retryNumber = 0;
+
+function loadHost(retry: boolean, canRetry: () => boolean): Promise<Host> {
+  return alternateHost ?? import('./adapters/legacyLivePlaysHost').catch((error: unknown) => {
+    if (!retry || !canRetry()) throw error;
+    // Browsers remember a failed module URL for this document. Only retry the
+    // expected versioned host; keep a successful import for future panels.
+    const retryUrl = getLazyChunkRetryUrl(error);
+    if (!retryUrl) throw error;
+    const url = new URL(retryUrl);
+    if (!/\/legacyLivePlaysHost-[A-Za-z0-9_-]+\.js$/.test(url.pathname)) throw error;
+    if (!alternateHost) {
+      url.searchParams.set('allplays-chunk-retry', String(++retryNumber));
+      alternateHost = (import(/* @vite-ignore */ url.href) as Promise<Host>).catch((failure: unknown) => {
+        alternateHost = undefined;
+        throw failure;
+      });
+    }
+    return alternateHost;
+  });
+}
 
 type Scope = LegacyLivePlaysState['scope'];
 type Attempt = {
@@ -56,7 +81,7 @@ export function useStandardLivePlays() {
     };
   }, [discard, routeKey]);
 
-  function open(scope: Scope) {
+  function open(scope: Scope, retry = false) {
     if (active.current || committedRoute.current !== routeKey || !routeMatches() || !isLivePlaysAppUid(scope.uid)) return;
     const attempt: Attempt = { scope, routeKey, retired: false };
     active.current = attempt;
@@ -102,7 +127,7 @@ export function useStandardLivePlays() {
     if (attempt.retired) attempt.stop();
     else check();
     const bindingCurrent = () => current() && (pending || !!attempt.handle);
-    void import('./adapters/legacyLivePlaysHost').then(({ openStandardLivePlays: bind }) => {
+    void loadHost(retry, () => bindingCurrent() && Date.now() < deadline).then(({ openStandardLivePlays: bind }) => {
       if (!bindingCurrent()) { check(); return; }
       if (Date.now() >= deadline) { fail(); return; }
       let settled = false;
@@ -152,7 +177,7 @@ export function useStandardLivePlays() {
       if (attempt.handle) attempt.handle.reload();
       else if (latest.state.kind === 'unavailable') {
         discard();
-        open(attempt.scope);
+        open(attempt.scope, true);
       }
     }
   };
