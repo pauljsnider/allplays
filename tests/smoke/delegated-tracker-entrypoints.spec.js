@@ -130,7 +130,6 @@ export function checkAuth(callback) {
 `;
 
 const FIREBASE_STUB = `
-export const auth = {};
 export const db = {};
 export const auth = { currentUser: { uid: 'helper-1', email: 'helper@example.com' } };
 export function onAuthStateChanged(instance, callback) { callback(instance.currentUser); }
