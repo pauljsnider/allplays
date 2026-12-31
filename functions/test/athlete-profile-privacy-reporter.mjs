@@ -27,13 +27,26 @@ export const expectedCases = Object.freeze([
 export const baselineCases = Object.freeze(expectedCases.filter(name => name.startsWith('Public season baseline ')));
 const caseList = () => process.env.ATHLETE_PRIVACY_CASES === 'baseline' ? baselineCases : expectedCases;
 
+// Which known case failed and where, without its message: that can hold fixture data.
+function failure(data, expected) {
+  if (!expected.includes(data?.name)) return 'FAILED an unknown case';
+  const { failureType, cause } = data.details?.error ?? {};
+  const code = [failureType, cause?.code].filter(value => /^[\w/-]{1,60}$/.test(value ?? ''));
+  const line = /athlete-profile-privacy\.emulator\.cjs:(\d+)/.exec(cause?.stack ?? '')?.[1];
+  return `FAILED ${data.name} (${[...code, line && 'line ' + line, Math.round(data.details?.duration_ms ?? 0) + ' ms'].filter(Boolean).join(', ')})`;
+}
+
 // Accept only real test-runner events, never text from emulator logs or assertions.
 export default async function* report(source) {
   const expected = caseList();
   const names = new Set();
+  const failures = [];
   let invalid = false, complete = false;
   for await (const { type, data } of source) {
-    if (type === 'test:fail') invalid = true;
+    if (type === 'test:fail') {
+      invalid = true;
+      if (!data?.nesting) failures.push(failure(data, expected));
+    }
     if (type === 'test:pass') {
       if (data.nesting !== 0 || data.skip || data.todo ||
           !expected.includes(data.name) || names.has(data.name)) invalid = true;
@@ -47,6 +60,8 @@ export default async function* report(source) {
   }
   if (!invalid && complete && names.size === expected.length) {
     yield expected.join('\n') + '\n';
+  } else if (failures.length) {
+    yield failures.join('\n') + '\n';
   }
 }
 
