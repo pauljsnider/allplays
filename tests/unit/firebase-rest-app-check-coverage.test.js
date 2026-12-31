@@ -90,6 +90,17 @@ describe('raw Firebase REST App Check coverage', () => {
         expect(source).toMatch(/fetch\(target, \{[^}]*headers, signal: op\.signal/);
     });
 
+    it('uses guarded primary headers on the one conditional practice POST without the display signal', () => {
+        const source = readFileSync(new URL('../../apps/app/src/lib/adapters/checkedPracticeWire.ts', import.meta.url), 'utf8');
+        const commit = source.slice(source.indexOf('async function commit('), source.indexOf('return { exact, all, commit'));
+        expect(commit).toContain("const target = url + ':commit'");
+        expect(commit).toContain('currentDocument: { updateTime: version }');
+        expect(commit).toMatch(/getGuardedPrimaryAppCheckHeaders\(\{[\s\S]*?\}, target, check\)/);
+        expect(commit).toMatch(/check\(\);\s*validateToken\(credential\);\s*markDispatched\(\);/);
+        expect(commit.match(/fetch\(target, \{/g)).toHaveLength(1);
+        expect(commit).toMatch(/fetch\(target, \{ method: 'POST', body, headers, cache: 'no-store', redirect: 'error' \}/);
+    });
+
     it('keeps web profile uploads on the independent image client without using it for native REST', () => {
         const source = readFileSync(
             new URL('../../apps/app/src/lib/profilePhotoService.ts', import.meta.url),
