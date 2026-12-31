@@ -14,7 +14,7 @@ class HttpsError extends Error {
 const forbidden = () => assert.fail('Disabled mode touched a dependency');
 const input = { mode: 'preview', teamId: 'team', gameId: 'game' };
 
-test('T1: production and unsupported enabled modes never touch dependencies', async () => {
+test('T1: production and malformed enabled modes never touch dependencies', async () => {
   const firestore = new Proxy({}, { get: forbidden });
   for (const enabled of [true, false]) {
     const handler = createDiscardTrackingAttempt({
@@ -22,7 +22,7 @@ test('T1: production and unsupported enabled modes never touch dependencies', as
     });
     for (const mode of enabled ? ['commit', 'verify'] : ['preview', 'commit', 'verify', 'x']) {
       for (const request of [{ mode }, { ...input, mode }]) {
-        await assert.rejects(handler(request, {}), { code: 'unavailable' });
+        await assert.rejects(handler(request, {}), { code: enabled ? 'invalid-argument' : 'unavailable' });
       }
     }
     if (!enabled) await assert.rejects(handler(null, {}), { code: 'unavailable' });
@@ -682,4 +682,33 @@ test('a Hub foul survives either Classic resume and an interrupted Finish before
       assert.throws(() => inspectClassic(game, [], [{ ...row, id: 'not-finish-log', data: { ...data, period: '' } }]), refusal);
     }
   }
+});
+
+test('T4/T8: proven reset history orders exact SDK timestamps and independent write versions', () => {
+  const { Timestamp } = require('firebase-admin/firestore');
+  const { strictlyBeforeReset } = require('../tracking-attempt-classic.cjs');
+  const stamp = new Timestamp(100, 100000);
+  const marker = { id: 'proof-boundary', created: [100, 101000], version: [100, 101000], data: { createdAt: stamp } };
+  const game = { liveResetEventId: marker.id, liveResetAt: stamp };
+  const read = (rows, nanos = 200000) => resolveHistory(game, { activity: false }, rows, [], [100, nanos], marker);
+  const old = { id: 'markerless', created: [100, 99000], version: [100, 100000], data: {
+    createdAt: new Timestamp(100, 99000), type: 'score_update', homeScore: 1, awayScore: 0,
+    liveStatsVersion: 1, liveStatsEpoch: 'id:retired-older-attempt'
+  } };
+  assert.equal(strictlyBeforeReset(old, marker), true);
+  assert.deepEqual(read([old, marker]), { activity: false, priorEpoch: 'id:proof-boundary' });
+  assert.throws(() => read([old, marker], 101000), { code: 'internal' });
+  for (const row of [
+    { ...old, version: [100, 101001] },
+    { ...old, created: [100, 102000], version: [100, 103000] },
+    { ...old, data: { ...old.data, createdAt: stamp } },
+    { ...old, data: { ...old.data, createdAt: 100000 } }
+  ]) {
+    assert.equal(strictlyBeforeReset(row, marker), false);
+    assert.throws(() => read([row, marker]), { code: 'failed-precondition' });
+  }
+  const current = { ...old, id: 'new', created: [100, 130000], version: [100, 130000], data: {
+    ...old.data, createdAt: new Timestamp(100, 120000), liveStatsEpoch: 'id:proof-boundary'
+  } };
+  assert.ok(read([old, marker, current]).activity);
 });

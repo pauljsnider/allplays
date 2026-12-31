@@ -118,7 +118,7 @@ function timestamp(value: unknown) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === match[1];
 }
 
-function fields(value: unknown): value is Record<string, FirestoreValue> {
+export function fields(value: unknown): value is Record<string, FirestoreValue> {
   return record(value) && !hasOwn(value, '__proto__') && Object.values(value).every(wireValue);
 }
 

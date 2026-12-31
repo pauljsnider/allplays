@@ -4343,9 +4343,13 @@ const historyTest = test.extend({
 
 historyTest.describe("Classic report history", () => {
 
-  for (const mode of ["Final", "Final with revoked access", "live"]) {
+  for (const mode of ["Final", "Final with revoked access", "Final after player read failure",
+    "Final after team read failure", "Final with late initial reads", "live"]) {
     const live = mode === "live";
     const revoked = mode === "Final with revoked access";
+    const late = mode === "Final with late initial reads";
+    const failedSource = mode.includes("player read") ? "aggregatedStats"
+      : mode.includes("team read") ? "teamStats" : null;
     historyTest(`Classic report restores ${mode} history and clears old highlights during a switch`, async ({ page }) => {
       const scenario = createScenario();
       const clipA = "https://media.example.com/rocket-play.mp4";
@@ -4383,6 +4387,15 @@ historyTest.describe("Classic report history", () => {
       await expect(header).toBeEmpty();
       await expect.soft(highlights).toBeHidden({ timeout: 1000 });
       await expect.soft(clipLinks).toHaveCount(0, { timeout: 1000 });
+      if (failedSource || late) {
+        await page.evaluate(({ storeKey, source, late }) => {
+          const store = JSON.parse(localStorage.getItem(storeKey));
+          store.classicReads = late
+            ? { aggregatedStats: { hold: true }, teamStats: { hold: true } }
+            : { [source]: { reject: true } };
+          localStorage.setItem(storeKey, JSON.stringify(store));
+        }, { storeKey: STORE_KEY, source: failedSource, late });
+      }
       await page.evaluate(() => window.__RELEASE_REPORT_GAME__());
       await expect(header).toContainText("Tigers");
       if (live) {
@@ -4396,16 +4409,32 @@ historyTest.describe("Classic report history", () => {
         await expect(clipLinks).toHaveAttribute("href", clipB);
       }
 
-      await page.locator("#summary-edit-btn").click();
       const draft = page.locator("#summary-textarea");
-      await draft.fill("Keep my Tigers draft");
+      if (!late && failedSource !== "aggregatedStats") {
+        await page.locator("#summary-edit-btn").click();
+        await draft.fill("Keep my Tigers draft");
+      }
       const playerEditor = page.locator("#edit-stats-btn");
       const teamEditor = page.locator("#edit-team-stats-btn");
       if (!live) {
-        await playerEditor.click();
-        await page.locator('[data-stat-field="pts"]').fill("999");
-        await teamEditor.click();
-        await page.locator('[data-team-stat-field="turnovers"]').fill("999");
+        if (late) {
+          await expect.poll(() => page.evaluate(() => Object.keys(window.__GAME_CLASSIC_RELEASE__).sort()))
+            .toEqual(["aggregatedStats", "teamStats"]);
+          await expect(playerEditor).toBeHidden();
+        } else if (failedSource === "aggregatedStats") {
+          await expect(page.locator("#player-stats-status")).toContainText("Player stats unavailable");
+          await expect(playerEditor).toBeHidden();
+        } else {
+          await playerEditor.click();
+          await page.locator('[data-stat-field="pts"]').fill("999");
+        }
+        if (late || failedSource === "teamStats") {
+          await expect(page.locator("#team-stats-section")).toBeHidden();
+          await expect(teamEditor).toBeHidden();
+        } else {
+          await teamEditor.click();
+          await page.locator('[data-team-stat-field="turnovers"]').fill("999");
+        }
         await page.evaluate(storeKey => {
           const store = JSON.parse(localStorage.getItem(storeKey));
           delete store.heldGameId;
@@ -4421,13 +4450,14 @@ historyTest.describe("Classic report history", () => {
           if (revoked) store.team.adminEmails = [];
           store.aggregatedStats.p1.stats.pts = 12;
           store.teamStats.turnovers = 9;
+          store.privatePlayerStats.p1.stats.effort = 42;
           localStorage.setItem(storeKey, JSON.stringify(store));
         }, { storeKey: STORE_KEY, revoked });
       }
       await page.evaluate(() => history.back());
       await expect(header).toContainText("Tigers");
       expect(await page.evaluate(() => window.__REPORT_RESTORES__)).toBe(1);
-      await expect(draft).toHaveValue("Keep my Tigers draft");
+      if (!late && failedSource !== "aggregatedStats") await expect(draft).toHaveValue("Keep my Tigers draft");
       await expect(page.locator("#report-live-actions a")).toHaveCount(0);
       if (revoked) {
         await expect.poll(async () => (await readStore(page)).classicReadCalls.filter(({ source }) => source === "delegated").length).toBe(1);
@@ -4437,10 +4467,24 @@ historyTest.describe("Classic report history", () => {
       } else if (!live) {
         await expect(playerEditor).toBeVisible();
         await expect(teamEditor).toBeVisible();
+        const publicPoints = page.locator("#stats-body tr").filter({ hasText: "Ava Cole" }).locator("td").nth(2);
+        await expect(publicPoints).toHaveText("12");
+        await expect(page.locator("#stats-body")).not.toContainText("42");
+        await expect(page.locator("#team-stats-body")).toContainText("9");
+        if (late) {
+          await page.evaluate(async () => {
+            window.__GAME_CLASSIC_RELEASE__.aggregatedStats();
+            window.__GAME_CLASSIC_RELEASE__.teamStats();
+            await new Promise(resolve => setTimeout(resolve, 0));
+          });
+          await expect(publicPoints).toHaveText("12");
+          await expect(page.locator("#team-stats-body")).toContainText("9");
+        }
         await expect(page.locator("#stats-editor-panel")).toBeHidden();
         await expect(page.locator("#team-stats-editor-panel")).toBeHidden();
         await playerEditor.click();
         await expect(page.locator('[data-stat-field="pts"]')).toHaveValue("12");
+        await expect(page.locator('[data-stat-field="effort"]')).toHaveValue("42");
         await teamEditor.click();
         await expect(page.locator('[data-team-stat-field="turnovers"]')).toHaveValue("9");
         await page.locator('[data-stat-field="pts"]').fill("14");
@@ -4449,6 +4493,9 @@ historyTest.describe("Classic report history", () => {
         await page.locator("#team-stats-save-btn").click();
         await expect(page.locator("#stats-editor-panel")).toBeHidden();
         await expect(page.locator("#team-stats-editor-panel")).toBeHidden();
+        await expect(publicPoints).toHaveText("14");
+        await expect(page.locator("#stats-body")).not.toContainText("42");
+        await expect(page.locator("#team-stats-body")).toContainText("11");
         const saved = await readStore(page);
         expect(saved.setCompletedGamePlayerStatsCalls.map(({ gameId, payload }) => [gameId, payload.stats.pts])).toEqual([["game-2", 14]]);
         expect(saved.setCompletedGameTeamStatsCalls.map(({ gameId, payload }) => [gameId, payload.stats.turnovers])).toEqual([["game-2", 11]]);

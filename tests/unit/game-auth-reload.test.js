@@ -87,3 +87,55 @@ it('matches the callable manager grant on generated team and Auth records', asyn
     }
     expect(pageGrant({ ownerId: 'uid' }, null)).toBe(false);
 });
+
+it('keeps the latest verified Classic stats across late, rejected, and missing initial reads', async () => {
+    const html = readGameHtml();
+    const body = html.slice(html.indexOf('async function readClassicSection('), html.indexOf('const legacyParallelReads ='));
+    const bindRead = new Function('isActiveReport', 'console', body + '; return readClassicSection;');
+    // Independently vary the initial settlement and two consecutive Back reads for both sections.
+    // An absent or rejected Back read supplies no newer evidence.
+    const orders = [
+        ['initial', 'back1', 'back2'], ['back1', 'initial', 'back2'], ['back1', 'back2', 'initial']
+    ];
+    const outcomes = ['success', 'rejected', 'missing'];
+    for (const order of orders) for (const initial of outcomes) {
+        for (const back1 of outcomes) for (const back2 of outcomes) {
+            for (const teamOrder of orders) for (const teamInitial of outcomes) {
+                const read = bindRead(() => true, { error() {} });
+                const sections = [
+                    { order, outcomes: { initial, back1, back2 } },
+                    { order: teamOrder, outcomes: { initial: teamInitial, back1: back2, back2: back1 } }
+                ].map(section => {
+                    let settle;
+                    const snapshot = new Promise((resolve, reject) => { settle = { resolve, reject }; });
+                    let value = 'unknown';
+                    let restored = false;
+                    const pending = read(() => snapshot, () => { value = 'initial'; }, () => {}, () => restored);
+                    return {
+                        ...section,
+                        async deliver(step) {
+                            const outcome = section.outcomes[step];
+                            if (step === 'initial') {
+                                if (outcome === 'missing') return;
+                                if (outcome === 'success') settle.resolve({});
+                                else settle.reject(new Error('Synthetic rejection'));
+                                await pending;
+                            } else if (outcome === 'success') {
+                                restored = true;
+                                value = step;
+                            }
+                        },
+                        get value() { return value; }
+                    };
+                });
+                for (let i = 0; i < 3; i++) {
+                    await Promise.all(sections.map(section => section.deliver(section.order[i])));
+                }
+                for (const section of sections) {
+                    const expected = ['back2', 'back1', 'initial'].find(step => section.outcomes[step] === 'success');
+                    expect(section.value).toBe(expected ?? 'unknown');
+                }
+            }
+        }
+    }
+});

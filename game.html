@@ -3196,8 +3196,25 @@ Write the match report now:`, excludePlayingTime);
                 let publicStatus = 'pending';
                 let teamStatus = 'pending';
                 let displayPlayers = players;
-                function resolveClassicColumns() {
-                    return resolveReportStatColumns({ statsMap, resolvedConfig, trackingEngine: game.trackingEngine });
+                function resolveClassicColumns(config = resolvedConfig, reportGame = game) {
+                    return resolveReportStatColumns({ statsMap, resolvedConfig: config, trackingEngine: reportGame.trackingEngine });
+                }
+                function applyClassicPublicStats(snapshot, roster) {
+                    const documents = snapshot.docs.map(d => ({ id: d.id, data: d.data() || {} }));
+                    publicStatus = isFreshReportSnapshot(snapshot) ? 'fresh' : 'partial';
+                    const recordedIds = new Set(documents.map(({ id }) => id));
+                    displayPlayers = publicStatus === 'fresh' ? roster : roster.filter(({ id }) => recordedIds.has(id));
+                    const rosterIds = new Set(displayPlayers.map(({ id }) => id));
+                    // Keep the map references used by report actions, but discard old rows.
+                    for (const map of [statsMap, timeMap, didNotPlayMap]) {
+                        for (const id of Object.keys(map)) delete map[id];
+                    }
+                    for (const { id, data } of documents) {
+                        if (publicStatus !== 'fresh' && !rosterIds.has(id)) continue;
+                        statsMap[id] = data.stats || {};
+                        if (publicStatus === 'fresh' || data.timeMs != null) timeMap[id] = data.timeMs || 0;
+                        didNotPlayMap[id] = data.didNotPlay === true;
+                    }
                 }
                 let reportColumns = diamondGame
                     ? buildDiamondReportColumns(getActivationPinnedDiamondStatCatalog({
@@ -3561,6 +3578,8 @@ Write the match report now:`, excludePlayingTime);
                 }
                 // The cached report and unrelated drafts stay intact. Re-entry gets a
                 // new editor scope and reads; never revive the pagehide-aborted handlers.
+                let restoredPublicStats = false;
+                let restoredTeamStats = false;
                 if (expectedUid && editableClassicFinal && canReadClassicTeamStats) {
                     let restoreEditors = false;
                     window.addEventListener('pagehide', () => { restoreEditors = true; }, { signal: reportSignal });
@@ -3608,22 +3627,22 @@ Write the match report now:`, excludePlayingTime);
                                         getPlayers(teamId, { includeInactive: true }),
                                         getDocs(collection(db, publicPlayerStatsPath))
                                     ]);
-                                    if (!canEdit() || !roster.length || !isFreshReportSnapshot(publicRows)) return;
+                                    if (!canEdit() || !isFreshReportSnapshot(publicRows)) return;
+                                    restoredPublicStats = true;
+                                    applyClassicPublicStats(publicRows, roster);
+                                    reportColumns = resolveClassicColumns(config, freshGame);
+                                    renderStatsTable();
+                                    renderPlayingTime();
+                                    renderVisualsAndInsights();
+                                    if (!roster.length) return;
                                     const privateRows = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`));
                                     if (!canEdit() || !isFreshReportSnapshot(privateRows)) return;
-                                    const editorTime = {}, editorDidNotPlay = {};
-                                    const editorStats = Object.fromEntries(publicRows.docs.map(row => {
-                                        const data = row.data() || {};
-                                        editorTime[row.id] = data.timeMs || 0;
-                                        editorDidNotPlay[row.id] = data.didNotPlay === true;
-                                        return [row.id, data.stats || {}];
-                                    }));
+                                    const editorStats = { ...statsMap };
                                     privateRows.forEach(row => {
                                         editorStats[row.id] = { ...editorStats[row.id], ...(row.data()?.stats || {}) };
                                     });
                                     setupPostGameStatEditor({ teamId, gameId, game: freshGame, players: roster, statsMap: editorStats,
-                                        tableStatsMap: statsMap, didNotPlayMap: editorDidNotPlay, timeMap: editorTime,
-                                        tableDidNotPlayMap: didNotPlayMap, tableTimeMap: timeMap, resolvedConfig: config,
+                                        tableStatsMap: statsMap, didNotPlayMap, timeMap, resolvedConfig: config,
                                         rerenderTable: renderStatsTable, readReady: true, canEditClassicStats: canEdit, editorSignal: scope.signal });
                                 })(),
                                 (async () => {
@@ -3631,9 +3650,11 @@ Write the match report now:`, excludePlayingTime);
                                     if (!canEdit() || !isFreshReportSnapshot(snapshot)) return;
                                     const freshStats = snapshot.exists() ? snapshot.data()?.stats || {} : {};
                                     const fields = resolvePostGameTeamStatFields({ resolvedConfig: config, teamStats: freshStats });
+                                    restoredTeamStats = true;
+                                    const rerenderTeamStats = () => renderTeamStatsSection({ game: freshGame, teamStats: freshStats, teamStatFields: fields });
+                                    rerenderTeamStats();
                                     setupPostGameTeamStatEditor({ teamId, gameId, game: freshGame, teamStats: freshStats, teamStatFields: fields,
-                                        rerenderTeamStats: () => renderTeamStatsSection({ game: freshGame, teamStats: freshStats, teamStatFields: fields }),
-                                        readReady: true, canEditClassicStats: canEdit, editorSignal: scope.signal });
+                                        rerenderTeamStats, readReady: true, canEditClassicStats: canEdit, editorSignal: scope.signal });
                                 })()
                             ]);
                         } catch (error) {
@@ -3642,13 +3663,13 @@ Write the match report now:`, excludePlayingTime);
                     }, { signal: reportSignal });
                 }
                 // Advance Classic sections independently so read failures never erase a draft.
-                async function readClassicSection(read, apply, update) {
+                async function readClassicSection(read, apply, update, superseded = () => false) {
                     try {
                         const snapshot = await read();
-                        if (!isActiveReport()) return;
+                        if (!isActiveReport() || superseded()) return;
                         apply(snapshot);
                     } catch (error) {
-                        if (!isActiveReport()) return;
+                        if (!isActiveReport() || superseded()) return;
                         console.error('Error fetching classic report section:', error);
                     }
                     update();
@@ -3665,29 +3686,19 @@ Write the match report now:`, excludePlayingTime);
                             if (freshCompatibleCatalog && hasClassicAssignment) freshPeriodConfig = resolvedConfig;
                         },
                         () => {
-                            reportColumns = resolveClassicColumns();
-                            renderStatsTable();
+                            if (!restoredPublicStats) {
+                                reportColumns = resolveClassicColumns();
+                                renderStatsTable();
+                            }
                             renderOpponent();
-                            if (teamStatus !== 'pending') renderClassicTeamStats();
+                            if (!restoredTeamStats && teamStatus !== 'pending') renderClassicTeamStats();
                             renderVisualsAndInsights();
                             void startClassicPlayerEditor();
                         }
                     ),
                     publicStats: readClassicSection(
                         () => getDocs(collection(db, publicPlayerStatsPath)),
-                        (snapshot) => {
-                            const documents = snapshot.docs.map(d => ({ id: d.id, data: d.data() || {} }));
-                            publicStatus = isFreshReportSnapshot(snapshot) ? 'fresh' : 'partial';
-                            const recordedIds = new Set(documents.map(({ id }) => id));
-                            displayPlayers = publicStatus === 'fresh' ? players : players.filter(({ id }) => recordedIds.has(id));
-                            const rosterIds = new Set(displayPlayers.map(({ id }) => id));
-                            for (const { id, data } of documents) {
-                                if (publicStatus !== 'fresh' && !rosterIds.has(id)) continue;
-                                statsMap[id] = data.stats || {};
-                                if (publicStatus === 'fresh' || data.timeMs != null) timeMap[id] = data.timeMs || 0;
-                                didNotPlayMap[id] = data.didNotPlay === true;
-                            }
-                        },
+                        (snapshot) => applyClassicPublicStats(snapshot, players),
                         () => {
                             if (publicStatus === 'pending') {
                                 publicStatus = 'unavailable';
@@ -3702,7 +3713,8 @@ Write the match report now:`, excludePlayingTime);
                                     reportColumns.statKeys, reportColumns.statLabels, () => reportColumns.statKeys);
                             }
                             void startClassicPlayerEditor();
-                        }
+                        },
+                        () => restoredPublicStats
                     ),
                     teamStats: canReadClassicTeamStats ? readClassicSection(
                         () => getTeamStatsForGameSnapshot(teamId, gameId),
@@ -3713,7 +3725,8 @@ Write the match report now:`, excludePlayingTime);
                         () => {
                             if (teamStatus === 'pending') teamStatus = 'unavailable';
                             renderClassicTeamStats();
-                        }
+                        },
+                        () => restoredTeamStats
                     ) : null,
                     events: loadLegacyGameEventsSnapshot()
                 } : null;
@@ -3781,17 +3794,18 @@ Write the match report now:`, excludePlayingTime);
                     }
 
                     if (!diamondGame && publicStatus !== 'fresh') return;
+                    const insightPlayers = diamondGame ? reportPlayers : displayPlayers;
                     renderInsightsSection(
                         generateGameInsights({
                             team: resolvedTeam,
                             game,
-                            players: reportPlayers,
+                            players: insightPlayers,
                             statsMap: diamondGame ? publicCompleteStatsMap : statsMap,
                             timeMap: excludePlayingTime ? {} : timeMap,
                             events,
                             excludePlayingTime
                         }),
-                        reportPlayers,
+                        insightPlayers,
                         teamId,
                         gameId,
                         game

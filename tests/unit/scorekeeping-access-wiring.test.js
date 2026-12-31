@@ -41,7 +41,7 @@ describe('scorekeeping access wiring', () => {
         const basketballTracker = readFileSync(resolve(process.cwd(), 'js/track-basketball.js'), 'utf8');
 
         expect(standardTracker).toContain("import { hasScorekeepingTeamAccess } from './js/team-access.js?v=44339';");
-        expect(standardTracker).toContain('hasScorekeepingTeamAccess(currentUser, { ...team, id: teamId }, game, scorekeepingRsvp)');
+        expect(standardTracker).toContain('hasScorekeepingTeamAccess(user, { ...team, id: teamId }, game, scorekeepingRsvp)');
         expect(basketballTracker).toContain("import { hasScorekeepingTeamAccess } from './team-access.js?v=44339';");
         expect(basketballTracker).toContain('hasScorekeepingTeamAccess(currentUser, { ...team, id: teamId }, game, scorekeepingRsvp)');
     });
