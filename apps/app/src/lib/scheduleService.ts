@@ -4691,7 +4691,7 @@ function getScheduleSourceLabel(game: any) {
   return 'ALL PLAYS schedule';
 }
 
-function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
+export function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
   // The shared expander copies the master, then sets end only when it can calculate one.
   return expandRecurrence({
     ...game,
@@ -9531,7 +9531,7 @@ export async function releaseParentScheduleAssignmentClaim(event: ParentSchedule
   invalidateScheduleEventAssignmentClaimsCache(event);
 }
 
-function getPracticePacketSessionId(event: ParentScheduleEvent) {
+function getPracticePacketSessionId(event: Pick<ParentScheduleEvent, 'id' | 'practiceSessionId'>) {
   return compactString(event.practiceSessionId) || compactString(event.id);
 }
 
@@ -9573,7 +9573,7 @@ async function loadPracticeSessionForAttendance(event: ParentScheduleEvent) {
   );
 }
 
-function buildStaffPracticeAttendance(session: any, players: any[], event: ParentScheduleEvent): StaffPracticeAttendance {
+export function buildStaffPracticeAttendance(session: any, players: any[], event: Pick<ParentScheduleEvent, 'id' | 'teamId' | 'practiceSessionId'>): StaffPracticeAttendance {
   const attendancePlayers = Array.isArray(session?.attendance?.players) ? session.attendance.players : [];
   const attendanceByPlayerId = new Map(attendancePlayers
     .map((player: any) => {
