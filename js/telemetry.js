@@ -22,6 +22,7 @@ const SCROLL_MILESTONES = [25, 50, 75, 90, 100];
 const GLOBAL_KEY = '__allplaysTelemetry';
 const SESSION_KEY = 'allplays.telemetry.session';
 const OPT_OUT_KEY = 'allplays.telemetry.optOut';
+const ANALYTICS_REVISION_KEY = 'allplays.analytics.revision';
 const ERROR_DEDUPE_WINDOW_MS = 60 * 1000;
 const LOW_VALUE_DEDUPE_WINDOW_MS = 5 * 1000;
 
@@ -668,11 +669,38 @@ function setupGlobalListeners() {
     });
 }
 
-function exposeApi() {
+function stopAnalytics(evidence) {
+    evidence.stopped = true;
+    try { window.dispatchEvent(new Event('allplays:analytics-stop')); } catch { /* first-party is independent */ }
+}
+
+function watchAnalyticsPreference(evidence) {
+    try {
+        const storage = window.localStorage;
+        evidence.revision = storage.getItem(ANALYTICS_REVISION_KEY);
+        const allowed = (value) => value === null || value === '0';
+        if (!allowed(storage.getItem(OPT_OUT_KEY))) evidence.stopped = true;
+        window.addEventListener('storage', (event) => {
+            if (event.storageArea !== storage) return;
+            if (event.key === null || event.key === ANALYTICS_REVISION_KEY ||
+                (event.key === OPT_OUT_KEY && (event.newValue !== '0' || !allowed(event.oldValue)))) {
+                stopAnalytics(evidence);
+            }
+        });
+    } catch {
+        evidence.stopped = true;
+    }
+}
+
+function exposeApi(evidence) {
     window.AllPlaysTelemetry = {
         capture: captureTelemetryEvent,
         flush,
         optOut() {
+            stopAnalytics(evidence);
+            try {
+                window.localStorage.setItem(ANALYTICS_REVISION_KEY, window.crypto.randomUUID());
+            } catch { /* preference revision is best effort */ }
             setLocalStorageValue(OPT_OUT_KEY, '1');
             enabled = false;
             queue = [];
@@ -688,15 +716,20 @@ function exposeApi() {
         getSessionId,
         getVisitorId
     };
+    evidence.api = window.AllPlaysTelemetry;
+    evidence.optOut = evidence.api.optOut;
 }
 
 function startTelemetry() {
     if (window[GLOBAL_KEY]?.started) return;
 
-    window[GLOBAL_KEY] = { started: true };
+    const analytics = { stopped: false, revision: null };
+    window[GLOBAL_KEY] = { started: true, analytics };
+    watchAnalyticsPreference(analytics);
     endpoint = resolveEndpoint();
     enabled = isTelemetryEnabled();
-    exposeApi();
+    exposeApi(analytics);
+    if (localStorageAvailable === false) analytics.stopped = true;
 
     if (!enabled || !endpoint) return;
 
