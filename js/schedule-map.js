@@ -6,6 +6,11 @@ export function supportsScheduleForecast(location) {
     return /\b(gym|gymnasium|fields?|fieldhouse|courts?|park|center|centre|school|stadium|arena|complex|dome|rink|pool|track|diamond|pavilion|hall|club|sportsplex|turf)\b(?!['’])/i.test(normalized);
 }
 
+// Require an instruction or a recognizable clause, not just a word that
+// could start a venue name (e.g. Walk of Fame or Once Upon a Time).
+const qualifiedArrivalInstruction = /^(?:(?:please|just|then)\s+)*(?:(?:don['’]t|do\s+not)\s+\p{L}|(?:walk|drive|follow|continue|head)\s+(?:(?:the|our|your|their|this|that)\s+\p{L}|(?:around|out)\s+back\b|(?:straight|upstairs|downstairs|inside|outside)(?=$|\s|[\p{P}\p{S}])))/iu;
+const householdClause = /^(?:where|when|once|before|after|until)\s+(?:we|you|they|i|he|she|everyone|everybody|someone|somebody|(?:the|our|your|their|my)\s+[\p{L}\p{M}]+)\s+(?:(?:is|are|am|was|were|will|can)\s+\p{L}|(?:get|arrive|live|meet|wait|leave|return)s?(?=$|\s|[\p{P}\p{S}]))/iu;
+
 // Read the suffix at each possessive boundary, not apostrophes inside names.
 function isPossessiveHouseholdLabel(location) {
     const noteSeparator = /^(?![-‐‑'’][\p{L}\p{M}\p{N}])[\p{P}\p{S}]/u;
@@ -19,7 +24,7 @@ function isPossessiveHouseholdLabel(location) {
         const suffix = location.slice(index + possessive.length).trimStart();
         if (!suffix) return true;
         // Bare possessive notes start at a separator; preserve numbered fields and named partners.
-        if (arrivalInstruction.test(suffix)) return true;
+        if (arrivalInstruction.test(suffix) || qualifiedArrivalInstruction.test(suffix)) return true;
         if (noteSeparator.test(suffix) && !/^(?:#\s*\d|&\s*\p{L})/u.test(suffix)) return true;
 
         const descriptor = /^(?:house|home|place)(?=$|\s|[\p{P}\p{S}])/iu.exec(suffix);
@@ -28,7 +33,8 @@ function isPossessiveHouseholdLabel(location) {
         const rest = afterDescriptor.trimStart();
         if (!rest || noteSeparator.test(rest)) return true;
         if (rest !== afterDescriptor && (
-            arrivalInstruction.test(rest) || relativeLocationNote.test(rest) || personalClause.test(rest)
+            arrivalInstruction.test(rest) || qualifiedArrivalInstruction.test(rest) ||
+            relativeLocationNote.test(rest) || personalClause.test(rest) || householdClause.test(rest)
         )) return true;
     }
     return false;

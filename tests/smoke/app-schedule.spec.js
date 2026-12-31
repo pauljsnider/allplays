@@ -1751,8 +1751,13 @@ test('web schedule desktop layout stays dense and keeps schedule workflows visib
 });
 
 
-for (const width of [390, 1280]) {
-    test(`app restores directions for named schedule venues at ${width}px`, async ({ page, context, baseURL }, testInfo) => {
+for (const [width, householdLocation, variant] of [
+    [390, 'Grandparents’ (use side door)', 'separated note'],
+    [1280, 'Taylor’s home by the blue mailbox', 'locator note'],
+    [390, 'Coach Taylor’s house don’t ring the bell', 'negative instruction'],
+    [1280, 'Grandparents’ place where everyone is meeting', 'relative clause'],
+]) {
+    test(`app restores directions for named schedule venues at ${width}px (${variant})`, async ({ page, context, baseURL }, testInfo) => {
         await page.setViewportSize({ width, height: 844 });
         const location = 'Oak & Étoile #12 East';
         const route = appUrl(baseURL, '/schedule');
@@ -1764,7 +1769,6 @@ for (const width of [390, 1280]) {
             requests.push(new URL(request.request().url()).searchParams.get('query'));
             return request.fulfill({ body: 'Local Maps fixture' });
         });
-        const householdLocation = width === 390 ? 'Grandparents’ (use side door)' : 'Taylor’s home by the blue mailbox';
         await mockScheduleModules(page, { gameLocation: location, practiceLocation: householdLocation });
         await page.goto(route, { waitUntil: 'domcontentloaded' });
         const isPhone = width === 390;

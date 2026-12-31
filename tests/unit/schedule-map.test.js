@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { getScheduleMapHref, looksLikeVenueLocation } from '../../apps/app/src/lib/scheduleLogic.ts';
 import * as appMap from '../../apps/app/src/lib/adapters/legacyScheduleMap.ts';
-import { mapLink } from '../../js/schedule-map.js';
+import { mapLink, supportsScheduleForecast } from '../../js/schedule-map.js';
 import { escapeHtml } from '../../js/utils.js';
 import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
 import { teamScheduleHelpers } from './team-schedule-extract.js';
@@ -20,6 +20,25 @@ const positive = [
     'Blue Valley Rec', 'Prairie Star', '  Oak & Étoile #12 East  ', 'Aster',
     "Coach Taylor's Gym", 'Main Gym', 'Home Field', 'Dad’s Gym', '123 Main St', '12B École St', '  North & South Gym #2  '
 ];
+const householdNotes = [
+    'don’t ring the bell', 'do not ring the bell', 'please don’t knock',
+    'walk around back', 'follow the gravel drive', 'just follow the gravel drive',
+    'where everyone is meeting', 'where the family lives', 'once you get there knock',
+    'when the hosts arrive', 'after we arrive',
+];
+const namedContinuations = [
+    'Walk of Fame', 'Follow River', 'Where Eagles Fly', 'Where the Wild Things Are',
+    'Once Upon a Time', 'After Hours', 'Near North', 'at Riverbend', 'East', 'on Oak', 'Gym'
+];
+const householdBoundary = ['Taylor', 'Coach Taylor', 'Parents', 'Grandparents'].flatMap(owner =>
+    ["'", '’'].flatMap(mark => ['', '  '].flatMap(pad => ['house', 'home', 'place'].flatMap(descriptor =>
+        [...householdNotes.map(note => [note, false]), ...namedContinuations.map(name => [name, true])]
+            .map(([suffix, link]) => [
+                pad + owner + mark + (owner.endsWith('s') ? '' : 's') + ' ' +
+                (pad ? descriptor.toUpperCase() : descriptor) + ' ' + suffix + pad, link, suffix === 'Gym'
+            ])
+    )))
+);
 const possessiveCases = [
     [' house', false], [' HOME', false], [' place', false],
     [' Gym', true], [' #7 North', true], [' Place East', true],
@@ -62,8 +81,12 @@ function assertMapsQuery(href, location) {
     expect(url.hash).toBe('');
 }
 
-it.each([...negative.map(location => [location, false]), ...positive.map(location => [location, true]), ...possessiveLabels])(
-    'matches the React map decision for %s', (location, link) => {
+it.each([...negative.map(location => [location, false]), ...positive.map(location => [location, true]), ...possessiveLabels, ...householdBoundary])(
+    'matches the React map decision for %s', (location, link, forecast) => {
+        if (forecast !== undefined) {
+            expect(supportsScheduleForecast(location)).toBe(forecast);
+            expect(appMap.supportsScheduleForecast(location)).toBe(forecast);
+        }
         const legacy = mapLink(location);
         const react = getScheduleMapHref(location);
         expect(looksLikeVenueLocation(location)).toBe(link);
@@ -97,7 +120,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=7';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=8';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -110,8 +133,11 @@ describe.each([
         const personal = ["Coach Taylor's house", "Coach Taylor's house.", "Coach Taylor's house (use side door)",
             'Taylor’s home, back door', 'Taylor’s place — knock first', "Coach Taylor's", "Parents' house", 'Grandparents’ place',
             "Coach Taylor's house / use side door", 'Taylor’s home • back door', 'Coach Taylor’s (use side door)',
-            "Parents' — knock first", 'Grandparents’ / back door', 'Taylor’s house use side door', 'Taylor’s house at the end of the road', "Parents' place by the blue mailbox"];
-        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", '  Aster "A" & <Annex> #2  '];
+            "Parents' — knock first", 'Grandparents’ / back door', 'Taylor’s house use side door', 'Taylor’s house at the end of the road', "Parents' place by the blue mailbox",
+            'Coach Taylor’s house don’t ring the bell', 'Parents’ home walk around back',
+            'Coach Taylor’s house just follow the gravel drive', 'Grandparents’ place where everyone is meeting',
+            'Parents’ home once you get there knock'];
+        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;
             for (const location of [venues[0], household, ...personal, ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {
