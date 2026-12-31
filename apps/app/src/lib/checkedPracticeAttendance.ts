@@ -2,7 +2,7 @@ import type { PacketSession } from './authService';
 import { checkedPracticeRead, has, instant, type PracticeDocument, type PracticeFields, type PracticeWire } from './adapters/checkedPracticeWire';
 import { isTeamActive } from './adapters/legacyScheduleHelpers';
 import { decodeInventory } from './parentPacketTransport';
-import { buildStaffPracticeAttendance, expandSchedulePracticeOccurrences, type StaffPracticeAttendance } from './scheduleService';
+import { buildStaffPracticeAttendance, expandSchedulePracticeOccurrences, isSharedScheduleTarget, type StaffPracticeAttendance } from './scheduleService';
 import { evidence, trackerDirectStaff, trackerId, trackerTeam } from './scheduleTrackerInventory';
 
 type Caller = Parameters<typeof checkedPracticeRead>[1];
@@ -55,7 +55,7 @@ export async function occurrenceMatches(master: RecurringPractice, masterId: str
     Array.isArray(byDays) && byDays.every(day => days.includes(day)) &&
     (interval === undefined || (Number.isFinite(Number(interval)) && ['number', 'string'].includes(typeof interval))) &&
     (count === undefined || (Number.isSafeInteger(count) && Number(count) >= 0)) &&
-    (!master.exDates || (Array.isArray(master.exDates) && master.exDates.every(date => typeof date === 'string'))));
+    (master.exDates === undefined || (Array.isArray(master.exDates) && master.exDates.every(date => typeof date === 'string'))));
   const local = new Date(key + 'T00:00:00');
   const dateKey = (date: Date) => [date.getFullYear(), date.getMonth() + 1, date.getDate()]
     .map((n, i) => String(n).padStart(i ? 2 : 4, '0')).join('-');
@@ -132,7 +132,11 @@ async function selection(wire: PracticeWire, input: Selection) {
   evidence(!data.sharedScheduleId || has(data.sharedScheduleId, 'nullValue') || typeof data.sharedScheduleId.stringValue === 'string');
   booleans(data, 'isSeriesMaster', 'isSharedGame');
   if (data.type?.stringValue !== 'practice' || !!data.isSeriesMaster?.booleanValue === single ||
-      (data.sharedScheduleId?.stringValue || data.isSharedGame?.booleanValue)) return { result: conflict };
+      isSharedScheduleTarget(event.id, key => {
+        const value = data[key];
+        // Only null, empty strings and the boolean flag have special marker semantics.
+        return !value || has(value, 'nullValue') ? undefined : value.stringValue ?? value.booleanValue ?? value;
+      })) return { result: conflict };
   if (dateKey) {
     const recurrence = map(data.recurrence);
     const master = {

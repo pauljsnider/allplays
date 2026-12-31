@@ -207,6 +207,57 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('checked practice
         }
     }, 30000);
 
+    const masterPath = team + '/games/past';
+    const recurringPractice = { type: 'practice', isSeriesMaster: true,
+        date: new Date(2020, 1, 28, 12), recurrence: { freq: 'daily' } };
+
+    it.each([false, true])('rejects shared markers on exact practices and recurring masters (native=%s)', async (native) => {
+        const session = await principal('owner', native);
+        const single = { type: 'practice', date: Timestamp.fromMillis(0), status: 'cancelled' };
+        const exactRef = db.doc(event), masterRef = db.doc(masterPath);
+        const markers = {
+            sharedGameId: 'mirror', sharedGamePath: 'mirror', _sharedGamePath: 'mirror',
+            sharedScheduleSourceTeamId: 'mirror', sharedScheduleOpponentTeamId: 'mirror',
+            sharedScheduleOpponentGameId: 'mirror', sharedScheduleId: 'mirror', isSharedGame: true
+        };
+        try {
+            for (const [ref, base] of [[exactRef, single], [masterRef, recurringPractice]]) {
+                if (ref === masterRef) await exactRef.delete();
+                for (const [key, value] of Object.entries(markers)) {
+                    await ref.set({ ...base, [key]: value });
+                    await expect(open(session, pinned), key).resolves.toEqual({ status: 'conflict' });
+                }
+                await ref.set({ ...base, sharedGameId: '', sharedScheduleId: null, isSharedGame: false });
+                await expect(open(session, pinned)).resolves.toMatchObject({ status: 'ready', model: { sessionId: 'z' } });
+            }
+        } finally {
+            await exactRef.set(single);
+            await masterRef.delete();
+        }
+    }, 30000);
+
+    it.each([false, true])('requires a well-formed exclusion list when present on a recurring master (native=%s)', async (native) => {
+        const session = await principal('owner', native);
+        const exactRef = db.doc(event), masterRef = db.doc(masterPath);
+        const single = (await exactRef.get()).data();
+        try {
+            await exactRef.delete();
+            for (const exDates of ['', false, 0, null, ['2020-02-28', 0], {}]) {
+                await masterRef.set({ ...recurringPractice, exDates });
+                await expect(open(session, pinned), JSON.stringify(exDates)).resolves.toEqual({ status: 'unavailable' });
+            }
+            for (const fields of [{}, { exDates: [] }, { exDates: ['2020-02-28'] }]) {
+                await masterRef.set({ ...recurringPractice, ...fields });
+                await expect(open(session, pinned)).resolves.toMatchObject({ status: 'ready', model: { sessionId: 'z' } });
+            }
+            await masterRef.set({ ...recurringPractice, exDates: ['2020-02-29'] });
+            await expect(open(session, pinned)).resolves.toEqual({ status: 'conflict' });
+        } finally {
+            await exactRef.set(single);
+            await masterRef.delete();
+        }
+    }, 30000);
+
     it.each([false, true])('keeps family read access separate from staff and refuses demoted admin (native=%s)', async (native) => {
         const admin = await principal('admin', native);
         await expect(service.proveCheckedPracticeManager(admin, caller(), teamId)).resolves.toEqual({ status: 'ready' });

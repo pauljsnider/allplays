@@ -2904,19 +2904,19 @@ function getReplayArchiveFingerprint(value: unknown) {
   return JSON.stringify(toReplayFingerprintValue(value));
 }
 
-function isSharedReplayMutationTarget(gameId: string, game: Record<string, unknown>) {
+export function isSharedScheduleTarget(gameId: string, field: (key: string) => unknown) {
   const hasShareMarker = (value: unknown) => value !== null && value !== undefined && value !== '';
   return gameId.startsWith('shared_')
     || gameId.startsWith('sharedh_')
     || gameId.startsWith('shared::')
-    || game.isSharedGame === true
-    || hasShareMarker(game.sharedGameId)
-    || hasShareMarker(game.sharedGamePath)
-    || hasShareMarker(game._sharedGamePath)
-    || hasShareMarker(game.sharedScheduleId)
-    || hasShareMarker(game.sharedScheduleSourceTeamId)
-    || hasShareMarker(game.sharedScheduleOpponentTeamId)
-    || hasShareMarker(game.sharedScheduleOpponentGameId);
+    || field('isSharedGame') === true
+    || hasShareMarker(field('sharedGameId'))
+    || hasShareMarker(field('sharedGamePath'))
+    || hasShareMarker(field('_sharedGamePath'))
+    || hasShareMarker(field('sharedScheduleId'))
+    || hasShareMarker(field('sharedScheduleSourceTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentGameId'));
 }
 
 async function persistGameReplayVideo(
@@ -2945,7 +2945,7 @@ async function persistGameReplayVideo(
         throw new GameReplayPreconditionError('This game is no longer available. Refresh Schedule and try again.');
       }
       const currentGame = snapshot.data() || {};
-      if (isSharedReplayMutationTarget(gameId, currentGame)) {
+      if (isSharedScheduleTarget(gameId, key => currentGame[key])) {
         throw new GameReplayPreconditionError('Replay links must be managed from the original team game, not a shared schedule copy.');
       }
       const currentReplayState = getReplayArchiveState(currentGame);
