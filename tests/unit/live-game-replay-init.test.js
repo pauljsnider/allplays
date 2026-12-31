@@ -1,3 +1,5 @@
+import { JSDOM } from 'jsdom';
+import * as liveBasketballPlay from '../../js/live-basketball-play.js';
 import * as liveGameState from '../../js/live-game-state.js';
 import * as liveAggregateStats from '../../js/live-aggregate-stats.js';
 import { getOverlayLiveClockMs } from '../../js/live-game-overlay-model.js';
@@ -217,13 +219,15 @@ class MockElement {
     }
 }
 
-function createEnvironment() {
+function createEnvironment(realPlays) {
     const elements = new Map();
+    const playDocument = realPlays ? new JSDOM('<div id="plays-feed"></div>').window.document : null;
+    if (playDocument) elements.set('plays-feed', playDocument.getElementById('plays-feed'));
 
     const document = {
-        body: new MockElement('body', 'body'),
+        body: playDocument?.body ?? new MockElement('body', 'body'),
         createElement(tagName) {
-            return new MockElement('', tagName);
+            return playDocument ? playDocument.createElement(tagName) : new MockElement('', tagName);
         },
         addEventListener() {},
         removeEventListener() {},
@@ -256,6 +260,10 @@ function createEnvironment() {
 
 function buildModuleSource() {
     return readFileSync(new URL('../../js/live-game.js', import.meta.url), 'utf8')
+        .replace(
+            "import { basketballPlayDisplay, basketballPlaySide } from './live-basketball-play.js?v=1';",
+            'const { basketballPlayDisplay, basketballPlaySide } = deps.liveBasketballPlay;'
+        )
         .replace(/import[^;]+from '\.\/live-aggregate-stats\.js[^']*';/, 'const { applyLiveAggregateTotals } = deps.liveAggregateStats;')
         .replace("import { getTeamScorePair } from './season-record.js';", `const getTeamScorePair = ${getTeamScorePair.toString()};`)
         .replace(
@@ -356,7 +364,7 @@ function buildModuleSource() {
         )
         .replace(
             "init().catch(error => {\n  console.error('Live game init failed:', error);\n  const feed = document.querySelector('#plays-feed');\n  if (feed) feed.innerHTML = '<div class=\"text-sand/60 text-center py-6\">Something went wrong loading the game. Try refreshing the page.</div>';\n});",
-            "const __initPromise = init().catch(error => {\n  console.error('Live game init failed:', error);\n  const feed = document.querySelector('#plays-feed');\n  if (feed) feed.innerHTML = '<div class=\"text-sand/60 text-center py-6\">Something went wrong loading the game. Try refreshing the page.</div>';\n});\nreturn { state, els, initPromise: __initPromise, seekReplay, handleGameUpdate, canAttachScoreLinkedClips };"
+            "const __initPromise = init().catch(error => {\n  console.error('Live game init failed:', error);\n  const feed = document.querySelector('#plays-feed');\n  if (feed) feed.innerHTML = '<div class=\"text-sand/60 text-center py-6\">Something went wrong loading the game. Try refreshing the page.</div>';\n});\nreturn { state, els, initPromise: __initPromise, seekReplay, handleGameUpdate, canAttachScoreLinkedClips, renderPlayByPlay };"
         );
 }
 
@@ -396,9 +404,10 @@ async function bootReplayPage({
     authorizedVideoOptions = videoOptions,
     publicProjectionVideoOptions = null,
     teamPassGateEnabled = false,
-    videoUnlocked = false
+    videoUnlocked = false,
+    realPlays = false
 } = {}) {
-    const { document, ensureElement } = createEnvironment();
+    const { document, ensureElement } = createEnvironment(realPlays);
     const storage = new Map();
     const sessionStorage = {
         getItem(key) {
@@ -451,6 +460,7 @@ async function bootReplayPage({
     const announceEvent = vi.fn(() => false);
     const deps = {
         liveAggregateStats,
+        liveBasketballPlay,
         playingTimeVisibility,
         db: {
             subscribeAggregatedStats: () => () => {},
@@ -761,6 +771,7 @@ async function bootReplayPage({
         canAttachScoreLinkedClips: moduleInstance.canAttachScoreLinkedClips,
         seekReplay: moduleInstance.seekReplay,
         handleGameUpdate: moduleInstance.handleGameUpdate,
+        renderPlayByPlay: moduleInstance.renderPlayByPlay,
         opponentStats: ensureElement('opponent-stats'),
         lineupOnCourt: ensureElement('lineup-oncourt'),
         lineupBench: ensureElement('lineup-bench'),
@@ -1478,4 +1489,66 @@ describe('classic live scoreboard placement', () => {
         board(viewer, true, 0, opponent);
         expect(cards(viewer)).toHaveLength(0);
     });
+});
+
+it('keeps the visiting basketball correction signed and refreshes its venue side without replaying the event', async () => {
+    const correction = {
+        id: 'correction', type: 'stat', statKey: 'PtS', value: '-2', isOpponent: true,
+        opponentPlayerName: 'Fixture Opponent', opponentPlayerNumber: '0',
+        playerId: 'opponent', homeScore: 7, awayScore: 12, description: 'Fixture correction', period: 'Q1', gameClockMs: 1000, createdAt: 1000
+    };
+    const page = await bootReplayPage({
+        useLiveState: true, replay: false, realPlays: true,
+        game: { status: 'live', liveStatus: 'live', isHome: false, scoreOrientation: 'team-opponent' }
+    });
+    const card = () => [...page.element('plays-feed').children].find(row => row.dataset.eventId === correction.id);
+    page.subscriptions.events.next([correction]);
+    expect(card().className).toContain('event-home');
+    expect(card().innerHTML).toContain('home-color">HOME');
+    expect(card().innerHTML).toContain('home-color">Undo -2');
+    expect(card().innerHTML).toContain('#0 Fixture Opponent');
+    const scores = [page.state.homeScore, page.state.awayScore];
+    const stats = JSON.stringify(page.state.stats);
+    const retained = card();
+    const wasSliding = retained.classList.contains('event-slide');
+    page.handleGameUpdate({ ...page.state.game, isHome: true });
+    expect(card()).toBe(retained);
+    expect(card().className).toContain('event-away');
+    expect(card().classList.contains('event-slide')).toBe(wasSliding);
+    expect(card().innerHTML).toContain('away-color">Undo -2');
+    expect([page.state.homeScore, page.state.awayScore]).toEqual(scores);
+    expect(JSON.stringify(page.state.stats)).toBe(stats);
+    page.handleGameUpdate({ ...page.state.game, isHome: false });
+    expect(card().innerHTML).toContain('home-color">Undo -2');
+    page.handleGameUpdate({ ...page.state.game, sport: 'soccer' });
+    expect(card().innerHTML).toContain('away-color">AWAY');
+    expect(card().innerHTML).not.toContain('Undo -2');
+    expect(correction.isOpponent).toBe(true);
+});
+
+it('renders Classic basketball badges for each venue, keeping zero blank and three gold', async () => {
+    const page = await bootReplayPage({ replay: false, useLiveState: true, realPlays: true, team: { sport: ' Basketball ' } });
+    const feed = page.element('plays-feed');
+    for (const game of [{ isHome: false, scoreOrientation: 'venue' }, { isHome: false, scoreOrientation: 'team-opponent' },
+        { isHome: true }, { isHome: null }, {}]) {
+        page.state.game = { ...game, sport: ' ', homeScore: 7, awayScore: 12 };
+        for (const isOpponent of [undefined, true]) {
+            const side = Boolean(isOpponent) !== (game.isHome === false) ? 'away' : 'home';
+            for (const [statKey, value, label, color] of [
+                ['REB', 1, ''], ['PtS', -1, 'Undo -1'], ['PoInTs', '-2', 'Undo -2'],
+                ['pts', 1, '+1'], ['pts', '2', '+2'], ['pts', 3, '+3', 'text-gold'],
+                ...[0, '0', undefined, '  ', 'invalid', NaN, Infinity].map(value => ['pts', value, ''])
+            ]) {
+                const event = Object.freeze({ type: 'stat', statKey, isOpponent, value, description: 'Fixture play' });
+                feed.innerHTML = '';
+                page.renderPlayByPlay(event);
+                const [card] = feed.children;
+                expect(card.className).toContain(`event-${side}`);
+                expect(card.innerHTML).toContain(`${side}-color">${side.toUpperCase()}`);
+                expect(card.innerHTML).toContain('Fixture play');
+                if (label) expect(card.innerHTML).toContain(`text-2xl font-bold ${color || side + '-color'}">${label}`);
+                else expect(card.innerHTML).not.toContain('text-2xl');
+            }
+        }
+    }
 });
