@@ -3592,3 +3592,106 @@ for (const category of ['schedule', 'practice', 'liveScore', 'liveChat', 'mentio
         }
     });
 }
+
+test('discard notification proof is exact, retries before delivery, and does not affect ordinary routing', async () => {
+    const { Timestamp } = require('firebase-admin/firestore');
+    const { discardIdWithTag, discardProjection, discardMarker, discardReceipt } = require('../game-notification-core.cjs');
+    const uid = 'coach-1';
+    const path = 'teams/team-1/games/game-1';
+    const tupleDigest = 'a'.repeat(64);
+    const first = 'Q1';
+    const resetId = discardIdWithTag('discard-00000000-0000-4000-8000-000000000001-' + tupleDigest, first, null);
+    const stamp = new Timestamp(1782600000, 123456000);
+    const version = new Timestamp(1782600000, 123789000);
+    const later = new Timestamp(1782600000, 123990000);
+    const proof = { resetId, path, uid, first, stamp, version, serve: null, tupleDigest };
+    const proofPath = 'trackingDiscardReceipts/' + resetId;
+    const baseReceipt = makeSnapshot({ id: resetId, path: proofPath }, null);
+    const realReceipt = { ...baseReceipt, data: () => discardReceipt(proof), createTime: version, updateTime: version };
+    const before = { homeScore: 2, awayScore: 0, status: 'live', updatedBy: uid,
+        currentPeriod: 'Q2', gameClockMs: 120, opponentStats: { a: { number: 44, fouls: 1 } },
+        saved: { stamp, bytes: Buffer.from('one'), list: [0, null] } };
+    const after = discardProjection(before, proof).expected;
+    const context = { params: { teamId: 'team-1', gameId: 'game-1', eventId: resetId } };
+    const event = (afterData, afterVersion = version, afterPath = path) => ({
+        before: { exists: true, ref: { path }, data: () => before },
+        after: { exists: true, ref: { path: afterPath }, updateTime: afterVersion, data: () => afterData }
+    });
+    async function run(check) {
+        let reads = 0;
+        let receipt = realReceipt;
+        let lookupFailure;
+        const fixture = loadGameUpdateFixture({
+            readDiscardReceipt(p) {
+                assert.equal(p, proofPath);
+                reads++;
+                if (lookupFailure) throw lookupFailure;
+                return receipt;
+            }
+        });
+        const { moduleExports, env, cleanup } = fixture;
+        try {
+            await check({ env, producers: moduleExports, get reads() { return reads; },
+                set receipt(next) { receipt = next; }, set failure(error) { lookupFailure = error; },
+                update: (afterData, afterVersion, afterPath) =>
+                    moduleExports.notifyGameUpdated(event(afterData, afterVersion, afterPath), context) });
+        } finally {
+            cleanup();
+        }
+    }
+
+    await run(async (h) => {
+        assertGameUpdateDelivery(await h.update({ ...before, homeScore: 3 }), h.env, 'liveScore');
+        assert.equal(h.reads, 0);
+    });
+    await run(async (h) => {
+        const failure = new Error('Synthetic receipt lookup outage');
+        h.failure = failure;
+        await assert.rejects(h.update(after), failure);
+        assertQuietGameUpdate(null, h.env);
+        h.failure = null;
+        assertQuietGameUpdate(await h.update(after), h.env);
+        assertQuietGameUpdate(await h.update(after), h.env);
+        assert.equal(h.reads, 3);
+        assertQuietGameUpdate(await h.producers.notifyOpenOfficiatingSlots(event(after), context), h.env);
+        assertQuietGameUpdate(await h.producers.notifyLiveEventCreated({ data: () => discardMarker(proof) }, context), h.env);
+    });
+
+    for (const receipt of [
+        { ...realReceipt, exists: false },
+        { ...realReceipt, ref: { path: proofPath + '-other' } },
+        { ...realReceipt, createTime: later },
+        { ...realReceipt, updateTime: later },
+        ...Object.entries({ gamePath: path + '-other', actorUid: 'different', tupleDigest: 'b'.repeat(64),
+            createdAt: later, unexpected: true }).map(([key, value]) =>
+            ({ ...realReceipt, data: () => ({ ...discardReceipt(proof), [key]: value }) }))
+    ]) {
+        await run(async (h) => {
+            h.receipt = receipt;
+            assertGameUpdateDelivery(await h.update(after), h.env, 'liveScore');
+            assert.equal(h.reads, 1);
+        });
+    }
+    for (const patch of [
+        { liveResetEventId: resetId.slice(0, -1) + (resetId.endsWith('0') ? '1' : '0') },
+        { liveResetAt: later }, { scoreUpdatedAt: later }, { liveClockUpdatedAt: later },
+        { scoreUpdatedBy: 'different' }, { liveClockUpdatedBy: 'different' },
+        { servingTeam: 'home' }, { liveClockPeriod: 'Q2' }, { currentPeriod: 'Q2' },
+        { period: 'Q2', currentPeriod: 'Q2', liveClockPeriod: 'Q2' }, { gameClockMs: 1 },
+        { saved: { ...before.saved, stamp: later } }, { saved: { ...before.saved, bytes: Buffer.from('two') } },
+        { saved: { ...before.saved, list: [null, 0] } }, { officiatingSlots: [] }
+    ]) {
+        await run(async (h) => {
+            assertGameUpdateDelivery(await h.update({ ...after, ...patch }), h.env, 'liveScore');
+            assert.equal(h.reads, 0);
+        });
+    }
+    await run(async (h) => {
+        assertGameUpdateDelivery(await h.update(after, version, path + '-other'), h.env, 'liveScore');
+        assert.equal(h.reads, 0);
+    });
+    await run(async (h) => {
+        assertGameUpdateDelivery(await h.update(after, later), h.env, 'liveScore');
+        assert.equal(h.reads, 1);
+    });
+});

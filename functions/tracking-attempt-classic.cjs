@@ -1,6 +1,6 @@
 'use strict';
 
-const { getGameNotificationLifecycle } = require('./game-notification-core.cjs');
+const { exactStoredEqual, hasDiscardableLifecycle } = require('./game-notification-core.cjs');
 const { getTeamScorePair } = require('./score-orientation-core.cjs');
 
 const plain = (v) => v != null && [Object.prototype, null].includes(Object.getPrototypeOf(v));
@@ -48,6 +48,7 @@ function exactVersion(t) {
     t.nanoseconds >= 0 && t.nanoseconds < 1e9 ? [t.seconds, t.nanoseconds] : null;
 }
 
+const compareVersion = (a, b) => a[0] - b[0] || a[1] - b[1];
 const versionMs = ([seconds, nanos]) => seconds * 1000 + nanos / 1e6;
 function millis(raw) {
   const t = typeof raw?.toMillis === 'function' && exactVersion(raw);
@@ -155,14 +156,11 @@ function lineupActivity(lineup) {
   return lineup.onCourt.length > 0;
 }
 
-function resolveGame(game, team, ids, configs, readVersion) {
-  const { hasFinalMarker, canceled, deleted } = getGameNotificationLifecycle(game);
-  requireEvidence(!hasFinalMarker && !canceled && !deleted &&
-    (!Object.hasOwn(game, 'type') || game.type === 'game') &&
+function resolveGame(game, team, ids, configs, readVersion, retainedLineup = false) {
+  requireEvidence(hasDiscardableLifecycle(game) &&
     Object.entries(ids).every(([k, id]) => optional(game[k], (v) => v === id)) &&
     (positiveTime(game.date) || (str(game.date) && Number.isFinite(Date.parse(game.date)))));
-  requireEvidence(!any(game, 'status liveStatus', (v) => !optional(v, (s) => ['', 'scheduled', 'live'].includes(lowerIfString(s)))) &&
-    !any(game, 'completed isFinal isCancelled isCanceled cancelled canceled deleted isDeleted started hasStarted live isSharedGame isPublicProjection isSynthetic badgeScoreControl', (v) => !optional(v, (b) => b === false)) &&
+  requireEvidence(!any(game, 'isSharedGame isPublicProjection isSynthetic badgeScoreControl', (v) => !optional(v, (b) => b === false)) &&
     !any(game, 'completedAt completedBy completedByName cancelledAt cancelledBy cancelledByName canceledAt canceledBy canceledByName deletedAt deletedBy deletedByName startedAt opponentTeamId sharedGameId sharedGamePath _sharedGamePath sharedScheduleId sharedScheduleSourceTeamId sharedScheduleOpponentTeamId sharedScheduleOpponentGameId statSheetPhotoUrl', present) &&
     !any(game, 'activationId liveBaseballState liveFootballState inning currentInning halfInning balls strikes outs', (v) => v != null) &&
     !Object.keys(game).some((k) => /^(diamond|trackingEngineActivat|trackingEngineRevision)/.test(k) && game[k] != null) &&
@@ -186,23 +184,25 @@ function resolveGame(game, team, ids, configs, readVersion) {
   const resolved = resolvePeriods(game, team, configs);
   const counters = opponentActivity(game.opponentStats);
   const hasLineup = lineupActivity(game.liveLineup);
-  const activity = Boolean(homeScore || awayScore || fallbackClock || counters || hasLineup || game.servingTeam === 'away' ||
+  const activity = Boolean(homeScore || awayScore || fallbackClock || counters || (hasLineup && !retainedLineup) || game.servingTeam === 'away' ||
     any(game, 'status liveStatus', (v) => lower(v) === 'live') ||
     any(game, 'liveHasData liveClockRunning liveClockMs gameClockMs liveStartedAt trackingStartedAt scoreStreamSessionId', Boolean) ||
     any(game, 'period currentPeriod liveClockPeriod', (v) => present(v) && v !== resolved.choices[0]));
   return { ...resolved, homeScore, awayScore, activity };
 }
 
-const lowerIfString = (s) => str(s) ? lower(s) : null;
+function validEpoch(epoch) {
+  if (!str(epoch)) return false;
+  if (epoch === '') return true;
+  if (epoch.startsWith('id:')) return validId(epoch.slice(3));
+  const time = Number(epoch.slice(5));
+  return epoch.startsWith('time:') && Number.isFinite(time) && time > 0 && 'time:' + time === epoch;
+}
 
 function tags(data) {
   if (!Object.hasOwn(data, 'liveStatsVersion') && !Object.hasOwn(data, 'liveStatsEpoch')) return null;
-  const epoch = data.liveStatsEpoch;
-  requireEvidence(data.liveStatsVersion === 1 && str(epoch) &&
-    (epoch === '' || (epoch.startsWith('id:') && validId(epoch.slice(3))) ||
-      (epoch.startsWith('time:') && Number(epoch.slice(5)) > 0 && String(Number(epoch.slice(5))) === epoch.slice(5) &&
-        Number.isFinite(Number(epoch.slice(5))))));
-  return epoch;
+  requireEvidence(data.liveStatsVersion === 1 && validEpoch(data.liveStatsEpoch));
+  return data.liveStatsEpoch;
 }
 
 // The mutable finish projection keeps the log type but drops details such as
@@ -259,9 +259,10 @@ function validVolleyballOutcome(d) {
   }
 }
 
-function validateBroadcast({ data: d, id, created }, limit) {
+function validateBroadcast({ data: d, id, created }, limit, readVersion) {
   const time = Math.floor(millis(d.createdAt));
-  requireEvidence(time > 0 && time < limit && optional(d.eventId, (v) => v === id) &&
+  const precise = readVersion && exactVersion(d.createdAt);
+  requireEvidence(time > 0 && (precise ? compareVersion(precise, readVersion) < 0 : time < limit) && optional(d.eventId, (v) => v === id) &&
     optional(d.period, label) && optional(d.gameClockMs, clock) &&
     (d.homeScore === undefined && d.awayScore === undefined || score(d.homeScore) && score(d.awayScore)));
   const haveScore = score(d.homeScore) && score(d.awayScore);
@@ -308,10 +309,50 @@ function validateBroadcast({ data: d, id, created }, limit) {
   return { id, type: d.type, volleyball, time, created: Math.floor(versionMs(created)), epoch: tags(d) };
 }
 
-function resolveHistory(game, state, rows, mutable, readVersion) {
+// Keep legacy numeric evidence conservative: no ordering within its millisecond.
+function strictlyBeforeReset(row, marker) {
+  const event = exactVersion(row.data.createdAt);
+  const cutoff = exactVersion(marker.data.createdAt);
+  return cutoff && (event ? compareVersion(event, cutoff) < 0 :
+    Math.floor(millis(row.data.createdAt)) < Math.floor(versionMs(cutoff))) &&
+    compareVersion(row.created, marker.created) < 0 && compareVersion(row.version, marker.created) < 0;
+}
+
+function resolveHistory(game, state, rows, mutable, readVersion, proven) {
   const limit = Math.floor(versionMs(readVersion));
   const rawStamp = game.liveResetAt == null ? null : millis(game.liveResetAt);
   const resetId = game.liveResetEventId == null ? '' : str(game.liveResetEventId) ? game.liveResetEventId.trim() : null;
+  const current = proven && resetId === proven.id && exactStoredEqual(game.liveResetAt, proven.data.createdAt);
+  if (proven) {
+    requireEvidence(compareVersion(exactVersion(proven.data.createdAt), readVersion) < 0 &&
+      compareVersion(proven.version, readVersion) < 0, 'internal');
+    rows = rows.filter((row) => {
+      if (row.id === proven.id) return !current;
+      if (strictlyBeforeReset(row, proven)) {
+        validateBroadcast(row, limit, readVersion);
+        return false;
+      }
+      const event = exactVersion(row.data.createdAt);
+      const stamp = exactVersion(proven.data.createdAt);
+      requireEvidence((event ? compareVersion(event, stamp) > 0 :
+        Math.floor(millis(row.data.createdAt)) > Math.floor(versionMs(stamp))) &&
+        compareVersion(row.created, proven.version) > 0 && compareVersion(row.version, proven.version) > 0);
+      return true;
+    });
+  }
+  if (current) {
+    const priorEpoch = 'id:' + resetId;
+    for (const row of mutable) {
+      const epoch = validateMutable(row, state, limit);
+      requireEvidence(epoch === null || epoch === priorEpoch);
+    }
+    for (const row of rows) {
+      const item = validateBroadcast(row, limit, readVersion);
+      requireEvidence(item.type !== 'reset' && (item.epoch === null || item.epoch === priorEpoch) &&
+        (state.volleyball || !item.volleyball));
+    }
+    return { activity: Boolean(state.activity || mutable.length || rows.length), priorEpoch };
+  }
   requireEvidence((rawStamp === null || (rawStamp > 0 && Math.floor(rawStamp) < limit)) &&
     (resetId === '' || validId(resetId)));
   const priorEpoch = resetId ? 'id:' + resetId : rawStamp ? 'time:' + rawStamp : '';
@@ -390,4 +431,4 @@ function resolveHistory(game, state, rows, mutable, readVersion) {
   return { activity, priorEpoch };
 }
 
-module.exports = { PreviewError, requireEvidence, plain, validId, exactVersion, resolvePeriods, resolveGame, resolveHistory };
+module.exports = { PreviewError, requireEvidence, plain, validId, validEpoch, exactVersion, compareVersion, resolvePeriods, resolveGame, resolveHistory, strictlyBeforeReset };

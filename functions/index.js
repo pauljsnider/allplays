@@ -497,6 +497,8 @@ const {
 } = require('./schedule-notification-utils.cjs');
 const {
   detectGameNotificationCategory,
+  discardNotificationCandidate,
+  matchesDiscardReceipt,
   normalizeScheduleStatus,
   toNumericScore,
   valuesDiffer
@@ -18364,6 +18366,10 @@ exports.notifyGameUpdated = retryableNotificationFunctions.firestore
       after.trackingEngine === 'diamond-v2';
     const teamId = context.params.teamId;
     const gameId = context.params.gameId;
+    const discard = discardNotificationCandidate(change, teamId, gameId, before, after);
+    if (discard && matchesDiscardReceipt(
+      await firestore.doc('trackingDiscardReceipts/' + discard.resetId).get(), discard
+    )) return null;
     const actorUid = after.updatedBy || null;
 
     if (category === 'liveScore') {

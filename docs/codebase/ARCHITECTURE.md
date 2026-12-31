@@ -162,9 +162,10 @@ Legacy team creation publishes a per-owner, same-origin browser revision after t
 
 The read-only `listParentPracticeSessions` callable checks the original parent profile before session reads and again after projection. Its mixed-date pager has phase-specific cursors (an empty page can still advance); exact event lookups use the same parent-safe projection without a date cutoff.
 
-The dormant Classic tracking-attempt preview reads one bounded Admin transaction
-and rechecks grant versions and live Auth before replying. A confirmation binds
-one snapshot; it is not permission to discard anything or a reservation.
+The dormant Classic tracking-attempt callable rechecks current management authority
+and binds a confirmation to one bounded snapshot. Discard atomically writes the
+fixture, public reset marker and private receipt; fresh verification and delayed
+notification handling use exact Firestore versions, not a client-set reset ID alone.
 
 ## 4) Reused Patterns
 

@@ -6,7 +6,7 @@ const require = createRequire(import.meta.url);
 const functionsSource = readFileSync(new URL('../../functions/index.js', import.meta.url), 'utf8');
 const scheduleNotificationUtils = require('../../functions/schedule-notification-utils.cjs');
 
-const { detectGameNotificationCategory, normalizeScheduleStatus, valuesDiffer } =
+const { detectGameNotificationCategory, discardNotificationCandidate, matchesDiscardReceipt, normalizeScheduleStatus, valuesDiffer } =
     require('../../functions/game-notification-core.cjs');
 
 const payloadStart = functionsSource.indexOf('function truncateNotificationBody');
@@ -116,6 +116,9 @@ describe('game schedule update push notifications', () => {
         const handler = new Function(
             'functions',
             'detectGameNotificationCategory',
+            'discardNotificationCandidate',
+            'matchesDiscardReceipt',
+            'firestore',
             'sendCategoryNotification',
             'checkAndSetNotificationDedupKeys',
             'hasRecentBigMomentLiveEventForScoreState',
@@ -135,6 +138,9 @@ return exports.notifyGameUpdated;`
                 }
             },
             () => 'liveScore',
+            discardNotificationCandidate,
+            matchesDiscardReceipt,
+            { doc: () => { throw new Error('Ordinary update read a discard receipt'); } },
             sendCategoryNotification,
             checkAndSetNotificationDedupKeys,
             hasRecentBigMomentLiveEventForScoreState,
@@ -171,6 +177,9 @@ return exports.notifyGameUpdated;`
         const handler = new Function(
             'functions',
             'detectGameNotificationCategory',
+            'discardNotificationCandidate',
+            'matchesDiscardReceipt',
+            'firestore',
             'sendCategoryNotification',
             'checkAndSetNotificationDedupKeys',
             'hasRecentBigMomentLiveEventForScoreState',
@@ -188,6 +197,9 @@ return exports.notifyGameUpdated;`
                 logger: { info: vi.fn() }
             },
             () => 'liveScore',
+            discardNotificationCandidate,
+            matchesDiscardReceipt,
+            { doc: () => { throw new Error('Ordinary update read a discard receipt'); } },
             sendCategoryNotification,
             vi.fn(),
             hasRecentBigMomentLiveEventForScoreState,
@@ -212,6 +224,9 @@ return exports.notifyGameUpdated;`
         const handler = new Function(
             'functions',
             'detectGameNotificationCategory',
+            'discardNotificationCandidate',
+            'matchesDiscardReceipt',
+            'firestore',
             'sendCategoryNotification',
             'checkAndSetNotificationDedupKeys',
             'hasRecentBigMomentLiveEventForScoreState',
@@ -230,6 +245,9 @@ return exports.notifyGameUpdated;`
                 logger: { info: vi.fn() }
             },
             () => 'schedule',
+            discardNotificationCandidate,
+            matchesDiscardReceipt,
+            { doc: () => { throw new Error('Ordinary update read a discard receipt'); } },
             sendCategoryNotification,
             vi.fn(),
             vi.fn(),
