@@ -1098,3 +1098,58 @@ test('ordinary limited saves preserve unknown career fields and keep proofs out 
     }
   }
 });
+
+test('ordinary saves validate career evidence for retained limited seasons', async t => {
+  const { summarizeAthleteProfileCareer } = await import('../../js/athlete-profile-utils.js');
+  const limited = { ...seasonPair, gamesPlayed: 1, gameClips: [], totalTimeMs: null,
+    playingTimeComplete: false, statTotals: {},
+    statEvidence: { scope: 'public-games', visibility: 'public', complete: false, readComplete: true,
+      omittedOrIncompleteStatKeys: ['H'] } };
+  const sibling = { teamId: 'team-2', playerId: 'player-2', gamesPlayed: 1, gameClips: [],
+    totalTimeMs: 60_000, statTotals: { H: 2 } };
+  for (const refreshSibling of [false, true]) {
+    await t.test(refreshSibling ? 'refresh canonical sibling' : 'keep all seasons', async () => {
+      const initial = baseProfile({ seasons: [limited, sibling], gameClips: [],
+        careerSummary: summarizeAthleteProfileCareer([limited, sibling]) });
+      const reads = [];
+      const hooks = { read(ref) { reads.push(ref.path); return ref.get(); } };
+      const { firestore, ordinary, options } = makeHandler({ hooks,
+        loadPublicManifest: async () => assert.fail('Exact keeps must not load a public manifest'),
+        seed: { [profilePath]: { ...initial, parentUserId: 'parent-1' },
+          [parentPath]: { parentOf: [seasonPair, sibling].map(({ teamId, playerId }) => ({ teamId, playerId })),
+            parentTeamIds: [sibling.teamId], parentPlayerKeys: ['team-2::player-2'] },
+          'teams/team-2': {}, 'teams/team-2/players/player-2': {} }
+      });
+      const { baseline } = await readOptions(options);
+      const before = await firestore.doc(profilePath).get();
+      const seasons = [limited, refreshSibling ? { ...sibling, statTotals: { H: 5 } } : sibling];
+      const careerSummary = summarizeAthleteProfileCareer(seasons);
+      const save = ordinaryRequest({ ...initial, athlete: { headline: 'Updated' }, seasons, careerSummary }, baseline,
+        seasons.map(({ teamId, playerId }) => ({ teamId, playerId })));
+
+      for (const patch of [
+        { totalMinutes: 0, playingTimeComplete: true },
+        { statTotals: { H: 0 } },
+        { statAverages: { H: '0.0' } },
+        { statEvidence: { complete: true } },
+        { statEvidence: { ...careerSummary.statEvidence, publicManifest: {} } }
+      ]) {
+        const bad = { ...save, profile: { ...save.profile, careerSummary: { ...careerSummary, ...patch } } };
+        await assert.rejects(ordinary(bad, context()), { code: 'invalid-argument' });
+        assert.equal(hooks.committedWrites || 0, 0);
+        const after = await firestore.doc(profilePath).get();
+        assert.deepEqual(after.updateTime, before.updateTime);
+        assert.deepEqual(after.data(), before.data());
+      }
+
+      reads.length = 0;
+      assert.deepEqual(await ordinary(save, context()), { profileId: 'profile-1' });
+      const stored = firestore.snapshot(profilePath);
+      assert.equal(stored.athlete.headline, 'Updated');
+      assert.deepEqual(stored.seasons, seasons);
+      assert.deepEqual(stored.careerSummary, careerSummary);
+      assert.ok(!reads.some(path => path === 'teams/team-1' || path.startsWith('teams/team-1/')));
+      assert.equal(reads.includes('teams/team-2'), refreshSibling);
+    });
+  }
+});

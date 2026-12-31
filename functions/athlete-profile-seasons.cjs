@@ -304,7 +304,7 @@ async function verifySeasons({ transaction, firestore, uid, token, existing, pro
     return row;
   });
   // Check the resulting selection, including exact keeps, without re-reading their sources.
-  if (selection && needsSource.some(({ marked }) => marked) &&
+  if (selection && seasons.some(row => row?.statEvidence?.scope === PUBLIC_SCOPE) &&
     !consistentLimitedCareer(profile.careerSummary, seasons)) invalid();
   if (!needsSource.length) return seasons;
   const scope = await seasonScope(transaction, firestore, uid, token);
