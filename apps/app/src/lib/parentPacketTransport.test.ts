@@ -18,18 +18,18 @@ const { auth, primaryDb, read, save, check, token } = vi.hoisted(() => {
   return { auth, primaryDb: { app: auth.app }, read: vi.fn(), save: vi.fn(), check: vi.fn(), token: vi.fn() };
 });
 const { raw, ref } = vi.hoisted(() => ({ raw: vi.fn(), ref: vi.fn() }));
-vi.mock('@legacy/vendor/firebase-app.js', async load => ({ ...await load<object>(), getApp: () => auth.app }));
 vi.mock('./firebaseAuthRuntime', () => ({ auth, onAuthStateChanged: vi.fn() }));
 vi.mock('./adapters/legacyFirebaseAppCheck', async load => ({ ...await load<object>(), getPrimaryAppCheckHeaders: check }));
 const plugin = vi.hoisted(() => ({ addListener: vi.fn(), getCurrentUser: vi.fn(), getIdToken: vi.fn() }));
 vi.mock('@capacitor-firebase/authentication', () => ({ FirebaseAuthentication: plugin }));
 vi.mock('./adapters/legacyScheduleDb', async () => ({
-  db: primaryDb, Timestamp: (await import('firebase/firestore')).Timestamp, doc: ref, collection: ref, collectionGroup: ref,
+  db: primaryDb, isDefaultPracticeBinding: (app: unknown, db: unknown) => app === primaryDb.app && db === primaryDb,
+  Timestamp: (await import('firebase/firestore')).Timestamp, doc: ref, collection: ref, collectionGroup: ref,
   where: (...args: unknown[]) => args, query: (...args: unknown[]) => args, getDoc: raw, getDocs: raw,
   ...await import('@legacy/parent-packet-completion.js'), upsertPracticePacketCompletion: save
 }));
 vi.mock('@legacy/firebase.js?v=4433200', () => ({ auth, db: {}, doc: (_: unknown, ...parts: string[]) => parts.join('/') }));
-vi.mock('@legacy/vendor/firebase-firestore.js', () => ({ getDocFromServer: read, getFirestore: () => primaryDb }));
+vi.mock('@legacy/vendor/firebase-firestore.js', () => ({ getDocFromServer: read }));
 const uid = 'u?%', target = { teamId: 't%', sessionId: 's?', childId: '球' };
 const input = { parentUserId: uid, childId: target.childId };
 const id = uid + '__球', path = 'teams/t%/practiceSessions/s?/packetCompletions/' + id;

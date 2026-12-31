@@ -1,5 +1,3 @@
-import { getApp } from '@legacy/vendor/firebase-app.js';
-import { getFirestore } from '@legacy/vendor/firebase-firestore.js';
 import { importPacketCalendar } from './adapters/legacyScheduleHelpers';
 import type { DocumentSnapshot, QuerySnapshot, SnapshotMetadata, Timestamp } from 'firebase/firestore';
 import { assertPacketSession, firebaseAuth, packetToken, type PacketSession } from './authService';
@@ -657,8 +655,7 @@ export async function readCheckedPractice<R extends PracticeRead>(original: Pack
   const completions = 'sessionId' in read ? sessions + '/' + read.sessionId + '/packetCompletions' : '';
   const ownedId = read.kind === 'owned' ? uid + '__' + read.childId : '';
   const checkBinding = () => {
-    evidence(auth === firebaseAuth && app === getApp() && auth.app === app && app.options.projectId === project &&
-      db.db === primary && primary.app === app && getFirestore(app) === primary);
+    evidence(auth === firebaseAuth && auth.app === app && app.options.projectId === project && db.isDefaultPracticeBinding(app, primary));
   };
   const callerCheck = () => { checkBinding(); caller.check(); checkBinding(); };
   const candidateSets: { match: PracticeMatch; rows: InventoryRow[] }[] = [];

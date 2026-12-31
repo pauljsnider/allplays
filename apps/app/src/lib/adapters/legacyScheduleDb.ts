@@ -70,7 +70,8 @@ import {
     where as legacyFirebaseWhere
 } from '@legacy/firebase.js';
 
-import { documentId, endBefore, getCountFromServer, getDocFromServer, getDocsFromServer, queryEqual, refEqual, waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
+import { getApp } from '@legacy/vendor/firebase-app.js';
+import { documentId, endBefore, getCountFromServer, getDocFromServer, getDocsFromServer, getFirestore, queryEqual, refEqual, waitForPendingWrites } from '@legacy/vendor/firebase-firestore.js';
 
 import * as packet from '@legacy/parent-packet-completion.js';
 
@@ -130,6 +131,10 @@ async function readTrackerQuery(path: string, limit: number, source: ReturnType<
         throw Error('Unverified tracker query');
     }
     return { snapshot, rows: Array.from(snapshot.docs, row => verifiedTrackerRow(row, path + '/' + row.id)) };
+}
+
+export function isDefaultPracticeBinding(app: unknown, firestore: unknown) {
+    return app === getApp() && firestore === db && db.app === app && getFirestore(app) === db;
 }
 
 type ServerStep = <T>(start: () => Promise<T>, requireSdk: true) => Promise<T>;
