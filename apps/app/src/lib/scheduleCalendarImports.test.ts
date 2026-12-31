@@ -169,6 +169,68 @@ describe('Schedule import ownership', () => {
     expect(fetchMock.mock.calls[2][0]).toBe(`https://proxy.example.test/?url=${encodeURIComponent(url)}`);
   });
 
+  it.each([
+    { source: 'function', case: 'status', status: 403, headers: {}, code: 'CALENDAR_FUNCTION_REJECTED' },
+    { source: 'function', case: 'type', status: 502, headers: { 'content-type': 'text/html' }, code: 'CALENDAR_CONTENT_TYPE' },
+    { source: 'function', case: 'size', status: 200, headers: { 'content-length': '99999999' }, code: 'CALENDAR_RESPONSE_LIMIT' },
+    { source: 'proxy', case: 'status', status: 502, headers: {}, code: undefined },
+    { source: 'proxy', case: 'type', status: 200, headers: { 'content-type': 'text/html' }, code: 'CALENDAR_CONTENT_TYPE' },
+    { source: 'proxy', case: 'size', status: 200, headers: { 'content-length': '99999999' }, code: 'CALENDAR_RESPONSE_LIMIT' }
+  ])('cancels unread $source bodies on $case rejection without blocking a retry', async ({ source, case: validation, status, headers, code }) => {
+    const cleanup = deferred<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const pull = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel, pull }, { highWaterMark: 0 });
+    const response = new Response(body, { status, statusText: 'Fixture', headers: new Headers(headers as Record<string, string>) });
+    const firstFailure = new Error('Function unavailable');
+    const proxyUrl = `https://proxy.example.test/?url=${encodeURIComponent(url)}`;
+    const proxySuccess = new Response('BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:proxy\nDTSTART:20270101T000000Z\nSUMMARY:Fixture\nEND:VEVENT\nEND:VCALENDAR');
+    const fetchMock = vi.fn<typeof fetch>();
+    if (source === 'proxy') fetchMock.mockRejectedValueOnce(firstFailure);
+    fetchMock.mockResolvedValueOnce(response);
+    const usesFallback = source === 'function' && validation !== 'status';
+    if (usesFallback) {
+      fetchMock.mockImplementationOnce(async () => {
+        expect(cancel).toHaveBeenCalledOnce();
+        return proxySuccess;
+      });
+    }
+    fetchMock.mockImplementationOnce(async () => calendar('retry'));
+    vi.stubGlobal('fetch', fetchMock);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const request = (guard: ReturnType<typeof createScheduleReadLifetime>['guard']) =>
+      withCalendarImportSlot(() => fetchAndParseCalendar(url, { guard }), guard);
+    const old = createScheduleReadLifetime();
+
+    try {
+      const result = request(old.guard);
+      if (usesFallback) {
+        await expect(result).resolves.toMatchObject([{ uid: 'proxy' }]);
+        expect(warn).toHaveBeenCalledWith('Function calendar fetch failed:', expect.objectContaining({ code }));
+      } else if (code) {
+        await expect(result).rejects.toMatchObject({ code });
+      } else {
+        await expect(result).rejects.toThrow('All configured proxy attempts failed.');
+        expect(warn).toHaveBeenCalledWith('Configured calendar proxy attempt failed:', expect.objectContaining({
+          message: 'Proxy fetch failed: 502 Fixture'
+        }));
+      }
+      if (usesFallback || source === 'proxy') expect(fetchMock.mock.calls[1][0]).toBe(proxyUrl);
+      if (source === 'function' && validation === 'status') expect(warn).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(pull).not.toHaveBeenCalled();
+      expect(body.locked).toBe(false);
+
+      old.retire();
+      await expect(request(createScheduleReadLifetime().guard)).resolves.toMatchObject([{ uid: 'retry' }]);
+      expect(fetchMock).toHaveBeenCalledTimes(usesFallback || source === 'proxy' ? 3 : 2);
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      // Cleanup may itself reject; it must not replace the validation error.
+      if (cancel.mock.calls.length) cleanup.reject(new Error('cleanup rejected'));
+    }
+  });
+
   it('releases waiting and just-granted Schedule slots without dispatching retired jobs', async () => {
     const holds = Array.from({ length: 50 }, () => deferred<void>());
     const active = holds.map(hold => withCalendarImportSlot(() => hold.promise));
