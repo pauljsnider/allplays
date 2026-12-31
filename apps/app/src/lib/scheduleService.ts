@@ -128,8 +128,8 @@ import {
   profileHasParentScope
 } from './parentAccessScope';
 import type { PacketOperation } from './parentPacketTransport';
-import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, packetToken, type PacketSession } from './authService';
-import { nativePackets, runPacketOperation, sdkPackets } from './parentPacketTransport';
+import { assertPacketSession, capturePacketSession, firebaseAuth, getNativeAuthIdToken, getNativeAuthUserId, packetToken, type PacketSession } from './authService';
+import { nativePackets, readPacketFeed, readPacketInventory, readPacketProfile, runPacketOperation, sdkPackets } from './parentPacketTransport';
 import { callNativeFirebaseFunction } from './nativeCallable';
 import { startUxTimer } from './uxTiming';
 import { isNativeRuntime } from './nativeRuntime';
@@ -177,7 +177,7 @@ import { getLiveScoreBlockReason, isFinalGame, LiveScorePublishingClosedError } 
 export { parseRecurringPracticeOccurrenceId } from './scheduleLogic';
 import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput, LineupPlayerRsvpStatus } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
-import { getAppDataCacheInvalidationToken, getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleScopeCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData, loadCachedAppData } from './appDataCache';
+import { getAppDataCacheInvalidationToken, getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleScopeCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData, loadCachedAppData, subscribeAppDataCacheClear } from './appDataCache';
 import { toAppServiceError } from './appErrors';
 import { createLogger } from './logger';
 import { getNativeRestDedupKey, loadDedupedNativeRestRequest, shouldDedupNativeRestRequest } from './nativeRestDedup';
@@ -388,7 +388,22 @@ type RideRequestReadScope = {
   canManageTeamRequests: boolean;
 };
 
-const rideOfferCacheKeysByEvent = new Map<string, Set<string>>();
+type RideCacheOwner = { sdk: typeof firebaseAuth.currentUser; uid: string };
+const rideOfferCacheKeysByEvent = new Map<string, Map<string, RideCacheOwner>>();
+let rideDetailGeneration = 0;
+
+// One identity per registered value key, never one per reader or mount.
+subscribeAppDataCacheClear((prefix) => {
+  if (!prefix) return rideOfferCacheKeysByEvent.clear();
+  for (const [base, keys] of rideOfferCacheKeysByEvent) {
+    for (const key of keys.keys()) if (key.startsWith(prefix)) keys.delete(key);
+    if (!keys.size) rideOfferCacheKeysByEvent.delete(base);
+  }
+});
+
+function rideKeyPart(value: string) {
+  return value.replace(/%/g, '%25').replace(/:/g, '%3A').replace(/,/g, '%2C');
+}
 
 function normalizeRideRequestReadScope(scope: Partial<RideRequestReadScope> = {}): RideRequestReadScope {
   return {
@@ -399,10 +414,10 @@ function normalizeRideRequestReadScope(scope: Partial<RideRequestReadScope> = {}
 }
 
 function getScheduleEventRideOffersCacheKey(teamId: string, eventId: string, scope?: Partial<RideRequestReadScope>) {
-  const baseKey = `${getScheduleEventHydrationCacheKey(teamId, eventId)}:ride-offers`;
+  const baseKey = `${getScheduleEventHydrationCacheKey(rideKeyPart(teamId), rideKeyPart(eventId))}:ride-offers`;
   if (!scope) return baseKey;
   const normalized = normalizeRideRequestReadScope(scope);
-  return `${baseKey}:${normalized.canManageTeamRequests ? 'manager' : 'parent'}:${normalized.requesterUserId}:${normalized.childIds.join(',')}`;
+  return `${baseKey}:${normalized.canManageTeamRequests ? 'manager' : 'parent'}:${rideKeyPart(normalized.requesterUserId)}:${normalized.childIds.map(rideKeyPart).join(',')}`;
 }
 
 function getScheduleEventAssignmentClaimsCacheKey(teamId: string, eventId: string) {
@@ -412,7 +427,7 @@ function getScheduleEventAssignmentClaimsCacheKey(teamId: string, eventId: strin
 function invalidateScheduleEventRideOffersCache(event: Pick<ParentScheduleEvent, 'teamId' | 'id'>) {
   const baseKey = getScheduleEventRideOffersCacheKey(event.teamId, event.id);
   invalidateCachedAppData(baseKey);
-  (rideOfferCacheKeysByEvent.get(baseKey) || new Set()).forEach((cacheKey) => invalidateCachedAppData(cacheKey));
+  rideOfferCacheKeysByEvent.get(baseKey)?.forEach((_, cacheKey) => invalidateCachedAppData(cacheKey));
   rideOfferCacheKeysByEvent.delete(baseKey);
 }
 
@@ -1134,8 +1149,9 @@ function getFirestoreBaseUrl(projectId = getProjectId()) {
   return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents`;
 }
 
-async function getNativeHeaders(requestUrl: string, forceRefresh = false) {
+async function getNativeHeaders(requestUrl: string, forceRefresh = false, assertCurrent?: () => void) {
   const token = await getNativeAuthIdToken(forceRefresh);
+  assertCurrent?.();
   if (!token) {
     throw new Error('Native auth token is unavailable.');
   }
@@ -1153,7 +1169,7 @@ async function nativeFirestoreRequest(path: string, init: RequestInit = {}, asse
     const isReadOnly = method === 'GET' || path.includes(':runQuery');
     const execute = async (forceRefresh: boolean) => {
       assertCurrent?.();
-      const headers = await getNativeHeaders(url, forceRefresh);
+      const headers = await getNativeHeaders(url, forceRefresh, assertCurrent);
       assertCurrent?.();
       return withTimeout(fetch(url, {
         ...init,
@@ -1826,9 +1842,11 @@ async function readWithNativeFallback<T>(
   label: string,
   primary: () => Promise<T>,
   fallback: () => Promise<T>,
-  timeoutMs = primaryDataTimeoutMs
+  timeoutMs = primaryDataTimeoutMs,
+  retireBranch?: (source: 'primary' | 'fallback') => void
 ): Promise<T> {
   const result = await raceFirstSuccessfulRead({
+    ...(retireBranch ? { retireBranch } : {}),
     primary,
     fallback,
     label,
@@ -2922,19 +2940,19 @@ function getReplayArchiveFingerprint(value: unknown) {
   return JSON.stringify(toReplayFingerprintValue(value));
 }
 
-function isSharedReplayMutationTarget(gameId: string, game: Record<string, unknown>) {
+export function isSharedScheduleTarget(gameId: string, field: (key: string) => unknown) {
   const hasShareMarker = (value: unknown) => value !== null && value !== undefined && value !== '';
   return gameId.startsWith('shared_')
     || gameId.startsWith('sharedh_')
     || gameId.startsWith('shared::')
-    || game.isSharedGame === true
-    || hasShareMarker(game.sharedGameId)
-    || hasShareMarker(game.sharedGamePath)
-    || hasShareMarker(game._sharedGamePath)
-    || hasShareMarker(game.sharedScheduleId)
-    || hasShareMarker(game.sharedScheduleSourceTeamId)
-    || hasShareMarker(game.sharedScheduleOpponentTeamId)
-    || hasShareMarker(game.sharedScheduleOpponentGameId);
+    || field('isSharedGame') === true
+    || hasShareMarker(field('sharedGameId'))
+    || hasShareMarker(field('sharedGamePath'))
+    || hasShareMarker(field('_sharedGamePath'))
+    || hasShareMarker(field('sharedScheduleId'))
+    || hasShareMarker(field('sharedScheduleSourceTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentGameId'));
 }
 
 async function persistGameReplayVideo(
@@ -2963,7 +2981,7 @@ async function persistGameReplayVideo(
         throw new GameReplayPreconditionError('This game is no longer available. Refresh Schedule and try again.');
       }
       const currentGame = snapshot.data() || {};
-      if (isSharedReplayMutationTarget(gameId, currentGame)) {
+      if (isSharedScheduleTarget(gameId, key => currentGame[key])) {
         throw new GameReplayPreconditionError('Replay links must be managed from the original team game, not a shared schedule copy.');
       }
       const currentReplayState = getReplayArchiveState(currentGame);
@@ -4514,25 +4532,31 @@ async function loadNativeRideRequestsForOffer(teamId: string, gameId: string, of
   return requests.filter(Boolean) as FirestoreDocument[];
 }
 
-async function loadRideOffers(teamId: string, gameId: string, fallbackGameIds: string[] = [], readScope: Partial<RideRequestReadScope> = {}, assertCurrent?: () => void) {
-  assertCurrent?.();
-  const scope = normalizeRideRequestReadScope(readScope);
+async function loadRideOffers(teamId: string, gameId: string, scope: RideRequestReadScope, checkOwner: () => void) {
+  const fallbackGameIds: string[] = [];
+  const retired = new Set<string>();
+  const checkBranch = (source: string) => () => {
+    if (retired.has(source)) throw new Error('Rideshare read finished.');
+    checkOwner();
+  };
+  const assertCurrent = checkBranch('fallback');
+  const assertPrimary = checkBranch('primary');
   return readWithNativeFallback(
     `ride offers ${teamId}/${gameId}`,
     async () => {
-      assertCurrent?.();
+      assertPrimary();
       return listRideOffersForEvent(teamId, gameId, {
         fallbackGameIds,
         requesterUserId: scope.requesterUserId,
         childIds: scope.childIds,
         canManageTeamRequests: scope.canManageTeamRequests,
-        ...(assertCurrent ? { assertCurrent } : {})
+        assertCurrent: assertPrimary
       });
     },
     async () => {
       const candidateIds = [gameId, ...fallbackGameIds].filter(Boolean);
       for (const candidateId of candidateIds) {
-        assertCurrent?.();
+        assertCurrent();
         const offers = await nativeListCollection(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(candidateId)}/rideOffers`, { assertCurrent });
         const withRequests = await Promise.all(offers.map(async (offer) => ({
           ...offer,
@@ -4544,7 +4568,9 @@ async function loadRideOffers(teamId: string, gameId: string, fallbackGameIds: s
         }
       }
       return [];
-    }
+    },
+    primaryDataTimeoutMs,
+    (source) => retired.add(source)
   );
 }
 
@@ -4709,7 +4735,7 @@ function getScheduleSourceLabel(game: any) {
   return 'ALL PLAYS schedule';
 }
 
-function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
+export function expandSchedulePracticeOccurrences(game: ScheduleEventFirestoreRecord) {
   // The shared expander copies the master, then sets end only when it can calculate one.
   return expandRecurrence({
     ...game,
@@ -5566,16 +5592,13 @@ function resolveMyRsvpNotesByChildForGame(allScheduleEvents: ParentScheduleEvent
 }
 
 async function hydrateEventDetails(events: ParentScheduleEvent[], user: AuthUser, includeOptionalDetails = true) {
-  const uniqueEventKeys = [...new Set(
-    events
-      .filter((event) => event.isDbGame && !event.isCancelled && event.teamId && event.id)
-      .map((event) => `${event.teamId}::${event.id}`)
-  )];
+  const uniqueEvents = new Map(events
+    .filter((event) => event.isDbGame && !event.isCancelled && event.teamId && event.id)
+    .map((event) => [JSON.stringify([event.teamId, event.id]), event]));
 
   const authoritativeRsvpEvents: ParentScheduleEvent[] = [];
   const authoritativeRsvpResponseEvents: ParentScheduleEvent[] = [];
-  await Promise.all(uniqueEventKeys.map(async (key) => {
-    const [teamId, gameId] = key.split('::');
+  await Promise.all([...uniqueEvents.values()].map(async ({ teamId, id: gameId }) => {
     const matchingEvents = events.filter((event) => event.teamId === teamId && event.id === gameId);
     const firstEvent = matchingEvents[0];
     if (!firstEvent) return;
@@ -5600,8 +5623,8 @@ async function hydrateEventDetails(events: ParentScheduleEvent[], user: AuthUser
     const myRsvpByChild = resolveMyRsvpByChildForGame(events, teamId, gameId, rsvps, user.uid);
     const myRsvpNotesByChild = resolveMyRsvpNotesByChildForGame(events, teamId, gameId, rsvps, user.uid);
     const summary = firstEvent.rsvpSummary || summarizeRsvps(rsvps);
-    const rideshareSummary = hydration.offersLoaded
-      ? getEventRideshareSummary(hydration.offers) as ScheduleRideSummary
+    const rideshareSummary = hydration.ride?.isCurrent()
+      ? getEventRideshareSummary(hydration.ride.offers) as ScheduleRideSummary
       : null;
     const assignments = hydration.claimsLoaded
       ? mergeAssignmentsWithClaims(firstEvent.assignments, hydration.claims) as ScheduleAssignment[]
@@ -5624,7 +5647,7 @@ async function hydrateEventDetails(events: ParentScheduleEvent[], user: AuthUser
         authoritativeRsvpEvents.push(event);
       }
       event.rsvpSummary = summary;
-      if (hydration.offersLoaded) {
+      if (rideshareSummary) {
         event.rideshareSummary = rideshareSummary;
       }
       if (assignments) {
@@ -5648,26 +5671,50 @@ function shouldEagerlyHydrateParentHomeEvent(event: ParentScheduleEvent, nowMs =
     && eventTime <= nowMs + parentHomeHydrationLookAheadMs;
 }
 
-function loadCachedRideOffers(
-  teamId: string, gameId: string, readScope: Partial<RideRequestReadScope>, force = false, isCurrent?: () => boolean
+type RideReadOwner = { isCurrent: () => boolean; userId?: string; inFlightScope: string };
+
+function rideSessionUid() {
+  return compactString(isNativeRuntime() ? getNativeAuthUserId() : firebaseAuth.currentUser?.uid);
+}
+
+async function loadCachedRideOffers(
+  teamId: string, gameId: string, readScope: Partial<RideRequestReadScope>, force = false, caller?: RideReadOwner
 ) {
-  const assertCurrent = isCurrent ? () => {
-    if (!isCurrent()) throw new Error('Rideshare view changed.');
-  } : undefined;
   const scope = normalizeRideRequestReadScope(readScope);
+  const sdk = firebaseAuth.currentUser;
+  const uid = rideSessionUid();
+  const expected = caller?.userId || scope.requesterUserId;
+  if ((caller?.userId && caller.userId !== uid) || (expected && sdk && sdk.uid !== expected)
+    || (expected && uid && uid !== expected) || (caller && !caller.isCurrent())) {
+    throw new Error('Rideshare view changed.');
+  }
+
   const baseKey = getScheduleEventRideOffersCacheKey(teamId, gameId);
   const cacheKey = getScheduleEventRideOffersCacheKey(teamId, gameId, scope);
-  if (!rideOfferCacheKeysByEvent.has(baseKey)) rideOfferCacheKeysByEvent.set(baseKey, new Set());
-  rideOfferCacheKeysByEvent.get(baseKey)?.add(cacheKey);
-  return loadCachedAppData(
+  const keys = rideOfferCacheKeysByEvent.get(baseKey) ?? new Map<string, RideCacheOwner>();
+  rideOfferCacheKeysByEvent.set(baseKey, keys);
+  const previous = keys.get(cacheKey);
+  const owner = previous && previous.sdk === sdk && previous.uid === uid ? previous : { sdk, uid };
+  if (previous && previous !== owner) invalidateCachedAppData(cacheKey);
+  keys.set(cacheKey, owner);
+
+  const ownsKey = () => rideOfferCacheKeysByEvent.get(baseKey)?.get(cacheKey) === owner
+    && firebaseAuth.currentUser === sdk && rideSessionUid() === uid;
+  const isCurrent = () => ownsKey() && (!caller || caller.isCurrent());
+  const assertCurrent = () => {
+    if (!isCurrent()) throw new Error('Rideshare view changed.');
+  };
+  const offers = await loadCachedAppData(
     cacheKey,
-    () => loadRideOffers(teamId, gameId, [], scope, assertCurrent),
+    () => loadRideOffers(teamId, gameId, scope, assertCurrent),
     {
       ttlMs: scheduleHydrationCacheTtlMs, persist: false, force,
-      // Ordinary consumers must not join a read whose lifetime belongs to a panel.
-      ...(isCurrent ? { inFlightScope: 'rideshare-panel', shouldCache: isCurrent } : {})
+      inFlightScope: caller?.inFlightScope, shouldCache: isCurrent
     }
   );
+  // The panel owns delivery of already dispatched reads. Hydration can still
+  // be waiting on claims or notes, including for cache hits and joined loads.
+  return { offers, isCurrent, ownsKey };
 }
 
 function loadCachedAssignmentClaims(teamId: string, gameId: string) {
@@ -5706,8 +5753,7 @@ async function loadCachedEventHydrationDetails(
   return {
     rsvps: rsvpsResult.status === 'fulfilled' ? rsvpsResult.value : [],
     rsvpsLoaded: rsvpsResult.status === 'fulfilled',
-    offers: offersResult?.status === 'fulfilled' ? offersResult.value : [],
-    offersLoaded: offersResult?.status === 'fulfilled',
+    ride: offersResult?.status === 'fulfilled' && offersResult.value.isCurrent() ? offersResult.value : null,
     claims: claimsResult?.status === 'fulfilled' ? claimsResult.value : {},
     claimsLoaded: claimsResult?.status === 'fulfilled'
   };
@@ -5738,37 +5784,41 @@ async function loadCachedOwnEventHydrationDetails(events: ParentScheduleEvent[],
   return {
     rsvps: rsvpsResult.status === 'fulfilled' ? rsvpsResult.value : [],
     rsvpsLoaded: rsvpsResult.status === 'fulfilled',
-    offers: offersResult?.status === 'fulfilled' ? offersResult.value : [],
-    offersLoaded: offersResult?.status === 'fulfilled',
+    ride: offersResult?.status === 'fulfilled' && offersResult.value.isCurrent() ? offersResult.value : null,
     claims: claimsResult?.status === 'fulfilled' ? claimsResult.value : {},
     claimsLoaded: claimsResult?.status === 'fulfilled'
   };
 }
 
-export async function hydrateParentScheduleEventOptionalDetails(schedule: ParentScheduleLoadResult): Promise<ParentScheduleLoadResult> {
+export async function hydrateParentScheduleEventOptionalDetails(
+  schedule: ParentScheduleLoadResult, view?: { userId: string; isCurrent: () => boolean }
+) {
+  const caller = view && { ...view, inFlightScope: 'ride-detail:' + ++rideDetailGeneration };
+  const userId = compactString(firebaseAuth.currentUser?.uid);
+  const rideChecks = new Map<ParentScheduleEvent, () => boolean>();
   const hydratedSchedule = {
     ...schedule,
     events: schedule.events.map((event) => ({ ...event }))
   };
   const uniqueEvents = [...new Map(hydratedSchedule.events
     .filter((event) => event.isDbGame && !event.isCancelled && event.teamId && event.id)
-    .map((event) => [`${event.teamId}::${event.id}`, event])).values()];
+    .map((event) => [JSON.stringify([event.teamId, event.id]), event])).values()];
 
   await Promise.all(uniqueEvents.map(async (firstEvent) => {
     const matchingEvents = hydratedSchedule.events.filter((event) => event.teamId === firstEvent.teamId && event.id === firstEvent.id);
-    const userId = compactString(firebaseAuth.currentUser?.uid);
     const canManageTeamRequests = matchingEvents.some((event) => event.isTeamAdmin === true);
     const [offersResult, claimsResult] = await Promise.allSettled([
       loadCachedRideOffers(firstEvent.teamId, firstEvent.id, {
         requesterUserId: userId,
         childIds: matchingEvents.map((event) => event.childId),
         canManageTeamRequests
-      }),
+      }, false, caller),
       loadCachedAssignmentClaims(firstEvent.teamId, firstEvent.id)
     ]);
     matchingEvents.forEach((event) => {
-      if (offersResult.status === 'fulfilled') {
-        event.rideshareSummary = getEventRideshareSummary(offersResult.value) as ScheduleRideSummary;
+      if (offersResult.status === 'fulfilled' && offersResult.value.isCurrent()) {
+        rideChecks.set(event, offersResult.value.isCurrent);
+        event.rideshareSummary = getEventRideshareSummary(offersResult.value.offers) as ScheduleRideSummary;
       }
       if (claimsResult.status === 'fulfilled') {
         event.assignments = mergeAssignmentsWithClaims(event.assignments, claimsResult.value) as ScheduleAssignment[];
@@ -5777,7 +5827,10 @@ export async function hydrateParentScheduleEventOptionalDetails(schedule: Parent
       }
     });
   }));
-  return hydratedSchedule;
+  return {
+    ...hydratedSchedule,
+    ...(view && { canApplyRide: (event: ParentScheduleEvent) => rideChecks.get(event)?.() === true })
+  };
 }
 
 export async function hydrateParentScheduleDetails(schedule: ParentScheduleLoadResult, user: AuthUser | null): Promise<ParentScheduleLoadResult> {
@@ -9557,7 +9610,7 @@ export async function releaseParentScheduleAssignmentClaim(event: ParentSchedule
   invalidateScheduleEventAssignmentClaimsCache(event);
 }
 
-function getPracticePacketSessionId(event: ParentScheduleEvent) {
+function getPracticePacketSessionId(event: Pick<ParentScheduleEvent, 'id' | 'practiceSessionId'>) {
   return compactString(event.practiceSessionId) || compactString(event.id);
 }
 
@@ -9599,7 +9652,7 @@ async function loadPracticeSessionForAttendance(event: ParentScheduleEvent) {
   );
 }
 
-function buildStaffPracticeAttendance(session: any, players: any[], event: ParentScheduleEvent): StaffPracticeAttendance {
+export function buildStaffPracticeAttendance(session: any, players: any[], event: Pick<ParentScheduleEvent, 'id' | 'teamId' | 'practiceSessionId'>): StaffPracticeAttendance {
   const attendancePlayers = Array.isArray(session?.attendance?.players) ? session.attendance.players : [];
   const attendanceByPlayerId = new Map(attendancePlayers
     .map((player: any) => {
@@ -9938,6 +9991,10 @@ async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeo
   } finally {
     assertPacketSession(s);
   }
+  return { api, allows: packetLinks(profile, teamId).allows };
+}
+
+function packetLinks(profile: Record<string, unknown> | null, teamId: string) {
   if (!profile || Object.prototype.toString.call(profile) !== '[object Object]') throw Error('Invalid packet profile');
   const array = (key: string): unknown[] => {
     if (!Object.prototype.hasOwnProperty.call(profile, key)) return [];
@@ -9948,7 +10005,7 @@ async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeo
   const allows = (childId: string) => teams.includes(teamId) && keys.includes(teamId + '::' + childId) &&
     links.some(link => !!link && typeof link === 'object' && !Array.isArray(link) &&
       'teamId' in link && link.teamId === teamId && 'playerId' in link && link.playerId === childId);
-  return { api, allows };
+  return { links, allows };
 }
 
 function packetStatus(row: Record<string, unknown> | null) {
@@ -9961,6 +10018,322 @@ function packetStatus(row: Record<string, unknown> | null) {
 
 function publishedPractice(row: ParentScheduleEvent) {
   return row?.type === 'practice' && !!row.practiceHomePacketSummary && hasHomePacket({ homePacketContent: row.practiceHomePacket });
+}
+
+type PracticeSelector = Readonly<{
+  mode: 'lookup' | 'intent';
+  teamId: string;
+  eventId: string;
+  startMs: number;
+  kind: 'stored' | 'recurring' | 'calendar' | 'standalone';
+  masterId?: string;
+  instanceDate?: string;
+  trackingId?: string;
+  childId?: string | null;
+  sessionId?: string | null;
+  prior?: ParentScheduleEvent;
+}>;
+type PracticeInventory = Awaited<ReturnType<typeof readPacketInventory>>;
+type PacketFields = Record<string, unknown>;
+type PacketTime = import('firebase/firestore').Timestamp;
+const publicationBindings = new WeakMap<ParentScheduleEvent, string>();
+
+function requirePacket(ok: unknown): asserts ok {
+  if (!ok) throw Error('Practice packet unavailable.');
+}
+
+function packetMap(value: unknown): value is PacketFields {
+  return !!value && typeof value === 'object' && [null, Object.prototype].includes(Object.getPrototypeOf(value));
+}
+
+function linkedPacketIds(profile: PacketFields, teamId: string) {
+  const { links, allows } = packetLinks(profile, teamId);
+  const ids = new Set<string>();
+  for (const link of links) {
+    if (!packetMap(link) || link.teamId !== teamId) continue;
+    const id = link.playerId;
+    if (typeof id === 'string' && validPacketId(id) && !id.startsWith('staff-team-') && allows(id)) ids.add(id);
+  }
+  return ids;
+}
+
+function packetDay(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
+
+function checkPracticeFields(data: PacketFields) {
+  for (const key of ['eventId', 'gameId', 'seriesId', 'uid', 'calendarEventUid', 'sharedGameId', 'homeTeamId', 'awayTeamId', 'type', 'eventType', 'liveStatus']) {
+    if (data[key] != null) requirePacket(validPacketId(data[key]));
+  }
+  for (const key of ['isSeriesMaster', 'isCancelled', 'deleted', 'isDeleted']) {
+    if (key in data) requirePacket(typeof data[key] === 'boolean');
+  }
+}
+
+function checkPracticeSeries(game: PacketFields) {
+  const r = game.recurrence;
+  requirePacket(packetMap(r) && (r.freq === 'daily' || r.freq === 'weekly'));
+  for (const n of [r.interval, r.count]) if (n != null) requirePacket(typeof n === 'number' && Number.isSafeInteger(n) && n > 0);
+  if (r.byDays !== undefined) requirePacket(Array.isArray(r.byDays) && r.byDays.every(d => ['SU','MO','TU','WE','TH','FR','SA'].includes(d)));
+  if (r.until != null) requirePacket(r.until instanceof Timestamp || packetDay(r.until));
+  if (game.exDates !== undefined) requirePacket(Array.isArray(game.exDates) && game.exDates.every(packetDay));
+  const clock = (t: unknown) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+  if (game.startTime != null) requirePacket(clock(game.startTime));
+  const overrides = game.overrides ?? {};
+  requirePacket(packetMap(overrides));
+  for (const [day, change] of Object.entries(overrides)) {
+    requirePacket(packetDay(day) && packetMap(change));
+    checkPracticeFields(change);
+    if (change.startTime != null) requirePacket(game.startTime && clock(change.startTime));
+  }
+  return overrides;
+}
+
+// Preserve physical paths and aliases until every duplicate has been accounted for.
+function packetGames({ team, games, home, away }: PracticeInventory) {
+  const shared = new Map<string, PacketFields>();
+  const homePaths = new Set(home.map(r => r.path)), awayPaths = new Set(away.map(r => r.path));
+  const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const aliasFields = ['eventId', 'calendarEventUid', 'uid'];
+  const flags = ['isCancelled', 'deleted', 'isDeleted', 'isSeriesMaster'];
+  const identity = ['homeTeamId', 'awayTeamId', 'type', 'eventType', 'status', 'liveStatus', 'date', 'seriesId', 'recurrence',
+    'exDates', 'overrides', 'startTime', ...flags, ...aliasFields];
+  for (const { path, id, data } of [...home, ...away]) {
+    checkPracticeFields(data);
+    for (const key of ['sharedGamePath', '_sharedGamePath']) if (key in data) requirePacket(data[key] === path);
+    for (const key of ['sharedGameId', 'gameId']) if (data[key] != null) requirePacket(data[key] === id);
+    requirePacket(homePaths.has(path) === (data.homeTeamId === team.id) && awayPaths.has(path) === (data.awayTeamId === team.id));
+    const old = shared.get(path);
+    if (old) requirePacket(identity.every(k => equal(old[k], data[k])));
+    else shared.set(path, { ...data, id, _sharedGamePath: path });
+  }
+  const result: { data: PacketFields; keys: Set<string> }[] = [];
+  function add(data: PacketFields, aliases: unknown[]) {
+    const keys = new Set([data.id, ...aliases, ...aliasFields.map(k => data[k])].filter(k => k != null) as string[]);
+    requirePacket(keys.size && [...keys].every(validPacketId));
+    result.push({ data, keys });
+    return keys;
+  }
+  // A leaf can name a mirror only when exactly one physical path owns it.
+  const byLeaf = new Map<string, (typeof result)[number] | null>();
+  for (const raw of shared.values()) {
+    const data = projectSharedGameForTeam(raw, team.id);
+    requirePacket(data);
+    const id = raw.id as string;
+    const keys = add(data, [id]);
+    byLeaf.set(id, byLeaf.has(id) ? null : { data, keys });
+  }
+  for (const { data, id } of games) {
+    checkPracticeFields(data);
+    requirePacket(data.gameId == null || data.gameId === id);
+    if (!data.sharedGameId) {
+      requirePacket(!data.sharedGamePath && !data._sharedGamePath);
+      add({ ...data, id }, []);
+      continue;
+    }
+    const leaf = data.sharedGameId as string;
+    const mirror = byLeaf.get(leaf);
+    requirePacket(mirror);
+    byLeaf.delete(leaf);
+    const other = mirror.data;
+    requirePacket((data.type ?? 'game') === other.type && equal(data.date, other.date));
+    requirePacket(flags.every(k => !!data[k] === !!other[k]) && isTerminalScheduleRecord(data) === isTerminalScheduleRecord(other));
+    for (const key of ['sharedGamePath', '_sharedGamePath']) if (key in data) requirePacket(data[key] === other.sharedGamePath);
+    for (const key of ['homeTeamId', 'awayTeamId', 'eventType', 'seriesId', 'recurrence', 'exDates', 'overrides', 'startTime']) {
+      if (data[key] != null) requirePacket(equal(data[key], other[key]));
+    }
+    for (const key of identity) {
+      if (data[key] != null && other[key] != null) requirePacket(equal(data[key], other[key]));
+    }
+    mirror.keys.add(id);
+    for (const key of aliasFields) if (data[key] != null) mirror.keys.add(data[key] as string);
+  }
+  return result;
+}
+
+function exactPractice(inventory: PracticeInventory, feeds: Awaited<ReturnType<typeof readPacketFeed>>, target: PracticeSelector) {
+  const { eventId, kind, startMs, instanceDate, masterId } = target;
+  const sources = packetGames(inventory);
+  const games = sources.map(s => s.data);
+  const tracked = getTrackedCalendarEventUidsFromLoadedGames([...games, ...inventory.games.map(row => row.data)]);
+  const keys = new Set([eventId]), series = new Set<string>();
+  let selected: PacketFields | undefined;
+  function select(data: PacketFields, date: Date) {
+    requirePacket(!selected && date.getTime() === startMs && !isTerminalScheduleRecord(data));
+    requirePacket(data.eventType == null || data.eventType === 'practice');
+    selected = data;
+  }
+  for (const source of sources) {
+    const { data, keys: aliases } = source;
+    const master = data.isSeriesMaster === true;
+    const dated = master && [...aliases].some(id => eventId.startsWith(id + '__') && packetDay(eventId.slice(id.length + 2)));
+    if (!aliases.has(eventId) && !dated) continue;
+    requirePacket(data.type === 'practice' && (data.eventType == null || data.eventType === 'practice') && !isTerminalScheduleRecord(data));
+    if (master) {
+      requirePacket(kind === 'recurring' && masterId === data.id && instanceDate);
+      const overrides = checkPracticeSeries(data);
+      const change = overrides[instanceDate] as PacketFields | undefined;
+      if (change) {
+        requirePacket(!isTerminalScheduleRecord(change) && (change.type == null || change.type === 'practice'));
+        requirePacket(change.eventType == null || change.eventType === 'practice');
+        for (const key of ['id', 'eventId']) if (change[key] != null) requirePacket(change[key] === eventId);
+      }
+      aliases.forEach(k => series.add(k));
+      if (data.seriesId) series.add(data.seriesId as string);
+      const record = { ...data, date: (data.date as PacketTime).toDate() } as ScheduleEventFirestoreRecord;
+      for (const occurrence of expandSchedulePracticeOccurrences(record)) {
+        if (occurrence.masterId === masterId && occurrence.instanceDate === instanceDate) select(occurrence, new Date(occurrence.date));
+      }
+    } else {
+      requirePacket(kind === 'stored' && data.id === eventId && data.recurrence == null);
+      aliases.forEach(k => keys.add(k));
+      select(data, (data.date as PacketTime).toDate());
+    }
+  }
+  for (const { data, keys: aliases } of sources) {
+    if (data !== selected) requirePacket(![...aliases].some(key => keys.has(key) || (key === masterId && data.id !== masterId)));
+  }
+  for (const event of feeds) {
+    const id = getCalendarEventTrackingId(event);
+    requirePacket(validPacketId(id) && id === event.id);
+    // The stored copy, not the suppressed import, owns this tracking alias.
+    if (kind === 'stored' && selected?.calendarEventUid === id && isTrackedCalendarEvent(event, tracked)) continue;
+    if (id !== eventId) {
+      requirePacket(!keys.has(id) && !keys.has(event.uid));
+      continue;
+    }
+    requirePacket(kind === 'calendar' && isPracticeEvent(event.summary));
+    requirePacket(!isCalendarOccurrenceTracked(id, event.dtstart, tracked) && !isTrackedCalendarEvent(event, tracked));
+    requirePacket(!games.some(g => Math.abs((g.date as PacketTime).toDate().getTime() - event.dtstart.getTime()) < 60000));
+    if (id !== event.uid) series.add(event.uid);
+    select({ title: event.summary, isCancelled: event.isCancelled }, event.dtstart);
+  }
+  requirePacket(selected || kind === 'standalone');
+  const raw = inventory.sessions.map(({ id, data }) => ({ ...data, id } as PacketFields));
+  const visible = filterVisiblePracticeSessions(raw, games);
+  const matches = raw.filter(session => {
+    checkPracticeFields(session);
+    const key = (session.eventId ?? session.id) as string;
+    requirePacket(!series.has(key));
+    if (keys.has(session.id as string) || keys.has(session.gameId as string)) requirePacket(keys.has(key));
+    if (!keys.has(key)) return false;
+    requirePacket(session.eventId != null || key === eventId);
+    requirePacket(session.gameId == null || keys.has(session.gameId as string));
+    return true;
+  });
+  requirePacket(matches.length <= 1);
+  const session = matches[0];
+  if (target.sessionId != null) requirePacket(session?.id === target.sessionId);
+  if (!session) {
+    requirePacket(selected);
+    return null;
+  }
+  requirePacket(visible.includes(session) && !isTerminalScheduleRecord(session));
+  for (const field of ['type', 'eventType']) requirePacket(session[field] == null || session[field] === 'practice');
+  const instant = session.date as PacketTime;
+  const when = instant.toDate();
+  if (kind === 'standalone') select(session, when);
+  const utcDay = new Date(startMs).toISOString().slice(0, 10);
+  const exact = selected?.date instanceof Timestamp ? instant.isEqual(selected.date as PacketTime) : instant.toMillis() === startMs;
+  const midnight = instant.nanoseconds === 0 && (+when === Date.parse(utcDay) || (instanceDate && +when === Date.parse(instanceDate)));
+  requirePacket(selected && (exact || midnight));
+  return { selected, session };
+}
+
+function packetPublication(value: unknown) {
+  if (value == null) return null;
+  requirePacket(packetMap(value) && Array.isArray(value.blocks));
+  const { totalMinutes, updatedAt } = value;
+  const minutes = (n: unknown) => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  requirePacket(totalMinutes == null || minutes(totalMinutes));
+  requirePacket(!('updatedAt' in value) || updatedAt instanceof Timestamp);
+  const revision = updatedAt as PacketTime | undefined;
+  const blocks = value.blocks.map(block => {
+    requirePacket(packetMap(block));
+    const fields: PacketFields = {};
+    for (const key of ['type', 'drillTitle', 'title', 'description']) {
+      const text = block[key];
+      requirePacket(text == null || typeof text === 'string');
+      if (text != null) fields[key] = text;
+    }
+    const d = block.duration;
+    if (d != null) {
+      requirePacket(minutes(d) || (typeof d === 'string' && /^\d+$/.test(d) && minutes(Number(d))));
+      fields.duration = d;
+    }
+    requirePacket(d != null || Object.values(fields).some(v => typeof v === 'string' && v.trim()));
+    return fields;
+  });
+  const content = { blocks, totalMinutes };
+  if (!hasHomePacket({ homePacketContent: content })) return null;
+  return { content, revision: revision ? [revision.seconds, revision.nanoseconds] : null };
+}
+
+/** Internal, read-only. A display anchor never supplies an implicit intent. */
+export async function loadCurrentPracticePacketRows(
+  original: PacketSession, user: AuthUser, caller: Parameters<typeof runPacketOperation>[1], selector: PracticeSelector
+) {
+  let target: PracticeSelector;
+  try {
+    target = { ...selector };
+    const { teamId, eventId, startMs, childId, sessionId, kind, mode, masterId, instanceDate, trackingId, prior } = target;
+    requirePacket(user.uid === original.uid && [user.uid, teamId, eventId].every(validPacketId));
+    requirePacket([childId, sessionId].every(id => id == null || validPacketId(id)) && !childId?.startsWith('staff-team-'));
+    requirePacket(Number.isFinite(startMs) && new Date(startMs).getTime() === startMs);
+    requirePacket(['stored', 'recurring', 'calendar', 'standalone'].includes(kind));
+    requirePacket(kind === 'recurring' ? validPacketId(masterId) && packetDay(instanceDate) && eventId === masterId + '__' + instanceDate :
+      masterId == null && instanceDate == null);
+    requirePacket(kind === 'calendar' ? trackingId === eventId : trackingId == null);
+    requirePacket(mode === 'lookup' ? prior == null : mode === 'intent' && childId && sessionId && prior && publicationBindings.has(prior));
+  } catch {
+    throw Error('Practice packet unavailable.');
+  }
+  return runPacketOperation(original, caller, async op => {
+    const { teamId, eventId, childId, kind, startMs } = target;
+    const profile = await op.step(() => readPacketProfile(op));
+    const ids = linkedPacketIds(profile.data, teamId);
+    requirePacket(ids.size && (childId == null || ids.has(childId)));
+    const inventory = await op.step(() => readPacketInventory(original, op, profile.route, { teamId, childIds: [...ids] }));
+    const team = inventory.team.data;
+    const eligible = inventory.players.filter(p => isActiveRosterPlayer(p.data));
+    requirePacket(isTeamActive(team) && eligible.length && (childId == null || eligible.some(p => p.id === childId)));
+    const urls = (team.calendarUrls ?? []) as string[];
+    requirePacket(urls.length || !team.hasCalendarSources);
+    const feeds: Awaited<ReturnType<typeof readPacketFeed>> = [];
+    for (let i = 0; i < urls.length; i++) feeds.push(...await op.step(() => readPacketFeed(original, op, inventory.team, i)));
+    const match = exactPractice(inventory, feeds, target);
+    const publication = packetPublication(match?.session.homePacketContent);
+    const renewed = await op.step(() => readPacketProfile(op, profile.route === 'rest'));
+    const current = linkedPacketIds(renewed.data, teamId);
+    requirePacket(current.size === ids.size && [...ids].every(id => current.has(id)));
+    if (!publication || !match) {
+      requirePacket(target.mode === 'lookup');
+      return null;
+    }
+    const sessionId = match.session.id as string;
+    const text = (v: unknown) => typeof v === 'string' ? v : '';
+    const teamName = text(team.name) || teamId;
+    const identity = [original.uid, original.epoch, original.generation, teamId, kind, eventId, startMs,
+      target.masterId, target.instanceDate, target.trackingId, sessionId, publication];
+    const childEvents = eligible.map(({ id, data }) => {
+      const row = createScheduleEvent({
+        teamId, teamName, id: eventId, type: 'practice', date: new Date(startMs), isDbGame: kind === 'stored' || kind === 'recurring',
+        child: { teamId, teamName, playerId: id, playerName: text(data.name) || 'Player', isLinkedParentChild: true },
+        sourceType: kind === 'standalone' ? 'practice-session' : undefined,
+        title: text(match.selected.title) || 'Practice', location: text(match.selected.location),
+        practiceSessionId: sessionId, practiceHomePacket: publication.content
+      });
+      requirePacket(publishedPractice(row));
+      const binding = JSON.stringify([id, identity]);
+      if (target.mode === 'intent' && id === childId) requirePacket(publicationBindings.get(target.prior!) === binding);
+      publicationBindings.set(row, binding);
+      return row;
+    });
+    const event = childId == null ? childEvents[0] : childEvents.find(row => row.childId === childId);
+    requirePacket(event);
+    return { event, childEvents };
+  });
 }
 
 export async function loadScopedParentPracticePacket(
@@ -10319,11 +10692,13 @@ export async function loadParentScheduleRideOffers(
   isCurrent?: () => boolean
 ) {
   if (!event.isDbGame || event.isCancelled) return [];
-  return normalizeRideOffers(await loadCachedRideOffers(event.teamId, event.id, {
+  const ride = await loadCachedRideOffers(event.teamId, event.id, {
     requesterUserId: compactString(user?.uid),
     childIds: childEvents.filter((entry) => entry.teamId === event.teamId).map((entry) => entry.childId),
     canManageTeamRequests: event.isTeamAdmin === true
-  }, force, isCurrent));
+  }, force, isCurrent && { isCurrent, inFlightScope: 'rideshare-panel' });
+  if (!ride.ownsKey()) throw new Error('Rideshare view changed.');
+  return normalizeRideOffers(ride.offers);
 }
 
 export async function createParentScheduleRideOffer(event: ParentScheduleEvent, user: AuthUser, input: RideOfferInput) {

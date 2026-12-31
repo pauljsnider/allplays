@@ -40,6 +40,26 @@ function mediaUrl(value, from, to) {
   }
   return to + url.pathname + url.search;
 }
-module.exports = { projectId, host, ports, bucketNames, isolatedAdmin, storageOrigin,
+
+// Avoid holding transaction read locks across a whole group during teardown.
+// Fail closed if a fixture changes between the ownership check and the commit.
+async function removeSeasonFixtures(db, owned) {
+  const paths = [...owned.keys()].reverse();
+  for (let i = 0; i < paths.length; i += 100) {
+    const snapshots = await db.getAll(...paths.slice(i, i + 100).map(path => db.doc(path)));
+    const batch = db.batch();
+    let pending = false;
+    for (const current of snapshots) {
+      const { created, version } = owned.get(current.ref.path);
+      if (current.exists && current.createTime.isEqual(created) && current.updateTime.isEqual(version)) {
+        batch.delete(current.ref, { lastUpdateTime: version });
+        pending = true;
+      }
+    }
+    if (pending) await batch.commit();
+  }
+}
+
+module.exports = { removeSeasonFixtures, projectId, host, ports, bucketNames, isolatedAdmin, storageOrigin,
   canonicalUrl: url => mediaUrl(url, storageOrigin, firebaseOrigin),
   loopbackUrl: url => mediaUrl(url, firebaseOrigin, storageOrigin) };

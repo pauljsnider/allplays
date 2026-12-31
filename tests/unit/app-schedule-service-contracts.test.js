@@ -59,6 +59,7 @@ const authMocks = vi.hoisted(() => ({
             }
         }
     },
+    getNativeAuthUserId: vi.fn(),
     getNativeAuthIdToken: vi.fn()
 }));
 
@@ -664,7 +665,8 @@ describe('React app schedule service contract integration', () => {
             fallbackGameIds: [],
             requesterUserId: 'user-1',
             childIds: ['player-1', 'player-2'],
-            canManageTeamRequests: false
+            canManageTeamRequests: false,
+            assertCurrent: expect.any(Function)
         });
         expect(dbMocks.getAssignmentClaims).toHaveBeenCalledWith('team-1', 'game-1');
 
@@ -897,7 +899,8 @@ describe('React app schedule service contract integration', () => {
             fallbackGameIds: [],
             requesterUserId: '',
             childIds: ['player-1', 'player-2'],
-            canManageTeamRequests: false
+            canManageTeamRequests: false,
+            assertCurrent: expect.any(Function)
         });
         expect(dbMocks.getAssignmentClaims).toHaveBeenCalledTimes(1);
         expect(dbMocks.getAssignmentClaims).toHaveBeenCalledWith('team-1', 'game-1');

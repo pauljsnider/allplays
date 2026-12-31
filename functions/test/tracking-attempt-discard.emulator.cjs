@@ -3,11 +3,15 @@
 require('./resource-packets-network-guard.cjs');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { readFileSync } = require('node:fs');
+const { stripTypeScriptTypes } = require('node:module');
 const { randomUUID } = require('node:crypto');
 const admin = require('firebase-admin');
 const { Firestore, Timestamp, FieldValue, FieldPath } = require('firebase-admin/firestore');
 const { initializeApp, deleteApp } = require('firebase/app');
 const { getAuth, connectAuthEmulator, signInAnonymously, signInWithCustomToken, signInWithEmailAndPassword } = require('firebase/auth');
+const { getFirestore, connectFirestoreEmulator, collection, doc, getDoc, getDocs, setDoc, updateDoc, deleteDoc, runTransaction, serverTimestamp } =
+  require('firebase/firestore/lite');
 const { getFunctions, connectFunctionsEmulator, httpsCallable } = require('firebase/functions');
 
 const { createDiscardTrackingAttempt } = require('../tracking-attempt-discard.cjs');
@@ -19,6 +23,73 @@ const host = '127.0.0.1';
 assert.equal(process.env.GCLOUD_PROJECT, projectId);
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST, host + ':8480');
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, host + ':9499');
+
+// Hydrate the same JSON envelope consumed by the v1 Firestore trigger, without
+// losing SDK value types or the nanoseconds on either write version.
+function triggerChange(before, after) {
+  const { snapshotConstructor, beforeSnapshotConstructor } = require('firebase-functions/v1/firestore');
+  const iso = (stamp) => new Date(stamp.seconds * 1000).toISOString().slice(0, 19) +
+    '.' + String(stamp.nanoseconds).padStart(9, '0') + 'Z';
+  const value = (data) => {
+    if (data instanceof Timestamp) return { timestampValue: iso(data) };
+    if (data === null) return { nullValue: null };
+    if (typeof data === 'number') return { integerValue: String(data) };
+    if (typeof data === 'boolean') return { booleanValue: data };
+    if (typeof data === 'string') return { stringValue: data };
+    if (Array.isArray(data)) return { arrayValue: { values: data.map(value) } };
+    return { mapValue: { fields: fields(data) } };
+  };
+  const fields = (data) => Object.fromEntries(Object.entries(data).map(([k, v]) => [k, value(v)]));
+  const name = 'projects/' + projectId + '/databases/(default)/documents/' + after.ref.path;
+  const envelope = (snap) => ({
+    name, createTime: iso(snap.createTime), updateTime: iso(snap.updateTime), fields: fields(snap.data())
+  });
+  const event = { context: { resource: { name } }, data: { oldValue: envelope(before), value: envelope(after) } };
+  return { before: beforeSnapshotConstructor(event), after: snapshotConstructor(event) };
+}
+
+async function assertResetHandlersQuiet(before, reset, marker, receipt, context) {
+  const { loadNotificationInternals } = require('./send-category-notification-test-helpers.cjs');
+  let reads = 0;
+  const { moduleExports, env, cleanup } = loadNotificationInternals({
+    teamId: context.params.teamId,
+    readDiscardReceipt(path) { assert.equal(path, receipt.ref.path); reads++; return receipt; }
+  });
+  try {
+    const change = triggerChange(before, reset);
+    assert.ok(change.after.updateTime.isEqual(reset.updateTime));
+    assert.ok(change.after.get('liveResetAt').isEqual(receipt.get('createdAt')));
+    assert.equal(await moduleExports.notifyGameUpdated(change, context), null);
+    assert.equal(await moduleExports.notifyGameUpdated(change, context), null);
+    assert.equal(reads, 2);
+    assert.equal(await moduleExports.notifyLiveEventCreated(marker, context), null);
+    assert.equal(await moduleExports.notifyOpenOfficiatingSlots(change, context), null);
+    for (const effects of [env.messagingCalls, env.inboxWrites, env.auditWrites]) assert.equal(effects.length, 0);
+    assert.equal(env.counts.dedupTransactions, 0);
+    assert.equal(env.counts.teamDocGets, 0);
+  } finally {
+    cleanup();
+  }
+}
+
+function nextScoreWriter(db) {
+  // Exercise the exact web/native shared transaction path with the SDK pointed
+  // at this emulator; never import the production Firebase bootstrap.
+  const source = readFileSync(require.resolve('../../apps/app/src/lib/scheduleService.ts'), 'utf8');
+  const declaration = (start, end) => {
+    const from = source.indexOf(start);
+    const until = source.indexOf(end, from + start.length);
+    assert.ok(from >= 0 && until > from);
+    return source.slice(from, until).replace(/^export /, '');
+  };
+  const code = stripTypeScriptTypes([
+    declaration('function compactString(', 'function normalizeRsvpDisplayName('),
+    declaration('export function normalizeGameScoreValue(', 'function formatCancelledGameDate('),
+    declaration('export async function adjustGameScore(', 'export async function completeGameWrapupForApp(')
+  ].join('\n'));
+  return new Function('db', 'doc', 'runTransaction', 'isNativeRuntime', 'invalidateParentScheduleCaches',
+    code + '\nreturn adjustGameScore;')(db, doc, runTransaction, () => false, () => {});
+}
 
 async function run() {
   const hub = await fetch('http://' + host + ':4501/emulators');
@@ -50,10 +121,18 @@ async function run() {
     clients.push(sdk);
     const identity = getAuth(sdk);
     connectAuthEmulator(identity, 'http://' + host + ':9499', { disableWarnings: true });
+    const clientDb = getFirestore(sdk);
+    connectFirestoreEmulator(clientDb, host, 8480);
     const fns = getFunctions(sdk);
     connectFunctionsEmulator(fns, host, 5401);
-    return { identity, async call(data = request, name = 'discardTrackingAttempt') {
-      return (await httpsCallable(fns, name, { timeout: 30000 })(data)).data;
+    return { identity, clientDb, async call(data = request, name = 'discardTrackingAttempt') {
+      const callsite = new Error('Callable test invocation');
+      try {
+        return (await httpsCallable(fns, name, { timeout: 30000 })(data)).data;
+      } catch (error) {
+        error.stack += '\n' + callsite.stack;
+        throw error;
+      }
     } };
   }
   const address = (role) => scope + '-' + role + '@preview.invalid';
@@ -148,14 +227,14 @@ async function run() {
     await create(game, base); // Raw legacy game has no redundant IDs or scores.
     await create(sibling, { ...base, homeScore: 2, awayScore: 1 });
     await create(db.doc('users/' + global.uid), { isAdmin: true });
-    await create(db.doc('users/' + coach.uid), { role: 'coach' });
+    await create(db.doc('users/' + coach.uid), { role: 'coach', isAdmin: false });
     await unchanged(async () => {
       for (const mode of ['preview', 'commit', 'verify', 'unrecognized']) {
         for (const data of [{ ...request, mode }, { mode, teamId: ['malformed'] }]) {
           await deny(visitor.call(data, 'dormantDiscardTrackingAttempt'), 'unavailable');
         }
       }
-      for (const mode of ['commit', 'verify']) await deny(visitor.call({ mode }), 'unavailable');
+      for (const mode of ['commit', 'verify']) await deny(visitor.call({ mode }), 'invalid-argument');
       for (const a of [owner, emailAdmin, global]) await empty(a);
       for (const a of [visitor, anon]) await deny(a.call(), 'unauthenticated');
       for (const a of [coach, unverified, ...deniedActors]) await deny(a.call(), 'permission-denied');
@@ -172,9 +251,19 @@ async function run() {
     const token = await owner.identity.currentUser.getIdToken();
     const context = { auth: { uid: owner.uid, token: await auth.verifyIdToken(token) } };
     let afterGrantRead;
+    let interruptCommit;
     const hits = [];
     const facade = {
-      doc: db.doc.bind(db), collection: db.collection.bind(db), runTransaction: db.runTransaction.bind(db),
+      doc: db.doc.bind(db), collection: db.collection.bind(db),
+      async runTransaction(work) {
+        const result = await db.runTransaction(async (tx) => {
+          const value = await work(tx);
+          if (interruptCommit === 'before') throw new Error('Controlled interruption before commit');
+          return value;
+        });
+        if (interruptCommit === 'after') throw new Error('Controlled interruption after commit');
+        return result;
+      },
       async getAll(...refs) {
         const snapshots = await db.getAll(...refs);
         hits.push('fresh-versions');
@@ -212,6 +301,155 @@ async function run() {
       const first = await ready(owner, 0, 1);
       assert.notEqual(first.resetId, (await ready(owner, 0, 1)).resetId);
     });
+    const discard = async (actor, mode, { result, ...confirmation }) =>
+      actor.call({ ...request, mode, ...confirmation });
+    const discardFixture = { ...base, visibility: 'public', status: 'live', homeScore: 0, awayScore: 1, scoreOrientation: 'venue',
+      period: 'Q2', currentPeriod: 'Q2', gameClockMs: 900,
+      teamScore: 1, opponentScore: 0, score: { home: 0, away: 1 },
+      liveLineup: { onCourt: ['starter'], bench: ['reserve'] },
+      opponentStats: { a: { number: 44, id: 'a', photoUrl: null, fouls: 1 } } };
+    await game.set(discardFixture);
+    const mutableRows = await Promise.all([
+      create(game.collection('events').doc('discard-case'), { text: 'Foul', timestamp: Date.now() - 2000, period: 'Q2' }),
+      create(game.collection('aggregatedStats').doc('discard-case'), { participated: true, stats: {} }),
+      create(game.collection('privatePlayerStats').doc('discard-case'), { stats: { fouls: 1 } })
+    ]);
+    const markerlessStamp = Date.now() - 5000;
+    await game.update({ liveResetEventId: 'previous-classic', liveResetAt: markerlessStamp });
+    const retainedPoint = await create(game.collection('liveEvents').doc('retained-hub-point'), {
+      type: 'score_update', homeScore: 0, awayScore: 1, createdAt: markerlessStamp + 1,
+      liveStatsVersion: 1, liveStatsEpoch: 'id:previous-classic'
+    });
+    const publicGameRef = doc(visitor.clientDb, game.path);
+    const publicPointRef = doc(visitor.clientDb, retainedPoint.path);
+    await assert.rejects(getDoc(publicGameRef), { code: 'permission-denied' });
+    assert.equal((await getDoc(publicPointRef)).data().type, 'score_update');
+    const retiredBefore = await retainedPoint.get();
+    const savedBefore = await game.get();
+    const confirmed = await ready(owner, 0, 1, 'id:previous-classic');
+    const marker = game.collection('liveEvents').doc(confirmed.resetId);
+    const receipt = db.collection('trackingDiscardReceipts').doc(confirmed.resetId);
+    const siblingBefore = await sibling.get();
+    for (const collision of [marker, receipt]) {
+      await create(collision, { control: true });
+      await unchanged(() => deny(discard(owner, 'commit', confirmed), 'aborted'));
+      assert.deepEqual((await collision.get()).data(), { control: true });
+      await erase(collision);
+    }
+    owned.set(marker.path, marker);
+    owned.set(receipt.path, receipt);
+    for (const actor of [coach, unverified, ...deniedActors]) {
+      await deny(discard(actor, 'commit', confirmed), 'permission-denied');
+      await deny(discard(actor, 'verify', confirmed), 'permission-denied');
+    }
+    await deny(discard(global, 'commit', confirmed), 'aborted');
+    await deny(discard(owner, 'verify', confirmed), 'aborted');
+    const { result: _ready, ...confirmation } = confirmed;
+    const commitRequest = { ...request, ...confirmation, mode: 'commit' };
+    interruptCommit = 'before';
+    await unchanged(() => assert.rejects(injected(commitRequest, context), { code: 'internal' }));
+    assert.equal((await receipt.get()).exists, false);
+    await deny(discard(owner, 'verify', confirmed), 'aborted');
+    interruptCommit = 'after';
+    await assert.rejects(injected(commitRequest, context), { code: 'internal' });
+    interruptCommit = undefined;
+    const [reset, event, proof, other] = await db.getAll(game, marker, receipt, sibling);
+    for (const item of [event, proof]) {
+      assert.ok(item.createTime.isEqual(reset.updateTime));
+      assert.ok(item.updateTime.isEqual(reset.updateTime));
+      assert.ok(item.get('createdAt').isEqual(reset.get('liveResetAt')));
+    }
+    assert.deepEqual(proof.data(), { gamePath: game.path, actorUid: owner.uid,
+      tupleDigest: confirmed.resetId.slice(45, 109), createdAt: event.get('createdAt') });
+    assert.deepEqual(event.data(), { eventId: marker.id, type: 'reset', createdBy: owner.uid,
+      homeScore: 0, awayScore: 0, gameClockMs: 0, period: 'Q1', liveStatsVersion: 1,
+      liveStatsEpoch: 'id:' + marker.id, createdAt: proof.get('createdAt') });
+    assert.deepEqual(reset.data(), { ...base, visibility: 'public', status: 'scheduled', liveStatus: 'scheduled',
+      scoreOrientation: 'venue', homeScore: 0, awayScore: 0, period: 'Q1', currentPeriod: 'Q1',
+      liveClockPeriod: 'Q1', gameClockMs: 0, liveClockMs: 0, liveClockRunning: false, liveHasData: false,
+      liveLineup: discardFixture.liveLineup, opponentStats: { a: { number: 44, id: 'a', photoUrl: null } },
+      liveResetEventId: marker.id, liveClockUpdatedBy: owner.uid, scoreUpdatedBy: owner.uid,
+      liveResetAt: proof.get('createdAt'), liveClockUpdatedAt: proof.get('createdAt'), scoreUpdatedAt: proof.get('createdAt') });
+    assert.ok(other.updateTime.isEqual(siblingBefore.updateTime));
+    const retained = await retainedPoint.get();
+    assert.ok(retained.updateTime.isEqual(retiredBefore.updateTime));
+    assert.deepEqual(retained.data(), retiredBefore.data());
+    await assert.rejects(getDoc(publicGameRef), { code: 'permission-denied' });
+    assert.equal((await getDoc(publicPointRef)).data().type, 'score_update');
+    assert.equal((await getDoc(doc(visitor.clientDb, marker.path))).data().type, 'reset');
+    for (const { clientDb } of [visitor, deniedActors.at(-1), coach, owner, emailAdmin, global]) {
+      const protectedDoc = doc(clientDb, receipt.path);
+      const refusedPath = 'trackingDiscardReceipts/' + scope + '-refused';
+      const attemptedCreate = doc(clientDb, refusedPath);
+      owned.set(refusedPath, db.doc(refusedPath));
+      for (const work of [() => getDoc(protectedDoc), () => getDocs(collection(clientDb, 'trackingDiscardReceipts')),
+        () => setDoc(attemptedCreate, { gamePath: game.path }), () => updateDoc(protectedDoc, { actorUid: 'different' }),
+        () => deleteDoc(protectedDoc)]) await assert.rejects(work, { code: 'permission-denied' });
+    }
+    assert.ok((await receipt.get()).updateTime.isEqual(proof.updateTime));
+    for (const ref of mutableRows) assert.equal((await ref.get()).exists, false);
+    assert.deepEqual(await discard(owner, 'verify', confirmed), { result: 'verified' });
+    await empty(owner);
+    await unchanged(() => deny(discard(owner, 'commit', confirmed), 'aborted'));
+    const backdated = await create(game.collection('liveEvents').doc('backdated'), {
+      type: 'note', text: 'Later write', createdAt: Timestamp.fromMillis(Date.now() - 10000)
+    });
+    await deny(discard(owner, 'verify', confirmed), 'aborted');
+    await erase(backdated);
+    await game.update({ homeScore: 0, scoreUpdatedAt: FieldValue.serverTimestamp() });
+    assert.ok(!(await game.get()).updateTime.isEqual(reset.updateTime)); // a same-score resave is a new write
+    await deny(discard(owner, 'verify', confirmed), 'aborted');
+    const backdatedReset = await create(game.collection('liveEvents').doc('backdated-reset'), {
+      type: 'reset', eventId: 'backdated-reset', homeScore: 0, awayScore: 0, period: 'Q1', gameClockMs: 0,
+      createdAt: Timestamp.fromMillis(Date.now() - 10000)
+    });
+    await deny(owner.call(), 'failed-precondition');
+    await erase(backdatedReset);
+    await assertResetHandlersQuiet(savedBefore, reset, event, proof,
+      { params: { teamId: team.id, gameId: game.id, eventId: marker.id } });
+    const away = await nextScoreWriter(owner.clientDb)(team.id, game.id, { awayScore: 1 }, { uid: owner.uid });
+    assert.deepEqual([away.homeScore, away.awayScore, away.shared], [0, 1, false]);
+    const { liveStatsMetadata, readLiveStats } = await import('../../js/live-aggregate-stats.js');
+    const scored = (await game.get()).data();
+    const nextTallyRef = game.collection('aggregatedStats').doc('next-tally');
+    owned.set(nextTallyRef.path, nextTallyRef);
+    await setDoc(doc(coach.clientDb, nextTallyRef.path), { ...liveStatsMetadata(scored), stats: { fouls: 1 } });
+    const newPlayRef = game.collection('liveEvents').doc('first-new-play');
+    owned.set(newPlayRef.path, newPlayRef);
+    await setDoc(doc(coach.clientDb, newPlayRef.path), { ...liveStatsMetadata(scored),
+      period: scored.period, type: 'stat', statKey: 'fouls', playerId: nextTallyRef.id, value: 1,
+      homeScore: away.homeScore, awayScore: away.awayScore, createdBy: coach.uid, createdAt: serverTimestamp() });
+    assert.deepEqual(readLiveStats((await nextTallyRef.get()).data(), scored), { fouls: 1 });
+    const publicView = require('../public-team-api-core.cjs').serializePublicGame({ ...scored, status: 'completed' });
+    assert.deepEqual([publicView.teamScore, publicView.opponentScore, publicView.result], [1, 0, 'win']);
+    const { getTeamScorePair } = await import('../../js/season-record.js');
+    const reportSource = readFileSync(require.resolve('../../game.html'), 'utf8');
+    const legacyReport = new Function('getTeamScorePair', reportSource.slice(
+      reportSource.indexOf('        function resolveGameReportScoreView('),
+      reportSource.indexOf('        function formatMMSS(')) + '\n return resolveGameReportScoreView;')(getTeamScorePair);
+    assert.equal(legacyReport(scored).isWin, true);
+    assert.equal(legacyReport(scored).teamScore, 1);
+    const mapperSource = readFileSync(require.resolve('../../apps/app/src/lib/firestore/mappers.ts'), 'utf8');
+    const mapperCode = stripTypeScriptTypes(mapperSource.replace(/^import [\s\S]*?;\n/gm, '').replace(/^export /gm, ''));
+    const appReport = new Function('getTeamScorePair', mapperCode + '\n return mapGameReportGameRecord;')(getTeamScorePair);
+    const mapped = appReport(scored, game.id);
+    assert.deepEqual([mapped.teamScore, mapped.opponentScore], [1, 0]);
+    await deny(discard(owner, 'verify', confirmed), 'aborted');
+    await deny(discard(owner, 'commit', confirmed), 'aborted');
+    assert.deepEqual(readLiveStats((await nextTallyRef.get()).data(), (await game.get()).data()), { fouls: 1 });
+    await erase(nextTallyRef); // Simulate the separate Classic reset of mutable totals.
+    const legacyAt = Math.max(Date.now(), Math.floor((await newPlayRef.get()).updateTime.toMillis()) + 1);
+    if (Date.now() <= legacyAt) await new Promise((resolve) => setTimeout(resolve, legacyAt - Date.now() + 2));
+    await game.update({ liveResetEventId: 'second-classic', liveResetAt: legacyAt, homeScore: 0, awayScore: 0, liveLineup: { onCourt: ['next'], bench: [] } });
+    const nextConfirmed = await ready(emailAdmin, 0, 0, 'id:second-classic');
+    const nextMarker = game.collection('liveEvents').doc(nextConfirmed.resetId);
+    const nextReceipt = db.collection('trackingDiscardReceipts').doc(nextConfirmed.resetId);
+    owned.set(nextMarker.path, nextMarker);
+    owned.set(nextReceipt.path, nextReceipt);
+    assert.deepEqual(await discard(emailAdmin, 'commit', nextConfirmed), { result: 'submitted' });
+    assert.deepEqual(await discard(emailAdmin, 'verify', nextConfirmed), { result: 'verified' });
+    await empty(owner);
+    for (const ref of [marker, receipt, retainedPoint, nextMarker, nextReceipt, newPlayRef]) await erase(ref);
     for (const patch of [{ liveClockMs: 1 }, { gameClockMs: 1 }, { period: 'Q1', clock: 9300 }, { period: 'Q2' }, { currentPeriod: 'Q2' },
       { liveClockPeriod: 'Q2' }, { liveStatus: 'live' }, { liveHasData: true }, { liveClockRunning: true },
       { opponentStats: { a: { number: 44, retiredCount: -1 } } }, { sport: 'volleyball', servingTeam: 'away' }]) {
@@ -245,6 +483,32 @@ async function run() {
       await erase(row);
     }
 
+    for (const [fields, first, serve] of [
+      [{ sport: 'volleyball' }, 'Set 1', 'home'],
+      [{ sport: 'volleyball', servingTeam: 'away' }, 'Set 1', 'home'],
+      [{ sport: 'volleyball', servingTeam: 'home' }, 'Set 1', 'home'],
+      [{ sport: 'basketball', servingTeam: 'home', gamePlan: { numPeriods: 2 } }, 'Q1', 'home'],
+      [{ sport: 'ice hockey' }, 'P1', undefined],
+      [{ gamePlan: { numPeriods: 2, periodPrefix: 'z' } }, 'Z1', undefined],
+      [{ numPeriods: 7 }, 'I1', undefined],
+      [{ periods: ['Half A', 'Half B'] }, 'Half A', undefined]
+    ]) {
+      await game.set({ ...base, ...fields, currentPeriod: 'Old', gameClockMs: 1, liveStatus: 'live' });
+      const confirmed = await ready(owner);
+      const marker = game.collection('liveEvents').doc(confirmed.resetId);
+      const receipt = db.collection('trackingDiscardReceipts').doc(confirmed.resetId);
+      for (const ref of [marker, receipt]) owned.set(ref.path, ref);
+      assert.deepEqual(await discard(owner, 'commit', confirmed), { result: 'submitted' });
+      const saved = (await game.get()).data();
+      for (const key of ['period', 'currentPeriod', 'liveClockPeriod']) assert.equal(saved[key], first);
+      assert.equal((await marker.get()).get('period'), first);
+      assert.equal(Object.hasOwn(saved, 'servingTeam'), serve !== undefined);
+      assert.equal(saved.servingTeam, serve);
+      assert.equal(saved.gameClockMs, 0);
+      assert.deepEqual(await discard(owner, 'verify', confirmed), { result: 'verified' });
+      for (const ref of [marker, receipt]) await erase(ref);
+    }
+
     const catalog = team.collection('statTrackerConfigs');
     const a = await create(catalog.doc('a'), { name: 'A', baseType: 'soccer', columns: ['GOALS'], periods: ['H1', 'H2'] });
     const b = await create(catalog.doc('b'), { name: 'B', baseType: 'soccer', columns: ['GOALS'], periods: ['First', 'Next'] });
@@ -254,7 +518,21 @@ async function run() {
     await unchanged(() => deny(owner.call(), 'failed-precondition'));
     await b.update({ id: FieldValue.delete() });
     await unchanged(() => empty(owner));
-    await clear([a, b]);
+    await game.update({ liveStatus: 'live' });
+    const configured = await ready(owner);
+    await b.update({ periods: ['First', 'Changed next'] });
+    await unchanged(() => deny(discard(owner, 'commit', configured), 'aborted'));
+    await b.update({ periods: ['First', 'Next'] });
+    const configuredAgain = await ready(owner);
+    const configMarker = game.collection('liveEvents').doc(configuredAgain.resetId);
+    const configReceipt = db.collection('trackingDiscardReceipts').doc(configuredAgain.resetId);
+    for (const ref of [configMarker, configReceipt]) owned.set(ref.path, ref);
+    assert.deepEqual(await discard(owner, 'commit', configuredAgain), { result: 'submitted' });
+    assert.equal((await game.get()).get('liveClockPeriod'), 'First');
+    assert.deepEqual(await discard(owner, 'verify', configuredAgain), { result: 'verified' });
+    await b.update({ periods: ['First', 'Changed next'] });
+    await deny(discard(owner, 'verify', configuredAgain), 'aborted');
+    await clear([a, b, configMarker, configReceipt]);
 
     const logs = game.collection('events');
     const finishLog = { text: 'Point', gameTime: '0:00', period: 'Set 1', timestamp: old, type: 'volleyball',
@@ -333,6 +611,12 @@ async function run() {
     const scoreRequestedAt = Date.now() - 1000;
     const hubScore = { type: 'score_update', homeScore: 1, awayScore: 0, createdAt: scoreRequestedAt };
     const beforeReset = await create(eventRef.doc('score-before-reset'), hubScore);
+    // The checks below compare whole milliseconds, so what follows a row must get a later one.
+    const laterThan = async (ref) => {
+      const from = Math.floor((await ref.get()).createTime.toMillis()) + 1;
+      if (Date.now() <= from) await new Promise((resolve) => setTimeout(resolve, from - Date.now() + 2));
+    };
+    await laterThan(beforeReset);
     let earlyMarker;
     const delayedScore = eventRef.doc('delayed-score');
     await runTrackLiveResetPersistence({
@@ -345,6 +629,7 @@ async function run() {
         // Hub commits the backdated broadcast and game score together.
         await db.batch().create(delayedScore, hubScore).update(game, { homeScore: 1 }).commit();
         owned.set(delayedScore.path, delayedScore);
+        await laterThan(delayedScore);
       },
       updateResetState: ({ resetEventId }) => game.update(buildTrackLiveResetUpdate({
         currentGame: { opponent: 'Demo opponent' }, period: 'Q1',
@@ -385,15 +670,39 @@ async function run() {
     {
       const totals = await seed('aggregatedStats', 225, { stats: {} });
       const privateRows = await seed('privatePlayerStats', 225, { stats: { f: 1 } });
-      await unchanged(() => ready(owner));
+      const maxMutable = await ready(owner);
       const extraTotal = await create(game.collection('events').doc('overflow'), { timestamp: old, text: 'A' });
       await unchanged(() => deny(owner.call(), 'resource-exhausted'));
       await erase(extraTotal);
+      // The same IDs restored with new versions do not match the original tuple.
+      await totals[0].update({ participated: true });
+      await unchanged(() => deny(discard(owner, 'commit', maxMutable), 'aborted'));
+      const maxCommit = await ready(owner);
+      const maxMarker = game.collection('liveEvents').doc(maxCommit.resetId);
+      const maxProof = db.collection('trackingDiscardReceipts').doc(maxCommit.resetId);
+      for (const ref of [maxMarker, maxProof]) owned.set(ref.path, ref);
+      assert.deepEqual(await discard(owner, 'commit', maxCommit), { result: 'submitted' });
+      assert.deepEqual(await discard(owner, 'verify', maxCommit), { result: 'verified' });
+      for (const book of ['events', 'aggregatedStats', 'privatePlayerStats']) {
+        assert.equal((await game.collection(book).get()).size, 0);
+      }
       await clear(totals);
       await clear(privateRows);
+      await clear([maxMarker, maxProof]);
+      await game.set(base);
 
       const plays = await seed('liveEvents', 450, sparse);
-      await unchanged(() => ready(owner));
+      const maxBroadcast = await ready(owner);
+      const boundMarker = game.collection('liveEvents').doc(maxBroadcast.resetId);
+      const boundProof = db.collection('trackingDiscardReceipts').doc(maxBroadcast.resetId);
+      for (const ref of [boundMarker, boundProof]) owned.set(ref.path, ref);
+      assert.deepEqual(await discard(owner, 'commit', maxBroadcast), { result: 'submitted' });
+      assert.deepEqual(await discard(owner, 'verify', maxBroadcast), { result: 'verified' });
+      const tooMuch = await create(game.collection('liveEvents').doc('other-after-limit'), sparse);
+      await deny(discard(owner, 'verify', maxBroadcast), 'resource-exhausted');
+      await erase(tooMuch);
+      await clear([boundMarker, boundProof]);
+      await game.set(base);
       await plays.at(-1).update({ createdAt: FieldValue.delete() });
       await unchanged(() => deny(owner.call(), 'failed-precondition'));
       const extraPlay = await create(game.collection('liveEvents').doc('overflow'), sparse);
@@ -428,7 +737,14 @@ async function run() {
   }
 }
 
-test('T1–T4: registered preview, current authority, exact evidence and no writes', { timeout: 360000 }, async () => {
-  await run();
-  await run();
+test('T1–T6/T8: registered preview, commit and verify, exact storage and unchanged rules', { timeout: 360000 }, async () => {
+  // The v1 snapshot parser requires an Admin SDK credential class even though
+  // it only deserializes the event and never makes a request.
+  const sdkApp = admin.initializeApp({ projectId });
+  try {
+    await run();
+    await run();
+  } finally {
+    await sdkApp.delete();
+  }
 });
