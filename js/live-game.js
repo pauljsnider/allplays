@@ -1996,6 +1996,20 @@ function renderScoreboard(animate = false) {
   }
 }
 
+function getPlayScoreBadge(event, side, display) {
+  if (display?.isPoints) {
+    return display.pointsLabel
+      ? { text: display.pointsLabel, color: display.points === 3 ? 'text-gold' : `${side}-color` }
+      : null;
+  }
+  const statKey = String(event.statKey || '').toLowerCase();
+  if (event.type === 'goal' || statKey === 'goals') return { text: 'GOAL', color: 'text-teal' };
+  if (statKey === 'pts' && event.value) {
+    return { text: `+${event.value}`, color: event.value === 3 ? 'text-gold' : 'text-teal' };
+  }
+  return null;
+}
+
 function renderPlayByPlay(event, isNew = false) {
   if (!els.playsFeed) return;
   const placeholder = els.playsFeed.querySelector('[data-placeholder="plays"]');
@@ -2022,13 +2036,7 @@ function renderPlayByPlay(event, isNew = false) {
       ? '<span class="event-side-tag away-color">AWAY</span>'
       : '<span class="event-side-tag home-color">HOME</span>';
   }
-  const statKey = String(event.statKey || '').toLowerCase();
-  const pointsColor = display?.points === 3 ? 'text-gold' : side === 'away' ? 'away-color' : 'home-color';
-  const scoringBadge = display?.isPoints
-    ? (display.pointsLabel ? `<span class="text-2xl font-bold ${pointsColor}">${escapeHtml(display.pointsLabel)}</span>` : '')
-    : event.type === 'goal' || statKey === 'goals'
-    ? '<span class="text-2xl font-bold text-teal">GOAL</span>'
-    : (statKey === 'pts' && event.value ? `<span class="text-2xl font-bold ${event.value === 3 ? 'text-gold' : 'text-teal'}">+${event.value}</span>` : '');
+  const badge = getPlayScoreBadge(event, side, display);
 
   card.innerHTML = `
     <div class="flex justify-between items-start">
@@ -2041,8 +2049,8 @@ function renderPlayByPlay(event, isNew = false) {
         ${event.playerName ? `<p class="text-sand/60 text-sm">#${escapeHtml(event.playerNumber || '')} ${escapeHtml(event.playerName)}</p>` : ''}
         ${event.isOpponent && (event.opponentPlayerName || event.opponentPlayerNumber) ? `<p class="text-sand/60 text-sm">${opponentLabel}</p>` : ''}
       </div>
-      <div class="flex flex-col items-end gap-2">
-        ${scoringBadge}
+      <div class="flex flex-col items-end gap-2" data-play-actions>
+        ${badge ? `<span data-play-score class="text-2xl font-bold ${badge.color}">${escapeHtml(badge.text)}</span>` : ''}
         ${canAttachScoreLinkedClips() && isScoredPlayEvent(event) ? `
           <button type="button" data-attach-clip-event-id="${escapeHtml(event.id || '')}" class="rounded-lg border border-teal/25 px-2 py-1 text-xs text-teal hover:bg-ink/80">Attach clip</button>
         ` : ''}
@@ -2059,6 +2067,39 @@ function renderPlayByPlay(event, isNew = false) {
   if (keepAtTop) els.playsFeed.scrollTop = 0;
   while (els.playsFeed.children.length > 60) {
     els.playsFeed.removeChild(els.playsFeed.lastChild);
+  }
+}
+
+function refreshPlayFeedPresentation() {
+  if (!els.playsFeed) return;
+  const byId = new Map(state.events.slice(-60).map(event => [String(event.id), event]));
+  for (const card of els.playsFeed.children) {
+    const event = byId.get(card.dataset.eventId);
+    if (event?.type !== 'stat') continue;
+    const display = basketballPlayDisplay(state.game, state.team, event);
+    const side = display?.side ?? (event.isOpponent ? 'away' : 'home');
+    card.classList.toggle('event-away', side === 'away');
+    card.classList.toggle('event-home', side === 'home');
+    const sideTag = card.querySelector('.event-side-tag');
+    if (sideTag.textContent !== side.toUpperCase()) {
+      sideTag.textContent = side.toUpperCase();
+      sideTag.classList.toggle('away-color', side === 'away');
+      sideTag.classList.toggle('home-color', side === 'home');
+    }
+    let score = card.querySelector('[data-play-score]');
+    const badge = getPlayScoreBadge(event, side, display);
+    if (!badge) {
+      score?.remove();
+      continue;
+    }
+    if (!score) {
+      score = document.createElement('span');
+      score.dataset.playScore = '';
+      card.querySelector('[data-play-actions]').prepend(score);
+    }
+    const scoreClass = `text-2xl font-bold ${badge.color}`;
+    if (score.className !== scoreClass) score.className = scoreClass;
+    if (score.textContent !== badge.text) score.textContent = badge.text;
   }
 }
 
@@ -3182,7 +3223,7 @@ function handleGameUpdate(gameDoc) {
     // The retained scores belong to the teams, not the previous DOM slots.
     [state.homeScore, state.awayScore] = [state.awayScore, state.homeScore];
   }
-  if (presentationChanged) rerenderPlayFeed();
+  if (presentationChanged) refreshPlayFeedPresentation();
   if (gameDoc.liveLineup) {
     state.onCourt = Array.isArray(gameDoc.liveLineup.onCourt) ? gameDoc.liveLineup.onCourt : state.onCourt;
     state.bench = Array.isArray(gameDoc.liveLineup.bench) ? gameDoc.liveLineup.bench : state.bench;

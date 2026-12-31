@@ -540,6 +540,8 @@ describe('basketball play cards', () => {
                 ${extractFunction(source, 'createTextElement')}
                 ${extractFunction(source, 'trackedPlayerHref')}
                 ${extractFunction(source, 'eventPresentation')}
+                ${extractFunction(source, 'updateEventCardPresentation')}
+                ${extractFunction(source, 'setEventText')}
                 ${extractFunction(source, 'renderEventCard')}
                 return renderEventCard;
             `);

@@ -4339,6 +4339,21 @@ for (const width of [390, 1440]) {
             await expect(page.locator('#away-score')).toHaveText(String(rows[i].awayScore));
         }
         await assertCard('deduction', 'home', 'SCORE');
+        const playerLink = cards.and(page.locator('[data-event-id="deduction"]')).locator('.event-player a');
+        await playerLink.focus();
+        await expect(playerLink).toBeFocused();
+        await page.locator('#event-list').evaluate(list => {
+            window.__addedOverlayCards = [];
+            new MutationObserver(records => {
+                for (const record of records) {
+                    for (const node of record.addedNodes) {
+                        if (node.nodeType === Node.ELEMENT_NODE && node.matches('[data-event-id]')) {
+                            window.__addedOverlayCards.push(node.dataset.eventId);
+                        }
+                    }
+                }
+            }).observe(list, { childList: true });
+        });
         const announcement = await page.locator('#screen-reader-update').textContent();
         await page.evaluate(() => window.__OVERLAY_RELEASE_TEAM_CONTEXT__());
         await assertCard('opening', 'away', '+2');
@@ -4347,8 +4362,9 @@ for (const width of [390, 1440]) {
         await expect(page.locator('#hero-event')).toHaveAttribute('data-tone', 'away-score');
         await expect(page.locator('#hero-event-label')).toHaveText('Undo -1');
         await expect(page.locator('#screen-reader-update')).toHaveText(announcement);
-        await expect(cards.and(page.locator('[data-event-id="deduction"]')).locator('.event-player a'))
-            .toHaveAttribute('href', 'player.html#teamId=team-1&playerId=p9');
+        await expect(playerLink).toBeFocused({ timeout: 2000 });
+        expect(await page.evaluate(() => window.__addedOverlayCards)).toEqual([]);
+        await expect(playerLink).toHaveAttribute('href', 'player.html#teamId=team-1&playerId=p9');
         await page.evaluate(({ rows, fail }) => {
             window.__OVERLAY_EVENT_CALLBACK__(rows);
             window.__OVERLAY_EVENT_CALLBACK__(rows);
@@ -4371,6 +4387,7 @@ for (const width of [390, 1440]) {
             window.__OVERLAY_TEAM_CONTEXT__ = { sport: 'basketball' };
             window.__OVERLAY_ACTION_TEST_LIVE__ = rows;
             window.__OVERLAY_EMPTY_REPLAY_ENGAGEMENTS__ = true;
+            window.__OVERLAY_NO_RESOLVED_VIDEO__ = true;
             window.__OVERLAY_ACTION_TEST_GAME__ = { isHome: false, sport: '', scoreOrientation: orientation,
                 status: 'completed', liveStatus: 'completed', period: 'Q1', gameClockMs: 4000, liveClockMs: 4000,
                 homeScore: rows.at(-1).homeScore, awayScore: rows.at(-1).awayScore,
@@ -4394,9 +4411,13 @@ for (const width of [390, 1440]) {
         await page.locator('#replay-all-actions > summary').click();
         await expect(actionIndex.locator(correction).locator('.event-label').first()).toHaveText('SCORE');
         await expect(timeline.locator(correction)).toHaveCount(0);
+        const indexedPlayer = actionIndex.locator(correction).locator('.event-player a');
+        await indexedPlayer.focus();
+        await expect(indexedPlayer).toBeFocused();
         await page.evaluate(() => window.__OVERLAY_RELEASE_TEAM_CONTEXT__());
         await expect(actionIndex.locator(correction).locator('.event-label').first()).toHaveText('Undo -1');
         await expect(actionIndex.locator(correction).locator('.event-side-tag')).toHaveText('Away');
+        await expect(indexedPlayer).toBeFocused();
         await expect(highlights.locator(correction)).toHaveCount(0);
         await expect(highlights.locator('[data-event-id="opening"] .event-side-tag')).toHaveText('Away');
         const seek = value => page.locator('#replay-progress').evaluate((input, percent) => {

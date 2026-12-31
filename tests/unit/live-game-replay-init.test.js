@@ -1,3 +1,4 @@
+import { JSDOM } from 'jsdom';
 import * as liveBasketballPlay from '../../js/live-basketball-play.js';
 import * as liveGameState from '../../js/live-game-state.js';
 import * as liveAggregateStats from '../../js/live-aggregate-stats.js';
@@ -218,13 +219,15 @@ class MockElement {
     }
 }
 
-function createEnvironment() {
+function createEnvironment(realPlays) {
     const elements = new Map();
+    const playDocument = realPlays ? new JSDOM('<div id="plays-feed"></div>').window.document : null;
+    if (playDocument) elements.set('plays-feed', playDocument.getElementById('plays-feed'));
 
     const document = {
-        body: new MockElement('body', 'body'),
+        body: playDocument?.body ?? new MockElement('body', 'body'),
         createElement(tagName) {
-            return new MockElement('', tagName);
+            return playDocument ? playDocument.createElement(tagName) : new MockElement('', tagName);
         },
         addEventListener() {},
         removeEventListener() {},
@@ -401,9 +404,10 @@ async function bootReplayPage({
     authorizedVideoOptions = videoOptions,
     publicProjectionVideoOptions = null,
     teamPassGateEnabled = false,
-    videoUnlocked = false
+    videoUnlocked = false,
+    realPlays = false
 } = {}) {
-    const { document, ensureElement } = createEnvironment();
+    const { document, ensureElement } = createEnvironment(realPlays);
     const storage = new Map();
     const sessionStorage = {
         getItem(key) {
@@ -1494,10 +1498,10 @@ it('keeps the visiting basketball correction signed and refreshes its venue side
         playerId: 'opponent', homeScore: 7, awayScore: 12, description: 'Fixture correction', period: 'Q1', gameClockMs: 1000, createdAt: 1000
     };
     const page = await bootReplayPage({
-        useLiveState: true, replay: false,
+        useLiveState: true, replay: false, realPlays: true,
         game: { status: 'live', liveStatus: 'live', isHome: false, scoreOrientation: 'team-opponent' }
     });
-    const card = () => page.element('plays-feed').children.find(row => row.dataset.eventId === correction.id);
+    const card = () => [...page.element('plays-feed').children].find(row => row.dataset.eventId === correction.id);
     page.subscriptions.events.next([correction]);
     expect(card().className).toContain('event-home');
     expect(card().innerHTML).toContain('home-color">HOME');
@@ -1505,9 +1509,12 @@ it('keeps the visiting basketball correction signed and refreshes its venue side
     expect(card().innerHTML).toContain('#0 Fixture Opponent');
     const scores = [page.state.homeScore, page.state.awayScore];
     const stats = JSON.stringify(page.state.stats);
+    const retained = card();
+    const wasSliding = retained.classList.contains('event-slide');
     page.handleGameUpdate({ ...page.state.game, isHome: true });
+    expect(card()).toBe(retained);
     expect(card().className).toContain('event-away');
-    expect(card().className).not.toContain('event-slide');
+    expect(card().classList.contains('event-slide')).toBe(wasSliding);
     expect(card().innerHTML).toContain('away-color">Undo -2');
     expect([page.state.homeScore, page.state.awayScore]).toEqual(scores);
     expect(JSON.stringify(page.state.stats)).toBe(stats);
@@ -1520,7 +1527,7 @@ it('keeps the visiting basketball correction signed and refreshes its venue side
 });
 
 it('renders Classic basketball badges for each venue, keeping zero blank and three gold', async () => {
-    const page = await bootReplayPage({ replay: false, useLiveState: true, team: { sport: ' Basketball ' } });
+    const page = await bootReplayPage({ replay: false, useLiveState: true, realPlays: true, team: { sport: ' Basketball ' } });
     const feed = page.element('plays-feed');
     for (const game of [{ isHome: false, scoreOrientation: 'venue' }, { isHome: false, scoreOrientation: 'team-opponent' },
         { isHome: true }, { isHome: null }, {}]) {
