@@ -357,7 +357,7 @@
         import { checkAuth } from './js/auth.js?v=4433246';
         import { collection, getDocs, orderBy, query, where } from "./js/firebase.js?v=4433200";
         import { db, functions, httpsCallable } from './js/firebase.js?v=4433200';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443392';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443393';
         import { getVisibleRosterFieldValues } from './js/roster-field-privacy.js';
         import { buildAvailabilityNoteRows, formatAvailabilityCutoff, isAvailabilityLocked, normalizeAvailabilityPreferences } from './js/availability-preferences.js?v=1';
         import { buildAvailabilityReminderRecipients, buildRsvpReminderMessage } from './js/schedule-notifications.js?v=7';
@@ -2789,7 +2789,7 @@
                         if (!isCurrentLoad() || !body.isConnected) return;
                         try {
                             const [{ teamScorePreviews }, { renderVideoCards }, { inferSeasonLabelFromGame }] = await Promise.all([
-                                import('./js/player-replay.js?v=34'), import('./js/video-gallery.js?v=30'),
+                                import('./js/player-replay.js?v=35'), import('./js/video-gallery.js?v=31'),
                                 import('./js/season-record.js')
                             ]);
                             await ensureInitialConfigLoaded();

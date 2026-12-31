@@ -2771,7 +2771,7 @@ async function startDemoReplayMode(params) {
         { controllableReplay: true }
     );
     uiState.videoDurationMs = 15_000;
-    const stateTools = await import('./live-game-state.js?v=89');
+    const stateTools = await import('./live-game-state.js?v=90');
     await loadReplaySnapshot({
         getLiveEvents: async () => replayEvents,
         getLiveChatHistory: async () => replayChat,
@@ -2940,7 +2940,7 @@ async function startRealMode(params) {
         const [database, videoTools, stateTools, historyTools] = await Promise.all([
             loadOverlayDatabase(),
             import('./live-game-video.js?v=443322'),
-            import('./live-game-state.js?v=89'),
+            import('./live-game-state.js?v=90'),
             import('./live-game-overlay-history.js?v=7')
         ]);
         uiState.optionalTeamStatus = 'pending';
