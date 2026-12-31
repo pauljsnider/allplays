@@ -6,7 +6,7 @@ import {
     assertSucceeds,
     initializeTestEnvironment
 } from '@firebase/rules-unit-testing';
-import { deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { collectionGroup, deleteDoc, doc, getDocs, query, runTransaction, setDoc, where } from 'firebase/firestore';
 
 const rules = readFileSync(resolve(process.cwd(), 'firestore.rules'), 'utf8');
 const hasFirestoreEmulator = Boolean(process.env.FIRESTORE_EMULATOR_HOST);
@@ -69,6 +69,64 @@ describe('membershipRequests cancel delete Firestore rules (#4436)', () => {
         it('allows the verified requester to delete their own pending request', async () => {
             const db = testEnv.authenticatedContext('parent-1', { email: 'p1@example.com', email_verified: true }).firestore();
             await assertSucceeds(deleteDoc(doc(db, 'teams/team-1/membershipRequests/parent-1__player-1')));
+        });
+
+        const requestPath = 'teams/team-1/membershipRequests/parent-1__player-1';
+        const email = 'fixture@example.test';
+        const withdraw = db => runTransaction(db, async transaction => {
+            const ref = doc(db, requestPath);
+            const snapshot = await transaction.get(ref);
+            if (!snapshot.exists() || snapshot.data().status !== 'pending') return false;
+            transaction.delete(ref);
+            return true;
+        });
+
+        it.each([
+            ['verified', 'enforce', { email, email_verified: true }, [], true],
+            ['unverified', 'enforce', { email, email_verified: false }, [], false],
+            ['phone', 'enforce', {}, [], true],
+            ['exempt claim', 'enforce', { email, email_verification_exempt: true }, [], true],
+            ['exempt list', 'enforce', { email }, ['parent-1'], true],
+            ['observe', 'observe', { email }, [], true],
+            ['disabled', 'disabled', { email }, [], true],
+            ['no policy', null, { email }, [], true]
+        ])('applies verification policy in the transaction for %s', async (_, mode, claims, exemptUserIds, allowed) => {
+            if (mode) await testEnv.withSecurityRulesDisabled(async ctx => {
+                await setDoc(doc(ctx.firestore(), 'securityPolicies/verifiedEmail'), { mode, exemptUserIds });
+            });
+            const db = testEnv.authenticatedContext('parent-1', claims).firestore();
+            const list = () => getDocs(query(collectionGroup(db, 'membershipRequests'), where('requesterUserId', '==', 'parent-1')));
+            expect((await assertSucceeds(list())).docs.map(row => row.ref.path)).toContain(requestPath);
+            if (allowed) expect(await assertSucceeds(withdraw(db))).toBe(true);
+            else await assertFails(withdraw(db));
+            const paths = (await assertSucceeds(list())).docs.map(row => row.ref.path);
+            expect(paths.includes(requestPath)).toBe(!allowed);
+            expect(paths).toContain('teams/team-1/membershipRequests/parent-1__player-2');
+        });
+
+        it('preserves denied, wrong-ID, foreign and signed-out controls, even for staff', async () => {
+            const denied = 'teams/team-1/membershipRequests/parent-1__denied';
+            const wrong = 'teams/team-1/membershipRequests/unrelated-id';
+            await testEnv.withSecurityRulesDisabled(async ctx => {
+                const db = ctx.firestore();
+                await setDoc(doc(db, 'teams/team-1'), { ownerId: 'coach' });
+                await setDoc(doc(db, denied), {
+                    requesterUserId: 'parent-1', teamId: 'team-1', playerId: 'denied', status: 'denied'
+                });
+                await setDoc(doc(db, wrong), {
+                    requesterUserId: 'parent-1', teamId: 'team-1', playerId: 'wrong', status: 'pending'
+                });
+            });
+            const parent = testEnv.authenticatedContext('parent-1', { email, email_verified: true }).firestore();
+            const coach = testEnv.authenticatedContext('coach', { email, email_verified: true }).firestore();
+            const visitor = testEnv.unauthenticatedContext().firestore();
+            await assertFails(deleteDoc(doc(parent, denied)));
+            await assertFails(deleteDoc(doc(parent, wrong)));
+            await assertFails(withdraw(coach));
+            await assertFails(withdraw(visitor));
+            expect((await getDocs(query(collectionGroup(parent, 'membershipRequests'),
+                where('requesterUserId', '==', 'parent-1')))).docs.map(row => row.ref.path))
+                .toEqual(expect.arrayContaining([requestPath, denied, wrong]));
         });
 
         it('denies deleting an approved request or another user request', async () => {
