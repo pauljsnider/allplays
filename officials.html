@@ -8,7 +8,7 @@
     <title>Officials - ALL PLAYS</title>
     <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script type="module" src="/js/telemetry.js?v=8"></script>
+    <script type="module" src="/js/telemetry.js?v=9"></script>
 </head>
 <body class="bg-gray-50 text-gray-900">
     <div id="header-container"></div>
@@ -42,9 +42,9 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { checkAuth } from './js/auth.js?v=4433251';
-        import { getGames, getOfficiatingGames, getTeam, getUserProfile, claimOpenOfficiatingSlot, respondToOfficiatingAssignment, submitOfficiatingAssignmentResult } from './js/db.js?v=4433247';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime, escapeHtml } from './js/utils.js?v=443422';
+        import { checkAuth } from './js/auth.js?v=4433252';
+        import { getGames, getOfficiatingGames, getTeam, getUserProfile, claimOpenOfficiatingSlot, respondToOfficiatingAssignment, submitOfficiatingAssignmentResult } from './js/db.js?v=4433248';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime, escapeHtml } from './js/utils.js?v=443423';
         import { getAssignedOfficiatingSlots, getOpenOfficiatingSlots, hasSubmittedOfficiatingResult, validateOfficiatingResultSubmission } from './js/officiating-utils.js?v=5';
 
         renderFooter(document.getElementById('footer-container'));

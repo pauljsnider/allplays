@@ -701,24 +701,21 @@ function watchAnalyticsPreference(evidence) {
     }
 }
 
-function rotateAnalyticsRevision() {
-    const storage = window.localStorage;
+function writeAnalyticsRevision(storage) {
     const revision = window.crypto.randomUUID();
     const growth = revision.length - (storage.getItem(ANALYTICS_REVISION_KEY)?.length ?? -ANALYTICS_REVISION_KEY.length);
     if (growth > 0) {
         const preferenceRoom = 1 - (storage.getItem(OPT_OUT_KEY)?.length ?? -OPT_OUT_KEY.length);
-        const probeRoom = localStorageAvailable === null
-            ? 1 - (storage.getItem(STORAGE_TEST_KEY)?.length ?? -STORAGE_TEST_KEY.length) : 0;
-        const headroom = Math.max(preferenceRoom, probeRoom);
-        if (headroom > 0) {
-            // Test the combined footprint without changing the legacy storage probe or writing consent.
-            const reserve = 'allplays.analytics.reserve';
-            if (storage.getItem(reserve) !== null) return;
-            storage.setItem(reserve, '0'.repeat(Math.max(0, growth + headroom - reserve.length)));
-            storage.removeItem(reserve);
-        }
+        // Leave room for the preference and the next document's uncached probe.
+        const probeRoom = 1 - (storage.getItem(STORAGE_TEST_KEY)?.length ?? -STORAGE_TEST_KEY.length);
+        const required = growth + Math.max(0, preferenceRoom) + Math.max(0, probeRoom);
+        const reserve = 'allplays.analytics.reserve';
+        if (storage.getItem(reserve) !== null) return null;
+        storage.setItem(reserve, '0'.repeat(Math.max(0, required - reserve.length)));
+        storage.removeItem(reserve);
     }
     storage.setItem(ANALYTICS_REVISION_KEY, revision);
+    return revision;
 }
 
 function exposeApi(evidence) {
@@ -728,7 +725,7 @@ function exposeApi(evidence) {
         optOut() {
             stopAnalytics(evidence);
             try {
-                rotateAnalyticsRevision();
+                writeAnalyticsRevision(window.localStorage);
             } catch { /* preference revision is best effort */ }
             setLocalStorageValue(OPT_OUT_KEY, '1');
             enabled = false;
@@ -752,7 +749,7 @@ function exposeApi(evidence) {
 function startTelemetry() {
     if (window[GLOBAL_KEY]?.started) return;
 
-    const analytics = analyticsEvidence = { stopped: false, ready: false, sawOptIn: false, revision: null };
+    const analytics = analyticsEvidence = { stopped: false, ready: false, sawOptIn: false, revision: null, writeRevision: writeAnalyticsRevision };
     window[GLOBAL_KEY] = { started: true, analytics };
     watchAnalyticsPreference(analytics);
     endpoint = resolveEndpoint();

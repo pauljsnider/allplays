@@ -187,11 +187,13 @@ export function initializeAnalytics() {
         const signal = data(singleton, 'analytics');
         const api = data(window, 'AllPlaysTelemetry');
         const optOut = data(api, 'optOut', true);
+        const writeRevision = data(signal, 'writeRevision');
         if (data(singleton, 'started') !== true || data(signal, 'stopped') !== false ||
             data(signal, 'ready') !== true ||
-            data(signal, 'api') !== api || data(signal, 'optOut') !== optOut || typeof optOut !== 'function') throw new Error();
+            data(signal, 'api') !== api || data(signal, 'optOut') !== optOut || typeof optOut !== 'function' ||
+            typeof writeRevision !== 'function') throw new Error();
         if (data(signal, 'sawOptIn') === true) sawOptIn = true;
-        return { singleton, signal, api, optOut };
+        return { singleton, signal, api, optOut, writeRevision };
     }
 
     function check(active) {
@@ -250,6 +252,8 @@ export function initializeAnalytics() {
             if (doc?.URL !== frameUrl || doc.querySelector('meta[name="allplays-analytics-frame"]')?.content !== '1' ||
                 !Array.isArray(win.dataLayer) || win.dataLayer.length || typeof win.gtag !== 'function') return fail();
             Object.assign(active, { doc, win });
+            // A downloaded script can throw and still fire load. Fence that handoff.
+            win.addEventListener('error', fail);
             const script = doc.createElement('script');
             script.async = true;
             script.src = 'https://www.googletagmanager.com/gtag/js?id=' + PROPERTY;
@@ -281,11 +285,7 @@ export function initializeAnalytics() {
         storage.removeItem(probe);
         if (!check()) return;
         pin = entryRevision;
-        if (pin === null) {
-            pin = window.crypto.randomUUID();
-            if (!check()) return;
-            storage.setItem(REVISION, pin);
-        }
+        if (pin === null) pin = candidate.writeRevision(storage);
         if (!isRevision(pin)) return stop();
         proof = candidate;
         attach();

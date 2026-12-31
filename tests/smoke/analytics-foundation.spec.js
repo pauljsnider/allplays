@@ -118,7 +118,7 @@ async function start(page, { order = 'direct', after, duplicate, controller = tr
             const { renderHeader } = await import(utilsUrl);
             renderHeader(document.querySelector('header'), null);
         };
-        const direct = () => import('/js/telemetry.js?v=8');
+        const direct = () => import('/js/telemetry.js?v=9');
         if (order === 'fallback') {
             await fallback();
             // The shared header starts a dynamic import without awaiting it.
@@ -208,7 +208,7 @@ for (const [origin, path, order] of [
         }]);
         expect(traffic.vendor).toEqual([sdkUrl]);
         const scripts = traffic.assets.filter(({ path }) => path === '/js/telemetry.js');
-        expect(scripts.map(({ query }) => query)).toEqual(['?v=8']);
+        expect(scripts.map(({ query }) => query)).toEqual(['?v=9']);
         expect(scripts[0].type).toMatch(/javascript/);
         expect(scripts[0].body).toEqual(await readFile('js/telemetry.js'));
         expect(await page.evaluate(() => window.firstApi === window.AllPlaysTelemetry)).toBe(true);
@@ -253,7 +253,7 @@ test('nested documents cannot initialize Analytics', async ({ page, context, bas
     await page.goto(primary + '/nested.html');
     await page.frameLocator('iframe').getByRole('button', { name: 'Ready' }).waitFor();
     await page.frames()[1].evaluate(async () => {
-        await import('/js/telemetry.js?v=8');
+        await import('/js/telemetry.js?v=9');
         (await import('/js/analytics.js')).initializeAnalytics();
     });
     expect(traffic.vendor).toEqual([]);
@@ -278,6 +278,28 @@ test('SDK failure disposes frame without retrying', async ({ page, context, base
     await expect.poll(() => traffic.vendor).toEqual([sdkUrl]);
     await expect(frame(page)).toHaveCount(0);
     expect(await commands(page)).toEqual([]);
+});
+
+test('uncaught SDK initialization error stops before handoff and stays stopped on Back', async ({ page, context, baseURL }) => {
+    let attempts = 0;
+    const traffic = await fixture(context, baseURL, {
+        sdkResponse: () => ++attempts === 1 ? 'throw Error("synthetic SDK initialization failure")' : tag
+    });
+    await page.goto(primary + '/game.html');
+    const identity = await page.evaluate(() => window.identity);
+    await start(page);
+    await expect.poll(() => traffic.vendor).toEqual([sdkUrl]);
+    await expect(frame(page)).toHaveCount(0);
+    expect(await commands(page)).toEqual([]);
+    await back(page, identity, 1);
+    await page.evaluate(() => window.AllPlaysAnalytics.track('login'));
+    await expect(frame(page)).toHaveCount(0);
+    expect(await commands(page)).toEqual([]);
+    expect(traffic.vendor).toEqual([sdkUrl]);
+    await page.reload();
+    await start(page);
+    await ready(page);
+    expect(traffic.vendor).toEqual([sdkUrl, sdkUrl]);
 });
 
 test('held SDK drains only 20 valid copies and a real crossing in observed order', async ({ page, context, baseURL }) => {
@@ -416,7 +438,7 @@ test('staged Classic and React entries do not activate the new controller or fra
         const response = await page.goto(primary + path);
         expect(response.ok()).toBe(true);
         if (path !== '/app/') {
-            await expect.poll(() => traffic.assets.filter((asset) => asset.path === '/js/telemetry.js').at(-1)?.query).toBe('?v=8');
+            await expect.poll(() => traffic.assets.filter((asset) => asset.path === '/js/telemetry.js').at(-1)?.query).toBe('?v=9');
         }
         expect(traffic.vendor.length - previous).toBe(Number(tagged));
         expect(await page.evaluate(() => typeof window.AllPlaysAnalytics)).toBe('undefined');
@@ -500,7 +522,7 @@ for (const missing of ['revision', 'preference']) {
     });
 }
 
-for (const [free, cached] of [[70, true], [87, false], [100, false]]) {
+for (const [free, cached] of [[70, true], [87, false], [100, false], [130, false]]) {
     test(`opt-out preserves the legacy preference and queue with ${free} quota units left (cached probe: ${cached})`, async ({ page, context, baseURL }) => {
         const traffic = await fixture(context, baseURL);
         await page.goto(primary + '/family.html' + (cached ? '' : '?telemetry=1'));
@@ -520,10 +542,97 @@ for (const [free, cached] of [[70, true], [87, false], [100, false]]) {
             await api.flush();
             return { result, stored, revision, reserve: localStorage.getItem('allplays.analytics.reserve') };
         }, { free, pref, rev });
-        expect(observed).toEqual({ result: 'undefined', stored: '1', revision: free < 100 ? null :
+        expect(observed).toEqual({ result: 'undefined', stored: '1', revision: free < 130 ? null :
             expect.stringMatching(/^[0-9a-f-]{36}$/), reserve: null });
         expect(traffic.firstParty.flatMap(({ events }) => events.map(({ name }) => name))
             .filter((name) => name.startsWith('workflow_'))).toEqual(['workflow_after']);
+    });
+}
+
+for (const [free, preference, force] of [[100, null, true], [70, '0', false], [130, null, false]]) {
+    test(`opt-out reload matches no-revision control at ${free} free units`, async ({ context, baseURL }) => {
+        const traffic = await fixture(context, baseURL);
+        const outcomes = [];
+        for (const control of [true, false]) {
+            const page = await context.newPage();
+            await page.goto(primary + '/family.html' + (force ? '?telemetry=1' : ''));
+            await page.evaluate((preference) => {
+                localStorage.clear();
+                if (preference !== null) localStorage.setItem('allplays.telemetry.optOut', preference);
+            }, preference);
+            await start(page, { controller: false });
+            const observed = await page.evaluate(async ({ free, pref, rev, control }) => {
+                const api = window.AllPlaysTelemetry;
+                await api.flush();
+                localStorage.setItem('x', 'x'.repeat(5 * 1024 * 1024 - free - 1 - (localStorage.getItem(pref) === null ? 0 : pref.length + 1)));
+                const original = Storage.prototype.setItem;
+                if (control) Storage.prototype.setItem = function (key, value) {
+                    if (this === localStorage && key === rev) throw Error('no revision control');
+                    return original.call(this, key, value);
+                };
+                api.capture('workflow_before_opt_out');
+                let result;
+                try { result = String(api.optOut()); } catch (error) { result = error.name; }
+                finally { Storage.prototype.setItem = original; }
+                await api.flush();
+                return { result, stored: localStorage.getItem(pref), revision: localStorage.getItem(rev) };
+            }, { free, pref, rev, control });
+            // Same origin and retained filler, but a fresh document without the telemetry override.
+            await page.goto(primary + '/family.html');
+            await start(page, { controller: false });
+            expect(await page.evaluate(() => localStorage.getItem('x') !== null)).toBe(true);
+            await page.evaluate(async () => {
+                window.AllPlaysTelemetry.capture('workflow_after_reload');
+                await window.AllPlaysTelemetry.flush();
+            });
+            const events = traffic.firstParty.splice(0).flatMap(({ events }) => events.map(({ name }) => name))
+                .filter((name) => name.startsWith('workflow_'));
+            outcomes.push({ ...observed, events });
+            await page.close();
+        }
+        expect(outcomes[0]).toEqual({ result: 'undefined', stored: '1', events: [], revision: null });
+        expect(outcomes[1]).toEqual({ ...outcomes[0],
+            revision: free === 130 ? expect.stringMatching(/^[0-9a-f-]{36}$/) : null });
+        expect(traffic.vendor).toEqual([]);
+    });
+}
+
+for (const free of [70, 130]) {
+    test(`controller seeding protects opt-out through reload with ${free} free units`, async ({ page, context, baseURL }) => {
+        const gate = hold();
+        const traffic = await fixture(context, baseURL, { sdkResponse: () => gate.value });
+        await page.goto(primary + '/family.html');
+        await start(page, { controller: false });
+        await page.evaluate(async (free) => {
+            await window.AllPlaysTelemetry.flush();
+            localStorage.setItem('x', 'x'.repeat(5 * 1024 * 1024 - free - 1));
+            (await import('/js/analytics.js')).initializeAnalytics();
+        }, free);
+        try {
+            if (free === 130) await expect.poll(() => traffic.vendor).toEqual([sdkUrl]);
+            else await expect(frame(page)).toHaveCount(0);
+            const observed = await page.evaluate(async ({ pref, rev }) => {
+                window.AllPlaysAnalytics.track('login');
+                window.AllPlaysTelemetry.capture('workflow_before_opt_out');
+                const seeded = localStorage.getItem(rev);
+                const result = String(window.AllPlaysTelemetry.optOut());
+                await window.AllPlaysTelemetry.flush();
+                return { seeded, result, stored: localStorage.getItem(pref) };
+            }, { pref, rev });
+            expect(observed).toEqual({ seeded: free === 130 ? expect.stringMatching(/^[0-9a-f-]{36}$/) : null,
+                result: 'undefined', stored: '1' });
+            await expect(frame(page)).toHaveCount(0);
+        } finally { gate.release(tag); }
+        expect(await commands(page)).toEqual([]);
+        await page.reload();
+        await start(page);
+        await page.evaluate(async () => {
+            window.AllPlaysTelemetry.capture('workflow_after_reload');
+            await window.AllPlaysTelemetry.flush();
+        });
+        expect(traffic.firstParty.flatMap(({ events }) => events.map(({ name }) => name))
+            .filter((name) => name.startsWith('workflow_'))).toEqual([]);
+        expect(traffic.vendor).toEqual(free === 130 ? [sdkUrl] : []);
     });
 }
 
@@ -540,7 +649,7 @@ for (const fault of ['quota', 'getter', 'deferred-quota', 'none']) {
                 Object.defineProperty(window, 'sessionStorage', { get() { throw Error('session getter'); } });
             }
             let result = 'loaded';
-            try { await import('/js/telemetry.js?v=8'); } catch (error) { result = error.name; }
+            try { await import('/js/telemetry.js?v=9'); } catch (error) { result = error.name; }
             if (deferred) {
                 delete document.readyState;
                 window.addEventListener('error', (event) => { result = event.error.name; event.preventDefault(); }, { once: true });
@@ -586,7 +695,7 @@ for (const source of ['startup', 'same document', 'child document', 'restore']) 
         await page.goto(primary + '/game.html');
         if (source === 'startup') {
             await page.evaluate(async (pref) => {
-                await import('/js/telemetry.js?v=8');
+                await import('/js/telemetry.js?v=9');
                 localStorage.removeItem(pref);
             }, pref);
         }

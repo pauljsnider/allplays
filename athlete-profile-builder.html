@@ -8,7 +8,7 @@
     <title>Athlete Profile Builder - ALL PLAYS</title>
     <link rel="stylesheet" href="css/tailwind.generated.css?v=1">
     <link rel="stylesheet" href="css/styles.css">
-    <script type="module" src="/js/telemetry.js?v=8"></script>
+    <script type="module" src="/js/telemetry.js?v=9"></script>
 </head>
 <body class="bg-gradient-to-br from-gray-50 to-gray-100 text-gray-900">
     <div id="header-container"></div>
@@ -146,8 +146,8 @@
     <div id="footer-container"></div>
 
     <script type="module">
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443422';
-        import { requireAuth, checkAuth } from './js/auth.js?v=4433251';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml, shareOrCopy } from './js/utils.js?v=443423';
+        import { requireAuth, checkAuth } from './js/auth.js?v=4433252';
         import {
             getUserProfile,
             getAthleteProfile,
@@ -157,7 +157,7 @@
             deleteAthleteProfileMediaByPath,
             releaseAthleteProfileMediaReservation,
             reserveAthleteProfileMediaOwnership
-        } from './js/db.js?v=4433247';
+        } from './js/db.js?v=4433248';
         import { buildAthleteProfileShareUrl, normalizeAthleteProfileClipUrl } from './js/athlete-profile-utils.js?v=9';
 
         const params = getUrlParams();
