@@ -226,6 +226,12 @@ intent and commits a receipt atomically with the profile change. Read-only repla
 requires an exact predecessor/successor witness from the profile update event,
 not an audit timestamp or a later profile read.
 
+The checked athlete-season editor contract can verify a fresh public game
+inventory for an exact linked, readable player without canonical team access.
+The inventory is transient, not proof of stat values or historical scope;
+unclassified saved rows stay exact and neither editor adopts this path until
+the same-ID compatibility and deployed-rules receipts pass.
+
 ## 5) Deployment and Trust Flow
 
 ```text
