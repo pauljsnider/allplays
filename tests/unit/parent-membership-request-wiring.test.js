@@ -10,6 +10,7 @@ describe('parent membership request wiring', () => {
         const html = readRepoFile('parent-dashboard.html');
 
         expect(html).toContain('Request Team Access');
+        expect(html).toContain('Cancel request');
         expect(html).toContain('request-team-select');
         expect(html).toContain('request-player-select');
         expect(html).toContain('submit-parent-access-request-btn');

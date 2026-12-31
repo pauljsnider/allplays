@@ -1,4 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import { deleteDoc, doc, getDoc, runTransaction, Timestamp, updateDoc } from 'firebase/firestore';
 
 const children = [
     { teamId: 'team-1', teamName: 'Bears', playerId: 'player-1', playerName: 'Pat Star', playerNumber: '9' },
@@ -50,7 +54,6 @@ export async function closeRideOffer() {}
 export async function cancelRideRequest() {}
 export async function getAggregatedStatsForPlayer() { return {}; }
 export async function createParentMembershipRequest(...args) { return window.submitAccess?.(...args); }
-export async function listMyParentMembershipRequests(uid) { return window.listAccess?.(uid) || []; }
 export async function listParentTeamFeeRecipients() { return []; }
 export async function listCertificatesForPlayer() { return []; }
 export async function claimAssignmentSlot() {}
@@ -107,7 +110,8 @@ export async function requireAuth() {
     return window.viewer.currentUser;
 }
 export function checkAuth(callback) {
-    callback({ uid: 'parent-1', email: 'parent@example.test', displayName: 'Parent Test' });
+    if (window.holdHeaderAuth) window.finishHeaderAuth = () => callback(window.viewer.currentUser);
+    else callback(window.viewer.currentUser);
 }
 `;
 
@@ -159,6 +163,21 @@ async function mockParentDashboardModules(page, { useFamilyPlan = false } = {}) 
     }));
     await page.route(/\/js\/telemetry\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: '' }));
     await page.route(/\/js\/db\.js(\?.*)?$/, (route) => route.fulfill({ status: 200, contentType: 'application/javascript', body: dbStub }));
+    await page.route(/\/js\/parent-membership-cancellation\.js(\?.*)?$/, route => route.fulfill({
+        contentType: 'application/javascript',
+        body: `
+            export async function listMyParentMembershipRequests(uid) {
+                const data = await window.listAccess?.(uid);
+                return Array.isArray(data) || !data ? { rows: data || [], confirmed: true } : data;
+            }
+            export async function cancelParentMembershipRequest(...args) { return window.cancelAccess(...args); }
+            export function classifyParentMembershipSelection(selection, row) {
+                if (!row) return 'missing';
+                if (['approved', 'denied'].includes(row.status)) return 'decided';
+                return selection.stamp === row.selection?.stamp ? 'same' : 'changed';
+            }
+        `
+    }));
     await page.route('**/vendor/firebase-firestore.js', route => route.fulfill({
         contentType: 'application/javascript',
         body: `export async function getDocFromServer(path) {
@@ -957,3 +976,383 @@ test('parent calendar keeps a posted final out of upcoming day details', async (
     await expect(detail).toContainText('Next fixture');
     await expect(detail).not.toContainText('Final fixture');
 });
+
+for (const width of [390, 1280]) {
+    test(`Classic cancellation preserves confirmed history and retries only the read at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 850 });
+        await mockParentDashboardModules(page);
+        const title = 'Fixture <Team> & ' + 'LongLabel'.repeat(16);
+        await page.addInitScript(({ title }) => {
+            const make = (team, teamName, status) => {
+                const path = `teams/${team}/membershipRequests/parent-1__fixture`;
+                const id = 'parent-1__fixture';
+                return { id, path, teamName, status, playerName: 'Player <1>', selection: status === 'pending' ? { path, id, stamp: team } : null };
+            };
+            window.rows = [make('a', title, 'pending'), make('b', 'Second team', 'pending'),
+                make('c', 'Decided team', 'denied'), make('d', 'Legacy team', undefined)];
+            window.requestTeams = () => new Promise(resolve => { window.finishOptions = resolve; });
+            window.listAccess = () => {
+                if (window.failRead) return { rows: [], confirmed: false };
+                return window.rows;
+            };
+            window.cancelCalls = [];
+            window.cancelAccess = selected => {
+                window.cancelCalls.push(selected.path);
+                return new Promise(resolve => { window.finishCancel = resolve; });
+            };
+        }, { title });
+        await page.goto('/parent-dashboard.html');
+        const list = page.locator('#parent-membership-request-list');
+        const action = list.locator('[data-cancel-request="0"]');
+        const submit = page.getByRole('button', { name: 'Request Access', exact: true });
+        const status = page.locator('#parent-membership-cancel-status');
+        await expect(list.getByRole('button', { name: 'Cancel request' })).toHaveCount(2);
+        await expect(list).toContainText('Unknown');
+        await expect(action).toHaveAccessibleDescription(`${title} · Player <1>`);
+        expect(await action.evaluate(el => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+        expect(await list.evaluate(el => el.scrollWidth)).toBeLessThanOrEqual(await list.evaluate(el => el.clientWidth));
+        await action.focus();
+        await expect(action).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(list.getByText('Cancelling…')).toBeDisabled();
+        await page.evaluate(() => {
+            document.querySelector('[data-cancel-request="1"]').click();
+            document.querySelector('#submit-parent-access-request-btn').click();
+            finishOptions([]);
+        });
+        await expect(submit).toBeDisabled();
+        await page.evaluate(() => {
+            rows.shift();
+            window.failRead = true;
+            finishCancel('cancelled');
+        });
+        await expect(status).toHaveText('Access request cancelled.');
+        await expect(status).toBeFocused();
+        await expect(list).not.toContainText(title);
+        await expect(list).toContainText('Unable to load your access requests right now.');
+        await expect(list).toContainText('Second team');
+        await expect(list).toContainText('Not updated');
+        await expect(list).not.toContainText('No access requests yet.');
+        await expect(submit).toBeEnabled();
+        await page.evaluate(() => { window.failRead = false; });
+        await list.getByRole('button', { name: 'Retry' }).press('Enter');
+        await expect(list.getByRole('button', { name: 'Cancel request' })).toHaveCount(1);
+        await expect(status).toHaveText('Access request cancelled.');
+        expect(await page.evaluate(() => cancelCalls)).toEqual(['teams/a/membershipRequests/parent-1__fixture']);
+    });
+}
+
+for (const failure of ['permission-denied', 'unavailable']) {
+    test(`Retry classifies only the original permission result: ${failure}`, async ({ page }) => {
+        await mockParentDashboardModules(page);
+        await page.addInitScript(code => {
+            window.holdHeaderAuth = true;
+            const path = 'teams/a/membershipRequests/parent-1__fixture';
+            const id = 'parent-1__fixture';
+            const row = { path, id, status: 'pending', teamName: 'Fixture Team', selection: { path, id, stamp: 'original' } };
+            window.listAccess = () => window.readMode === 'fail' ? Promise.reject(new Error('fixture offline'))
+                : window.readMode === 'empty' ? [] : [row];
+            window.cancelCalls = 0;
+            window.cancelAccess = () => {
+                window.cancelCalls++;
+                window.readMode = 'fail';
+                throw Object.assign(new Error('fixture failure'), { code });
+            };
+        }, failure);
+        await page.goto('/parent-dashboard.html');
+        const list = page.locator('#parent-membership-request-list');
+        const status = page.locator('#parent-membership-cancel-status');
+        await list.getByRole('button', { name: 'Cancel request' }).click();
+        await expect(status).toContainText('Could not confirm cancellation');
+        await expect(list).toContainText('Fixture Team');
+        await page.evaluate(() => { window.readMode = 'empty'; finishHeaderAuth(); });
+        await list.getByRole('button', { name: 'Retry' }).click();
+        await expect(list).toHaveText('No access requests yet.');
+        await expect(status).toContainText(failure === 'permission-denied' ? 'no longer available' : 'Could not confirm cancellation');
+        expect(await page.evaluate(() => cancelCalls)).toBe(1);
+    });
+}
+
+for (const reenter of [false, true]) {
+    test(`Classic discards a late cancellation after ${reenter ? 'same-UID return' : 'switching accounts'}`, async ({ page }) => {
+        await mockParentDashboardModules(page);
+        await page.addInitScript(() => {
+            window.holdHeaderAuth = true;
+            window.readsByAccount = [];
+            window.listAccess = uid => {
+                window.readsByAccount.push(uid);
+                const path = `teams/a/membershipRequests/${uid}__fixture`;
+                const id = `${uid}__fixture`;
+                return [{ id, path, teamName: uid, playerName: window.newScope ? 'New scope' : 'Original scope',
+                    status: 'pending', selection: { path, id, stamp: uid } }];
+            };
+            window.cancelAccess = () => new Promise((resolve, reject) => {
+                (window.attempts ??= []).push({ resolve, reject });
+            });
+        });
+        await page.goto('/parent-dashboard.html');
+        const list = page.locator('#parent-membership-request-list');
+        const status = page.locator('#parent-membership-cancel-status');
+        await list.getByRole('button', { name: 'Cancel request' }).click();
+        await page.evaluate(reenter => {
+            window.newScope = true;
+            if (reenter) switchViewer(null);
+            switchViewer(reenter ? 'parent-1' : 'parent-2');
+        }, reenter);
+        await expect(list).toContainText('New scope');
+        await expect(list).not.toContainText('Original scope');
+        await list.getByRole('button', { name: 'Cancel request' }).click();
+        await page.evaluate(reenter => {
+            if (reenter) attempts[0].reject(new Error('retired attempt'));
+            else attempts[0].resolve('cancelled');
+            finishHeaderAuth();
+        }, reenter);
+        await expect(status).toBeEmpty();
+        await expect(list.getByText('Cancelling…')).toBeDisabled();
+        expect(await page.evaluate(() => readsByAccount)).toEqual(['parent-1', reenter ? 'parent-1' : 'parent-2']);
+        await page.evaluate(() => attempts[1].resolve('changed'));
+        await expect(status).toContainText('This request changed');
+        await expect(list.getByRole('button', { name: 'Cancel request' })).toBeEnabled();
+    });
+}
+
+// Run against a staged site with PARENT_REQUEST_RULES_HOST pointing to an
+// isolated loopback Firestore emulator. This test does not use the smoke mocks.
+test('staged Classic withdraws through the shipped SDK and Firestore rules', async ({ page, context, baseURL }) => {
+    const address = process.env.PARENT_REQUEST_RULES_HOST;
+    test.skip(!address, 'Requires a staged site and isolated Firestore emulator');
+    test.setTimeout(90000);
+    expect(address).toMatch(/^127\.0\.0\.1:[1-9]\d{1,4}$/);
+    const origin = new URL(baseURL).origin;
+    expect(new URL(origin).hostname).toBe('127.0.0.1');
+    const port = Number(address.split(':')[1]);
+    await context.grantPermissions(['local-network-access'], { origin });
+    const projectId = 'demo-allplays';
+    const tag = randomUUID();
+    const parent = `parent-${tag}`;
+    const owner = `owner-${tag}`;
+    const player = 'fixture-player';
+    const a = `fixture-a-${tag}`;
+    const b = `fixture-b-${tag}`;
+    const own = `fixture-owner-${tag}`;
+    const teams = [{ id: a, name: 'Team <A>', ownerId: owner }, { id: b, name: 'Team B', ownerId: owner },
+        { id: own, name: 'Owner Team', ownerId: owner }].map(team => ({ ...team, isPublic: true, active: true }));
+    const path = (team, user, athlete = player) => `teams/${team}/membershipRequests/${user}__${athlete}`;
+    const request = (team, user, athlete = player) => ({
+        teamId: team, playerId: athlete, requesterUserId: user, teamName: teams.find(t => t.id === team).name,
+        playerName: 'Fixture Player', status: 'pending', relation: 'Parent'
+    });
+    const now = new Timestamp(1760000000, 1000);
+    const link = { teamId: b, playerId: 'linked', teamName: 'Team B', playerName: 'Linked athlete', relation: 'Parent' };
+    const fixtures = new Map([
+        [`users/${parent}`, { isAdmin: false, parentOf: [link], parentTeamIds: [b], parentPlayerKeys: [`${b}::linked`], roles: ['parent'] }],
+        [`users/${owner}`, { isAdmin: false, parentOf: [] }],
+        [path(a, parent), request(a, parent)],
+        [path(b, parent), { ...request(b, parent), createdAt: now, updatedAt: now }],
+        [path(b, parent, 'other'), request(b, parent, 'other')],
+        [path(b, parent, 'linked'), { ...request(b, parent, 'linked'), status: 'approved' }],
+        [path(own, owner), { ...request(own, owner), createdAt: now, updatedAt: now }]
+    ]);
+    for (const { id, ...team } of teams) {
+        fixtures.set(`teams/${id}`, team);
+        fixtures.set(`teams/${id}/players/${player}`, { name: 'Fixture Player', active: true });
+    }
+    for (const athlete of ['linked', 'other']) {
+        fixtures.set(`teams/${b}/players/${athlete}`, { name: 'Fixture Player', active: true });
+    }
+
+    const env = await initializeTestEnvironment({ projectId, firestore: {
+        host: '127.0.0.1', port, rules: readFileSync('firestore.rules', 'utf8')
+    } });
+    const created = [];
+    const privileged = async (work) => {
+        let result;
+        await env.withSecurityRulesDisabled(async ctx => { result = await work(ctx.firestore()); });
+        return result;
+    };
+    const read = key => privileged(async db => (await getDoc(doc(db, key))).data());
+    const errors = [];
+    let uid = parent;
+    let networkInterrupted = false;
+    page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
+    page.on('console', message => {
+        if (message.type() === 'error' || message.type() === 'warning') console.error(message.text());
+    });
+    await context.routeWebSocket('**/*', socket => socket.close());
+    await context.route('**/*', async route => {
+        const url = new URL(route.request().url());
+        if (url.origin === `http://${address}`) return networkInterrupted ? route.abort() : route.continue();
+        if (url.origin !== origin) return route.abort();
+        // The staged CSP allows HTTPS and same-origin requests. Add only the
+        // test emulator origin to this response; never rewrite the staged file.
+        if (url.pathname === '/parent-dashboard.html' && route.request().isNavigationRequest()) {
+            const response = await route.fetch();
+            const body = (await response.text()).replace("connect-src 'self'", `connect-src 'self' http://${address}`);
+            return route.fulfill({ response, body });
+        }
+        const js = body => route.fulfill({ contentType: 'application/javascript', body });
+        if (url.pathname === '/js/firebase.js') return js(`
+            import { initializeApp, getApps } from '/js/vendor/firebase-app.js';
+            import { getFirestore, connectFirestoreEmulator, disableNetwork, enableNetwork } from '/js/vendor/firebase-firestore.js';
+            export * from '/js/vendor/firebase-firestore.js';
+            export * from '/js/vendor/firebase-storage.js';
+            const existing = getApps()[0];
+            const app = existing || initializeApp({ projectId: '${projectId}', apiKey: 'demo-only', appId: 'demo-only' });
+            export const db = getFirestore(app);
+            if (!existing) connectFirestoreEmulator(db, '127.0.0.1', ${port}, {
+                mockUserToken: { sub: ${JSON.stringify(uid)}, email: 'fixture@example.test', email_verified: true }
+            });
+            export const auth = { currentUser: { uid: ${JSON.stringify(uid)} } };
+            export const onAuthStateChanged = (instance, callback) => callback(instance.currentUser);
+            export const storage = null, functions = {}, getFunctions = () => functions;
+            export const httpsCallable = (_, name) => async () => {
+                if (name === 'listPublicTeams') return { data: { items: ${JSON.stringify(teams)} } };
+                if (name === 'listParentTeamFeeRecipients') return { data: { items: [] } };
+                return { data: {} };
+            };
+            window.toggleFixtureNetwork = online => online ? enableNetwork(db) : disableNetwork(db);
+        `);
+        if (url.pathname === '/js/auth.js') return js(`
+            import { auth } from '/js/firebase.js?v=4433200';
+            export function checkAuth(callback) { callback(auth.currentUser); }
+            export async function requireAuth() { return auth.currentUser; }
+        `);
+        if (url.pathname === '/js/firebase-images.js') return js('export const imageStorage = null; export async function ensureImageAuth() {} export async function requireImageAuth() {}');
+        if (url.pathname === '/js/telemetry.js') return js('');
+        return route.continue();
+    });
+
+    const list = page.locator('#parent-membership-request-list');
+    const controls = list.getByRole('button', { name: 'Cancel request' });
+    const targetCard = list.locator(':scope > div').filter({ hasText: 'Team <A> · Fixture Player' });
+    const status = page.locator('#parent-membership-cancel-status');
+    const rosterActionFor = (staff, team, requester) => staff.evaluate(async ({ team, id }) => {
+        const pageSource = await (await fetch('/parent-dashboard.html')).text();
+        const dbSpecifier = pageSource.match(/from '(\.\/js\/db\.js\?v=\d+)'/)[1];
+        const db = await import(dbSpecifier);
+        return {
+            list: (await db.listTeamParentMembershipRequests(team)).map(row => row.id),
+            denial: await db.denyParentMembershipRequest(team, id, 'Fixture staff decision').then(
+                () => 'denied', error => error.message
+            )
+        };
+    }, { team, id: `${requester}__${player}` });
+
+    try {
+        await privileged(db => runTransaction(db, async tx => {
+            const refs = [...fixtures.keys()].map(key => doc(db, key));
+            const existing = await Promise.all(refs.map(ref => tx.get(ref)));
+            if (existing.some(snap => snap.exists())) throw new Error('Fixture path collision');
+            refs.forEach(ref => tx.set(ref, fixtures.get(ref.path)));
+        }));
+        created.push(...fixtures.keys());
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto('/parent-dashboard.html');
+        await expect(controls).toHaveCount(3);
+        const target = targetCard.getByRole('button', { name: 'Cancel request' });
+        await target.focus();
+        await page.keyboard.press('Enter');
+        await expect(status).toHaveText('Access request cancelled.');
+        await expect(status).toBeFocused();
+        await expect(target).toHaveCount(0);
+        expect(await read(path(a, parent))).toBeUndefined();
+        expect((await read(path(b, parent))).status).toBe('pending');
+        expect((await read(path(b, parent, 'other'))).status).toBe('pending');
+        expect((await read(path(b, parent, 'linked'))).status).toBe('approved');
+        expect((await read(`users/${parent}`)).parentOf).toEqual([link]);
+        await page.reload();
+        await expect(controls).toHaveCount(2);
+        await expect(target).toHaveCount(0);
+
+        // While offline the SDK cannot confirm a transaction. Its cache also
+        // cannot expose a cancel button or turn the remaining list into empty.
+        networkInterrupted = true;
+        await page.evaluate(() => window.toggleFixtureNetwork(false));
+        await controls.first().click();
+        await expect(status).toHaveText('Could not confirm cancellation. Check your connection and reload.', { timeout: 20000 });
+        await expect(list.getByRole('button', { name: 'Retry' })).toBeEnabled();
+        await expect(controls).toHaveCount(0);
+        await expect(list).not.toContainText('No access requests yet.');
+        expect((await read(path(b, parent))).status).toBe('pending');
+        networkInterrupted = false;
+        await page.evaluate(() => window.toggleFixtureNetwork(true));
+        await list.getByRole('button', { name: 'Retry' }).click();
+        await expect(controls).toHaveCount(2);
+        await expect(status).toContainText('Could not confirm cancellation');
+
+        // A stored sub-millisecond update invalidates the captured button.
+        await privileged(db => updateDoc(doc(db, path(b, parent)), { updatedAt: new Timestamp(now.seconds, 2000) }));
+        await controls.first().click();
+        await expect(status).toHaveText('This request changed. Review it before cancelling.');
+        expect((await read(path(b, parent))).updatedAt.nanoseconds).toBe(2000);
+
+        const staff = await context.newPage();
+        uid = owner;
+        await staff.goto('/parent-dashboard.html');
+        await expect(staff.getByRole('button', { name: 'Cancel request' })).toHaveCount(1);
+        expect(await rosterActionFor(staff, a, parent)).toEqual({ list: [], denial: 'Request not found' });
+        expect(await rosterActionFor(staff, b, parent)).toMatchObject({ denial: 'denied' });
+        await controls.first().click();
+        await expect(status).toHaveText('This request was already decided.');
+        await expect(list).toContainText('Fixture staff decision');
+
+        await privileged(db => updateDoc(doc(db, path(b, parent, 'other')), { status: 'approved' }));
+        await controls.first().click();
+        await expect(status).toHaveText('This request was already decided.');
+        await expect(controls).toHaveCount(0);
+        expect((await read(path(b, parent, 'other'))).status).toBe('approved');
+
+        await staff.setViewportSize({ width: 1280, height: 720 });
+        const staffList = staff.locator('#parent-membership-request-list');
+        await staffList.getByRole('button', { name: 'Cancel request' }).click();
+        await expect(staffList).toHaveText('No access requests yet.');
+        expect(await read(path(own, owner))).toBeUndefined();
+        await staff.locator('#request-team-select').selectOption(own);
+        await staff.locator('#request-player-select').selectOption(player);
+        await staff.getByRole('button', { name: 'Request Access', exact: true }).click();
+        await expect(staffList.getByRole('button', { name: 'Cancel request' })).toBeEnabled();
+        const replacement = await read(path(own, owner));
+        expect(replacement.status).toBe('pending');
+        expect(replacement.createdAt.toMillis()).toBeGreaterThan(now.toMillis());
+        expect(replacement.createdAt.isEqual(replacement.updatedAt)).toBe(true);
+        await staff.reload();
+        await expect(staffList.getByRole('button', { name: 'Cancel request' })).toBeEnabled();
+        expect(errors).toEqual([]);
+    } finally {
+        await context.close();
+        try {
+            await privileged(db => Promise.all(created.map(key => deleteDoc(doc(db, key)))));
+        } finally {
+            await env.cleanup();
+        }
+    }
+});
+
+for (const outcome of ['success', 'failure']) {
+    test(`A superseded access read cannot undo a newer submission: ${outcome}`, async ({ page }) => {
+        await mockParentDashboardModules(page);
+        await page.addInitScript(() => {
+            window.requestTeams = () => [{ id: 'fixture', name: 'Fixture Team', isPublic: true }];
+            window.requestRoster = () => [{ id: 'fixture-player', name: 'Fixture Player' }];
+            window.listAccess = () => {
+                if (!window.initialRead) return new Promise((resolve, reject) => {
+                    window.initialRead = { resolve, reject };
+                });
+                return [{ teamName: 'Current request', status: 'pending' }];
+            };
+        });
+        await page.goto('/parent-dashboard.html');
+        await page.locator('#request-team-select').selectOption('fixture');
+        await page.locator('#request-player-select').selectOption('fixture-player');
+        await page.getByRole('button', { name: 'Request Access', exact: true }).click();
+        const list = page.locator('#parent-membership-request-list');
+        await expect(list).toContainText('Current request');
+        await page.evaluate(outcome => {
+            if (outcome === 'failure') initialRead.reject(new Error('Stale read'));
+            else initialRead.resolve([{ teamName: 'Stale earlier list' }]);
+        }, outcome);
+        await expect(list).toContainText('Current request');
+        await expect(list).not.toContainText(/Stale earlier list|Unable to load/);
+    });
+}
