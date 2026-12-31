@@ -8,6 +8,8 @@ const { HttpsError } = require('firebase-functions/v1/https');
 
 const teamId = 'team';
 const list = { teamId }, exact = { teamId, eventId: 'event' };
+const ordered = { ...list, order: 'stored-v1' };
+const storedTime = { teamId, kind: 'storedTime', startDate: null, endDate: null, upper: null, after: null };
 const cursor = (kind = 'text', afterId = null) => ({ teamId, kind, startDate: null, endDate: null, afterId });
 const context = (uid = 'parent', provider = 'password') =>
   ({ auth: { uid, token: { firebase: { sign_in_provider: provider }, email_verified: false } } });
@@ -69,7 +71,7 @@ function setup(steps = {}, profile = valid) {
 }
 
 test('T6: only current parent links grant list, continuation and exact access', async () => {
-  for (const input of [list, { ...list, cursor: cursor() }, exact]) {
+  for (const input of [list, { ...list, cursor: cursor() }, ordered, { ...ordered, cursor: storedTime }, exact]) {
     for (const auth of [undefined, {}, { auth: { uid: 'parent' } }, context('parent', 'anonymous'),
       context('parent', ''), context('parent', ' padded'), context('bad/id'), context(' ')]) {
       const { call, stages } = setup();
@@ -168,18 +170,23 @@ test('T7: held list, advancing and exhausted continuations, and exact hit/miss r
   for (const [input, stage, docs] of [[list, 'seed', []],
     [{ ...list, cursor: cursor('text', 'old') }, 'candidates', [row()]],
     [{ ...list, limit: 1, cursor: cursor() }, 'candidates', [row(null), row(null)]],
-    [{ ...list, cursor: cursor('millis') }, 'candidates', []], [exact, 'exact', [row()]], [exact, 'exact', []]]) {
+    [{ ...list, cursor: cursor('millis') }, 'candidates', []],
+    [{ ...ordered, cursor: cursor('storedText', 'old') }, 'hydrate', [row()]],
+    [{ ...ordered, limit: 1 }, 'candidates', [row(null), row(null)]],
+    [{ ...ordered, cursor: storedTime }, 'seed', []],
+    [{ ...ordered, cursor: cursor('storedMillis') }, 'candidates', []], [exact, 'exact', [row()]], [exact, 'exact', []]]) {
     for (const [first, fail, changed] of [[true, false, { ...valid, parentOf: [] }],
       [false, false, undefined], [true, true, { ...valid, parentTeamIds: [] }], [false, true, {}],
       [false, false, { ...valid, parentOf: [link(teamId, 'remaining')] }]]) {
       const waiting = Promise.withResolvers(), held = Promise.withResolvers();
       let reads = 0;
       const steps = { page: () => [row(Timestamp.fromMillis(1704067200000), 'Second household')],
+        anchor: () => [row()], candidates: () => [row()], hydrate: () => [row()],
         [stage]: () => {
         if (reads++) return [row(undefined, 'Revised')];
         waiting.resolve();
         return held.promise;
-      }, anchor: () => [row()], hydrate: () => [row()] };
+      } };
       const { call, stages, profiles } = setup(steps);
       const old = call(input, context());
       await waiting.promise;
@@ -211,10 +218,13 @@ test('T7: held list, advancing and exhausted continuations, and exact hit/miss r
 test('T12: every reader failure is atomic and only deliberate validation has that code', async () => {
   const time = row(Timestamp.fromMillis(1700000000000));
   const text = { ...list, cursor: cursor('text', 'old') };
+  const storedText = { ...ordered, cursor: cursor('storedText', 'old') };
   const failure = () => { throw Object.assign(new Error('private backend text'), { code: 'invalid-argument' }); };
   for (const [stage, input] of [['users/parent', list], ['final', exact], ['seed', list], ['page', list],
     ['older', list], ['anchor', text], ['candidates', text], ['numeric', text], ['hydrate', text],
-    ['complete', text], ['exact', exact], ['projection', text], ['partial hydration', text]]) {
+    ['complete', text], ['exact', exact], ['final', storedText], ['anchor', storedText], ['candidates', storedText],
+    ['hydrate', storedText], ['partial hydration', storedText], ['seed', { ...ordered, cursor: storedTime }],
+    ['candidates', { ...ordered, cursor: cursor('storedMillis') }], ['projection', text], ['partial hydration', text]]) {
     let reads = 0;
     const steps = { seed: () => [time], page: () => [time], candidates: () => [row()],
       anchor: () => [row()], hydrate: () => [row()], exact: () => [row()] };
@@ -231,5 +241,36 @@ test('T12: every reader failure is atomic and only deliberate validation has tha
     steps.exact = () => [row(undefined, 'Recovered')];
     assert.equal((await call(exact, context())).items[0].title, 'Recovered');
     assert.equal(stages.at(-1), 'users/parent');
+  }
+});
+
+test('stored-v1 positions are strict and cannot cross request modes, bounds or teams', async () => {
+  const badGetter = () => assert.fail('getters cannot run');
+  const text = cursor('storedText', 'anchor');
+  const { upper, ...missingUpper } = storedTime;
+  const { after, ...missingAfter } = storedTime;
+  const lower = { seconds: 10, nanoseconds: 999999999 };
+  for (const input of [
+    { ...exact, order: 'stored-v1' }, { ...ordered, order: 'stored-v2' }, { ...ordered, order: undefined },
+    { ...ordered, get order() { return badGetter(); } },
+    ...[text, storedTime, cursor('storedMillis')].map(cursor => ({ ...list, cursor })),
+    ...[cursor(), cursor('millis'), { ...storedTime, kind: 'time', upper: lower }].map(cursor => ({ ...ordered, cursor })),
+    { ...ordered, endDate: '2024-02-29T00:00:00.000Z', cursor: text },
+    ...[missingUpper, missingAfter, { ...storedTime, after: { ...lower, id: 'a' } },
+      { ...storedTime, upper: { ...lower, extra: true } },
+      { ...storedTime, upper: { ...lower, nanoseconds: 1000000000 } },
+      { ...storedTime, upper: lower, after: { ...lower, seconds: 11, id: 'a' } },
+      { ...storedTime, upper: { ...lower, get seconds() { return badGetter(); } } },
+      { ...text, afterId: undefined }, { ...text, extra: true }, { ...text, teamId: 'other' },
+      { ...text, get afterId() { return badGetter(); } }].map(cursor => ({ ...ordered, cursor }))
+  ]) {
+    const { call, stages } = setup();
+    await rejects(call(input, context()), 'invalid-argument');
+    assert(stages.every(stage => stage === 'users/parent'));
+  }
+  for (const anchors of [[], [row(1)], [row(null)], [row(Timestamp.fromMillis(1))]]) {
+    const { call, stages } = setup({ anchor: () => anchors });
+    await rejects(call({ ...ordered, cursor: text }, context()), 'invalid-argument');
+    assert.deepEqual(stages, ['users/parent', 'teams/team/practiceSessions', 'anchor']);
   }
 });
