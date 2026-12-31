@@ -406,7 +406,7 @@ async function installMocks(
             return clone(store.delegatedTeam || store.team);
         }
 
-        export async function getGame() {
+        export async function getGame(_teamId, gameId) {
             await gateDataLoad();
             const store = loadStore();
             store.getGameCalls = [...(store.getGameCalls || []), {
@@ -419,7 +419,10 @@ async function installMocks(
                 throw new Error('authoritative game read unavailable');
             }
             saveStore(store);
-            const game = clone(store.game);
+            const game = clone(store.gamesById?.[gameId] ?? store.game);
+            if (store.heldGameId === gameId) {
+                await new Promise(resolve => { window.__RELEASE_REPORT_GAME__ = resolve; });
+            }
             const linkedAt = game?.replayVideo?.linkedAt;
             if (typeof linkedAt === 'string' && !Number.isNaN(Date.parse(linkedAt))) {
                 const millis = Date.parse(linkedAt);
@@ -922,9 +925,7 @@ async function installMocks(
             return '';
         }
 
-        export function normalizeGameRecapHighlightClips() {
-            return [];
-        }
+        export { normalizeGameRecapHighlightClips } from "./live-game-video.js?real-recap";
 
         export function resolveReplayVideoOptions({ game } = {}) {
             const replay = game?.replayVideo;
@@ -4123,3 +4124,91 @@ for (const failEvents of [false, true]) {
     expect(errors).toEqual([]);
   });
 }
+
+// Chromium's full headless mode supports the back-forward cache; the headless shell does not.
+const historyTest = test.extend({
+  channel: ["chromium", { scope: "worker" }],
+  launchOptions: [{ ignoreDefaultArgs: ["--disable-back-forward-cache"] }, { scope: "worker" }],
+});
+
+historyTest.describe("Classic report history", () => {
+
+  for (const live of [false, true]) {
+    historyTest(`Classic report restores ${live ? "live" : "Final"} history and clears old highlights during a switch`, async ({ page }) => {
+      const scenario = createScenario();
+      const clipA = "https://media.example.com/rocket-play.mp4";
+      const clipB = "https://media.example.com/tiger-play.mp4";
+      scenario.game.highlightClips = [{ title: "Rocket play", videoUrl: clipA }];
+      const second = {
+        ...scenario.game,
+        id: "game-2",
+        opponent: "Tigers",
+        status: live ? "scheduled" : "completed",
+        liveStatus: live ? "live" : "completed",
+        highlightClips: [{ title: "Tiger play", videoUrl: clipB }],
+      };
+      scenario.gamesById = { "game-2": second };
+      scenario.heldGameId = second.id;
+      await installMocks(page, scenario, { seedOnce: true });
+      await page.addInitScript(() => {
+        window.__REPORT_RESTORES__ = 0;
+        window.addEventListener("pageshow", event => {
+          if (event.persisted) window.__REPORT_RESTORES__++;
+        });
+      });
+      await page.route("**/report-history-away", route =>
+        route.fulfill({ contentType: "text/html", body: "<h1>Another page</h1>" })
+      );
+      await page.goto(classicFinalUrl);
+      const header = page.locator("#game-header");
+      const highlights = page.locator("#highlights-section");
+      const clipLinks = highlights.locator("a");
+      await expect(header).toContainText("Rockets");
+      await expect(highlights).toBeVisible();
+      await expect(clipLinks).toHaveAttribute("href", clipA);
+      await page.evaluate(() => { location.hash = "teamId=team-1&gameId=game-2"; });
+      await expect.poll(() => page.evaluate(() => Boolean(window.__RELEASE_REPORT_GAME__))).toBe(true);
+      await expect(header).toBeEmpty();
+      await expect.soft(highlights).toBeHidden({ timeout: 1000 });
+      await expect.soft(clipLinks).toHaveCount(0, { timeout: 1000 });
+      await page.evaluate(() => window.__RELEASE_REPORT_GAME__());
+      await expect(header).toContainText("Tigers");
+      if (live) {
+        await page.evaluate(game => {
+          window.__OLD_HISTORY_OBSERVER__ = window.__CLASSIC_REPORT_OBSERVER__;
+          window.__OLD_HISTORY_OBSERVER__.callback(game);
+        }, second);
+        await expect(page.locator("#report-live-actions a")).toHaveCount(2);
+      } else {
+        await expect(highlights).toBeVisible();
+        await expect(clipLinks).toHaveAttribute("href", clipB);
+      }
+
+      await page.locator("#summary-edit-btn").click();
+      const draft = page.locator("#summary-textarea");
+      await draft.fill("Keep my Tigers draft");
+      const readsBeforeBack = (await readStore(page)).getGameCalls.length;
+      await page.evaluate(() => { location.href = "/report-history-away"; });
+      await expect(page.getByRole("heading", { name: "Another page" })).toBeVisible();
+      await page.evaluate(() => history.back());
+      await expect(header).toContainText("Tigers");
+      expect(await page.evaluate(() => window.__REPORT_RESTORES__)).toBe(1);
+      await expect(draft).toHaveValue("Keep my Tigers draft");
+      await expect(page.locator("#report-live-actions a")).toHaveCount(0);
+      expect((await readStore(page)).getGameCalls).toHaveLength(readsBeforeBack);
+
+      await page.evaluate(() => history.back());
+      await expect(header).toContainText("Rockets");
+      await expect(clipLinks).toHaveAttribute("href", clipA);
+      if (live) {
+        await page.evaluate(game => {
+          window.__OLD_HISTORY_OBSERVER__.callback(game);
+          window.__OLD_HISTORY_OBSERVER__.onError({ code: "permission-denied" });
+        }, second);
+      }
+      await expect(header).toContainText("Rockets");
+      await expect(page.locator("#report-live-actions a")).toHaveCount(0);
+      expect((await readStore(page)).getGameCalls).toHaveLength(readsBeforeBack + 1);
+    });
+  }
+});

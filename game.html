@@ -535,6 +535,13 @@
             showReportStatusRetry(gameLoadGeneration, currentUser?.uid || '');
         });
 
+        window.addEventListener('pageshow', (event) => {
+            if (!event.persisted) return;
+            reportPageRetired = false;
+            // Keep same-route drafts and leave live actions retired until verified.
+            handleReportRouteChange();
+        });
+
         function showReportLoadError(message, { retryId, retryLabel, current = () => true } = {}) {
             const error = document.getElementById('report-load-error');
             const detail = document.createElement('p');
@@ -745,7 +752,7 @@
 
             document.querySelector('#game-header .ap-team-banner')?.remove();
             ['team-nav-banner', 'game-visuals-section', 'game-log-filters', 'stats-header-row', 'stats-body', 'team-stats-body', 'team-insights-body',
-                'player-insights-body', 'published-diamond-ai-recap', 'game-log',
+                'player-insights-body', 'published-diamond-ai-recap', 'game-log', 'highlights-body',
                 'player-stats-status', 'opponent-stats-header-row', 'opponent-stats-body', 'game-summary',
                 'playing-time-meta', 'playing-time-body', 'stats-editor-status',
                 'stats-editor-player-name', 'stats-editor-player-meta', 'stats-editor-fields',
@@ -756,6 +763,7 @@
             });
             document.getElementById('game-visuals-section')?.classList.add('hidden');
             document.getElementById('insights-section')?.classList.add('hidden');
+            document.getElementById('highlights-section')?.classList.add('hidden');
             document.getElementById('playing-time-insights')?.classList.add('hidden');
             const playingTimeContent = document.getElementById('playing-time-content');
             if (playingTimeContent) playingTimeContent.style.maxHeight = '0px';
