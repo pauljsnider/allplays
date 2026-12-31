@@ -632,7 +632,7 @@ describe('Classic playing-time evidence across reads', () => {
             replaced: [...prefix, event('40', type, 5000, final)],
             retimestamped: [...prefix, event(changedId, type, 5000, final, anchor - 1)]
           }[change];
-          const on = change === 'missing' ? partitions[count - 2] ?? initial : final;
+          const on = change === 'missing' ? (partitions[count - 2] ?? initial) : final;
           const result = read(5000, on, [...paused, ...rows, resume], running).result;
           if (change === 'intact') {
             expect(result, scenario).toEqual(ordered);
@@ -985,6 +985,112 @@ describe('Classic playing-time evidence across reads', () => {
     expect(read(7000, rows.length ? ['q'] : ['p', 'q'], [...start, ...rows]).result).toMatchObject({
       time: { p: { status: 'unknown' } }
     });
+  });
+
+  const confirmedBatchCases = ['lineup', 'substitution', 'sub'].flatMap((type) =>
+    [2000, 3500, 5000].flatMap((benchAt) =>
+      [1, 2, 5].flatMap((repeats) =>
+        [false, true].flatMap((refresh) =>
+          ['intact', 'removed', 'moved', 'replaced', 'retimestamped'].map((change) => ({ type, benchAt, repeats, refresh, change }))
+        )
+      )
+    )
+  );
+
+  it.each(confirmedBatchCases)(
+    'replays confirmed $type at $benchAt ($change, $repeats repeats, refresh=$refresh)',
+    ({ type, benchAt, repeats, refresh, change }) => {
+      const read = sequence();
+      const bench = event('3', type, benchAt, ['q']);
+      const back = event('4', type, 8000, ['p']);
+      const ordered = [...start, bench, back];
+      const fresh = (ms: number) => sequence()(0, ['p'], ordered, runningAt(ms)).result;
+      expect(read(0, ['p', 'q'], start, runningAt(100)).result).toMatchObject({
+        time: { p: value(100, '00:00'), q: value(100, '00:00') }
+      });
+      for (let n = 0; n < repeats; n++) {
+        expect(read(0, ['p'], ordered, runningAt(9000 + n)).result).toEqual(fresh(9000 + n));
+      }
+      if (refresh) {
+        expect(
+          read(0, ['p'], ordered, (input) => {
+            runningAt(9500)(input);
+            input.history.current = false;
+          }).result
+        ).toEqual({ status: 'uncertain' });
+      }
+
+      const changed = {
+        intact: [bench],
+        removed: [],
+        moved: [event('3', type, benchAt + 1000, ['q'])],
+        replaced: [event('5', type, benchAt, ['q'], now - 9997)],
+        retimestamped: [event('3', type, benchAt, ['q'], now - 9996.5)]
+      }[change]!;
+      const later = [...start, ...changed, back].reverse();
+      for (const ms of [10000, 10200]) {
+        const result = read(0, ['p'], later, runningAt(ms)).result;
+        if (change === 'intact') expect(result).toEqual(fresh(ms));
+        else {
+          expect(result).toMatchObject({
+            status: 'confirmed',
+            selection: { onCourt: ['p'], bench: ['q'] },
+            time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+          });
+        }
+      }
+      expect(read(0, ['p'], ordered, runningAt(10300)).result).toEqual(fresh(10300));
+      expect(fresh(10300)).toMatchObject({ time: { p: { status: 'recorded', ms: benchAt + 2300 }, q: value(8000, '00:08') } });
+    }
+  );
+
+  it.each(['clock_start', 'clock_pause'] as const)('withholds time when a confirmed %s disappears', (type) => {
+    const read = sequence();
+    const rows = [...start, event('3', 'clock_pause', 2000), event('4', 'sub', 2000, ['q'])];
+    const inspect = (events: LineupDocument[]) => read(4000, ['q'], events).result;
+    const expected = { time: { p: value(2000, '00:02'), q: value(4000, '00:04') } };
+    expect(inspect(rows)).toMatchObject(expected);
+    expect(inspect(rows.filter(({ data }) => data!.type !== type))).toMatchObject({
+      status: 'confirmed',
+      time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+    });
+    expect(inspect(rows)).toMatchObject(expected);
+  });
+
+  it('accepts late additions and retains them across successive changed batches', () => {
+    const read = sequence();
+    const back = event('5', 'sub', 8000, ['p']);
+    const bench = event('3', 'sub', 2000, ['q']);
+    const reentry = event('4', 'sub', 4000, ['p', 'q']);
+    const ordered = [...start, bench, reentry, back];
+    expect(read(9000, ['p'], [...start, back]).result).toMatchObject({ time: { p: value(9000, '00:09') } });
+    expect(read(9500, ['p'], ordered).result).toEqual(sequence()(9500, ['p'], ordered).result);
+    for (const rows of [
+      [...start, reentry, back],
+      [...start, bench, back],
+      [...start, event('3', 'sub', 2000, []), reentry, back]
+    ]) {
+      expect(read(10000, ['p'], rows).result).toMatchObject({
+        status: 'confirmed',
+        time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+      });
+    }
+    expect(read(10300, ['p'], ordered).result).toMatchObject({
+      time: { p: value(8300, '00:08'), q: value(8000, '00:08') }
+    });
+  });
+
+  it('does not require confirmed rows from a previous reset attempt', () => {
+    const read = sequence();
+    const rows = [...start, event('3', 'sub', 2000, ['q'])];
+    expect(read(4000, ['q'], rows).result).toMatchObject({ time: { p: value(2000, '00:02') } });
+    const resetAt = now - 5000;
+    const restarted = [event('1', 'clock_start', 0, undefined, resetAt + 1), event('2', 'lineup', 0, ['q'], resetAt + 2)];
+    expect(
+      read(1000, ['q'], restarted, (input) => {
+        Object.assign(input.game.data!, { liveResetAt: resetAt, liveClockUpdatedAt: resetAt + 1 });
+      }).result
+    ).toMatchObject({ time: { p: value(0, '00:00'), q: value(1000, '00:01') } });
   });
 
   it('does not excuse a document-only Bench observation as a delayed acknowledgment', () => {

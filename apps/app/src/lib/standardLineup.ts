@@ -275,7 +275,8 @@ type Observation = {
   documentFirst?: Sample;
 };
 type EvidenceScope = { key: string; revision: ConfigRevision; attempt?: string; roster?: string };
-type ReplayEvidence = { agreed?: Sample; observations: Observation[] };
+type ReplayRow = { at: bigint; ms: number; type: string; on?: string[]; description?: string };
+type ReplayEvidence = { agreed?: Sample; confirmedRows?: ReadonlyMap<string, ReplayRow>; observations: Observation[] };
 
 export class LineupEvidence {
   #scope: EvidenceScope;
@@ -338,6 +339,24 @@ const sameSample = (a: Sample, b: Sample) => a.id === b.id && a.at === b.at && a
 const sameOptionalSample = (a: Sample | undefined, b: Sample | undefined) => (a && b ? sameSample(a, b) : a === b);
 const sameBatch = (a: Sample[] | undefined, b: Sample[] | undefined) =>
   a && b ? a.length === b.length && a.every((sample, index) => sameSample(sample, b[index])) : a === b;
+
+// Only compare replay inputs. Unrelated event payload changes do not affect stints.
+function containsConfirmedRows(previous: ReadonlyMap<string, ReplayRow> | undefined, current: ReadonlyMap<string, ReplayRow>) {
+  if (!previous) return true;
+  for (const [id, before] of previous) {
+    const row = current.get(id);
+    if (
+      !row ||
+      row.at !== before.at ||
+      row.ms !== before.ms ||
+      row.type !== before.type ||
+      row.description !== before.description ||
+      (row.on && before.on ? !sameSet(row.on, before.on) : row.on !== before.on)
+    )
+      return false;
+  }
+  return true;
+}
 
 type PauseBoundary = { at: bigint; resumedAt?: bigint };
 
@@ -576,7 +595,8 @@ export function readStandardLineup(input: StandardLineupInput): {
     )
       observations.push({ ms, on: [...selection.onCourt], runningFrom, ...split });
   };
-  const makeEvidence = (agreed = previous?.agreed) => new LineupEvidence(evidenceScope, { agreed, observations });
+  const makeEvidence = (agreed = previous?.agreed, confirmedRows = previous?.confirmedRows) =>
+    new LineupEvidence(evidenceScope, { agreed, confirmedRows, observations });
   const documentFirstAfter = (tail: Sample | undefined) => {
     if (!clock?.running || !tail || sameSet(tail.on, selection.onCourt)) return;
     const last = lastOf(observations);
@@ -604,6 +624,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   }
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
   const samples: Sample[] = [];
+  const replayRows = new Map<string, ReplayRow>();
   let damaged = false;
   const pauses = new Map<number, PauseBoundary>();
   const clockEvents: { at: bigint; ms: number; paused: boolean }[] = [];
@@ -622,7 +643,10 @@ export function readStandardLineup(input: StandardLineupInput): {
       continue;
     }
     lastMs = ms;
-    if (!lineupRow) clockEvents.push({ at, ms, paused: data.type === 'clock_pause' });
+    if (!lineupRow) {
+      replayRows.set(id, { at, ms, type: String(data.type) });
+      clockEvents.push({ at, ms, paused: data.type === 'clock_pause' });
+    }
     if (data.type === 'clock_start') {
       const pause = pauses.get(ms);
       if (pause && pause.resumedAt === undefined) pause.resumedAt = at;
@@ -635,9 +659,9 @@ export function readStandardLineup(input: StandardLineupInput): {
     if (!lineupRow) continue;
     // Classic republishes on reopen. Track Live republishes after Start, sampling
     // the running clock after saving the lineup; only the first lineup can be that snapshot.
-    const broadcastSnapshot =
-      data.type === 'lineup' &&
-      (data.description === 'Lineup set' || (trackLiveStartSnapshotPending && data.description === 'Lineup updated'));
+    const description =
+      data.type === 'lineup' && (data.description === 'Lineup set' || data.description === 'Lineup updated') ? data.description : undefined;
+    const broadcastSnapshot = description === 'Lineup set' || (trackLiveStartSnapshotPending && description === 'Lineup updated');
     trackLiveStartSnapshotPending = false;
     if (!on) {
       damaged = true;
@@ -645,14 +669,19 @@ export function readStandardLineup(input: StandardLineupInput): {
     }
     const last = lastOf(samples);
     if (last && last.ms !== ms && sameSet(last.on, on) && !broadcastSnapshot) damaged = true;
+    replayRows.set(id, { at, ms, type: String(data.type), on, description });
     samples.push({ id, at, ms, on });
     for (const player of players) setFieldStatus(state, player.id, on.includes(player.id) ? 'onField' : 'bench', ms);
   }
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
   const agreed = previous?.agreed;
+  // An unchanged tail does not prove the previously reconciled stints survived.
+  // Allow late additions, but never certify a rewrite of already confirmed rows.
+  const missingWitness = !containsConfirmedRows(previous?.confirmedRows, replayRows);
+  const canWitnessSplit = !damaged && !missingWitness && conflict;
   let eventFirst: Sample[] | undefined;
-  if (clock && !damaged && conflict) {
+  if (clock && canWitnessSplit) {
     // Look back through the delivered batch, but never before a lineup the
     // document already acknowledged. Replay still has to match earlier reads.
     for (let i = samples.length - 2; i >= 0; i--) {
@@ -663,10 +692,9 @@ export function readStandardLineup(input: StandardLineupInput): {
       break;
     }
   }
-  observe({ eventFirst, documentFirst: !damaged && conflict && !eventFirst ? documentFirstAfter(tail) : undefined });
-  const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
-  const gap = missingAnchor || !replayMatches(boundExtrapolatedClocks(observations, pauses, clockEvents), samples);
-  const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed);
+  observe({ eventFirst, documentFirst: canWitnessSplit && !eventFirst ? documentFirstAfter(tail) : undefined });
+  const gap = missingWitness || !replayMatches(boundExtrapolatedClocks(observations, pauses, clockEvents), samples);
+  const evidence = !damaged && !gap && !conflict && clock ? makeEvidence(tail, replayRows) : makeEvidence();
   if (!clock || conflict) return { result: uncertain, evidence };
 
   const { anchor: _anchor, ...publicClock } = clock;
