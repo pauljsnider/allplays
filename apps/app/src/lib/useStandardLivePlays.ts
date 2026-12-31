@@ -66,8 +66,7 @@ export function useStandardLivePlays() {
     let pending = true;
     let revision = 0;
     let admitted = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const fail = () => {
+    function fail() {
       if (!pending || !current()) return;
       pending = false;
       clearTimeout(timer);
@@ -78,9 +77,9 @@ export function useStandardLivePlays() {
       samples.publish({ attempt, state: { scope, kind: 'unavailable', revision: 0 }, lost: false });
       notify?.();
       handle?.close();
-    };
+    }
     const deadline = Date.now() + 10_000;
-    timer = setTimeout(fail, 10_000);
+    const timer = setTimeout(fail, 10_000);
     samples.publish({ attempt, lost: false });
     const check = () => {
       if (active.current !== attempt || attempt.retired || current()) return;
