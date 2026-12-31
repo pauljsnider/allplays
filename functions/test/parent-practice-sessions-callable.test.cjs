@@ -297,7 +297,9 @@ test('legacy access needs an exact indexed, active and uncontradicted roster rel
     assert.deepEqual(queries, []);
   }
   for (const parentOf of [[alias, link()], [link(), alias], [link(), { ...alias, childId: 'other' }]]) {
-    const { call, verifications } = setup({}, { ...aliasProfile, parentOf }, liveRoster());
+    const { call, verifications } = setup({}, { ...aliasProfile, parentOf }, {
+      ...liveRoster(), [privatePath]: { parents: [{ userId: 'different-parent', uid: 'parent', status: 'revoked' }] }
+    });
     assert.equal((await call(exact, context())).teamId, teamId);
     assert.deepEqual(verifications.map(({ paths }) => paths),
       Array(2).fill(['users/parent', teamPath, playerPath, privatePath]));
@@ -361,26 +363,34 @@ test('held legacy success requires the same independently verified child after s
     [{ ...list, cursor: cursor('millis') }, 'candidates', []],
     [exact, 'exact', [row()]], [{ ...exact, eventId: 'missing' }, 'exact', []]]) {
     for (const [index, change] of changes.entries()) {
-      const started = Promise.withResolvers(), held = Promise.withResolvers();
-      const steps = { [stage]: () => { started.resolve(); return held.promise; },
-        anchor: () => [row()], hydrate: () => [row()] };
-      const fixture = setup(steps, aliasProfile, liveRoster());
-      const auth = context();
-      const old = fixture.call(input, auth);
-      await started.promise;
-      auth.auth.uid = 'second';
-      change(fixture);
-      const normalizes = index === changes.length - 1;
-      const checked = normalizes ? old : rejects(old, 'permission-denied');
-      delete steps[stage];
-      if (index % 2 === 0) held.resolve(docs);
-      assert.equal((await fixture.call(exact, auth)).teamId, teamId);
-      if (index % 2 === 1) held.resolve(docs);
-      await checked;
-      fixture.profiles.parent = aliasProfile;
-      delete fixture.roster[privatePath];
-      Object.assign(fixture.roster, liveRoster());
-      assert.equal((await fixture.call(exact, context())).teamId, teamId);
+      for (const fail of [false, true]) {
+        const started = Promise.withResolvers(), held = Promise.withResolvers();
+        const steps = { [stage]: () => { started.resolve(); return held.promise; },
+          anchor: () => [row()], hydrate: () => [row()] };
+        const fixture = setup(steps, aliasProfile, liveRoster());
+        const auth = context();
+        const old = fixture.call(input, auth);
+        await started.promise;
+        auth.auth.uid = 'second';
+        change(fixture);
+        const normalizes = index === changes.length - 1;
+        const checked = !fail && normalizes ? old : rejects(old, fail ? 'unavailable' : 'permission-denied');
+        const release = () => fail ? held.reject(new Error('interrupted page')) : held.resolve(docs);
+        delete steps[stage];
+        if (index % 2 === 0) { release(); await checked; }
+        const changedProfile = fixture.profiles.parent;
+        const retry = fixture.call(exact, context());
+        const hasCanonicalAccess = changedProfile &&
+          (changedProfile.parentOf === undefined || changedProfile.parentOf[0]?.playerId);
+        if (hasCanonicalAccess) assert.equal((await retry).teamId, teamId);
+        else await rejects(retry, 'permission-denied');
+        assert.equal((await fixture.call(exact, auth)).teamId, teamId);
+        if (index % 2 === 1) { release(); await checked; }
+        fixture.profiles.parent = aliasProfile;
+        delete fixture.roster[privatePath];
+        Object.assign(fixture.roster, liveRoster());
+        assert.equal((await fixture.call(exact, context())).teamId, teamId);
+      }
     }
   }
 });

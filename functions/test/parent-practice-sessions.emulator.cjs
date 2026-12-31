@@ -392,12 +392,12 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     const player = await create(team.path + '/players/player-b', { active: true });
     const privateProfile = await create(player.path + '/private/profile',
       { parents: [{ uid: second, status: 'accepted' }] });
-    const profiles = await Promise.all([
-      seedProfile(first, profile),
-      seedProfile(second, legacy),
-      seedProfile(unrelated, { parentTeamIds: [other], parentOf: [{ teamId: other, playerId: 'player-d' }] }),
-      seedProfile(inconsistent, { ...profile, parentOf: [{ teamId, childId: 'player-e' }] })
-    ]);
+    const profiles = [
+      await seedProfile(first, profile),
+      await seedProfile(second, legacy),
+      await seedProfile(unrelated, { parentTeamIds: [other], parentOf: [{ teamId: other, playerId: 'player-d' }] }),
+      await seedProfile(inconsistent, { ...profile, parentOf: [{ teamId, childId: 'player-e' }] })
+    ];
     const base = makePracticeData();
     const onePresent = { rosterSize: '09 seats', players: [{ status: 'present', note: '   ' }] };
     const rows = [

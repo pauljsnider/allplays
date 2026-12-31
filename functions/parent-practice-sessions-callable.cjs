@@ -96,7 +96,8 @@ function confirmsParent(player, privateProfile, uid) {
     for (const contact of source.parents) {
       if (!isPlainMap(contact)) continue;
       const uids = contactUidFields.map(field => contact[field]).filter(Boolean);
-      if (!uids.includes(uid)) continue;
+      // A shadowed UID can't identify the subject of a legacy contact.
+      if (uids[0] !== uid) continue;
       if (contact.status === 'removed' || contact.status === 'revoked' ||
           contact.revoked === true || contact.removedAt != null || contact.revokedAt != null) return false;
       if (uids.every(id => id === uid) &&
