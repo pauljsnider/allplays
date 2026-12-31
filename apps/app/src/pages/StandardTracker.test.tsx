@@ -5,14 +5,16 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStandardTrackerSessionKey } from '../lib/standardTrackerSession';
 import { setLivePlaysAppUid } from '../lib/livePlaysScope';
+import type { openStandardLivePlays } from '../lib/adapters/legacyLivePlaysHost';
 import type { AuthState } from '../lib/types';
 
-const preview = vi.hoisted(() => ({ enabled: false, open: vi.fn() }));
+const preview = vi.hoisted(() => ({ enabled: false, open: vi.fn(), project: vi.fn() }));
 vi.mock('../lib/standardLivePlaysFlag', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/standardLivePlaysFlag')>()),
   get STANDARD_LIVE_PLAYS_ENABLED() { return preview.enabled; }
 }));
 vi.mock('../lib/adapters/legacyLivePlaysHost', () => ({ openStandardLivePlays: preview.open }));
+vi.mock('../lib/adapters/liveVolleyballView', () => ({ projectVolleyballView: preview.project }));
 
 const scheduleServiceMocks = vi.hoisted(() => ({
   loadHomeScoringPlayers: vi.fn(),
@@ -20,7 +22,10 @@ const scheduleServiceMocks = vi.hoisted(() => ({
   loadOpponentStatsForGame: vi.fn(),
   loadParentScheduleEventDetail: vi.fn(),
   loadScorekeeperStatTrackerConfigsForApp: vi.fn(),
-  adjustGameScore: vi.fn()
+  adjustGameScore: vi.fn(),
+  resolveLiveGameClockSnapshot: (game: { liveClockMs: number; liveClockRunning: boolean; liveClockUpdatedAt: Date }) => ({
+    effectiveClockMs: game.liveClockMs + (game.liveClockRunning ? Date.now() - game.liveClockUpdatedAt.getTime() : 0)
+  })
 }));
 
 const statTrackingMocks = vi.hoisted(() => {
@@ -271,6 +276,69 @@ describe('StandardTracker', () => {
       ([key, value]) => key !== '__allplays_storage_test__' || value !== '1'
     )).toEqual([]);
     expect(countStatEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it('ticks only an admitted running preview clock between reader deliveries', async () => {
+    type ClockSample = {
+      game: { liveClockRunning: { kind: 'value'; value: boolean } };
+      clock: { liveClockMs: number; liveClockRunning: boolean; liveClockUpdatedAt: Date };
+      expiresAt: number;
+    };
+    preview.project.mockImplementation(({ clock }: ClockSample, resolveClock) => ({
+      home: 0, away: 0, yourTeam: 'Home', set: 'Set 1', serve: 'Home', plays: [],
+      elapsed: resolveClock(clock).effectiveClockMs
+    }));
+    try {
+      preview.enabled = true;
+      setLivePlaysAppUid(auth.user!.uid);
+      scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+        events: [buildEvent({ livePlaysSportHint: 'volleyball', livePlaysManagerHint: true })]
+      });
+      let deliver!: (running: boolean, elapsed: number, expiresAt?: number) => void;
+      let revision = 0;
+      preview.open.mockImplementation(({ scope, emit }: Parameters<typeof openStandardLivePlays>[0]) => {
+        deliver = (running, elapsed, expiresAt = Infinity) => {
+          const evidence: ClockSample = {
+            game: { liveClockRunning: { kind: 'value', value: running } },
+            clock: { liveClockMs: elapsed, liveClockRunning: running, liveClockUpdatedAt: new Date() },
+            expiresAt
+          };
+          // Substitute a confirmed projection input at the reader boundary.
+          emit({ scope, kind: 'evidence', revision: ++revision,
+            evidence: evidence as unknown as Extract<Parameters<typeof emit>[0], { kind: 'evidence' }>['evidence'] });
+        };
+        deliver(true, 31_000);
+        return { close: vi.fn(), reload: vi.fn() };
+      });
+
+      renderTracker();
+      const launch = await screen.findByRole('button', { name: 'Live plays' });
+      vi.useFakeTimers();
+      await act(async () => {
+        fireEvent.click(launch);
+        await vi.dynamicImportSettled();
+      });
+      expect(screen.getByText(/00:31/)).toBeVisible();
+      act(() => vi.advanceTimersByTime(2_000));
+      expect(screen.getByText(/00:33/)).toBeVisible();
+      expect(revision).toBe(1);
+
+      act(() => deliver(false, 33_000));
+      preview.project.mockClear();
+      act(() => vi.advanceTimersByTime(3_000));
+      expect(screen.getByText(/00:33/)).toBeVisible();
+      expect(preview.project).not.toHaveBeenCalled();
+
+      act(() => deliver(true, 33_000, Date.now() + 2_000));
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.getByText(/00:34/)).toBeVisible();
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.queryByText(/00:3[4-5]/)).not.toBeInTheDocument();
+      expect(screen.queryByText('Home 0 · Your team')).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   function configurePhotoFixtures() {
@@ -583,7 +651,10 @@ describe('StandardTracker', () => {
           deleteDoc,
           runTransaction: () => aggregate.promise,
           increment: vi.fn(),
-          adjustGameScore: vi.fn()
+          adjustGameScore: vi.fn(),
+  resolveLiveGameClockSnapshot: (game: { liveClockMs: number; liveClockRunning: boolean; liveClockUpdatedAt: Date }) => ({
+    effectiveClockMs: game.liveClockMs + (game.liveClockRunning ? Date.now() - game.liveClockUpdatedAt.getTime() : 0)
+  })
         }
       })
     );

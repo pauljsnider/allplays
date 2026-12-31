@@ -24,10 +24,11 @@ export function LivePlaysPanel({ view, unavailable, lost, reload, back }: Props)
           <>
             <p>Home {view.home}{view.yourTeam === 'Home' ? ' · Your team' : ''}</p>
             <p>Away {view.away}{view.yourTeam === 'Away' ? ' · Your team' : ''}</p>
-            <p>{view.set} · Serving: {view.serve}{elapsed !== null ? ` · ${elapsed}` : ''}</p>
+            <p>{view.set} · Serving: {view.serve}</p>
           </>
         ) : unavailable || lost ? 'Live situation unavailable.' : 'Loading live situation…'}
       </div>
+      {elapsed !== null ? <p>Elapsed: <span className="tabular-nums">{elapsed}</span></p> : null}
       {view ? (
         <div>
           <h3 className="font-bold">Recent plays</h3>

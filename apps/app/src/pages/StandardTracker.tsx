@@ -3,7 +3,7 @@ import { STANDARD_LIVE_PLAYS_ENABLED } from '../lib/standardLivePlaysFlag';
 import { isLivePlaysCandidate } from '../lib/adapters/livePlaysEligibility';
 import { projectVolleyballView } from '../lib/adapters/liveVolleyballView';
 import { LivePlaysPanel } from '../components/LivePlaysPanel';
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ChevronLeft, RotateCcw, User } from 'lucide-react';
 import {
@@ -374,9 +374,17 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const preview = STANDARD_LIVE_PLAYS_ENABLED && event?.livePlaysManagerHint === true &&
     !!config && isLivePlaysCandidate(event.livePlaysSportHint, config);
   const showing = preview && live.showing;
-  const liveView = showing && live.state?.kind === 'evidence'
-    ? projectVolleyballView(live.state.evidence, resolveLiveGameClockSnapshot)
-    : null;
+  const evidence = showing && live.state?.kind === 'evidence' ? live.state.evidence : null;
+  const [, tickLiveClock] = useReducer((tick: number) => tick + 1, 0);
+  const liveView = evidence ? projectVolleyballView(evidence, resolveLiveGameClockSnapshot) : null;
+  const running = evidence?.game.liveClockRunning;
+  const tickClock = liveView?.elapsed !== undefined && running?.kind === 'value' && running.value;
+  useLayoutEffect(() => {
+    if (!tickClock) return;
+    // Render from the saved clock anchor. The reader still owns expiry and invalidation.
+    const timer = setInterval(tickLiveClock, 1000);
+    return () => clearInterval(timer);
+  }, [tickClock]);
   const openLive = () => {
     const tracker = trackerRef.current;
     if (!preview || !tracker?.preview || tracker.config !== config || !auth.user || !config) return;
