@@ -240,6 +240,7 @@ vi.mock('./authService', () => ({
   },
   packetToken: async () => 'test',
   firebaseAuth: { app: { options: { projectId: 'allplays-test' } } },
+  getNativeAuthUserId: vi.fn(),
   getNativeAuthIdToken: vi.fn()
 }));
 vi.mock('./uxTiming', () => ({ startUxTimer: vi.fn(() => ({ end: vi.fn() })) }));
