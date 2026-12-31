@@ -1,3 +1,4 @@
+import { awaitScheduleRead, type ScheduleReadGuard } from './scheduleReadGuard';
 import { isLegacyTrackingEngine } from './trackingEngine';
 import { countUpcomingTeamScheduleEvents } from './teamUpcomingCount';
 import { readParentTeam, verifiedParentDocument } from './adapters/parentAccessDb';
@@ -1873,14 +1874,29 @@ async function mapWithConcurrency<T, R>(
   return results;
 }
 
-async function withCalendarImportSlot<T>(work: () => Promise<T>): Promise<T> {
+export async function withCalendarImportSlot<T>(work: () => Promise<T>, guard?: ScheduleReadGuard): Promise<T> {
+  guard?.assertCurrent();
   if (activeCalendarImports >= calendarImportConcurrency) {
-    await new Promise<void>((resolve) => calendarImportWaiters.push(resolve));
+    await new Promise<void>((resolve, reject) => {
+      const grant = () => {
+        guard?.signal.removeEventListener('abort', cancel);
+        resolve();
+      };
+      const cancel = () => {
+        const index = calendarImportWaiters.indexOf(grant);
+        if (index < 0) return;
+        calendarImportWaiters.splice(index, 1);
+        reject(guard?.signal.reason);
+      };
+      calendarImportWaiters.push(grant);
+      guard?.signal.addEventListener('abort', cancel, { once: true });
+      if (guard?.signal.aborted) cancel();
+    });
   } else {
     activeCalendarImports += 1;
   }
   try {
-    return await work();
+    return await (guard ? awaitScheduleRead(guard, work) : work());
   } finally {
     const next = calendarImportWaiters.shift();
     if (next) next();
