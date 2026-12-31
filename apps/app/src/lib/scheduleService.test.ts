@@ -10278,3 +10278,204 @@ it('matches the Classic complete-snapshot clock on a Hub clock payload', async (
   const { persistedClockMs, effectiveClockMs, period, running } = resolveLiveGameClockSnapshot(clock, new Date(now));
   expect(result).toMatchObject({ status: 'confirmed', clock: { persistedClockMs, effectiveClockMs, period, running } });
 });
+
+describe('tracker display options are not exact evidence', () => {
+  const user = { uid: 'u', displayName: '', email: '', roles: [] };
+  const event = { teamId: 't', type: 'game' as const, isDbGame: true, isCancelled: false, canUpdateScore: true };
+  const definition = { id: 'effort', label: 'WR', visibility: 'private', formula: 'PTS/2', type: 'derived' };
+  const assigned = { name: 'Z', columns: ['PTS', 'WR'], statDefinitions: [definition] };
+  const first = Array.from({ length: 100 }, (_, i) => ({ id: 'a' + i, name: 'A' + i }));
+  const path = 'teams/t/statTrackerConfigs';
+  const sdkSource = readFileSync(resolve(testDir, '../../../../js/db.js'), 'utf8');
+  const body = sdkSource.slice(sdkSource.indexOf('async function getConfigs('), sdkSource.indexOf('export async function createConfig('));
+  const score = async (patch = {}) =>
+    (await import('./scheduleService')).loadScorekeeperStatTrackerConfigsForApp('t', user, { ...event, ...patch });
+  const staff = async () => (await import('./scheduleService')).loadScheduleStatTrackerConfigsForApp('t', user);
+
+  beforeEach(async () => {
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    vi.mocked(getConfigs).mockReset();
+    vi.mocked(getTeam).mockResolvedValue({ id: 't', ownerId: 'u' });
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('synthetic');
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(Error('offline')));
+  });
+  afterEach(async () => {
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    vi.mocked(getConfigs).mockReset().mockResolvedValue([]);
+    vi.mocked(getTeam).mockReset();
+    vi.mocked(getNativeAuthIdToken).mockReset();
+    vi.unstubAllGlobals();
+    capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+  });
+
+  it('rejects nonstaff and ineligible events before listing', async () => {
+    const { getConfigs } = await import('./adapters/legacyScheduleDb');
+    const service = await import('./scheduleService');
+    vi.mocked(getTeam).mockResolvedValue({ id: 't', ownerId: 'other' });
+    await expect(staff()).rejects.toThrow(/permission/);
+    await expect(service.loadScheduleStatTrackerConfigsForApp('t', null)).rejects.toThrow(/sign in/);
+    await expect(service.loadScorekeeperStatTrackerConfigsForApp('t', null, event)).rejects.toThrow(/sign in/);
+    for (const patch of [
+      { teamId: 'other' },
+      { isCancelled: true },
+      { isDbGame: false },
+      { type: 'practice' },
+      { canUpdateScore: false }
+    ]) {
+      await expect(score(patch)).rejects.toThrow(/permission/);
+    }
+    expect(getConfigs).not.toHaveBeenCalled();
+  });
+
+  for (const native of [false, true])
+    it('keeps actual mapping and paging for both roles, native=' + native, async () => {
+      const { getConfigs } = await import('./adapters/legacyScheduleDb');
+      const { normalizeStatTrackerConfig } = await import('./adapters/legacyStatConfig');
+      const { buildStandardTrackerColumns } = await import('./standardTrackerViewModel');
+      const { canDisplayPlayerStatRoute, checkPlayerStatFreshness } = await import('./adapters/legacyPlayerStatVisibility');
+      const docs = [
+        ...first.map(({ id, name }, i) => ({
+          id,
+          data: () => ({
+            name,
+            ...(i === 0 ? { columns: false, statDefinitions: 'bad' } : i === 1 ? { statDefinitions: [{ ...definition, scope: ' ' }] } : {})
+          })
+        })),
+        { id: 'z', data: () => assigned }
+      ];
+      const get = new Function(
+        'normalizeStatTrackerConfig',
+        'collection',
+        'orderBy',
+        'limitQuery',
+        'query',
+        'db',
+        'getDocs',
+        body + '; return getConfigs;'
+      )(
+        normalizeStatTrackerConfig,
+        (_: unknown, key: string) => key,
+        String,
+        Number,
+        (key: string, sort: string, limit: number) => ({ key, sort, limit }),
+        {},
+        async ({ limit }: { limit?: number }) => ({ docs: docs.slice(0, limit) })
+      );
+      const document = (id: string, name: string) => ({
+        name: 'projects/demo-test/databases/(default)/documents/' + path + '/' + id,
+        fields: { name: { stringValue: name } }
+      });
+      const last = document('z', 'Z');
+      const row = {
+        ...last,
+        fields: {
+          ...last.fields,
+          columns: { arrayValue: { values: assigned.columns.map((stringValue) => ({ stringValue })) } },
+          statDefinitions: {
+            arrayValue: {
+              values: [
+                { mapValue: { fields: Object.fromEntries(Object.entries(definition).map(([key, stringValue]) => [key, { stringValue }])) } }
+              ]
+            }
+          }
+        }
+      };
+      const page = first.map(({ id, name }, i) => {
+        const item = document(id, name);
+        if (i === 0) Object.assign(item.fields, { columns: { booleanValue: false }, statDefinitions: { stringValue: 'bad' } });
+        if (i === 1)
+          Object.assign(item.fields, {
+            statDefinitions: {
+              arrayValue: {
+                values: [
+                  {
+                    mapValue: {
+                      fields: {
+                        id: { stringValue: 'effort' },
+                        scope: { stringValue: ' ' },
+                        visibility: { stringValue: 'private' }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          });
+        return item;
+      });
+      let fail = false;
+      const request = vi.fn(async (input: string) => {
+        const next = new URL(input).searchParams.get('pageToken');
+        if (fail && next) throw Error('offline');
+        return { ok: true, json: async () => (next ? { documents: [row] } : { documents: page, nextPageToken: 'more' }) };
+      });
+      vi.stubGlobal('fetch', request);
+      if (native) {
+        capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+        vi.mocked(getConfigs).mockRejectedValue(Error('unavailable'));
+      } else vi.mocked(getConfigs).mockImplementation(get);
+
+      for (const loader of [staff, score]) {
+        const options = await loader();
+        expect(options).toHaveLength(!native && loader === staff ? 100 : 101);
+        expect(options.find((o) => o.id === 'a0')).toMatchObject({ columns: [], statDefinitions: [] });
+        expect(options.find((o) => o.id === 'a1')?.statDefinitions?.[0].scope).toBe(native ? '' : 'player');
+        expect(options.find((o) => o.id === 'a2')).toMatchObject({ columns: [], statDefinitions: [] });
+        if (!native && loader === staff) {
+          expect(options.some((o) => o.id === 'z')).toBe(false);
+          continue;
+        }
+        const option = options[100];
+        expect(option.id).toBe('z');
+        expect(option.statDefinitions?.map((d) => d.id)).toEqual(native ? ['effort'] : ['pts', 'wr', 'effort']);
+        expect(option.statDefinitions?.slice(-1)[0]).toEqual({
+          id: 'effort',
+          label: 'WR',
+          visibility: 'private',
+          acronym: native ? '' : 'WR',
+          scope: native ? '' : 'player'
+        });
+        const columns = buildStandardTrackerColumns(option);
+        expect(canDisplayPlayerStatRoute(option, columns, 'adapted')).toEqual({ ok: true });
+        expect(canDisplayPlayerStatRoute(option, columns, 'public')).toEqual({ ok: false });
+        const gamePath = 'teams/t/games/g';
+        const current = {
+          uid: 'u',
+          session: 's',
+          generation: 1,
+          teamId: 't',
+          gameId: 'g',
+          gamePath,
+          configPath: path + '/z',
+          configId: 'z',
+          config: assigned,
+          epoch: ''
+        };
+        expect(
+          await checkPlayerStatFreshness(current, {
+            current: () => current,
+            getLiveStatsEpoch: () => '',
+            readGame: async () => ({
+              path: gamePath,
+              id: 'g',
+              full: true,
+              exists: true,
+              source: 'server',
+              metadata: { hasPendingWrites: false, fromCache: false },
+              data: { statTrackerConfigId: 'z' }
+            }),
+            readConfig: async () => option
+          })
+        ).toBe('not-ready');
+      }
+      expect(request).toHaveBeenCalledTimes(native ? 4 : 0);
+      if (native) {
+        expect(request.mock.calls[1][0]).toContain(path + '?pageSize=100&orderBy=name&pageToken=more');
+        fail = true;
+      } else {
+        vi.mocked(getConfigs).mockRejectedValue(Error('denied'));
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(Error('offline')));
+      }
+      for (const loader of [staff, score]) expect(await loader()).toEqual([]);
+    });
+});

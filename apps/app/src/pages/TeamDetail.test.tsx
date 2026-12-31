@@ -3317,6 +3317,172 @@ describe('TeamDetail', () => {
     expect((await screen.findByText('Drill library')).closest('a')?.getAttribute('href')).toBe('/teams/team-1/drills');
   });
 
+  function renderSettings() {
+    const managed = {
+      ...model,
+      canManageTeam: true,
+      statTrackerConfigs: [
+        {
+          id: 'saved',
+          name: 'Rates',
+          columns: ['Rate', 'PTS'],
+          columnNames: ['Rate', 'PTS'],
+          statDefinitions: [
+            { id: 'rate', formula: 'PTS/3', label: 'New Rate', precision: 0 },
+            { id: 'hidden', scope: 'team' }
+          ],
+          assignedUpcomingGames: []
+        }
+      ]
+    };
+    teamDetailServiceMocks.loadParentTeamDetail.mockResolvedValue(managed);
+    render(
+      <MemoryRouter initialEntries={['/teams/team-1?tab=more']}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={auth} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    return managed;
+  }
+
+  it('keeps valid column actions and lets a corrected edit commit once even if refresh fails', async () => {
+    renderSettings();
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(screen.getByText('Column changes keep the original formula.')).toBeTruthy();
+    fireEvent.click(screen.getAllByText('Down')[0]);
+    const save = screen.getByRole('button', { name: 'Save config' });
+    const first = screen.getAllByLabelText('Label')[0];
+    fireEvent.change(first, { target: { value: 'Hidden' } });
+    save.focus();
+    fireEvent.click(save);
+    expect(screen.getByText('Check the stat configuration before saving.')).toBeTruthy();
+    expect(document.activeElement).toBe(save);
+    expect(teamDetailServiceMocks.updateStatTrackerConfigForApp).not.toHaveBeenCalled();
+    fireEvent.change(first, { target: { value: 'Points' } });
+    teamDetailServiceMocks.loadParentTeamDetail.mockRejectedValueOnce(Error('offline'));
+    fireEvent.click(save);
+    expect(await screen.findByText('Config saved. Reload to refresh the list.')).toBeTruthy();
+    expect(screen.queryByText('Save config')).toBeNull();
+    expect(screen.getByText('Rates')).toBeTruthy();
+    expect(teamDetailServiceMocks.updateStatTrackerConfigForApp).toHaveBeenCalledTimes(1);
+    expect(teamDetailServiceMocks.updateStatTrackerConfigForApp).toHaveBeenCalledWith('team-1', 'saved', auth.user, {
+      name: 'Rates',
+      baseType: 'Custom',
+      columns: ['Points', 'Rate'],
+      statDefinitions: [
+        expect.objectContaining({ id: 'pts' }),
+        expect.objectContaining({ formula: 'PTS/3', precision: 0 }),
+        expect.objectContaining({ id: 'hidden' })
+      ]
+    });
+  });
+
+  it.each(['list', 'staff'])('retires only the acknowledged form across a held %s read', async (step) => {
+    const managed = renderSettings();
+    const write = createDeferred<string>();
+    const read = createDeferred<any>();
+    fireEvent.click(await screen.findByRole('button', { name: 'Create config' }));
+    fireEvent.change(screen.getByLabelText('Preset library'), { target: { value: 'basketball' } });
+    fireEvent.click(screen.getByText('Apply preset'));
+    const submit = screen.getByRole('button', { name: 'Create config' });
+    const create = teamDetailServiceMocks.createStatTrackerConfigForApp;
+    create.mockRejectedValueOnce(Error('Disconnected')).mockReturnValueOnce(write.promise);
+    fireEvent.click(submit);
+    expect(await screen.findByText('Disconnected')).toBeTruthy();
+    const loader = step === 'list' ? teamDetailServiceMocks.loadParentTeamDetail : teamDetailServiceMocks.loadTeamStaffPermissions;
+    loader.mockReturnValueOnce(read.promise);
+    const before = loader.mock.calls.length;
+    fireEvent.click(submit);
+    fireEvent.click(submit);
+    expect(create).toHaveBeenCalledTimes(2);
+    await act(async () => write.resolve('new'));
+    await waitFor(() => expect(loader).toHaveBeenCalledTimes(before + 1));
+    expect(screen.queryByLabelText('Preset library')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    const input = screen.getAllByLabelText('Label')[0];
+    input.focus();
+    await act(async () => {
+      if (step === 'list') read.resolve({ ...managed, statTrackerConfigs: [] });
+      else read.reject(Error('offline'));
+    });
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByText('Rates')).toBeTruthy();
+    expect(screen.queryByText(/Stat config created|Reload to refresh/)).toBeNull();
+  });
+
+  it.each(['account', 'team', 'tab'])('keeps an older submission out of a replacement after changing %s', async (scope) => {
+    const create = teamDetailServiceMocks.createStatTrackerConfigForApp;
+    const old = createDeferred<string>();
+    const current = createDeferred<string>();
+    create.mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise);
+    const load = teamDetailServiceMocks.loadParentTeamDetail;
+    load.mockImplementation(async (id) => ({ ...model, team: { ...model.team, id }, canManageTeam: true }));
+    const path = '/teams/team-1?tab=more';
+    const next = scope === 'team' ? '/teams/team-2?tab=more' : path;
+    const viewFor = (session: AuthState) => (
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/teams/:teamId" element={<TeamDetail auth={session} />} />
+        </Routes>
+      </MemoryRouter>
+    );
+    const router = createMemoryRouter([{ path: '/teams/:teamId', element: <TeamDetail auth={auth} /> }], { initialEntries: [path] });
+    const view = render(scope === 'account' ? viewFor(auth) : <RouterProvider router={router} />);
+    async function submit() {
+      fireEvent.click(await screen.findByRole('button', { name: 'Create config' }, { timeout: 5000 }));
+      fireEvent.change(screen.getByLabelText('Preset library'), { target: { value: 'basketball' } });
+      fireEvent.click(screen.getByText('Apply preset'));
+      const button = screen.getByRole('button', { name: 'Create config' });
+      fireEvent.click(button);
+      return button as HTMLButtonElement;
+    }
+    await submit();
+    if (scope === 'account') {
+      view.rerender(viewFor({ ...auth, user: { ...auth.user!, uid: 'next' } }));
+    } else {
+      if (scope === 'tab') await act(async () => router.navigate('/teams/team-1'));
+      await act(async () => router.navigate(next));
+    }
+    const button = await submit();
+    const count = load.mock.calls.length;
+    if (scope === 'account') {
+      await act(async () => current.resolve('current'));
+      expect(await screen.findByText('Stat config created.')).toBeTruthy();
+      await act(async () => old.reject(Error('obsolete')));
+      expect(screen.queryByText('obsolete')).toBeNull();
+      expect(screen.getByText('Stat config created.')).toBeTruthy();
+    } else {
+      await act(async () => old.resolve('retired'));
+      expect(button.disabled).toBe(true);
+      expect(load).toHaveBeenCalledTimes(count);
+      await act(async () => current.resolve('current'));
+    }
+    expect(await screen.findByText('Stat config created.')).toBeTruthy();
+    expect(load).toHaveBeenLastCalledWith(scope === 'team' ? 'team-2' : 'team-1', expect.anything(), {
+      includeDeferredData: false,
+      savedConfigId: 'current'
+    });
+  });
+
+  it('keeps a committed create retired without an ID or after a staff failure', async () => {
+    renderSettings();
+    const create = teamDetailServiceMocks.createStatTrackerConfigForApp;
+    for (const id of ['', 'saved']) {
+      fireEvent.click(await screen.findByRole('button', { name: 'Create config' }));
+      fireEvent.change(screen.getByLabelText('Preset library'), { target: { value: 'basketball' } });
+      fireEvent.click(screen.getByText('Apply preset'));
+      create.mockResolvedValueOnce(id);
+      if (id) teamDetailServiceMocks.loadTeamStaffPermissions.mockRejectedValueOnce(Error('offline'));
+      const count = teamDetailServiceMocks.loadParentTeamDetail.mock.calls.length;
+      fireEvent.click(screen.getByRole('button', { name: 'Create config' }));
+      expect(await screen.findByText('Config saved. Reload to refresh the list.')).toBeTruthy();
+      expect(screen.queryByLabelText('Preset library')).toBeNull();
+      expect(teamDetailServiceMocks.loadParentTeamDetail).toHaveBeenCalledTimes(count + Number(Boolean(id)));
+    }
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it('lets staff create a stat config from a preset and edit an existing config in the app', async () => {
     const managedModel = {
       ...model,

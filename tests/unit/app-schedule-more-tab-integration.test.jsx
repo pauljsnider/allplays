@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
-import { fireEvent } from '@testing-library/react';
+import { fireEvent, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -631,6 +631,27 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         expect(container.textContent).toContain('Watch replay');
         expect(container.textContent).toContain('Match report');
         expect(container.textContent).not.toContain('Is Pat going?');
+    });
+
+    it('keeps the ordinary Edit lookup and preserves an assignment outside its name window until cleared', async () => {
+        scheduleMocks.loadParentScheduleEventDetail.mockResolvedValue({
+            events: [event({ isTeamStaff: true, isTeamAdmin: true, statTrackerConfigId: '0' })]
+        });
+        const { container } = await renderDetail('/schedule/team-1/game-1?childId=player-1&section=game');
+        await waitForText(container, 'Edit game');
+        await clickButton(container, 'Edit game');
+        const editor = within(container.querySelector('section[aria-label="Edit game schedule"]'));
+        await editor.findByRole('option', { name: 'Basketball' });
+        expect(scheduleMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user);
+        expect(editor.getByRole('option', { name: 'Assigned tracker config: 0' }).selected).toBe(true);
+        await testAct(async () => fireEvent.change(editor.getByLabelText('Location'), { target: { value: 'Fixture court' } }));
+        await clickButton(container, 'Save game');
+        expect(scheduleMocks.updateScheduledGameForApp).toHaveBeenLastCalledWith('team-1', 'game-1',
+            expect.objectContaining({ statTrackerConfigId: '0', location: 'Fixture court' }), auth.user);
+        await testAct(async () => fireEvent.change(editor.getByLabelText('Tracker config'), { target: { value: '' } }));
+        await clickButton(container, 'Save game');
+        expect(scheduleMocks.updateScheduledGameForApp).toHaveBeenLastCalledWith('team-1', 'game-1',
+            expect.objectContaining({ statTrackerConfigId: '' }), auth.user);
     });
 
     it('falls back to Availability when the route section is invalid', async () => {

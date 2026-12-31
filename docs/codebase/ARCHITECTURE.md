@@ -41,6 +41,11 @@ browser/native route
 6. The app reports redacted logs/telemetry and renders loading, error, empty, or
    success states.
 
+Athlete season options and server saves share exact parent-link and source-read
+checks; retained snapshots belong to the opened profile, not the team. Keep
+the direct editor writers until both new callables, the projection update,
+and the matching rules artifact are verified in the same deployment.
+
 React auth bootstrap is bounded. Parent Tools uses a separate, in-memory link
 check status to distinguish late enrichment from confirmed absence; the timeout
 offers recovery without unlocking a panel or blocking the signed-in shell.
@@ -162,7 +167,7 @@ Bracket slots are venue-based: resolve completed away games from team-first scor
 The internal practice reader drains Timestamp, text, then numeric dates, and an empty page with a cursor still advances. The text phase scans team document IDs rather than the date index, so long legacy strings are not lost; legacy pages hold one read-only snapshot, not a snapshot across requests.
 
 The dormant linked-Final schedule API in `js/db.js` pins both canonical game records in a server transaction. Its session-bound baseline is single-use for a write attempt; an unconfirmed attempt requires a fresh open, not a fallback or replay.
-The opt-in single-game tracker inventory requires fresh team and staff proof on both sides of a bounded ID-ordered read. The SDK count detects a shifted window from an unsettled deletion, but does not make the read transactional; the picker and assigned scorekeeper still use their existing paths.
+The app single-game picker scopes its verified tracker inventory to the active account, effective staff team, and current lookup attempt. The bounded ID-ordered read requires fresh staff proof; its SDK count detects a shifted window but is not transactional. Tournament and Edit keep the ordinary picker read, and assigned scorekeeping keeps its unbounded read.
 
 The dormant tracker launch verifier in `js/tracker-launch.js` requires both an exact-game manager grant and two matching server reads of the raw game/config setup, with bounded history checks. Web and app bind it to their existing SDK; a choice must be rechecked before dispatch or arrival because these reads are not one transaction.
 

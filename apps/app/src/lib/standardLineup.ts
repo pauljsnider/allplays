@@ -339,17 +339,39 @@ type PauseBoundary = { at: bigint; resumed: boolean };
 
 // A pause can arrive after a read extrapolated past it. Cap only the extrapolated
 // portion for replay; keep all observed partitions and never rewrite a stored clock.
-function boundExtrapolatedClocks(observations: Observation[], pauses: Map<number, PauseBoundary>) {
+function boundExtrapolatedClocks(
+  observations: Observation[],
+  pauses: Map<number, PauseBoundary>,
+  clockEvents: { at: bigint; ms: number; paused: boolean }[]
+) {
+  let nextRunning: { from: NonNullable<Observation['runningFrom']>; ms: number } | undefined;
+  let runningLimit: number | undefined;
   let stoppedAt: number | null = null;
   return observations
     .slice()
     .reverse()
     .map((observation) => {
       const { ms, runningFrom } = observation;
-      if (ms === null) return observation;
-      if (!runningFrom) {
-        stoppedAt = ms;
+      if (ms === null || !runningFrom) {
+        nextRunning = undefined;
+        runningLimit = undefined;
+        if (ms !== null) stoppedAt = ms;
         return observation;
+      }
+      if (!nextRunning || nextRunning.from.at !== runningFrom.at || nextRunning.from.ms !== runningFrom.ms) {
+        const next = nextRunning;
+        // Classic can publish a running anchor before its local timer starts.
+        // Trim only extrapolation across a newer running sample in the same run.
+        // Pause/restart has its own corroboration rules below.
+        runningLimit =
+          next &&
+          next.from.at > runningFrom.at &&
+          next.from.ms >= runningFrom.ms &&
+          !clockEvents.some(
+            (event) => event.at >= runningFrom.at && event.at <= next.from.at && (event.paused || event.ms > runningFrom.ms)
+          )
+            ? next.ms
+            : undefined;
       }
       const pause = stoppedAt === null ? undefined : pauses.get(stoppedAt);
       const limit = stoppedAt;
@@ -358,16 +380,22 @@ function boundExtrapolatedClocks(observations: Observation[], pauses: Map<number
       // not reads extrapolated from the resumed anchor itself.
       const prior = pauses.get(runningFrom.ms);
       if (prior?.resumed && prior.at < runningFrom.at) stoppedAt = runningFrom.ms;
-      if (limit === null || !pause || pause.at < runningFrom.at || runningFrom.ms > limit) return observation;
-      // The confirmed stop is an upper bound. In ordered history the first
-      // completed pause after this anchor ended its run, even across many missed documents.
-      for (const [end, boundary] of pauses) {
-        if (end >= limit) break;
-        if (boundary.resumed && boundary.at >= runningFrom.at && end >= runningFrom.ms) {
-          return end < ms ? { ...observation, ms: end } : observation;
+      let bounded = runningLimit === undefined ? ms : Math.min(ms, runningLimit);
+      if (limit !== null && pause && pause.at >= runningFrom.at && runningFrom.ms <= limit) {
+        // The confirmed stop is an upper bound. The first completed pause
+        // after this anchor ended its run, even across many missed documents.
+        let endOfRun = limit;
+        for (const [end, boundary] of pauses) {
+          if (end >= limit) break;
+          if (boundary.resumed && boundary.at >= runningFrom.at && end >= runningFrom.ms) {
+            endOfRun = end;
+            break;
+          }
         }
+        bounded = Math.min(bounded, endOfRun);
       }
-      return limit < ms ? { ...observation, ms: limit } : observation;
+      nextRunning = { from: runningFrom, ms: bounded };
+      return bounded < ms ? { ...observation, ms: bounded } : observation;
     })
     .reverse();
 }
@@ -376,10 +404,11 @@ function replayMatches(observations: Observation[], samples: Sample[]) {
   let index = 0;
   let earliest = 0;
   let latestObserved = 0;
+  let latestPersisted = 0;
   const sampleIndices = new Map(samples.map(({ id }, position) => [id, position]));
   let runEnd = 0;
   let runEndMs = 0;
-  for (const [position, { ms: observedMs, on, eventFirst, documentFirst, refreshTail }] of observations.entries()) {
+  for (const [position, { ms: observedMs, on, eventFirst, documentFirst, refreshTail, runningFrom }] of observations.entries()) {
     if (position === runEnd) {
       runEndMs = observedMs ?? 0;
       do {
@@ -389,8 +418,10 @@ function replayMatches(observations: Observation[], samples: Sample[]) {
       } while (runEnd < observations.length);
     }
     if (observedMs !== null) {
-      if (observedMs < latestObserved) return false;
+      const persisted = runningFrom?.ms ?? observedMs;
+      if (observedMs < latestObserved || persisted < latestPersisted || observedMs < persisted) return false;
       latestObserved = observedMs;
+      latestPersisted = persisted;
     }
     let ms = observedMs;
     if (eventFirst) {
@@ -554,6 +585,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   const samples: Sample[] = [];
   let damaged = false;
   const pauses = new Map<number, PauseBoundary>();
+  const clockEvents: { at: bigint; ms: number; paused: boolean }[] = [];
   let trackLiveStartSnapshotPending = false;
   let zeroStart = false;
   let lastMs = 0;
@@ -569,6 +601,7 @@ export function readStandardLineup(input: StandardLineupInput): {
       continue;
     }
     lastMs = ms;
+    if (!lineupRow) clockEvents.push({ at, ms, paused: data.type === 'clock_pause' });
     if (data.type === 'clock_start') {
       const pause = pauses.get(ms);
       if (pause) pause.resumed = true;
@@ -611,7 +644,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   }
   observe({ eventFirst, documentFirst: !damaged && conflict && !eventFirst ? documentFirstAfter(tail) : undefined });
   const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
-  const gap = missingAnchor || !replayMatches(boundExtrapolatedClocks(observations, pauses), samples);
+  const gap = missingAnchor || !replayMatches(boundExtrapolatedClocks(observations, pauses, clockEvents), samples);
   const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed);
   if (!clock || conflict) return { result: uncertain, evidence };
 

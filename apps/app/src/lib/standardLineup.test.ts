@@ -464,8 +464,14 @@ describe('Classic playing-time evidence across reads', () => {
     for (const scenario of ['same tick', 'delayed', 'missing first', 'missing middle', 'missing last']) {
       const read = sequence();
       const rows = [...start];
+      let anchor = now - 10000;
+      let baseline = 0;
+      const at = (clockMs: number) => (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockMs: baseline, liveClockRunning: true, liveClockUpdatedAt: anchor });
+        input.now = anchor + clockMs - baseline;
+      };
       const omitted = ['missing first', 'missing middle', 'missing last'].indexOf(scenario);
-      read(0, partitions[0], rows, runningAt(500));
+      read(0, partitions[0], rows, at(500));
       for (const [i, delivery] of deliveries.entries()) {
         const ms = 2000 + 2000 * i;
         const incoming = partitions[i + 1];
@@ -473,23 +479,30 @@ describe('Classic playing-time evidence across reads', () => {
         const row = event(String(i + 3), 'lineup', ms + delay, incoming);
         if (delivery === 'document first' || delivery === 'history refresh') {
           read(0, incoming, rows, (input) => {
-            runningAt(ms)(input);
+            at(ms)(input);
             input.history.complete = delivery !== 'history refresh';
           });
-          if (delivery === 'document first') read(0, incoming, rows, runningAt(ms + 50));
+          if (delivery === 'document first') read(0, incoming, rows, at(ms + 50));
         }
         if (i !== omitted) {
           rows.push(row);
-          if (delivery === 'event first') read(0, partitions[i], rows, runningAt(ms + 175));
+          if (delivery === 'event first') read(0, partitions[i], rows, at(ms + 175));
         }
-        const result = read(0, incoming, rows, runningAt(ms + 250)).result;
-        if (omitted >= 0 && omitted <= i) {
-          if (omitted < i) expect(result).toMatchObject({ time: { p: { status: 'unknown' }, q: { status: 'unknown' } } });
-          else expect(result).toEqual({ status: 'uncertain' });
-        } else {
-          const ordered = sequence()(0, incoming, rows, runningAt(ms + 250)).result;
-          expect(ordered).toMatchObject({ time: { p: { status: 'recorded' }, q: { status: 'recorded' } } });
-          expect(result).toEqual(ordered);
+        for (const clockMs of [ms + 250, ms + 200]) {
+          if (clockMs === ms + 200) {
+            // Same wall time, newer authoritative sample, 50 ms less than predicted.
+            anchor += ms + 250 - baseline;
+            baseline = clockMs;
+          }
+          const result = read(0, incoming, rows, at(clockMs)).result;
+          if (omitted >= 0 && omitted <= i) {
+            if (omitted < i) expect(result).toMatchObject({ time: { p: { status: 'unknown' }, q: { status: 'unknown' } } });
+            else expect(result).toEqual({ status: 'uncertain' });
+          } else {
+            const ordered = sequence()(0, incoming, [...rows].reverse(), at(clockMs)).result;
+            expect(ordered).toMatchObject({ time: { p: { status: 'recorded' }, q: { status: 'recorded' } } });
+            expect(result).toEqual(ordered);
+          }
         }
       }
     }
@@ -580,6 +593,36 @@ describe('Classic playing-time evidence across reads', () => {
       time: { p: value(3200, '00:03'), q: value(3000, '00:03') }
     });
   });
+
+  it('reconciles a newer running baseline after Classic publishes its startup anchor early', () => {
+    const read = sequence();
+    const running = (anchor: number) => (input: StandardLineupInput) => {
+      Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: anchor });
+    };
+    expect(read(0, ['p', 'q'], start, running(now - 5100)).result).toMatchObject({
+      time: { p: value(5100, '00:05') }
+    });
+    expect(read(5000, ['p', 'q'], start, running(now - 50)).result).toMatchObject({
+      time: { p: value(5050, '00:05'), q: value(5050, '00:05') }
+    });
+  });
+
+  it.each(['regressing stored clock', 'unchanged anchor', 'older anchor'])(
+    'does not treat a %s as a newer running correction',
+    (scenario) => {
+      const read = sequence();
+      const running = (anchor: number, elapsed: number) => (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: anchor });
+        input.now = anchor + elapsed;
+      };
+      const anchor = now - 5100;
+      const storedRegression = scenario === 'regressing stored clock';
+      read(storedRegression ? 5000 : 0, ['p', 'q'], start, running(anchor, storedRegression ? 100 : 5100));
+      const nextAnchor = storedRegression ? anchor + 100 : scenario === 'older anchor' ? anchor - 50 : anchor;
+      const result = read(storedRegression ? 4950 : 0, ['p', 'q'], start, running(nextAnchor, storedRegression ? 250 : 5050)).result;
+      expect(result).toMatchObject({ time: { p: { status: 'unknown' }, q: { status: 'unknown' } } });
+    }
+  );
 
   it.each(['together', 'history first', 'document first', 'missing sub'])(
     'bounds each running anchor at its own pause across repeated reconnects (%s)',

@@ -10,6 +10,7 @@ import {
   countTrackerRows,
   readTrackerDocument,
   readTrackerRows,
+  readTrackerNameWindow,
   waitForTrackerWrites,
   type FinalRecapPatch,
   getAssignmentClaims,
@@ -182,7 +183,7 @@ import type { FirestoreDecodedDocument, FirestoreDocument as NativeFirestoreDocu
 import {
   evidence as trackerEvidence, orderedTrackerId, trackerCredential, trackerData, trackerDirectStaff,
   trackerId, trackerInventoryLimit, trackerOption, trackerOptions, trackerRestPage, trackerRestRow, trackerTeam,
-  type TrackerInventory, type TrackerInventoryRequest
+  type TrackerInventory, type TrackerInventoryRequest, type TrackerInventoryRow
 } from './scheduleTrackerInventory';
 import type { AuthUser } from './types';
 import {
@@ -2461,26 +2462,30 @@ async function readScheduleStatTrackerConfigOptions(
     )
   ).catch(() => []);
   return (Array.isArray(configs) ? configs : [])
-    .map((config: any) => ({
-      id: compactString(config?.id),
-      name: compactString(config?.name) || compactString(config?.label) || compactString(config?.baseType) || 'Tracker config',
-      baseType: compactString(config?.baseType) || null,
-      isBasketball: config?.isBasketball === true || compactString(config?.baseType).toLowerCase() === 'basketball',
-      columns: (Array.isArray(config?.columns) ? config.columns : [])
-        .map((column: unknown) => compactString(column))
-        .filter(Boolean),
-      statDefinitions: (Array.isArray(config?.statDefinitions) ? config.statDefinitions : [])
-        .map((definition: any) => ({
-          id: compactString(definition?.id),
-          label: compactString(definition?.label),
-          acronym: compactString(definition?.acronym),
-          scope: compactString(definition?.scope),
-          visibility: compactString(definition?.visibility)
-        }))
-        .filter((definition: { id: string; label: string; acronym: string }) => definition.id || definition.label || definition.acronym)
-    }))
+    .map(scheduleTrackerOption)
     .filter((config) => config.id)
     .sort((first, second) => first.name.localeCompare(second.name));
+}
+
+function scheduleTrackerOption(config: any): ScheduleStatTrackerConfigOption {
+  return {
+    id: compactString(config?.id),
+    name: compactString(config?.name) || compactString(config?.label) || compactString(config?.baseType) || 'Tracker config',
+    baseType: compactString(config?.baseType) || null,
+    isBasketball: config?.isBasketball === true || compactString(config?.baseType).toLowerCase() === 'basketball',
+    columns: (Array.isArray(config?.columns) ? config.columns : [])
+      .map((column: unknown) => compactString(column))
+      .filter(Boolean),
+    statDefinitions: (Array.isArray(config?.statDefinitions) ? config.statDefinitions : [])
+      .map((definition: any) => ({
+        id: compactString(definition?.id),
+        label: compactString(definition?.label),
+        acronym: compactString(definition?.acronym),
+        scope: compactString(definition?.scope),
+        visibility: compactString(definition?.visibility)
+      }))
+      .filter((definition: { id: string; label: string; acronym: string }) => definition.id || definition.label || definition.acronym)
+  };
 }
 
 async function loadVerifiedTrackerInventory(teamId: string, uid: unknown, request: TrackerInventoryRequest): Promise<TrackerInventory> {
@@ -2510,13 +2515,13 @@ async function loadVerifiedTrackerInventory(teamId: string, uid: unknown, reques
       trackerEvidence(!admitted || (facts.email === admitted.email && facts.verified === admitted.verified));
       return { token, facts };
     };
-    const nativeRead = async (url: string) => {
+    const nativeRead = async (url: string, queryBody?: string) => {
       const send = async (force: boolean, before?: ReturnType<typeof trackerCredential>) => {
         const { token, facts } = await readNativeToken(force);
         trackerEvidence(!before || (facts.email === before.email && facts.verified === before.verified));
-        const headers = await op.step(() => getGuardedPrimaryAppCheckHeaders({ Authorization: 'Bearer ' + token }, url, op.check));
+        const headers = await op.step(() => getGuardedPrimaryAppCheckHeaders({ Authorization: 'Bearer ' + token, ...(queryBody ? { 'Content-Type': 'application/json' } : {}) }, url, op.check));
         const response = await op.step(() => fetch(url, {
-          method: 'GET', headers, cache: 'no-store', redirect: 'error', signal: op.signal
+          method: queryBody ? 'POST' : 'GET', body: queryBody, headers, cache: 'no-store', redirect: 'error', signal: op.signal
         }));
         trackerEvidence(!response.redirected && response.url === url);
         return { response, token, facts };
@@ -2561,44 +2566,94 @@ async function loadVerifiedTrackerInventory(teamId: string, uid: unknown, reques
     if (sdk) await op.step(waitForTrackerWrites, true);
     const sport = await confirmTrackerStaff();
     const limit = trackerInventoryLimit;
-    let result: TrackerInventory;
-    if (sdk) {
-      await op.step(waitForTrackerWrites, true);
-      const rows = await op.step(() => readTrackerRows(configPath, limit), true);
-      let lastId: string | undefined;
-      const options = rows.map(row => {
-        orderedTrackerId(lastId, row.id);
-        lastId = row.id;
-        return trackerOption(row, configPath);
-      });
-      result = trackerOptions(options, sport);
-      await op.step(waitForTrackerWrites, true);
-      // A local deletion can yield clean-looking metadata; at the cap, count
-      // only predecessors so a shifted-in replacement cannot hide that gap.
-      const last = result.capped ? rows[limit - 1].id : undefined;
-      const count = await op.step(() => countTrackerRows(configPath, limit, last), true);
-      trackerEvidence(count === (result.capped ? limit - 1 : rows.length));
-    } else {
-      let seen = 0, last: string | undefined;
-      const tokens = new Set<string>();
-      const rows = await listNativeFirestoreCollectionPages(encodePath(configPath), async relative => {
+    const readNativeWindow = () => {
+      let seen = 0;
+      return listNativeFirestoreCollectionPages<TrackerInventoryRow>(encodePath(configPath), async relative => {
         const url = new URL(baseUrl + relative);
         url.searchParams.set('pageSize', String(limit - seen));
         const { body } = await nativeRead(url.href);
         const { documents, nextPageToken } = trackerRestPage(body, limit - seen);
-        trackerEvidence(nextPageToken === undefined || !tokens.has(nextPageToken));
-        if (nextPageToken !== undefined) tokens.add(nextPageToken);
-        const page = documents.map(document => {
-          const row = trackerRestRow(document, root, configPath);
-          orderedTrackerId(last, row.id);
-          last = row.id;
-          return trackerOption(row, configPath);
-        });
+        const page = documents.map(document => trackerRestRow(document, root, configPath));
         seen += page.length;
         return { documents: page, nextPageToken };
       }, { pageSize: limit, maxDocuments: limit, stopAfterDocumentCount: limit, maxPages: limit });
-      result = trackerOptions(rows, sport);
+    };
+
+    let rows: TrackerInventoryRow[];
+    if (sdk) {
+      await op.step(waitForTrackerWrites, true);
+      rows = await op.step(() => readTrackerRows(configPath, limit), true);
+    } else {
+      rows = await readNativeWindow();
     }
+
+    let lastId: string | undefined;
+    for (const row of rows) {
+      orderedTrackerId(lastId, row.id);
+      trackerData(row, configPath + '/' + row.id, row.id);
+      lastId = row.id;
+    }
+    if (sdk) {
+      await op.step(waitForTrackerWrites, true);
+      // Count predecessors at the cap so a shifted-in row cannot hide a local deletion.
+      const last = rows.length === limit ? lastId : undefined;
+      const count = await op.step(() => countTrackerRows(configPath, limit, last), true);
+      trackerEvidence(count === (last === undefined ? rows.length : limit - 1));
+    }
+
+    let result: TrackerInventory | undefined;
+    try {
+      result = trackerOptions(rows.map(row => trackerOption(row, configPath)), sport);
+    } catch (error) {
+      // Only row-shape rejection permits the name-window fallback. Session,
+      // transport and query-evidence failures above still fail the lookup.
+      if (!request.includeNameWindow) throw error;
+    }
+
+    if (request.includeNameWindow && (!result || result.capped)) {
+      let namedRows: TrackerInventoryRow[];
+      if (sdk) {
+        await op.step(waitForTrackerWrites, true);
+        const window = await op.step(() => readTrackerNameWindow(configPath, limit), true);
+        namedRows = window.rows;
+        await op.step(waitForTrackerWrites, true);
+        trackerEvidence(await op.step(window.count, true) === Math.min(namedRows.length, limit - 1));
+      } else {
+        // A single ordered query avoids stitching a named window across REST pages.
+        const { body } = await nativeRead(baseUrl + '/' + encodePath(teamPath) + ':runQuery', JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'statTrackerConfigs' }],
+            orderBy: [{ field: { fieldPath: 'name' }, direction: 'ASCENDING' }],
+            limit
+          }
+        }));
+        trackerEvidence(Array.isArray(body) && body.length > 0 && body.length <= limit + 1);
+        namedRows = [];
+        for (const [index, entry] of body.entries()) {
+          trackerEvidence(entry && typeof entry.readTime === 'string' &&
+            Object.keys(entry).every(key => key === 'document' || key === 'readTime' || key === 'done') &&
+            (entry.done === undefined || (entry.done === true && index === body.length - 1)));
+          if (entry.document !== undefined) namedRows.push(trackerRestRow(entry.document, root, configPath));
+          else trackerEvidence(index === body.length - 1);
+        }
+        trackerEvidence(namedRows.length <= limit);
+      }
+      // This window preserves the ordinary picker's named choices but cannot
+      // establish that the team has no configs or that these are all of them.
+      trackerEvidence(namedRows.length || result);
+      const namedIds = new Set<string>();
+      const options = new Map(result?.options.map(option => [option.id, option]));
+      for (const row of namedRows) {
+        const data = trackerData(row, configPath + '/' + row.id, row.id);
+        trackerEvidence(Object.prototype.hasOwnProperty.call(data, 'name') && !namedIds.has(row.id));
+        namedIds.add(row.id);
+        const { id, name, baseType, columns } = scheduleTrackerOption({ ...data, id: row.id });
+        options.set(id, { id, name, baseType: baseType ?? null, columns: columns ?? [] });
+      }
+      const nameWindowOnly = !result;
+      result = { ...trackerOptions([...options.values()], sport), nameWindowOnly };
+    }
+    trackerEvidence(result);
     trackerEvidence(await confirmTrackerStaff() === sport);
     op.check(!!sdk);
     return result;

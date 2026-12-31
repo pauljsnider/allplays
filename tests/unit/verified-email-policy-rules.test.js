@@ -16,7 +16,7 @@ describe('staged verified-email policy rules', () => {
     expect(firestoreRules).toContain('function isVerifiedForSensitiveWrite()');
     expect(firestoreRules).toContain("get(policyPath).data.get('mode', 'observe') != 'enforce'");
     expect(firestoreRules).toContain('match /securityPolicies/{policyId}');
-    expect(firestoreRules).toContain('allow create: if isVerifiedForSensitiveWrite() &&\n                       request.resource.data.ownerId == request.auth.uid &&\n                       hasNoClientCalendarCredentialFields(request.resource.data);');
+    expect(firestoreRules).toContain('allow create: if isVerifiedForSensitiveWrite() &&\n                       request.resource.data.ownerId == request.auth.uid &&\n                       !(\'athleteProfilesEnabled\' in request.resource.data) &&\n                       hasNoClientCalendarCredentialFields(request.resource.data);');
     expect(firestoreRules).toContain('allow create: if isVerifiedForSensitiveWrite() &&\n                           canAccessChatConversation');
     const nestedChat = firestoreRules.slice(
       firestoreRules.indexOf('match /chatMessages/{messageId} {', firestoreRules.indexOf('match /chatConversations/{conversationId} {')),

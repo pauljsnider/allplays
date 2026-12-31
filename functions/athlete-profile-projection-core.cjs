@@ -1,6 +1,11 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { isDeepStrictEqual: equal } = require('node:util');
+const {
+  ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION, baseline, enabledUid, exact, noStore, readData, saved,
+  segment, validCareerSummary, verifySeasons, versions
+} = require('./athlete-profile-seasons.cjs');
 const { principalHasDeletionMarker } = require('./account-deletion-core.cjs');
 const {
   REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH,
@@ -14,7 +19,6 @@ const {
   normalizeReplayProtectedIdentity
 } = require('./replay-private-archive-core.cjs');
 
-const ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION = 1;
 const ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH =
   'systemControls/replayAthleteProfileProjectionBoundary';
 const ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_SCHEMA =
@@ -66,9 +70,10 @@ function fail(code, message) {
 function normalizeIdentifier(value, fieldName) {
   if (typeof value !== 'string'
     || value !== value.trim()
-    || !value
     || value.length > 128
-    || value.includes('/')) {
+    || !value
+    || value.includes('/')
+    || (fieldName === 'profileId' && !segment(value))) {
     fail('invalid-argument', `${fieldName} is invalid.`);
   }
   return value;
@@ -82,8 +87,8 @@ function normalizeRequestHash(value) {
 }
 
 function cloneBoundedJson(value, state = { nodes: 0, stringBytes: 0 }, depth = 0) {
-  state.nodes += 1;
-  if (state.nodes > MAX_PROFILE_NODES || depth > MAX_PROFILE_DEPTH) {
+  if (state) state.nodes += 1;
+  if (state ? state.nodes > MAX_PROFILE_NODES || depth > MAX_PROFILE_DEPTH : depth > 20) {
     fail('invalid-argument', 'Athlete profile data is too complex.');
   }
   if (value === null || typeof value === 'boolean') return value;
@@ -92,6 +97,7 @@ function cloneBoundedJson(value, state = { nodes: 0, stringBytes: 0 }, depth = 0
     fail('invalid-argument', 'Athlete profile data contains an invalid number.');
   }
   if (typeof value === 'string') {
+    if (!state) return value;
     const byteLength = Buffer.byteLength(value, 'utf8');
     state.stringBytes += byteLength;
     if (value.length <= MAX_VALUE_STRING_LENGTH
@@ -99,16 +105,16 @@ function cloneBoundedJson(value, state = { nodes: 0, stringBytes: 0 }, depth = 0
     fail('invalid-argument', 'Athlete profile text is too large.');
   }
   if (Array.isArray(value)) {
-    if (value.length > MAX_GENERIC_ARRAY_LENGTH) {
+    if (state && value.length > MAX_GENERIC_ARRAY_LENGTH) {
       fail('invalid-argument', 'Athlete profile data contains too many list entries.');
     }
     return value.map((entry) => cloneBoundedJson(entry, state, depth + 1));
   }
   if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) {
     const entries = Object.entries(value);
-    if (entries.length > MAX_OBJECT_KEYS
+    if ((state && entries.length > MAX_OBJECT_KEYS)
       || entries.some(([key]) => !key
-        || key.length > 128
+        || (state && key.length > 128)
         || ['__proto__', 'prototype', 'constructor'].includes(key))) {
       fail('invalid-argument', 'Athlete profile data contains invalid fields.');
     }
@@ -154,7 +160,7 @@ function validIntentionalClip(clip) {
       || (typeof clip[key] === 'string' && clip[key].length <= 160));
 }
 
-function normalizeAthleteProfileProjection(value) {
+function normalizeAthleteProfileProjection(value, ordinary = false) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     fail('invalid-argument', 'profile is required.');
   }
@@ -165,8 +171,8 @@ function normalizeAthleteProfileProjection(value) {
   if (!PROFILE_FIELDS.every((field) => hasOwn(value, field))) {
     fail('invalid-argument', 'Athlete profile data is incomplete.');
   }
-  const profile = cloneBoundedJson(value);
-  if (Buffer.byteLength(JSON.stringify(profile), 'utf8') > MAX_PROFILE_SERIALIZED_BYTES) {
+  const profile = ordinary ? cloneBoundedJson(value, null) : cloneBoundedJson(value);
+  if (!ordinary && Buffer.byteLength(JSON.stringify(profile), 'utf8') > MAX_PROFILE_SERIALIZED_BYTES) {
     fail('resource-exhausted', 'Athlete profile data exceeds the maximum stored size.');
   }
   if (!profile.athlete || typeof profile.athlete !== 'object' || Array.isArray(profile.athlete)
@@ -174,6 +180,14 @@ function normalizeAthleteProfileProjection(value) {
     || !profile.careerSummary || typeof profile.careerSummary !== 'object'
     || Array.isArray(profile.careerSummary)) {
     fail('invalid-argument', 'Athlete profile summary data is invalid.');
+  }
+  if (ordinary && (Object.values(profile.athlete).some(value => typeof value !== 'string')
+    || Object.values(profile.bio).some(value => typeof value !== 'string')
+    || ['profilePhotoUrl', 'profilePhotoPath', 'profilePhotoMimeType'].some(
+      key => profile[key] !== null && typeof profile[key] !== 'string')
+    || ['profilePhotoSizeBytes', 'profilePhotoUploadedAtMs'].some(
+      key => profile[key] !== null && !Number.isFinite(profile[key])))) {
+    fail('invalid-argument', 'Invalid athlete profile editor values.');
   }
   if (!['private', 'public'].includes(profile.privacy)) {
     fail('invalid-argument', 'Athlete profile privacy is invalid.');
@@ -187,20 +201,21 @@ function normalizeAthleteProfileProjection(value) {
   if (!Array.isArray(profile.gameClips)) {
     fail('invalid-argument', 'Athlete profile game clips are invalid.');
   }
-  if (!Array.isArray(profile.seasons) || profile.seasons.length > MAX_PROFILE_SEASONS) {
+  if (!Array.isArray(profile.seasons) || (!ordinary && profile.seasons.length > MAX_PROFILE_SEASONS)) {
     fail('invalid-argument', `An athlete profile can store at most ${MAX_PROFILE_SEASONS} seasons.`);
   }
   let generatedClipCount = profile.gameClips.length;
   const flattened = [];
   profile.seasons.forEach((season) => {
     if (!season || typeof season !== 'object' || Array.isArray(season)
-      || !Array.isArray(season.gameClips)) {
+      || (hasOwn(season, 'gameClips') && !Array.isArray(season.gameClips))) {
       fail('invalid-argument', 'Athlete profile season game clips are invalid.');
     }
-    generatedClipCount += season.gameClips.length;
-    flattened.push(...season.gameClips);
+    const clips = season.gameClips || [];
+    generatedClipCount += clips.length;
+    for (const clip of clips) flattened.push(clip);
   });
-  if (generatedClipCount > MAX_GENERATED_CLIPS) {
+  if (!ordinary && generatedClipCount > MAX_GENERATED_CLIPS) {
     fail('resource-exhausted', `An athlete profile can store at most ${MAX_GENERATED_CLIPS} generated clip entries.`);
   }
   if (JSON.stringify(stableJsonValue(flattened))
@@ -216,8 +231,8 @@ function normalizeAthleteProfileProjection(value) {
 }
 
 function addProfileMediaIdentityValue(value, key, identities, state, depth = 0) {
-  state.nodes += 1;
-  if (state.nodes > MAX_PROFILE_NODES || depth > MAX_PROFILE_DEPTH) {
+  if (state) state.nodes += 1;
+  if (state && (state.nodes > MAX_PROFILE_NODES || depth > MAX_PROFILE_DEPTH)) {
     fail('invalid-argument', 'Athlete profile media is too complex.');
   }
   if (typeof value === 'string') {
@@ -243,7 +258,7 @@ function addProfileMediaIdentityValue(value, key, identities, state, depth = 0) 
   });
 }
 
-function collectGeneratedProfileMediaIdentities(profile) {
+function collectGeneratedProfileMediaIdentities(profile, ordinary = false) {
   const intentionalIdentities = {
     youtubeVideoIds: new Set(),
     exactUrls: new Set()
@@ -252,7 +267,7 @@ function collectGeneratedProfileMediaIdentities(profile) {
     youtubeVideoIds: new Set(),
     exactUrls: new Set()
   };
-  const state = { nodes: 0 };
+  const state = ordinary ? null : { nodes: 0 };
   addProfileMediaIdentityValue(profile.clips, '', intentionalIdentities, state);
   addProfileMediaIdentityValue(profile.gameClips, '', generatedIdentities, state);
   profile.seasons.forEach((season) => {
@@ -272,7 +287,7 @@ function collectGeneratedProfileMediaIdentities(profile) {
     generatedYouTubeVideoIds: generatedIdentities.youtubeVideoIds,
     generatedExactUrls: generatedIdentities.exactUrls
   };
-  if (identities.youtubeVideoIds.size + identities.exactUrls.size > MAX_GENERATED_IDENTITIES) {
+  if (!ordinary && identities.youtubeVideoIds.size + identities.exactUrls.size > MAX_GENERATED_IDENTITIES) {
     fail('resource-exhausted', `Athlete profile media can reference at most ${MAX_GENERATED_IDENTITIES} unique identities.`);
   }
   return identities;
@@ -451,48 +466,34 @@ function toHttpsError(error, HttpsError) {
   return new HttpsError(code, error?.message || 'Athlete profile save failed.');
 }
 
-function createAthleteProfileProjectionSaveHandler({
+function normalizeParentSave(data) {
+  if (!exact(data, 'profileId', 'baseline', 'selection', 'profile') || !segment(data.profileId)
+    || (data.baseline !== null && !exact(data.baseline, 'profileId', 'createTime', 'updateTime', 'updatedAt', 'privacy', 'selection'))
+    || !Array.isArray(data.selection) || !data.selection.length) {
+    fail('invalid-argument', 'Invalid athlete profile save request.');
+  }
+  const profile = normalizeAthleteProfileProjection(data.profile, true);
+  if (data.selection.length !== profile.seasons.length) fail('invalid-argument', 'Selection does not match profile seasons.');
+  return { ...data, profile, identities: collectGeneratedProfileMediaIdentities(profile, true) };
+}
+
+function createAthleteProfileSaveHandler({
   firestore,
   auth,
   FieldValue,
   HttpsError,
   assertSensitiveWrite
-}) {
+}, ordinary) {
   if (!firestore || !auth || !FieldValue || !HttpsError || typeof assertSensitiveWrite !== 'function') {
     throw new TypeError('Athlete profile projection handler dependencies are required.');
   }
   return async function saveAthleteProfileProjection(data, context = {}) {
-    const response = context?.rawRequest?.res;
-    if (typeof response?.set === 'function') response.set('Cache-Control', 'private, no-store, max-age=0');
-    if (typeof response?.setHeader === 'function') response.setHeader('Cache-Control', 'private, no-store, max-age=0');
-    let uid;
-    try {
-      uid = normalizeIdentifier(context?.auth?.uid, 'uid');
-    } catch {
-      throw new HttpsError('unauthenticated', 'Sign in to save an athlete profile.');
-    }
-
-    let authUser;
-    try {
-      authUser = await auth.getUser(uid);
-    } catch (error) {
-      if (error?.code === 'auth/user-not-found') {
-        throw new HttpsError('unauthenticated', 'The signed-in account no longer exists.');
-      }
-      throw new HttpsError('unavailable', 'The signed-in account could not be verified.');
-    }
-    if (!authUser || authUser.uid !== uid) {
-      throw new HttpsError('unauthenticated', 'The signed-in account could not be verified.');
-    }
-    if (authUser.disabled === true) {
-      throw new HttpsError('permission-denied', 'This account is disabled.');
-    }
-
-    await assertSensitiveWrite(context, 'save-athlete-profile-projection');
-
+    noStore(context);
+    const uid = await enabledUid(auth, context, HttpsError);
+    const action = ordinary ? 'save-parent-athlete-profile' : 'save-athlete-profile-projection';
     let input;
     try {
-      input = normalizeAthleteProfileProjectionInput(data || {});
+      input = ordinary ? normalizeParentSave(data) : normalizeAthleteProfileProjectionInput(data || {});
     } catch (error) {
       throw toHttpsError(error, HttpsError);
     }
@@ -500,8 +501,8 @@ function createAthleteProfileProjectionSaveHandler({
     const profileRef = firestore.doc(`athleteProfiles/${input.profileId}`);
     const migrationControlRef = firestore.doc(REPLAY_ARCHIVE_MIGRATION_CONTROL_PATH);
     const boundaryControlRef = firestore.doc(ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH);
-    const mutationRecord = getAthleteProfileProjectionMutationRecord(input);
-    const mutationRef = firestore.doc(mutationRecord.path);
+    const mutationRecord = ordinary ? null : getAthleteProfileProjectionMutationRecord(input);
+    const mutationRef = mutationRecord && firestore.doc(mutationRecord.path);
     const protectedRecords = [
       ...[...input.identities.youtubeVideoIds]
         .sort()
@@ -515,8 +516,9 @@ function createAthleteProfileProjectionSaveHandler({
       .sort()
       .map((videoId) => getReplayClipYouTubeIdentityRecord(videoId));
 
+    let pinned;
     try {
-      return await firestore.runTransaction(async (transaction) => {
+      const result = await firestore.runTransaction(async (transaction) => {
         const [
           profileSnap,
           migrationControlSnap,
@@ -529,7 +531,7 @@ function createAthleteProfileProjectionSaveHandler({
           transaction.get(profileRef),
           transaction.get(migrationControlRef),
           transaction.get(boundaryControlRef),
-          transaction.get(mutationRef),
+          mutationRef ? transaction.get(mutationRef) : { exists: false },
           transaction.get(firestore.doc(`athleteProfilePrivacyOperations/${input.profileId}`)),
           principalHasDeletionMarker(transaction, firestore, uid, { requireDefinite: true }),
           ...[...protectedByPath.keys()].map((path) => transaction.get(firestore.doc(path))),
@@ -539,17 +541,16 @@ function createAthleteProfileProjectionSaveHandler({
           ...identitySnaps].some((snapshot) => typeof snapshot?.exists !== 'boolean')) {
           throw new Error('Profile save read was incomplete.');
         }
-        if (!profileSnap.exists) {
-          throw new HttpsError(
-            'failed-precondition',
-            'Reserve this athlete profile before saving it.'
-          );
-        }
-        const existing = profileSnap.data() || {};
-        if (existing.parentUserId !== uid) {
+        const existing = readData(profileSnap);
+        if (existing && existing.parentUserId !== uid) {
           throw new HttpsError('permission-denied', 'You do not have permission to edit this athlete profile.');
         }
-        if (operationSnap.exists || hasOwn(existing, 'mediaHold') || deletingAccount) {
+        await assertSensitiveWrite(context, action, transaction);
+        const operation = readData(operationSnap);
+        const hasHold = hasOwn(existing, 'mediaHold');
+        const boundHold = ordinary && existing?.mediaHold === true && operation?.parentUserId === uid
+          && operation.boundUpdateTime instanceof require('firebase-admin/firestore').Timestamp;
+        if (deletingAccount || ((operation || hasHold) && !boundHold)) {
           fail('failed-precondition', 'Reload the saved profile and try again.');
         }
         const compatibilityBoundary = !migrationControlSnap.exists && !boundaryControlSnap.exists;
@@ -564,25 +565,29 @@ function createAthleteProfileProjectionSaveHandler({
           );
         }
 
-        const hasSavedProjection = hasOwn(existing, 'athlete')
-          || Array.isArray(existing.seasons)
-          || existing.profileProjectionSchemaVersion === ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION;
-        if (!hasSavedProjection && existing.mediaUploadReservation !== true) {
-          throw new HttpsError(
-            'failed-precondition',
-            'Reserve this athlete profile before saving it.'
-          );
-        }
-
-        const savedPrivacy = hasOwn(existing, 'privacy') ? existing.privacy : 'private';
+        const hasSavedProjection = saved(existing);
         const reservationFields = ['parentUserId', 'mediaUploadReservation', 'privacy', 'createdAt', 'updatedAt'];
-        if (hasSavedProjection ? savedPrivacy !== input.profile.privacy
-          : savedPrivacy !== 'private' || Object.keys(existing).some((key) => !reservationFields.includes(key))) {
-          fail('failed-precondition', 'Reload the saved profile and try again.');
+        const savedPrivacy = hasOwn(existing, 'privacy') ? existing.privacy : 'private';
+        const reservation = !hasSavedProjection && existing?.mediaUploadReservation === true && savedPrivacy === 'private'
+          && Object.keys(existing).every(key => reservationFields.includes(key))
+          && ['createdAt', 'updatedAt'].every(key => !hasOwn(existing, key)
+            || existing[key] instanceof require('firebase-admin/firestore').Timestamp);
+        if (ordinary) {
+          if (hasSavedProjection ? !equal(input.baseline, baseline(profileSnap, existing))
+            : input.baseline !== null || (existing && !reservation)) {
+            fail('aborted', 'Reload the saved profile and try again.');
+          }
+        } else {
+          if (!hasSavedProjection && existing?.mediaUploadReservation !== true) {
+            fail('failed-precondition', 'Reserve this athlete profile before saving it.');
+          }
+          if (hasSavedProjection ? savedPrivacy !== input.profile.privacy : !reservation) {
+            fail('failed-precondition', 'Reload the saved profile and try again.');
+          }
         }
 
-        const storedMutation = getStoredMutation(existing);
-        const storedReceipt = validateMutationReceiptSnapshot(mutationSnap, mutationRecord);
+        const storedMutation = ordinary ? null : getStoredMutation(existing);
+        const storedReceipt = ordinary ? null : validateMutationReceiptSnapshot(mutationSnap, mutationRecord);
         const protectedSnapshots = identitySnaps.slice(0, protectedByPath.size);
         const clipSnapshots = identitySnaps.slice(protectedByPath.size);
         const clipSnapshotsByPath = new Map(clipRecords.map((record, index) => [
@@ -629,7 +634,7 @@ function createAthleteProfileProjectionSaveHandler({
           });
           return { profile: serializeAthleteProfileProjection(input.profileId, existing) };
         }
-        if (storedMutation?.mutationId === input.mutationId) {
+        if (storedMutation && storedMutation.mutationId === input.mutationId) {
           throw new HttpsError(
             'failed-precondition',
             'The athlete profile mutation receipt is unavailable for safe reconciliation.'
@@ -639,14 +644,32 @@ function createAthleteProfileProjectionSaveHandler({
           validateClipIdentitySnapshot(clipSnapshotsByPath.get(record.path), record);
         });
 
+        // Validate new writes, not a historical projection being replayed above.
+        if (!validCareerSummary(input.profile.careerSummary)) {
+          fail('invalid-argument', 'Invalid athlete profile career totals.');
+        }
+
+        // A Firestore retry can otherwise restore a season another save just removed.
+        // Exact receipt replay above is read-only and does not need this write pin.
+        const current = ordinary ? null : versions(profileSnap);
+        if (pinned && !equal(pinned, current)) fail('aborted', 'Reload the saved profile and try again.');
+        const seasons = await verifySeasons({ transaction, firestore, uid, token: context.auth.token,
+          existing: hasSavedProjection ? existing : null, profile: input.profile, selection: input.selection, HttpsError });
+        await enabledUid(auth, context, HttpsError);
+
+        pinned = current;
         const timestamp = FieldValue.serverTimestamp();
-        const write = {
-          ...input.profile,
-          parentUserId: uid,
-          mediaUploadReservation: FieldValue.delete(),
+        const markers = ordinary ? {} : {
           profileProjectionSchemaVersion: ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION,
           profileProjectionMutationId: input.mutationId,
-          profileProjectionMutationHash: input.requestHash,
+          profileProjectionMutationHash: input.requestHash
+        };
+        const write = {
+          ...input.profile,
+          ...(ordinary ? { seasons } : {}),
+          parentUserId: uid,
+          mediaUploadReservation: FieldValue.delete(),
+          ...markers,
           updatedAt: timestamp,
           ...(!hasSavedProjection ? { createdAt: timestamp } : {})
         };
@@ -656,21 +679,17 @@ function createAthleteProfileProjectionSaveHandler({
             updatedAt: timestamp
           }, { merge: false });
         });
-        transaction.set(mutationRef, {
+        if (mutationRef) transaction.set(mutationRef, {
           ...mutationRecord.data,
           committedAt: timestamp
         }, { merge: false });
-        transaction.set(profileRef, write, { merge: true });
-        return {
-          profile: serializeAthleteProfileProjection(input.profileId, {
-            ...existing,
-            ...input.profile,
-            profileProjectionSchemaVersion: ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION,
-            profileProjectionMutationId: input.mutationId,
-            profileProjectionMutationHash: input.requestHash
-          })
+        transaction.set(profileRef, write, ordinary ? { mergeFields: Object.keys(write) } : { merge: true });
+        return ordinary ? { profileId: input.profileId } : {
+          profile: serializeAthleteProfileProjection(input.profileId, { ...existing, ...input.profile, ...markers })
         };
       });
+      await enabledUid(auth, context, HttpsError);
+      return result;
     } catch (error) {
       if (error instanceof HttpsError || error instanceof ProjectionError) {
         throw toHttpsError(error, HttpsError);
@@ -680,7 +699,11 @@ function createAthleteProfileProjectionSaveHandler({
   };
 }
 
+const createAthleteProfileProjectionSaveHandler = deps => createAthleteProfileSaveHandler(deps, false);
+const createParentAthleteProfileSaveHandler = deps => createAthleteProfileSaveHandler(deps, true);
+
 module.exports = {
+  createParentAthleteProfileSaveHandler,
   ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_PATH,
   ATHLETE_PROFILE_PROJECTION_BOUNDARY_CONTROL_SCHEMA,
   ATHLETE_PROFILE_PROJECTION_MUTATION_COLLECTION,

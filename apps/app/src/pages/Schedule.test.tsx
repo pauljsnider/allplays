@@ -9,6 +9,8 @@ import type { ParentScheduleEvent } from '../lib/scheduleLogic';
 import type { ParentScheduleLoadResult } from '../lib/scheduleService';
 import type { AuthState } from '../lib/types';
 
+const inventory = (options: Array<{ id: string; name: string }>) => ({ options, sport: null, capped: false });
+
 const scheduleServiceMocks = vi.hoisted(() => ({
   addTeamCalendarUrl: vi.fn(),
   createScheduledGameForApp: vi.fn(),
@@ -20,7 +22,7 @@ const scheduleServiceMocks = vi.hoisted(() => ({
   hydrateParentScheduleRsvps: vi.fn(async (schedule: unknown, _user?: unknown, _options?: unknown) => schedule),
   loadParentSchedule: vi.fn(),
   loadParentScheduleScope: vi.fn(),
-  loadScheduleStatTrackerConfigsForApp: vi.fn().mockResolvedValue([]),
+  loadScheduleStatTrackerConfigsForApp: vi.fn(async (_team, _user, request?) => request ? inventory([]) : []),
   removeTeamCalendarUrl: vi.fn(),
   submitParentScheduleRsvp: vi.fn(),
   submitParentScheduleRsvpForChildren: vi.fn()
@@ -3741,9 +3743,9 @@ describe('Schedule', () => {
 
   it('defers tracker config loading on mobile until staff tools are opened and caches the result', async () => {
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce(buildStaffScheduleResult());
-    scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockResolvedValueOnce([
+    scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockResolvedValueOnce(inventory([
       { id: 'config-1', name: 'Varsity Tracker' }
-    ]);
+    ]));
 
     renderSchedule();
 
@@ -3756,7 +3758,7 @@ describe('Schedule', () => {
     await waitFor(() => {
       expect(staffToolsLoaderMocks.load).toHaveBeenCalledTimes(1);
       expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledTimes(1);
-      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user);
+      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user, { purpose: 'single-create', isCurrent: expect.any(Function), includeNameWindow: true });
     });
     expect((await screen.findAllByRole('option', { name: 'Varsity Tracker' })).length).toBeGreaterThan(0);
 
@@ -3822,7 +3824,7 @@ describe('Schedule', () => {
 
   it('ignores stale tracker configs when staff switch teams before loading finishes', async () => {
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce(buildMultiTeamStaffScheduleResult());
-    const configResolvers = new Map<string, (configs: Array<{ id: string; name: string }>) => void>();
+    const configResolvers = new Map<string, (configs: ReturnType<typeof inventory>) => void>();
     scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockImplementation((teamId: string) => new Promise((resolve) => {
       configResolvers.set(teamId, resolve);
     }));
@@ -3837,10 +3839,10 @@ describe('Schedule', () => {
     fireEvent.change(screen.getByLabelText('Team filter'), { target: { value: 'team-2' } });
     await waitFor(() => expect(configResolvers.has('team-2')).toBe(true));
 
-    configResolvers.get('team-2')?.([{ id: 'config-2', name: 'Wolves Tracker' }]);
+    configResolvers.get('team-2')?.(inventory([{ id: 'config-2', name: 'Wolves Tracker' }]));
     expect((await screen.findAllByRole('option', { name: 'Wolves Tracker' })).length).toBeGreaterThan(0);
 
-    configResolvers.get('team-1')?.([{ id: 'config-1', name: 'Bears Tracker' }]);
+    configResolvers.get('team-1')?.(inventory([{ id: 'config-1', name: 'Bears Tracker' }]));
     await waitFor(() => expect(screen.queryAllByRole('option', { name: 'Bears Tracker' })).toHaveLength(0));
     expect(screen.getAllByRole('option', { name: 'Wolves Tracker' }).length).toBeGreaterThan(0);
   });
@@ -3879,7 +3881,7 @@ describe('Schedule', () => {
   it('loads desktop tracker configs when Manage schedule exposes inline game creation', async () => {
     shellLayoutMocks.isDesktopWeb = true;
     scheduleServiceMocks.loadParentSchedule.mockResolvedValueOnce(buildStaffScheduleResult());
-    let resolveConfigLoad: ((configs: Array<{ id: string; name: string }>) => void) | null = null;
+    let resolveConfigLoad: ((configs: ReturnType<typeof inventory>) => void) | null = null;
     scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockImplementationOnce(() => new Promise((resolve) => {
       resolveConfigLoad = resolve;
     }));
@@ -3895,7 +3897,7 @@ describe('Schedule', () => {
 
     await waitFor(() => {
       expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledTimes(1);
-      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user);
+      expect(scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp).toHaveBeenCalledWith('team-1', auth.user, { purpose: 'single-create', isCurrent: expect.any(Function), includeNameWindow: true });
     });
     expect(screen.getByLabelText('Tracker config')).toBeDisabled();
     expect(screen.getByRole('option', { name: 'Loading tracker configs' })).toBeTruthy();
@@ -3903,9 +3905,9 @@ describe('Schedule', () => {
     if (!resolveConfigLoad) {
       throw new Error('Expected the tracker config request to start when Manage schedule opened.');
     }
-    (resolveConfigLoad as (configs: Array<{ id: string; name: string }>) => void)([
+    (resolveConfigLoad as (configs: ReturnType<typeof inventory>) => void)(inventory([
       { id: 'config-1', name: 'Basketball Standard' }
-    ]);
+    ]));
 
     expect((await screen.findAllByRole('option', { name: 'Basketball Standard' })).length).toBeGreaterThan(0);
     expect(screen.getByLabelText('Tracker config')).not.toBeDisabled();
