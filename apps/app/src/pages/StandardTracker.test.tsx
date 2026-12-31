@@ -651,10 +651,7 @@ describe('StandardTracker', () => {
           deleteDoc,
           runTransaction: () => aggregate.promise,
           increment: vi.fn(),
-          adjustGameScore: vi.fn(),
-  resolveLiveGameClockSnapshot: (game: { liveClockMs: number; liveClockRunning: boolean; liveClockUpdatedAt: Date }) => ({
-    effectiveClockMs: game.liveClockMs + (game.liveClockRunning ? Date.now() - game.liveClockUpdatedAt.getTime() : 0)
-  })
+          adjustGameScore: vi.fn()
         }
       })
     );
