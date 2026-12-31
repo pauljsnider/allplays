@@ -17,10 +17,10 @@ const minimum = Object.freeze({
 });
 
 export const current = Object.freeze({
-    'js/help-workflow-chrome.js': '4',
+    'js/help-workflow-chrome.js': '5',
     'js/db.js': '4433242', 'js/auth.js': '4433246', 'js/utils.js': '443417',
-    'js/admin.js': '443388', 'js/badge-controller.js': '12', 'js/certificates/studio.js': '443411',
-    'js/live-game.js': '443411', 'js/live-game-overlay.js': '116', 'js/live-tracker.js': '443368',
+    'js/admin.js': '443388', 'js/badge-controller.js': '13', 'js/certificates/studio.js': '443411',
+    'js/live-game.js': '443411', 'js/live-game-overlay.js': '117', 'js/live-tracker.js': '443368',
     'js/team-fees-admin.js': '443407', 'js/team-media.js': '44570', 'js/track-basketball.js': '443363',
     'js/tracking-items-admin.js': '443405', 'js/team-staff-permissions.js': '443390', 'js/team-admin-banner.js': '443392',
     'js/global-search.js': '443398', 'js/live-game-state.js': '89', 'js/track-finish.js': '10',
