@@ -131,6 +131,8 @@ export function checkAuth(callback) {
 
 const FIREBASE_STUB = `
 export const db = {};
+export const auth = { currentUser: { uid: 'helper-1', email: 'helper@example.com' } };
+export function onAuthStateChanged(instance, callback) { callback(instance.currentUser); }
 export function query(ref) { return ref; }
 export function limit(count) { return count; }
 export function writeBatch() { return { set() {}, update() {}, delete() {}, commit: async () => {} }; }
@@ -175,7 +177,7 @@ test.beforeEach(async ({ page }) => {
     await page.route(/\/js\/vendor\/firebase-firestore\.js$/, (route) => route.fulfill({
         status: 200,
         contentType: 'application/javascript',
-        body: "export function serverTimestamp() { return 'server-timestamp'; }"
+        body: "export function serverTimestamp() { return 'server-timestamp'; } export async function getDocFromServer() { throw new Error('Unexpected server read'); }"
     }));
     await page.route(/\/js\/firebase-ai\.js(?:\?v=\d+)?$/, (route) => route.fulfill({
         status: 200,
@@ -217,7 +219,8 @@ for (const action of ['resetBtn', 'startBtn']) {
         const tracker = page.locator('#standard-tracker');
         for (const stage of ['config', 'aggregatedStats', 'privatePlayerStats']) {
             await expect.poll(() => page.evaluate(() => window.pendingTrackerRead?.name)).toBe(stage);
-            await expect(page.locator('#game-title')).toHaveText('vs. Rockets');
+            await expect(page.locator('#game-title')).toHaveText('Loading...');
+            await expect(page.locator('#statsTableBody tr')).toHaveCount(0);
             // Programmatic click bypasses inert, exercising the handler guard too.
             await page.locator(`#${action}`).evaluate(button => button.click());
             expect(await page.evaluate(() => window.trackerResets || 0)).toBe(0);
