@@ -274,6 +274,8 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   );
   const initialHandoffAppliedRef = useRef(false);
   const [events, setEvents] = useState<ParentScheduleEvent[]>(() => initialHandoffRef.current?.events || []);
+  const latestEvents = useRef(events);
+  useLayoutEffect(() => { latestEvents.current = events; }, [events]);
   const [eventListOwner, setEventListOwner] = useState(() => initialHandoffRef.current ? scoreScope : null);
   const [selectedChildId, setSelectedChildId] = useState(searchParams.get('childId') || '');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -352,15 +354,26 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
   const applyLoadedEvent = useCallback((
     result: ParentScheduleLoadResult,
     loadGeneration: number,
-    confirmedFields: ConfirmedGameField[] = []
+    confirmedFields: ConfirmedGameField[] = [],
+    rideBaseline: ParentScheduleEvent[] = []
   ) => {
-    if (confirmedFields.length) {
+    if (confirmedFields.length || rideBaseline.length) {
       // The incoming rows own identity, permissions and unrelated details.
       // Read confirmed values from current state so a subsequent edit wins.
       setEvents((current) => {
+        if (gameConfirmationRef.current.scope !== scoreScope || loadGenerationRef.current !== loadGeneration) return current;
         const matchingRows = current.filter(matchesGame);
-        return result.events.map((event) => {
-          if (!matchesGame(event) || event.isCancelled) return event;
+        return result.events.map((incoming) => {
+          // A background detail response owns the row, but not a newer panel aggregate.
+          const matches = (row: ParentScheduleEvent) => row.teamId === incoming.teamId && row.id === incoming.id
+            && row.childId === incoming.childId && row.eventKey === incoming.eventKey;
+          const baseline = rideBaseline.find(matches);
+          const latest = current.find(matches);
+          const event = baseline && latest?.rideshareSummary && latest.rideshareSummary !== baseline.rideshareSummary
+            && latest.isTeamAdmin === incoming.isTeamAdmin && latest.isDbGame === incoming.isDbGame
+            && latest.isCancelled === incoming.isCancelled
+            ? { ...incoming, rideshareSummary: latest.rideshareSummary } : incoming;
+          if (!confirmedFields.length || !matchesGame(event) || event.isCancelled) return event;
           const confirmed: (ParentScheduleEvent & ConfirmedGamePatch) | undefined =
             matchingRows.find((row) => row.eventKey === event.eventKey) ?? matchingRows[0];
           if (!confirmed || confirmed.isCancelled) return event;
@@ -393,6 +406,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
       if (loadGenerationRef.current !== loadGeneration || gameConfirmationRef.current.scope !== scoreScope) return;
       const hydratedByKey = new Map(hydrated.events.map((event) => [event.eventKey, event]));
       setEvents((current) => current.map((event) => {
+        if (loadGenerationRef.current !== loadGeneration || gameConfirmationRef.current.scope !== scoreScope) return event;
         const optionalBaseline = optionalBaselines.get(event.eventKey);
         const hydratedEvent = hydratedByKey.get(event.eventKey);
         if (!optionalBaseline || !hydratedEvent) return event;
@@ -417,6 +431,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
 
   const loadEvent = useCallback(async () => {
     if (gameConfirmationRef.current.scope !== scoreScope) return;
+    const rideBaseline = latestEvents.current;
     const revisionsAtStart = { ...gameConfirmationRef.current.revisions };
     const loadGeneration = ++loadGenerationRef.current;
     if (!auth.user) {
@@ -445,7 +460,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
             if (scope !== scoreScope || loadGenerationRef.current !== loadGeneration) return;
             const confirmedFields = (Object.keys(revisions) as ConfirmedGameField[])
               .filter((field) => revisions[field] !== revisionsAtStart[field]);
-            applyLoadedEvent(result, loadGeneration, confirmedFields);
+            applyLoadedEvent(result, loadGeneration, confirmedFields, rideBaseline);
           },
           shouldHandleError: () => gameConfirmationRef.current.scope === scoreScope,
           onError: () => {
@@ -499,6 +514,7 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
     const cachedEvents = auth.user?.uid
       ? resolveCachedParentScheduleEvents(auth.user.uid, decodedTeamId, decodedEventId)
       : [];
+    latestEvents.current = cachedEvents;
     if (cachedEvents.length > 0) {
       setEvents(cachedEvents);
       setEventListOwner(scoreScope);
@@ -736,12 +752,18 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
           : { label: rsvpLabels[rsvp], className: rsvpBadgeClasses[rsvp] };
   const title = getScheduleTitle(selectedEvent);
   const hasPracticePacket = selectedEvent.type === 'practice' && Boolean(selectedEvent.practiceHomePacketSummary);
-  const attentionItems = getAttentionItems(selectedEvent, rsvp).filter((item) => item.section !== 'availability' && item.title !== 'Practice packet ready');
-  const sections = getEventDetailSections(selectedEvent);
+  // The owner identifies the requested route; the service may have resolved an alias.
+  const rideRowsCurrent = shareRowsCurrent && selectedEvent.teamId === decodedTeamId && selectedEvent.id === events[0]?.id;
+  const sectionEvent = rideRowsCurrent ? selectedEvent : { ...selectedEvent, rideshareSummary: null };
+  const attentionItems = getAttentionItems(sectionEvent, rsvp).filter((item) => item.section !== 'availability' && item.title !== 'Practice packet ready');
+  const sections = getEventDetailSections(sectionEvent);
   const sectionIds = new Set(sections.map((section) => section.id));
   const defaultSection = getDefaultEventDetailSection(selectedEvent);
-  const resolvedActiveSection = activeSection && sectionIds.has(activeSection)
-    ? activeSection
+  // Back/Forward may replace the query before the passive section sync.
+  const routeSection = parseRequestedEventDetailSection(searchParams.get('section'));
+  const intent = activeSection === 'rideshare' || routeSection === 'rideshare' ? routeSection : activeSection;
+  const resolvedActiveSection = intent && (sectionIds.has(intent) || (intent === 'rideshare' && !rideRowsCurrent))
+    ? intent
     : sectionIds.has(defaultSection)
       ? defaultSection
       : sections[0]?.id || 'availability';
@@ -893,7 +915,9 @@ export function ScheduleEventDetail({ auth }: { auth: AuthState }) {
             }}
           />
         ) : null}
-        {resolvedActiveSection === 'rideshare' ? <RideshareSection /> : null}
+        {resolvedActiveSection === 'rideshare' ? (
+          rideRowsCurrent ? <RideshareSection /> : <div role="status">Loading rideshare offers</div>
+        ) : null}
         {resolvedActiveSection === 'assignments' ? (
           <AssignmentsSection onClaimBlocked={() => {
             resumeAssignmentsAfterRsvpRef.current = {

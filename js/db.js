@@ -10998,7 +10998,9 @@ async function loadRideRequestsForOffer(teamId, gameId, offerId, offerData, opti
 }
 
 async function loadRideOffersForGameId(teamId, gameId, options = {}) {
+    options?.assertCurrent?.();
     const offersSnap = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/rideOffers`));
+    options?.assertCurrent?.();
     const offers = await Promise.all(offersSnap.docs.map(async (offerDoc) => {
         const offerData = offerDoc.data() || {};
         const requests = await loadRideRequestsForOffer(teamId, gameId, offerDoc.id, offerData, options);
