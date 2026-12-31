@@ -656,6 +656,33 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     assert.deepEqual(await state(), before);
     await profiles[1].update({ parentOf: [...legacy.parentOf].reverse() });
     assert.deepEqual(await run(req, second), pages[0]);
+    for (const source of [player, privateProfile]) {
+      const otherSource = source === player ? privateProfile : player;
+      await otherSource.set({});
+      for (const contact of [
+        { authUid: unrelated, accountUserId: second },
+        { userId: second, memberUserId: unrelated },
+        { authUid: second },
+        { memberUserId: second }
+      ]) {
+        await source.set({ parents: [contact] });
+        for (const input of [ordered, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
+      }
+      const staleScalar = { guardianUserId: second };
+      const staleRoster = source === player ? staleScalar : {};
+      await player.set(staleScalar);
+      for (const contact of [
+        { authUid: second, status: 'revoked' },
+        { memberUserId: second, removedAt: 123 }
+      ]) {
+        await source.set({ ...staleRoster, parents: [contact] });
+        for (const input of [ordered, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
+      }
+      await source.set({ ...staleRoster, parents: [{ authUid: unrelated, accountUserId: second, status: 'revoked' }] });
+      assert.deepEqual(await run(ordered, second), orderedFirst);
+      assert.deepEqual(await run(exact, second), await run(exact));
+    }
+    await player.set({ active: true });
     await privateProfile.update({ parents: [{ uid: second, status: 'revoked' }] });
     await player.update({ parentUserId: second });
     for (const input of [req, orderedResume, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });

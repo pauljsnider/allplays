@@ -80,7 +80,10 @@ function indexedPlayers(profile, teamId, requireAlias) {
   return requireAlias && !alias ? [] : [...ids];
 }
 
-const contactUidFields = ['userId', 'uid', 'parentUserId', 'accountUserId'];
+const positiveContactUidFields = ['userId', 'uid', 'parentUserId', 'accountUserId'];
+// Match the roster reader and removal writer for the subject of a revocation.
+// The practice-only legacy parentUserId is a fallback, not a roster override.
+const rosterContactUidFields = ['userId', 'uid', 'authUid', 'accountUserId', 'memberUserId'];
 const verificationFields = [
   'parentTeamIds', 'parentOf', 'parentPlayerKeys', 'active', 'archived', 'status',
   'parentUserId', 'guardianUserId', 'parents'
@@ -95,12 +98,18 @@ function confirmsParent(player, privateProfile, uid) {
     if (!Array.isArray(source?.parents)) continue;
     for (const contact of source.parents) {
       if (!isPlainMap(contact)) continue;
-      const uids = contactUidFields.map(field => contact[field]).filter(Boolean);
-      // A shadowed UID can't identify the subject of a legacy contact.
-      if (uids[0] !== uid) continue;
-      if (contact.status === 'removed' || contact.status === 'revoked' ||
-          contact.revoked === true || contact.removedAt != null || contact.revokedAt != null) return false;
-      if (uids.every(id => id === uid) &&
+      const rosterUid = rosterContactUidFields.map(field => contact[field]).find(Boolean);
+      const subject = typeof rosterUid === 'string' ? rosterUid.trim() : rosterUid;
+      const revoked = contact.status === 'removed' || contact.status === 'revoked' ||
+        contact.revoked === true || contact.removedAt != null || contact.revokedAt != null;
+      if (revoked) {
+        if ((subject || contact.parentUserId) === uid) return false;
+        continue;
+      }
+      const positiveUid = positiveContactUidFields.map(field => contact[field]).find(Boolean);
+      if (positiveUid === uid &&
+          rosterContactUidFields.every(field => !contact[field] || contact[field] === uid) &&
+          (!contact.parentUserId || contact.parentUserId === uid) &&
           (!Object.hasOwn(contact, 'status') || contact.status === 'active' || contact.status === 'accepted')) {
         confirmed = true;
       }

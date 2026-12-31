@@ -316,6 +316,56 @@ test('legacy access needs an exact indexed, active and uncontradicted roster rel
   }
 });
 
+test('legacy roster proof matches roster reader and removal writer identities across 729 contact shapes', async () => {
+  const { normalizeRosterParentContact } = await import('../../js/roster-profile-fields.js');
+  const { createRemoveParentFromPlayerHandler } = require('../parent-link-removal-core.cjs');
+  const fields = ['userId', 'uid', 'authUid', 'accountUserId', 'memberUserId', 'parentUserId'];
+  const positiveFields = ['userId', 'uid', 'parentUserId', 'accountUserId'];
+  const parent = 'parent';
+  const contacts = Array.from({ length: 3 ** fields.length }, (_, index) => Object.fromEntries(
+    fields.map((field, i) => [field, [undefined, parent, 'second'][Math.floor(index / 3 ** i) % 3]])
+      .filter(([, value]) => value !== undefined)
+  ));
+  const removed = new Map(contacts.map(contact => [contact, new Set()]));
+  const remove = createRemoveParentFromPlayerHandler({ HttpsError, firestore: {
+    doc: path => ({ path }),
+    runTransaction: run => run({
+      get: async ({ path }) => ({
+        exists: path === teamPath || path === playerPath,
+        data: () => path === teamPath ? { ownerId: 'owner' } : path === playerPath ? { parents: contacts } : undefined
+      }),
+      update: ({ path }, { parents }) => {
+        assert.equal(path, playerPath);
+        const retained = new Set(parents);
+        for (const contact of contacts) if (!retained.has(contact)) removed.get(contact).add(removing);
+      }
+    })
+  } });
+  let removing;
+  for (removing of [parent, 'second']) {
+    await remove({ teamId, playerId: 'player', parentUserId: removing }, context('owner'));
+  }
+  for (const [index, contact] of contacts.entries()) {
+    const rosterUid = normalizeRosterParentContact(contact)?.userId;
+    assert.deepEqual([...removed.get(contact)], rosterUid ? [rosterUid] : [], 'writer contact ' + index);
+    const subject = rosterUid ?? contact.parentUserId;
+    const positive = positiveFields.some(field => contact[field] === parent) &&
+      Object.values(contact).every(id => id === parent);
+    for (const [base, extra, allowed] of [
+      [{}, {}, positive],
+      [{ guardianUserId: parent }, { status: 'revoked' }, subject !== parent]
+    ]) {
+      const { call, queries } = setup({}, aliasProfile, {
+        [teamPath]: {}, [playerPath]: base, [privatePath]: { parents: [{ ...contact, ...extra }] }
+      });
+      const outcome = await call(exact, context()).catch(error => error.code);
+      assert.equal(typeof outcome === 'string' ? outcome : outcome.teamId,
+        allowed ? teamId : 'permission-denied', JSON.stringify({ index, contact, extra }));
+      assert.equal(queries.length, allowed ? 1 : 0);
+    }
+  }
+});
+
 test('snapshot proof uses masked, exact unique refs, batches and current profile only', async () => {
   const aliases = Array.from({ length: 10 }, (_, i) => ({ teamId, childId: 'nonmatch-' + i }));
   for (const reverse of [false, true]) {
@@ -366,6 +416,13 @@ test('held legacy success requires the same independently verified child after s
     ({ roster }) => { roster[playerPath] = { ...roster[playerPath], active: false }; },
     ({ roster }) => { roster[playerPath] = {}; },
     ({ roster }) => { roster[privatePath] = { parents: [{ uid: 'parent', revoked: true }] }; },
+    ({ roster }) => { roster[privatePath] = { parents: [{ authUid: 'parent', status: 'revoked' }] }; },
+    ({ roster }) => { roster[playerPath].parents = [{ memberUserId: 'parent', removedAt: 123 }]; },
+    ({ roster }) => { roster[playerPath] = { parents: [{ userId: 'parent', memberUserId: 'second' }] }; },
+    ({ roster }) => {
+      roster[playerPath] = {};
+      roster[privatePath] = { parents: [{ authUid: 'second', accountUserId: 'parent' }] };
+    },
     ({ profiles }) => { profiles.parent = { ...aliasProfile, parentOf: [link()] }; }
   ];
   for (const [input, stage, docs] of [[list, 'seed', []],
