@@ -84,6 +84,19 @@ const positiveContactUidFields = ['userId', 'uid', 'parentUserId', 'accountUserI
 // Match the roster reader and removal writer for the subject of a revocation.
 // The practice-only legacy parentUserId is a fallback, not a roster override.
 const rosterContactUidFields = ['userId', 'uid', 'authUid', 'accountUserId', 'memberUserId'];
+const fallbackContactUidFields = ['parentUserId', 'guardianUserId'];
+const contactUidFields = [...rosterContactUidFields, ...fallbackContactUidFields];
+
+function readContactIdentity(contact) {
+  const first = fields => fields.map(field => contact[field]).find(Boolean);
+  const trim = value => typeof value === 'string' ? value.trim() : value;
+  return {
+    revocationSubject: trim(first(rosterContactUidFields)) || trim(first(fallbackContactUidFields)),
+    positiveUid: first(positiveContactUidFields),
+    suppliedIds: contactUidFields.map(field => contact[field]).filter(Boolean)
+  };
+}
+
 const verificationFields = [
   'parentTeamIds', 'parentOf', 'parentPlayerKeys', 'active', 'archived', 'status',
   'parentUserId', 'guardianUserId', 'parents'
@@ -98,18 +111,15 @@ function confirmsParent(player, privateProfile, uid) {
     if (!Array.isArray(source?.parents)) continue;
     for (const contact of source.parents) {
       if (!isPlainMap(contact)) continue;
-      const rosterUid = rosterContactUidFields.map(field => contact[field]).find(Boolean);
-      const subject = typeof rosterUid === 'string' ? rosterUid.trim() : rosterUid;
-      const revoked = contact.status === 'removed' || contact.status === 'revoked' ||
+      const { revocationSubject, positiveUid, suppliedIds } = readContactIdentity(contact);
+      const status = typeof contact.status === 'string' ? contact.status.trim().toLowerCase() : '';
+      const revoked = status === 'removed' || status === 'revoked' ||
         contact.revoked === true || contact.removedAt != null || contact.revokedAt != null;
       if (revoked) {
-        if ((subject || contact.parentUserId) === uid) return false;
+        if (revocationSubject === uid) return false;
         continue;
       }
-      const positiveUid = positiveContactUidFields.map(field => contact[field]).find(Boolean);
-      if (positiveUid === uid &&
-          rosterContactUidFields.every(field => !contact[field] || contact[field] === uid) &&
-          (!contact.parentUserId || contact.parentUserId === uid) &&
+      if (positiveUid === uid && suppliedIds.every(id => id === uid) &&
           (!Object.hasOwn(contact, 'status') || contact.status === 'active' || contact.status === 'accepted')) {
         confirmed = true;
       }

@@ -316,10 +316,11 @@ test('legacy access needs an exact indexed, active and uncontradicted roster rel
   }
 });
 
-test('legacy roster proof matches roster reader and removal writer identities across 729 contact shapes', async () => {
+test('legacy roster proof matches roster reader and removal writer identities across 2,187 contact shapes', async () => {
   const { normalizeRosterParentContact } = await import('../../js/roster-profile-fields.js');
   const { createRemoveParentFromPlayerHandler } = require('../parent-link-removal-core.cjs');
-  const fields = ['userId', 'uid', 'authUid', 'accountUserId', 'memberUserId', 'parentUserId'];
+  const { buildRosterParentScrubPlan } = require('../account-deletion-core.cjs');
+  const fields = ['userId', 'uid', 'authUid', 'accountUserId', 'memberUserId', 'parentUserId', 'guardianUserId'];
   const positiveFields = ['userId', 'uid', 'parentUserId', 'accountUserId'];
   const parent = 'parent';
   const contacts = Array.from({ length: 3 ** fields.length }, (_, index) => Object.fromEntries(
@@ -348,12 +349,13 @@ test('legacy roster proof matches roster reader and removal writer identities ac
   for (const [index, contact] of contacts.entries()) {
     const rosterUid = normalizeRosterParentContact(contact)?.userId;
     assert.deepEqual([...removed.get(contact)], rosterUid ? [rosterUid] : [], 'writer contact ' + index);
-    const subject = rosterUid ?? contact.parentUserId;
+    const revokesParent = rosterUid ? rosterUid === parent :
+      buildRosterParentScrubPlan({ parents: [contact] }, parent).parentsChanged;
     const positive = positiveFields.some(field => contact[field] === parent) &&
       Object.values(contact).every(id => id === parent);
     for (const [base, extra, allowed] of [
       [{}, {}, positive],
-      [{ guardianUserId: parent }, { status: 'revoked' }, subject !== parent]
+      [{ guardianUserId: parent }, { status: 'revoked' }, !revokesParent]
     ]) {
       const { call, queries } = setup({}, aliasProfile, {
         [teamPath]: {}, [playerPath]: base, [privatePath]: { parents: [{ ...contact, ...extra }] }
@@ -362,6 +364,32 @@ test('legacy roster proof matches roster reader and removal writer identities ac
       assert.equal(typeof outcome === 'string' ? outcome : outcome.teamId,
         allowed ? teamId : 'permission-denied', JSON.stringify({ index, contact, extra }));
       assert.equal(queries.length, allowed ? 1 : 0);
+    }
+  }
+});
+
+test('negative status decision agrees with the household helper without normalizing grants', async () => {
+  const { hasIndependentPlayerAccessReference } = require('../household-access-core.cjs');
+  for (const word of ['removed', 'revoked', 'active', 'accepted', 'pending', '']) {
+    for (const status of [word, word.toUpperCase(), ' ' + word + ' ', ' ' + word.toUpperCase() + ' ']) {
+      for (const id of ['parent', 'second']) {
+        const contact = { userId: id, status };
+        const independent = hasIndependentPlayerAccessReference({
+          invitedUserId: id, teamId, playerId: 'player', player: { parents: [contact] }
+        });
+        for (const path of [playerPath, privatePath]) {
+          for (const scalar of [false, true]) {
+            const roster = { [teamPath]: {}, [playerPath]: scalar ? { guardianUserId: 'parent' } : {} };
+            roster[path] = { ...roster[path], parents: [contact] };
+            const allowed = scalar ? id !== 'parent' || independent :
+              id === 'parent' && (status === 'active' || status === 'accepted');
+            const { call, queries } = setup({}, aliasProfile, roster);
+            if (allowed) assert.equal((await call(exact, context())).teamId, teamId);
+            else await rejects(call(exact, context()), 'permission-denied');
+            assert.equal(queries.length, allowed ? 1 : 0);
+          }
+        }
+      }
     }
   }
 });

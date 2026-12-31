@@ -547,7 +547,7 @@ async function verifyStoredOrder({ db, teamId, sessions, create, run, first, pro
 }
 
 // Last: the real index holds the default Firestore instance from this fixture.
-test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', () =>
+test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', t =>
   withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile, create, createDoc }) => {
     const { listParentPracticeSessions } = require('../index.js');
     const other = teamId + '-other';
@@ -656,32 +656,94 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     assert.deepEqual(await state(), before);
     await profiles[1].update({ parentOf: [...legacy.parentOf].reverse() });
     assert.deepEqual(await run(req, second), pages[0]);
-    for (const source of [player, privateProfile]) {
-      const otherSource = source === player ? privateProfile : player;
-      await otherSource.set({});
-      for (const contact of [
-        { authUid: unrelated, accountUserId: second },
-        { userId: second, memberUserId: unrelated },
-        { authUid: second },
-        { memberUserId: second }
-      ]) {
-        await source.set({ parents: [contact] });
-        for (const input of [ordered, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
+    // Keep in sync with the indexed legacy proof table in docs/codebase/ARCHITECTURE.md.
+    const matching = { userId: second };
+    const unrelatedContact = { userId: unrelated, status: 'active' };
+    const fields = ['userId', 'uid', 'authUid', 'accountUserId', 'memberUserId', 'parentUserId', 'guardianUserId'];
+    const positiveFields = new Set(['userId', 'uid', 'accountUserId', 'parentUserId']);
+    const proofCases = [
+      ['no proof', {}, false],
+      ['current contact', matching, true],
+      ['active', { ...matching, status: 'active' }, true],
+      ['accepted', { ...matching, status: 'accepted' }, true],
+      ...['pending', 'Active', ' accepted ', '', null, 1].map(status =>
+        ['non-grant status ' + JSON.stringify(status), { ...matching, status }, false]),
+      ['matching aliases', Object.fromEntries(fields.map(field => [field, second])), true],
+      ...fields.flatMap(field => [
+        ['nested ' + field, { [field]: second }, positiveFields.has(field)],
+        ['padded ' + field, { [field]: ' ' + second + ' ' }, false],
+        ['other ' + field, { [field]: unrelated }, false],
+        ['matching revocation ' + field, { [field]: second, status: 'Revoked' }, false, true],
+        ['padded removal ' + field, { [field]: ' ' + second + ' ', status: ' removed ' }, false, true],
+        ['other revocation ' + field, { [field]: unrelated, status: ' REVOKED ' }, true, true]
+      ]),
+      ...fields.filter(field => field !== 'userId').map(field =>
+        ['contradictory ' + field, { ...matching, [field]: unrelated }, false]),
+      ['guardian contradicts accountUserId', { accountUserId: second, guardianUserId: unrelated }, false],
+      ['authUid takes precedence over accountUserId', { authUid: unrelated, accountUserId: second }, false],
+      ['shadowed account', { authUid: unrelated, accountUserId: second, status: 'revoked' }, true, true],
+      ['shadowed fallback', { parentUserId: unrelated, guardianUserId: second, status: 'removed' }, true, true],
+      ['roster subject before fallback', { uid: second, parentUserId: unrelated, status: 'revoked' }, false, true],
+      ['fallback subject before guardian', { parentUserId: second, guardianUserId: unrelated, revoked: true }, false, true],
+      ['roster subject before guardian', { memberUserId: second, guardianUserId: unrelated, revokedAt: at(1) }, false, true],
+      ['member removal timestamp', { memberUserId: second, removedAt: 0 }, false, true],
+      ['lowercase removal', { ...matching, status: 'removed' }, false, true],
+      ['lowercase revocation', { ...matching, status: 'revoked' }, false, true],
+      ['padded mixed case revocation', { ...matching, status: ' ReVoKeD ' }, false, true]
+    ];
+    const controls = [[ordered, orderedFirst], [exact, await run(exact)]];
+    const writeRoster = (publicFields, privateFields) => {
+      const batch = db.batch();
+      batch.set(player, publicFields);
+      batch.set(privateProfile, privateFields);
+      return batch.commit();
+    };
+    const resetRoster = () => writeRoster({ guardianUserId: second }, {});
+    const check = async (call, response, allowed, label) => {
+      if (allowed) assert.deepEqual(await call, response, label);
+      else await assert.rejects(call, { code: 'permission-denied' }, label);
+    };
+    let matrixChecks = 0;
+    for (const [label, contact, allowed, withPriorProof = false] of proofCases) {
+      for (const onPublic of [true, false]) {
+        for (const combined of [false, true]) {
+          const apply = () => {
+            const fields = { parents: [contact] };
+            const otherContact = withPriorProof ? matching : unrelatedContact;
+            const opposite = combined ? { parents: [otherContact] } : {};
+            const pub = onPublic ? fields : opposite;
+            const priv = onPublic ? opposite : fields;
+            return writeRoster(withPriorProof ? { ...pub, guardianUserId: second } : pub, priv);
+          };
+          const placement = label + (onPublic ? ', public' : ', private') + (combined ? ', combined' : ', alone');
+          await apply();
+          for (const [input, response] of controls) {
+            await check(run(input, second), response, allowed, placement + ', initial');
+            ++matrixChecks;
+          }
+          for (const [input, response] of controls) {
+            await resetRoster();
+            // The second SDK transaction is reached only after the practice
+            // query resolves. Change the fixture before that fresh real read.
+            let transactions = 0;
+            const transaction = db.runTransaction.bind(db);
+            const held = t.mock.method(db, 'runTransaction', async (...args) => {
+              if (++transactions === 2) await apply();
+              return transaction(...args);
+            });
+            try {
+              await check(run(input, second), response, allowed, placement + ', final');
+              assert.equal(transactions, 2, placement);
+              ++matrixChecks;
+            } finally {
+              held.mock.restore();
+            }
+          }
+        }
       }
-      const staleScalar = { guardianUserId: second };
-      const staleRoster = source === player ? staleScalar : {};
-      await player.set(staleScalar);
-      for (const contact of [
-        { authUid: second, status: 'revoked' },
-        { memberUserId: second, removedAt: 123 }
-      ]) {
-        await source.set({ ...staleRoster, parents: [contact] });
-        for (const input of [ordered, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
-      }
-      await source.set({ ...staleRoster, parents: [{ authUid: unrelated, accountUserId: second, status: 'revoked' }] });
-      assert.deepEqual(await run(ordered, second), orderedFirst);
-      assert.deepEqual(await run(exact, second), await run(exact));
     }
+    assert.equal(matrixChecks, proofCases.length * 16);
+    t.diagnostic(`${matrixChecks} indexed proof checks (list/exact, initial/final, both sources, alone/combined)`);
     await player.set({ active: true });
     await privateProfile.update({ parents: [{ uid: second, status: 'revoked' }] });
     await player.update({ parentUserId: second });
