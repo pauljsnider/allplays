@@ -11,13 +11,14 @@ import { teamScheduleHelpers } from './team-schedule-extract.js';
 const negative = [
     "Dad's", 'Dad’s', 'Dad’s #7 North', "Mom's house", "Grandma's", 'Nana’s place', 'Dad',
     'Dad’s & <Annex>', 'Coach Example', 'Example, Fixture', 'Sam’s home', 'Park’s', "Park's",
+    "Taylor's house", "Coach Taylor's house", "  Coach Taylor’s HOME  ", "Alex and Taylor's place",
     'Home', 'Away', 'TBA', 'Location TBD', 'TBD', '  tBd Gym ', 'tBd: Main Gym', '#42 &',
     '   ', '', null, undefined, 42
 ];
 const positive = [
     'Riverside Minerals #8 North', "Miller's #7 North", 'Miller’s #7 North', 'Legacy East',
     'Blue Valley Rec', 'Prairie Star', '  Oak & Étoile #12 East  ', 'Aster',
-    'Main Gym', 'Home Field', 'Dad’s Gym', '123 Main St', '12B École St', '  North & South Gym #2  '
+    "Coach Taylor's Gym", 'Main Gym', 'Home Field', 'Dad’s Gym', '123 Main St', '12B École St', '  North & South Gym #2  '
 ];
 function assertMapsQuery(href, location) {
     const url = new URL(href);
@@ -61,7 +62,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=1';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=2';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -71,10 +72,10 @@ describe.each([
         const card = document.createElement('div');
         const event = { id: 'fixture', opponent: 'Fixture', date: new Date('2030-04-04T19:00:00Z') };
         const household = `Household's "${'A'.repeat(120)}" & <Annex>`;
-        const venues = [...positive.slice(0, 6), '  Aster "A" & <Annex> #2  '];
+        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;
-            for (const location of [venues[0], household, ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {
+            for (const location of [venues[0], household, "Coach Taylor's house", ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {
                 event.location = location;
                 card.innerHTML = render(event, 0);
                 const links = card.querySelectorAll('a[href^="https://www.google.com/maps/"]');

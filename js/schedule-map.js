@@ -14,7 +14,7 @@ function isMapDestination(normalized) {
     if (!/\p{L}/u.test(normalized) || /^(home|away|tba|location\s+tbd)$/i.test(normalized)) return false;
     if (/^(dad|mom|grandma|grandpa|mum|papa|nana)(?:['’]s\b|$)/iu.test(normalized)) return false;
     if (/^household['’]s\b/iu.test(normalized)) return false;
-    if (/^\S+['’]s(?:\s+(?:house|home|place))?$/iu.test(normalized)) return false;
+    if (/^\S+['’]s$/iu.test(normalized) || /\S['’]s\s+(?:house|home|place)$/iu.test(normalized)) return false;
     if (/^coach\s+[\p{L}\p{M}]+$/iu.test(normalized)) return false;
     if (/^[\p{L}\p{M}]+,\s+[\p{L}\p{M}]+$/u.test(normalized)) return false;
     return true;
