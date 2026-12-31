@@ -55,6 +55,10 @@ const forward = (name) => async (ref) => {
     window.trackerFixtureReads.push({ name, path });
     return window.trackerFixtureRead ? window.trackerFixtureRead(name, path, result) : result;
 };
+export const getDoc = async ref => {
+    const result = await sdk.getDoc(ref);
+    return window.trackerFixtureRead ? window.trackerFixtureRead('getDoc', ref.path, result) : result;
+};
 export const getDocsFromServer = forward('getDocsFromServer');
 export const getCountFromServer = forward('getCountFromServer');
 export const getDocFromServer = forward('getDocFromServer');

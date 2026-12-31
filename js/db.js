@@ -1,3 +1,4 @@
+import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=1';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
@@ -850,7 +851,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443419'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443420'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -5128,7 +5129,12 @@ export async function saveGamePlan(teamId, gameId, gamePlan) {
 }
 
 export async function updateGame(teamId, gameId, gameData, { isCurrent } = {}) {
-    if (isCurrent) return updateGameInTrackerScope(teamId, gameId, gameData, isCurrent);
+    if (isCurrent) {
+        // Hold the field slots until every Firestore retry and permission
+        // fallback has settled, not just until preparation or first dispatch.
+        return orderTrackerWrite(isCurrent, teamId, gameId, trackerPatchKeys(gameData),
+            () => updateGameInTrackerScope(teamId, gameId, gameData, isCurrent));
+    }
     const previousGame = await getGame(teamId, gameId);
     const docRef = getGameDocRef(teamId, gameId);
     await updateDoc(docRef, gameData);

@@ -1,13 +1,14 @@
+import { orderTrackerWrite, waitForTrackerWrites } from './tracker-write-order.js?v=1';
 import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds, normalizeStoredStatKey } from './stat-leaderboards.js?v=6';
 import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { persistLiveAggregateSnapshot, persistLiveEpochWrites, resetLiveTrackerData } from './live-aggregate-persistence.js?v=6';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433244';
+import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433245';
 import { auth, db } from './firebase.js?v=4433200';
-import { getUrlParams, escapeHtml } from './utils.js?v=443419';
+import { getUrlParams, escapeHtml } from './utils.js?v=443420';
 import { createFinishSummaryDraft } from './track-finish-summary.js?v=1';
-import { checkAuth } from './auth.js?v=4433248';
+import { checkAuth } from './auth.js?v=4433249';
 import { writeBatch, doc, setDoc, addDoc, onSnapshot, serverTimestamp, runTransaction } from './firebase.js?v=4433200';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
@@ -20,7 +21,7 @@ import { resolveFinalScore } from './live-tracker-email.js?v=2';
 import { buildLiveResetEvent } from './live-tracker-reset.js?v=1';
 import { advanceLiveChatUnreadState } from './live-tracker-chat-unread.js?v=2';
 import { buildVideoTimestampMetadata, hasConfiguredLiveStream } from './live-stream-utils.js?v=3';
-import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=91';
+import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=92';
 import { getDefaultLivePeriod, getSportPeriodLabels } from './live-sport-config.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { buildOpponentStatsSnapshotFromEntries } from './live-tracker-finish.js?v=12';
@@ -335,6 +336,17 @@ function clearPendingFinalization() {
 }
 
 let connectivityListenersBound = false;
+let markedScoresInFlight = 0;
+
+// Finish captures its own score and stat snapshots. Defer their debounces
+// while it saves; if Finish fails, the live snapshots can still sync.
+function deferMarkedSnapshot(reschedule) {
+  if (!arrivalBoot) return false;
+  if (isFinishing) return true;
+  if (!finishSubmissionLock.active && !finishRetryInProgress) return false;
+  reschedule();
+  return true;
+}
 
 function scheduleScoreSync() {
   if (!markedPlayable()) return;
@@ -343,9 +355,11 @@ function scheduleScoreSync() {
   liveState.scoreSyncTimeout = setTimeout(async () => {
     if (!markedPlayable()) return;
     liveState.scoreSyncTimeout = null;
+    if (deferMarkedSnapshot(scheduleScoreSync)) return;
     const homeScore = currentGame?.isHome === false && !currentGame?.sharedScheduleSourceTeamId ? state.away : state.home;
     const awayScore = currentGame?.isHome === false && !currentGame?.sharedScheduleSourceTeamId ? state.home : state.away;
-    if (homeScore === liveState.lastSyncedHome && awayScore === liveState.lastSyncedAway) return;
+    if (!markedScoresInFlight && homeScore === liveState.lastSyncedHome && awayScore === liveState.lastSyncedAway) return;
+    if (arrivalBoot) markedScoresInFlight++;
     try {
       await updateGame(currentTeamId, currentGameId, { homeScore, awayScore, scoreOrientation: currentGame?.sharedScheduleSourceTeamId ? 'team-opponent' : 'venue' }, trackerGameWriteScope);
       if (!markedPlayable()) return;
@@ -354,6 +368,8 @@ function scheduleScoreSync() {
       liveState.lastSyncedAway = awayScore;
     } catch (error) {
       console.warn('Failed to sync live scores:', error);
+    } finally {
+      if (arrivalBoot) markedScoresInFlight--;
     }
   }, 500);
 }
@@ -385,6 +401,7 @@ function schedulePlayerStatsSync(playerId) {
     if (!markedPlayable()) return;
     liveSync.playerTimeouts.delete(playerId);
     if (expectedEpoch !== getLiveStatsEpoch(currentGame)) return;
+    if (deferMarkedSnapshot(() => schedulePlayerStatsSync(playerId))) return;
     try {
       const player = roster.find(r => r.id === playerId);
       const statsObj = {};
@@ -395,14 +412,16 @@ function schedulePlayerStatsSync(playerId) {
       statsObj.fouls = state.stats[playerId]?.fouls || 0;
       const { publicStats, privateStats } = splitPlayerStatsByVisibility(currentConfig || {}, statsObj);
       const statsRef = doc(db, `teams/${currentTeamId}/games/${currentGameId}/aggregatedStats`, playerId);
-      await persistLiveAggregateSnapshot({ db, runTransaction: runTrackerTransaction, statsRef,
+      const snapshot = { db, runTransaction: runTrackerTransaction, statsRef,
         gameRef: doc(db, `teams/${currentTeamId}/games/${currentGameId}`), expectedEpoch, payload: {
         playerName: player?.name || '',
         playerNumber: player?.num || '',
         stats: publicStats,
         timeMs: state.stats[playerId]?.time || 0
       }, privateRef: doc(db, `teams/${currentTeamId}/games/${currentGameId}/privatePlayerStats`, playerId),
-      privatePayload: Object.keys(privateStats).length ? { stats: privateStats } : null });
+      privatePayload: Object.keys(privateStats).length ? { stats: privateStats } : null };
+      await orderTrackerWrite(trackerGameWriteScope?.isCurrent, currentTeamId, currentGameId,
+        ['player:' + playerId], () => persistLiveAggregateSnapshot(snapshot));
     } catch (error) {
       console.warn('Failed to sync player stats:', error);
     }
@@ -424,6 +443,7 @@ function scheduleOpponentStatsSync() {
   liveSync.opponentTimeout = setTimeout(async () => {
     if (!markedPlayable()) return;
     liveSync.opponentTimeout = null;
+    if (deferMarkedSnapshot(scheduleOpponentStatsSync)) return;
     try {
       const opponentStats = buildOpponentStatsSnapshot();
       await updateGame(currentTeamId, currentGameId, { opponentStats }, trackerGameWriteScope);
@@ -1025,8 +1045,11 @@ function renderOpponentTeamResults(matches) {
   });
 }
 
+let opponentSelectionRevision = 0;
+
 async function setLinkedOpponentTeam(team) {
   if (!markedPlayable()) return;
+  const revision = ++opponentSelectionRevision;
   opponentTeam = team || null;
   if (!currentGame) return;
   if (opponentTeam) {
@@ -1051,8 +1074,11 @@ async function setLinkedOpponentTeam(team) {
       opponentTeamName: opponentTeam.name || currentGame.opponent,
       opponentTeamPhoto: opponentTeam.photoUrl || null
     }, trackerGameWriteScope);
-    await loadOpponentRoster(opponentTeam.id);
+    if (!arrivalBoot || revision === opponentSelectionRevision) await loadOpponentRoster(team.id);
   } else {
+    if (arrivalBoot) Object.assign(currentGame, {
+      opponentTeamId: null, opponentTeamName: null, opponentTeamPhoto: null
+    });
     if (els.oppTeamLinked) els.oppTeamLinked.classList.add('hidden');
     if (els.oppTeamPhoto) els.oppTeamPhoto.classList.add('hidden');
     opponentRoster = [];
@@ -1074,10 +1100,12 @@ function clearLinkedOpponentTeam() {
 }
 
 async function loadOpponentRoster(teamId) {
-  if (!markedPlayable()) return;
+  const revision = opponentSelectionRevision;
+  const isCurrent = () => markedPlayable() && (!arrivalBoot || revision === opponentSelectionRevision);
+  if (!isCurrent()) return;
   try {
     const oppPlayers = await getPlayers(teamId);
-    if (!markedPlayable()) return;
+    if (!isCurrent()) return;
     opponentRoster = oppPlayers.map(p => ({
       id: p.id,
       name: p.name || '',
@@ -1104,6 +1132,7 @@ async function loadOpponentRoster(teamId) {
     }
     renderOpponentRoster();
   } catch (e) {
+    if (!isCurrent()) return;
     console.warn('Failed to load opponent roster:', e);
     opponentRoster = [];
     opponentRosterSelected = new Set();
@@ -1632,6 +1661,7 @@ async function syncPendingFinalizationNow() {
   const uid = currentUser?.uid;
   const isCurrent = () => markedPlayable() && liveState.pendingFinish === pending && currentUser?.uid === uid;
   await drainPendingLiveEventQueue();
+  if (arrivalBoot) await waitForTrackerWrites(markedPlayable, currentTeamId, currentGameId);
   if (!isCurrent()) return { skipped: true };
   await commitFinishPlan({
     finishPlan: pending.finishPlan,
@@ -2244,6 +2274,7 @@ async function saveAndComplete() {
     },
     beforeFinalizationCommit: async () => {
       await drainPendingLiveEventQueue();
+      if (arrivalBoot) await waitForTrackerWrites(markedPlayable, currentTeamId, currentGameId);
     },
     onCommitFailure: ({ error, finishPlan, submitted }) => {
       if (!isTransientFinalizationFailure(error)) {
@@ -2798,7 +2829,7 @@ function attachEvents() {
         return;
       }
       await ensureTeamsCache();
-      if (!markedPlayable()) return;
+      if (!markedPlayable() || (arrivalBoot && els.oppTeamSearch.value.trim() !== term)) return;
       const matches = allTeamsCache
         .filter(team => (team.name || '').toLowerCase().includes(term.toLowerCase()))
         .slice(0, 6);

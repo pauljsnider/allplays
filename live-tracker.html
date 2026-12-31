@@ -443,10 +443,10 @@
 
   </div>
   <script type="module">
-    const loadTracker = () => import('./js/live-tracker.js?v=443371');
+    const loadTracker = () => import('./js/live-tracker.js?v=443372');
     const boot = window.trackerArrivalBoot;
     if (boot) {
-      import('./js/tracker-arrival.js?v=4').then(({ runTrackerArrival }) =>
+      import('./js/tracker-arrival.js?v=5').then(({ runTrackerArrival }) =>
         runTrackerArrival(boot, 'basketball', loadTracker)
       ).catch(() => { if (!boot.generation()) boot.fail(); });
     } else {
