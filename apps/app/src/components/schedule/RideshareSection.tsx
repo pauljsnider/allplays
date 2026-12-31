@@ -47,9 +47,9 @@ export function RideshareSection() {
           </button>
         </div>
         <div className="mt-3 grid grid-cols-3 gap-2">
-          <DetailRow label="Seats open" value={rideOffers.summary ? String(rideOffers.summary.seatsLeft) : '0'} />
-          <DetailRow label="Requests" value={rideOffers.summary ? String(rideOffers.summary.requests) : '0'} />
-          <DetailRow label="Offers" value={rideOffers.summary ? String(rideOffers.summary.offerCount) : '0'} />
+          <DetailRow label="Seats open" value={String(rideOffers.summary?.seatsLeft ?? '—')} />
+          <DetailRow label="Requests" value={String(rideOffers.summary?.requests ?? '—')} />
+          <DetailRow label="Offers" value={String(rideOffers.summary?.offerCount ?? '—')} />
         </div>
       </div>
 
@@ -87,7 +87,7 @@ export function RideshareSection() {
                 placeholder="Optional"
               />
             </label>
-            <button type="submit" className="primary-button col-span-2 !min-h-10 !py-2 text-sm sm:col-span-1 sm:self-end" disabled={rideOffers.submitting === 'create-offer'}>
+            <button type="submit" className="primary-button col-span-2 !min-h-10 !py-2 text-sm sm:col-span-1 sm:self-end" disabled={Boolean(rideOffers.submitting)}>
               {rideOffers.submitting === 'create-offer' ? 'Saving' : 'Save'}
             </button>
           </div>
@@ -100,34 +100,36 @@ export function RideshareSection() {
         {!event.isDbGame || event.isCancelled ? (
           <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-semibold text-gray-500">Rideshare is available for active tracked schedule events.</div>
         ) : rideOffers.loading ? (
-          <div className="mt-2 flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-bold text-gray-600">
+          <div role="status" className="mt-2 flex items-center gap-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-bold text-gray-600">
             <RefreshCw className="h-4 w-4 animate-spin text-primary-600" aria-hidden="true" />
             Loading rideshare offers
           </div>
-        ) : rideOffers.error && !rideOffers.offers.length ? (
+        ) : rideOffers.loadError ? (
           <div className="mt-2 rounded-xl border border-rose-200 bg-rose-50 p-3">
             <div className="text-sm font-semibold text-rose-700">Rideshare could not be loaded for this event.</div>
             <button
               type="button"
               className="secondary-button mt-3 min-h-9 w-fit px-3 text-xs"
+              disabled={Boolean(rideOffers.submitting)}
               onClick={() => void rideOffers.retry()}
             >
               Retry rideshare
             </button>
           </div>
-        ) : rideOffers.offers.length ? (
+        ) : null}
+        {event.isDbGame && !event.isCancelled && !rideOffers.loading && (rideOffers.offers.length ? (
           <div className="mt-2 space-y-3">
             {rideOffers.offers.map((offer) => (
               <RideOfferCard
-                key={offer.id}
+                key={rideOffers.cardKey(offer)}
                 offer={offer}
                 event={event}
                 userId={auth.user?.uid || ''}
                 canManage={rideOffers.canManageOffer(offer)}
                 childChoices={rideOffers.childChoices}
                 selectedChildId={rideOffers.resolveSelectedChildId(offer)}
-                busyAction={rideOffers.submitting}
-                onChildChange={(childId) => rideOffers.selectChildForOffer(offer.id, childId)}
+                busyAction={rideOffers.busyCard && rideOffers.busyCard !== offer ? 'busy' : rideOffers.submitting}
+                onChildChange={(childId) => rideOffers.selectChildForOffer(offer, childId)}
                 onRequest={(child) => rideOffers.requestSpot(offer, child)}
                 onCancel={(requestId) => rideOffers.cancelRequest(offer, requestId)}
                 onDecision={(requestId, status) => rideOffers.updateRequestStatus(offer, requestId, status)}
@@ -135,9 +137,9 @@ export function RideshareSection() {
               />
             ))}
           </div>
-        ) : (
+        ) : !rideOffers.loadError ? (
           <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-semibold text-gray-500">No ride offers yet for this event.</div>
-        )}
+        ) : null)}
       </div>
     </section>
   );
@@ -155,7 +157,7 @@ function DetailRow({ label, value }: { label: string; value: string }) {
 function Status({ tone, message }: { tone: 'success' | 'error'; message: string }) {
   const isError = tone === 'error';
   return (
-    <div className={`flex items-start gap-2 rounded-xl border p-3 text-sm font-semibold ${isError ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
+    <div role={isError ? 'alert' : 'status'} className={`flex items-start gap-2 rounded-xl border p-3 text-sm font-semibold ${isError ? 'border-rose-200 bg-rose-50 text-rose-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>
       {isError ? <AlertCircle className="mt-0.5 h-4 w-4 flex-none" aria-hidden="true" /> : <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none" aria-hidden="true" />}
       {message}
     </div>

@@ -108,3 +108,18 @@ describe('legacy rideshare request privacy loader', () => {
         }));
     });
 });
+
+it('rechecks optional mounted ownership before the nested web reads', async () => {
+    const getDoc = vi.fn();
+    const getDocs = vi.fn().mockResolvedValue({ docs: [offerSnapshot()] });
+    const load = buildRideOfferLoader({ auth: {}, collection: vi.fn(), doc: vi.fn(), getDoc, getDocs });
+    let active = true;
+    const pending = load('team', 'game', {
+        requesterUserId: 'user', childIds: ['child'],
+        assertCurrent() { if (!active) throw new Error('retired'); }
+    });
+    active = false;
+    await expect(pending).rejects.toThrow('retired');
+    expect(getDocs).toHaveBeenCalledTimes(1);
+    expect(getDoc).not.toHaveBeenCalled();
+});
