@@ -1,6 +1,7 @@
 import { browserSpecifier, releaseVersion } from "../helpers/browser-release.js";
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { commitStandardTrackerFinishData } from "../../js/track-finish.js";
 import { getLiveStatsEpoch } from "../../js/live-aggregate-stats.js";
 import { buildDiamondStatConfigSnapshotHash } from "../../js/diamond-stat-presentation.js";
@@ -18,7 +19,7 @@ function createScenario() {
       id: "team-1",
       name: "Comets",
       ownerId: "owner-1",
-      adminEmails: ["coach@example.com"],
+      adminEmails: ["coach@example.com", "second@example.com"],
       sport: "Basketball",
     },
     game: {
@@ -102,6 +103,7 @@ function createScenario() {
       p2: { stats: { effort: 5 } },
     },
     teamStats: { turnovers: 8 },
+    profiles: { "global-admin": { isAdmin: true }, "coach-2": { isAdmin: true } },
     setCompletedGamePlayerStatsCalls: [],
   };
 }
@@ -322,6 +324,8 @@ async function installMocks(
     directAccess = true,
     realAccess = false,
     seedOnce = false,
+    callDelegatedContext,
+    initialAuthUser = { uid: "coach-1", email: "coach@example.com", emailVerified: true },
   } = {},
 ) {
   await page.addInitScript(
@@ -333,6 +337,12 @@ async function installMocks(
   );
 
   await page.addInitScript((key) => {
+    window.__GAME_RAW_AUTH_LISTENERS__ = new Set();
+    window.__GAME_RAW_AUTH__ = (user) => {
+      window.__GAME_LIVE_USER__ = user;
+      window.__GAME_TEST_AUTH_UID__ = user?.uid || "";
+      window.__GAME_RAW_AUTH_LISTENERS__.forEach(listener => listener(user));
+    };
     window.__GAME_CLASSIC_RELEASE__ = {};
     window.__GAME_CLASSIC_WRITE_RELEASE__ = {};
     window.__GAME_CLASSIC_READ__ = (source, snapshot) => {
@@ -366,6 +376,22 @@ async function installMocks(
     }),
   );
 
+  if (callDelegatedContext) {
+    await page.exposeFunction("__CALL_DELEGATED_CONTEXT__", callDelegatedContext);
+    await page.route("**/js/db.js?delegated-adapter", route => route.fulfill({
+      contentType: "application/javascript",
+      path: new URL("../../js/db.js", import.meta.url).pathname,
+    }));
+    await page.route(/\/js\/firebase-images\.js(?:\?.*)?$/, route => route.fulfill({
+      contentType: "application/javascript",
+      body: "export const imageStorage = {}, ensureImageAuth = () => {}, requireImageAuth = () => {};",
+    }));
+    await page.route("**/js/vendor/firebase-storage.js", route => route.fulfill({
+      contentType: "application/javascript",
+      body: "export function uploadBytesResumable() { throw new Error('Unexpected storage call'); }",
+    }));
+  }
+
   const dbModule = `
         import { splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=${releaseVersion("js/stat-leaderboards.js")}';
         import { getLiveStatsEpoch, liveStatsMetadata } from './live-aggregate-stats.js?v=2';
@@ -394,19 +420,31 @@ async function installMocks(
             return null;
         }
 
-        export async function getTeam() {
+        async function canonicalRead(source, path, options) {
+            const control = loadStore().receipts?.[source];
+            const receipt = await window.__GAME_CLASSIC_READ__(source + 'Receipt', {
+                path: control?.path ?? path,
+                metadata: control?.metadata ?? { fromCache: false, hasPendingWrites: false }
+            });
+            if (!control?.omit) options?.onCanonicalRead?.(receipt);
+        }
+
+        export async function getTeam(teamId, options) {
             await gateDataLoad();
             const team = clone(loadStore().team);
+            if (!team?.isPublicProjection) await canonicalRead('team', 'teams/' + teamId, options);
             if (!${JSON.stringify(directAccess)}) team.__denyTestAccess = true;
             return team;
         }
 
-        export async function getDelegatedTeamContext() {
-            const store = loadStore();
-            return clone(store.delegatedTeam || store.team);
-        }
+        ${callDelegatedContext
+          ? "export { getDelegatedTeamContext } from './db.js?delegated-adapter';"
+          : `export async function getDelegatedTeamContext() {
+              const store = loadStore();
+              return window.__GAME_CLASSIC_READ__('delegated', clone(store.delegatedTeam || store.team));
+          }`}
 
-        export async function getGame(_teamId, gameId) {
+        export async function getGame(teamId, gameId, options) {
             await gateDataLoad();
             const store = loadStore();
             store.getGameCalls = [...(store.getGameCalls || []), {
@@ -434,6 +472,7 @@ async function installMocks(
                     }
                 };
             }
+            if (game && !game.isPublicProjection) await canonicalRead('game', 'teams/' + teamId + '/games/' + gameId, options);
             window.__GAME_LAST_LOADED_GAME__ = game;
             return game;
         }
@@ -449,11 +488,13 @@ async function installMocks(
         }
 
         export async function getUnreadChatCounts() {
-            return {};
+            return window.__GAME_CLASSIC_READ__('unread', {});
         }
 
-        export async function getUserProfile() {
-            return { isAdmin: false };
+        export async function getUserProfile(uid, options) {
+            const profile = clone(loadStore().profiles?.[uid] || { isAdmin: false });
+            await canonicalRead('profile', 'users/' + uid, options);
+            return profile;
         }
 
         export async function updateGame(_teamId, _gameId, patch) {
@@ -532,6 +573,7 @@ async function installMocks(
             calls.push(captured);
             const mode = dispatch.classicWrites?.[kind]?.shift();
             saveStore(dispatch);
+            if (!navigator.onLine) throw new Error('Synthetic offline write unavailable');
             if (mode === 'hold') {
                 await new Promise((resolve, reject) => {
                     const releases = window.__GAME_CLASSIC_WRITE_RELEASE__;
@@ -588,6 +630,21 @@ async function installMocks(
     `;
 
   const firebaseModule = `
+        export const auth = { get currentUser() { return window.__GAME_LIVE_USER__ ?? null; } };
+        export function onAuthStateChanged(_auth, listener) {
+            window.__GAME_RAW_AUTH_LISTENERS__.add(listener);
+            return () => window.__GAME_RAW_AUTH_LISTENERS__.delete(listener);
+        }
+
+        ${callDelegatedContext ? `
+        const unused = () => { throw new Error('Unexpected SDK call from delegated adapter'); };
+        export const storage = {};
+        export const getDoc = unused, addDoc = unused, updateDoc = unused, deleteDoc = unused,
+            setDoc = unused, where = unused, Timestamp = unused, increment = unused, arrayUnion = unused,
+            arrayRemove = unused, limit = unused, startAfter = unused, getCountFromServer = unused,
+            onSnapshot = unused, serverTimestamp = unused, collectionGroup = unused, documentId = unused,
+            writeBatch = unused, ref = unused, uploadBytes = unused, getDownloadURL = unused, deleteObject = unused;
+        ` : ""}
         const STORE_KEY = ${JSON.stringify(STORE_KEY)};
         const DELETE_FIELD_SENTINEL = { __deleteField: true };
 
@@ -687,6 +744,9 @@ async function installMocks(
 
         export function httpsCallable(_functions, name) {
             return async (payload) => {
+                if (name === 'getDelegatedTeamContext' && window.__CALL_DELEGATED_CONTEXT__) {
+                    return { data: JSON.parse(await window.__CALL_DELEGATED_CONTEXT__(payload)) };
+                }
                 const store = loadStore();
                 store.callableCalls = [...(store.callableCalls || []), { name, payload: clone(payload) }];
                 saveStore(store);
@@ -821,6 +881,7 @@ async function installMocks(
     `;
 
   const utilsModule = `
+        export async function resolveZip() { throw new Error('Unexpected zip lookup'); }
         export function renderHeader(container) {
             if (container) container.innerHTML = '<div data-testid="header"></div>';
         }
@@ -869,10 +930,10 @@ async function installMocks(
     ? `
         export function checkAuth(callback) {
             window.__GAME_AUTH_CALLBACK__ = (user) => {
-                window.__GAME_TEST_AUTH_UID__ = user?.uid || '';
+                window.__GAME_RAW_AUTH__(user);
                 callback(user);
             };
-            window.__GAME_AUTH_CALLBACK__({ uid: 'coach-1', email: 'coach@example.com' });
+            window.__GAME_AUTH_CALLBACK__(${JSON.stringify(initialAuthUser)});
         }
     `
     : delayedAuth
@@ -881,14 +942,17 @@ async function installMocks(
             window.__GAME_AUTH_EVENTS__ = ['pending'];
             setTimeout(() => {
                 window.__GAME_AUTH_EVENTS__.push('authenticated');
-                callback({ uid: 'coach-1', email: 'coach@example.com' });
+                const user = ${JSON.stringify(initialAuthUser)};
+                window.__GAME_RAW_AUTH__(user);
+                callback(user);
             }, 4000);
         }
     `
     : `
         export function checkAuth(callback) {
-            window.__GAME_TEST_AUTH_UID__ = 'coach-1';
-            callback({ uid: 'coach-1', email: 'coach@example.com' });
+            const user = ${JSON.stringify(initialAuthUser)};
+            window.__GAME_RAW_AUTH__(user);
+            callback(user);
         }
     `;
 
@@ -3581,7 +3645,7 @@ for (const width of [390, 1280]) {
       store.configRows = [[store.config.id, store.config]];
       localStorage.setItem(key, JSON.stringify(store));
       window.__GAME_AUTH_CALLBACK__(null);
-      window.__GAME_AUTH_CALLBACK__({ uid: "coach-1" });
+      window.__GAME_AUTH_CALLBACK__({ uid: "coach-1", email: "coach@example.com", emailVerified: true });
     }, STORE_KEY);
     await expect(page.getByRole("button", { name: "Edit Stats", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Edit Team Stats", exact: true })).toBeVisible();
@@ -4355,4 +4419,354 @@ historyTest.describe("Classic report history", () => {
       expect((await readStore(page)).getGameCalls).toHaveLength(readsBeforeBack + 1);
     });
   }
+});
+
+test("Badge Final preserves readable team totals but has no classic editor", async ({ page }) => {
+  const scenario = createScenario();
+  scenario.game.badgeScoreControl = true;
+  await installMocks(page, scenario, { realAccess: true });
+  await page.goto("/game.html#teamId=team-1&gameId=game-1");
+  await expect(page.locator("#team-stats-body")).toContainText("8");
+  await expect(page.getByRole("button", { name: /^Edit (Team )?Stats$/ })).toHaveCount(0);
+  expect((await readStore(page)).privatePlayerStatsReadCalls ?? []).toEqual([]);
+});
+
+for (const [name, changes, expected] of [
+  ["UID owner without profile", { team: { ownerId: "coach-1" }, profileError: true }, true],
+  ["strict admin with a projected team", { profile: { isAdmin: true }, team: { isPublicProjection: true } }, true],
+  ["strict admin with cached team evidence", { profile: { isAdmin: true }, receipts: { team: { metadata: { fromCache: true, hasPendingWrites: false } } } }, true],
+  ["legacy alias with absent owner ID", { team: { ownerId: undefined, adminEmails: [], ownerEmail: "COACH@example.com" } }, true],
+  ["legacy aliases with empty owner ID", { team: { ownerId: "", adminEmails: [], ownerEmail: "coach@example.com", ownerEmailLower: "COACH@example.com" } }, true],
+  ["conflicting legacy aliases", { team: { ownerId: "", adminEmails: [], ownerEmail: "coach@example.com", ownerEmailLower: "other@example.com" } }, false],
+  ["null canonical owner", { team: { ownerId: null, adminEmails: [], ownerEmail: "coach@example.com" } }, false],
+  ["different canonical owner", { team: { ownerId: "another", adminEmails: [], ownerEmail: "coach@example.com" } }, false],
+  ["extra whitespace", { team: { adminEmails: ["  coach@example.com "] } }, false],
+  ["tab whitespace", { team: { adminEmails: ["\tcoach@example.com"] } }, false],
+  ["nonboolean profile privilege", { team: { adminEmails: [] }, profile: { isAdmin: "true" } }, false],
+  ["profile-only email", { user: { email: undefined }, profile: { email: "coach@example.com" } }, false],
+  ["unverified email", { user: { emailVerified: false } }, false],
+  ["stale strict admin", { team: { adminEmails: [] }, profile: { isAdmin: true }, receipts: { profile: { metadata: { fromCache: true, hasPendingWrites: false } } } }, false],
+  ["wrong profile path", { team: { adminEmails: [] }, profile: { isAdmin: true }, receipts: { profile: { path: "users/another" } } }, false],
+  ["mismatched team", { team: { id: "different-team" } }, false],
+  ["mismatched game", { game: { id: "different-game" } }, false],
+  ["missing game receipt", { receipts: { game: { omit: true } } }, false],
+  ["wrong game receipt", { receipts: { game: { path: "sharedGames/game-1" } } }, false],
+  ["pending game receipt", { receipts: { game: { metadata: { fromCache: false, hasPendingWrites: true } } } }, false],
+  ["flagless game receipt", { receipts: { game: { metadata: {} } } }, false],
+  ["cached game receipt", { receipts: { game: { metadata: { fromCache: true, hasPendingWrites: false } } } }, false],
+  ["pending team receipt", { receipts: { team: { metadata: { fromCache: false, hasPendingWrites: true } } } }, false],
+  ["non-Final canonical report", { game: { status: "scheduled", liveStatus: "scheduled" } }, false],
+  ...["Coach@Example.com", "coach@example.com"].flatMap(email =>
+    ["", " "].flatMap(before => ["", " "].map(after =>
+      [`verified exact email form [${before}${email}${after}]`, {
+        user: { email: "Coach@Example.com" }, team: { adminEmails: [`${before}${email}${after}`] }
+      }, true])))
+]) {
+  test(`classic manager evidence: ${name}`, async ({ page }) => {
+    const scenario = createScenario();
+    scenario.team = { ...scenario.team, ...changes.team };
+    scenario.game = { ...scenario.game, ...changes.game };
+    scenario.profiles["coach-1"] = changes.profile;
+    scenario.receipts = changes.receipts;
+    if (changes.profileError) scenario.classicReads = { profileReceipt: { reject: true } };
+    const user = { uid: "coach-1", email: "coach@example.com", emailVerified: true, ...changes.user };
+    await installMocks(page, scenario, { realAccess: true, initialAuthUser: user });
+    await page.goto(classicFinalUrl);
+    await expect(page.locator("#stats-body tr").first()).toContainText("10");
+    await expect.poll(async () => (await readStore(page)).classicReadCalls?.some(({ source }) =>
+      source === "statTrackerConfigs")).toBe(true);
+    const editors = page.getByRole("button", { name: /^Edit (Team )?Stats$/ });
+    await expect(editors).toHaveCount(expected ? 2 : 0);
+    if (expected) {
+      await page.locator("#edit-stats-btn").click();
+      await expect(page.locator('[data-stat-field="effort"]')).toHaveValue("7");
+    } else {
+      expect((await readStore(page)).privatePlayerStatsReadCalls ?? []).toEqual([]);
+      expect((await readStore(page)).setCompletedGamePlayerStatsCalls).toEqual([]);
+    }
+    await expect(page.locator("#stats-header-row")).not.toContainText("EFFORT");
+  });
+}
+
+for (const change of ["raw sign-out", "live UID before callback", "URL only"]) {
+  test(`classic open editors retire before stale dispatch: ${change}`, async ({ page }) => {
+    const scenario = createScenario();
+    await installMocks(page, scenario, { controllableAuth: true, realAccess: true, seedOnce: true });
+    await page.goto(classicFinalUrl);
+    await page.locator("#edit-stats-btn").click();
+    await page.locator("#edit-team-stats-btn").click();
+    await page.locator('[data-stat-field="pts"]').fill("31");
+    await page.locator('[data-team-stat-field="turnovers"]').fill("17");
+    await page.evaluate((change) => {
+      const buttons = ["stats-save-next-btn", "team-stats-save-btn", "stats-save-btn", "stats-save-prev-btn"]
+        .map(id => document.getElementById(id));
+      if (change === "URL only") history.pushState({}, "", "#teamId=team-1&gameId=game-2");
+      if (change === "raw sign-out") window.__GAME_RAW_AUTH__(null);
+      if (change === "live UID before callback") window.__GAME_LIVE_USER__ = { uid: "another" };
+      for (const button of buttons) button.dispatchEvent(new MouseEvent("click"));
+      // Restoring the original URL or raw login without a report load cannot reuse a retired scope.
+      if (change === "URL only") history.replaceState({}, "", "#teamId=team-1&gameId=game-1");
+      window.__GAME_RAW_AUTH__({ uid: "coach-1", email: "coach@example.com", emailVerified: true });
+    }, change);
+    await expect(page.locator("#stats-editor-fields")).toBeEmpty();
+    await expect(page.locator("#team-stats-editor-fields")).toBeEmpty();
+    await expect(page.getByRole("button", { name: /^Edit (Team )?Stats$/ })).toHaveCount(0);
+    expect(await page.evaluate(() => window.__GAME_RAW_AUTH_LISTENERS__.size)).toBe(0);
+    const store = await readStore(page);
+    expect(store.setCompletedGamePlayerStatsCalls).toEqual([]);
+    expect(store.setCompletedGameTeamStatsCalls ?? []).toEqual([]);
+    expect(store.aggregatedStats.p1.stats.pts).toBe(10);
+    expect(store.teamStats.turnovers).toBe(8);
+    if (change === "raw sign-out") {
+      await page.evaluate(() => { window.__GAME_AUTH_CALLBACK__(null); });
+      await expect(page.locator("#stats-body tr").first()).toContainText("10");
+      await page.evaluate(() => window.__GAME_AUTH_CALLBACK__({ uid: "coach-1", email: "coach@example.com", emailVerified: true }));
+    } else {
+      await page.reload();
+    }
+    await page.locator("#edit-stats-btn").click();
+    await expect(page.locator('[data-stat-field="pts"]')).toHaveValue("10");
+    await page.locator('[data-stat-field="pts"]').fill("13");
+    await page.locator("#stats-save-btn").click();
+    await expect(page.locator("#stats-body tr").first()).toContainText("13");
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`classic keyboard, retry and pending panels at ${width}px`, async ({ page }) => {
+    const scenario = createScenario();
+    scenario.config.statDefinitions[0].label = "Points from all eligible recorded attempts over the entire completed game";
+    scenario.classicWrites = { Player: ["hold"], Team: ["hold"] };
+    await page.setViewportSize({ width, height: 850 });
+    await installMocks(page, scenario, { seedOnce: true, realAccess: true });
+    await page.goto(classicFinalUrl);
+    const playerTrigger = page.locator("#edit-stats-btn");
+    await expect(playerTrigger).toBeVisible();
+    await playerTrigger.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#stats-dnp-toggle")).toBeFocused();
+    await expect(page.locator("#stats-save-prev-btn")).toBeDisabled();
+    await page.locator('[data-stat-field="pts"]').fill("15");
+    await page.locator("#stats-save-next-btn").click();
+    await expect(page.locator("#stats-editor-status")).toHaveText("Saving stats…");
+    await expect(page.locator('[data-stat-field="pts"]')).toBeDisabled();
+    await page.locator("#edit-team-stats-btn").click();
+    await expect(page.locator('[data-team-stat-field="turnovers"]')).toBeFocused();
+    await page.locator('[data-team-stat-field="turnovers"]').fill("14");
+    await page.locator("#team-stats-save-btn").click();
+    await expect(page.locator("#team-stats-editor-status")).toHaveText("Saving team stats…");
+    expect(await page.evaluate(() => Object.keys(window.__GAME_CLASSIC_WRITE_RELEASE__))).toEqual(["Player:0", "Team:0"]);
+    await page.evaluate(width => {
+      for (const id of ["stats-save-next-btn", "team-stats-save-btn", "stats-dnp-toggle"]) {
+        document.getElementById(id).dispatchEvent(new MouseEvent("click"));
+      }
+      const releases = window.__GAME_CLASSIC_WRITE_RELEASE__;
+      releases[width === 390 ? "Player:0" : "Team:0"](true);
+      releases[width === 390 ? "Team:0" : "Player:0"](true);
+    }, width);
+    await expect(page.locator("#stats-editor-status")).toHaveText("Error: Synthetic write rejected");
+    await expect(page.locator("#team-stats-editor-status")).toHaveText("Error: Synthetic write rejected");
+    await expect(page.locator('[data-stat-field="pts"]')).toHaveValue("15");
+    await expect(page.locator('[data-team-stat-field="turnovers"]')).toHaveValue("14");
+    expect((await readStore(page)).setCompletedGamePlayerStatsCalls).toHaveLength(1);
+    expect((await readStore(page)).setCompletedGameTeamStatsCalls).toHaveLength(1);
+    await page.locator("#team-stats-save-btn").click();
+    await expect(page.locator("#edit-team-stats-btn")).toBeFocused();
+    await page.locator("#stats-save-next-btn").click();
+    await expect(page.locator("#stats-editor-status")).toHaveText("Saved.");
+    await expect(page.locator("#stats-dnp-toggle")).toBeFocused();
+    await expect(page.locator("#stats-save-next-btn")).toBeDisabled();
+    await page.locator('[data-stat-field="pts"]').fill("16");
+    await page.locator("#stats-save-prev-btn").click();
+    await expect(page.locator("#stats-editor-status")).toHaveText("Saved.");
+    await page.locator('[data-stat-field="pts"]').fill("98");
+    await page.locator("#stats-cancel-btn").click();
+    await expect(playerTrigger).toBeFocused();
+    await page.reload();
+    await playerTrigger.click();
+    await expect(page.locator('[data-stat-field="pts"]')).toHaveValue("15");
+    await page.locator("#stats-next-btn").click();
+    await expect(page.locator('[data-stat-field="pts"]')).toHaveValue("16");
+    await page.locator("#edit-team-stats-btn").click();
+    await expect(page.locator('[data-team-stat-field="turnovers"]')).toHaveValue("14");
+  });
+}
+
+for (const mode of ["strict server admin", "old full", "false", "nonboolean", "wrong team",
+  "wrong marker", "not full", "team only", "rejected", "limited direct", "stale game"]) {
+  test(`classic delegated adapter: ${mode}`, async ({ page }) => {
+    const pageErrors = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
+    const scenario = createScenario();
+    scenario.classicReads = { profileReceipt: { reject: true } };
+    if (mode === "old full") scenario.game.replayVideo = {
+      provider: "youtube", videoId: "0IuY8Oryi1k", status: "ready",
+      embedUrl: "https://www.youtube.com/embed/0IuY8Oryi1k",
+      publicUrl: "https://www.youtube.com/watch?v=0IuY8Oryi1k",
+    };
+    if (mode === "stale game") scenario.receipts = { game: { metadata: { fromCache: true, hasPendingWrites: false } } };
+    // QA can point this at the exact deployed Functions source; normal PR CI
+    // exercises the same registered handler factory from its checkout.
+    const { createDelegatedTeamContextHandler } = createRequire(import.meta.url)(
+      process.env.ALLPLAYS_DEPLOYED_DELEGATED_HANDLER || "../../functions/delegated-team-context-core.cjs"
+    );
+    const handler = createDelegatedTeamContextHandler({
+      loadTeam: async () => scenario.team,
+      loadUser: async () => ({ isAdmin: true }),
+      loadGame: async () => scenario.game,
+      loadRsvp: async () => null,
+      makeError: (code, message) => Object.assign(new Error(message), { code }),
+    });
+    const calls = [];
+    await installMocks(page, scenario, {
+      directAccess: mode === "limited direct",
+      accessLevel: mode === "limited direct" ? "limited" : "full",
+      seedOnce: true,
+      callDelegatedContext: async (payload) => {
+        calls.push(payload);
+        if (mode === "rejected") throw new Error("Synthetic delegated read unavailable");
+        const result = await handler(mode === "team only" ? { teamId: payload.teamId } : payload, {
+          auth: { uid: "coach-1", token: { email_verified: false } }
+        });
+        const { item } = result;
+        if (mode !== "team only") expect(item.delegatedAccess.classicStatsManager).toBe(true);
+        if (mode === "old full") delete item.delegatedAccess.classicStatsManager;
+        if (mode === "false") item.delegatedAccess.classicStatsManager = false;
+        if (mode === "nonboolean") item.delegatedAccess.classicStatsManager = "true";
+        if (mode === "wrong team") item.id = "another";
+        if (mode === "wrong marker") item.isDelegatedTeamContext = "true";
+        if (mode === "not full") item.delegatedAccess.full = false;
+        return JSON.stringify(result);
+      },
+    });
+    await page.goto(classicFinalUrl);
+    expect(pageErrors).toEqual([]);
+    await expect(page.locator("#stats-body tr").first()).toContainText("10");
+    expect(calls).toEqual(mode === "limited direct" ? [] : [{ teamId: "team-1", gameId: "game-1" }]);
+    const eligible = mode === "strict server admin";
+    await expect(page.getByRole("button", { name: /^Edit (Team )?Stats$/ })).toHaveCount(eligible ? 2 : 0);
+    if (!eligible) {
+      await expect(page.locator("#stats-editor-fields")).toBeEmpty();
+      expect((await readStore(page)).privatePlayerStatsReadCalls ?? []).toEqual([]);
+      if (mode === "old full") {
+        await expect(page.locator("#team-stats-body")).toContainText("8");
+        await expect(page.locator("#replay-video-admin")).toBeVisible();
+        page.on("dialog", dialog => dialog.accept());
+        await page.locator("#replay-video-remove").click();
+        await expect(page.locator("#replay-video-status")).toContainText("Replay removed");
+      }
+      return;
+    }
+    await page.locator("#edit-stats-btn").click();
+    await page.locator('[data-stat-field="pts"]').fill("19");
+    await page.locator('[data-stat-field="effort"]').fill("22");
+    await page.locator("#stats-save-btn").click();
+    await expect(page.locator("#stats-body tr").first()).toContainText("19");
+    await page.locator("#edit-team-stats-btn").click();
+    await page.locator('[data-team-stat-field="turnovers"]').fill("6");
+    await page.locator("#team-stats-save-btn").click();
+    await expect(page.locator("#team-stats-body")).toContainText("6");
+    await page.reload();
+    await page.locator("#edit-stats-btn").click();
+    await expect(page.locator('[data-stat-field="pts"]')).toHaveValue("19");
+    await expect(page.locator('[data-stat-field="effort"]')).toHaveValue("22");
+    await page.locator("#edit-team-stats-btn").click();
+    await expect(page.locator('[data-team-stat-field="turnovers"]')).toHaveValue("6");
+  });
+}
+
+for (const [source, fail] of ["teamReceipt", "gameReceipt", "profileReceipt", "delegated", "unread"].flatMap(
+  source => [false, true].map(fail => [source, fail])
+)) {
+  test(`classic authority ignores a held ${source} ${fail ? "rejection" : "result"} after replacement`, async ({ page }) => {
+    const scenario = createScenario();
+    scenario.classicReads = { [source]: { hold: true } };
+    if (source === "delegated") {
+      scenario.team.adminEmails = [];
+      scenario.delegatedTeam = {
+        id: scenario.team.id, isDelegatedTeamContext: true, delegatedAccess: { full: true, classicStatsManager: true },
+      };
+    }
+    await installMocks(page, scenario, { controllableAuth: true, realAccess: true });
+    await page.goto(classicFinalUrl);
+    await page.waitForFunction(source => !!window.__GAME_CLASSIC_RELEASE__[source], source);
+    expect(await page.evaluate(() => window.__GAME_RAW_AUTH_LISTENERS__.size)).toBe(1);
+    await page.evaluate(({ key, source, fail }) => {
+      const store = JSON.parse(localStorage.getItem(key));
+      if (source === "delegated") store.delegatedTeam = { id: "team-1", isDelegatedTeamContext: true, delegatedAccess: { full: false } };
+      localStorage.setItem(key, JSON.stringify(store));
+      // Retire before enrichment reports the replacement. In one order the old
+      // response settles in that gap; in the other it settles after the new report.
+      window.__GAME_RAW_AUTH__({ uid: "new-viewer" });
+      if (!fail) window.__GAME_CLASSIC_RELEASE__[source](false);
+      window.__GAME_AUTH_CALLBACK__({ uid: "new-viewer" });
+    }, { key: STORE_KEY, source, fail });
+    await expect(page.locator("#stats-body tr").first()).toContainText("10");
+    if (fail) await page.evaluate(source => window.__GAME_CLASSIC_RELEASE__[source](true), source);
+    await expect(page.getByRole("button", { name: /^Edit (Team )?Stats$/ })).toHaveCount(0);
+    expect((await readStore(page)).privatePlayerStatsReadCalls ?? []).toEqual([]);
+    expect(await page.evaluate(() => window.__GAME_RAW_AUTH_LISTENERS__.size)).toBe(1);
+  });
+}
+
+for (const [kind, fail] of [["Player", false], ["Player", true], ["Team", false], ["Team", true]]) {
+  test(`classic stale ${kind} ${fail ? "rejection" : "success"} leaves a busy replacement draft alone`, async ({ page }) => {
+    const scenario = createScenario();
+    scenario.classicWrites = { [kind]: ["hold", "hold"] };
+    await installMocks(page, scenario, { controllableAuth: true, realAccess: true, seedOnce: true });
+    await page.goto(classicFinalUrl);
+    const prefix = kind === "Player" ? "stats" : "team-stats";
+    const edit = page.locator(`#edit-${prefix}-btn`);
+    const save = page.locator(`#${prefix}-save-btn`);
+    const status = page.locator(`#${prefix}-editor-status`);
+    const field = page.locator(kind === "Player" ? '[data-stat-field="pts"]' : '[data-team-stat-field="turnovers"]');
+    await edit.click();
+    await field.fill("14");
+    await (kind === "Player" ? page.locator("#stats-save-next-btn") : save).click();
+    await page.waitForFunction(id => !!window.__GAME_CLASSIC_WRITE_RELEASE__[id], kind + ":0");
+    await page.evaluate(() => window.__GAME_AUTH_CALLBACK__({ uid: "coach-2" }));
+    await edit.click();
+    await field.fill("25");
+    await save.click();
+    await page.waitForFunction(id => !!window.__GAME_CLASSIC_WRITE_RELEASE__[id], kind + ":1");
+    await page.evaluate(({ kind, fail }) => window.__GAME_CLASSIC_WRITE_RELEASE__[kind + ":0"](fail), { kind, fail });
+    await expect(status).toHaveText(kind === "Player" ? "Saving stats…" : "Saving team stats…");
+    await expect(field).toHaveValue("25");
+    await expect(save).toBeDisabled();
+    await page.evaluate(kind => window.__GAME_CLASSIC_WRITE_RELEASE__[kind + ":1"](), kind);
+    await expect(edit).toBeFocused();
+    await edit.click();
+    await expect(field).toHaveValue("25");
+    const store = await readStore(page);
+    expect(store[`setCompletedGame${kind}StatsCalls`].map(({ actorUid }) => actorUid)).toEqual(["coach-1", "coach-2"]);
+    expect(kind === "Player" ? store.aggregatedStats.p1.stats.pts : store.teamStats.turnovers).toBe(25);
+  });
+}
+
+test("classic offline corrections keep both drafts and retry after reconnect", async ({ page, context }) => {
+  await installMocks(page, createScenario(), { realAccess: true, seedOnce: true });
+  await page.goto(classicFinalUrl);
+  await page.locator("#edit-stats-btn").click();
+  await page.locator("#edit-team-stats-btn").click();
+  const player = page.locator('[data-stat-field="pts"]');
+  const team = page.locator('[data-team-stat-field="turnovers"]');
+  await player.fill("17");
+  await team.fill("15");
+  await context.setOffline(true);
+  await page.locator("#stats-save-btn").click();
+  await page.locator("#team-stats-save-btn").click();
+  await expect(page.locator("#stats-editor-status")).toHaveText("Error: Synthetic offline write unavailable");
+  await expect(page.locator("#team-stats-editor-status")).toHaveText("Error: Synthetic offline write unavailable");
+  expect((await readStore(page)).aggregatedStats.p1.stats.pts).toBe(10);
+  expect((await readStore(page)).teamStats.turnovers).toBe(8);
+  await expect(player).toHaveValue("17");
+  await expect(team).toHaveValue("15");
+  await context.setOffline(false);
+  await page.locator("#stats-save-btn").click();
+  await page.locator("#team-stats-save-btn").click();
+  await page.reload();
+  await page.locator("#edit-stats-btn").click();
+  await page.locator("#edit-team-stats-btn").click();
+  await expect(player).toHaveValue("17");
+  await expect(team).toHaveValue("15");
 });
