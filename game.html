@@ -3576,6 +3576,13 @@ Write the match report now:`, excludePlayingTime);
                         if (canEditClassicStats()) console.error('Error fetching private player stats:', error);
                     }
                 }
+                let summaryControlsStarted = false;
+                function startClassicSummaryControls() {
+                    if (!isActiveReport() || publicStatus !== 'fresh' || summaryControlsStarted) return;
+                    summaryControlsStarted = true;
+                    setupSummaryControls(teamId, gameId, game, resolvedTeam, reportPlayers, statsMap,
+                        reportColumns.statKeys, reportColumns.statLabels, () => reportColumns.statKeys);
+                }
                 // The cached report and unrelated drafts stay intact. Re-entry gets a
                 // new editor scope and reads; never revive the pagehide-aborted handlers.
                 let restoredPublicStats = false;
@@ -3634,6 +3641,7 @@ Write the match report now:`, excludePlayingTime);
                                     renderStatsTable();
                                     renderPlayingTime();
                                     renderVisualsAndInsights();
+                                    startClassicSummaryControls();
                                     if (!roster.length) return;
                                     const privateRows = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`));
                                     if (!canEdit() || !isFreshReportSnapshot(privateRows)) return;
@@ -3708,10 +3716,7 @@ Write the match report now:`, excludePlayingTime);
                             renderStatsTable();
                             renderPlayingTime();
                             renderVisualsAndInsights();
-                            if (publicStatus === 'fresh') {
-                                setupSummaryControls(teamId, gameId, game, resolvedTeam, reportPlayers, statsMap,
-                                    reportColumns.statKeys, reportColumns.statLabels, () => reportColumns.statKeys);
-                            }
+                            startClassicSummaryControls();
                             void startClassicPlayerEditor();
                         },
                         () => restoredPublicStats

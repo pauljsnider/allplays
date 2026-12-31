@@ -4480,6 +4480,15 @@ historyTest.describe("Classic report history", () => {
           await expect(publicPoints).toHaveText("12");
           await expect(page.locator("#team-stats-body")).toContainText("9");
         }
+        if (late || failedSource === "aggregatedStats") {
+          const editSummary = page.locator("#summary-edit-btn");
+          await expect(editSummary).toBeVisible();
+          await editSummary.click();
+          await expect(draft).toBeVisible();
+          await draft.fill("Edit summary after returning");
+          await page.locator("#summary-cancel-btn").click();
+          await expect(draft).toBeHidden();
+        }
         await expect(page.locator("#stats-editor-panel")).toBeHidden();
         await expect(page.locator("#team-stats-editor-panel")).toBeHidden();
         await playerEditor.click();
