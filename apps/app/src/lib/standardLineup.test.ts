@@ -688,6 +688,103 @@ describe('Classic playing-time evidence across reads', () => {
     }
   );
 
+  it('bounds repeated stale reads from an intermediate periodic anchor across two pauses', () => {
+    const read = sequence();
+    const t = now - 20000;
+    const both = ['p', 'q'];
+    const before = [event('1', 'lineup', 0, both, t), event('2', 'clock_start', 0, undefined, t + 30)];
+    const firstRun = [
+      ...before,
+      event('3', 'clock_pause', 5000, undefined, t + 5000),
+      event('4', 'sub', 5000, ['q'], t + 5050),
+      event('5', 'clock_start', 5000, undefined, t + 6000)
+    ];
+    const secondRun = [
+      ...firstRun,
+      event('6', 'clock_pause', 8000, undefined, t + 9000),
+      event('7', 'sub', 8000, both, t + 9050),
+      event('8', 'clock_start', 8000, undefined, t + 10000)
+    ];
+    const running = (at: number, wall: number) => (input: StandardLineupInput) => {
+      Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: t + at });
+      input.now = t + wall;
+    };
+    read(0, both, before, running(0, 6400));
+    read(5500, ['q'], firstRun, running(6500, 6500));
+    read(5500, ['q'], firstRun, running(6500, 9800));
+    read(5500, ['q'], firstRun, running(6500, 10400));
+
+    const current = running(10500, 10600);
+    const fresh = sequence()(8500, both, secondRun, current).result;
+    expect(fresh).toMatchObject({ time: { p: value(5600, '00:05'), q: value(8600, '00:08') } });
+    expect(read(8500, both, secondRun, current).result).toEqual(fresh);
+  });
+
+  const resumeSchedules = [1000, 3000, 10000].flatMap((pauseLength) =>
+    [0, 500, 1000, 5000].flatMap((advance) =>
+      [1, 2, 4, 8].flatMap((reads) =>
+        ['together', 'history first', 'document first', 'refresh', 'missing sub', 'missing pause', 'missing resume'].map((order) => ({
+          pauseLength,
+          advance,
+          reads,
+          order
+        }))
+      )
+    )
+  );
+
+  it.each(resumeSchedules)(
+    'replays a missed pause after a running sample ($order, pause=$pauseLength, advance=$advance, reads=$reads)',
+    ({ pauseLength, advance, reads, order }) => {
+      const read = sequence();
+      const t = now - 20000;
+      const both = ['p', 'q'];
+      const before = [event('1', 'lineup', 0, both, t), event('2', 'clock_start', 0, undefined, t + 30)];
+      const resume = 5000 + pauseLength;
+      const sample = 5000 + advance;
+      const anchor = resume + advance;
+      const rows = [
+        ...before,
+        ...(order === 'missing pause' ? [] : [event('3', 'clock_pause', 5000, undefined, t + 5000)]),
+        event('4', 'sub', 5000, ['q'], t + 5050),
+        ...(order === 'missing resume' ? [] : [event('5', 'clock_start', 5000, undefined, t + resume)]),
+        ...(advance === 0 ? [] : [event('6', 'clock_sync', sample, undefined, t + anchor)])
+      ];
+      const running =
+        (at: number, wall: number, complete = true) =>
+        (input: StandardLineupInput) => {
+          Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: t + at });
+          input.now = t + wall;
+          input.history.complete = complete;
+        };
+
+      expect(read(0, both, before, running(0, 100)).result).toMatchObject({ time: { p: value(100, '00:00') } });
+      // Observe an additional partition with no matching event in the supplied history.
+      if (order === 'missing sub') read(0, ['p'], before, running(0, 300));
+      for (let i = reads; i > 0; i--) {
+        expect(read(0, both, before, running(0, anchor - i)).result.status).toBe('confirmed');
+      }
+      if (order === 'history first') expect(read(0, both, rows, running(0, anchor)).result.status).toBe('uncertain');
+      if (order === 'document first') expect(read(sample, ['q'], before, running(anchor, anchor)).result.status).toBe('uncertain');
+      if (order === 'refresh') expect(read(sample, ['q'], rows, running(anchor, anchor, false)).result.status).toBe('uncertain');
+
+      for (const elapsed of [15, 400]) {
+        const current = running(anchor, anchor + elapsed);
+        const result = read(sample, ['q'], rows, current).result;
+        if (order.startsWith('missing')) {
+          expect(result).toMatchObject({ status: 'confirmed', time: { p: { status: 'unknown' }, q: { status: 'unknown' } } });
+        } else {
+          const fresh = sequence()(sample, ['q'], rows, current).result;
+          expect(fresh).toMatchObject({
+            status: 'confirmed',
+            time: { p: { status: 'recorded', ms: 5000 }, q: { status: 'recorded', ms: sample + elapsed } }
+          });
+          expect(result).toEqual(fresh);
+        }
+      }
+    }
+  );
+
   it.each(['document first', 'event first', 'together', 'unexplained regression', 'regressing stored clock'] as const)(
     'handles a delayed pause without treating extrapolated time as persisted (%s)',
     (order) => {

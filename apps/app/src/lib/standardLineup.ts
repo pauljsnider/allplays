@@ -335,7 +335,7 @@ function retainDuringRefresh(input: StandardLineupInput, scope: EvidenceScope) {
 
 const sameSample = (a: Sample, b: Sample) => a.id === b.id && a.at === b.at && a.ms === b.ms && sameSet(a.on, b.on);
 
-type PauseBoundary = { at: bigint; resumed: boolean };
+type PauseBoundary = { at: bigint; resumedAt?: bigint };
 
 // A pause can arrive after a read extrapolated past it. Cap only the extrapolated
 // portion for replay; keep all observed partitions and never rewrite a stored clock.
@@ -358,7 +358,8 @@ function boundExtrapolatedClocks(
         if (ms !== null) stoppedAt = ms;
         return observation;
       }
-      if (!nextRunning || nextRunning.from.at !== runningFrom.at || nextRunning.from.ms !== runningFrom.ms) {
+      const newAnchor = !nextRunning || nextRunning.from.at !== runningFrom.at || nextRunning.from.ms !== runningFrom.ms;
+      if (newAnchor) {
         const next = nextRunning;
         // Classic can publish a running anchor before its local timer starts.
         // Trim only extrapolation across a newer running sample in the same run.
@@ -375,11 +376,23 @@ function boundExtrapolatedClocks(
       }
       const pause = stoppedAt === null ? undefined : pauses.get(stoppedAt);
       const limit = stoppedAt;
-      // On reconnect the stopped document may never arrive. A new running
-      // baseline corroborated by ordered Pause → Start bounds earlier reads,
-      // not reads extrapolated from the resumed anchor itself.
-      const prior = pauses.get(runningFrom.ms);
-      if (prior?.resumed && prior.at < runningFrom.at) stoppedAt = runningFrom.ms;
+      if (newAnchor) {
+        // A reconnect can skip the stopped document and the initial resume
+        // sample. Find the latest stop before this running anchor; don't leap
+        // over an unmatched stop to use an older Pause → Start pair.
+        let prior: [number, PauseBoundary] | undefined;
+        for (const entry of pauses) {
+          if (entry[0] > runningFrom.ms || entry[1].at >= runningFrom.at) break;
+          prior = entry;
+        }
+        // The exact resume sample can be saved before Start is published.
+        // A later sample must follow the Start in both game and wall time.
+        if (prior && prior[1].resumedAt !== undefined && (prior[0] === runningFrom.ms || prior[1].resumedAt <= runningFrom.at)) {
+          // Keep any later bound for other observations of this run. The
+          // scan below picks the first completed pause after each anchor.
+          stoppedAt = Math.max(stoppedAt ?? prior[0], prior[0]);
+        }
+      }
       let bounded = runningLimit === undefined ? ms : Math.min(ms, runningLimit);
       if (limit !== null && pause && pause.at >= runningFrom.at && runningFrom.ms <= limit) {
         // The confirmed stop is an upper bound. The first completed pause
@@ -387,7 +400,7 @@ function boundExtrapolatedClocks(
         let endOfRun = limit;
         for (const [end, boundary] of pauses) {
           if (end >= limit) break;
-          if (boundary.resumed && boundary.at >= runningFrom.at && end >= runningFrom.ms) {
+          if (boundary.resumedAt !== undefined && boundary.at >= runningFrom.at && end >= runningFrom.ms) {
             endOfRun = end;
             break;
           }
@@ -604,11 +617,11 @@ export function readStandardLineup(input: StandardLineupInput): {
     if (!lineupRow) clockEvents.push({ at, ms, paused: data.type === 'clock_pause' });
     if (data.type === 'clock_start') {
       const pause = pauses.get(ms);
-      if (pause) pause.resumed = true;
+      if (pause && pause.resumedAt === undefined) pause.resumedAt = at;
       if (ms === 0) zeroStart = true;
       trackLiveStartSnapshotPending = true;
     } else if (data.type === 'clock_pause') {
-      pauses.set(ms, { at, resumed: false });
+      pauses.set(ms, { at });
       trackLiveStartSnapshotPending = false;
     }
     if (!lineupRow) continue;
