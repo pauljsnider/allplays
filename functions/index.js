@@ -742,6 +742,17 @@ const finalGameCorrection = createFinalGameCorrection({
 });
 exports.beginFinalGameCorrection = functions.https.onCall(finalGameCorrection.begin);
 exports.saveFinalGameCorrection = functions.https.onCall(finalGameCorrection.save);
+// Preview stays dormant until the separate activation rollout.
+const DISCARD_TRACKING_ATTEMPT_ENABLED = false;
+exports.discardTrackingAttempt = functions.https.onCall(require('./tracking-attempt-discard.cjs').createDiscardTrackingAttempt({
+  enabled: DISCARD_TRACKING_ATTEMPT_ENABLED,
+  firestore,
+  documentId: () => admin.firestore.FieldPath.documentId(),
+  getAuth: () => admin.auth(),
+  HttpsError: functions.https.HttpsError,
+  assertSensitiveEmailVerified
+}));
+
 
 const createNativeWebAuthToken = createNativeWebAuthTokenHandler({
   getAuth: () => admin.auth(),
