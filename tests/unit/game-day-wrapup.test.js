@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createGameDayStats } from '../../js/game-day-stat-guard.js';
+import { JSDOM } from 'jsdom';
 import { getTeamScorePair } from '../../js/season-record.js';
 import { syncGameDayLiveState } from '../../js/game-day-live-substitutions.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -45,7 +47,7 @@ function createGameDaySubscriptionHarness(overrides = {}) {
     return elements.get(id);
   }
   const state = {
-    teamId: 'team-1', gameId: 'game-1',
+    teamId: 'team-1', gameId: 'game-1', players: [], user: { uid: 'manager' },
     mode: 'wrapup', gameViewTab: 'field',
     game: { isHome: false, homeScore: 4, awayScore: 7, scoreOrientation: 'venue', postGameNotes: 'old' },
     score: { home: 7, away: 4 },
@@ -59,6 +61,13 @@ function createGameDaySubscriptionHarness(overrides = {}) {
   let stored = { ...state.game };
   const dependencies = {
     document: { getElementById },
+    pageCurrent: () => true,
+    statsGrid: createGameDayStats({
+      state, session: '1', current: () => true,
+      firebase: { auth: { currentUser: state.user }, onSnapshot: vi.fn(() => vi.fn()) },
+      sdk: { doc: (_, path) => ({ path }) },
+      document: new JSDOM('<button id="stats-undo"></button><div id="stats-status"></div><div id="stats-player-table"></div>').window.document
+    }),
     subscribeGame: vi.fn((_team, _game, callback) => { snapshot = callback; return vi.fn(); }),
     subscribeAggregatedStats: vi.fn(() => vi.fn()),
     subscribeLiveEvents: vi.fn(() => vi.fn()),
@@ -86,6 +95,8 @@ function createGameDaySubscriptionHarness(overrides = {}) {
   const api = new Function('deps', `
     const { ${Object.keys(dependencies).join(', ')} } = deps;
     const window = { location: {} };
+    const fullLegacy = true;
+    ${pageCode('function mountStats()', 'function renderLiveEventLog()')}
     ${pageFunctions}
     const setMode = window.setMode;
     return { subscribeToGameUpdates, subscribeGameDayData, loadCompletedGameEvents, renderCurrentMode, window };
@@ -391,7 +402,8 @@ describe('game-day wrap-up page wiring', () => {
     expect(source).toContain('broadcastLiveEvent, subscribeLiveEvents, getLiveEvents, subscribeAggregatedStats,');
     expect(source).toContain("if (state.mode === 'gameday') {");
     expect(source).toContain('subscribeLiveEvents(state.teamId, state.gameId');
-    expect(source).toContain('state.completedLiveEvents = await getLiveEvents(state.teamId, state.gameId);');
+    expect(source).toContain('const events = await getLiveEvents(state.teamId, state.gameId);');
+    expect(source).toMatch(/await getLiveEvents\(state.teamId, state.gameId\);\s*if \(!pageCurrent\(\)\) return;\s*state.completedLiveEvents = events;/);
     expect(source).toContain('completedLiveEventsLoaded');
     expect(source).toContain("if (state.mode !== 'gameday') return;");
     expect(source).toContain('state.liveEvents = state.boundedLiveEvents;');
