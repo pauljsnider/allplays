@@ -94,10 +94,10 @@ describe('legacy Diamond stat surface contracts', () => {
 
         expect(setupStart).toBeGreaterThan(-1);
         expect(setupSource.match(/if \(isDiamondV2Game\(game\) \|\| !canEditStats/g)).toHaveLength(2);
-        expect(setupSource.match(/if \(!isAuthBoundActionCurrent\(actionContext\) \|\| isDiamondV2Game\(game\)\) return;/g)).toHaveLength(2);
+        expect(setupSource.match(/if \(!isEditorCurrent\(\) \|\| isDiamondV2Game\(game\)\) return;/g)).toHaveLength(2);
         expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && readReady) {
                         setupPostGameTeamStatEditor({`);
-        expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && (validatedSharedPath || publicStatus === 'fresh')) {
+        expect(setupSource).toContain(`if (!diamondGame && legacyCatalogResolved && publicStatus === 'fresh') {
                             setupPostGameStatEditor({`);
         expect(setupSource.match(/!canEditStats \|\| !readReady \|\| !gameCompleted/g)).toHaveLength(2);
     });

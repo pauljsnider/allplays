@@ -13,31 +13,43 @@ export const expectedCases = Object.freeze([
   'Season T3/T4/T6 ordinary saves preserve opaque rows, edit a bound hold and reconcile an uncertain commit',
   'Season T5 both real Admin transactions retry fresh permission, source, version and verification reads',
   'Season T1/T5 management and other roles never substitute for a linked pair or profile ownership',
-  'Season T8 fixture collisions and replacement versions are not owned cleanup targets'
+  'Season T8 fixture collisions and replacement versions are not owned cleanup targets',
+  'Public season baseline Classic direct same-ID refresh',
+  'Public season Classic legacy comparison — activation blocked',
+  'Public season baseline app direct same-ID refresh',
+  'Public season app legacy comparison — activation blocked',
+  'Public season limited create, canonical sibling, Off refresh and removal',
+  'Public season registered fresh game inventory and exact Classic stat dispatch',
+  'Public season registered retries reclassify access and rebuild inventory before writes',
+  'Public season large mixed payload commits once; transport oversize writes nothing'
 ]);
+
+export const baselineCases = Object.freeze(expectedCases.filter(name => name.startsWith('Public season baseline ')));
+const caseList = () => process.env.ATHLETE_PRIVACY_CASES === 'baseline' ? baselineCases : expectedCases;
 
 // Accept only real test-runner events, never text from emulator logs or assertions.
 export default async function* report(source) {
+  const expected = caseList();
   const names = new Set();
   let invalid = false, complete = false;
   for await (const { type, data } of source) {
     if (type === 'test:fail') invalid = true;
     if (type === 'test:pass') {
       if (data.nesting !== 0 || data.skip || data.todo ||
-          !expectedCases.includes(data.name) || names.has(data.name)) invalid = true;
+          !expected.includes(data.name) || names.has(data.name)) invalid = true;
       names.add(data.name);
     }
     if (type === 'test:summary' && !data.file) {
       const { tests, passed, failed, skipped, cancelled, todo } = data.counts;
-      complete = !complete && data.success && tests === expectedCases.length && passed === tests &&
+      complete = !complete && data.success && tests === expected.length && passed === tests &&
         failed === 0 && skipped === 0 && cancelled === 0 && todo === 0;
     }
   }
-  if (!invalid && complete && names.size === expectedCases.length) {
-    yield expectedCases.join('\n') + '\n';
+  if (!invalid && complete && names.size === expected.length) {
+    yield expected.join('\n') + '\n';
   }
 }
 
-export function verifiedOutput(result, output) {
-  return result.status === 0 && !result.error && output === expectedCases.join('\n') + '\n';
+export function verifiedOutput(result, output, expected = expectedCases) {
+  return result.status === 0 && !result.error && output === expected.join('\n') + '\n';
 }

@@ -657,15 +657,15 @@
 
     <script type="module">
         import { createFinishSummaryDraft } from './js/track-finish-summary.js?v=1';
-        import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } from './js/stat-leaderboards.js?v=7';
+        import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } from './js/stat-leaderboards.js?v=8';
         import { persistLiveAggregateSnapshot, persistLiveEpochWrites, clearResetPrivateStats } from './js/live-aggregate-persistence.js?v=6';
         import { getLiveStatsEpoch, readLiveStatsForWrite } from './js/live-aggregate-stats.js?v=2';
         import { getTeamScorePair } from './js/season-record.js';
-        import { getGameDayTeamContext, getGame, getPlayers, getConfigs, logStatEvent, updatePlayerStats, updateGame, collection, getDocs, deleteDoc, query, broadcastLiveEvent, setGameLiveStatus, subscribeLiveChat, postLiveChatMessage, getLiveEvents } from './js/db.js?v=4433246';
+        import { getGameDayTeamContext, getGame, getPlayers, getConfigs, logStatEvent, updatePlayerStats, updateGame, collection, getDocs, deleteDoc, query, broadcastLiveEvent, setGameLiveStatus, subscribeLiveChat, postLiveChatMessage, getLiveEvents } from './js/db.js?v=4433247';
         import { db } from './js/firebase.js?v=4433200';
         import { writeBatch, doc, setDoc, addDoc, onSnapshot, runTransaction } from './js/firebase.js?v=4433200';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443421';
-        import { resolveOpponentDisplayName, resolveLiveStatConfig, resolveLiveStatColumns, resolveGoalSportTrackerProfile } from './js/live-game-state.js?v=93';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443422';
+        import { resolveOpponentDisplayName, resolveLiveStatConfig, resolveLiveStatColumns, resolveGoalSportTrackerProfile } from './js/live-game-state.js?v=94';
         import { createFieldState, setPlayerFieldStatus, startFieldClock, pauseFieldClock, getPlayerFieldElapsedMs, getLiveLineup } from './js/live-tracker-field-status.js?v=1';
         import { persistThenPublishLiveLineup } from './js/live-tracker-lineup-publish.js?v=1';
         import { summarizePersistedTrackingState, buildTrackLiveResetUpdate, resolveTrackLiveClockResume, buildTrackLiveResumeState, runTrackLiveResetPersistence } from './js/track-live-state.js?v=5';
@@ -676,7 +676,7 @@
         import { applyVolleyballServeOutcome, createVolleyballUndoState, restoreVolleyballUndoState, isVolleyballSport } from './js/live-scorekeeping-volleyball.js?v=2';
 
         import { applyBaseballScorekeepingAction, createBaseballLiveState, getBaseballPeriodLabel, getBaseballSituationSummary, isBaseballScorekeepingSport, parseBaseballPeriodLabel } from './js/live-scorekeeping-baseball.js?v=1';
-        import { checkAuth } from './js/auth.js?v=4433250';
+        import { checkAuth } from './js/auth.js?v=4433251';
         import { getApp } from './js/vendor/firebase-app.js';
         import { isVoiceRecognitionSupported, normalizeGameNoteText, appendGameSummaryLine, removeGameSummaryLine, buildGameNoteLogText, buildGoalSportNoteText } from './js/live-tracker-notes.js?v=3';
         import { collectTournamentAdvancementPatches } from './js/tournament-brackets.js?v=3';

@@ -193,7 +193,7 @@ it('requires both templates and every mirror even during a coordinated update', 
     const update = versions => Object.fromEntries(Object.entries(files).map(([path, text]) =>
         [path, [bridge, authPath, utils].reduce((s, key) => s.replaceAll(spec(key), spec(key, versions)), text)]));
     check(update(bridgeOnly), bridgeOnly);
-    const rollback = { ...bridgeOnly, [utils]: '443412' };
+    const rollback = { ...bridgeOnly, [utils]: '443416' };
     const previous = update(bridgeOnly);
     previous[bridge] = previous[bridge].replace(spec(utils), spec(utils).replace(/\d+$/, rollback[utils]));
     expect(() => check(previous, rollback)).toThrow('js/utils.js: expected release >= 443413');

@@ -3,6 +3,50 @@ import {
   getPublicDiamondStatCatalog
 } from './diamond-stat-presentation.js?v=7';
 
+import { resolveLiveStatConfig } from './live-game-state.js?v=94';
+import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=8';
+
+export function selectClassicReportCatalog(docs, game, team) {
+  const rows = docs.map(doc => ({ id: doc.id, data: doc.data() }));
+  const assignedId = String(game?.statTrackerConfigId ?? '').trim();
+  let opponentConfig = null;
+  let legacyIndex = -1;
+  let legacyReadable = false;
+  try {
+    // Keep the original resolver (including embedded IDs) for the opponent.
+    const configs = rows.map(({ id, data }) => normalizeStatTrackerConfig({ id, ...data }));
+    opponentConfig = resolveLiveStatConfig({ configs, game, team });
+    legacyIndex = configs.indexOf(opponentConfig);
+    legacyReadable = true;
+  } catch {
+    // A bad peer must not prevent reading a valid, explicitly assigned row.
+  }
+
+  const index = assignedId ? rows.findIndex(row => row.id === assignedId) : legacyIndex;
+  const row = rows[index];
+  const rawDefinitions = Array.isArray(row?.data?.statDefinitions) ? row.data.statDefinitions : [];
+  if (!assignedId) return { config: opponentConfig, opponentConfig, rawDefinitions, compatible: legacyReadable };
+
+  let config = null;
+  if (row) {
+    try {
+      config = normalizeStatTrackerConfig({ ...row.data, id: row.id });
+    } catch {
+      // A malformed assignment falls back only to recorded counts.
+    }
+  }
+  const compatible = !!config && legacyReadable && index === legacyIndex
+    && (!Object.hasOwn(row.data || {}, 'id') || row.data.id === row.id);
+  return { config, opponentConfig, rawDefinitions, compatible };
+}
+
+// Display only: these keys are never normalized or given to an editor.
+export function discoverRecordedReportTeamFields(stats = {}) {
+  return Object.entries(stats)
+    .filter(([key, value]) => key && value != null && String(value).trim() !== '')
+    .map(([fieldName]) => ({ fieldName, label: fieldName.toUpperCase() }));
+}
+
 export function buildConfiguredStatFields(columns = [], statsObjects = []) {
   const actualFields = new Set();
   (statsObjects || []).forEach((stats) => {

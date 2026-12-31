@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { toAppServiceError } from '../../lib/appErrors';
 import {
   cancelParentScheduleRideRequest,
@@ -12,6 +12,8 @@ import {
   type RideRequestChildInput
 } from '../../lib/scheduleService';
 import {
+  canRequestScheduleRide,
+  findScheduleRideRequestForChild,
   type ParentScheduleEvent,
   type RideOfferDirection,
   type RideRequestStatus,
@@ -25,7 +27,7 @@ type RideChildChoice = {
   childName: string;
 };
 
-function getRideChildChoices(events: ParentScheduleEvent[]): RideChildChoice[] {
+export function getRideChildChoices(events: ParentScheduleEvent[]): RideChildChoice[] {
   const byId = new Map<string, RideChildChoice>();
   events.forEach((event) => {
     if (!event.childId || byId.has(event.childId)) return;
@@ -69,186 +71,190 @@ function getRideOffersErrorMessage(error: unknown, fallbackMessage: string) {
 
 export function useScheduleRideOffers() {
   const { auth, event, childEvents, updateEvents } = useScheduleEventDetailContext();
-  const [loadedEvent, setLoadedEvent] = useState<{ teamId: string; id: string } | null>(null);
-  const [offers, setOffers] = useState<ScheduleRideOffer[]>([]);
+  const { user } = auth;
+  const sameGame = (row: ParentScheduleEvent) => row.teamId === event.teamId && row.id === event.id;
+  const rows = childEvents.filter(sameGame);
+  const selected = (row: ParentScheduleEvent) => sameGame(row) && row.childId === event.childId && row.eventKey === event.eventKey
+    && row.isTeamAdmin === event.isTeamAdmin && row.isDbGame === event.isDbGame && row.isCancelled === event.isCancelled;
+  const owned = Boolean(user?.uid && event.teamId && event.id && rows.some(selected));
+  const active = owned && event.isDbGame && !event.isCancelled;
+  const childChoices = owned ? getRideChildChoices(rows) : [];
+  const key = JSON.stringify([
+    user?.uid, event.teamId, event.id, event.eventKey, event.childId, childChoices.map((child) => child.childId).sort(),
+    event.isTeamAdmin, auth.isAdmin, auth.isPlatformAdmin, event.isDbGame, event.isCancelled, owned
+  ]);
+  // A return to the same key gets a distinct activation, even before effects run.
+  const owner = useMemo(() => ({ key }), [key]);
+  const [mounted, setMounted] = useState<typeof owner | null>(null);
+  const current = mounted === owner;
+  const [loaded, setLoaded] = useState<ScheduleRideOffer[] | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [seatCapacity, setSeatCapacity] = useState('3');
   const [direction, setDirection] = useState<RideOfferDirection>('to');
   const [note, setNote] = useState('');
-  const [selectedChildByOffer, setSelectedChildByOffer] = useState<Record<string, string>>({});
-  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [choices, setChoices] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<{ key: string; card?: ScheduleRideOffer } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const eventRef = useRef(event);
-  const updateEventsRef = useRef(updateEvents);
-  const offersRef = useRef<ScheduleRideOffer[]>([]);
-  const authUserRef = useRef(auth.user);
-  const childEventsRef = useRef(childEvents);
-  const {
-    loading,
-    error: loadError,
-    run: runLoadOffers
-  } = useAsyncOperation();
-  const {
-    error: actionError,
-    run: runRideMutation
-  } = useAsyncOperation();
+  const { loading, error: loadError, run: runLoad, invalidate: invalidateLoad, clearError: clearLoadError } = useAsyncOperation();
+  const { error: actionError, run: runAction, invalidate: invalidateAction, clearError: clearActionError } = useAsyncOperation();
 
-  useEffect(() => {
-    eventRef.current = event;
-    updateEventsRef.current = updateEvents;
-    authUserRef.current = auth.user;
-    childEventsRef.current = childEvents;
-  }, [auth.user, childEvents, event, updateEvents]);
+  const offers = current && loaded ? loaded : [];
+  const cardKey = (offer: ScheduleRideOffer) => JSON.stringify([offer.sourceGameId?.trim() || event.id, offer.id]);
+  const resolveSelectedChildId = (offer: ScheduleRideOffer) => resolveRideChildIdForOffer(
+    offer, event, childChoices, current ? choices[cardKey(offer)] : undefined, user?.uid || ''
+  );
+  const snapshot = { owner, event, user, rows, selected, sameGame, updateEvents, offers, resolveSelectedChildId, childChoices, active };
+  const committed = useRef<typeof snapshot | null>(null);
+  const read = useRef<symbol | null>(null);
+  const action = useRef<symbol | null>(null);
+  useLayoutEffect(() => { committed.current = snapshot; });
+  const owns = useCallback(() => committed.current?.owner === owner && committed.current.active, [owner]);
 
-  useEffect(() => {
-    offersRef.current = offers;
-  }, [offers]);
-
-  const childChoices = useMemo(() => getRideChildChoices(childEvents), [childEvents]);
-  const summary = loading && !offers.length ? event.rideshareSummary : summarizeParentScheduleRideOffers(offers);
-
-  const syncSummary = useCallback((nextOffers: ScheduleRideOffer[]) => {
-    const currentEvent = eventRef.current;
-    const rideshareSummary = summarizeParentScheduleRideOffers(nextOffers);
-    updateEventsRef.current((current) => current.map((entry) => (
-      entry.teamId === currentEvent.teamId && entry.id === currentEvent.id
-        ? { ...entry, rideshareSummary }
-        : entry
-    )));
-  }, []);
-
-  const refreshOffers = useCallback(async (showLoading = true) => {
-    const currentEvent = eventRef.current;
-    const hadOffers = offersRef.current.length > 0;
-    return runLoadOffers(
-      () => loadParentScheduleRideOffers(currentEvent, authUserRef.current, childEventsRef.current),
-      {
-        clearError: true,
-        getErrorMessage: (loadError) => getRideOffersErrorMessage(loadError, 'Unable to load rideshare offers.'),
-        rethrow: false,
-        onSuccess: (loaded) => {
-          setLoadedEvent({ teamId: currentEvent.teamId, id: currentEvent.id });
-          setOffers(loaded);
-          offersRef.current = loaded;
-          syncSummary(loaded);
-        },
-        onError: () => {
-          if (showLoading || !hadOffers) {
-            setOffers([]);
-            offersRef.current = [];
-            syncSummary([]);
-          }
-        }
-      }
-    );
-  }, [runLoadOffers, syncSummary]);
-
-  useEffect(() => {
-    setSelectedChildByOffer({});
-    setMessage(null);
-    void refreshOffers();
-  }, [event.teamId, event.id, refreshOffers]);
-
-  const runRideAction = useCallback(async (actionKey: string, action: () => Promise<void>, successMessage: string) => {
-    setSubmitting(actionKey);
-    setMessage(null);
-    await runRideMutation(async () => {
-      await action();
-      await refreshOffers(false);
-    }, {
-      getErrorMessage: (actionError) => getRideOffersErrorMessage(actionError, 'Unable to update rideshare.'),
+  const refreshOffers = useCallback(async () => {
+    const input = committed.current;
+    if (!owns() || !input) return;
+    const token = Symbol();
+    read.current = token;
+    const isCurrent = () => owns() && read.current === token;
+    await runLoad(() => loadParentScheduleRideOffers(input.event, input.user, input.rows, true, isCurrent), {
+      ignoreStale: true,
       rethrow: false,
-      onSuccess: () => {
-        setMessage(successMessage);
-      },
-      onFinally: () => setSubmitting(null)
+      getErrorMessage: (error) => getRideOffersErrorMessage(error, 'Unable to load rideshare offers.'),
+      onSuccess: (result) => {
+        if (!isCurrent()) return;
+        setLoaded(result);
+        const rideshareSummary = summarizeParentScheduleRideOffers(result);
+        const eligible = new Set(input.rows.map((row) => row.childId));
+        committed.current?.updateEvents((events) => {
+          if (!isCurrent() || !events.some(input.selected)) return events;
+          const household = new Set(events.filter(input.sameGame).map((row) => row.childId));
+          if (eligible.size !== household.size || [...eligible].some((id) => !household.has(id))) return events;
+          return events.map((row) => input.sameGame(row) ? { ...row, rideshareSummary } : row);
+        });
+      }
     });
-  }, [refreshOffers, runRideMutation]);
+  }, [owns, runLoad]);
+
+  function resetDraft() {
+    setFormOpen(false);
+    setSeatCapacity('3');
+    setDirection('to');
+    setNote('');
+  }
+
+  useLayoutEffect(() => {
+    setMounted(owner);
+    setLoaded(null);
+    resetDraft();
+    setChoices({});
+    setBusy(null);
+    setMessage(null);
+    clearLoadError();
+    clearActionError();
+    void refreshOffers();
+    return () => {
+      committed.current = null;
+      read.current = null;
+      action.current = null;
+      invalidateLoad();
+      invalidateAction();
+    };
+  }, [owner, refreshOffers, invalidateLoad, invalidateAction, clearLoadError, clearActionError]);
+
+  const runRideAction = async (actionKey: string, save: () => Promise<unknown>, success: string, card?: ScheduleRideOffer) => {
+    if (!owns() || action.current || (card && !committed.current?.offers.includes(card))) return;
+    const token = Symbol();
+    action.current = token;
+    const isCurrent = () => owns() && action.current === token;
+    setBusy({ key: actionKey, card });
+    setMessage(null);
+    await runAction(async () => {
+      await save();
+      if (!isCurrent()) return;
+      if (actionKey === 'create-offer') resetDraft();
+      await refreshOffers();
+    }, {
+      ignoreStale: true,
+      rethrow: false,
+      getErrorMessage: (error) => getRideOffersErrorMessage(error, 'Unable to update rideshare.'),
+      onSuccess: () => { if (isCurrent()) setMessage(success); },
+      onFinally: () => {
+        if (!isCurrent()) return;
+        action.current = null;
+        setBusy(null);
+      }
+    });
+  };
 
   const submit = async () => {
-    if (!auth.user) return;
-    const input: RideOfferInput = {
-      seatCapacity: Number.parseInt(seatCapacity, 10) || 0,
-      direction,
-      note
-    };
-
-    await runRideAction('create-offer', async () => {
-      await createParentScheduleRideOffer(event, auth.user!, input);
-      setFormOpen(false);
-      setSeatCapacity('3');
-      setDirection('to');
-      setNote('');
-    }, 'Ride offer saved.');
+    if (!user || !owns()) return;
+    const input: RideOfferInput = { seatCapacity: Number.parseInt(seatCapacity, 10) || 0, direction, note };
+    await runRideAction('create-offer', () => createParentScheduleRideOffer(event, user, input), 'Ride offer saved.');
   };
 
-  const selectChildForOffer = (offerId: string, childId: string) => {
-    setSelectedChildByOffer((current) => ({
-      ...current,
-      [offerId]: childId
-    }));
+  const selectChildForOffer = (offer: ScheduleRideOffer, childId: string) => {
+    if (!owns() || !committed.current?.offers.includes(offer) || !childChoices.some((child) => child.childId === childId)) return;
+    setChoices((previous) => ({ ...previous, [cardKey(offer)]: childId }));
   };
 
-  const requestSpot = (offer: ScheduleRideOffer, child: RideRequestChildInput) => runRideAction(
-    `request-${offer.id}`,
-    () => requestParentScheduleRideSpot(event, offer, auth.user!, child),
-    `Ride requested for ${child.childName}.`
-  );
+  const canManageOffer = (offer: ScheduleRideOffer) => Boolean(user?.uid &&
+    (offer.driverUserId === user.uid || event.isTeamAdmin === true || auth.isAdmin || auth.isPlatformAdmin));
 
-  const cancelRequest = (offer: ScheduleRideOffer, requestId: string) => runRideAction(
-    `cancel-${offer.id}-${requestId}`,
-    () => cancelParentScheduleRideRequest(event, offer, requestId),
-    'Ride request cancelled.'
-  );
+  const requestSpot = async (offer: ScheduleRideOffer, child: RideRequestChildInput) => {
+    const view = committed.current;
+    if (!owns() || !user || view?.resolveSelectedChildId(offer) !== child.childId) return;
+    const target = view.childChoices.find((choice) => choice.childId === child.childId);
+    if (!target || !canRequestScheduleRide(offer, user.uid, target.childId)) return;
+    await runRideAction(`request-${offer.id}`, () => requestParentScheduleRideSpot(event, offer, user, target),
+      `Ride requested for ${target.childName}.`, offer);
+  };
 
-  const updateRequestStatus = (offer: ScheduleRideOffer, requestId: string, status: RideRequestStatus) => runRideAction(
-    `decision-${offer.id}-${requestId}-${status}`,
-    () => updateParentScheduleRideRequestStatus(event, offer, requestId, status),
-    `Ride request ${status}.`
-  );
+  const cancelRequest = async (offer: ScheduleRideOffer, requestId: string) => {
+    const child = committed.current?.resolveSelectedChildId(offer);
+    if (!owns() || !user || !child || findScheduleRideRequestForChild(offer, user.uid, child)?.id !== requestId) return;
+    await runRideAction(`cancel-${offer.id}-${requestId}`, () => cancelParentScheduleRideRequest(event, offer, requestId),
+      'Ride request cancelled.', offer);
+  };
 
-  const toggleOfferStatus = (offer: ScheduleRideOffer) => {
+  const updateRequestStatus = async (offer: ScheduleRideOffer, requestId: string, status: RideRequestStatus) => {
+    if (!canManageOffer(offer) || !offer.requests.some((request) => request.id === requestId)) return;
+    await runRideAction(`decision-${offer.id}-${requestId}-${status}`, () => updateParentScheduleRideRequestStatus(event, offer, requestId, status),
+      `Ride request ${status}.`, offer);
+  };
+
+  const toggleOfferStatus = async (offer: ScheduleRideOffer) => {
+    if (!canManageOffer(offer)) return;
     const nextStatus = offer.status === 'open' ? 'closed' : 'open';
-    return runRideAction(
-      `offer-status-${offer.id}`,
-      () => setParentScheduleRideOfferStatus(event, offer, nextStatus),
-      nextStatus === 'open' ? 'Ride offer reopened.' : 'Ride offer closed.'
-    );
+    await runRideAction(`offer-status-${offer.id}`, () => setParentScheduleRideOfferStatus(event, offer, nextStatus),
+      nextStatus === 'open' ? 'Ride offer reopened.' : 'Ride offer closed.', offer);
   };
-
-  const canManageOffer = (offer: ScheduleRideOffer) => {
-    if (!auth.user?.uid) return false;
-    return offer.driverUserId === auth.user.uid || event.isTeamAdmin === true || auth.isAdmin || auth.isPlatformAdmin;
-  };
-
-  const resolveSelectedChildId = (offer: ScheduleRideOffer) => resolveRideChildIdForOffer(
-    offer,
-    event,
-    childChoices,
-    selectedChildByOffer[offer.id],
-    auth.user?.uid || ''
-  );
 
   return {
     offers,
-    ready: loadedEvent?.teamId === event.teamId && loadedEvent?.id === event.id &&
-      !loading && !submitting && !loadError && !actionError,
-    loading,
-    formOpen,
-    setFormOpen,
-    seatCapacity,
-    setSeatCapacity,
-    direction,
-    setDirection,
-    note,
-    setNote,
+    ready: current && loaded !== null && !loading && !busy && !loadError && !actionError,
+    loading: active && (!current || loading),
+    formOpen: current && formOpen,
+    setFormOpen: (value: boolean) => { if (owns()) setFormOpen(value); },
+    seatCapacity: current ? seatCapacity : '3',
+    setSeatCapacity: (value: string) => { if (owns()) setSeatCapacity(value); },
+    direction: current ? direction : 'to',
+    setDirection: (value: RideOfferDirection) => { if (owns()) setDirection(value); },
+    note: current ? note : '',
+    setNote: (value: string) => { if (owns()) setNote(value); },
     childChoices,
-    summary,
-    submitting,
-    message,
-    error: actionError || loadError,
-    retry: () => refreshOffers(),
+    summary: current && loaded ? summarizeParentScheduleRideOffers(loaded) : owned ? event.rideshareSummary : null,
+    submitting: current && busy ? busy.key : null,
+    busyCard: current ? busy?.card : undefined,
+    message: current ? message : null,
+    error: current ? actionError || loadError : null,
+    loadError: current ? loadError : null,
+    retry: async () => {
+      if (!owns() || action.current) return;
+      clearActionError();
+      await refreshOffers();
+    },
     submit,
+    cardKey,
     selectChildForOffer,
     requestSpot,
     cancelRequest,

@@ -247,7 +247,7 @@ export async function normalizeParentScopeLinks(parentLinks = []) {
         staleLinkCount
     };
 }
-import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=7';
+import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=8';
 import { buildPublishedBracketView } from './bracket-management.js?v=1';
 import { buildRolloverPlayerCopy, buildRolloverPrivateRosterFields } from './team-rollover.js?v=4';
 import { isPublicTrackingItem, normalizeTrackingItem, normalizeTrackingStatus } from './player-tracking-summary.js?v=1';
@@ -853,7 +853,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443421'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443422'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -11131,7 +11131,9 @@ async function loadRideRequestsForOffer(teamId, gameId, offerId, offerData, opti
 }
 
 async function loadRideOffersForGameId(teamId, gameId, options = {}) {
+    options?.assertCurrent?.();
     const offersSnap = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/rideOffers`));
+    options?.assertCurrent?.();
     const offers = await Promise.all(offersSnap.docs.map(async (offerDoc) => {
         const offerData = offerDoc.data() || {};
         const requests = await loadRideRequestsForOffer(teamId, gameId, offerDoc.id, offerData, options);
