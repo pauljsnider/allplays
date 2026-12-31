@@ -195,7 +195,7 @@ const firebasePair = (file, first, second) =>
 
 export const compatibility = [
     ['edit-config.html', boards, 'parseAdvancedStatDefinitions validateStatDefinitionsForPublicLeaderboards'],
-    ['game.html', boards, 'normalizeStatTrackerConfig ' + split],
+    ['game.html', boards, split], ['js/game-report-stats.js', localBoards, 'normalizeStatTrackerConfig'],
     ['player.html', boards, 'buildPlayerLeaderboardSnapshot selectAnalyticsConfig summarizePlayerTopStats'],
     ['team.html', boards, 'aggregateSeasonStatsByPlayerId buildPlayerLeaderboardSnapshot selectAnalyticsConfig'],
     ['track-live.html', boards, split + ' ' + privateIds], ['track.html', boards, privateIds],
@@ -213,7 +213,7 @@ export const compatibility = [
     ['edit-roster.html', './js/db.js', 'getPlayers listTeamTrackingItems setTeamTrackingStatus'],
     ['edit-team.html', './js/db.js', 'createTeam updateTeam getTeam copySelectedPlayersForTeamRollover'],
     ['game.html', './js/db.js', 'setCompletedGamePlayerStats setCompletedGameTeamStats'],
-    ['game.html', './js/live-game-state.js', 'resolveLiveStatConfig'],
+    ['js/game-report-stats.js', './live-game-state.js', 'resolveLiveStatConfig'],
     ['officials.html', './js/db.js', 'claimOpenOfficiatingSlot respondToOfficiatingAssignment'],
     ['drills.html', './js/db.js', 'getPlayers updatePracticeAttendance'],
     ['profile.html', './js/utils.js', 'renderHeader renderFooter escapeHtml'],
@@ -231,7 +231,7 @@ export const compatibility = [
     ['js/game-replay-playback.js', './firebase.js', '', 'dynamic', 2],
     ['js/diamond-legacy-game-context.js', './firebase.js', '', 'dynamic', 3],
     firebasePair('js/live-tracker.js', 'db', 'writeBatch doc setDoc addDoc onSnapshot serverTimestamp runTransaction'),
-    firebasePair('js/track-basketball.js', 'db', writes), firebasePair('track.html', 'db', writes),
+    firebasePair('js/track-basketball.js', 'db', writes), firebasePair('track.html', 'db auth onAuthStateChanged', writes),
     firebasePair('game.html', 'db', 'collection deleteField doc functions getDocs httpsCallable query orderBy runTransaction'),
     firebasePair('organization-schedule.html', 'addDoc collection db deleteDoc doc getDocs Timestamp updateDoc', 'functions httpsCallable'),
     firebasePair('parent-dashboard.html', 'functions httpsCallable', 'auth onAuthStateChanged'),

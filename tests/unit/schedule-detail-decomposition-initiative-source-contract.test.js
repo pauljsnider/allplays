@@ -91,11 +91,12 @@ describe('ScheduleEventDetail decomposition initiative source contract', () => {
         expect(rideOfferCardSource).toContain('onDecision(request.id, status)');
 
         expect(ridesHookSource).toContain('const { auth, event, childEvents, updateEvents } = useScheduleEventDetailContext();');
-        expect(ridesHookSource).toContain('const [offers, setOffers] = useState<ScheduleRideOffer[]>([]);');
-        expect(ridesHookSource).toContain('const summary = loading && !offers.length ? event.rideshareSummary : summarizeParentScheduleRideOffers(offers);');
-        expect(ridesHookSource).toContain('() => loadParentScheduleRideOffers(currentEvent, authUserRef.current, childEventsRef.current)');
-        expect(ridesHookSource).toContain('const runRideAction = useCallback(async (actionKey: string, action: () => Promise<void>, successMessage: string) => {');
-        expect(ridesHookSource).toContain('await createParentScheduleRideOffer(event, auth.user!, input);');
+        expect(ridesHookSource).toContain('const [loaded, setLoaded] = useState<ScheduleRideOffer[] | null>(null);');
+        expect(ridesHookSource).toContain('current && loaded ? summarizeParentScheduleRideOffers(loaded) : owned ? event.rideshareSummary : null');
+        expect(ridesHookSource).toContain('loadParentScheduleRideOffers(input.event, input.user, input.rows, true, isCurrent)');
+        expect(ridesHookSource).toContain('if (!isCurrent() || !events.some(input.selected)) return events;');
+        expect(ridesHookSource).toContain('const runRideAction = async (actionKey: string, save: () => Promise<unknown>');
+        expect(ridesHookSource).toContain('createParentScheduleRideOffer(event, user, input)');
         expect(ridesHookTestSource).toContain("describe('useScheduleRideOffers'");
     });
 

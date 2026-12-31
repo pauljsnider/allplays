@@ -1,22 +1,30 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as appCheck from './adapters/legacyFirebaseAppCheck';
+import { createRequire } from 'node:module';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Capacitor } from '@capacitor/core';
 import * as runtime from './nativeRuntime';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { Timestamp, GeoPoint, Bytes, doc, getFirestore } from 'firebase/firestore';
 import { capturePacketSession, packetToken } from './authService';
-import { readPacketInventory as inventory, runPacketOperation as run, sdkPackets as sdk, nativePackets as rest } from './parentPacketTransport';
+import { readCheckedPractice as checked, readPacketFeed, readPacketInventory as inventory, runPacketOperation as run, sdkPackets as sdk, nativePackets as rest } from './parentPacketTransport';
 
-const { auth, read, save, check, token } = vi.hoisted(() => ({
-  auth: { currentUser: null as unknown, app: { options: { projectId: 'demo-allplays' } } },
-  read: vi.fn(), save: vi.fn(), check: vi.fn(), token: vi.fn()
-}));
+import { calendar, single, series, first, second, chicago, override } from '../../../../tests/fixtures/packet-calendar.js';
+import { fetchAndParseCalendar as display, getCalendarEventTrackingId } from './adapters/legacyScheduleHelpers';
+import * as parser from '@legacy/packet-calendar.js';
+import { DEFAULT_CALENDAR_FETCH_FUNCTION_URL as endpoint } from '@legacy/utils.js';
+
+const { auth, primaryDb, read, save, check, token } = vi.hoisted(() => {
+  const auth = { currentUser: null as unknown, app: { options: { projectId: 'demo-allplays' } } };
+  return { auth, primaryDb: { app: auth.app }, read: vi.fn(), save: vi.fn(), check: vi.fn(), token: vi.fn() };
+});
 const { raw, ref } = vi.hoisted(() => ({ raw: vi.fn(), ref: vi.fn() }));
 vi.mock('./firebaseAuthRuntime', () => ({ auth, onAuthStateChanged: vi.fn() }));
 vi.mock('./adapters/legacyFirebaseAppCheck', async load => ({ ...await load<object>(), getPrimaryAppCheckHeaders: check }));
 const plugin = vi.hoisted(() => ({ addListener: vi.fn(), getCurrentUser: vi.fn(), getIdToken: vi.fn() }));
 vi.mock('@capacitor-firebase/authentication', () => ({ FirebaseAuthentication: plugin }));
 vi.mock('./adapters/legacyScheduleDb', async () => ({
-  db: {}, Timestamp: (await import('firebase/firestore')).Timestamp, doc: ref, collection: ref, collectionGroup: ref,
+  db: primaryDb, isDefaultPracticeBinding: (app: unknown, db: unknown) => app === primaryDb.app && db === primaryDb,
+  Timestamp: (await import('firebase/firestore')).Timestamp, doc: ref, collection: ref, collectionGroup: ref,
   where: (...args: unknown[]) => args, query: (...args: unknown[]) => args, getDoc: raw, getDocs: raw,
   ...await import('@legacy/parent-packet-completion.js'), upsertPracticePacketCompletion: save
 }));
@@ -758,4 +766,528 @@ it.each(['token', 'init', 'getter', 'fetch', 'body', 'force', 'resend', 'page', 
   }
   for (const spy of [...logs, read, save, raw]) expect(spy).not.toHaveBeenCalled();
   vi.restoreAllMocks();
+});
+
+const direct = 'https://calendar.test/source?one=1&two=2';
+const row = (calendarUrls: unknown = [direct]) => ({ path: root, id: teamId, data: { calendarUrls } });
+const destination = endpoint + '?' + new URLSearchParams({ url: direct, forceRefresh: 'true' });
+const live = (icsText = calendar(single())) => ({ ok: true, source: 'live', fetchedAt: new Date().toISOString(), icsText });
+const stream = (text = JSON.stringify(live()), url = destination) =>
+  Object.defineProperty(new Response(text, { headers: { 'Content-Type': 'application/json; charset=utf-8' } }), 'url', { value: url });
+const feed = (c = caller()) => readPacketFeed(capture(), c, row(), 0);
+async function unavailableFeed(p: Promise<unknown>) {
+  await expect(p).rejects.toEqual(Error(unavailable));
+  await expect(p).rejects.not.toHaveProperty('cause');
+}
+
+describe('packet feed', () => {
+  beforeEach(() => {
+    primary();
+    vi.stubGlobal('__allplaysPrimaryFirebaseOptions', { projectId: new URL(endpoint).hostname.split('.')[0].slice('us-central1-'.length) });
+    vi.stubGlobal('__allplaysPrimaryAppCheckInitialization', Promise.resolve());
+    request.mockImplementation(async () => stream());
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(['sdk','rest'] as const)('selects an original own slot before callbacks from %s inventory', async route => {
+    const original = capture();
+    for (const urls of [undefined, [], ['https://calendar.test/b', direct.replace('https:', 'webcal:')]]) {
+      provide([physical(root, urls ? { calendarUrls: urls } : {}), ...source().slice(1)]);
+      serve([wire(root, urls ? { calendarUrls: { arrayValue: { values: urls.map(str) } } } : {}), ...clean.slice(1)]);
+      const { team } = await inventory(original, caller(), route, scope);
+      request.mockReset().mockImplementation(async () => stream());
+      token.mockClear();
+      if (!urls?.length) {
+        await unavailableFeed(readPacketFeed(original, caller(), team, 0));
+        expect(request).not.toHaveBeenCalled();
+        continue;
+      }
+      const c = caller();
+      c.check.mockImplementationOnce(() => { (team.data.calendarUrls as string[])[1] = urls[0]; });
+      expect(await readPacketFeed(original, c, team, 1)).toMatchObject([{ id: 'a' }]);
+      expect(request.mock.calls.map(([u]) => u)).toEqual([destination]);
+      expect(token).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses invalid selections and abandoned admission without starting work', async () => {
+    const inherited = Object.setPrototypeOf(new Array(1), [direct]);
+    const bad = { get calendarUrls(): never { throw Error('detail'); } };
+    for (const value of [direct, inherited, new Array(1), [false], [null], [{}], [' '], ['invalid'], ['ftp://calendar.test']])
+      await unavailableFeed(readPacketFeed(capture(), caller(), row(value), 0));
+    for (const i of [-1, 0.1, 1, NaN, Infinity]) await unavailableFeed(readPacketFeed(capture(), caller(), row(), i));
+    await unavailableFeed(readPacketFeed(capture(), caller(), { ...row(), data: bad }, 0));
+    const c = caller();
+    c.check.mockImplementationOnce(() => { throw Error('detail'); });
+    await unavailableFeed(feed(c));
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  type HttpResult = { code: number; headers: Record<string, string>; body: unknown };
+  const handler = createRequire(import.meta.url)('../../../../functions/test/support/packet-calendar-handler.cjs') as
+    (upstream: (url: string) => Promise<string>, allowed?: string[]) =>
+    (origin: string, url: string, init: RequestInit) => Promise<HttpResult>;
+  const hosted = 'https://allplays.ai';
+  function connect(upstream: (url: string) => Promise<string>, origin = hosted, allowed?: string[]) {
+    const handle = handler(upstream, allowed);
+    const replies: HttpResult[] = [];
+    request.mockImplementation(async (url, init) => {
+      const res = await handle(origin, url, init);
+      replies.push(res);
+      return Object.defineProperty(new Response(JSON.stringify(res.body), { status: res.code, headers: res.headers }), 'url', { value: url });
+    });
+    return { handle, replies };
+  }
+
+  it.each([hosted, 'https://localhost', 'capacitor://localhost', 'https://configured.test'])('uses the first-party guarded GET for %s', async origin => {
+    const upstream = vi.fn().mockResolvedValue(calendar(single()));
+    const configured = origin.includes('configured');
+    const { handle, replies } = connect(upstream, origin, configured ? [origin] : undefined);
+    const options = { method: 'OPTIONS', headers: { 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'X-Firebase-AppCheck' } };
+    const preflight = await handle(origin, destination, options);
+    expect(preflight.code).toBe(204);
+    expect(preflight.headers['Access-Control-Allow-Origin']).toBe(origin);
+    expect(preflight.headers['Access-Control-Allow-Methods']).toContain('GET');
+    expect(preflight.headers['Access-Control-Allow-Headers']).toContain('X-Firebase-AppCheck');
+    const denied = configured ? hosted : 'https://other.test';
+    for (const init of [options, { method: 'GET' }]) {
+      const result = await handle(denied, destination, init);
+      expect(result.code).toBe(403);
+      expect(result.headers['Access-Control-Allow-Origin']).toBeUndefined();
+    }
+    const alternate = 'https://display.test/calendar';
+    vi.stubGlobal('__ALLPLAYS_CONFIG__', { calendarFetchFunctionUrl: alternate, calendarProxyUrlTemplates: ['https://proxy.test/?u={url}'] });
+    expect(await feed()).toMatchObject([{ id: 'a' }]);
+    expect(request.mock.calls).toEqual([[destination, {
+      method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', redirect: 'error',
+      signal: expect.objectContaining({ aborted: true }), headers: { 'X-Firebase-AppCheck': 'app' }
+    }]]);
+    expect(replies).toMatchObject([{ code: 200, headers: { 'Access-Control-Allow-Origin': origin }, body: { source: 'live' } }]);
+    expect(upstream.mock.calls).toEqual([[direct]]);
+    expect(token).not.toHaveBeenCalled();
+    expect((await display(direct)).map(getCalendarEventTrackingId)).toEqual(['a']);
+    expect(request.mock.calls[1][0]).toBe(alternate + '?' + new URLSearchParams({ url: direct }));
+  });
+
+  it('retains only the current generic App Check monitoring notice', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal('__ALLPLAYS_APP_CHECK_STATUS__', undefined);
+    vi.stubGlobal('__allplaysPrimaryAppCheckTokenGetter', vi.fn().mockRejectedValue(Error('detail')));
+    expect(await feed()).toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][1]).toMatchObject({ error: { message: 'App Check operation failed.' } });
+    expect(request.mock.calls[0][1].headers).toEqual({});
+  });
+
+  it.each([false, true])('isolates forced starts and retires pending server work (failure %s)', async fail => {
+    vi.useFakeTimers();
+    const gate = deferred<string>();
+    const upstream = vi.fn().mockReturnValue(gate.promise);
+    connect(upstream);
+    const firstRead = feed(), normal = display(direct), forced = display(direct, { forceRefresh: true });
+    const pending = [firstRead, normal, forced, display(direct), display(direct, { forceRefresh: true })];
+    await vi.advanceTimersByTimeAsync(0);
+    upstream.mockResolvedValue(calendar(single('new')));
+    pending.push(feed());
+    const results = fail ? Promise.all(pending.map(p => p.catch(e => e.message))) : Promise.all(pending);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(upstream).toHaveBeenCalledTimes(2);
+    if (fail) gate.reject(Error('upstream')); else gate.resolve(calendar(single('held')));
+    const rows = await results;
+    if (fail) expect(rows).toEqual([unavailable, ...Array(4).fill(expect.stringMatching(/^Function fetch failed: 400/)), unavailable]);
+    else for (const item of rows) expect(item).toMatchObject([{ uid: 'held' }]);
+    request.mockRejectedValueOnce(Error('offline'));
+    await unavailableFeed(feed());
+    expect(await feed()).toMatchObject([{ id: 'new' }]);
+    expect(upstream).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+
+  it('preserves original anchors, exact cutoffs, inherited duration, cancellations and proven empties', async () => {
+    const upstream = vi.fn();
+    const { replies } = connect(upstream);
+    const start = '2026-03-01T01:30:00.000Z';
+    const weekly = (time: string) => calendar(single('a', 'RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU;UNTIL=20260315T' + time + 'Z'));
+    upstream.mockResolvedValueOnce(weekly('000000')).mockResolvedValueOnce(weekly('013000'));
+    expect((await feed()).map(r => r.id)).toEqual(['a__' + start]);
+    expect((await feed()).map(r => r.id)).toEqual(['a__' + start, 'a__2026-03-15T01:30:00.000Z']);
+    upstream.mockResolvedValueOnce(calendar(series(2, 'a', 'DTEND:20260301T023000Z', 'EXDATE:' + first),
+      override(second, 'DTSTART' + chicago + ':20260304T093000', 'STATUS:CANCELLED')));
+    expect(await feed()).toStrictEqual([{
+      id: 'a__2026-03-02T01:30:00.000Z', uid: 'a', summary: 'Training', recurrenceId: new Date('2026-03-02T01:30Z'),
+      dtstart: new Date('2026-03-04T15:30Z'), dtend: new Date('2026-03-04T16:30Z'),
+      anchorZone: 'UTC', startZone: 'America/Chicago', isCancelled: true
+    }]);
+    for (const text of [calendar(), calendar(series(2, 'a', 'EXDATE:' + first + ',' + second))]) {
+      upstream.mockResolvedValueOnce(text);
+      expect(await feed()).toEqual([]);
+    }
+    upstream.mockResolvedValue(calendar(single(), 'BEGIN:VEVENT'));
+    await unavailableFeed(feed());
+    expect(replies[5]).toMatchObject({ code: 200, body: { source: 'live' } });
+    expect((await display(direct)).map(getCalendarEventTrackingId)).toEqual(['a']);
+    request.mockResolvedValueOnce(stream(JSON.stringify(live(calendar(series(999999))))));
+    await unavailableFeed(feed());
+  });
+
+  const encode = (text: string) => new TextEncoder().encode(text);
+  function customBody(reader: object, onAcquire = () => {}) {
+    return { getReader() { onAcquire(); return reader; } };
+  }
+  function chunks(...parts: unknown[]) {
+    return customBody({
+      async read() {
+        if (!parts.length) return { done: true };
+        const value = parts.shift();
+        if (value instanceof Error) throw value;
+        return { done: false, value };
+      },
+      cancel: vi.fn(), releaseLock: vi.fn()
+    });
+  }
+  const wireResponse = (body: unknown, extra = {}) => ({
+    url: destination, redirected: false, status: 200, body, headers: new Headers({ 'Content-Type': 'application/json' }), ...extra
+  });
+
+  it('accepts only complete live envelopes and complete UTF-8, without logging or retry', async () => {
+    const logs = (['warn', 'error', 'log'] as const).map(k => vi.spyOn(console, k));
+    const parse = vi.spyOn(parser, 'parsePacketCalendar');
+    const good = JSON.stringify(live(calendar(single('球')))), bytes = encode(good);
+    const at = bytes.indexOf(0xe7) + 1;
+    const bad = [
+      ...[{ url: '' }, { url }, { redirected: true }, ...[201, 206, 401, 500].map(status => ({ status })),
+        { headers: new Headers() }, { headers: new Headers({ 'Content-Type': 'text/json' }) },
+        { type: 'basic', headers: new Headers({ 'Content-Type': 'application/json', 'Content-Length': String(bytes.length + 1) }) }
+      ].map(meta => wireResponse(chunks(bytes), meta)),
+      ...[null, {}, chunks('text'), chunks(new Uint16Array(1)), chunks(bytes, Error('cut')),
+        chunks(bytes, Uint8Array.of(0xc2)), chunks(Uint8Array.of(0xff)), chunks(bytes.slice(0, -1))].map(body => wireResponse(body)),
+      ...[null, [], {}, ...[{ ok: 1 }, { source: 'cache' }, { source: 'stale-cache' }, { warnings: [] },
+        { error: null }, { extra: 0 }, { icsText: 0 }, { fetchedAt: '2026-02-30T00:00:00.000Z' }, { fetchedAt: 'invalid' },
+        { fetchedAt: '2026-01-01T00:00:00Z' }, ...Object.keys(live()).map(key => ({ [key]: undefined }))
+      ].map(change => ({ ...live(), ...change }))].map(value => stream(JSON.stringify(value)))
+    ];
+    for (const result of bad) {
+      request.mockResolvedValueOnce(result);
+      await unavailableFeed(feed());
+    }
+    expect(request).toHaveBeenCalledTimes(bad.length);
+    expect(parse).not.toHaveBeenCalled();
+    request.mockResolvedValueOnce(wireResponse(chunks(bytes.slice(0, at), bytes.slice(at))));
+    expect(await feed()).toMatchObject([{ id: '球' }]);
+    expect(parse).toHaveBeenCalledTimes(1);
+    for (const log of logs) expect(log).not.toHaveBeenCalled();
+  });
+
+  it('counts delivered and decoded bytes independently at both inclusive limits', async () => {
+    const parse = vi.spyOn(parser, 'parsePacketCalendar');
+    const max = 2 ** 21;
+    const prefix = calendar('PRODID:球');
+    const ics = prefix.replace('球', '球' + 'x'.repeat(max - encode(prefix).length));
+    const base = JSON.stringify(live(prefix));
+    const json = base + ' '.repeat(max + 65536 - encode(base).length);
+    for (const text of [JSON.stringify(live(ics.replace('球', '球x'))), json + ' ']) {
+      request.mockResolvedValueOnce(stream(text));
+      await unavailableFeed(feed());
+    }
+    expect(parse).not.toHaveBeenCalled();
+    for (const text of [JSON.stringify(live(ics)), json]) {
+      request.mockResolvedValueOnce(stream(text));
+      expect(await feed()).toEqual([]);
+    }
+    expect(parse).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks the dispatch gap and releases a reader even when acquisition abandons the call', async () => {
+    const before = new AbortController();
+    const failure = unavailableFeed(feed(caller(900, before)));
+    before.abort();
+    await failure;
+    expect(request).not.toHaveBeenCalled();
+    const ctl = new AbortController();
+    const reader = { read: vi.fn(), cancel: vi.fn().mockRejectedValue(Error()), releaseLock: vi.fn() };
+    request.mockResolvedValueOnce(wireResponse(customBody(reader, () => ctl.abort())));
+    await unavailableFeed(feed(caller(900, ctl)));
+    expect(reader.read).not.toHaveBeenCalled();
+    expect(reader.cancel).toHaveBeenCalledTimes(1);
+    expect(reader.releaseLock).toHaveBeenCalledTimes(1);
+    const done = { read: vi.fn().mockResolvedValueOnce({ done: false, value: encode(JSON.stringify(live())) })
+      .mockResolvedValueOnce({ done: true }), cancel: vi.fn(), releaseLock: vi.fn() };
+    request.mockResolvedValueOnce(wireResponse(customBody(done)));
+    await feed();
+    expect(done.cancel).not.toHaveBeenCalled();
+    expect(done.releaseLock).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[1][1].signal.aborted).toBe(true);
+  });
+
+  it.each(['init', 'getter', 'headers', 'fetch', 'read'])('retires held %s on both clients without late progress', async stage => {
+    vi.useFakeTimers();
+    const parse = vi.spyOn(parser, 'parsePacketCalendar');
+    const logs = (['error', 'warn', 'log'] as const).map(key => vi.spyOn(console, key));
+    const key = 'allplays-native-auth-session';
+    const realHeaders = appCheck.getGuardedPrimaryAppCheckHeaders;
+    const header = vi.spyOn(appCheck, 'getGuardedPrimaryAppCheckHeaders');
+    const getter = vi.fn().mockResolvedValue({ token: 'app' });
+    vi.stubGlobal('__allplaysPrimaryAppCheckTokenGetter', getter);
+    plugin.addListener.mockResolvedValue({});
+    vi.spyOn(Capacitor, 'isPluginAvailable').mockReturnValue(true);
+    const runtimeSpy = vi.spyOn(runtime, 'isNativeRuntime');
+    try {
+      for (const native of [false, true]) {
+        runtimeSpy.mockReturnValue(native);
+        if (native) localStorage.setItem(key, JSON.stringify({ uid, provider: 'native-plugin' }));
+        for (const reason of ['abort', 'logout', 'same', 'other', 'cutoff', 'lifetime'])
+          for (const reject of [true, false]) for (const late of [true, false]) {
+            const gate = deferred<unknown>(), ctl = new AbortController();
+            const c = caller(reason === 'lifetime' ? 30000 : 900, ctl);
+            const reader = {
+              read: vi.fn().mockReturnValue(gate.promise),
+              cancel: reject ? vi.fn().mockRejectedValue(Error()) : vi.fn().mockReturnValue(new Promise(() => {})),
+              releaseLock: vi.fn()
+            };
+            const old = wireResponse(customBody(reader));
+            for (const spy of [parse, request, getter, header]) spy.mockClear();
+            if (stage === 'init') vi.stubGlobal('__allplaysPrimaryAppCheckInitialization', gate.promise);
+            if (stage === 'getter') getter.mockReturnValueOnce(gate.promise);
+            if (stage === 'headers') header.mockImplementationOnce(async (...args) => {
+              const result = await realHeaders(...args);
+              await gate.promise;
+              return result;
+            });
+            if (stage === 'fetch') request.mockReturnValueOnce(gate.promise);
+            if (stage === 'read') request.mockResolvedValueOnce(old);
+            const settled = vi.fn();
+            const failure = unavailableFeed(feed(c).finally(settled));
+            await vi.advanceTimersByTimeAsync(751);
+            const sent = Number(stage === 'fetch' || stage === 'read');
+            expect(request).toHaveBeenCalledTimes(sent);
+            expect(settled).not.toHaveBeenCalled();
+            if (reason === 'abort') ctl.abort();
+            if (reason === 'same') replace();
+            if (reason === 'other') auth.currentUser = { uid: 'other' };
+            if (reason === 'logout') auth.currentUser = null;
+            await vi.advanceTimersByTimeAsync(reason === 'lifetime' ? 14249 : 149);
+            await failure;
+            expect(vi.getTimerCount()).toBe(0);
+            for (const [, init] of request.mock.calls) expect(init.signal.aborted).toBe(true);
+            for (const spy of [reader.cancel, reader.releaseLock]) expect(spy).toHaveBeenCalledTimes(Number(stage === 'read'));
+            replace();
+            vi.stubGlobal('__allplaysPrimaryAppCheckInitialization', null);
+            const fresh = feed();
+            if (late) await fresh;
+            if (reject) gate.reject(Error('detail'));
+            else gate.resolve(stage === 'fetch' ? old : stage === 'read' ? { done: false, value: encode('x') } : { token: 'old' });
+            expect(await fresh).toMatchObject([{ id: 'a' }]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(getter).toHaveBeenCalledTimes(stage === 'init' ? 1 : 2);
+            expect(request).toHaveBeenCalledTimes(sent + 1);
+            expect(reader.read).toHaveBeenCalledTimes(Number(stage === 'read'));
+            expect(parse).toHaveBeenCalledTimes(1);
+            expect(settled).toHaveBeenCalledTimes(1);
+            expect(vi.getTimerCount()).toBe(0);
+          }
+      }
+      for (const log of [...logs, token, save, read, raw]) expect(log).not.toHaveBeenCalled();
+    } finally { localStorage.removeItem(key); }
+  });
+
+  it.each([true, false])('restores all 50 + 50 slots without an extra release on late failure=%s', async reject => {
+    vi.useFakeTimers();
+    const hold = deferred<void>(), old = deferred<Response>(), active = new AbortController(), queued = new AbortController();
+    const next = deferred<void>();
+    request.mockImplementation(async (url, init) => {
+      if (url === destination && init.method) return old.promise;
+      await (url.includes(encodeURIComponent(direct)) ? next.promise : hold.promise);
+      return stream(JSON.stringify(live(calendar(single('ordinary')))), url);
+    });
+    const fills = Array.from({ length: 49 }, (_, i) => display('https://calendar.test/' + i));
+    const retired = unavailableFeed(feed(caller(30000, active)));
+    const waiting = unavailableFeed(feed(caller(30000, queued)));
+    const stale = caller();
+    const skipped = unavailableFeed(feed(stale));
+    const normal = () => display(direct), forced = () => display(direct, { forceRefresh: true });
+    const joins = [normal(), forced()];
+    fills.push(...Array.from({ length: 46 }, (_, i) => display('https://calendar.test/' + (i + 49))));
+    joins.push(normal(), forced());
+    const full = async () => {
+      await unavailableFeed(feed());
+      await expect(display('https://calendar.test/overflow')).rejects.toMatchObject({ code: 'CALENDAR_IMPORT_QUEUE_FULL' });
+    };
+    await full();
+    await vi.advanceTimersByTimeAsync(751);
+    expect(request).toHaveBeenCalledTimes(50);
+    queued.abort();
+    await waiting;
+    fills.push(display('https://calendar.test/95'));
+    await full();
+    expect(request).toHaveBeenCalledTimes(50);
+    stale.check.mockImplementation(() => { throw Error(); });
+    active.abort();
+    await Promise.all([retired, skipped]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(51);
+    expect(request.mock.calls[50][0]).toBe(destination.split('&forceRefresh')[0]);
+    if (reject) old.reject(Error()); else old.resolve(stream());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(51);
+    next.resolve();
+    for (const result of await Promise.all(joins)) expect(result.map(getCalendarEventTrackingId)).toEqual(['ordinary']);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request.mock.calls[51][0]).toBe(destination);
+    expect(request).toHaveBeenCalledTimes(53);
+    hold.resolve();
+    await Promise.all(fills);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(99);
+    expect(vi.getTimerCount()).toBe(0);
+    const resume = deferred<void>();
+    request.mockClear().mockImplementation(async () => { await resume.promise; return stream(); });
+    const fresh = Array.from({ length: 100 }, () => feed());
+    await full();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(50);
+    resume.resolve();
+    expect(await Promise.all(fresh)).toHaveLength(100);
+    expect(request).toHaveBeenCalledTimes(100);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('checked practice REST evidence', () => {
+  const team = { teamId: target.teamId };
+  const parent = 'https://firestore.googleapis.com/v1/' + base + 'teams/t%25';
+  const list = parent + '/practiceSessions/s%3F/packetCompletions?pageSize=100';
+  const readTime = '2026-01-02T03:04:05.123456789Z';
+  const serveOnce = (payload: unknown, status = 200) => request.mockImplementationOnce(async u => response(u, payload, status));
+  const completions = () => checked(capture(), caller(), 'rest', { kind: 'completions', ...target });
+  const exact = () => checked(capture(), caller(), 'rest', { kind: 'owned', ...target });
+
+  it('keeps an exact timed empty status independent of the authorized list', async () => {
+    serveOnce({ documents: [document] });
+    expect(await completions()).toEqual({ kind: 'completions', rows: [{ path, id, data: { ...input, status: 'completed' } }] });
+    expect(request.mock.calls[0][0]).toBe(list);
+    serveOnce([{ readTime }]);
+    expect(await exact()).toEqual({ kind: 'owned', rows: [] });
+    const [address, sent] = request.mock.calls[1];
+    expect(address).toBe(parent + '/practiceSessions/s%3F:runQuery');
+    expect(JSON.parse(sent.body)).toEqual({ structuredQuery: {
+      from: [{ collectionId: 'packetCompletions' }],
+      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }
+    } });
+  });
+
+  it.each([false, null, {}, 'none'])('rejects supplied non-array page documents %s before delivery', async documents => {
+    serveOnce({ documents: [document], nextPageToken: 'next' });
+    serveOnce({ documents });
+    await expect(completions()).rejects.toThrow('Practice packet unavailable.');
+    expect(request.mock.calls.map(([u]) => u)).toEqual([list, list + '&pageToken=next']);
+    serveOnce({});
+    expect((await completions()).rows).toEqual([]);
+  });
+
+  it('keeps the filter and limit for the projected recheck and discards a shadow ID', async () => {
+    const winner = { name: base + 'teams/t%/practiceSessions/physical', fields: { eventId: str('ali/as') } };
+    const args = { ...team, eventId: 'ali/as' };
+    for (const kind of ['initial','recheck'] as const) {
+      serveOnce([{ readTime, document: kind === 'initial' ? { ...winner, fields: { ...winner.fields, id: str('shadow') } } : winner }]);
+      const result = await checked(capture(), caller(), 'rest', { ...args, kind });
+      expect(result).toEqual({ kind, rows: [{ id: 'physical', path: 'teams/t%/practiceSessions/physical', data: { eventId: 'ali/as' } }] });
+    }
+    const [initial, recheck] = request.mock.calls.map(([address, init]) => {
+      expect(address).toBe(parent + ':runQuery');
+      return JSON.parse(init.body).structuredQuery;
+    });
+    expect(initial).toEqual({
+      from: [{ collectionId: 'practiceSessions' }],
+      where: { fieldFilter: { field: { fieldPath: 'eventId' }, op: 'EQUAL', value: str('ali/as') } }, limit: 1
+    });
+    expect(recheck).toEqual({ ...initial, select: { fields: ['eventId','homePacketGenerated','homePacketContent'].map(fieldPath => ({ fieldPath })) } });
+  });
+
+  it.each([[], [{ done: true }], [{ readTime: '2001-02-29T00:00:00Z' }], [{ document: { ...document, name: name + 'x' } }]].map(payload => ({ payload })))(
+    'rejects untimed, malformed or wrong-path exact evidence %j', async ({ payload }) => {
+      serveOnce(payload);
+      await expect(exact()).rejects.toThrow('Practice packet unavailable.');
+    }
+  );
+  it('follows an empty intermediate page and rejects a nonterminal result at the cap', async () => {
+    serveOnce({ nextPageToken: 'empty-page' });
+    serveOnce({ documents: [document] });
+    expect((await completions()).rows).toHaveLength(1);
+    expect(request.mock.calls[1][0]).toBe(list + '&pageToken=empty-page');
+
+    function pages(terminal: boolean) {
+      let page = 0;
+      request.mockImplementation(async address => {
+        const documents = Array.from({ length: 100 }, (_, i) => {
+          const childId = String(page * 100 + i);
+          return { name: name.slice(0, name.lastIndexOf('/') + 1) + uid + '__' + childId, fields: { ...fields, childId: str(childId) } };
+        });
+        page++;
+        return response(address, { documents, ...((page < 20 || !terminal) && { nextPageToken: String(page) }) });
+      });
+    }
+    pages(true);
+    expect((await completions()).rows).toHaveLength(2000);
+    pages(false);
+    await expect(completions()).rejects.toThrow('Practice packet unavailable.');
+  });
+
+  it('rejects disagreement across overlapping projections without issuing a winner GET', async () => {
+    const physical = base + 'teams/t%/practiceSessions/standalone';
+    const raw = { name: physical, fields: { eventId: str('ali/as'), date: str('2030-01-01') } };
+    serveOnce([{ readTime, document: raw }]);
+    serveOnce([{ readTime, document: { ...raw, fields: { ...raw.fields, date: str('2030-01-02') } } }]);
+    await expect(checked(capture(), caller(), 'rest', {
+      ...team, kind: 'candidates', matches: [{ by: 'alias', value: 'ali/as' }, { by: 'id', value: 'standalone' }]
+    })).rejects.toThrow('Practice packet unavailable.');
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls.every(([, init]) => init.method === 'POST')).toBe(true);
+  });
+
+  it('refreshes once only after a current explicit 401', async () => {
+    serveOnce({}, 401);
+    serveOnce([{ readTime }]);
+    expect((await exact()).rows).toEqual([]);
+    expect(token.mock.calls).toEqual([[false], [true]]);
+    token.mockClear();
+    serveOnce({}, 401);
+    serveOnce({}, 401);
+    await expect(exact()).rejects.toThrow('Practice packet unavailable.');
+    expect(token.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it('does not infer ownership by splitting a colliding composite ID', async () => {
+    const childId = 'branch__ball', composite = uid + '__' + childId;
+    const row = {
+      name: name.slice(0, name.lastIndexOf('/') + 1) + composite,
+      fields: { ...fields, parentUserId: str(uid + '__branch'), childId: str('ball') }
+    };
+    serveOnce({ documents: [row] });
+    expect((await completions()).rows[0].id).toBe(composite);
+    serveOnce([{ readTime, document: row }]);
+    await expect(checked(capture(), caller(), 'rest', { kind: 'owned', ...target, childId })).rejects.toThrow('Practice packet unavailable.');
+  });
+
+  it('retires same-UID sign-in and primary-app replacements before delivering stale pages', async () => {
+    for (const change of ['same UID', 'primary app']) {
+      const started = deferred<void>(), oldPage = deferred<Response>();
+      request.mockImplementationOnce(async () => { started.resolve(); return oldPage.promise; });
+      const old = completions();
+      const refused = expect(old).rejects.toThrow('Practice packet unavailable.');
+      const previous = auth.app;
+      try {
+        await started.promise;
+        if (change === 'same UID') replace();
+        else auth.app = { ...previous };
+        await refused;
+      } finally {
+        auth.app = previous;
+        serveOnce({});
+        expect((await completions()).rows).toEqual([]);
+        oldPage.resolve(response(list, { documents: [document] }));
+      }
+    }
+  });
+
 });

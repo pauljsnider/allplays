@@ -164,6 +164,7 @@
                     </div>
                     <div class="p-4 border-t border-gray-100 bg-gray-50">
                         <h3 class="text-sm font-semibold text-gray-900">My Requests</h3>
+                        <div id="parent-membership-cancel-status" role="status" tabindex="-1" class="text-sm"></div>
                         <div id="parent-membership-request-list" class="mt-3 space-y-2 text-sm text-gray-600">
                             <div class="text-xs text-gray-500">Loading requests...</div>
                         </div>
@@ -357,7 +358,6 @@
             cancelRideRequest,
             getAggregatedStatsForPlayer,
             createParentMembershipRequest,
-            listMyParentMembershipRequests,
             listParentTeamFeeRecipients,
             listCertificatesForPlayer,
             claimAssignmentSlot,
@@ -367,8 +367,8 @@
             listFamilyShareTokens,
             revokeFamilyShareToken,
             updateFamilyShareTokenCalendars
-        } from './js/db.js?v=4433240';
-        import { renderHeader, renderFooter, escapeHtml, fetchAndParseCalendar, extractOpponent, isPracticeEvent, expandRecurrence, getCalendarEventTrackingId, isTrackedCalendarEvent } from './js/utils.js?v=443415';
+        } from './js/db.js?v=4433244';
+        import { renderHeader, renderFooter, escapeHtml, fetchAndParseCalendar, extractOpponent, isPracticeEvent, expandRecurrence, getCalendarEventTrackingId, isTrackedCalendarEvent } from './js/utils.js?v=443419';
         import {
             getIncentiveRules,
             saveIncentiveRule as saveIncentiveRuleFn,
@@ -388,8 +388,9 @@
         } from './js/parent-incentives.js?v=14';
         import { functions, httpsCallable } from './js/firebase.js?v=4433200';
         import { auth, onAuthStateChanged } from './js/firebase.js?v=4433200';
+        import { listMyParentMembershipRequests, cancelParentMembershipRequest, classifyParentMembershipSelection } from './js/parent-membership-cancellation.js?v=1';
         import { createPacketEligibility, getConfirmedPacketProfile, getParentPracticePacketCompletion, validPacketId } from './js/parent-packet-completion.js?v=5';
-        import { requireAuth, checkAuth } from './js/auth.js?v=4433244';
+        import { requireAuth, checkAuth } from './js/auth.js?v=4433248';
         import { assertCompletePlayerStatEvidence, loadCompletePlayerStatsForGames } from './js/diamond-legacy-game-context.js?v=6';
         import { hasReplayVideoEvidence, resolveScheduleWatchCta } from './js/schedule-watch-cta.js?v=4';
         import {
@@ -435,6 +436,21 @@
         const requestablePlayersByTeam = new Map();
         let requestRosterRun = 0;
         let parentMembershipRequests = [];
+        let requestListRun = 0;
+        let requestListState = 'loading';
+        let requestListHasConfirmation = false;
+        let requestOptionsReady = false;
+        let requestMutation = null;
+        let requestPermissionFailure = null;
+
+        const requestCancellationMessages = {
+            cancelled: 'Access request cancelled.',
+            decided: 'This request was already decided.',
+            missing: 'This request is no longer available.',
+            changed: 'This request changed. Review it before cancelling.',
+            same: 'Cancellation not allowed. Check your account verification.',
+            uncertain: 'Could not confirm cancellation. Check your connection and reload.'
+        };
         let incentivesPanelPlayer = null;
         let incentivesPanelRules = [];
         let parentDashboardHydrationRun = 0;
@@ -612,12 +628,16 @@
         function renderParentMembershipRequests() {
             const listEl = document.getElementById('parent-membership-request-list');
             if (!listEl) return;
-            if (!parentMembershipRequests.length) {
-                listEl.innerHTML = '<div class="text-xs text-gray-500">No access requests yet.</div>';
-                return;
-            }
-
-            listEl.innerHTML = parentMembershipRequests.map((request) => {
+            const stateText = requestListState === 'error'
+                ? '<div class="text-xs text-red-600">Unable to load your access requests right now.</div><button type="button" data-request-retry class="text-sm underline">Retry</button>'
+                : requestListState === 'loading'
+                    ? '<div class="text-xs text-gray-500">Loading requests...</div>'
+                    : !parentMembershipRequests.length ? '<div class="text-xs text-gray-500">No access requests yet.</div>' : '';
+            const cards = parentMembershipRequests.map((request, index) => {
+                const status = ['pending', 'approved', 'denied'].includes(request.status) ? request.status : 'Unknown';
+                const saving = requestMutation?.selection && requestMutation.selection === request.selection;
+                const canCancel = request.selection && (requestListState === 'ready' || saving);
+                const headingId = `parent-request-heading-${index}`;
                 const statusTone = request.status === 'approved'
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                     : request.status === 'denied'
@@ -626,16 +646,85 @@
                 return `
                     <div class="rounded-xl border border-gray-200 bg-white p-3">
                         <div class="flex items-start justify-between gap-3">
-                            <div>
-                                <div class="font-semibold text-gray-900">${escapeHtml(request.teamName || 'Team')} · ${escapeHtml(request.playerName || 'Player')}</div>
+                            <div class="min-w-0 break-words">
+                                <div id="${headingId}" class="font-semibold text-gray-900">${escapeHtml(request.teamName || 'Team')} · ${escapeHtml(request.playerName || 'Player')}</div>
                                 <div class="text-xs text-gray-500 mt-1">${escapeHtml(request.relation || 'Parent')} access request</div>
                                 ${request.decisionNote ? `<div class="text-xs text-gray-500 mt-1">${escapeHtml(request.decisionNote)}</div>` : ''}
                             </div>
-                            <span class="px-2 py-1 rounded-full border text-[10px] font-semibold uppercase tracking-wide ${statusTone}">${escapeHtml(request.status || 'pending')}</span>
+                            <span class="px-2 py-1 rounded-full border text-[10px] font-semibold uppercase tracking-wide ${statusTone}">${status}</span>
                         </div>
+                        ${requestListState !== 'ready' ? '<div class="text-xs text-gray-500">Not updated</div>' : ''}
+                        ${canCancel ? `<button type="button" data-cancel-request="${index}" aria-describedby="${headingId}"
+                            class="rounded-lg border px-3 mt-2 focus-visible:outline focus-visible:outline-2 disabled:opacity-50"
+                            style="min-height:44px" ${requestMutation ? 'disabled' : ''}>${saving ? 'Cancelling…' : 'Cancel request'}</button>` : ''}
                     </div>
                 `;
             }).join('');
+            listEl.innerHTML = stateText + cards;
+            const retry = listEl.querySelector('[data-request-retry]');
+            if (retry) retry.disabled = !!requestMutation;
+        }
+
+        function updateRequestSubmitButton() {
+            document.getElementById('submit-parent-access-request-btn').disabled = !requestOptionsReady || !!requestMutation;
+        }
+
+        function beginRequestMutation(selection = null) {
+            const accountActive = captureDashboardAccount();
+            if (!accountActive() || requestMutation) return null;
+            const mutation = { selection };
+            requestMutation = mutation;
+            requestListRun++;
+            requestPermissionFailure = null;
+            updateRequestSubmitButton();
+            renderParentMembershipRequests();
+            return () => accountActive() && requestMutation === mutation;
+        }
+
+        function finishRequestMutation() {
+            requestMutation = null;
+            updateRequestSubmitButton();
+            renderParentMembershipRequests();
+        }
+
+        function announceRequestCancellation(outcome, focus = false) {
+            const status = document.getElementById('parent-membership-cancel-status');
+            status.textContent = requestCancellationMessages[outcome];
+            if (focus) status.focus();
+        }
+
+        async function handleParentRequestClick(event) {
+            const button = event.target.closest('button');
+            if (!button || button.disabled || !event.currentTarget.contains(button) || requestMutation) return;
+            const userId = currentUserId;
+            if (button.hasAttribute('data-request-retry')) {
+                await refreshParentMembershipRequestList(userId, captureDashboardAccount());
+                return;
+            }
+            if (!button.hasAttribute('data-cancel-request') || requestListState !== 'ready') return;
+            const selection = parentMembershipRequests[Number(button.dataset.cancelRequest)]?.selection;
+            if (!selection) return;
+            const active = beginRequestMutation(selection);
+            if (!active) return;
+            try {
+                let outcome;
+                try {
+                    outcome = await cancelParentMembershipRequest(selection, userId, active);
+                } catch (error) {
+                    if (!active()) return;
+                    if (error?.code === 'permission-denied') requestPermissionFailure = selection;
+                    outcome = 'uncertain';
+                }
+                if (!active()) return;
+                if (outcome === 'cancelled') {
+                    parentMembershipRequests = parentMembershipRequests.filter(row =>
+                        row.path !== selection.path || row.id !== selection.id);
+                }
+                announceRequestCancellation(outcome, true);
+                await refreshParentMembershipRequestList(userId, active);
+            } finally {
+                if (active()) finishRequestMutation();
+            }
         }
 
         function populateRequestTeamOptions(teams = []) {
@@ -662,6 +751,14 @@
 
         function resetRequestAccessControls(signedIn) {
             requestRosterRun++;
+            requestListRun++;
+            parentMembershipRequests = [];
+            requestListState = 'loading';
+            requestListHasConfirmation = false;
+            requestOptionsReady = false;
+            requestMutation = null;
+            requestPermissionFailure = null;
+            document.getElementById('parent-membership-cancel-status').textContent = '';
             requestablePlayersByTeam.clear();
             const code = document.getElementById('redeem-code-input');
             code.value = '';
@@ -707,25 +804,39 @@
             if (!active()) return;
             populateRequestTeamOptions(teams.filter((team) => team?.isPublic === true));
             document.getElementById('request-team-select').disabled = false;
-            document.getElementById('submit-parent-access-request-btn').disabled = false;
+            requestOptionsReady = true;
+            updateRequestSubmitButton();
         }
 
         async function refreshParentMembershipRequestList(userId, active) {
             if (!active()) return;
+            const run = ++requestListRun;
+            const current = () => active() && run === requestListRun;
+            requestListState = 'loading';
+            renderParentMembershipRequests();
             try {
-                const requests = await listMyParentMembershipRequests(userId);
-                if (!active()) return;
-                parentMembershipRequests = requests;
-                renderParentMembershipRequests();
-            } catch (err) {
-                if (!active()) return;
-                console.warn('[parent-dashboard] Failed to load parent membership requests:', err);
-                parentMembershipRequests = [];
-                const listEl = document.getElementById('parent-membership-request-list');
-                if (listEl) {
-                    listEl.innerHTML = '<div class="text-xs text-red-600">Unable to load your access requests right now.</div>';
+                const { rows, confirmed } = await listMyParentMembershipRequests(userId);
+                if (!current()) return;
+                if (confirmed) {
+                    parentMembershipRequests = rows;
+                    requestListHasConfirmation = true;
+                    requestListState = 'ready';
+                    if (requestPermissionFailure) {
+                        const selection = requestPermissionFailure;
+                        requestPermissionFailure = null;
+                        announceRequestCancellation(classifyParentMembershipSelection(selection,
+                            rows.find(row => row.path === selection.path && row.id === selection.id)));
+                    }
+                } else {
+                    if (!requestListHasConfirmation && !parentMembershipRequests.length) parentMembershipRequests = rows;
+                    requestListState = 'error';
                 }
+            } catch (err) {
+                if (!current()) return;
+                console.warn('[parent-dashboard] Failed to load parent membership requests:', err);
+                requestListState = 'error';
             }
+            renderParentMembershipRequests();
         }
 
         function parentCertificateKey(teamId, playerId) {
@@ -750,10 +861,10 @@
         }
 
         async function submitParentAccessRequest() {
-            const active = captureDashboardAccount();
+            const accountActive = captureDashboardAccount();
             const userId = currentUserId;
             const btn = document.getElementById('submit-parent-access-request-btn');
-            if (!active() || btn.disabled) return;
+            if (!accountActive() || btn.disabled) return;
             const teamId = document.getElementById('request-team-select')?.value || '';
             const playerId = document.getElementById('request-player-select')?.value || '';
             const relation = document.getElementById('request-relation-select')?.value || 'Parent';
@@ -762,19 +873,20 @@
                 return;
             }
 
-            btn.disabled = true;
+            const active = beginRequestMutation();
+            if (!active) return;
             btn.textContent = 'Submitting...';
 
             try {
                 await createParentMembershipRequest(teamId, playerId, relation, { active });
                 if (!active()) return;
                 setParentMembershipRequestStatus('Access request submitted. A coach or admin can approve it from roster management.', 'success');
-                await refreshParentMembershipRequestList(userId, active);
             } catch (err) {
                 if (active()) setParentMembershipRequestStatus(err?.message || 'Unable to submit access request.', 'error');
             } finally {
+                if (active()) await refreshParentMembershipRequestList(userId, active);
                 if (active()) {
-                    btn.disabled = false;
+                    finishRequestMutation();
                     btn.textContent = 'Request Access';
                 }
             }
@@ -1648,6 +1760,7 @@
                     void handleRequestTeamSelection(captureDashboardAccount());
                 });
                 document.getElementById('submit-parent-access-request-btn').addEventListener('click', submitParentAccessRequest);
+                document.getElementById('parent-membership-request-list').addEventListener('click', handleParentRequestClick);
                 onAuthStateChanged(auth, user => {
                     const generation = ++authGeneration;
                     parentDashboardHydrationRun++;
@@ -1660,7 +1773,6 @@
                     incentivesEarningsCache.clear();
                     assignmentClaimsByEvent.clear();
                     certificatesByPlayerKey.clear();
-                    parentMembershipRequests = [];
                     resetRequestAccessControls(!!user);
                     document.getElementById('team-fees-card')?.classList.add('hidden');
                     for (const [panel, loading] of accountPanels) {

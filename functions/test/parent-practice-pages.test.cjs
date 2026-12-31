@@ -160,3 +160,20 @@ test('T10b: overlapping teams settle in either order and failures leave a fresh 
     assert.deepEqual((await readPracticePage(retry.deps, oldInput)).docs, [value]);
   }
 });
+
+test('stored order starts with masked descending strings and advances past a malformed anchor', async () => {
+  const valid = row('z', '2024-02-29T01:00:00.000+01:00');
+  const skip = row('skip', 'invalid');
+  const { deps, calls } = fake({ pages: [[skip, valid], [valid]], anchors: [skip], hydrate: [valid] });
+  const request = { teamId, limit: 1 };
+  const first = await readPracticePage(deps, request, 'stored-v1');
+  assert.deepEqual(first, { docs: [], limit: 1, nextCursor: position('storedText', 'skip') });
+  assert.deepEqual(calls[2], ['candidates', [['where', 'date', '>=', ''],
+    ['orderBy', 'date', 'desc'], ['orderBy', '__name__', 'desc'], ['select', 'date'], ['limit', 2]]]);
+  const page = await readPracticePage(deps, { ...request, cursor: first.nextCursor }, 'stored-v1');
+  assert.deepEqual(page, { docs: [valid], limit: 1,
+    nextCursor: { kind: 'storedTime', teamId, startDate: null, endDate: null, upper: null, after: null } });
+  assert.deepEqual(calls.slice(3).map(([stage]) => stage), ['collection', 'transaction', 'anchor', 'candidates', 'hydrate']);
+  assert.deepEqual(calls[5][1], [skip.ref, { fieldMask: ['date'] }]);
+  assert.deepEqual(calls[6][1].at(-2), ['startAfter', skip]);
+});

@@ -504,7 +504,7 @@
         import { getTeamScorePair } from './js/season-record.js';
         import { getApp } from './js/vendor/firebase-app.js';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
-        import { db } from './js/firebase.js?v=4433200';
+        import * as firebase from './js/firebase.js?v=4433200';
         import { doc, getDocFromServer, serverTimestamp, setDoc } from './js/vendor/firebase-firestore.js';
         import {
             getGameDayTeamContext, getGame, subscribeGame, getPlayers,
@@ -512,10 +512,10 @@
             getConfigs, updateGame, logStatEvent, updatePlayerStats,
             broadcastLiveEvent, subscribeLiveEvents, getLiveEvents, subscribeAggregatedStats,
             setGameLiveStatus, submitRsvpForPlayer, postChatMessage
-        } from './js/db.js?v=4433240';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime } from './js/utils.js?v=443415';
-        import { checkAuth } from './js/auth.js?v=4433244';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443390';
+        } from './js/db.js?v=4433244';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime } from './js/utils.js?v=443419';
+        import { checkAuth } from './js/auth.js?v=4433248';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443395';
         import { buildRotationPlanFromGamePlan } from './js/game-plan-interop.js?v=2';
         import { getPeriodsForFormation, normalizeActivePeriod, sortSubstitutionPeriods } from './js/game-day-periods.js?v=2';
         import {
@@ -533,7 +533,11 @@
             buildPracticeFeedPrompt,
             buildGameSummaryPrompt
         } from './js/game-day-wrapup.js?v=4';
-        import { pickBestGameId, normalizeGameDayUrl } from './js/game-day-entry.js?v=1';
+        import { buildGameDayUrl, pickBestGameId, normalizeGameDayUrl } from './js/game-day-entry.js?v=1';
+        import {
+            isOrdinaryGameRequest, shouldRecoverGame, readRequestedGame, readSharedGames,
+            eligibleAddition, needsSharedEvidence, ordinaryRow, remergeWithRecoveredGame
+        } from './js/game-day-requested-game.js?v=1';
         import { buildGameDayBroadcastSetupUrl, resolveGameDayBroadcastStatus } from './js/game-day-broadcast.js?v=5';
         import { createGameDayRsvpController } from './js/game-day-rsvp-controls.js?v=6';
         import { DIAMOND_ENGINE, buildDiamondTrackerUrl, buildDiamondViewerUrl } from './js/diamond-scorebook-routing.js?v=2';
@@ -550,6 +554,7 @@
             applyLiveSubstitution
         } from './js/game-day-live-substitutions.js?v=2';
 
+        const { db, auth, onAuthStateChanged } = firebase;
         renderFooter(document.getElementById('footer-container'));
 
         // ==================== FORMATIONS ====================
@@ -1006,10 +1011,12 @@
         };
 
         // ==================== AUTH ====================
+        let retireEntry;
         let activeAuthUid = null;
         checkAuth(async (user) => {
             const nextAuthUid = user?.uid || '';
             const principalChanged = activeAuthUid !== null && activeAuthUid !== nextAuthUid;
+            if (principalChanged) retireEntry?.();
             if (principalChanged) resetCoachesOnlyNotePanelForPrincipalChange();
             activeAuthUid = nextAuthUid;
             if (!user) {
@@ -1028,6 +1035,7 @@
         });
 
         async function initPage() {
+            retireEntry?.();
             const { teamId, gameId } = getUrlParams();
             if (!teamId) {
                 showError('Missing teamId in URL.');
@@ -1040,7 +1048,59 @@
                 gameId.startsWith('sharedh_')
             );
 
+            const ordinary = isOrdinaryGameRequest(teamId, gameId);
+            const uid = state.user.uid;
+            const href = window.location.href;
+            const matchesRoute = (id = gameId) => {
+                const params = getUrlParams();
+                return params.teamId === teamId && params.gameId === id;
+            };
+            let retired = false;
+            let stopAuth;
+            const routeChanged = event => {
+                if (!matchesRoute() || (event.newURL && event.newURL !== href)) retire();
+            };
+            const navigating = event => {
+                if (event.destination.url !== href) retire();
+            };
+            function stopWatching() {
+                stopAuth?.();
+                stopAuth = undefined;
+                window.removeEventListener('hashchange', routeChanged);
+                window.removeEventListener('popstate', routeChanged);
+                window.removeEventListener('pagehide', retire);
+                window.navigation?.removeEventListener('navigate', navigating);
+                if (retireEntry === retire) retireEntry = undefined;
+            }
+            function retire() {
+                retired = true;
+                stopWatching();
+            }
+            const current = () => !ordinary || (!retired && auth.currentUser?.uid === uid && state.user?.uid === uid && matchesRoute());
+            const commitContext = (team, players, configs) => {
+                state.team = team;
+                state.players = players;
+                state.configs = configs;
+                loadPlayerColors();
+            };
+            let committedRoute = false;
+            const commitGame = (id, game) => {
+                state.gameId = id;
+                state.game = game;
+                startBroadcastStatusTimer();
+            };
+
             try {
+                if (ordinary) {
+                    retireEntry = retire;
+                    stopAuth = onAuthStateChanged(auth, user => { if (user?.uid !== uid) retire(); });
+                    if (retired) return;
+                    window.addEventListener('hashchange', routeChanged);
+                    window.addEventListener('popstate', routeChanged);
+                    window.addEventListener('pagehide', retire);
+                    window.navigation?.addEventListener('navigate', navigating);
+                    if (!current()) return;
+                }
                 const [team, players, configs, games] = await Promise.all([
                     getGameDayTeamContext(teamId, isSharedGameRoute ? null : gameId),
                     getPlayers(teamId),
@@ -1048,38 +1108,79 @@
                     getGames(teamId)
                 ]);
 
+                if (!current()) return;
                 if (!team) {
                     showError('Team not found.');
                     return;
                 }
 
-                state.team = team;
-                state.players = players;
-                state.configs = configs;
-                loadPlayerColors();
+                const recovering = shouldRecoverGame(team, teamId, gameId, games);
+                if (!recovering) commitContext(team, players, configs);
+                let inventory = games;
+                let recovered;
+                if (recovering) {
+                    try {
+                        const row = await readRequestedGame({ db, doc, getDoc: getDocFromServer }, teamId, gameId);
+                        if (!current()) return;
+                        if (!row) {
+                            showError('Could not load selected game.');
+                            return;
+                        }
+                        if (eligibleAddition(row)) {
+                            if (needsSharedEvidence(row)) {
+                                const shared = await readSharedGames(firebase, teamId, true);
+                                if (!current()) return;
+                                inventory = remergeWithRecoveredGame(games, row, shared, teamId);
+                            } else {
+                                inventory = [...games, row];
+                            }
+                            if (inventory.includes(row)) recovered = row;
+                        }
+                    } catch (error) {
+                        throw new Error('Could not load selected game.', { cause: error });
+                    }
+                }
 
-                const resolvedGameId = pickBestGameId(games, gameId);
+                const resolvedGameId = pickBestGameId(inventory, gameId);
                 if (!resolvedGameId) {
-                    showError(`No games found for this team. Add one in edit-schedule.html#teamId=${teamId}`);
+                    showError(recovering ? 'Could not load selected game.'
+                        : `No games found for this team. Add one in edit-schedule.html#teamId=${teamId}`);
                     return;
                 }
-                state.gameId = resolvedGameId;
-                normalizeGameDayUrl(teamId, resolvedGameId);
+                if (!recovering) {
+                    stopWatching();
+                    committedRoute = true;
+                    state.gameId = resolvedGameId;
+                    normalizeGameDayUrl(teamId, resolvedGameId);
+                }
 
-                const game = await getGame(teamId, resolvedGameId);
+                const recoveredWinner = recovered?.id === resolvedGameId;
+                const game = recoveredWinner ? recovered : await getGame(teamId, resolvedGameId);
+                if (recovering && !current()) return;
                 if (!game) {
                     showError('Could not load selected game.');
                     return;
                 }
-                state.game = game;
-                startBroadcastStatusTimer();
+                if (!recovering) commitGame(resolvedGameId, game);
 
                 const needsRsvpForScopedAccess = ['confirmed_members', 'all_confirmed'].includes(String(team.streamAccessMode || '').toLowerCase())
                     || String(team.teamPermissions?.scorekeeping?.mode || '').toLowerCase() === 'all_confirmed'
                     || String(team.teamPermissions?.streaming?.mode || '').toLowerCase() === 'all_confirmed';
                 const scopedRsvp = needsRsvpForScopedAccess
-                    ? await getMyRsvp(teamId, resolvedGameId, state.user.uid).catch(() => null)
+                    ? await getMyRsvp(teamId, resolvedGameId, recovering ? uid : state.user.uid).catch(() => null)
                     : null;
+                if (recovering) {
+                    if (!current()) return;
+                    stopWatching();
+                    normalizeGameDayUrl(teamId, resolvedGameId);
+                    // A conflicting hash can override an already normalized query.
+                    if (!matchesRoute(resolvedGameId)) history.replaceState({}, '', buildGameDayUrl(teamId, resolvedGameId));
+                    if (!matchesRoute(resolvedGameId)) return;
+                    committedRoute = true;
+                    commitContext(team, players, configs);
+                    commitGame(resolvedGameId, game);
+                }
+
                 const accessInfo = team.delegatedAccess?.full === true
                     ? { hasAccess: true, accessLevel: 'full', exitUrl: 'dashboard.html' }
                     : getTeamAccessInfo(state.user, { ...team, id: teamId }, { game, rsvp: scopedRsvp });
@@ -1166,7 +1267,8 @@
                 // Load async data
                 gameDayRsvpController.refreshRsvps();
                 loadLastGame();
-                subscribeToGameUpdates({ fullAccess: true });
+                if (recoveredWinner) subscribeToGameUpdates({ fullAccess: true, recoveredIdentity: { teamId, gameId } });
+                else subscribeToGameUpdates({ fullAccess: true });
 
                 if (state.mode === 'gameday' || state.mode === 'wrapup') {
                     subscribeGameDayData();
@@ -1180,13 +1282,19 @@
 
 
             } catch (err) {
+                if (!committedRoute && !current()) return;
                 console.error('initPage error', err);
                 showError('Failed to load game data: ' + err.message);
+            } finally {
+                stopWatching();
             }
         }
 
-        function subscribeToGameUpdates({ fullAccess = false } = {}) {
+        function subscribeToGameUpdates({ fullAccess = false, recoveredIdentity } = {}) {
             const unsubGame = subscribeGame(state.teamId, state.gameId, (updatedGame) => {
+                if (recoveredIdentity && updatedGame) {
+                    updatedGame = ordinaryRow(updatedGame, recoveredIdentity.gameId, recoveredIdentity.teamId);
+                }
                 if (!fullAccess) {
                     state.game = updatedGame;
                     renderGameDayBroadcastEntryPoints();

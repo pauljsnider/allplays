@@ -1,3 +1,5 @@
+import { basketballPlayDisplay, basketballPlaySide } from './live-basketball-play.js?v=1';
+
 import { loadReplayActionSource } from './replay-action-source.js?v=10';
 import {
     buildReplayActionUrl, createOverlayReplayActions,
@@ -47,7 +49,7 @@ import {
     resolveSafeProfilePhotoWriteUrl
 } from './safe-image-url.js?v=1';
 import { buildGameWatchShareUrl } from './game-share-links.js?v=2';
-import { shareOrCopy } from './utils.js?v=443415';
+import { shareOrCopy } from './utils.js?v=443419';
 import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import { DIAMOND_ENGINE, buildDiamondViewerUrl } from './diamond-scorebook-routing.js?v=2';
 import {
@@ -328,7 +330,7 @@ function usesCompactPanelLayout() {
 }
 
 function loadOverlayDatabase() {
-    return import('./db.js?v=4433240');
+    return import('./db.js?v=4433244');
 }
 
 function getTimestampMs(value) {
@@ -703,11 +705,21 @@ function trackedPlayerHref(playerId) {
     return uiState.isDemo ? null : rosterPlayerHref(uiState.teamId, playerId, uiState.game?.playerMap);
 }
 
+function eventPresentation(event) {
+    const display = basketballPlayDisplay(uiState.game?.game, uiState.game?.team, event);
+    return {
+        side: display?.side ?? (event.manualScoreSide === undefined
+            ? (event.isOpponent ? 'away' : 'home')
+            : event.manualScoreSide),
+        tone: display ? display.side + (event.tone.endsWith('-score') || display.isPoints ? '-score' : '') : event.tone,
+        label: display?.isPoints ? display.pointsLabel || 'SCORE' : event.label
+    };
+}
+
 function renderEventCard(event, isNew = false) {
     const item = document.createElement('li');
     item.className = 'event-card';
     item.dataset.eventId = event.id;
-    item.dataset.tone = event.tone;
     item.dataset.new = String(isNew);
 
     const meta = document.createElement('div');
@@ -717,14 +729,8 @@ function renderEventCard(event, isNew = false) {
     const context = document.createElement('div');
     context.className = 'event-context';
     context.appendChild(createTextElement('span', '', `${displayPeriod} · ${formatOverlayClock(displayClockMs)}`));
-    const side = event.manualScoreSide === undefined
-        ? (event.isOpponent ? 'away' : 'home')
-        : event.manualScoreSide;
-    if (side && event.tone !== 'system') {
-        context.appendChild(createTextElement('span', 'event-side-tag', side === 'away' ? 'Away' : 'Home'));
-    }
     meta.appendChild(context);
-    if (event.label) meta.appendChild(createTextElement('span', 'event-label', event.label));
+    updateEventCardPresentation(item, meta, event);
     item.appendChild(meta);
     item.appendChild(createTextElement('p', 'event-description', event.description));
 
@@ -738,6 +744,23 @@ function renderEventCard(event, isNew = false) {
     }
     if (uiState.isReplay && uiState.replayActionSource) addReplayActionControls(item, event);
     return item;
+}
+
+function updateEventCardPresentation(item, meta, event) {
+    const { side, tone, label } = eventPresentation(event);
+    if (item.dataset.tone !== tone) item.dataset.tone = tone;
+    const sideTag = meta.querySelector('.event-side-tag');
+    if (side && tone !== 'system') {
+        const text = side === 'away' ? 'Away' : 'Home';
+        if (sideTag) setEventText(sideTag, text);
+        else meta.querySelector('.event-context').appendChild(createTextElement('span', 'event-side-tag', text));
+    } else sideTag?.remove();
+
+    const labelTag = meta.querySelector('.event-label');
+    if (label) {
+        if (labelTag) setEventText(labelTag, label);
+        else meta.appendChild(createTextElement('span', 'event-label', label));
+    } else labelTag?.remove();
 }
 
 function replayActionUrl(eventId, mode) {
@@ -869,6 +892,40 @@ function renderReplayActionLists() {
     }
 }
 
+function setEventText(element, text) {
+    if (element.textContent === text) return;
+    const child = element.firstChild;
+    if (child?.nodeType === 3 && child === element.lastChild) child.nodeValue = text;
+    else element.textContent = text;
+}
+
+const PLAY_PAGE_SIZE = 60;
+
+// Refresh only rendered metadata; do not re-add live-region cards or detach
+// focused roster links and replay controls.
+function refreshEventPresentation() {
+    const state = uiState.game;
+    const updateList = (list, events) => {
+        const byId = new Map(events.map(event => [String(event.id), event]));
+        for (const item of list.children) {
+            const event = byId.get(item.dataset.eventId);
+            if (event) updateEventCardPresentation(item, item.querySelector('.event-meta'), event);
+        }
+    };
+    const offset = (uiState.playPage || 0) * PLAY_PAGE_SIZE;
+    updateList(elements.eventList, state.events.slice(offset, offset + PLAY_PAGE_SIZE));
+    if (uiState.isReplay && uiState.replayActionSource) {
+        const { events, scores } = uiState.replayActionSource;
+        updateList(elements.replayHighlightsList, scores);
+        if (elements.replayAllActions.open) updateList(elements.replayActionsList, events);
+    }
+    if (state.latestEvent) {
+        const { tone, label } = eventPresentation(state.latestEvent);
+        elements.heroEvent.dataset.tone = tone;
+        setEventText(elements.heroEventLabel, label || 'Latest play');
+    }
+}
+
 function renderEvents() {
     const state = uiState.game;
     if (!state) return;
@@ -878,7 +935,7 @@ function renderEvents() {
         latestId !== uiState.latestRenderedEventId &&
         (uiState.latestRenderedEventId || uiState.hasLiveEventSnapshot || uiState.isReplay)
     );
-    const pageSize = 60;
+    const pageSize = PLAY_PAGE_SIZE;
     uiState.playPage = Math.min(uiState.playPage || 0, Math.max(0, Math.ceil(state.events.length / pageSize) - 1));
     const pageStart = uiState.playPage * pageSize;
     if (elements.olderPlays) elements.olderPlays.disabled = pageStart + pageSize >= state.events.length;
@@ -901,10 +958,11 @@ function renderEvents() {
 
     const latest = state.latestEvent;
     if (latest) {
-        elements.heroEvent.dataset.tone = latest.tone;
-        elements.heroEventLabel.textContent = latest.label || 'Latest play';
-        elements.heroEventDescription.textContent = latest.description;
-        elements.heroEventTime.textContent = `${latest.period || state.period || '—'} · ${formatOverlayClock(latest.gameClockMs ?? state.gameClockMs)}`;
+        const { tone, label } = eventPresentation(latest);
+        elements.heroEvent.dataset.tone = tone;
+        setEventText(elements.heroEventLabel, label || 'Latest play');
+        setEventText(elements.heroEventDescription, latest.description);
+        setEventText(elements.heroEventTime, `${latest.period || state.period || '—'} · ${formatOverlayClock(latest.gameClockMs ?? state.gameClockMs)}`);
         if (isNewLatest) {
             const { homeScore, awayScore } = displayedScore();
             elements.screenReaderUpdate.textContent = `${latest.description}. Score ${homeScore} to ${awayScore}.`;
@@ -1445,7 +1503,7 @@ async function initializeChatComposer(database, teamId, gameId) {
 
     try {
         const [authTools, chatTools] = await Promise.all([
-            import('./auth.js?v=4433244'),
+            import('./auth.js?v=4433248'),
             import('./live-game-chat.js?v=4')
         ]);
         uiState.chatServices = {
@@ -2771,7 +2829,7 @@ async function startDemoReplayMode(params) {
         { controllableReplay: true }
     );
     uiState.videoDurationMs = 15_000;
-    const stateTools = await import('./live-game-state.js?v=87');
+    const stateTools = await import('./live-game-state.js?v=92');
     await loadReplaySnapshot({
         getLiveEvents: async () => replayEvents,
         getLiveChatHistory: async () => replayChat,
@@ -2940,7 +2998,7 @@ async function startRealMode(params) {
         const [database, videoTools, stateTools, historyTools] = await Promise.all([
             loadOverlayDatabase(),
             import('./live-game-video.js?v=443322'),
-            import('./live-game-state.js?v=87'),
+            import('./live-game-state.js?v=92'),
             import('./live-game-overlay-history.js?v=7')
         ]);
         uiState.optionalTeamStatus = 'pending';
@@ -3170,6 +3228,8 @@ async function startRealMode(params) {
                 game: uiState.game.game,
                 players: resolvedPlayers
             });
+            const presentationChanged = basketballPlaySide(uiState.game.game, uiState.game.team)
+                !== basketballPlaySide(uiState.game.game, context.team);
             uiState.game.team = context.team;
             uiState.game.players = context.players;
             uiState.game.playerMap = context.playerMap;
@@ -3179,6 +3239,7 @@ async function startRealMode(params) {
             uiState.game.awayPhoto = context.awayPhoto;
             if (!uiState.game.sport) uiState.game.sport = context.sport;
             if (!uiState.game.periods && context.periods) uiState.game.periods = context.periods;
+            if (presentationChanged) refreshEventPresentation();
             renderScoreboard();
             renderLineup();
             renderLeaders();

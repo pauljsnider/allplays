@@ -1,8 +1,9 @@
+import { importPacketCalendar } from './adapters/legacyScheduleHelpers';
 import type { DocumentSnapshot, QuerySnapshot, SnapshotMetadata, Timestamp } from 'firebase/firestore';
 import { assertPacketSession, firebaseAuth, packetToken, type PacketSession } from './authService';
 import { isNativeRuntime } from './nativeRuntime';
 import { isRetryableReadTransportError } from './adapters/legacyHedgedRead';
-import { listNativeFirestoreCollectionPages } from './nativeFirestoreListPager';
+import { listNativeFirestoreCollectionPages, nativeFirestoreListDefaultMaxDocuments, nativeFirestoreListDefaultPageSize } from './nativeFirestoreListPager';
 import { getGuardedPrimaryAppCheckHeaders, getPrimaryAppCheckHeaders } from './adapters/legacyFirebaseAppCheck';
 import * as db from './adapters/legacyScheduleDb';
 import type { FirestoreValue } from './firestore/types';
@@ -35,7 +36,7 @@ function validFields(fields: unknown): fields is Record<string, FirestoreValue> 
   return record(fields) && !Object.hasOwnProperty.call(fields, '__proto__') && Object.values(fields).every(validValue);
 }
 
-function isFirestoreTimestamp(value: unknown) {
+export function isFirestoreTimestamp(value: unknown) {
   if (typeof value !== 'string') return false;
   // Firestore responses use UTC RFC 3339 with up to nanosecond precision.
   const match = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?Z$/.exec(value);
@@ -358,7 +359,7 @@ function envelope(value: unknown, ...keys: string[]): asserts value is Record<st
 
 // validFields checks single-kind values recursively. Keep wire-only kinds opaque;
 // never turn links into reads or round a timestamp through milliseconds.
-function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
+export function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decodeValue(value)]));
 }
 
@@ -504,6 +505,33 @@ async function inventoryPass(op: PacketOperation, { teamId, childIds }: Inventor
   return { team, players, games, sessions, home, away };
 }
 
+function retryPacketRead(error: unknown) {
+  if (!isNativeRuntime() || !(error instanceof SdkReadFailure)) return false;
+  const code = String((error.cause as { code?: unknown })?.code);
+  return !/(^|\/)(permission-denied|unauthenticated|invalid-argument)$/i.test(code) && isRetryableReadTransportError(error.cause);
+}
+
+// Unlike completion reads, both profile checks belong to the caller's single inventory lifetime.
+export async function readPacketProfile(op: PacketOperation, rest = false) {
+  const { uid, sdk } = op.original;
+  evidence(db.validPacketId(uid));
+  const source = { kind: 'document', path: 'users/' + uid } as const;
+  function profile([row]: InventoryRow[], route: 'auto' | 'rest') {
+    op.check(route === 'auto');
+    evidence(row.path === source.path && row.id === uid && plain(row.data));
+    return { data: row.data, route };
+  }
+  if (sdk && !rest) {
+    try {
+      return profile(await sdkSource(op, '', source), 'auto');
+    } catch (error) {
+      op.check(true);
+      if (!retryPacketRead(error)) throw error;
+    }
+  }
+  return profile(await restReader(op, '', collector(''))(source), 'rest');
+}
+
 /** Internal only. A complete read is neither an eligibility decision nor a transactional snapshot. */
 export async function readPacketInventory(original: PacketSession, caller: Caller, route: 'sdk' | 'rest' | 'auto', input: InventoryScope) {
   let scope: InventoryScope;
@@ -527,10 +555,258 @@ export async function readPacketInventory(original: PacketSession, caller: Calle
       return await inventoryPass(op, scope, true);
     } catch (error) {
       op.check(true);
-      if (route !== 'auto' || !isNativeRuntime() || !(error instanceof SdkReadFailure)) throw error;
-      const code = String((error.cause as { code?: unknown })?.code);
-      if (/(^|\/)(permission-denied|unauthenticated|invalid-argument)$/i.test(code) || !isRetryableReadTransportError(error.cause)) throw error;
+      if (route !== 'auto' || !retryPacketRead(error)) throw error;
       return inventoryPass(op, scope, false);
     }
   });
+}
+
+// The caller supplies the confirmed team and its original operation context.
+// Snapshot just the selected primitive before any caller callback can run.
+export function readPacketFeed(original: PacketSession, caller: Caller, team: InventoryRow, index: number) {
+  let selected: unknown;
+  try {
+    const urls = team.data.calendarUrls;
+    if (Array.isArray(urls) && Number.isInteger(index) && index >= 0 && index < urls.length &&
+        Object.prototype.hasOwnProperty.call(urls, index)) selected = urls[index];
+  } catch {
+    return Promise.reject(Error('Practice packet unavailable.'));
+  }
+  if (typeof selected !== 'string' || !selected.trim()) return Promise.reject(Error('Practice packet unavailable.'));
+  return runPacketOperation(original, caller, ({ check, step, signal }) =>
+    importPacketCalendar(selected, {
+      check, step, signal,
+      headers: requestUrl => getGuardedPrimaryAppCheckHeaders({}, requestUrl, check)
+    })
+  );
+}
+
+type PracticeMatch = Readonly<{ by: 'alias' | 'recurring' | 'id'; value: string }>;
+type PracticeRead = Readonly<{ teamId: string } & (
+  | { kind: 'initial' | 'recheck'; eventId: string }
+  | { kind: 'candidates'; matches: readonly PracticeMatch[] }
+  | { kind: 'winner'; match: PracticeMatch; sessionId: string }
+  | { kind: 'completions'; sessionId: string }
+  | { kind: 'owned'; sessionId: string; childId: string }
+  | { kind: 'document'; path: string }
+)>;
+
+const publication = ['eventId', 'homePacketGenerated', 'homePacketContent'];
+const candidateFields = ['eventId', 'date'];
+const completionFields = ['parentUserId', 'childId', 'status', 'parentName', 'childName', 'completedAt', 'updatedAt'];
+const encodePath = (path: string) => path.split('/').map(encodeURIComponent).join('/');
+const selectFields = (data: Record<string, unknown>, fields: string[]) =>
+  Object.fromEntries(fields.filter(k => Object.prototype.hasOwnProperty.call(data, k)).map(k => [k, data[k]]));
+const eventValue = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+
+function checkedRest(op: PacketOperation, project: string) {
+  const prefix = 'projects/' + project + '/databases/(default)/documents/';
+  const base = 'https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(project) + '/databases/(default)/documents';
+  const load = (suffix: string, body?: unknown) => requestInventory(op, base + suffix, body === undefined ? undefined : JSON.stringify(body));
+  function row(raw: unknown, mask?: string[]): InventoryRow {
+    envelope(raw, 'name', 'fields', 'createTime', 'updateTime');
+    for (const k of ['createTime', 'updateTime']) if (k in raw) evidence(isFirestoreTimestamp(raw[k]));
+    evidence(typeof raw.name === 'string' && raw.name.startsWith(prefix));
+    const path = raw.name.slice(prefix.length), segments = path.split('/');
+    evidence(segments.length % 2 === 0 && segments.every(db.validPacketId));
+    const fields = 'fields' in raw ? raw.fields : {};
+    evidence(plain(fields) && validFields(fields) && (!mask || Object.keys(fields).every(k => mask.includes(k))));
+    return { path, id: segments[segments.length - 1], data: decodeInventory(fields) };
+  }
+  type Filter = { fieldFilter: { field: { fieldPath: string }; op: string; value: { stringValue: string } | { referenceValue: string } } };
+  const filter = (fieldPath: string, value: string, comparator = 'EQUAL'): Filter => ({
+    fieldFilter: { field: { fieldPath }, op: comparator, value: fieldPath === '__name__' ? { referenceValue: prefix + value } : { stringValue: value } }
+  });
+  return {
+    filter,
+    async query(path: string, filters: Filter[], mask?: string[], limit?: number) {
+      const cut = path.lastIndexOf('/');
+      const structuredQuery = {
+        from: [{ collectionId: path.slice(cut + 1) }],
+        where: filters.length === 1 ? filters[0] : { compositeFilter: { op: 'AND', filters } },
+        ...(mask && { select: { fields: mask.map(fieldPath => ({ fieldPath })) } }),
+        ...(limit && { limit })
+      };
+      const result = await load('/' + encodePath(path.slice(0, cut)) + ':runQuery', { structuredQuery });
+      op.check();
+      evidence(Array.isArray(result) && result.every((frame, i) => record(frame) &&
+        ('document' in frame || i === result.length - 1)));
+      return groupRows(result, raw => row(raw, mask));
+    },
+    async list(path: string, accept: (item: InventoryRow) => InventoryRow) {
+      return listNativeFirestoreCollectionPages(encodePath(path), async suffix => {
+        const page = await load(suffix);
+        op.check();
+        envelope(page, 'documents', 'nextPageToken');
+        const { documents = [], nextPageToken } = page;
+        evidence(Array.isArray(documents) && documents.length <= nativeFirestoreListDefaultPageSize);
+        if ('nextPageToken' in page) evidence(typeof nextPageToken === 'string' && !!nextPageToken && !(/\s/.test(nextPageToken)));
+        return { documents: documents.map(raw => accept(row(raw))), nextPageToken };
+      });
+    },
+    async get(path: string, mask?: string[]) {
+      const suffix = '/' + encodePath(path) + (mask ? '?' + new URLSearchParams(mask.map(k => ['mask.fieldPaths', k])) : '');
+      const raw = await load(suffix);
+      op.check();
+      return row(raw, mask);
+    },
+    async optionalGame(path: string) {
+      const name = prefix + path, result = await load(':batchGet', { documents: [name] });
+      op.check();
+      evidence(Array.isArray(result) && result.length === 1);
+      const [frame] = result;
+      envelope(frame, 'found', 'missing', 'readTime');
+      evidence(isFirestoreTimestamp(frame.readTime) && ('found' in frame) !== ('missing' in frame));
+      if ('found' in frame) {
+        const item = row(frame.found);
+        evidence(item.path === path);
+        return item;
+      }
+      evidence(frame.missing === name);
+      return null;
+    }
+  };
+}
+
+/** Dormant observations only. A row does not establish a live grant or permission to write. */
+export async function readCheckedPractice<R extends PracticeRead>(original: PacketSession, caller: Caller, route: 'sdk' | 'rest' | 'auto', input: R) {
+  // Copy request primitives before the first caller check can change the selection.
+  const read = input.kind === 'candidates' ? { ...input, matches: input.matches.map(match => ({ ...match })) } :
+    input.kind === 'winner' ? { ...input, match: { ...input.match } } : { ...input };
+  const auth = firebaseAuth, app = auth.app, primary = db.db, project = app.options.projectId;
+  if (!project) throw Error('Practice packet unavailable.');
+  const { uid } = original, { teamId } = read;
+  const team = 'teams/' + teamId, sessions = team + '/practiceSessions';
+  const completions = 'sessionId' in read ? sessions + '/' + read.sessionId + '/packetCompletions' : '';
+  const ownedId = read.kind === 'owned' ? uid + '__' + read.childId : '';
+  const checkBinding = () => {
+    evidence(auth === firebaseAuth && auth.app === app && app.options.projectId === project && db.isDefaultPracticeBinding(app, primary));
+  };
+  const callerCheck = () => { checkBinding(); caller.check(); checkBinding(); };
+  const candidateSets: { match: PracticeMatch; rows: InventoryRow[] }[] = [];
+  return runPacketOperation(original, { signal: caller.signal, deadline: caller.deadline, check: callerCheck }, async op => {
+    const rows = await readRows(op);
+    op.check();
+    return { kind: read.kind as R['kind'], rows, ...(read.kind === 'candidates' && { candidateSets }) };
+  });
+
+  async function readRows(op: PacketOperation) {
+    evidence([project, uid, teamId].every(db.validPacketId) && ['sdk', 'rest', 'auto'].includes(route));
+    if ('sessionId' in read) evidence(db.validPacketId(read.sessionId));
+    if ('eventId' in read) evidence(eventValue(read.eventId));
+    const matches = read.kind === 'candidates' ? read.matches : read.kind === 'winner' ? [read.match] : [];
+    evidence(matches.length <= 6 && (read.kind !== 'candidates' || matches.length > 0));
+    for (const { by, value } of matches) evidence(['alias', 'recurring', 'id'].includes(by) &&
+      (by === 'id' ? db.validPacketId(value) : eventValue(value)));
+    if (read.kind === 'owned') evidence(db.validPacketId(read.childId) && db.validPacketId(ownedId));
+    const rest = checkedRest(op, project);
+    const statusRead = read.kind === 'owned' || read.kind === 'completions';
+    const parent = statusRead ? completions : sessions;
+    const seen = new Set<string>();
+    function accept(item: { path: string; id: string; data: unknown }, match?: PracticeMatch): InventoryRow {
+      const { id, path, data } = item;
+      evidence(path === parent + '/' + id && db.validPacketId(id) && !seen.has(path) && plain(data));
+      seen.add(path);
+      if (statusRead) {
+        const { parentUserId, childId, status } = data;
+        evidence(typeof parentUserId === 'string' && typeof childId === 'string' && db.validPacketId(parentUserId) &&
+          db.validPacketId(childId) && id === parentUserId + '__' + childId && status === 'completed');
+        if (read.kind === 'owned') evidence(id === ownedId && parentUserId === uid && childId === read.childId);
+      } else {
+        const { eventId } = data;
+        if ('eventId' in read) evidence(eventId === read.eventId);
+        if (match) {
+          const { by, value } = match;
+          if (by === 'id') evidence(id === value && (!('eventId' in data) || eventId === null || eventValue(eventId)));
+          else evidence(typeof eventId === 'string' && (by === 'alias' ? eventId === value : eventId.startsWith(value + '__')));
+        }
+        if (read.kind === 'winner') evidence(id === read.sessionId);
+        if ('date' in data && read.kind === 'candidates') evidence(data.date === null || typeof data.date === 'string' || data.date instanceof db.Timestamp);
+      }
+      const fields = selectFields(data, statusRead ? completionFields : read.kind === 'candidates' ? candidateFields : publication);
+      inspectValue(fields);
+      if (!statusRead && read.kind !== 'candidates') {
+        checkFields(fields);
+        const content = fields.homePacketContent;
+        if (plain(content) && Array.isArray(content.blocks)) evidence(content.blocks.every(plain));
+      }
+      for (const k of ['parentName', 'childName']) if (k in fields) evidence(fields[k] === null || typeof fields[k] === 'string');
+      for (const k of ['completedAt', 'updatedAt']) if (k in fields) evidence(fields[k] instanceof db.Timestamp);
+      return { path, id, data: fields };
+    }
+    const path = read.kind === 'document' ? read.path : '';
+    let game = false;
+    if (read.kind === 'document') {
+      const parts = path.split('/');
+      const shared = parts.length === 4 && ['organizations','tournaments'].includes(parts[0]) && parts[2] === 'sharedGames';
+      game = shared || (parts.length === 4 && parts.slice(0, 3).join('/') === team + '/games');
+      evidence(parts.every(db.validPacketId) && (game || path === 'users/' + uid || path === team ||
+        (parts.length === 4 && parts.slice(0, 3).join('/') === team + '/players')));
+    }
+    const one = read.kind === 'initial' || read.kind === 'recheck' || read.kind === 'owned';
+    const cap = one ? 1 : nativeFirestoreListDefaultMaxDocuments;
+    async function fromRest() {
+      if (read.kind === 'document') {
+        const item = game ? await rest.optionalGame(path) : await rest.get(path);
+        evidence(item === null ? game : item.path === path);
+        if (item) inspectValue(item.data);
+        return item === null ? [] : [{ ...item, data: Object.fromEntries(Object.entries(item.data).filter(([k]) => k !== 'id')) }];
+      }
+      if (read.kind === 'completions') return rest.list(parent, accept);
+      if (read.kind === 'winner') return [accept(await rest.get(sessions + '/' + read.sessionId, publication), read.match)];
+      if (read.kind === 'candidates') {
+        const all = new Map<string, InventoryRow>();
+        for (const match of read.matches) {
+          const { by, value } = match;
+          const predicates = by === 'id' ? [rest.filter('__name__', sessions + '/' + value)] :
+            by === 'alias' ? [rest.filter('eventId', value)] : [rest.filter('eventId', value + '__', 'GREATER_THAN_OR_EQUAL'),
+              rest.filter('eventId', value + '_`', 'LESS_THAN')];
+          const reply = await rest.query(sessions, predicates, candidateFields);
+          evidence(reply.length <= (by === 'id' ? 1 : cap));
+          seen.clear();
+          const rows = reply.map(row => accept(row, match));
+          for (const row of rows) {
+            const previous = all.get(row.path);
+            if (previous) {
+              const { date, eventId } = previous.data, currentDate = row.data.date;
+              evidence(eventId === row.data.eventId && (date instanceof db.Timestamp && currentDate instanceof db.Timestamp
+                ? (date as Timestamp).isEqual(currentDate as Timestamp) : date === currentDate));
+            } else all.set(row.path, row);
+          }
+          evidence(all.size <= cap);
+          candidateSets.push({ match, rows });
+        }
+        return [...all.values()];
+      }
+      evidence(read.kind === 'owned' || read.kind === 'initial' || read.kind === 'recheck');
+      const filter = read.kind === 'owned' ? rest.filter('__name__', parent + '/' + ownedId) : rest.filter('eventId', read.eventId);
+      const rows = await rest.query(parent, [filter], read.kind === 'recheck' ? publication : undefined, read.kind === 'owned' ? undefined : 1);
+      evidence(rows.length <= cap);
+      return rows.map(item => accept(item));
+    }
+    if (route === 'rest' || (route === 'auto' && !original.sdk) ||
+        read.kind === 'candidates' || read.kind === 'winner' || read.kind === 'recheck') return fromRest();
+
+    try {
+      if (read.kind === 'document') {
+        const item = await db.readCheckedPracticeDocument(path, op.step);
+        if (!item) {
+          evidence(game && (await rest.optionalGame(path)) === null);
+          return [];
+        }
+        evidence(plain(item.data));
+        inspectValue(item.data);
+        return [{ ...item, data: Object.fromEntries(Object.entries(item.data).filter(([k]) => k !== 'id')) }];
+      }
+      const rows: InventoryRow[] = [];
+      await db.readCheckedPracticeQuery(parent, read.kind === 'owned' ? { id: ownedId } :
+        read.kind === 'initial' ? { eventId: read.eventId } : null, cap, op.step, item => { rows.push(accept(item)); });
+      return rows;
+    } catch (error) {
+      op.check(true);
+      const code = error instanceof db.CheckedPracticeSdkFailure ? String((error.cause as { code?: unknown })?.code) : '';
+      if (seen.size || route !== 'auto' || !isNativeRuntime() || !/(^|\/)(unavailable|deadline-exceeded)$/i.test(code)) throw error;
+      return fromRest();
+    }
+  }
 }

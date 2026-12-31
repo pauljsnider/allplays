@@ -482,7 +482,8 @@ function createAthleteProfileSaveHandler({
   auth,
   FieldValue,
   HttpsError,
-  assertSensitiveWrite
+  assertSensitiveWrite,
+  loadPublicManifest
 }, ordinary) {
   if (!firestore || !auth || !FieldValue || !HttpsError || typeof assertSensitiveWrite !== 'function') {
     throw new TypeError('Athlete profile projection handler dependencies are required.');
@@ -654,7 +655,8 @@ function createAthleteProfileSaveHandler({
         const current = ordinary ? null : versions(profileSnap);
         if (pinned && !equal(pinned, current)) fail('aborted', 'Reload the saved profile and try again.');
         const seasons = await verifySeasons({ transaction, firestore, uid, token: context.auth.token,
-          existing: hasSavedProjection ? existing : null, profile: input.profile, selection: input.selection, HttpsError });
+          existing: hasSavedProjection ? existing : null, profile: input.profile, selection: input.selection, HttpsError,
+          loadPublicManifest: ordinary ? loadPublicManifest : undefined });
         await enabledUid(auth, context, HttpsError);
 
         pinned = current;

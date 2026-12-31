@@ -240,6 +240,7 @@ vi.mock('./authService', () => ({
   },
   packetToken: async () => 'test',
   firebaseAuth: { app: { options: { projectId: 'allplays-test' } } },
+  getNativeAuthUserId: vi.fn(),
   getNativeAuthIdToken: vi.fn()
 }));
 vi.mock('./uxTiming', () => ({ startUxTimer: vi.fn(() => ({ end: vi.fn() })) }));
@@ -268,7 +269,7 @@ import { getCachedAppData, invalidateCachedAppData, loadCachedAppData } from './
 import { mapScheduleEventDocument, mapScheduleEventRecord } from './firestore/mappers';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument } from './profileService';
 import { getScheduleTitle, getScheduleTournamentInfo } from './scheduleLogic';
-import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, completeGameWrapupForApp, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadAutoFilledLineupDraftPreviewForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadTeamUpcomingCount, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, repairStuckLiveGameStatusForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
+import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, completeGameWrapupForApp, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadAutoFilledLineupDraftPreviewForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadTeamOverviewSchedule, loadTeamUpcomingCount, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, repairStuckLiveGameStatusForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
 
 function playerSnapshot(id: string, data: Record<string, unknown> | null) {
   return {
@@ -7477,6 +7478,33 @@ describe('partial parent schedule team failures (#3021)', () => {
     });
   });
 
+  it('routes distinct direct and projected sources through list, retry, overview, player, detail and count', async () => {
+    const url = 'https://calendar.test/team.ics', teamId = 'team-1';
+    const event = (id: string) => ({ id, uid: id, summary: id, dtstart: new Date(Date.now() + 3600000), type: 'practice' });
+    vi.mocked(getTeam).mockImplementation(async id => ({ id, name: id, hasCalendarSources: true,
+      calendarUrls: id === teamId ? [url] : [] }));
+    vi.mocked(getGame).mockResolvedValue(null);
+    vi.mocked(getGames).mockResolvedValue([]);
+    vi.mocked(getCurrentPracticeSessions).mockResolvedValue([]);
+    vi.mocked(getCalendarEventTrackingId).mockImplementation(item => (item as { id: string }).id);
+    vi.mocked(fetchAndParseCalendar).mockRejectedValueOnce(Error('temporary')).mockResolvedValue([event('direct')]);
+    vi.mocked(getPublicTeamCalendarEvents).mockResolvedValue([{ ...event('projected'), isPublicProjection: true }]);
+    const opts = { hydrateDetails: false, expandStaffPlayers: false };
+    const partial = await loadParentSchedule(parentUser, opts);
+    expect(partial).toMatchObject({ isPartial: true, events: [{ teamId: 'team-2', id: 'projected' }] });
+    const retry = await loadParentSchedule(parentUser, opts);
+    expect(retry.isPartial).toBeFalsy();
+    expect(retry.events.map(e => e.id).sort()).toEqual(['direct', 'projected']);
+    expect(await loadTeamOverviewSchedule(teamId, teamId, parentUser)).toMatchObject([{ id: 'direct' }]);
+    expect(await loadParentPlayerSchedule(parentUser, { ...opts, teamId: 'team-2', playerId: 'p2' }))
+      .toMatchObject({ events: [{ id: 'projected' }] });
+    expect(await loadParentScheduleEventDetail(parentUser, { ...opts, teamId, eventId: 'direct' }))
+      .toMatchObject({ events: [{ id: 'direct' }] });
+    expect(await loadTeamUpcomingCount(teamId, parentUser)).toBe(1);
+    expect(vi.mocked(fetchAndParseCalendar).mock.calls).toEqual([[url], [url], [url], [url], [url, { forceRefresh: true }]]);
+    expect(vi.mocked(getPublicTeamCalendarEvents).mock.calls.map(([team]) => team)).toEqual(Array(3).fill('team-2'));
+  });
+
   it('starts a direct calendar read while stored games and practices are still loading', async () => {
     let resolveGames: ((value: unknown[]) => void) | undefined;
     let resolvePractices: ((value: unknown[]) => void) | undefined;
@@ -8432,6 +8460,30 @@ describe('team schedule game windowing (#2034)', () => {
       liveClockRunning: null,
       assignments: [{ role: 'Clock', value: 'Open' }]
     });
+  });
+
+  it('C1-9 keeps ordinary exact and nearby display matches across schedule entry points', async () => {
+    const teamId = 'team-1', date = new Date('2026-06-24T18:00:00Z');
+    const practice = { id: 'practice', type: 'practice', date };
+    const sibling = { id: 'near', eventId: 'practice__2026-06-23', date, homePacketContent: { blocks: [{ duration: 5 }] } };
+    const exact = { ...sibling, id: 'exact', eventId: 'practice', homePacketContent: { blocks: [{ duration: 8 }] } };
+    vi.mocked(getGames).mockResolvedValue([practice]);
+    vi.mocked(getGame).mockResolvedValue(practice);
+    const options = { teamId, hydrateDetails: false, expandStaffPlayers: false };
+    for (const published of [false, true]) {
+      vi.mocked(getPracticeSessions).mockResolvedValue((published ? [exact, sibling] : [sibling]));
+      vi.mocked(getPracticeSessionByEvent).mockResolvedValue(published ? exact : null);
+      const list = await loadParentSchedule(parentUser, options);
+      const player = await loadParentPlayerSchedule(parentUser, { ...options, playerId: 'p1' });
+      const overview = await loadTeamOverviewSchedule(teamId, teamId, parentUser);
+      const detail = await loadParentScheduleEventDetail(parentUser, { ...options, eventId: 'practice' });
+      for (const rows of [list.events, player.events, overview]) {
+        expect(rows.find(row => row.id === 'practice')).toMatchObject({
+          practiceSessionId: published ? 'exact' : 'near', practiceHomePacketSummary: published ? '1 drill · 8 min' : '1 drill · 5 min'
+        });
+      }
+      expect(detail.events[0].practiceSessionId).toBe(published ? 'exact' : null);
+    }
   });
 
   it('keeps recurring practice masters available during windowed schedule loads', async () => {
@@ -9664,6 +9716,70 @@ describe('cancelScheduledGameForApp', () => {
     expect(vi.mocked(postSharedGameCancellationNotification)).not.toHaveBeenCalled();
   });
 
+  it('does not notify either team when the source SDK write is denied', async () => {
+    vi.mocked(updateGame).mockRejectedValueOnce(new Error('Source write denied'));
+    await expect(cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user))
+      .rejects.toThrow('Source write denied');
+    expect(postChatMessage).not.toHaveBeenCalled();
+    expect(postSharedGameCancellationNotification).not.toHaveBeenCalled();
+  });
+
+  it('returns a chat warning separately from the completed source write', async () => {
+    vi.mocked(updateGame).mockResolvedValueOnce(undefined);
+    vi.mocked(postChatMessage).mockRejectedValueOnce(new Error('Chat unavailable'));
+    await expect(cancelScheduledGameForApp(event, user)).resolves.toEqual({ cancelled: true, notificationError: 'Chat unavailable' });
+    expect(updateGame).toHaveBeenCalledExactlyOnceWith('team-1', 'game-1', {
+      status: 'cancelled', liveStatus: 'cancelled', cancelledAt: expect.any(Date), cancelledBy: user.uid
+    });
+  });
+
+  it.each(['neither', 'source', 'peer'] as const)('checks source and peer REST cancellation separately (%s denied)', async (denied) => {
+    capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+    vi.mocked(updateGame).mockRejectedValueOnce(new Error('SDK unavailable'));
+    vi.mocked(postChatMessage).mockResolvedValueOnce(undefined as never);
+    vi.mocked(postSharedGameCancellationNotification).mockResolvedValueOnce(undefined as never);
+    const source = '/teams/team-1/games/game-1';
+    const peer = '/teams/team-2/games/game-2';
+    const links = { sharedScheduleId: { stringValue: 'pair' }, sharedScheduleOpponentTeamId: { stringValue: 'team-2' }, sharedScheduleOpponentGameId: { stringValue: 'game-2' } };
+    const writes = new Map<string, Record<string, unknown>>();
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      const path = url.pathname.split('/documents')[1];
+      expect([source, peer]).toContain(path);
+      const method = init.method ?? 'GET';
+      calls.push(`${method} ${path}`);
+      if (method === 'GET') {
+        return new Response(JSON.stringify({ name: url.pathname, fields: path === source ? links : {} }));
+      }
+      expect(method).toBe('PATCH');
+      const fields = JSON.parse(String(init.body)).fields;
+      expect(fields).toEqual({
+        status: { stringValue: 'cancelled' }, liveStatus: { stringValue: 'cancelled' },
+        cancelledAt: { timestampValue: expect.any(String) }, cancelledBy: { stringValue: user.uid }
+      });
+      expect(url.searchParams.getAll('updateMask.fieldPaths').sort()).toEqual(Object.keys(fields).sort());
+      if ((denied === 'source' && path === source) || (denied === 'peer' && path === peer)) {
+        return new Response(JSON.stringify({ error: { message: 'Rules denied write' } }), { status: 403 });
+      }
+      writes.set(path, fields);
+      return new Response('{}');
+    }));
+    try {
+      const cancellation = cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user);
+      if (denied === 'source') await expect(cancellation).rejects.toThrow('Rules denied write');
+      else await expect(cancellation).resolves.toEqual({ cancelled: true, notificationError: null });
+      expect(calls).toEqual([`GET ${source}`, `PATCH ${source}`, ...(denied === 'source' ? [] : [`GET ${peer}`, `PATCH ${peer}`])]);
+      expect(writes.has(source)).toBe(denied !== 'source');
+      expect(writes.has(peer)).toBe(denied === 'neither');
+      expect(postChatMessage).toHaveBeenCalledTimes(denied === 'source' ? 0 : 1);
+      expect(postSharedGameCancellationNotification).toHaveBeenCalledTimes(denied === 'source' ? 0 : 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('requests a counterpart notice for reciprocal shared-game metadata', async () => {
     await cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user);
 
@@ -10024,6 +10140,15 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
     capacitorCoreMock.isNativePlatform.mockReturnValue(false);
     expect(getPracticePacketCompletions).not.toHaveBeenCalled();
     expect(saveProfileDocument).not.toHaveBeenCalled();
+  });
+
+  it('C1-9 preserves the scoped link intersection with duplicates and unrelated teams', async () => {
+    const other = { teamId: 'other', playerId: 'a' };
+    for (const parentOf of [[other], [other, grant.parentOf[1], grant.parentOf[1]], [grant.parentOf[0], other]]) {
+      docs.set('users/u', { ...grant, parentOf });
+      const result = await load([event(), event('b')], event('a', { childId: null }));
+      expect(result.children.map(child => child.id)).toEqual([...new Set(parentOf.filter(link => link.teamId === 't').map(link => link.playerId))]);
+    }
   });
 
   it('filters before deduplication and isolates failed statuses from confirmed absence', async () => {

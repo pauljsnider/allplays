@@ -1,45 +1,15 @@
 import * as firebase from './firebase.js?v=4433200';
 import { projectSharedGameForTeam } from './shared-games.js?v=2';
 
-const segment = value => typeof value === 'string' && value.length > 0 && !value.includes('/') && value !== '.' && value !== '..';
-const reserved = id => /^(shared_|shared::|sharedh_)/.test(id);
-const loadError = () => new Error('Invalid or stale Game Day snapshot.');
-const hasCode = (error, code) => error?.code === code || error?.code === `firestore/${code}`;
-
-function requireFresh(snapshot) {
-    if (snapshot?.metadata?.fromCache !== false || snapshot.metadata.hasPendingWrites !== false) throw loadError();
-}
-
-function queryRows(snapshot) {
-    requireFresh(snapshot);
-    if (!Array.isArray(snapshot.docs)) throw loadError();
-    return Array.from(snapshot.docs);
-}
-
-function readRecord(snapshot, path, id, allowMissing = false) {
-    requireFresh(snapshot);
-    if (!segment(id) || snapshot.id !== id || snapshot.ref?.path !== path) throw loadError();
-    const exists = snapshot.exists?.();
-    if (exists === false && allowMissing) return null;
-    if (exists !== true || typeof snapshot.data !== 'function') throw loadError();
-    const data = snapshot.data();
-    if (!data || typeof data !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(data))) throw loadError();
-    return data;
-}
-
-function ordinaryRow(data, id, teamId) {
-    const { _sharedGamePath, sharedGamePath, ...fields } = data;
-    return { ...fields, id, teamId, isPublicProjection: false, isSharedGame: false };
-}
-
-function sharedRow(data, id, path, teamId) {
-    return { ...data, id, teamId, sharedGameId: id, _sharedGamePath: path, sharedGamePath: path,
-        isSharedGame: true, isPublicProjection: false };
-}
+import {
+    segment, reserved, loadError, hasCode, queryRows, readRecord, ordinaryRow, sharedRow,
+    isOrdinaryGameRequest, readRequestedGame, eligibleAddition, needsSharedEvidence, readSharedGames
+} from './game-day-requested-game.js?v=1';
 
 export function createGameDayEntryReads(sdk) {
-    const { db, functions, httpsCallable, collection, collectionGroup, doc, query, orderBy, where, getDocs, getDoc } = sdk;
+    const { db, functions, httpsCallable, collection, doc, query, orderBy, getDocs, getDoc } = sdk;
     // Bind physical targets to original inventory rows, not copied route data.
+    const recoveredMirrors = new WeakSet();
     const sharedTargets = new WeakMap();
     const call = async (name, payload) => (await httpsCallable(functions, name)(payload)).data;
 
@@ -47,7 +17,7 @@ export function createGameDayEntryReads(sdk) {
         context: (teamId, gameId) => call('getGameDayEntryContext', gameId == null ? { teamId } : { teamId, gameId }),
         candidates: teamId => call('listGameDayCandidates', { teamId }),
 
-        async managerGames(teamId) {
+        async managerGames(teamId, requestedGameId) {
             if (!segment(teamId)) throw loadError();
             const path = `teams/${teamId}/games`;
             const ref = collection(db, path);
@@ -59,39 +29,28 @@ export function createGameDayEntryReads(sdk) {
                 if (!hasCode(error, 'failed-precondition') || !/\b(?:requires an index|requires a composite index|missing index)\b/i.test(error.message)) throw error;
                 result = await getDocs(ref);
             }
-            return queryRows(result).flatMap(snapshot => {
+            const rows = queryRows(result).flatMap(snapshot => {
                 const id = snapshot?.id;
                 const data = readRecord(snapshot, `${path}/${id}`, id);
                 return reserved(id) ? [] : [ordinaryRow(data, id, teamId)];
             });
+            if (isOrdinaryGameRequest(teamId, requestedGameId) && !rows.some(row => row.id === requestedGameId)) {
+                const row = await readRequestedGame(sdk, teamId, requestedGameId);
+                if (row && eligibleAddition(row)) {
+                    if (needsSharedEvidence(row)) recoveredMirrors.add(rows);
+                    rows.push(row);
+                }
+            }
+            return rows;
         },
 
-        async sharedGames(teamId) {
+        async sharedGames(teamId, inventory) {
             if (!segment(teamId)) throw loadError();
-            const ref = collectionGroup(db, 'sharedGames');
-            const columns = ['homeTeamId', 'awayTeamId'];
-            const results = await Promise.allSettled(columns.map(async field => getDocs(query(ref, where(field, '==', teamId)))));
-            // Preserve any non-permission SDK failure, even if another branch is denied.
-            for (const result of results) {
-                if (result.status === 'rejected' && !hasCode(result.reason, 'permission-denied')) throw result.reason;
+            const rows = await readSharedGames(sdk, teamId, recoveredMirrors.has(inventory));
+            for (const row of rows) {
+                sharedTargets.set(row, Object.freeze({ teamId, path: row.sharedGamePath, id: row.id }));
             }
-            const rows = new Map();
-            results.forEach((result, index) => {
-                if (result.status === 'rejected') return;
-                for (const snapshot of queryRows(result.value)) {
-                    const path = snapshot?.ref?.path;
-                    const id = snapshot?.id;
-                    const parts = typeof path === 'string' ? path.split('/') : [];
-                    if (parts.length % 2 || !parts.every(segment) || parts.at(-2) !== 'sharedGames' || parts.at(-1) !== id) throw loadError();
-                    const data = readRecord(snapshot, path, id);
-                    if (data[columns[index]] !== teamId) throw loadError();
-                    if (rows.has(path)) continue;
-                    const row = sharedRow(data, id, path, teamId);
-                    sharedTargets.set(row, Object.freeze({ teamId, path, id }));
-                    rows.set(path, row);
-                }
-            });
-            return [...rows.values()];
+            return rows;
         },
 
         async detail(teamId, target) {

@@ -60,13 +60,13 @@ describe('game day entry routing', () => {
 });
 
 describe('game day entry page wiring', () => {
-    it('routes selection and normalization through the shared helper before loading the resolved game', () => {
+    it('routes selection and normalization through the shared helper and only reuses detail for the recovered winner', () => {
         const source = readFileSync(resolve(process.cwd(), 'game-day.html'), 'utf8');
 
         expect(source).toContain("from './js/game-day-entry.js?v=1'");
-        expect(source).toContain('const resolvedGameId = pickBestGameId(games, gameId);');
+        expect(source).toContain('const resolvedGameId = pickBestGameId(inventory, gameId);');
         expect(source).toContain('normalizeGameDayUrl(teamId, resolvedGameId);');
-        expect(source).toContain('const game = await getGame(teamId, resolvedGameId);');
+        expect(source).toContain('const game = recoveredWinner ? recovered : await getGame(teamId, resolvedGameId);');
     });
 
     it('persists score timestamps and stream-session correlation when saving scores', () => {
