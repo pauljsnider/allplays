@@ -1,3 +1,4 @@
+import { importPacketCalendar } from './adapters/legacyScheduleHelpers';
 import type { DocumentSnapshot, QuerySnapshot, SnapshotMetadata, Timestamp } from 'firebase/firestore';
 import { assertPacketSession, firebaseAuth, packetToken, type PacketSession } from './authService';
 import { isNativeRuntime } from './nativeRuntime';
@@ -35,7 +36,7 @@ function validFields(fields: unknown): fields is Record<string, FirestoreValue> 
   return record(fields) && !Object.hasOwnProperty.call(fields, '__proto__') && Object.values(fields).every(validValue);
 }
 
-function isFirestoreTimestamp(value: unknown) {
+export function isFirestoreTimestamp(value: unknown) {
   if (typeof value !== 'string') return false;
   // Firestore responses use UTC RFC 3339 with up to nanosecond precision.
   const match = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?Z$/.exec(value);
@@ -358,7 +359,7 @@ function envelope(value: unknown, ...keys: string[]): asserts value is Record<st
 
 // validFields checks single-kind values recursively. Keep wire-only kinds opaque;
 // never turn links into reads or round a timestamp through milliseconds.
-function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
+export function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decodeValue(value)]));
 }
 
@@ -533,4 +534,24 @@ export async function readPacketInventory(original: PacketSession, caller: Calle
       return inventoryPass(op, scope, false);
     }
   });
+}
+
+// The caller supplies the confirmed team and its original operation context.
+// Snapshot just the selected primitive before any caller callback can run.
+export function readPacketFeed(original: PacketSession, caller: Caller, team: InventoryRow, index: number) {
+  let selected: unknown;
+  try {
+    const urls = team.data.calendarUrls;
+    if (Array.isArray(urls) && Number.isInteger(index) && index >= 0 && index < urls.length &&
+        Object.prototype.hasOwnProperty.call(urls, index)) selected = urls[index];
+  } catch {
+    return Promise.reject(Error('Practice packet unavailable.'));
+  }
+  if (typeof selected !== 'string' || !selected.trim()) return Promise.reject(Error('Practice packet unavailable.'));
+  return runPacketOperation(original, caller, ({ check, step, signal }) =>
+    importPacketCalendar(selected, {
+      check, step, signal,
+      headers: requestUrl => getGuardedPrimaryAppCheckHeaders({}, requestUrl, check)
+    })
+  );
 }

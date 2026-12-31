@@ -471,6 +471,7 @@ export async function requestRideSpot(teamId: string, gameId: string, offerId: s
 }
 
 export async function listRideOffersForEvent(teamId: string, gameId: string, options?: {
+    assertCurrent?: () => void;
     fallbackGameIds?: string[];
     requesterUserId?: string;
     childIds?: string[];

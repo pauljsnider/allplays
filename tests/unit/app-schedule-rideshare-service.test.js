@@ -1,3 +1,4 @@
+import { clearAppDataCache } from '../../apps/app/src/lib/appDataCache.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@capacitor/core', () => ({
@@ -39,6 +40,7 @@ const authMocks = vi.hoisted(() => ({
             }
         }
     },
+    getNativeAuthUserId: vi.fn(),
     getNativeAuthIdToken: vi.fn()
 }));
 
@@ -224,6 +226,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    clearAppDataCache();
     warnSpy?.mockRestore();
     vi.unstubAllGlobals();
 });
@@ -248,7 +251,8 @@ describe('React app schedule rideshare service integration', () => {
             fallbackGameIds: [],
             requesterUserId: 'user-1',
             childIds: ['player-1'],
-            canManageTeamRequests: false
+            canManageTeamRequests: false,
+            assertCurrent: expect.any(Function)
         });
         expect(loaded[0]).toMatchObject({
             id: 'offer-1',
@@ -603,4 +607,105 @@ describe('React app schedule rideshare service integration', () => {
             String(url).includes('/requests/request-1') && init?.method === 'DELETE'
         )).toBe(true);
     });
+});
+
+describe('mounted rideshare reads', () => {
+    const read = (fresh = false, owns = undefined) => loadParentScheduleRideOffers(event(), user(), [event()], fresh, owns);
+    afterEach(() => {
+        vi.useRealTimers();
+        dbMocks.listRideOffersForEvent.mockReset();
+    });
+
+    it.each([[true, true], [true, false], [false, true], [false, false]])(
+        'refreshes a warm key and protects the latest result (old first: %s, rejected: %s)', async (oldFirst, rejected) => {
+            const web = dbMocks.listRideOffersForEvent;
+            const old = Promise.withResolvers();
+            const fresh = Promise.withResolvers();
+            web.mockResolvedValueOnce([offer({ id: 'warm' })])
+                .mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
+            await Promise.all([read(), read()]);
+            expect(web).toHaveBeenCalledTimes(1);
+            const pending = read(true);
+            const latest = read(true);
+            await vi.waitFor(() => expect(web).toHaveBeenCalledTimes(3));
+            const finishOld = async () => {
+                if (rejected) {
+                    old.reject(new Error('permission denied'));
+                    await expect(pending).rejects.toThrow();
+                } else {
+                    old.resolve([]);
+                    expect(await pending).toEqual([]);
+                }
+            };
+            if (oldFirst) await finishOld();
+            fresh.resolve([offer({ id: 'new', seatCapacity: '5' })]);
+            expect(await latest).toMatchObject([{ id: 'new', seatCapacity: 5 }]);
+            if (!oldFirst) await finishOld();
+            expect(await read()).toEqual(await latest);
+            web.mockRejectedValueOnce(new Error('permission denied')).mockResolvedValueOnce([]);
+            await expect(read(true)).rejects.toThrow();
+            expect(await read()).toEqual(await latest);
+            expect(await read(true)).toEqual([]);
+            expect(await read()).toEqual([]);
+            expect(web).toHaveBeenCalledTimes(5);
+        }
+    );
+
+    it('checks the owner before transport and delayed REST admission', async () => {
+        installWindow('capacitor:');
+        const fetchMock = vi.fn(async () => restOk({ documents: [] }));
+        vi.stubGlobal('fetch', fetchMock);
+        const primary = Promise.withResolvers();
+        const web = dbMocks.listRideOffersForEvent.mockReturnValue(primary.promise);
+        await expect(read(true, () => false)).rejects.toThrow();
+        expect(web).not.toHaveBeenCalled();
+        let active = true;
+        const pending = read(true, () => active);
+        await vi.waitFor(() => expect(web).toHaveBeenCalledTimes(1));
+        active = false;
+        primary.reject(new Error('offline'));
+        await expect(pending).rejects.toThrow();
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('checks ownership after REST admission and before nested requests, then retries normally', async () => {
+        installWindow('capacitor:');
+        const held = Promise.withResolvers();
+        dbMocks.listRideOffersForEvent.mockRejectedValue(new Error('offline'));
+        const payload = { documents: [firestoreDoc('teams/team-1/games/game-1/rideOffers/a', { driverUserId: 'other', seatCapacity: 4 })] };
+        const fetchMock = vi.fn().mockReturnValueOnce(held.promise).mockResolvedValueOnce(restOk(payload)).mockResolvedValueOnce(restError());
+        vi.stubGlobal('fetch', fetchMock);
+        let active = true;
+        const pending = read(true, () => active);
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+        active = false;
+        held.resolve(restOk(payload));
+        await expect(pending).rejects.toThrow();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(await read(true, () => true)).toMatchObject([{ id: 'a', seatCapacity: 4, requests: [] }]);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+});
+
+it('does not admit a timed hedge or cache a retired mounted response', async () => {
+    vi.useFakeTimers();
+    try {
+        const primary = Promise.withResolvers();
+        const web = dbMocks.listRideOffersForEvent.mockReturnValueOnce(primary.promise).mockResolvedValueOnce([]);
+        const fetchMock = vi.fn(async () => restOk({ documents: [] }));
+        vi.stubGlobal('fetch', fetchMock);
+        let current = true;
+        const pending = loadParentScheduleRideOffers(event(), user(), [event()], true, () => current);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(web).toHaveBeenCalledTimes(1);
+        current = false;
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetchMock).not.toHaveBeenCalled();
+        primary.resolve([offer()]);
+        expect(await pending).toHaveLength(1);
+        expect(await loadParentScheduleRideOffers(event(), user(), [event()])).toEqual([]);
+        expect(web).toHaveBeenCalledTimes(2);
+    } finally {
+        vi.useRealTimers();
+    }
 });

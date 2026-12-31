@@ -240,6 +240,7 @@ vi.mock('./authService', () => ({
   },
   packetToken: async () => 'test',
   firebaseAuth: { app: { options: { projectId: 'allplays-test' } } },
+  getNativeAuthUserId: vi.fn(),
   getNativeAuthIdToken: vi.fn()
 }));
 vi.mock('./uxTiming', () => ({ startUxTimer: vi.fn(() => ({ end: vi.fn() })) }));
@@ -268,7 +269,7 @@ import { getCachedAppData, invalidateCachedAppData, loadCachedAppData } from './
 import { mapScheduleEventDocument, mapScheduleEventRecord } from './firestore/mappers';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument } from './profileService';
 import { getScheduleTitle, getScheduleTournamentInfo } from './scheduleLogic';
-import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, completeGameWrapupForApp, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadAutoFilledLineupDraftPreviewForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadTeamUpcomingCount, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, repairStuckLiveGameStatusForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
+import { adjustGameScore, buildPlayerScoringLiveEvent, buildSingleGameTournamentLegacySchedulePayload, cancelScheduledGameForApp, claimOfficialAssignmentItem, completeGameWrapupForApp, createScheduledGameForApp, createScheduledPracticeForApp, createScheduledTournamentBlockForApp, createStaffRsvpAvailabilityLoader, deleteScheduledGameForApp, deleteScheduledPracticeForApp, deleteScheduledPracticeSeriesForApp, removeScheduledPracticeDateForApp, enableRsvpForImportedCalendarEvent, flushPendingLivePublishOperations, hydrateParentScheduleDetails, hydrateParentScheduleEventOptionalDetails, hydrateParentScheduleRsvps, linkGameYouTubeReplayForApp, loadAutoFilledLineupDraftPreviewForApp, loadGameDayLiveEventsForApp, loadHomeScoringPlayers, loadOfficialAssignments, loadOfficialAssignmentsAccess, loadParentPlayerSchedule, loadParentSchedule, loadTeamOverviewSchedule, loadTeamUpcomingCount, loadParentScheduleAssignments, loadParentScheduleChildren, loadParentScheduleEventDetail, loadParentScheduleRideOffers, loadParentScheduleScope, loadScheduledPracticeSeriesForEdit, loadStaffPracticeAttendance, loadStaffScheduleRsvpBreakdown, publishLiveScoreUpdateEvent, recordPlayerGameStat, recordPlayerScoringStat, releaseParentScheduleAssignmentClaim, removeGameReplayForApp, repairStuckLiveGameStatusForApp, resolveCachedParentScheduleEvents, resolveLiveGameClockSnapshot, resolveParentGameRoute, respondToOfficialAssignmentItem, revertScheduledPracticeOccurrenceForApp, saveScheduledGameLineupDraftForApp, saveStaffPracticeAttendance, submitParentScheduleRsvp, submitParentScheduleRsvpForChildren, submitStaffScheduleRsvpOverride, TournamentBlockPartialSaveError, undoRecordedPlayerGameStat, updateGameScore, updateLiveGameClockState, updateScheduledGameForApp, updateScheduledPracticeForApp } from './scheduleService';
 
 function playerSnapshot(id: string, data: Record<string, unknown> | null) {
   return {
@@ -7475,6 +7476,33 @@ describe('partial parent schedule team failures (#3021)', () => {
       if (ref?.path?.includes('team-2/players/p2')) return playerSnapshot('p2', { id: 'p2', name: 'Kid Two', active: true }) as any;
       return playerSnapshot('missing', null) as any;
     });
+  });
+
+  it('routes distinct direct and projected sources through list, retry, overview, player, detail and count', async () => {
+    const url = 'https://calendar.test/team.ics', teamId = 'team-1';
+    const event = (id: string) => ({ id, uid: id, summary: id, dtstart: new Date(Date.now() + 3600000), type: 'practice' });
+    vi.mocked(getTeam).mockImplementation(async id => ({ id, name: id, hasCalendarSources: true,
+      calendarUrls: id === teamId ? [url] : [] }));
+    vi.mocked(getGame).mockResolvedValue(null);
+    vi.mocked(getGames).mockResolvedValue([]);
+    vi.mocked(getCurrentPracticeSessions).mockResolvedValue([]);
+    vi.mocked(getCalendarEventTrackingId).mockImplementation(item => (item as { id: string }).id);
+    vi.mocked(fetchAndParseCalendar).mockRejectedValueOnce(Error('temporary')).mockResolvedValue([event('direct')]);
+    vi.mocked(getPublicTeamCalendarEvents).mockResolvedValue([{ ...event('projected'), isPublicProjection: true }]);
+    const opts = { hydrateDetails: false, expandStaffPlayers: false };
+    const partial = await loadParentSchedule(parentUser, opts);
+    expect(partial).toMatchObject({ isPartial: true, events: [{ teamId: 'team-2', id: 'projected' }] });
+    const retry = await loadParentSchedule(parentUser, opts);
+    expect(retry.isPartial).toBeFalsy();
+    expect(retry.events.map(e => e.id).sort()).toEqual(['direct', 'projected']);
+    expect(await loadTeamOverviewSchedule(teamId, teamId, parentUser)).toMatchObject([{ id: 'direct' }]);
+    expect(await loadParentPlayerSchedule(parentUser, { ...opts, teamId: 'team-2', playerId: 'p2' }))
+      .toMatchObject({ events: [{ id: 'projected' }] });
+    expect(await loadParentScheduleEventDetail(parentUser, { ...opts, teamId, eventId: 'direct' }))
+      .toMatchObject({ events: [{ id: 'direct' }] });
+    expect(await loadTeamUpcomingCount(teamId, parentUser)).toBe(1);
+    expect(vi.mocked(fetchAndParseCalendar).mock.calls).toEqual([[url], [url], [url], [url], [url, { forceRefresh: true }]]);
+    expect(vi.mocked(getPublicTeamCalendarEvents).mock.calls.map(([team]) => team)).toEqual(Array(3).fill('team-2'));
   });
 
   it('starts a direct calendar read while stored games and practices are still loading', async () => {

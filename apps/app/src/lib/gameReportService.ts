@@ -216,11 +216,6 @@ const diamondManagerEventWindowLimit = 100;
 const diamondStatConfigUnavailableMessage = 'Diamond statistic definitions are temporarily unavailable. Retry the report.';
 const diamondPublicReplayTokenPattern = /^(current|bootstrap):(0|[1-9][0-9]{0,7}):(sha256:[0-9a-f]{64})$/;
 
-function toNumber(value: unknown) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
 function normalizeDate(value: any): Date | null {
   if (!value) return null;
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;

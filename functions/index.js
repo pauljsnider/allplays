@@ -501,6 +501,7 @@ const {
   toNumericScore,
   valuesDiffer
 } = require('./game-notification-core.cjs');
+const { discardNotificationCandidate, matchesDiscardReceipt } = require('./tracking-discard-proof.cjs');
 const {
   normalizeOpenOfficiatingSlotClaimInput,
   normalizeOfficiatingAssignmentResponseInput,
@@ -633,6 +634,7 @@ const {
   isAthleteProfileProjectionBoundaryReady
 } = require('./athlete-profile-projection-core.cjs');
 const { createAthleteSeasonOptionsHandler } = require('./athlete-profile-seasons.cjs');
+const { readPublicSeasonGames } = require('./athlete-profile-public-games.cjs');
 const {
   createStructuredMediaWriteHandler
 } = require('./structured-media-write-core.cjs');
@@ -741,6 +743,17 @@ const finalGameCorrection = createFinalGameCorrection({
 });
 exports.beginFinalGameCorrection = functions.https.onCall(finalGameCorrection.begin);
 exports.saveFinalGameCorrection = functions.https.onCall(finalGameCorrection.save);
+// Preview stays dormant until the separate activation rollout.
+const DISCARD_TRACKING_ATTEMPT_ENABLED = false;
+exports.discardTrackingAttempt = functions.https.onCall(require('./tracking-attempt-discard.cjs').createDiscardTrackingAttempt({
+  enabled: DISCARD_TRACKING_ATTEMPT_ENABLED,
+  firestore,
+  documentId: () => admin.firestore.FieldPath.documentId(),
+  getAuth: () => admin.auth(),
+  HttpsError: functions.https.HttpsError,
+  assertSensitiveEmailVerified
+}));
+
 
 const createNativeWebAuthToken = createNativeWebAuthTokenHandler({
   getAuth: () => admin.auth(),
@@ -901,7 +914,11 @@ const athleteProfileSaveDeps = {
   auth: admin.auth(),
   FieldValue: FirestoreFieldValue,
   HttpsError: functions.https.HttpsError,
-  assertSensitiveWrite: assertSensitiveEmailVerified
+  assertSensitiveWrite: assertSensitiveEmailVerified,
+  loadPublicManifest: (transaction, teamId, team) => readPublicSeasonGames({
+    firestore, transaction, teamId, team, maxDocuments: PUBLIC_TEAM_API_MAX_GAME_SCAN_DOCUMENTS,
+    loadServerReplayProjection, decodePublicSharedGamePath
+  })
 };
 const saveAthleteProfileProjectionHandler = createAthleteProfileProjectionSaveHandler(athleteProfileSaveDeps);
 const mutateStructuredMediaIdentityHandler = createStructuredMediaWriteHandler({
@@ -18348,6 +18365,10 @@ exports.notifyGameUpdated = retryableNotificationFunctions.firestore
       after.trackingEngine === 'diamond-v2';
     const teamId = context.params.teamId;
     const gameId = context.params.gameId;
+    const discard = discardNotificationCandidate(change, teamId, gameId, before, after);
+    if (discard && matchesDiscardReceipt(
+      await firestore.doc('trackingDiscardReceipts/' + discard.resetId).get(), discard
+    )) return null;
     const actorUid = after.updatedBy || null;
 
     if (category === 'liveScore') {

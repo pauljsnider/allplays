@@ -7,7 +7,7 @@ import { mapScheduleEventRecord } from '../lib/firestore/mappers';
 import { readFileSync } from 'node:fs';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ScheduleGameFormInput } from '../lib/scheduleService';
+import type { ParentScheduleLoadResult, ScheduleGameFormInput } from '../lib/scheduleService';
 import type { SavedMobileVoiceNote } from '../lib/gameWrapupService';
 
 const scheduleServiceMocks = vi.hoisted(() => ({
@@ -64,7 +64,7 @@ const scheduleServiceMocks = vi.hoisted(() => ({
   submitParentScheduleRsvp: vi.fn(),
   submitParentScheduleRsvpForChildren: vi.fn(),
   submitStaffScheduleRsvpOverride: vi.fn(),
-  summarizeParentScheduleRideOffers: vi.fn(() => ({ offerCount: 0, seatsLeft: 0, requests: 0, pending: 0, confirmed: 0, isFull: false })),
+  summarizeParentScheduleRideOffers: vi.fn((_offers: any[]) => ({ offerCount: 0, seatsLeft: 0, requests: 0, pending: 0, confirmed: 0, isFull: false })),
   updateScheduleAssignment: vi.fn(),
   loadHomeScoringPlayers: vi.fn(),
   publishLiveScoreUpdateEvent: vi.fn(),
@@ -318,7 +318,8 @@ import {
 } from './schedule/ScheduleGameHubSection';
 import * as scheduleGameHubSectionModule from './schedule/ScheduleGameHubSection';
 import { GameDetail } from './GameDetail';
-import { clearScheduleEventDetailHandoffForTest } from '../lib/scheduleEventDetailHandoff';
+import { getScheduleRideshareSummary } from '../lib/scheduleLogic';
+import { storeScheduleEventDetailHandoff, clearScheduleEventDetailHandoffForTest } from '../lib/scheduleEventDetailHandoff';
 import { AssignmentsSection } from '../components/schedule/AssignmentsSection';
 import { ScheduleEventDetailProvider } from './schedule/ScheduleEventDetailContext';
 import type { PracticeTimelineBlock } from '../lib/practiceTimelineService';
@@ -8611,5 +8612,316 @@ describe('Game Hub share ownership during detail transitions', () => {
     await screen.findByText('Match report share sheet opened.');
     expect(share).toHaveBeenCalledTimes(2);
     expect(share.mock.calls[1][0].text).toContain(change === 'route' ? 'Next Court' : 'Child Court');
+  });
+});
+
+describe('mounted rideshare sessions', () => {
+  const service = scheduleServiceMocks;
+  const route = '/schedule/team-1/game-1?section=rideshare';
+  const players = [
+    buildEvent({ childName: 'First', rideshareSummary: null }),
+    buildEvent({ childName: 'Second', childId: 'p2', eventKey: 'second', rideshareSummary: { offerCount: 6 } })
+  ];
+  const offer = { id: 'same', driverUserId: 'driver', sourceGameId: 'legacy', status: 'open', seatCapacity: 3,
+    note: 'Current ride', requests: [{ id: 'r', childId: 'p3', parentUserId: 'third', status: 'pending' }] };
+  const load = service.loadParentScheduleRideOffers;
+  const button = (name: string) => screen.getByRole('button', { name });
+  const ready = () => document.querySelector('[data-ride-ready]')?.getAttribute('data-ride-ready');
+  const count = () => screen.getByText('Offers').nextElementSibling?.textContent;
+  function pending<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  }
+  beforeEach(() => {
+    vi.clearAllMocks();
+    load.mockReset();
+    service.resolveCachedParentScheduleEvents.mockReturnValue([]);
+    service.loadParentScheduleEventDetail.mockResolvedValue({ events: players, children: [] });
+    service.hydrateParentScheduleEventOptionalDetails.mockImplementation(async (result) => result);
+    service.summarizeParentScheduleRideOffers.mockImplementation(getScheduleRideshareSummary);
+    load.mockResolvedValue([offer]);
+  });
+  afterEach(() => {
+    cleanup();
+    clearScheduleEventDetailHandoffForTest();
+  });
+
+  it('keeps unknown counts distinct from a confirmed empty response and supports creation after a read failure', async () => {
+    const initial = pending<any[]>();
+    load.mockReturnValueOnce(initial.promise).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([]);
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText('Loading rideshare offers');
+    expect(count()).toBe('—');
+    await act(async () => initial.reject(new Error('offline')));
+    expect(count()).toBe('—');
+    expect(ready()).toBe('false');
+    fireEvent.click(button('Offer Ride'));
+    fireEvent.click(button('Save'));
+    await screen.findByText('Ride offer saved.');
+    expect(service.createParentScheduleRideOffer).toHaveBeenCalledWith(expect.objectContaining({ childId: 'player-1' }), auth.user,
+      { seatCapacity: 3, direction: 'to', note: '' });
+    fireEvent.click(button('Retry rideshare'));
+    await screen.findByText('No ride offers yet for this event.');
+    expect(count()).toBe('0');
+    expect(ready()).toBe('true');
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(service.createParentScheduleRideOffer).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the draft on refusal, then retries only the read after a committed save', async () => {
+    const refresh = pending<any[]>();
+    service.createParentScheduleRideOffer.mockRejectedValueOnce(new Error('permission denied')).mockResolvedValueOnce('saved');
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText(offer.note);
+    load.mockReturnValueOnce(refresh.promise).mockResolvedValueOnce([]);
+    fireEvent.click(button('Offer Ride'));
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'draft' } });
+    fireEvent.click(button('Save'));
+    await screen.findByText(/do not have permission/);
+    expect(screen.getByDisplayValue('draft')).toBeTruthy();
+    expect(count()).toBe('1');
+    fireEvent.click(button('Save'));
+    await screen.findByText('Loading rideshare offers');
+    expect(button('Offer Ride').hasAttribute('disabled')).toBe(true);
+    expect(ready()).toBe('false');
+    await act(async () => refresh.reject(new Error('offline')));
+    expect(screen.getByText('Ride offer saved.')).toBeTruthy();
+    expect(screen.getByText(/while offline/)).toBeTruthy();
+    expect(screen.getByText(offer.note)).toBeTruthy();
+    expect(ready()).toBe('false');
+    fireEvent.click(button('Retry rideshare'));
+    await screen.findByText('No ride offers yet for this event.');
+    expect(ready()).toBe('true');
+    expect(service.createParentScheduleRideOffer).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([0, 1])('uses the switched player, independent source selections and exact request on an alias (start %s)', async (index) => {
+    const rows = players.map((row) => ({ ...row, id: 'resolved' }));
+    const next = rows[1 - index];
+    const other = { ...offer, sourceGameId: 'resolved', note: 'Second ride' };
+    const held = pending<any[]>();
+    service.loadParentScheduleEventDetail.mockResolvedValueOnce({ events: rows, children: [] });
+    load.mockReturnValueOnce(held.promise).mockResolvedValue([offer, other]);
+    renderScheduleEventDetailWithLocation(route + '&childId=' + rows[index].childId);
+    await screen.findByText('Loading rideshare offers');
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: next.childName }));
+    await screen.findByText(offer.note);
+    await act(async () => held.resolve([]));
+    const cards = () => screen.getAllByRole('article').filter((node) => node.hasAttribute('data-ride-id'));
+    const picker = (i: number) => within(cards()[i]).getByRole('combobox') as HTMLSelectElement;
+    expect(picker(0).value).toBe(next.childId);
+    fireEvent.change(picker(1), { target: { value: rows[index].childId } });
+    expect(picker(0).value).toBe(next.childId);
+    const own = { id: 'mine', parentUserId: auth.user!.uid, childId: next.childId, status: 'pending' };
+    load.mockResolvedValueOnce([{ ...offer, requests: [own] }, other]);
+    fireEvent.click(within(cards()[0]).getByText('Request spot'));
+    await screen.findByText('Cancel');
+    expect(service.requestParentScheduleRideSpot).toHaveBeenCalledWith(
+      expect.objectContaining({ teamId: 'team-1', id: 'resolved', childId: next.childId }), offer, auth.user,
+      { childId: next.childId, childName: next.childName });
+    expect(picker(1).value).toBe(rows[index].childId);
+    fireEvent.click(within(cards()[0]).getByText('Cancel'));
+    await screen.findByText('Ride request cancelled.');
+    expect(service.cancelParentScheduleRideRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ childId: next.childId }), expect.objectContaining({ sourceGameId: 'legacy' }), 'mine');
+    expect(load).toHaveBeenCalledTimes(4);
+  });
+
+  it('dispatches each manager decision once and closes and reopens the current offer', async () => {
+    const row = { ...players[0], isTeamAdmin: true };
+    service.loadParentScheduleEventDetail.mockResolvedValueOnce({ events: [row], children: [] });
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText(offer.note);
+    for (const [label, status] of [['Confirm', 'confirmed'], ['Waitlist', 'waitlisted'], ['Decline', 'declined']]) {
+      fireEvent.click(button(label));
+      await screen.findByText('Ride request ' + status + '.');
+      expect(service.updateParentScheduleRideRequestStatus).toHaveBeenLastCalledWith(expect.objectContaining({ id: row.id }), offer, 'r', status);
+    }
+    load.mockResolvedValueOnce([{ ...offer, status: 'closed' }]);
+    fireEvent.click(button('Close'));
+    await screen.findByText('Ride offer closed.');
+    fireEvent.click(button('Reopen'));
+    await screen.findByText('Ride offer reopened.');
+    expect(service.setParentScheduleRideOfferStatus.mock.calls.map(([, card, status]) => [card.sourceGameId, status]))
+      .toEqual([['legacy', 'closed'], ['legacy', 'open']]);
+  });
+
+  it.each(['cached', 'handoff', 'background failure'])('keeps current attention through %s and delayed optional details', async (mode) => {
+    const detail = { events: players, children: [] };
+    const primary = pending<any>();
+    const optional = pending<any>();
+    if (mode === 'handoff') storeScheduleEventDetailHandoff(auth.user!.uid, 'team-1', 'game-1', detail);
+    else {
+      service.resolveCachedParentScheduleEvents.mockReturnValueOnce(players);
+      service.loadParentScheduleEventDetail.mockReturnValueOnce(primary.promise);
+    }
+    if (mode !== 'background failure') service.hydrateParentScheduleEventOptionalDetails.mockReturnValueOnce(optional.promise);
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText(offer.note);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Availability' })[0]);
+    await screen.findByText('Check rideshare');
+    await act(async () => {
+      if (mode === 'background failure') primary.reject(new Error('offline'));
+      if (mode === 'cached') primary.resolve({ ...detail, events: players.map((row) => ({ ...row, location: 'New court' })) });
+    });
+    if (mode === 'cached') expect(screen.getAllByText('New court')[0]).toBeTruthy();
+    await act(async () => optional.resolve(detail));
+    expect(screen.getByText('Check rideshare')).toBeTruthy();
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the selected player and open draft when an old-link background refresh finishes', async () => {
+    const primary = pending<ParentScheduleLoadResult>();
+    service.resolveCachedParentScheduleEvents.mockReturnValueOnce(players);
+    service.loadParentScheduleEventDetail.mockReturnValueOnce(primary.promise);
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText(offer.note);
+    fireEvent.click(within(screen.getByTestId('event-player-switcher')).getByRole('button', { name: 'Second' }));
+    await screen.findByText(offer.note);
+    expect(within(screen.getByText(offer.note).closest('article')!).getByRole<HTMLSelectElement>('combobox').value).toBe('p2');
+    fireEvent.click(button('Offer Ride'));
+    fireEvent.change(screen.getByLabelText('Note'), { target: { value: 'current draft' } });
+    await act(async () => primary.resolve({ events: players, children: [] }));
+    expect(ready()).toBe('true');
+    expect(within(screen.getByText(offer.note).closest('article')!).getByRole<HTMLSelectElement>('combobox').value).toBe('p2');
+    expect(screen.getByDisplayValue('current draft')).toBeInTheDocument();
+    fireEvent.click(button('Save'));
+    await screen.findByText('Ride offer saved.');
+    expect(service.createParentScheduleRideOffer).toHaveBeenCalledWith(
+      expect.objectContaining({ childId: 'p2' }), auth.user, { seatCapacity: 3, direction: 'to', note: 'current draft' }
+    );
+  });
+
+  it.each(['removed', 'added', 'reordered'])('reconciles panel totals when eligible players are %s during refresh', async (change) => {
+    const primary = pending<ParentScheduleLoadResult>();
+    const optional = pending<ParentScheduleLoadResult>();
+    const refreshed = pending<any[]>();
+    const first = players[0];
+    const incoming = change === 'removed' ? [first] : [players[1], first];
+    const emptySummary = getScheduleRideshareSummary([]);
+    service.resolveCachedParentScheduleEvents.mockReturnValueOnce(change === 'added' ? [first] : players);
+    service.loadParentScheduleEventDetail.mockReturnValueOnce(primary.promise);
+    service.hydrateParentScheduleEventOptionalDetails.mockReturnValueOnce(optional.promise);
+    load.mockResolvedValueOnce([{ ...offer, requests: [{ ...offer.requests[0], childId: change === 'added' ? first.childId : 'p2' }] }]);
+    if (change !== 'reordered') load.mockReturnValueOnce(refreshed.promise);
+    renderScheduleEventDetailWithLocation(route + '&childId=player-1');
+    await screen.findByText(offer.note);
+    const requests = () => screen.getByText('Requests').nextElementSibling?.textContent;
+    expect(requests()).toBe('1');
+    await act(async () => primary.resolve({ events: incoming, children: [] }));
+    await act(async () => optional.resolve({
+      events: incoming.map((row) => ({ ...row, rideshareSummary: emptySummary })), children: []
+    }));
+    if (change !== 'reordered') {
+      await act(async () => refreshed.reject(new Error('offline')));
+      expect(button('Retry rideshare')).toBeInTheDocument();
+    }
+    expect(requests()).toBe(change === 'reordered' ? '1' : '0');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Availability' })[0]);
+    if (change === 'reordered') expect(await screen.findByText('Check rideshare')).toBeInTheDocument();
+    else expect(screen.queryByText('Check rideshare')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(change === 'reordered' ? 1 : 2);
+  });
+
+  it('retires the tab at the navigation commit and supports Back, Forward and re-entry', async () => {
+    const pendingSave = pending<string>();
+    service.createParentScheduleRideOffer.mockReturnValueOnce(pendingSave.promise);
+    const commits: string[] = [];
+    function Flow() {
+      const navigate = useNavigate();
+      const { search } = useLocation();
+      useLayoutEffect(() => { commits.push(search + ':' + ready()); });
+      return <>
+        <button onClick={() => navigate('?section=availability')}>Leave</button>
+        <button onClick={() => navigate(-1)}>Previous view</button>
+        <button onClick={() => navigate(1)}>Next view</button>
+        <ScheduleEventDetail auth={auth} />
+      </>;
+    }
+    render(<MemoryRouter initialEntries={[route]}><Routes>
+      <Route path="/schedule/:teamId/:eventId" element={<Flow />} />
+    </Routes></MemoryRouter>);
+    await screen.findByText(offer.note);
+    fireEvent.click(button('Offer Ride'));
+    fireEvent.click(button('Save'));
+    fireEvent.click(button('Leave'));
+    await screen.findByText('Check rideshare');
+    expect(commits[commits.length - 1]).toBe('?section=availability:undefined');
+    load.mockResolvedValueOnce([]);
+    fireEvent.click(button('Previous view'));
+    await screen.findByText('No ride offers yet for this event.');
+    await act(async () => pendingSave.resolve('saved'));
+    expect(screen.queryByText('Ride offer saved.')).toBeNull();
+    expect(load).toHaveBeenCalledTimes(2);
+    fireEvent.click(button('Next view'));
+    await waitFor(() => expect(ready()).toBeUndefined());
+    expect(screen.queryByText('Check rideshare')).toBeNull();
+  });
+
+  it.each(['account', 'route'])('waits for owned rows after a %s replacement', async (mode) => {
+    const incoming = pending<any>();
+    const delayed = pending<any[]>();
+    load.mockReturnValueOnce(delayed.promise);
+    const next = mode === 'account' ? { ...auth, user: { ...auth.user!, uid: 'other' } } : auth;
+    const row = mode === 'route' ? { ...players[0], teamId: 'next', id: 'new' } : players[0];
+    const observations: Array<string | undefined> = [];
+    function Flow({ account }: { account: AuthState }) {
+      const navigate = useNavigate();
+      useLocation();
+      useLayoutEffect(() => { observations.push(ready() ?? undefined); });
+      return <>
+        <button onClick={() => navigate('/schedule/next/new?section=rideshare', { replace: true })}>Next team</button>
+        <ScheduleEventDetail auth={account} />
+      </>;
+    }
+    const tree = (account: AuthState) => <MemoryRouter initialEntries={[route]}><Routes>
+      <Route path="/schedule/:teamId/:eventId" element={<Flow account={account} />} />
+    </Routes></MemoryRouter>;
+    const view = render(tree(auth));
+    await screen.findByText('Loading rideshare offers');
+    service.loadParentScheduleEventDetail.mockReturnValueOnce(incoming.promise);
+    if (mode === 'account') view.rerender(tree(next));
+    else fireEvent.click(button('Next team'));
+    await waitFor(() => expect(service.loadParentScheduleEventDetail).toHaveBeenCalledTimes(2));
+    expect(observations[observations.length - 1]).toBeUndefined();
+    await act(async () => delayed.resolve([offer]));
+    expect(screen.queryByText(offer.note)).toBeNull();
+    expect(load).toHaveBeenCalledTimes(1);
+    await act(async () => incoming.resolve({ events: [row], children: [] }));
+    await screen.findByText(offer.note);
+    fireEvent.click(button('Request spot'));
+    await screen.findByText('Ride requested for First.');
+    expect(service.requestParentScheduleRideSpot).toHaveBeenCalledWith(
+      expect.objectContaining({ teamId: row.teamId, id: row.id }), offer, next.user, { childId: row.childId, childName: 'First' });
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps a full waitlist per player and restores a request when a seat opens', async () => {
+    const waitlisted = { ...offer, seatCountConfirmed: 3, requests: [
+      { id: 'mine', parentUserId: auth.user!.uid, childId: 'player-1', status: 'waitlisted' }
+    ] };
+    load.mockResolvedValueOnce([waitlisted]).mockResolvedValueOnce([{ ...waitlisted, seatCountConfirmed: 2 }]);
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText(offer.note);
+    expect(screen.queryByText('Request spot')).toBeNull();
+    expect(screen.queryByText('Confirm')).toBeNull();
+    expect(screen.queryByText('Close')).toBeNull();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'p2' } });
+    fireEvent.click(button('Request spot'));
+    await screen.findByText('Ride requested for Second.');
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'player-1' } });
+    expect(button('Request spot')).toBeTruthy();
+  });
+
+  it.each([{ isDbGame: false }, { isCancelled: true }])('keeps inactive activity without reading: %j', async (patch) => {
+    service.loadParentScheduleEventDetail.mockResolvedValueOnce({ events: [{ ...players[1], ...patch }], children: [] });
+    renderScheduleEventDetailWithLocation(route);
+    await screen.findByText('Rideshare is available for active tracked schedule events.');
+    expect(count()).toBe('6');
+    expect(ready()).toBe('false');
+    expect(load).not.toHaveBeenCalled();
   });
 });

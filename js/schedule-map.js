@@ -14,9 +14,9 @@ function isMapDestination(normalized) {
     if (!/\p{L}/u.test(normalized) || /^(home|away|tba|location\s+tbd)$/i.test(normalized)) return false;
     if (/^(dad|mom|grandma|grandpa|mum|papa|nana)(?:['’]s\b|$)/iu.test(normalized)) return false;
     if (/^household['’]s\b/iu.test(normalized)) return false;
-    if (/\S['’]s$/iu.test(normalized)) return false;
-    // A household descriptor may end the label or be followed by punctuation or an arrival note.
-    if (/\S['’]s\s+(?:house|home|place)(?:$|\s*(?:\.(?=\s|$)|[,;:!?(–—]|\[)|\s+-\s)/iu.test(normalized)) return false;
+    // Match singular and plural possessives, with or without a household descriptor.
+    // A punctuation or symbol starts a note; an adjoining name character does not.
+    if (/(?:\S['’]s|s['’])(?:$|\s+(?:house|home|place)(?:$|\s*(?![-‐‑'’][\p{L}\p{M}\p{N}])[\p{P}\p{S}]))/iu.test(normalized)) return false;
     if (/^coach\s+[\p{L}\p{M}]+$/iu.test(normalized)) return false;
     if (/^[\p{L}\p{M}]+,\s+[\p{L}\p{M}]+$/u.test(normalized)) return false;
     return true;

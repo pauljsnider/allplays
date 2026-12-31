@@ -24,13 +24,18 @@ const possessiveCases = [
     [' house', false], [' HOME', false], [' place', false],
     [' Gym', true], [' #7 North', true], [' Place East', true],
     [' house.', false], [' house (use side door)', false],
-    [' home, back door', false], [' place — knock first', false], ['', false]
+    [' home, back door', false], [' place — knock first', false], ['', false],
+    [' house / use side door', false], [' home • back door', false],
+    [' place: wait outside', false], [' house | use side door', false],
+    [' home… ring bell', false], [' place—knock first', false],
+    [' Houseboat', true], [' Home-Court Annex', true], [' Place2', true]
 ];
 const possessiveLabels = [
     'Taylor', 'Coach Taylor', 'Assistant Coach Taylor', 'Avery Taylor',
-    'The Taylor Family', 'Jean-Luc Taylor', 'Élodie Taylor', 'Taylor-Smith'
+    'The Taylor Family', 'Jean-Luc Taylor', 'Élodie Taylor', 'Taylor-Smith',
+    'Parents', 'Grandparents', 'The Millers', 'Teammates', 'Neighbors'
 ].flatMap(owner => ["'", '’'].flatMap(mark => ['', '  '].flatMap(pad =>
-    possessiveCases.map(([suffix, link]) => [pad + owner + mark + 's' + suffix + pad, link])
+    possessiveCases.map(([suffix, link]) => [pad + owner + mark + (owner.endsWith('s') ? '' : 's') + suffix + pad, link])
 )));
 
 function assertMapsQuery(href, location) {
@@ -75,7 +80,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=3';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=4';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -86,7 +91,8 @@ describe.each([
         const event = { id: 'fixture', opponent: 'Fixture', date: new Date('2030-04-04T19:00:00Z') };
         const household = `Household's "${'A'.repeat(120)}" & <Annex>`;
         const personal = ["Coach Taylor's house", "Coach Taylor's house.", "Coach Taylor's house (use side door)",
-            'Taylor’s home, back door', 'Taylor’s place — knock first', "Coach Taylor's"];
+            'Taylor’s home, back door', 'Taylor’s place — knock first', "Coach Taylor's", "Parents' house", 'Grandparents’ place',
+            "Coach Taylor's house / use side door", 'Taylor’s home • back door'];
         const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;

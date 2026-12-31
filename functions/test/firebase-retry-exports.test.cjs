@@ -1,3 +1,4 @@
+require('./resource-packets-network-guard.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
@@ -28,6 +29,29 @@ test('privacy recovery and witness stay unpublished together; deletion cleanup r
   assert.equal(typeof deployed.cleanupDeletedAthleteProfilePrivacy, 'function');
   for (const name of ['getAthleteProfilePrivacyVersion', 'updateAthleteProfilePrivacy', 'witnessAthleteProfilePrivacyCommit']) {
     assert.equal(Object.hasOwn(deployed, name), false, name);
+  }
+});
+
+test('tracking-attempt export is a dormant v1 callable in the actual discovery stack', async () => {
+  const { loadStack } = require('../node_modules/firebase-functions/lib/runtime/loader.js');
+  const endpoint = (await loadStack(resolve(__dirname, '..'))).endpoints.discardTrackingAttempt;
+  assert.equal(endpoint.platform, 'gcfv1');
+  assert.ok(endpoint.callableTrigger);
+  assert.equal(endpoint.eventTrigger, undefined);
+  const service = require('firebase-admin').auth();
+  const store = require('firebase-admin').firestore();
+  const original = [service.getUser, store.runTransaction, store.getAll];
+  const unused = () => assert.fail('The dormant callable tried to read.');
+  try {
+    service.getUser = store.runTransaction = store.getAll = unused;
+    for (const mode of ['preview', 'commit', 'verify', 'unknown']) {
+      for (const data of [{ mode }, { mode, teamId: 'team', gameId: 'game' }]) {
+        await assert.rejects(deployed.discardTrackingAttempt.run(data, {}), { code: 'unavailable' });
+      }
+    }
+    await assert.rejects(deployed.discardTrackingAttempt.run(null, {}), { code: 'unavailable' });
+  } finally {
+    [service.getUser, store.runTransaction, store.getAll] = original;
   }
 });
 

@@ -599,7 +599,7 @@ test.describe('edit schedule imported calendar rows', () => {
             await linked('Saved Practice', 'Legacy East');
             await page.screenshot({ path: testInfo.outputPath('edit-practices.png') });
 
-            const household = 'Coach Taylor’s place — knock first';
+            const household = width === 390 ? "Parents' house" : "Coach Taylor's house / use side door";
             await row('Saved Practice').getByRole('button', { name: 'Edit', exact: true }).click();
             await expect(page.locator('#practiceLocation')).toHaveValue('Legacy East');
             await page.locator('#practiceLocation').fill(household);
