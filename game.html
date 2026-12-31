@@ -35,6 +35,8 @@
     <div id="header-container"></div>
 
     <main>
+        <div id="report-load-error" class="text-center py-12 text-red-500" role="status" hidden></div>
+        <div id="report-content">
         <!-- Public Match Report Page Banner -->
         <section class="ap-page-banner">
             <div class="container mx-auto px-4 pt-6 pb-8 md:pt-8 md:pb-10">
@@ -68,7 +70,7 @@
         <div class="bg-gradient-to-br from-gray-50 to-gray-100 py-8 md:py-10 border-b border-gray-200">
             <div class="container mx-auto px-4">
                 <!-- Game Flow & Team Output Visuals -->
-                <section id="game-visuals-section" class="hidden mb-8 md:mb-10"></section>
+                <section id="game-visuals-section" class="hidden mb-8 md:mb-10 break-words"></section>
 
         <!-- Completed Game Replay Admin Controls -->
         <section id="replay-video-admin" class="hidden mb-8 md:mb-10" aria-labelledby="replay-video-heading">
@@ -456,18 +458,20 @@
     <div id="footer-container"></div>
 
     <script type="module">
+        import { getReportTerminalStatus, parseFinalReportScore } from './js/final-game-lock.js?v=1';
+        import { buildSharedGameSyntheticId, decodeSharedGameSyntheticId } from './js/shared-games.js?v=2';
         import { getTeamScorePair } from './js/season-record.js';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
-        import { getTeam, getDelegatedTeamContext, getGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGameSnapshot, setCompletedGameTeamStats } from './js/db.js?v=4433241';
+        import { getTeam, getDelegatedTeamContext, getGame, subscribeGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGameSnapshot, setCompletedGameTeamStats } from './js/db.js?v=4433242';
         import { generateGameInsights } from './js/post-game-insights.js?v=3';
         import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
         import { resolveGameOpponentLabel } from './js/game-opponent-label.js?v=1';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443416';
-        import { checkAuth } from './js/auth.js?v=4433245';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443417';
+        import { checkAuth } from './js/auth.js?v=4433246';
         import { collection, deleteField, doc, functions, getDocs, httpsCallable, query, orderBy, runTransaction } from "./js/firebase.js?v=4433200";
         import { db } from './js/firebase.js?v=4433200';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443391';
-        import { resolveLiveStatConfig } from './js/live-game-state.js?v=88';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443392';
+        import { resolveLiveStatConfig } from './js/live-game-state.js?v=89';
         import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './js/stat-leaderboards.js?v=5';
         import { formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns } from './js/game-report-stats.js?v=8';
         import { normalizeStatKey, resolvePostGameStatFields, resolvePostGameTeamStatFields, resolvePostGameEditorDidNotPlay, buildCompletedGamePlayerStatsPayload, buildCompletedGameTeamStatsPayload, getPostGameEditorNextIndex } from './js/post-game-stat-editor.js?v=12';
@@ -480,7 +484,7 @@
         import { normalizePublishedDiamondAiArtifact } from './js/diamond-ai-presentation.js?v=1';
         import { GAME_REPLAY_ARCHIVE_FIELDS, GAME_REPLAY_CLEAR_FIELDS, buildYouTubeReplayVideo, fingerprintGameReplayArchiveState, getGameReplayArchiveState, getGameReplayLifecycle, hasGameReplayArchiveEvidence, normalizeYouTubeReplayUrl } from './js/game-replay-video.js?v=3';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=28';
+        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=29';
         import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;
@@ -497,13 +501,203 @@
         let gameLoadGeneration = 0;
         let authBoundActionController = new AbortController();
 
+        let stopReportObservation = () => {};
+        let activeReportRoute;
+        let reportPageRetired = false;
+        let reportHeaderRendered = false;
+        let reportScopeChanged = false;
+        const reportStatusUnavailable = 'Game status unavailable. Reload report to check again.';
+        const reportRoute = () => {
+            const { teamId, gameId } = getUrlParams();
+            return JSON.stringify([teamId, gameId]);
+        };
+        function invalidateReportLoad() {
+            gameLoadGeneration += 1;
+            renewAuthBoundActionLifecycle();
+            clearManagerGameReportOnAuthChange();
+        }
+        function handleReportRouteChange() {
+            if (activeReportRoute === undefined || activeReportRoute === reportRoute()) return;
+            invalidateReportLoad();
+            gameLoaded = gameLoadedForAuthenticatedUser = false;
+            gameLoadPromise = null;
+            loadGame();
+        }
+        window.addEventListener('hashchange', handleReportRouteChange);
+        window.addEventListener('popstate', handleReportRouteChange);
+        window.addEventListener('pagehide', () => {
+            reportPageRetired = true;
+            // A rendered report keeps its draft and its live observer handles interruption.
+            // Before rendering, retire the whole generation, including pending verification.
+            if (reportHeaderRendered) return;
+            activeReportRoute ??= reportRoute();
+            invalidateReportLoad();
+            showReportStatusRetry(gameLoadGeneration, currentUser?.uid || '');
+        });
+
+        window.addEventListener('pageshow', (event) => {
+            if (!event.persisted) return;
+            reportPageRetired = false;
+            // Keep same-route drafts and leave live actions retired until verified.
+            handleReportRouteChange();
+        });
+
+        function showReportLoadError(message, { retryId, retryLabel, current = () => true } = {}) {
+            const error = document.getElementById('report-load-error');
+            const detail = document.createElement('p');
+            detail.textContent = message;
+            error.replaceChildren(detail);
+            if (retryId) {
+                const retry = document.createElement('button');
+                retry.id = retryId;
+                retry.type = 'button';
+                retry.className = 'mt-4 min-h-11 rounded-lg bg-primary-600 px-4 py-2 font-semibold text-white focus-visible:ring-2';
+                retry.textContent = retryLabel;
+                if (retryLabel === 'Retry') retry.setAttribute('aria-label', 'Retry loading Diamond statistic definitions');
+                retry.onclick = () => {
+                    if (!retry.isConnected || retry.disabled || !current()) return;
+                    retry.disabled = true;
+                    invalidateReportLoad();
+                    window.location.reload();
+                };
+                error.append(retry);
+            }
+            document.getElementById('report-content').hidden = true;
+            error.hidden = false;
+        }
+
+        function showReportStatusRetry(generation, expectedUid) {
+            showReportLoadError(reportStatusUnavailable, {
+                retryId: 'retry-game-status', retryLabel: 'Reload report',
+                current: () => isCurrentGameLoad(generation, expectedUid)
+            });
+        }
+
+        function isReportAccessDenied(error) {
+            return ['permission-denied', 'functions/permission-denied'].includes(error?.code);
+        }
+
+        function isReportReadTransportError(error) {
+            // Match the DB projection fallback codes without changing other callers.
+            return /^(?:functions\/)?(?:internal|unavailable|unknown|deadline-exceeded)$/i.test(String(error?.code || ''));
+        }
+
+        async function readVerifiedGameReport(teamId, gameId, preferPublicProjection, current, signal, onReportEvidence) {
+            let timer;
+            let expired = false;
+            let onAbort;
+            try {
+                return await Promise.race([
+                    getGame(teamId, gameId, {
+                        exactPublicDiamondReport: true, preferPublicProjection, reportFreshness: true, exactReportScores: true, onReportEvidence,
+                        allowCachedReport: !reportScopeChanged,
+                        reportIsCurrent: () => !expired && current()
+                    }),
+                    new Promise((_, reject) => {
+                        onAbort = () => reject(signal.reason);
+                        signal.addEventListener('abort', onAbort, { once: true });
+                        if (signal.aborted) onAbort();
+                        timer = setTimeout(() => reject(Object.assign(new Error('Game report verification timed out.'), {
+                            code: 'allplays/game-report-unverified'
+                        })), 10000);
+                    })
+                ]);
+            } finally {
+                expired = true;
+                clearTimeout(timer);
+                if (onAbort) signal.removeEventListener('abort', onAbort);
+            }
+        }
+
+        function observeLiveReport({ teamId, gameId, game, generation, expectedUid, onDenied }) {
+            const status = document.getElementById('report-freshness');
+            const actions = document.getElementById('report-live-actions');
+            const template = document.getElementById('report-live-template');
+            const reload = document.getElementById('reload-report');
+            const outcome = document.getElementById('report-outcome');
+            const lifecycle = new AbortController();
+            const current = () => status.isConnected && isCurrentGameLoad(generation, expectedUid);
+            let unsubscribe;
+            let confirmed = false;
+            const stop = () => {
+                if (lifecycle.signal.aborted) return;
+                lifecycle.abort();
+                clearTimeout(timer);
+                actions.replaceChildren();
+                unsubscribe?.();
+            };
+            function interrupt(terminal = '', { recoverable = false } = {}) {
+                if (!current() || lifecycle.signal.aborted) return;
+                const focusLost = actions.contains(document.activeElement);
+                if (recoverable) {
+                    actions.replaceChildren();
+                    confirmed = false;
+                } else {
+                    stop();
+                }
+                outcome.hidden = true;
+                status.textContent = (terminal
+                    ? terminal + ' · Previous score shown. Reload report for the saved result.'
+                    : reportStatusUnavailable)
+                    + ' Reloading discards unsaved changes.';
+                reload.hidden = false;
+                if (focusLost) status.focus();
+            }
+            let timer = setTimeout(interrupt, 10000);
+            stopReportObservation = stop;
+            reload.onclick = () => {
+                if (!current() || reload.disabled) return;
+                reload.disabled = true;
+                invalidateReportLoad();
+                window.location.reload();
+            };
+            const options = { signal: lifecycle.signal };
+            window.addEventListener('offline', () => interrupt(), options);
+            window.addEventListener('pagehide', () => interrupt(), options);
+            if (!navigator.onLine) return interrupt();
+            const denied = () => {
+                if (!current() || lifecycle.signal.aborted) return;
+                stop();
+                onDenied();
+            };
+            const handleError = error => {
+                if (isReportAccessDenied(error)) denied();
+                else interrupt();
+            };
+            try {
+                unsubscribe = subscribeGame(teamId, gameId, updatedGame => {
+                    if (!current() || lifecycle.signal.aborted) return;
+                    if (!updatedGame) return denied();
+                    const terminal = getReportTerminalStatus(updatedGame);
+                    if (terminal || !getGameReplayLifecycle(updatedGame).isActiveLive) return interrupt(terminal);
+                    clearTimeout(timer);
+                    if (!confirmed) actions.append(template.content.cloneNode(true));
+                    confirmed = true;
+                    outcome.hidden = false;
+                    reload.hidden = true;
+                    status.textContent = '';
+                }, handleError, {
+                    reportFreshness: true, exactReportScores: true,
+                    publicProjection: game.isPublicProjection === true,
+                    // A local write can emit an unverified snapshot before its server acknowledgment.
+                    // Retire the controls, not the listener: only fresh evidence can restore them.
+                    onUnverified: () => { if (confirmed) interrupt('', { recoverable: true }); },
+                    onProjectionPollStart: () => { if (confirmed) timer = setTimeout(interrupt, 10000); }
+                });
+            } catch (error) {
+                handleError(error);
+            }
+            if (lifecycle.signal.aborted) unsubscribe?.();
+        }
+
         let summaryExpanded = true;
         const summaryToggle = document.getElementById('summary-toggle');
         const summaryContent = document.getElementById('game-summary');
         const summaryChevron = document.getElementById('summary-chevron');
 
         function isCurrentGameLoad(generation, uid) {
-            return generation === gameLoadGeneration && (currentUser?.uid || '') === uid;
+            return generation === gameLoadGeneration && (currentUser?.uid || '') === uid
+                && (activeReportRoute === undefined || activeReportRoute === reportRoute());
         }
 
         function renewAuthBoundActionLifecycle() {
@@ -534,6 +728,14 @@
         }
 
         function clearManagerGameReportOnAuthChange() {
+            reportScopeChanged ||= activeReportRoute !== undefined;
+            reportHeaderRendered = false;
+            stopReportObservation();
+            document.getElementById('game-header')?.replaceChildren();
+            document.getElementById('back-link-container')?.classList.remove('hidden');
+            document.getElementById('stat-sheet-section')?.classList.add('hidden');
+            document.getElementById('stat-sheet-link')?.removeAttribute('href');
+            document.getElementById('stat-sheet-img')?.removeAttribute('src');
             canManageStatSheet = false;
             canEditSummary = false;
             canEditStats = false;
@@ -550,7 +752,7 @@
 
             document.querySelector('#game-header .ap-team-banner')?.remove();
             ['team-nav-banner', 'game-visuals-section', 'game-log-filters', 'stats-header-row', 'stats-body', 'team-stats-body', 'team-insights-body',
-                'player-insights-body', 'published-diamond-ai-recap', 'game-log',
+                'player-insights-body', 'published-diamond-ai-recap', 'game-log', 'highlights-body',
                 'player-stats-status', 'opponent-stats-header-row', 'opponent-stats-body', 'game-summary',
                 'playing-time-meta', 'playing-time-body', 'stats-editor-status',
                 'stats-editor-player-name', 'stats-editor-player-meta', 'stats-editor-fields',
@@ -561,6 +763,7 @@
             });
             document.getElementById('game-visuals-section')?.classList.add('hidden');
             document.getElementById('insights-section')?.classList.add('hidden');
+            document.getElementById('highlights-section')?.classList.add('hidden');
             document.getElementById('playing-time-insights')?.classList.add('hidden');
             const playingTimeContent = document.getElementById('playing-time-content');
             if (playingTimeContent) playingTimeContent.style.maxHeight = '0px';
@@ -639,6 +842,7 @@
             }
             currentUser = user;
             renderHeader(document.getElementById('header-container'), user);
+            if (reportPageRetired && identityChanged) showReportStatusRetry(gameLoadGeneration, nextUid);
             loadGame({ forceAuthenticatedReload: shouldRefreshPermissions, generation: gameLoadGeneration, expectedUid: nextUid });
         });
 
@@ -2337,6 +2541,7 @@ Write the match report now:`, excludePlayingTime);
         }
 
         async function loadGame({ forceAuthenticatedReload = false, generation = gameLoadGeneration, expectedUid = currentUser?.uid || '' } = {}) {
+            if (reportPageRetired) return;
             if (gameLoadPromise) {
                 await gameLoadPromise;
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
@@ -2357,6 +2562,10 @@ Write the match report now:`, excludePlayingTime);
             canManageReplayVideo = false;
             canRemoveReplayVideoOutsideFinal = false;
             const { teamId, gameId } = getUrlParams();
+            activeReportRoute = reportRoute();
+            document.getElementById('report-load-error').hidden = true;
+            document.getElementById('report-load-error').replaceChildren();
+            document.getElementById('report-content').hidden = false;
             if (!teamId || !gameId) {
                 window.location.href = 'index.html';
                 return;
@@ -2365,6 +2574,7 @@ Write the match report now:`, excludePlayingTime);
             document.getElementById('back-link').href = `team.html#teamId=${teamId}`;
 
             let reportFailed = false;
+            let initialReadsComplete = false;
             try {
                 const playersPromise = getPlayers(teamId, { includeInactive: true }).catch((error) => {
                     if (error?.code === 'permission-denied') {
@@ -2381,18 +2591,25 @@ Write the match report now:`, excludePlayingTime);
                     }
                     throw error;
                 });
-                const [team, game, players] = await Promise.all([
-                    // Reports are historical and must resolve soft-deleted teams when viewers can access them.
-                    teamPromise,
-                    getGame(teamId, gameId, { exactPublicDiamondReport: true, preferPublicProjection }),
-                    playersPromise
-                ]);
+                // Observe sibling rejection immediately, but let the exact game
+                // decide absence or access before auxiliary reads can fail the load.
+                const companionReads = Promise.all([teamPromise, playersPromise]).then(
+                    data => ({ data }), error => ({ error, failed: true })
+                );
+                let lastKnownReport = false;
+                const game = await readVerifiedGameReport(teamId, gameId, preferPublicProjection,
+                    () => isCurrentGameLoad(generation, expectedUid), authBoundActionController.signal,
+                    evidence => { lastKnownReport = evidence !== 'server'; });
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
-
                 if (!game) {
-                    document.querySelector('main').innerHTML = '<div class="text-center py-12 text-red-500">Game not found</div>';
+                    showReportLoadError('Game not found');
                     return;
                 }
+                const companions = await companionReads;
+                if (!isCurrentGameLoad(generation, expectedUid)) return;
+                if (companions.failed) throw companions.error;
+                const [team, players] = companions.data;
+                initialReadsComplete = true;
 
                 let resolvedTeam = team || {
                     id: teamId,
@@ -2489,7 +2706,8 @@ Write the match report now:`, excludePlayingTime);
 
                 const diamondGame = isDiamondV2Game(game);
                 const diamondReportTarget = diamondGame
-                    ? resolveDiamondReportReadTarget({ teamId, gameId, game })
+                    ? resolveDiamondReportReadTarget({ teamId, game, gameId: game.isPublicProjection && decodeSharedGameSyntheticId(gameId)
+                        ? buildSharedGameSyntheticId(decodeSharedGameSyntheticId(gameId)) : gameId })
                     : null;
                 const diamondReportGame = diamondReportTarget?.game || game;
                 const diamondReadTeamId = diamondReportTarget?.teamId || teamId;
@@ -2505,64 +2723,86 @@ Write the match report now:`, excludePlayingTime);
                 // Render Header
                 const opponentLabel = resolveGameOpponentLabel(game);
                 const scoreView = resolveGameReportScoreView(game);
-                const { teamScore, opponentScore, isWin, isLoss, isTie } = scoreView;
+                const terminal = getReportTerminalStatus(game);
+                const final = terminal === 'Final';
+                const sharedPath = decodeSharedGameSyntheticId(gameId);
+                const validatedSharedPath = sharedPath && (game.isPublicProjection === true
+                    ? game.isSharedGame === true && decodeSharedGameSyntheticId(game.id) === sharedPath
+                    : game.sharedGamePath === sharedPath && (game.homeTeamId === teamId || game.awayTeamId === teamId))
+                    ? sharedPath : null;
+                const useVenueScores = game.isPublicProjection === true || diamondGame
+                    || (validatedSharedPath && typeof game.scoreOrientation === 'string'
+                        && game.scoreOrientation.trim().toLowerCase() === 'venue');
+                const teamScore = final ? parseFinalReportScore(useVenueScores
+                    ? (game.isHome !== false ? game.homeScore : game.awayScore) : scoreView.teamFinal) : scoreView.teamScore;
+                const opponentScore = final ? parseFinalReportScore(useVenueScores
+                    ? (game.isHome !== false ? game.awayScore : game.homeScore) : scoreView.opponentFinal) : scoreView.opponentScore;
+                const incompleteFinal = final && (teamScore === null || opponentScore === null);
+                const showOutcome = !incompleteFinal && (!terminal || final);
+                const isWin = showOutcome && teamScore > opponentScore;
+                const isLoss = showOutcome && teamScore < opponentScore;
+                const isTie = final && showOutcome && teamScore === opponentScore;
                 const reportLifecycle = getGameReplayLifecycle(game);
+                const openedLive = !terminal && reportLifecycle.isActiveLive;
                 const replayReportAction = renderReplayReportAction({ teamId, gameId, game, team: resolvedTeam });
 
                 document.getElementById('game-header').innerHTML = `
                     <div class="inline-flex items-center gap-2 mb-4">
-                        <div class="px-4 py-1.5 rounded-full text-xs font-semibold uppercase tracking-wider ${isWin ? 'bg-green-100 text-green-700' :
+                        <div id="report-outcome" class="px-4 py-1.5 rounded-full text-xs font-semibold uppercase tracking-wider ${isWin ? 'bg-green-100 text-green-700' :
                         isLoss ? 'bg-red-100 text-red-700' :
                             isTie ? 'bg-gray-100 text-gray-700' :
                                 'bg-primary-100 text-primary-700'
                     }">
-                            ${isWin ? 'Victory' : isLoss ? 'Defeat' : isTie ? 'Tie' : 'Match Report'}
+                            ${terminal && !final ? terminal : isWin ? 'Victory' : isLoss ? 'Defeat' : isTie ? 'Tie' : 'Match Report'}
                         </div>
                         <div class="text-gray-500 font-medium text-sm">${formatDate(game.date)}</div>
                     </div>
-                    <h1 class="text-3xl md:text-4xl lg:text-5xl font-bold mb-6 md:mb-8 text-gray-900">
-                        <span class="inline-flex items-center gap-2">
+                    <h1 class="text-3xl md:text-4xl lg:text-5xl font-bold mb-6 md:mb-8 text-gray-900 break-words">
+                        <span class="inline-flex max-w-full items-center gap-2">
                             ${resolvedTeam.photoUrl ? `<img decoding="async" src="${escapeHtml(resolvedTeam.photoUrl)}" alt="" class="ap-team-logo w-10 h-10 rounded-full object-cover border border-gray-200">` : ''}
-                            ${escapeHtml(resolvedTeam.name)}
+                            <span class="min-w-0">${escapeHtml(resolvedTeam.name)}</span>
                         </span>
                         <span class="text-gray-400 mx-2 md:mx-3">vs</span>
-                        <span class="inline-flex items-center gap-2">
+                        <span class="inline-flex max-w-full items-center gap-2">
                             ${game.opponentTeamPhoto ? `<img decoding="async" src="${escapeHtml(game.opponentTeamPhoto)}" alt="" class="w-10 h-10 rounded-full object-cover border border-gray-200">` : ''}
-                            ${escapeHtml(opponentLabel)}
+                            <span class="min-w-0">${escapeHtml(opponentLabel)}</span>
                         </span>
                     </h1>
-                    <div class="flex justify-center items-center gap-6 md:gap-8 mb-6">
-                        <div class="text-center">
+                    <div class="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 mb-4">
+                        <div role="status"><h2 id="report-freshness" tabindex="-1">${final ? (lastKnownReport ? 'Final · Last known score' : 'Final') : openedLive ? 'Checking game status…' : ''}</h2></div>
+                        <button id="reload-report" type="button" hidden class="min-h-11 px-3 underline focus-visible:ring-2">Reload report</button>
+                    </div>
+                    <div class="flex justify-center items-center gap-2 sm:gap-6 md:gap-8 mb-6 break-words">
+                        <div class="text-center min-w-0">
                             <div class="text-sm text-gray-500 mb-2 font-medium">${escapeHtml(resolvedTeam.name)}</div>
                             <div class="text-5xl md:text-6xl lg:text-7xl font-mono font-bold ${isWin ? 'text-green-600' : 'text-primary-600'
-                    }">${teamScore}</div>
+                    }">${teamScore ?? "—"}</div>
                         </div>
                         <div class="text-3xl md:text-4xl text-gray-300 font-light">-</div>
-                        <div class="text-center">
+                        <div class="text-center min-w-0">
                             <div class="text-sm text-gray-500 mb-2 font-medium flex items-center justify-center gap-2">
                                 ${game.opponentTeamPhoto ? `<img decoding="async" src="${escapeHtml(game.opponentTeamPhoto)}" alt="" class="w-6 h-6 rounded-full object-cover border border-gray-200">` : ''}
-                                <span>${escapeHtml(opponentLabel)}</span>
+                                <span class="min-w-0">${escapeHtml(opponentLabel)}</span>
                             </div>
                             <div class="text-5xl md:text-6xl lg:text-7xl font-mono font-bold ${isLoss ? 'text-red-600' : 'text-gray-600'
-                    }">${opponentScore}</div>
+                    }">${opponentScore ?? "—"}</div>
                         </div>
                     </div>
                     <div class="flex flex-wrap justify-center gap-3 mb-4">
                     <span id="replay-report-action">${replayReportAction}</span>
-                    ${reportLifecycle.isActiveLive ? `
-                        <a href="live-game-overlay.html?teamId=${teamId}&gameId=${gameId}"
+                    <span id="report-live-actions" class="contents"></span>
+                    ${openedLive ? `<template id="report-live-template">
+                        <a href="live-game-overlay.html?teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(gameId)}"
                            class="inline-flex items-center gap-2 bg-red-500 text-white px-5 py-2 rounded-full font-semibold shadow hover:bg-red-600 transition">
                             <span class="w-2 h-2 bg-white rounded-full animate-pulse"></span>
                             Live Now
                         </a>
-                    ` : ''}
-                    ${game.status !== 'completed' && reportLifecycle.isActiveLive ? `
-                        <a href="live-game-overlay.html?teamId=${teamId}&gameId=${gameId}"
+                        <a href="live-game-overlay.html?teamId=${encodeURIComponent(teamId)}&gameId=${encodeURIComponent(gameId)}"
                            class="inline-flex items-center gap-2 bg-slate-800 text-white px-5 py-2 rounded-full font-semibold shadow hover:bg-slate-900 transition">
                             <span class="text-xs">👁️</span>
                             View Live
                         </a>
-                    ` : ''}
+                    </template>` : ''}
                         <button id="share-report-btn"
                             class="inline-flex items-center gap-2 bg-white text-slate-700 px-5 py-2 rounded-full font-semibold shadow border border-gray-200 hover:bg-gray-50 transition">
                             <span class="text-xs">🔗</span>
@@ -2580,6 +2820,17 @@ Write the match report now:`, excludePlayingTime);
                     ` : ''}
                 `;
                 prependTeamBanner(document.getElementById('game-header'), resolvedTeam);
+                reportHeaderRendered = true;
+                if (openedLive) observeLiveReport({ teamId, gameId, game, generation, expectedUid, onDenied: () => {
+                    reportFailed = true;
+                    invalidateReportLoad();
+                    const deniedGeneration = gameLoadGeneration;
+                    showReportLoadError('This report is no longer available. Reload to verify access.', {
+                        retryId: 'retry-report-access', retryLabel: 'Reload report',
+                        current: () => isCurrentGameLoad(deniedGeneration, expectedUid)
+                    });
+                } });
+                if (!isCurrentGameLoad(generation, expectedUid)) return;
 
                 const replayPreviewImage = document.querySelector('[data-replay-preview-thumbnail]');
                 replayPreviewImage?.addEventListener('error', () => replayPreviewImage.remove(), { once: true });
@@ -2622,14 +2873,15 @@ Write the match report now:`, excludePlayingTime);
 
                 // Legacy games keep their established aggregate collection.
                 // Diamond player stats are isolated beneath the immutable game generation.
+                const classicGamePath = validatedSharedPath || `teams/${teamId}/games/${gameId}`;
                 const publicPlayerStatsPath = diamondGame
                     ? diamondReportTarget.publicPlayerStatsPath
-                    : `teams/${teamId}/games/${gameId}/aggregatedStats`;
+                    : `${classicGamePath}/aggregatedStats`;
                 if (!publicPlayerStatsPath) {
                     throw new Error('The Diamond public stat head is unavailable.');
                 }
                 const loadLegacyGameEventsSnapshot = () => getDocs(
-                    query(collection(db, `teams/${teamId}/games/${gameId}/events`), orderBy('timestamp', 'asc'))
+                    query(collection(db, `${classicGamePath}/events`), orderBy('timestamp', 'asc'))
                 );
                 const statsSnapshot = diamondGame ? await getDocs(collection(db, publicPlayerStatsPath)) : null;
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
@@ -3162,20 +3414,33 @@ Write the match report now:`, excludePlayingTime);
                 const isActiveReport = () => !reportFailed && isCurrentGameLoad(generation, expectedUid);
                 let playerEditorStarted = false;
                 async function startClassicPlayerEditor() {
-                    if (diamondGame || !isActiveReport() || !canEditStats || !legacyCatalogResolved || publicStatus !== 'fresh' || playerEditorStarted) return;
+                    if (diamondGame || !isActiveReport() || !canEditStats || !legacyCatalogResolved || (!validatedSharedPath && publicStatus !== 'fresh') || playerEditorStarted) return;
                     playerEditorStarted = true;
                     try {
                         const privateStatsSnapshot = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`));
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
                         if (reportFailed || !isFreshReportSnapshot(privateStatsSnapshot)) return;
-                        const editorStatsMap = { ...statsMap };
+                        const editorStatsMap = validatedSharedPath ? {} : { ...statsMap };
+                        const editorTimes = validatedSharedPath ? {} : timeMap;
+                        const editorDnp = validatedSharedPath ? {} : didNotPlayMap;
+                        if (validatedSharedPath) {
+                            // Physical report rows do not establish editor readiness.
+                            const snapshot = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/aggregatedStats`));
+                            if (!isActiveReport() || !isFreshReportSnapshot(snapshot)) return;
+                            snapshot.forEach(doc => {
+                                const data = doc.data() || {};
+                                editorStatsMap[doc.id] = data.stats || {};
+                                editorTimes[doc.id] = data.timeMs || 0;
+                                editorDnp[doc.id] = data.didNotPlay === true;
+                            });
+                        }
                         privateStatsSnapshot.forEach(doc => {
                             editorStatsMap[doc.id] = { ...editorStatsMap[doc.id], ...(doc.data()?.stats || {}) };
                         });
-                        if (!diamondGame && legacyCatalogResolved && publicStatus === 'fresh') {
+                        if (!diamondGame && legacyCatalogResolved && (validatedSharedPath || publicStatus === 'fresh')) {
                             setupPostGameStatEditor({
                                 teamId, gameId, game, players: reportPlayers, statsMap: editorStatsMap,
-                                tableStatsMap: statsMap, didNotPlayMap, timeMap, resolvedConfig,
+                                tableStatsMap: statsMap, didNotPlayMap: editorDnp, timeMap: editorTimes, resolvedConfig,
                                 rerenderTable: renderStatsTable, readReady: true
                             });
                         }
@@ -3183,8 +3448,7 @@ Write the match report now:`, excludePlayingTime);
                         if (isActiveReport()) console.error('Error fetching private player stats:', error);
                     }
                 }
-                // All classic reads advance their own sections. Only event failures
-                // retain the existing report-wide error policy.
+                // Advance Classic sections independently so read failures never erase a draft.
                 async function readClassicSection(read, apply, update) {
                     try {
                         const snapshot = await read();
@@ -3289,21 +3553,20 @@ Write the match report now:`, excludePlayingTime);
                         });
                     }
                 } catch (error) {
-                    if (!diamondGame) throw error;
-                    console.warn('Diamond play-by-play unavailable for game report:', error);
+                    console.warn('Play-by-play unavailable for game report:', error);
                     eventsLoadStatus = 'unavailable';
                 }
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
 
                 function renderVisualsAndInsights() {
                     const reportSport = String(game.sport ?? '').trim() || String(team?.sport ?? '').trim();
-                    const periodScoring = !diamondGame && reportLifecycle.isCompleted
+                    const periodScoring = !incompleteFinal && !diamondGame && reportLifecycle.isCompleted
                         && reportSport.toLowerCase() === 'basketball' && freshPeriodEvents
                         ? {
                             teamName: resolvedTeam.name,
                             opponentName: opponentLabel,
-                            teamFinal: scoreView.teamFinal,
-                            opponentFinal: scoreView.opponentFinal,
+                            teamFinal: final ? teamScore : scoreView.teamFinal,
+                            opponentFinal: final ? opponentScore : scoreView.opponentFinal,
                             configId: game.statTrackerConfigId,
                             config: freshPeriodConfig
                         } : null;
@@ -3319,7 +3582,7 @@ Write the match report now:`, excludePlayingTime);
                             statsMap: diamondGame ? publicCompleteStatsMap : publicStatus === 'fresh' ? statsMap : {},
                             statKeys: filterPlayingTimeStatColumns(reportColumns.statKeys, excludePlayingTime),
                             statLabels: reportColumns.statLabels,
-                            events,
+                            events: incompleteFinal ? [] : events,
                             periodScoring
                         });
                         visualsSection.innerHTML = visualsHtml;
@@ -3416,15 +3679,15 @@ Write the match report now:`, excludePlayingTime);
                         renderFilterButtons();
                     }
                     renderGameLogEntries();
-                } else if (diamondGame && eventsLoadStatus !== 'complete') {
+                } else if (eventsLoadStatus !== 'complete') {
                     if (gameLogFiltersDiv) gameLogFiltersDiv.innerHTML = '';
                     document.getElementById('game-log').innerHTML = `
                         <div class="flex flex-col items-center justify-center h-full text-center py-12">
                             <svg class="w-16 h-16 text-amber-400 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M5.07 19h13.86c1.54 0 2.5-1.67 1.73-3L13.73 4c-.77-1.33-2.69-1.33-3.46 0L3.34 16c-.77 1.33.19 3 1.73 3z"></path>
                             </svg>
-                            <p class="text-gray-700 font-medium">Diamond play-by-play could not be refreshed completely.</p>
-                            <p class="text-gray-500 text-sm mt-1">Refresh this report to retry.</p>
+                            <p class="text-gray-700 font-medium">${diamondGame ? 'Diamond play-by-play could not be refreshed completely.' : 'Play-by-play unavailable. Reload report to try again.'}</p>
+                            ${diamondGame ? '<p class="text-gray-500 text-sm mt-1">Refresh this report to retry.</p>' : ''}
                         </div>
                     `;
                 } else {
@@ -3443,24 +3706,22 @@ Write the match report now:`, excludePlayingTime);
             } catch (error) {
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
                 reportFailed = true;
+                stopReportObservation();
                 renewAuthBoundActionLifecycle();
                 console.error(error);
-                const main = document.querySelector('main');
-                if (main) {
-                    const needsAuth = error?.code === 'permission-denied';
-                    const needsConfigRetry = error?.code === 'allplays/diamond-stat-config-unavailable';
-                    main.innerHTML = `
-                        <div class="text-center py-12 text-red-500">
-                            <p>${needsAuth
-                                ? 'Please sign in to view this game.'
-                                : needsConfigRetry
-                                    ? 'Diamond statistic definitions could not be verified.'
-                                    : 'Error loading game.'}</p>
-                            ${needsConfigRetry ? '<button id="retry-diamond-config" type="button" aria-label="Retry loading Diamond statistic definitions" class="mt-4 min-h-11 rounded-lg bg-primary-600 px-4 py-2 font-semibold text-white hover:bg-primary-700 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2">Retry</button>' : ''}
-                        </div>
-                    `;
-                    document.getElementById('retry-diamond-config')?.addEventListener('click', () => window.location.reload());
+                if (error?.code === 'allplays/game-report-unverified' || (!initialReadsComplete
+                    && (error?.code === 'public-game-projection-mismatch'
+                        || isReportReadTransportError(error)))) {
+                    showReportStatusRetry(generation, expectedUid);
+                    return;
                 }
+                const needsConfigRetry = error?.code === 'allplays/diamond-stat-config-unavailable';
+                showReportLoadError(isReportAccessDenied(error) ? 'Please sign in to view this game.'
+                    : needsConfigRetry ? 'Diamond statistic definitions could not be verified.' : 'Error loading game.', {
+                    retryId: needsConfigRetry ? 'retry-diamond-config' : '',
+                    retryLabel: 'Retry',
+                    current: () => isCurrentGameLoad(generation, expectedUid)
+                });
             }
             })();
             gameLoadPromise = pendingLoad;

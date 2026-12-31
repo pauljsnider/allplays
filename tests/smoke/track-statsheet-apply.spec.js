@@ -203,6 +203,8 @@ async function installModuleMocks(page) {
             return [];
         }
 
+        export function subscribeGame() { return () => {}; }
+
         export async function getGames() {
             const store = loadStore();
             return [clone(store.game)];

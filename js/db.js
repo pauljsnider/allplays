@@ -1,3 +1,4 @@
+import { publicReportTerminalStatus } from './final-game-lock.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import {
@@ -106,6 +107,7 @@ import { generateJoinCode, normalizeJoinCode } from './join-code.js?v=3';
 import { buildRosterFieldDefinitionPayload } from './roster-profile-fields.js?v=2';
 import { commitFamilyRsvpWrite } from './rsvp-family-write.js?v=1';
 import {
+    buildSharedGameSyntheticId,
     decodeSharedGameSyntheticId,
     isSharedGameSyntheticId,
     mergeGamesForTeam,
@@ -849,7 +851,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443416'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443417'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -4391,7 +4393,7 @@ function mapExactPublicDiamondEnvelope(game = {}, teamId = '') {
     };
 }
 
-function mapPublicGameProjection(game = {}, teamId = '') {
+function mapPublicGameProjection(game = {}, teamId = '', exactReportScores = false) {
     const startsAt = game?.startsAt ? new Date(game.startsAt) : null;
     const endsAt = game?.endsAt ? new Date(game.endsAt) : null;
     const liveResetAt = game?.liveResetAt ? new Date(game.liveResetAt) : null;
@@ -4401,7 +4403,7 @@ function mapPublicGameProjection(game = {}, teamId = '') {
     const exactDiamondEnvelope = mapExactPublicDiamondEnvelope(game, teamId);
     const projectedSharedGame = game?.isSharedGame === true
         && Boolean(decodeSharedGameSyntheticId(String(game?.id || '')));
-    return {
+    const projection = {
         id: String(game?.id || ''),
         teamId,
         type: 'game',
@@ -4451,6 +4453,14 @@ function mapPublicGameProjection(game = {}, teamId = '') {
         isSharedGame: projectedSharedGame,
         isPublicProjection: true
     };
+    if (exactReportScores) {
+        const terminal = game.status === 'postponed' && game.reportTerminalStatus === 'completed'
+            ? 'completed' : game.status;
+        if (terminal === 'completed' || terminal === 'cancelled') {
+            Object.defineProperty(projection, publicReportTerminalStatus, { value: terminal });
+        }
+    }
+    return projection;
 }
 
 function markCanonicalGameProjectionProvenance(game) {
@@ -4583,17 +4593,26 @@ async function getAllPublicProjectionPages(callable, request, itemKey) {
     return items;
 }
 
-async function getPublicGameProjection(teamId, gameId) {
+async function getPublicGameProjection(teamId, gameId, options = {}) {
+    const exact = options.exactReportScores === true;
+    const sharedPath = exact ? decodeSharedGameSyntheticId(gameId) : null;
+    if (sharedPath) gameId = buildSharedGameSyntheticId(sharedPath);
     const callable = httpsCallable(functions, 'getPublicGameProjection');
     try {
-        const response = await callable({ teamId, gameId });
-        if (!response?.data?.item) return null;
+        const response = await callable({ teamId, gameId, ...(exact ? { exactReportScores: true } : {}) });
+        const item = response?.data?.item;
+        if (exact && (!item || typeof item.startsAt !== 'string' || !Number.isFinite(Date.parse(item.startsAt))
+            || typeof item.isHome !== 'boolean' || !['scheduled', 'live', 'completed', 'cancelled', 'postponed'].includes(item.status)
+            || !['sourceStatus', 'liveStatus'].every(key => Object.hasOwn(item, key)
+                && (item[key] === null || typeof item[key] === 'string'))
+            || (sharedPath && item.isSharedGame !== true))) throw unverifiedReportGame();
+        if (!item) return null;
         if (response.data.item.id !== gameId) {
             const mismatch = new Error('The public game projection did not match the requested game.');
             mismatch.code = 'public-game-projection-mismatch';
             throw mismatch;
         }
-        return mapPublicGameProjection(response.data.item, teamId);
+        return mapPublicGameProjection(item, teamId, exact);
     } catch (error) {
         if (String(error?.code || '').endsWith('/not-found') || error?.code === 'not-found') {
             return null;
@@ -4816,12 +4835,31 @@ export async function getAggregatedStatsDocumentForPlayer(teamId, gameId, player
     return docSnap.data() || {};
 }
 
+function unverifiedReportGame() {
+    return Object.assign(new Error('Game report could not be verified.'), { code: 'allplays/game-report-unverified' });
+}
+
+function readReportSnapshotEvidence(snapshot, ref, teamId, gameId) {
+    if (snapshot.ref?.path !== ref.path || snapshot.metadata?.fromCache !== false
+        || snapshot.metadata?.hasPendingWrites !== false) return 'unverified';
+    if (!snapshot.exists()) return 'lost';
+    if (isSharedGameSyntheticId(gameId)) {
+        const data = snapshot.data();
+        if (decodeSharedGameSyntheticId(gameId) !== ref.path) return 'unverified';
+        if (data?.homeTeamId !== teamId && data?.awayTeamId !== teamId) return 'lost';
+    }
+    return 'server';
+}
+
 export async function getGame(teamId, gameId, options = {}) {
     const onCanonicalRead = options?.onCanonicalRead;
+    const report = options.reportFreshness === true;
+    const current = () => !report || options.reportIsCurrent?.() !== false;
+    if (!current()) return null;
     let preferredProjectionError = null;
     if (options?.preferPublicProjection === true) {
         try {
-            return await getPublicGameProjection(teamId, gameId);
+            return await getPublicGameProjection(teamId, gameId, options);
         } catch (projectionError) {
             if (!isPublicProjectionTransportFallbackError(projectionError)) {
                 throw projectionError;
@@ -4829,25 +4867,37 @@ export async function getGame(teamId, gameId, options = {}) {
             preferredProjectionError = projectionError;
         }
     }
+    if (!current()) return null;
     const docRef = getGameDocRef(teamId, gameId);
     let docSnap;
     try {
         docSnap = await getDoc(docRef);
     } catch (error) {
+        if (!current()) return null;
         if (isPermissionDeniedError(error)) {
             if (preferredProjectionError) throw preferredProjectionError;
-            return getPublicGameProjection(teamId, gameId);
+            return getPublicGameProjection(teamId, gameId, options);
         }
         throw error;
+    }
+    if (!current()) return null;
+    if (report) {
+        const verified = readReportSnapshotEvidence(docSnap, docRef, teamId, gameId);
+        if (verified === 'lost') return null;
+        if (verified !== 'server' && (options.allowCachedReport === false || !docSnap.exists() || docSnap.metadata?.hasPendingWrites === true
+            || docSnap.ref?.path !== docRef.path)) throw unverifiedReportGame();
+        options.onReportEvidence?.(verified);
     }
     if (docSnap.exists()) {
         const data = docSnap.data();
         if (isSharedGameSyntheticId(gameId)) {
             const reportHydrationMode = options?.exactPublicDiamondReport === true
-                ? getSourceOwnedDiamondSharedReportHydrationMode(data, teamId, gameId)
+                ? getSourceOwnedDiamondSharedReportHydrationMode(data, teamId,
+                    report && decodeSharedGameSyntheticId(gameId) ? buildSharedGameSyntheticId(docRef.path) : gameId)
                 : '';
-            if (reportHydrationMode) {
-                const exactProjection = await getPublicGameProjection(teamId, gameId);
+            if (reportHydrationMode && current()) {
+                const exactProjection = await getPublicGameProjection(teamId, gameId, options);
+                if (!current()) return null;
                 if (exactProjection) return exactProjection;
                 if (reportHydrationMode === 'required') {
                     const unavailable = new Error('The exact public Diamond report is unavailable.');
@@ -4858,6 +4908,7 @@ export async function getGame(teamId, gameId, options = {}) {
             return markCanonicalGameProjectionProvenance(projectSharedGameForTeam({
                 id: docSnap.id,
                 ...data,
+                ...(report ? { id: docSnap.id } : {}),
                 _sharedGamePath: docRef.path
             }, teamId) || {
                 id: gameId,
@@ -4869,7 +4920,8 @@ export async function getGame(teamId, gameId, options = {}) {
         }
         const game = markCanonicalGameProjectionProvenance({
             id: docSnap.id,
-            ...data
+            ...data,
+            ...(report ? { id: docSnap.id } : {})
         });
         notifyCanonicalRead(onCanonicalRead, docSnap, `teams/${teamId}/games/${gameId}`);
         return game;
@@ -4890,9 +4942,10 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
         // Order completed requests without suppressing every response when the
         // projection service is consistently slower than the polling interval.
         const pollRevision = ++projectionPollRevision;
+        if (options.reportFreshness) options.onProjectionPollStart?.();
         let projectedGame;
         try {
-            projectedGame = await getPublicGameProjection(teamId, gameId);
+            projectedGame = await getPublicGameProjection(teamId, gameId, options);
         } catch (error) {
             if (stopped || pollRevision <= latestSettledProjectionPollRevision) return;
             latestSettledProjectionPollRevision = pollRevision;
@@ -4922,7 +4975,13 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
         startProjectionPolling();
         return () => stopSubscription();
     }
-    const unsubscribe = onSnapshot(docRef, (snapshot) => {
+    const handleSnapshot = (snapshot) => {
+        if (options.reportFreshness) {
+            if (stopped) return;
+            const evidence = readReportSnapshotEvidence(snapshot, docRef, teamId, gameId);
+            if (evidence === 'lost') return callback(null);
+            if (evidence !== 'server') return options.onUnverified?.();
+        }
         if (!snapshot.exists()) {
             callback(null);
             return;
@@ -4932,6 +4991,7 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
             callback(markCanonicalGameProjectionProvenance(projectSharedGameForTeam({
                 id: snapshot.id,
                 ...data,
+                ...(options.reportFreshness ? { id: snapshot.id } : {}),
                 _sharedGamePath: docRef.path
             }, teamId) || {
                 id: gameId,
@@ -4944,15 +5004,21 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
         }
         callback(markCanonicalGameProjectionProvenance({
             id: snapshot.id,
-            ...data
+            ...data,
+            ...(options.reportFreshness ? { id: snapshot.id } : {})
         }));
-    }, (error) => {
-        if (isPermissionDeniedError(error)) {
+    };
+    const handleError = (error) => {
+        if (options.reportFreshness && stopped) return;
+        if (isPermissionDeniedError(error) && !options.reportFreshness) {
             startProjectionPolling();
             return;
         }
         if (typeof onError === 'function') onError(error);
-    });
+    };
+    const unsubscribe = options.reportFreshness
+        ? onSnapshot(docRef, { includeMetadataChanges: true }, handleSnapshot, handleError)
+        : onSnapshot(docRef, handleSnapshot, handleError);
     return () => stopSubscription(unsubscribe);
 }
 

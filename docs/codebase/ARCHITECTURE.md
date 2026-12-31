@@ -146,6 +146,8 @@ it must not become an application-data bypass.
 
 The disabled Final score correction service checks local eligibility separately from linked score authority. It resolves reciprocal direct game records from stored links and commits score fields and existing aliases together without running a separate mirror sync. Drafts expose only eligible local counts, and revisions bind the score mode, team and game versions, and complete local catalog and aggregate snapshots (including explicit team totals absence); none of the stat targets can be saved yet.
 
+Only the Classic Match Report opts into exact Final score evidence on the public game callable. The page verifies live actions independently of its report and editor snapshots; a finish retires those actions without replacing the report or its drafts.
+
 The legacy basketball Match Report derives quarter scores from the existing authorized event snapshot; it does not store separate period totals. It omits the table when the snapshot is not current, a required scoring configuration may have changed since the recorded plays, or the quarters cannot independently reconcile with both final scores.
 
 Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot` returns the SDK snapshot unchanged, while existing web and app reports keep using `getTeamStatsForGame` for a stats map. Consumers that need confirmed absence must require both metadata flags to be explicitly false; the reader does not decide freshness.
@@ -191,7 +193,7 @@ Private web team-detail recovery verifies the current Firebase session and exact
 The React Standard tracker shows a server aggregate of the game’s typed `stat` event documents. The score-matched local session still owns undo history; the aggregate never restores undo or reconstructs events from score or tally totals. The Standard tracker’s visit log is separate in-memory state: player notes never enter the stat session, approved game drafts or backend, and a load or navigation retires the visit.
 Legacy Standard, Standard Basketball and multi-sport Live treat finish summaries as partial updates. Omit the field unless the scorer authorizes the draft (an empty string is an explicit clear); never prefill from persisted report text or reuse consumed intent on retry.
 
-Game Day candidate inventory uses a read-only snapshot and returns only ordinary team-local games supported by both the delegated resolver and the scoped Firestore read policy. Inventory is not authority for subsequent actions; check the specific game separately.
+Game Day candidate inventory uses a read-only snapshot and returns only ordinary team-local games supported by both the delegated resolver and the scoped Firestore read policy. Inventory is not authority for subsequent actions; check the specific game separately. The Classic page and scoped manager reader keep their date-ordered inventories and check only a missing, explicitly linked ordinary game; Firestore omits documents without the ordered field. A recovered mirror requires fresh results from both shared-game perspectives before it can participate in selection.
 
 `getGameDayEntryContext` returns the bounded delegated team projection from a fresh read-only snapshot. Its workspace grants are per-role and independent of schedule visibility: unscoped requests report team-wide authority, while an eligible ordinary game may add confirmed scoring or streaming from the caller's base RSVP. It does not replace general team context or candidate inventory.
 

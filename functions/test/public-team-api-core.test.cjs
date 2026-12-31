@@ -1500,3 +1500,30 @@ test('projects the same trimmed matchup for public list, exact game, homepage an
   assert.match(buildGameReportShareMetadata(names).title, /Managed vs Linked Falcons/);
   assert.match(buildLiveGameShareMetadata(names).title, /Managed vs Linked Falcons/);
 });
+
+test('Classic exact Final keeps physical venue sides and gaps without changing default projections', () => {
+  const sharedGamePath = 'organizations/test-org/sharedGames/test-game';
+  for (const isHome of [true, false]) {
+    const game = {
+      id: 'test-game', date: '2026-05-01', status: ' delayed ', liveStatus: ' Final ',
+      scoreOrientation: ' Venue ', isHome, homeScore: ' 00.25 ', awayScore: 8,
+      teamScore: 13, opponentScore: 6
+    };
+    const legacy = serializePublicGame(game);
+    assert.deepEqual(serializePublicGame(game, { exactReportScores: 'true', sharedGamePath }), legacy);
+    const exact = serializePublicGame(game, { exactReportScores: true, sharedGamePath });
+    assert.deepEqual([exact.teamScore, exact.opponentScore], isHome ? [0.25, 8] : [8, 0.25]);
+    assert.equal(exact.reportTerminalStatus, 'completed');
+    assert.equal(exact.status, legacy.status);
+    assert.equal(exact.sourceStatus, legacy.sourceStatus);
+    assert.equal(exact.liveStatus, legacy.liveStatus);
+    assert.equal(exact.result, null);
+    for (const homeScore of [null, '', '0e2', false, [], -1]) {
+      const gap = serializePublicGame({ ...game, homeScore, status: 'Final' }, { exactReportScores: true, sharedGamePath });
+      assert.deepEqual([gap.teamScore, gap.opponentScore], isHome ? [null, 8] : [8, null]);
+      assert.equal(gap.result, null);
+    }
+    const direct = serializePublicGame(game, { exactReportScores: true });
+    assert.deepEqual([direct.teamScore, direct.opponentScore], [13, 6]);
+  }
+});

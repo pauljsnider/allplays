@@ -26,6 +26,26 @@ const run = (reads, requestedGameId, ms = 0, teamId = 't') =>
     resolveGameDayEntry({ teamId, requestedGameId, now: new Date(ms) }, reads);
 
 describe('Game Day entry resolver', () => {
+    it('carries the requested ordinary ID through the full manager inventory only', async () => {
+        const reads = api();
+        reads.context.mockImplementation(full);
+        const recovered = [{ id: 'u', teamId: 't', status: 'scheduled' }, { id: 'b', teamId: 't', date: 1000 }];
+        reads.managerGames.mockImplementation((_teamId, requested) => requested === 'u' ? recovered : recovered.slice(1));
+        expect(await run(reads, 'u')).toMatchObject({ kind: 'ready', gameId: 'u' });
+        expect(reads.managerGames.mock.calls).toEqual([['t', 'u']]);
+        expect(reads.sharedGames.mock.calls).toEqual([['t', recovered]]);
+        expect(reads.detail.mock.calls).toEqual([['t', { kind: 'ordinary', id: 'u' }]]);
+        expect(reads.context.mock.calls).toEqual([['t', null], ['t', 'u']]);
+
+        for (const request of [null, 'shared::sharedGames/s', '../bad', '__bad__']) {
+            reads.managerGames.mockClear();
+            reads.sharedGames.mockClear();
+            await run(reads, request);
+            expect(reads.managerGames.mock.calls).toEqual([['t']]);
+            expect(reads.sharedGames.mock.calls).toEqual([['t']]);
+        }
+    });
+
     it.each([-1, 0, 1])('preserves the inclusive epoch cutoff (%s ms)', async delta => {
         for (const manager of [false, true]) {
             const reads = api([row('zero'), row('live', { date: 100, liveStatus: 'live' })]);
