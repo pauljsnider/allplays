@@ -5,7 +5,13 @@ import type { openStandardLivePlays } from './adapters/legacyLivePlaysHost';
 import type { LegacyLivePlaysState } from './adapters/legacyLivePlays';
 
 type Scope = LegacyLivePlaysState['scope'];
-type Attempt = { stop?: () => void; admitted: boolean; routeKey: string; revision: number; handle?: ReturnType<typeof openStandardLivePlays> };
+type Attempt = {
+  scope: Scope;
+  routeKey: string;
+  stop?: () => void;
+  handle?: ReturnType<typeof openStandardLivePlays>;
+  retired: boolean;
+};
 
 type Sample = { attempt: Attempt; state?: LegacyLivePlaysState; lost: boolean };
 function createSamples() {
@@ -34,76 +40,121 @@ export function useStandardLivePlays() {
   const active = useRef<Attempt | null>(null);
   const samples = useMemo(createSamples, []);
   const sample = useSyncExternalStore(samples.subscribe, samples.read);
+  const committedRoute = useRef<string | null>(null);
   const discard = useCallback(() => {
     const attempt = active.current;
     active.current = null;
+    samples.publish(null);
     attempt?.stop?.();
     attempt?.handle?.close();
-  }, []);
-  const back = useCallback(() => {
-    discard();
-    samples.publish(null);
-  }, [discard, samples]);
-  useLayoutEffect(() => discard, [discard, location.key, href]);
+  }, [samples]);
+  useLayoutEffect(() => {
+    committedRoute.current = routeKey;
+    return () => {
+      committedRoute.current = null;
+      discard();
+    };
+  }, [discard, routeKey]);
 
   function open(scope: Scope) {
-    if (active.current || !routeMatches() || !isLivePlaysAppUid(scope.uid)) return;
-    const attempt: Attempt = { admitted: false, routeKey, revision: 0 };
+    if (active.current || committedRoute.current !== routeKey || !routeMatches() || !isLivePlaysAppUid(scope.uid)) return;
+    const attempt: Attempt = { scope, routeKey, retired: false };
     active.current = attempt;
-    let retired = false;
+    const current = () => !attempt.retired && active.current === attempt && committedRoute.current === routeKey
+      && isLivePlaysAppUid(scope.uid) && routeMatches();
     let scopeLoss: (() => void) | undefined;
-    const current = () => !retired && active.current === attempt && isLivePlaysAppUid(scope.uid) && routeMatches();
+    let pending = true;
+    let revision = 0;
+    let admitted = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const fail = () => {
+      if (!pending || !current()) return;
+      pending = false;
+      clearTimeout(timer);
+      const handle = attempt.handle;
+      attempt.handle = undefined;
+      const notify = scopeLoss;
+      scopeLoss = undefined;
+      samples.publish({ attempt, state: { scope, kind: 'unavailable', revision: 0 }, lost: false });
+      notify?.();
+      handle?.close();
+    };
+    const deadline = Date.now() + 10_000;
+    timer = setTimeout(fail, 10_000);
     samples.publish({ attempt, lost: false });
     const check = () => {
-      if (retired || current()) return;
-      retired = true;
+      if (active.current !== attempt || attempt.retired || current()) return;
+      attempt.retired = true;
+      samples.publish({ attempt, lost: true });
       scopeLoss?.();
-      if (active.current === attempt) samples.publish({ attempt, lost: true });
       attempt.stop?.();
+      attempt.handle?.close();
+      attempt.handle = undefined;
     };
     const stopUid = subscribeLivePlaysAppUid(scope.uid, check);
     window.addEventListener('hashchange', check);
     window.addEventListener('popstate', check);
     attempt.stop = () => {
+      clearTimeout(timer);
       stopUid();
       window.removeEventListener('hashchange', check);
       window.removeEventListener('popstate', check);
     };
-    check();
+    if (attempt.retired) attempt.stop();
+    else check();
+    const bindingCurrent = () => current() && (pending || !!attempt.handle);
     void import('./adapters/legacyLivePlaysHost').then(({ openStandardLivePlays: bind }) => {
-      if (!current()) { check(); return; }
+      if (!bindingCurrent()) { check(); return; }
+      if (Date.now() >= deadline) { fail(); return; }
+      let settled = false;
       const handle = bind({
-        scope, isCurrent: current,
+        scope, isCurrent: bindingCurrent,
         subscribeScopeLoss(notify) {
           scopeLoss = notify;
           check();
-          return () => { scopeLoss = undefined; };
+          return () => { if (scopeLoss === notify) scopeLoss = undefined; };
         },
         emit(state) {
-          if (active.current !== attempt || state.revision <= attempt.revision) return;
-          const stillCurrent = current();
-          const lost = !stillCurrent || (state.kind === 'unavailable' && attempt.admitted);
-          attempt.revision = state.revision;
-          attempt.admitted ||= state.kind === 'evidence';
-          samples.publish({ attempt, state: stillCurrent ? state : undefined, lost });
+          if (!bindingCurrent() || state.revision <= revision) return;
+          if (pending && Date.now() >= deadline) { fail(); return; }
+          if (state.kind !== 'loading' && pending) {
+            settled = true;
+            clearTimeout(timer);
+            if (attempt.handle) pending = false;
+          }
+          revision = state.revision;
+          const lost = state.kind === 'unavailable' && admitted;
+          admitted ||= state.kind === 'evidence';
+          samples.publish({ attempt, state, lost });
         }
       });
-      if (active.current === attempt) attempt.handle = handle;
-      else handle.close();
+      if (bindingCurrent()) {
+        attempt.handle = handle;
+        if (settled) pending = false;
+      } else handle.close();
     }).catch(() => {
-      if (active.current !== attempt) return;
-      if (current()) samples.publish({ attempt, state: { scope, kind: 'unavailable', revision: 0 }, lost: false });
+      if (current()) fail();
       else check();
     });
   }
 
-  const visible = sample?.attempt.routeKey === routeKey ? sample : null;
-  const state = visible && routeMatches() && (!visible.state || isLivePlaysAppUid(visible.state.scope.uid)) ? visible.state : undefined;
+  const visible = sample?.attempt === active.current && sample?.attempt.routeKey === routeKey ? sample : null;
+  const state = visible && !visible.attempt.retired && routeMatches() && isLivePlaysAppUid(visible.attempt.scope.uid)
+    ? visible.state : undefined;
   return {
-    open, back, discard, showing: visible !== null, lost: visible?.lost === true,
+    open, back: discard, discard, showing: visible !== null, lost: visible?.lost === true,
     state: state?.kind === 'evidence' && state.evidence.expiresAt <= Date.now() ? undefined : state,
     reload() {
-      if (routeMatches() && visible && visible.attempt === active.current) active.current.handle?.reload();
+      const attempt = active.current;
+      const latest = samples.read();
+      if (!attempt || attempt.retired || attempt.routeKey !== routeKey || !routeMatches() ||
+        !isLivePlaysAppUid(attempt.scope.uid) || latest?.attempt !== attempt ||
+        !latest.state || latest.state.kind === 'loading') return;
+      if (attempt.handle) attempt.handle.reload();
+      else if (latest.state.kind === 'unavailable') {
+        discard();
+        open(attempt.scope);
+      }
     }
   };
 }
