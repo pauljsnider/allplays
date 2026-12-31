@@ -335,6 +335,10 @@ function retainDuringRefresh(input: StandardLineupInput, scope: EvidenceScope) {
 
 const sameSample = (a: Sample, b: Sample) => a.id === b.id && a.at === b.at && a.ms === b.ms && sameSet(a.on, b.on);
 
+const sameOptionalSample = (a: Sample | undefined, b: Sample | undefined) => (a && b ? sameSample(a, b) : a === b);
+const sameBatch = (a: Sample[] | undefined, b: Sample[] | undefined) =>
+  a && b ? a.length === b.length && a.every((sample, index) => sameSample(sample, b[index])) : a === b;
+
 type PauseBoundary = { at: bigint; resumedAt?: bigint };
 
 // A pause can arrive after a read extrapolated past it. Cap only the extrapolated
@@ -564,7 +568,11 @@ export function readStandardLineup(input: StandardLineupInput): {
       last.ms !== ms ||
       last.runningFrom?.ms !== runningFrom?.ms ||
       last.runningFrom?.at !== runningFrom?.at ||
-      !sameSet(last.on, selection.onCourt)
+      !sameSet(last.on, selection.onCourt) ||
+      // A frozen clock and unchanged document can still witness new history.
+      !sameBatch(last.eventFirst, split.eventFirst) ||
+      !sameOptionalSample(last.documentFirst, split.documentFirst) ||
+      !sameOptionalSample(last.refreshTail, split.refreshTail)
     )
       observations.push({ ms, on: [...selection.onCourt], runningFrom, ...split });
   };

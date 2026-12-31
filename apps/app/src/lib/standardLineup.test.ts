@@ -594,6 +594,59 @@ describe('Classic playing-time evidence across reads', () => {
     });
   });
 
+  it.each(['lineup', 'substitution', 'sub'])('retains changing %s batches at the same paused clock', (type) => {
+    const initial = ['p', 'q'];
+    const paused = [...start, event('3', 'clock_pause', 5000)];
+    const anchor = now - 5000;
+    const resume = event('90', 'clock_start', 5000, undefined, anchor);
+    const running = (input: StandardLineupInput) => {
+      Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: anchor });
+    };
+    const refresh = (input: StandardLineupInput) => {
+      input.history.complete = false;
+    };
+    const partitions = [['q'], ['p'], [], ['q']];
+    for (let count = 1; count <= partitions.length; count++) {
+      const final = partitions[count - 1];
+      const batch = partitions.slice(0, count).map((on, i) => event(String(4 + i), type, 5000, on));
+      const ordered = sequence()(5000, final, [...paused, ...batch, resume].reverse(), running).result;
+      const total = (id: string) => (final.includes(id) ? value(10000, '00:10') : value(5000, '00:05'));
+      expect(ordered).toMatchObject({ time: { p: total('p'), q: total('q') } });
+      for (const delivery of ['batch', 'growing', 'repeated', 'refreshed']) {
+        for (const change of ['intact', 'missing', 'moved', 'replaced', 'retimestamped'] as const) {
+          const scenario = JSON.stringify({ type, count, delivery, change });
+          const read = sequence();
+          expect(read(5000, initial, paused).result).toMatchObject({ time: { p: value(5000, '00:05') } });
+          for (let end = delivery === 'growing' ? 1 : count; end <= count; end++) {
+            const rows = [...paused, ...batch.slice(0, end)];
+            expect(read(5000, initial, rows).result, scenario).toEqual({ status: 'uncertain' });
+            if (delivery === 'repeated') expect(read(5000, initial, rows).result).toEqual({ status: 'uncertain' });
+            if (delivery === 'refreshed') expect(read(5000, initial, rows, refresh).result).toEqual({ status: 'uncertain' });
+          }
+          const prefix = batch.slice(0, -1);
+          const changedId = batch[count - 1].id;
+          const rows = {
+            intact: batch,
+            missing: prefix,
+            moved: [...prefix, event(changedId, type, 8000, final, anchor + 3000)],
+            replaced: [...prefix, event('40', type, 5000, final)],
+            retimestamped: [...prefix, event(changedId, type, 5000, final, anchor - 1)]
+          }[change];
+          const on = change === 'missing' ? partitions[count - 2] ?? initial : final;
+          const result = read(5000, on, [...paused, ...rows, resume], running).result;
+          if (change === 'intact') {
+            expect(result, scenario).toEqual(ordered);
+          } else {
+            expect(result, scenario).toMatchObject({
+              status: 'confirmed',
+              time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+            });
+          }
+        }
+      }
+    }
+  });
+
   it('reconciles a newer running baseline after Classic publishes its startup anchor early', () => {
     const read = sequence();
     const running = (anchor: number) => (input: StandardLineupInput) => {
