@@ -611,6 +611,12 @@ async function run() {
     const scoreRequestedAt = Date.now() - 1000;
     const hubScore = { type: 'score_update', homeScore: 1, awayScore: 0, createdAt: scoreRequestedAt };
     const beforeReset = await create(eventRef.doc('score-before-reset'), hubScore);
+    // The checks below compare whole milliseconds, so what follows a row must get a later one.
+    const laterThan = async (ref) => {
+      const from = Math.floor((await ref.get()).createTime.toMillis()) + 1;
+      if (Date.now() <= from) await new Promise((resolve) => setTimeout(resolve, from - Date.now() + 2));
+    };
+    await laterThan(beforeReset);
     let earlyMarker;
     const delayedScore = eventRef.doc('delayed-score');
     await runTrackLiveResetPersistence({
@@ -623,6 +629,7 @@ async function run() {
         // Hub commits the backdated broadcast and game score together.
         await db.batch().create(delayedScore, hubScore).update(game, { homeScore: 1 }).commit();
         owned.set(delayedScore.path, delayedScore);
+        await laterThan(delayedScore);
       },
       updateResetState: ({ resetEventId }) => game.update(buildTrackLiveResetUpdate({
         currentGame: { opponent: 'Demo opponent' }, period: 'Q1',

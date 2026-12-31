@@ -107,5 +107,6 @@ async function resolveFamilyShareChildrenFromOwnerProfile(profile = {}, loaders 
 module.exports = {
   collectOwnerParentLinks,
   isFamilyShareTokenReadable,
+  isTeamActive,
   resolveFamilyShareChildrenFromOwnerProfile
 };

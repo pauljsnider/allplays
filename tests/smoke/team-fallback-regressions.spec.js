@@ -1,3 +1,4 @@
+import { expectBasketballModules, visitingBasketballPlays } from './classic-basketball-play-fixture.js';
 import { stubReplayPlayback, expectReplayPlayback, RAW_REPLAY_AUTH_FIXTURE, stubDelayedProfileAuth, verifyRawReplayAuthIsolation, verifyReplayProjectionPolling, verifyExplicitReplayRevalidation } from './replay-playback-fixture.js';
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
@@ -787,7 +788,7 @@ export function trackViewerPresence() {
     return () => {};
 }
 export async function getLiveEvents() {
-    return [];
+    return window.__LIVE_GAME_HISTORY__ || [];
 }
 export async function getLiveChatHistory() {
     return [];
@@ -2141,4 +2142,76 @@ for (const width of [390, 1280]) {
             expect(errors).toEqual([]);
         });
     }
+}
+
+for (const width of [390, 1280]) {
+    test(`Classic basketball corrections keep the venue side live and in replay at ${width}px`, async ({ page, baseURL }) => {
+        const orientation = width === 390 ? 'venue' : 'team-opponent';
+        const rows = visitingBasketballPlays(orientation);
+        await page.setViewportSize({ width, height: 850 });
+        await page.route('**/*', route => new URL(route.request().url()).origin === new URL(baseURL).origin
+            ? route.continue() : route.abort());
+        await routeLiveGameStubs(page, { authStub: AUTH_STUB.replace(/email: '[^']+',/, '') });
+        for (const module of ['live-game-state', 'live-sport-config', 'live-game-video', 'team-access', 'live-game-chat', 'live-game-replay']) {
+            await page.unroute(new RegExp(`/js/${module}\\.js(?:\\?v=\\d+)?$`));
+        }
+        await page.addInitScript(({ orientation, rows }) => {
+            const replay = new URLSearchParams(location.search).get('replay') === 'true';
+            window.__LIVE_GAME_TEAM__ = { sport: 'basketball', name: 'Visitor' };
+            window.__LIVE_GAME_GAME__ = { sport: 'basketball', isHome: false, opponent: 'Host',
+                liveStartedAt: 10000, period: 'Q1', scoreOrientation: orientation,
+                status: replay ? 'completed' : 'live', liveStatus: replay ? 'completed' : 'live',
+                homeScore: replay ? rows.at(-1).homeScore : 0, awayScore: replay ? rows.at(-1).awayScore : 0 };
+            window.__LIVE_GAME_HISTORY__ = rows;
+        }, { orientation, rows });
+        const errors = await collectPageErrors(page);
+        const url = '/live-game.html?teamId=team-1&gameId=game-1';
+        const cards = page.locator('#plays-feed [data-event-id]');
+        const open = async suffix => {
+            await Promise.all([
+                expectBasketballModules(page, 'live-game'),
+                page.goto(url + suffix, { waitUntil: 'domcontentloaded' })
+            ]);
+            if (width === 390) await page.getByRole('button', { name: 'Plays', exact: true }).click();
+        };
+        const assertCard = async (id, side, label) => {
+            const card = cards.and(page.locator(`[data-event-id="${id}"]`));
+            await expect(card).toHaveCount(1);
+            await expect(card).toHaveClass(new RegExp(`event-${side}`));
+            await expect(card.locator('.event-side-tag')).toHaveText(side.toUpperCase());
+            if (label) await expect(card.locator('.text-2xl')).toHaveText(label);
+        };
+        await open('');
+        await expect.poll(() => page.evaluate(() => typeof window.__LIVE_GAME_EVENT_SNAPSHOT__)).toBe('function');
+        await expect(cards).toHaveCount(0);
+        for (let i = 0; i < rows.length; i++) {
+            await page.evaluate(rows => window.__LIVE_GAME_EVENT_SNAPSHOT__(rows), rows.slice(0, i + 1));
+            await expect(page.locator('#home-score')).toHaveText(String(rows[i].homeScore));
+            await expect(page.locator('#away-score')).toHaveText(String(rows[i].awayScore));
+        }
+        await page.evaluate(rows => window.__LIVE_GAME_EVENT_SNAPSHOT__(rows), rows);
+        await assertCard('opening', 'away', '+2');
+        await assertCard('rebound', 'home');
+        await assertCard('deduction', 'away', 'Undo -1');
+        await assertCard('next', 'away', '+3');
+        if (orientation === 'team-opponent') {
+            await page.evaluate(() => window.__POLL_REPLAY_GAME__({ isHome: true }));
+            await assertCard('deduction', 'home', 'Undo -1');
+            await expect(page.locator('#home-score')).toHaveText('4');
+        }
+
+        await open('&replay=true');
+        const progress = page.locator('#replay-progress');
+        await expect(progress).toBeEnabled();
+        const seek = value => progress.evaluate((input, percent) => {
+            input.value = percent;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }, value);
+        for (const percent of [100, 0, 100]) {
+            await seek(percent);
+            if (percent) await assertCard('deduction', 'away', 'Undo -1');
+            else await expect(cards.filter({ hasText: 'Point corrected' })).toHaveCount(0);
+        }
+        expect(errors).toEqual([]);
+    });
 }

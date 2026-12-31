@@ -277,7 +277,7 @@
                         <div class="text-sm font-semibold text-gray-900">Post-game stat corrections</div>
                         <p class="text-sm text-gray-500">Update one player at a time and move through the roster quickly.</p>
                     </div>
-                    <span id="stats-editor-status" class="text-sm text-gray-500"></span>
+                    <span id="stats-editor-status" role="status" class="text-sm text-gray-500"></span>
                 </div>
                 <div id="stats-editor-panel" class="hidden mt-4 space-y-4">
                     <div class="flex flex-wrap items-center justify-between gap-3">
@@ -360,7 +360,7 @@
                         <div class="text-sm font-semibold text-gray-900">Manager-only team stats</div>
                         <p class="text-sm text-gray-500">Update game-level team metrics without assigning them to a player.</p>
                     </div>
-                    <span id="team-stats-editor-status" class="text-sm text-gray-500"></span>
+                    <span id="team-stats-editor-status" role="status" class="text-sm text-gray-500"></span>
                 </div>
                 <div id="team-stats-editor-panel" class="hidden mt-4 space-y-4">
                     <div id="team-stats-editor-fields" class="grid grid-cols-2 md:grid-cols-4 gap-3"></div>
@@ -468,7 +468,7 @@
         import { resolveGameOpponentLabel } from './js/game-opponent-label.js?v=1';
         import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443419';
         import { checkAuth } from './js/auth.js?v=4433248';
-        import { collection, deleteField, doc, functions, getDocs, httpsCallable, query, orderBy, runTransaction } from "./js/firebase.js?v=4433200";
+        import { auth, collection, deleteField, doc, functions, getDocs, httpsCallable, onAuthStateChanged, query, orderBy, runTransaction } from "./js/firebase.js?v=4433200";
         import { db } from './js/firebase.js?v=4433200';
         import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443395';
         import { splitPlayerStatsByVisibility } from './js/stat-leaderboards.js?v=5';
@@ -489,7 +489,7 @@
         let currentUser = null;
         let canManageStatSheet = false;
         let canEditSummary = false;
-        let canEditStats = false;
+        let canReadClassicTeamStats = false;
         let canViewDiamondPrivateStats = false;
         let canManageReplayVideo = false;
         let canRemoveReplayVideoOutsideFinal = false;
@@ -581,14 +581,14 @@
             return /^(?:functions\/)?(?:internal|unavailable|unknown|deadline-exceeded)$/i.test(String(error?.code || ''));
         }
 
-        async function readVerifiedGameReport(teamId, gameId, preferPublicProjection, current, signal, onReportEvidence) {
+        async function readVerifiedGameReport(teamId, gameId, preferPublicProjection, current, signal, onReportEvidence, onCanonicalRead) {
             let timer;
             let expired = false;
             let onAbort;
             try {
                 return await Promise.race([
                     getGame(teamId, gameId, {
-                        exactPublicDiamondReport: true, preferPublicProjection, reportFreshness: true, exactReportScores: true, onReportEvidence,
+                        exactPublicDiamondReport: true, preferPublicProjection, reportFreshness: true, exactReportScores: true, onReportEvidence, onCanonicalRead,
                         allowCachedReport: !reportScopeChanged,
                         reportIsCurrent: () => !expired && current()
                     }),
@@ -737,7 +737,7 @@
             document.getElementById('stat-sheet-img')?.removeAttribute('src');
             canManageStatSheet = false;
             canEditSummary = false;
-            canEditStats = false;
+            canReadClassicTeamStats = false;
             canViewDiamondPrivateStats = false;
             canManageReplayVideo = false;
             canRemoveReplayVideoOutsideFinal = false;
@@ -2225,7 +2225,7 @@ Write the match report now:`, excludePlayingTime);
             if (!section || !body) return;
 
             const visibleFields = (teamStatFields || []).filter((field) => field?.fieldName);
-            if ((!canEditStats && !isDiamondV2Game(game)) || visibleFields.length === 0) {
+            if ((!canReadClassicTeamStats && !isDiamondV2Game(game)) || visibleFields.length === 0) {
                 section.classList.add('hidden');
                 body.innerHTML = '';
                 return;
@@ -2243,6 +2243,12 @@ Write the match report now:`, excludePlayingTime);
             }).join('');
         }
 
+        function shouldRestoreClassicEditorFocus(panel, hadEditorFocus) {
+            const active = document.activeElement;
+            // Disabling a focused control can return focus to the page body.
+            return panel.contains(active) || (hadEditorFocus && active === document.body);
+        }
+
         function setupPostGameTeamStatEditor({
             teamId,
             gameId,
@@ -2251,10 +2257,12 @@ Write the match report now:`, excludePlayingTime);
             teamStatFields,
             rerenderTeamStats,
             readReady,
-            isActiveReport
+            canEditClassicStats,
+            editorSignal
         }) {
-            const actionContext = captureAuthBoundActionContext();
-            const isEditorCurrent = () => isActiveReport() && isAuthBoundActionCurrent(actionContext);
+            const actionContext = { ...captureAuthBoundActionContext(), signal: editorSignal };
+            const isEditorCurrent = () => canEditClassicStats() && isAuthBoundActionCurrent(actionContext);
+            let busy = false;
             const editBtn = document.getElementById('edit-team-stats-btn');
             const admin = document.getElementById('team-stats-editor-admin');
             const panel = document.getElementById('team-stats-editor-panel');
@@ -2265,10 +2273,10 @@ Write the match report now:`, excludePlayingTime);
 
             if (!editBtn || !admin || !panel || !status || !fieldsEl || !saveBtn || !cancelBtn) return;
 
-            const gameCompleted = game?.status === 'completed' || game?.liveStatus === 'completed';
-            if (isDiamondV2Game(game) || !canEditStats || !readReady || !gameCompleted || !isEditorCurrent() || !Array.isArray(teamStatFields) || teamStatFields.length === 0) {
+            if (isDiamondV2Game(game) || !readReady || !isEditorCurrent() || !Array.isArray(teamStatFields) || teamStatFields.length === 0) {
                 editBtn.classList.add('hidden');
                 admin.classList.add('hidden');
+                panel.classList.add('hidden');
                 return;
             }
 
@@ -2294,21 +2302,23 @@ Write the match report now:`, excludePlayingTime);
             }
 
             function openEditor() {
-                if (!isEditorCurrent()) return;
+                if (!isEditorCurrent() || busy || !panel.classList.contains('hidden')) return;
                 admin.classList.remove('hidden');
                 panel.classList.remove('hidden');
                 status.textContent = '';
                 renderEditor();
+                fieldsEl.querySelector('input:not(:disabled)')?.focus();
             }
 
-            function closeEditor() {
+            function closeEditor(restoreFocus = true) {
                 if (!isEditorCurrent()) return;
                 panel.classList.add('hidden');
                 status.textContent = '';
+                if (restoreFocus) editBtn.focus();
             }
 
             async function saveTeamStats() {
-                if (!isEditorCurrent()) return;
+                if (!isEditorCurrent() || busy || panel.classList.contains('hidden')) return;
                 const values = {};
                 fieldsEl.querySelectorAll('[data-team-stat-field]').forEach((input) => {
                     values[input.dataset.teamStatField] = input.value;
@@ -2319,38 +2329,46 @@ Write the match report now:`, excludePlayingTime);
                     values
                 });
 
-                [saveBtn, cancelBtn, editBtn].forEach((button) => {
+                const controls = [saveBtn, cancelBtn, editBtn, ...fieldsEl.querySelectorAll('input')];
+                const hadEditorFocus = panel.contains(document.activeElement);
+                busy = true;
+                controls.forEach((button) => {
                     if (button) button.disabled = true;
                 });
                 status.textContent = 'Saving team stats…';
+                let saved = false;
 
                 try {
                     if (!isEditorCurrent() || isDiamondV2Game(game)) return;
                     await setCompletedGameTeamStats(teamId, gameId, payload);
                     if (!isEditorCurrent()) return;
-                    Object.keys(teamStats).forEach((key) => delete teamStats[key]);
                     Object.assign(teamStats, payload.stats || {});
                     rerenderTeamStats();
-                    closeEditor();
+                    saved = true;
                 } catch (error) {
                     if (!isEditorCurrent()) return;
                     console.error('Error saving team stats:', error);
                     status.textContent = `Error: ${error.message}`;
                 } finally {
                     if (isEditorCurrent()) {
-                        [saveBtn, cancelBtn, editBtn].forEach((button) => {
+                        const restoreFocus = shouldRestoreClassicEditorFocus(panel, hadEditorFocus);
+                        busy = false;
+                        controls.forEach((button) => {
                             if (button) button.disabled = false;
                         });
+                        if (saved) closeEditor(restoreFocus);
+                        else if (restoreFocus) saveBtn.focus();
                     }
                 }
             }
 
+            [saveBtn, cancelBtn, editBtn].forEach(button => { button.disabled = false; });
             editBtn.classList.remove('hidden');
             admin.classList.remove('hidden');
             panel.classList.add('hidden');
 
             addAuthBoundEventListener(editBtn, 'click', openEditor, actionContext);
-            addAuthBoundEventListener(cancelBtn, 'click', closeEditor, actionContext);
+            addAuthBoundEventListener(cancelBtn, 'click', () => { if (!busy) closeEditor(); }, actionContext);
             addAuthBoundEventListener(saveBtn, 'click', saveTeamStats, actionContext);
         }
 
@@ -2363,13 +2381,17 @@ Write the match report now:`, excludePlayingTime);
             tableStatsMap = statsMap,
             didNotPlayMap,
             timeMap,
+            tableDidNotPlayMap = didNotPlayMap,
+            tableTimeMap = timeMap,
             resolvedConfig,
             rerenderTable,
             readReady,
-            isActiveReport
+            canEditClassicStats,
+            editorSignal
         }) {
-            const actionContext = captureAuthBoundActionContext();
-            const isEditorCurrent = () => isActiveReport() && isAuthBoundActionCurrent(actionContext);
+            const actionContext = { ...captureAuthBoundActionContext(), signal: editorSignal };
+            const isEditorCurrent = () => canEditClassicStats() && isAuthBoundActionCurrent(actionContext);
+            let busy = false;
             const editBtn = document.getElementById('edit-stats-btn');
             const admin = document.getElementById('stats-editor-admin');
             const panel = document.getElementById('stats-editor-panel');
@@ -2389,10 +2411,10 @@ Write the match report now:`, excludePlayingTime);
                 return;
             }
 
-            const gameCompleted = game?.status === 'completed' || game?.liveStatus === 'completed';
-            if (isDiamondV2Game(game) || !canEditStats || !readReady || !gameCompleted || !isEditorCurrent() || !Array.isArray(players) || players.length === 0) {
+            if (isDiamondV2Game(game) || !readReady || !isEditorCurrent() || !Array.isArray(players) || players.length === 0) {
                 editBtn.classList.add('hidden');
                 admin.classList.add('hidden');
+                panel.classList.add('hidden');
                 return;
             }
 
@@ -2433,12 +2455,12 @@ Write the match report now:`, excludePlayingTime);
                     `;
                 }).join('');
 
-                prevBtn.disabled = currentIndex === 0;
-                nextBtn.disabled = currentIndex === players.length - 1;
+                prevBtn.disabled = savePrevBtn.disabled = currentIndex === 0;
+                nextBtn.disabled = saveNextBtn.disabled = currentIndex === players.length - 1;
             }
 
             function openEditor() {
-                if (!isEditorCurrent()) return;
+                if (!isEditorCurrent() || busy || !panel.classList.contains('hidden')) return;
                 Object.keys(pendingDidNotPlayMap).forEach((playerId) => {
                     delete pendingDidNotPlayMap[playerId];
                 });
@@ -2446,16 +2468,20 @@ Write the match report now:`, excludePlayingTime);
                 panel.classList.remove('hidden');
                 status.textContent = '';
                 renderEditor();
+                dnpToggle.focus();
             }
 
-            function closeEditor() {
+            function closeEditor(restoreFocus = true) {
                 if (!isEditorCurrent()) return;
                 panel.classList.add('hidden');
                 status.textContent = '';
+                if (restoreFocus) editBtn.focus();
             }
 
             async function saveCurrent(direction = null) {
-                if (!isEditorCurrent()) return;
+                if (!isEditorCurrent() || busy || panel.classList.contains('hidden')
+                    || (direction === 'previous' && currentIndex === 0)
+                    || (direction === 'next' && currentIndex === players.length - 1)) return;
                 const player = players[currentIndex];
                 if (!player) return;
 
@@ -2472,11 +2498,15 @@ Write the match report now:`, excludePlayingTime);
                     existingTimeMs: timeMap[player.id] || 0
                 });
 
-                const buttons = [saveBtn, savePrevBtn, saveNextBtn, prevBtn, nextBtn, cancelBtn, editBtn];
-                buttons.forEach((button) => {
+                const buttons = [saveBtn, savePrevBtn, saveNextBtn, prevBtn, nextBtn, cancelBtn, editBtn, dnpToggle];
+                const inputs = [...fieldsEl.querySelectorAll('input:not(:disabled)')];
+                const hadEditorFocus = panel.contains(document.activeElement);
+                busy = true;
+                [...buttons, ...inputs].forEach((button) => {
                     if (button) button.disabled = true;
                 });
                 status.textContent = 'Saving stats…';
+                let saved = false;
 
                 try {
                     if (!isEditorCurrent() || isDiamondV2Game(game)) return;
@@ -2490,26 +2520,34 @@ Write the match report now:`, excludePlayingTime);
                     tableStatsMap[player.id] = publicStats;
                     statsMap[player.id] = { ...(payload.stats || {}) };
                     didNotPlayMap[player.id] = payload.didNotPlay === true;
-                    pendingDidNotPlayMap[player.id] = payload.didNotPlay === true;
-                    timeMap[player.id] = payload.timeMs || 0;
+                    pendingDidNotPlayMap[player.id] = tableDidNotPlayMap[player.id] = payload.didNotPlay === true;
+                    tableTimeMap[player.id] = timeMap[player.id] = payload.timeMs || 0;
                     rerenderTable();
-
-                    if (direction) {
-                        currentIndex = getPostGameEditorNextIndex(currentIndex, direction, players.length);
-                        renderEditor();
-                        status.textContent = 'Saved.';
-                    } else {
-                        closeEditor();
-                    }
+                    saved = true;
                 } catch (error) {
                     if (!isEditorCurrent()) return;
                     console.error('Error saving post-game stats:', error);
                     status.textContent = `Error: ${error.message}`;
                 } finally {
                     if (isEditorCurrent()) {
-                        buttons.forEach((button) => {
+                        const restoreFocus = shouldRestoreClassicEditorFocus(panel, hadEditorFocus);
+                        busy = false;
+                        [...buttons, ...inputs].forEach((button) => {
                             if (button) button.disabled = false;
                         });
+                        if (saved && direction) {
+                            currentIndex = getPostGameEditorNextIndex(currentIndex, direction, players.length);
+                            renderEditor();
+                            status.textContent = 'Saved.';
+                            if (restoreFocus) dnpToggle.focus();
+                        } else if (saved) {
+                            closeEditor(restoreFocus);
+                        } else {
+                            dnpToggle.checked = payload.didNotPlay;
+                            prevBtn.disabled = savePrevBtn.disabled = currentIndex === 0;
+                            nextBtn.disabled = saveNextBtn.disabled = currentIndex === players.length - 1;
+                            if (restoreFocus) saveBtn.focus();
+                        }
                     }
                 }
             }
@@ -2519,19 +2557,20 @@ Write the match report now:`, excludePlayingTime);
             panel.classList.add('hidden');
 
             addAuthBoundEventListener(editBtn, 'click', openEditor, actionContext);
-            addAuthBoundEventListener(cancelBtn, 'click', closeEditor, actionContext);
-            addAuthBoundEventListener(prevBtn, 'click', () => {
-                if (!isEditorCurrent()) return;
-                currentIndex = getPostGameEditorNextIndex(currentIndex, 'previous', players.length);
+            addAuthBoundEventListener(cancelBtn, 'click', () => { if (!busy) closeEditor(); }, actionContext);
+            [editBtn, saveBtn, cancelBtn, dnpToggle].forEach(button => { button.disabled = false; });
+            function navigatePlayer(direction, button) {
+                if (!isEditorCurrent() || busy || panel.classList.contains('hidden')) return;
+                const hadButtonFocus = document.activeElement === button;
+                currentIndex = getPostGameEditorNextIndex(currentIndex, direction, players.length);
                 renderEditor();
-            }, actionContext);
-            addAuthBoundEventListener(nextBtn, 'click', () => {
-                if (!isEditorCurrent()) return;
-                currentIndex = getPostGameEditorNextIndex(currentIndex, 'next', players.length);
-                renderEditor();
-            }, actionContext);
+                if (hadButtonFocus && button.disabled) dnpToggle.focus();
+            }
+
+            addAuthBoundEventListener(prevBtn, 'click', () => navigatePlayer('previous', prevBtn), actionContext);
+            addAuthBoundEventListener(nextBtn, 'click', () => navigatePlayer('next', nextBtn), actionContext);
             addAuthBoundEventListener(dnpToggle, 'change', () => {
-                if (!isEditorCurrent()) return;
+                if (!isEditorCurrent() || busy || panel.classList.contains('hidden')) return;
                 const player = players[currentIndex];
                 if (player) {
                     pendingDidNotPlayMap[player.id] = dnpToggle.checked;
@@ -2541,6 +2580,82 @@ Write the match report now:`, excludePlayingTime);
             addAuthBoundEventListener(saveBtn, 'click', () => saveCurrent(null), actionContext);
             addAuthBoundEventListener(savePrevBtn, 'click', () => saveCurrent('previous'), actionContext);
             addAuthBoundEventListener(saveNextBtn, 'click', () => saveCurrent('next'), actionContext);
+        }
+
+        function hasClassicTeamManagerGrant(team, user) {
+            if (!team || !user?.uid) return false;
+            if (team.ownerId === user.uid) return true;
+            const { email, emailVerified } = user;
+            if (emailVerified !== true || typeof email !== 'string' || !email) return false;
+            const lower = email.toLowerCase();
+            if (Array.isArray(team.adminEmails) && [email, lower].some(value =>
+                [value, ` ${value}`, `${value} `, ` ${value} `].some(entry => team.adminEmails.includes(entry)))) return true;
+            const { ownerId = '', ownerEmail = '', ownerEmailLower = '' } = team;
+            return ownerId === '' && typeof ownerEmail === 'string' && typeof ownerEmailLower === 'string'
+                && (!ownerEmail || !ownerEmailLower || ownerEmail.toLowerCase() === ownerEmailLower.toLowerCase())
+                && [ownerEmail, ownerEmailLower].some(value => value.toLowerCase() === lower);
+        }
+
+        function hasFreshCanonicalReportRead(receipt, path) {
+            return receipt?.path === path && isFreshReportSnapshot(receipt);
+        }
+
+        function hasDelegatedClassicManagerGrant(team, teamId) {
+            return team?.id === teamId && team.isDelegatedTeamContext === true
+                && team.delegatedAccess?.full === true && team.delegatedAccess?.classicStatsManager === true;
+        }
+
+        function isEditableClassicFinal(game, teamId, gameId, receipt) {
+            return game?.id === gameId && game.type !== 'practice' && !isDiamondV2Game(game)
+                && getReportTerminalStatus(game) === 'Final'
+                && game.isPublicProjection !== true && game.isSharedGame !== true && !decodeSharedGameSyntheticId(gameId)
+                && hasFreshCanonicalReportRead(receipt, `teams/${teamId}/games/${gameId}`)
+                && (game.status === 'completed' || game.liveStatus === 'completed') && game.badgeScoreControl !== true;
+        }
+
+        function bindClassicEditorScope({ teamId, gameId, generation, expectedUid, signal }) {
+            const controller = new AbortController();
+            const routeMatches = () => {
+                const target = getUrlParams();
+                return target.teamId === teamId && target.gameId === gameId;
+            };
+            const retire = () => controller.abort();
+            const current = () => {
+                if (controller.signal.aborted) return false;
+                if (signal.aborted || reportPageRetired || generation !== gameLoadGeneration
+                    || auth.currentUser?.uid !== expectedUid || !routeMatches()) {
+                    retire();
+                    return false;
+                }
+                return isCurrentGameLoad(generation, expectedUid);
+            };
+            controller.signal.addEventListener('abort', () => {
+                if (generation !== gameLoadGeneration) return;
+                for (const prefix of ['stats', 'team-stats']) {
+                    for (const id of [`edit-${prefix}-btn`, `${prefix}-editor-admin`, `${prefix}-editor-panel`]) {
+                        document.getElementById(id)?.classList.add('hidden');
+                    }
+                    for (const part of ['fields', 'status', 'player-name', 'player-meta']) {
+                        document.getElementById(`${prefix}-editor-${part}`)?.replaceChildren();
+                    }
+                }
+                const dnp = document.getElementById('stats-dnp-toggle');
+                if (dnp) dnp.checked = false;
+            }, { once: true });
+            if (expectedUid && current()) {
+                signal.addEventListener('abort', retire, { once: true, signal: controller.signal });
+                for (const event of ['hashchange', 'popstate']) {
+                    window.addEventListener(event, current, { signal: controller.signal });
+                }
+                window.addEventListener('pagehide', retire, { signal: controller.signal });
+                const unsubscribe = onAuthStateChanged(auth, user => {
+                    if (user?.uid !== expectedUid) retire();
+                });
+                controller.signal.addEventListener('abort', unsubscribe, { once: true });
+            } else {
+                retire();
+            }
+            return { current, signal: controller.signal };
         }
 
         async function loadGame({ forceAuthenticatedReload = false, generation = gameLoadGeneration, expectedUid = currentUser?.uid || '' } = {}) {
@@ -2560,7 +2675,7 @@ Write the match report now:`, excludePlayingTime);
             gameLoadedForAuthenticatedUser = !!currentUser;
             canManageStatSheet = false;
             canEditSummary = false;
-            canEditStats = false;
+            canReadClassicTeamStats = false;
             canViewDiamondPrivateStats = false;
             canManageReplayVideo = false;
             canRemoveReplayVideoOutsideFinal = false;
@@ -2576,6 +2691,11 @@ Write the match report now:`, excludePlayingTime);
 
             document.getElementById('back-link').href = `team.html#teamId=${teamId}`;
 
+            const classicScope = bindClassicEditorScope({
+                teamId, gameId, generation, expectedUid, signal: authBoundActionController.signal
+            });
+            let teamReceipt, gameReceipt, profileReceipt;
+            let freshProfileAdmin = false, canonicalTeam = null, delegatedManager = false;
             let reportFailed = false;
             let initialReadsComplete = false;
             try {
@@ -2587,7 +2707,9 @@ Write the match report now:`, excludePlayingTime);
                     throw error;
                 });
                 const preferPublicProjection = !currentUser;
-                const teamPromise = getTeam(teamId, { includeInactive: true, preferPublicProjection }).catch((error) => {
+                const teamPromise = getTeam(teamId, {
+                    includeInactive: true, preferPublicProjection, onCanonicalRead: receipt => { teamReceipt = receipt; }
+                }).catch((error) => {
                     if (error?.code === 'permission-denied') {
                         console.warn('Failed to load team document for public game report viewer:', error);
                         return null;
@@ -2602,9 +2724,10 @@ Write the match report now:`, excludePlayingTime);
                 let lastKnownReport = false;
                 const game = await readVerifiedGameReport(teamId, gameId, preferPublicProjection,
                     () => isCurrentGameLoad(generation, expectedUid), authBoundActionController.signal,
-                    evidence => { lastKnownReport = evidence !== 'server'; });
+                    evidence => { lastKnownReport = evidence !== 'server'; }, receipt => { gameReceipt = receipt; });
                 if (!isCurrentGameLoad(generation, expectedUid)) return;
                 if (!game) {
+                    renewAuthBoundActionLifecycle();
                     showReportLoadError('Game not found');
                     return;
                 }
@@ -2625,8 +2748,10 @@ Write the match report now:`, excludePlayingTime);
                 if (currentUser) {
                     // Enrich user profile if needed
                     try {
-                        const profile = await getUserProfile(currentUser.uid);
+                        const profile = await getUserProfile(expectedUid, { onCanonicalRead: receipt => { profileReceipt = receipt; } });
                         if (!isCurrentGameLoad(generation, expectedUid)) return;
+                        freshProfileAdmin = profile?.isAdmin === true
+                            && hasFreshCanonicalReportRead(profileReceipt, `users/${expectedUid}`);
                         if (profile) {
                             if (profile.isAdmin) currentUser.isAdmin = true;
                             if (profile.parentOf) currentUser.parentOf = profile.parentOf;
@@ -2641,11 +2766,16 @@ Write the match report now:`, excludePlayingTime);
                     let accessInfo = accessTeam
                         ? getTeamAccessInfo(currentUser, { ...accessTeam, id: teamId })
                         : { hasAccess: false, accessLevel: null };
-                    if (!accessInfo.hasAccess) {
+                    if (accessInfo.hasAccess) {
+                        if (team?.id === teamId && team.isPublicProjection !== true
+                            && hasFreshCanonicalReportRead(teamReceipt, `teams/${teamId}`)) canonicalTeam = team;
+                    } else {
+                        freshProfileAdmin = false;
                         try {
                             const delegatedTeam = await getDelegatedTeamContext(teamId, gameId, { includeInactive: true });
                             if (!isCurrentGameLoad(generation, expectedUid)) return;
                             if (delegatedTeam) {
+                                delegatedManager = hasDelegatedClassicManagerGrant(delegatedTeam, teamId);
                                 const delegatedAccess = delegatedTeam.isDelegatedTeamContext === true
                                     && delegatedTeam.delegatedAccess?.full === true
                                     ? { hasAccess: true, accessLevel: 'full', exitUrl: 'dashboard.html' }
@@ -2667,7 +2797,7 @@ Write the match report now:`, excludePlayingTime);
                     if (accessInfo.hasAccess) {
                         canManageStatSheet = accessInfo.accessLevel === 'full';
                         canEditSummary = accessInfo.accessLevel === 'full';
-                        canEditStats = accessInfo.accessLevel === 'full';
+                        canReadClassicTeamStats = accessInfo.accessLevel === 'full';
                         canViewDiamondPrivateStats = ['full', 'scorekeep'].includes(accessInfo.accessLevel);
                         canManageReplayVideo = accessInfo.accessLevel === 'full'
                             || (accessInfo.accessLevel === 'videographer' && hasSelectedVideographyGrant(accessTeam, currentUser));
@@ -2720,7 +2850,7 @@ Write the match report now:`, excludePlayingTime);
                 if (diamondGame) {
                     // Diamond projections are corrected through append-only scorebook
                     // commands, never by mutating legacy aggregate documents.
-                    canEditStats = false;
+                    canReadClassicTeamStats = false;
                 }
 
                 // Render Header
@@ -3076,8 +3206,25 @@ Write the match report now:`, excludePlayingTime);
                 let publicStatus = 'pending';
                 let teamStatus = 'pending';
                 let displayPlayers = players;
-                function resolveClassicColumns() {
-                    return resolveReportStatColumns({ statsMap, resolvedConfig, trackingEngine: game.trackingEngine });
+                function resolveClassicColumns(config = resolvedConfig, reportGame = game) {
+                    return resolveReportStatColumns({ statsMap, resolvedConfig: config, trackingEngine: reportGame.trackingEngine });
+                }
+                function applyClassicPublicStats(snapshot, roster) {
+                    const documents = snapshot.docs.map(d => ({ id: d.id, data: d.data() || {} }));
+                    publicStatus = isFreshReportSnapshot(snapshot) ? 'fresh' : 'partial';
+                    const recordedIds = new Set(documents.map(({ id }) => id));
+                    displayPlayers = publicStatus === 'fresh' ? roster : roster.filter(({ id }) => recordedIds.has(id));
+                    const rosterIds = new Set(displayPlayers.map(({ id }) => id));
+                    // Keep the map references used by report actions, but discard old rows.
+                    for (const map of [statsMap, timeMap, didNotPlayMap]) {
+                        for (const id of Object.keys(map)) delete map[id];
+                    }
+                    for (const { id, data } of documents) {
+                        if (publicStatus !== 'fresh' && !rosterIds.has(id)) continue;
+                        statsMap[id] = data.stats || {};
+                        if (publicStatus === 'fresh' || data.timeMs != null) timeMap[id] = data.timeMs || 0;
+                        didNotPlayMap[id] = data.didNotPlay === true;
+                    }
                 }
                 let reportColumns = diamondGame
                     ? buildDiamondReportColumns(getActivationPinnedDiamondStatCatalog({
@@ -3173,8 +3320,8 @@ Write the match report now:`, excludePlayingTime);
                         && teamStats[fieldName] != null && String(teamStats[fieldName]).trim() !== '');
                     const rerenderTeamStats = () => renderTeamStatsSection({ game, teamStats, teamStatFields });
                     rerenderTeamStats();
-                    if (!diamondGame && legacyCatalogResolved && readReady) {
-                        setupPostGameTeamStatEditor({ teamId, gameId, game, teamStats, teamStatFields, rerenderTeamStats, readReady, isActiveReport });
+                    if (!diamondGame && legacyCatalogResolved && readReady && classicScope.current()) {
+                        setupPostGameTeamStatEditor({ teamId, gameId, game, teamStats, teamStatFields, rerenderTeamStats, readReady, canEditClassicStats, editorSignal: classicScope.signal });
                     }
                 }
 
@@ -3410,52 +3557,137 @@ Write the match report now:`, excludePlayingTime);
                 let eventsLoadStatus = 'complete';
                 const { signal: reportSignal } = captureAuthBoundActionContext();
                 const isActiveReport = () => !reportSignal.aborted && !reportFailed && isCurrentGameLoad(generation, expectedUid);
-                const classicGameCompleted = game.status === 'completed' || game.liveStatus === 'completed';
+                const editableClassicFinal = !lastKnownReport && isEditableClassicFinal(game, teamId, gameId, gameReceipt);
+                const canEditClassicStats = () => classicScope.current() && isActiveReport()
+                    && canReadClassicTeamStats && editableClassicFinal
+                    && (delegatedManager || freshProfileAdmin || hasClassicTeamManagerGrant(canonicalTeam, auth.currentUser));
                 let playerEditorStarted = false;
                 async function startClassicPlayerEditor() {
-                    if (diamondGame || !isActiveReport() || !canEditStats || !legacyCatalogResolved
-                        || !classicGameCompleted || reportPlayers.length === 0
+                    if (diamondGame || !canEditClassicStats() || !legacyCatalogResolved
+                        || reportPlayers.length === 0
                         || publicStatus !== 'fresh' || playerEditorStarted) return;
                     playerEditorStarted = true;
                     try {
-                        const editorStatsMap = validatedSharedPath ? {} : { ...statsMap };
-                        const editorTimes = validatedSharedPath ? {} : timeMap;
-                        const editorDnp = validatedSharedPath ? {} : didNotPlayMap;
-                        if (validatedSharedPath) {
-                            // The writable team record needs its own fresh public rows.
-                            const snapshot = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/aggregatedStats`));
-                            if (!isActiveReport() || !isFreshReportSnapshot(snapshot)) return;
-                            snapshot.forEach(doc => {
-                                const data = doc.data() || {};
-                                editorStatsMap[doc.id] = data.stats || {};
-                                editorTimes[doc.id] = data.timeMs || 0;
-                                editorDnp[doc.id] = data.didNotPlay === true;
-                            });
-                        }
+                        const editorStatsMap = { ...statsMap };
+                        if (!canEditClassicStats()) return;
                         const privateStatsSnapshot = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`));
-                        if (!isActiveReport() || !isFreshReportSnapshot(privateStatsSnapshot)) return;
+                        if (!canEditClassicStats() || !isFreshReportSnapshot(privateStatsSnapshot)) return;
                         privateStatsSnapshot.forEach(doc => {
                             editorStatsMap[doc.id] = { ...editorStatsMap[doc.id], ...(doc.data()?.stats || {}) };
                         });
                         if (!diamondGame && legacyCatalogResolved && publicStatus === 'fresh') {
                             setupPostGameStatEditor({
                                 teamId, gameId, game, players: reportPlayers, statsMap: editorStatsMap,
-                                tableStatsMap: statsMap, didNotPlayMap: editorDnp, timeMap: editorTimes, resolvedConfig,
-                                rerenderTable: renderStatsTable, readReady: true, isActiveReport
+                                tableStatsMap: statsMap, didNotPlayMap, timeMap, resolvedConfig,
+                                rerenderTable: renderStatsTable, readReady: true, canEditClassicStats, editorSignal: classicScope.signal
                             });
                         }
                     } catch (error) {
-                        if (isActiveReport()) console.error('Error fetching private player stats:', error);
+                        if (canEditClassicStats()) console.error('Error fetching private player stats:', error);
                     }
                 }
+                let summaryControlsStarted = false;
+                function startClassicSummaryControls() {
+                    if (!isActiveReport() || publicStatus !== 'fresh' || summaryControlsStarted) return;
+                    summaryControlsStarted = true;
+                    setupSummaryControls(teamId, gameId, game, resolvedTeam, reportPlayers, statsMap,
+                        reportColumns.statKeys, reportColumns.statLabels, () => reportColumns.statKeys);
+                }
+                // The cached report and unrelated drafts stay intact. Re-entry gets a
+                // new editor scope and reads; never revive the pagehide-aborted handlers.
+                let restoredPublicStats = false;
+                let restoredTeamStats = false;
+                if (expectedUid && editableClassicFinal && canReadClassicTeamStats) {
+                    let restoreEditors = false;
+                    window.addEventListener('pagehide', () => { restoreEditors = true; }, { signal: reportSignal });
+                    window.addEventListener('pageshow', async (event) => {
+                        if (!event.persisted || !restoreEditors || !isActiveReport() || reportPageRetired) return;
+                        restoreEditors = false;
+                        const scope = bindClassicEditorScope({ teamId, gameId, generation, expectedUid, signal: reportSignal });
+                        const current = () => scope.current() && isActiveReport();
+                        if (!current()) return;
+
+                        let freshGameReceipt, freshTeamReceipt, freshProfileReceipt, serverReport = false;
+                        const optionalRead = (promise) => promise.catch(() => null);
+                        try {
+                            const [freshGame, freshTeam, profile] = await Promise.all([
+                                readVerifiedGameReport(teamId, gameId, false, current, scope.signal,
+                                    evidence => { serverReport = evidence === 'server'; }, receipt => { freshGameReceipt = receipt; }),
+                                optionalRead(getTeam(teamId, { includeInactive: true, preferPublicProjection: false,
+                                    onCanonicalRead: receipt => { freshTeamReceipt = receipt; } })),
+                                optionalRead(getUserProfile(expectedUid, { onCanonicalRead: receipt => { freshProfileReceipt = receipt; } }))
+                            ]);
+                            if (!current() || !serverReport || !isEditableClassicFinal(freshGame, teamId, gameId, freshGameReceipt)) return;
+                            const profileAdmin = profile?.isAdmin === true
+                                && hasFreshCanonicalReportRead(freshProfileReceipt, `users/${expectedUid}`);
+                            const accessUser = { uid: expectedUid, email: auth.currentUser.email,
+                                emailVerified: auth.currentUser.emailVerified, isAdmin: profileAdmin,
+                                parentOf: profile?.parentOf, coachOf: profile?.coachOf };
+                            const access = freshTeam ? getTeamAccessInfo(accessUser, { ...freshTeam, id: teamId }) : null;
+                            const directTeam = freshTeam?.id === teamId && freshTeam.isPublicProjection !== true
+                                && hasFreshCanonicalReportRead(freshTeamReceipt, `teams/${teamId}`) ? freshTeam : null;
+                            const fallbackTeam = !access?.hasAccess ? await getDelegatedTeamContext(teamId, gameId, { includeInactive: true }) : null;
+                            const canEdit = () => current() && (access?.hasAccess
+                                ? access.accessLevel === 'full' && (profileAdmin || hasClassicTeamManagerGrant(directTeam, auth.currentUser))
+                                : hasDelegatedClassicManagerGrant(fallbackTeam, teamId));
+                            if (!canEdit()) return;
+
+                            const catalog = await getDocs(query(collection(db, `teams/${teamId}/statTrackerConfigs`), orderBy('name')));
+                            if (!canEdit() || !isFreshReportSnapshot(catalog)) return;
+                            const selection = selectClassicReportCatalog(catalog.docs, freshGame, fallbackTeam || freshTeam || resolvedTeam);
+                            if (!selection.compatible) return;
+                            const config = selection.config;
+
+                            await Promise.allSettled([
+                                (async () => {
+                                    const [roster, publicRows] = await Promise.all([
+                                        getPlayers(teamId, { includeInactive: true }),
+                                        getDocs(collection(db, publicPlayerStatsPath))
+                                    ]);
+                                    if (!canEdit() || !isFreshReportSnapshot(publicRows)) return;
+                                    restoredPublicStats = true;
+                                    applyClassicPublicStats(publicRows, roster);
+                                    reportColumns = resolveClassicColumns(config, freshGame);
+                                    renderStatsTable();
+                                    renderPlayingTime();
+                                    renderVisualsAndInsights();
+                                    startClassicSummaryControls();
+                                    if (!roster.length) return;
+                                    const privateRows = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`));
+                                    if (!canEdit() || !isFreshReportSnapshot(privateRows)) return;
+                                    const editorStats = { ...statsMap };
+                                    privateRows.forEach(row => {
+                                        editorStats[row.id] = { ...editorStats[row.id], ...(row.data()?.stats || {}) };
+                                    });
+                                    setupPostGameStatEditor({ teamId, gameId, game: freshGame, players: roster, statsMap: editorStats,
+                                        tableStatsMap: statsMap, didNotPlayMap, timeMap, resolvedConfig: config,
+                                        rerenderTable: renderStatsTable, readReady: true, canEditClassicStats: canEdit, editorSignal: scope.signal });
+                                })(),
+                                (async () => {
+                                    const snapshot = await getTeamStatsForGameSnapshot(teamId, gameId);
+                                    if (!canEdit() || !isFreshReportSnapshot(snapshot)) return;
+                                    const freshStats = snapshot.exists() ? snapshot.data()?.stats || {} : {};
+                                    const fields = resolvePostGameTeamStatFields({ resolvedConfig: config, teamStats: freshStats });
+                                    restoredTeamStats = true;
+                                    const rerenderTeamStats = () => renderTeamStatsSection({ game: freshGame, teamStats: freshStats, teamStatFields: fields });
+                                    rerenderTeamStats();
+                                    setupPostGameTeamStatEditor({ teamId, gameId, game: freshGame, teamStats: freshStats, teamStatFields: fields,
+                                        rerenderTeamStats, readReady: true, canEditClassicStats: canEdit, editorSignal: scope.signal });
+                                })()
+                            ]);
+                        } catch (error) {
+                            if (current()) console.warn('Unable to reverify Classic stat editors:', error);
+                        }
+                    }, { signal: reportSignal });
+                }
                 // Advance Classic sections independently so read failures never erase a draft.
-                async function readClassicSection(read, apply, update) {
+                async function readClassicSection(read, apply, update, superseded = () => false) {
                     try {
                         const snapshot = await read();
-                        if (!isActiveReport()) return;
+                        if (!isActiveReport() || superseded()) return;
                         apply(snapshot);
                     } catch (error) {
-                        if (!isActiveReport()) return;
+                        if (!isActiveReport() || superseded()) return;
                         console.error('Error fetching classic report section:', error);
                     }
                     update();
@@ -3472,29 +3704,19 @@ Write the match report now:`, excludePlayingTime);
                             if (freshCompatibleCatalog && hasClassicAssignment) freshPeriodConfig = resolvedConfig;
                         },
                         () => {
-                            reportColumns = resolveClassicColumns();
-                            renderStatsTable();
+                            if (!restoredPublicStats) {
+                                reportColumns = resolveClassicColumns();
+                                renderStatsTable();
+                            }
                             renderOpponent();
-                            if (teamStatus !== 'pending') renderClassicTeamStats();
+                            if (!restoredTeamStats && teamStatus !== 'pending') renderClassicTeamStats();
                             renderVisualsAndInsights();
                             void startClassicPlayerEditor();
                         }
                     ),
                     publicStats: readClassicSection(
                         () => getDocs(collection(db, publicPlayerStatsPath)),
-                        (snapshot) => {
-                            const documents = snapshot.docs.map(d => ({ id: d.id, data: d.data() || {} }));
-                            publicStatus = isFreshReportSnapshot(snapshot) ? 'fresh' : 'partial';
-                            const recordedIds = new Set(documents.map(({ id }) => id));
-                            displayPlayers = publicStatus === 'fresh' ? players : players.filter(({ id }) => recordedIds.has(id));
-                            const rosterIds = new Set(displayPlayers.map(({ id }) => id));
-                            for (const { id, data } of documents) {
-                                if (publicStatus !== 'fresh' && !rosterIds.has(id)) continue;
-                                statsMap[id] = data.stats || {};
-                                if (publicStatus === 'fresh' || data.timeMs != null) timeMap[id] = data.timeMs || 0;
-                                didNotPlayMap[id] = data.didNotPlay === true;
-                            }
-                        },
+                        (snapshot) => applyClassicPublicStats(snapshot, players),
                         () => {
                             if (publicStatus === 'pending') {
                                 publicStatus = 'unavailable';
@@ -3504,14 +3726,12 @@ Write the match report now:`, excludePlayingTime);
                             renderStatsTable();
                             renderPlayingTime();
                             renderVisualsAndInsights();
-                            if (publicStatus === 'fresh') {
-                                setupSummaryControls(teamId, gameId, game, resolvedTeam, reportPlayers, statsMap,
-                                    reportColumns.statKeys, reportColumns.statLabels, () => reportColumns.statKeys);
-                            }
+                            startClassicSummaryControls();
                             void startClassicPlayerEditor();
-                        }
+                        },
+                        () => restoredPublicStats
                     ),
-                    teamStats: canEditStats ? readClassicSection(
+                    teamStats: canReadClassicTeamStats ? readClassicSection(
                         () => getTeamStatsForGameSnapshot(teamId, gameId),
                         (snapshot) => {
                             teamStats = snapshot.exists() ? snapshot.data()?.stats || {} : {};
@@ -3520,7 +3740,8 @@ Write the match report now:`, excludePlayingTime);
                         () => {
                             if (teamStatus === 'pending') teamStatus = 'unavailable';
                             renderClassicTeamStats();
-                        }
+                        },
+                        () => restoredTeamStats
                     ) : null,
                     events: loadLegacyGameEventsSnapshot()
                 } : null;
@@ -3588,17 +3809,18 @@ Write the match report now:`, excludePlayingTime);
                     }
 
                     if (!diamondGame && publicStatus !== 'fresh') return;
+                    const insightPlayers = diamondGame ? reportPlayers : displayPlayers;
                     renderInsightsSection(
                         generateGameInsights({
                             team: resolvedTeam,
                             game,
-                            players: reportPlayers,
+                            players: insightPlayers,
                             statsMap: diamondGame ? publicCompleteStatsMap : statsMap,
                             timeMap: excludePlayingTime ? {} : timeMap,
                             events,
                             excludePlayingTime
                         }),
-                        reportPlayers,
+                        insightPlayers,
                         teamId,
                         gameId,
                         game
