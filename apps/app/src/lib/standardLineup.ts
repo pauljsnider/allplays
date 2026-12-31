@@ -250,19 +250,29 @@ function readRows(game: Raw, { cutoff, resetId }: NonNullable<ReturnType<typeof 
     cutoff === null ? game : { ...game, liveResetAt: { toMillis: () => Number(cutoff / msInNs) + Number(cutoff % msInNs) / 1e6 } }
   );
   const rows = [];
+  let damaged = false;
   for (const doc of docs) {
     const data = doc.data!;
     const at = instant(data.createdAt);
-    if (at === null || at <= BigInt(0)) return null;
+    if (at === null || at <= BigInt(0)) {
+      if (data.type === 'reset' || doc.id === resetId) return null;
+      damaged = true;
+      continue;
+    }
     if (cutoff !== null && at < cutoff) continue;
-    if (data.liveStatsEpoch !== undefined && data.liveStatsEpoch !== epoch) return null;
+    const wrongEpoch = data.liveStatsEpoch !== undefined && data.liveStatsEpoch !== epoch;
+    const isReset = data.type === 'reset' || doc.id === resetId;
     // The document establishes the cutoff; a late marker is only an acknowledgment.
-    if (data.type === 'reset' && doc.id === resetId) continue;
-    if (at === cutoff || data.type === 'reset' || doc.id === resetId) return null;
+    if (data.type === 'reset' && doc.id === resetId && !wrongEpoch) continue;
+    if (at === cutoff || isReset) return null;
+    if (wrongEpoch) {
+      damaged = true;
+      continue;
+    }
     rows.push({ id: doc.id, at, data });
   }
   rows.sort((a, b) => compare(a.at, b.at) || compare(a.id, b.id));
-  return rows;
+  return { rows, damaged };
 }
 
 type Sample = { id: string; at: bigint; ms: number; on: string[] };
@@ -276,7 +286,7 @@ type Observation = {
 };
 type EvidenceScope = { key: string; revision: ConfigRevision; attempt?: string; roster?: string };
 type ReplayRow = { at: bigint; ms: number; type: string; on?: string[]; description?: string };
-type ReplayEvidence = { agreed?: Sample; confirmedRows?: ReadonlyMap<string, ReplayRow>; observations: Observation[] };
+type ReplayEvidence = { agreed?: Sample; witnessedRows?: ReadonlyMap<string, ReplayRow>; observations: Observation[] };
 
 export class LineupEvidence {
   #scope: EvidenceScope;
@@ -341,21 +351,30 @@ const sameBatch = (a: Sample[] | undefined, b: Sample[] | undefined) =>
   a && b ? a.length === b.length && a.every((sample, index) => sameSample(sample, b[index])) : a === b;
 
 // Only compare replay inputs. Unrelated event payload changes do not affect stints.
-function containsConfirmedRows(previous: ReadonlyMap<string, ReplayRow> | undefined, current: ReadonlyMap<string, ReplayRow>) {
-  if (!previous) return true;
+const sameReplayRow = (a: ReplayRow, b: ReplayRow) =>
+  a.at === b.at &&
+  a.ms === b.ms &&
+  a.type === b.type &&
+  a.description === b.description &&
+  (a.on && b.on ? sameSet(a.on, b.on) : a.on === b.on);
+
+function containsWitnessedRows(previous: ReadonlyMap<string, ReplayRow>, current: ReadonlyMap<string, ReplayRow>) {
   for (const [id, before] of previous) {
     const row = current.get(id);
-    if (
-      !row ||
-      row.at !== before.at ||
-      row.ms !== before.ms ||
-      row.type !== before.type ||
-      row.description !== before.description ||
-      (row.on && before.on ? !sameSet(row.on, before.on) : row.on !== before.on)
-    )
-      return false;
+    if (!row || !sameReplayRow(row, before)) return false;
   }
   return true;
+}
+
+function retainWitnessedRows(previous: ReadonlyMap<string, ReplayRow> | undefined, candidates: ReadonlyMap<string, ReplayRow>) {
+  const retained = new Map(previous);
+  const absent = [...retained].filter(([id]) => !candidates.has(id)).map(([, row]) => row);
+  for (const [id, row] of candidates) {
+    // An apparent re-key of a missing row is not a second witness. It cannot
+    // satisfy the original ID, but it must not prevent recovery of that ID.
+    if (!retained.has(id) && !absent.some((before) => sameReplayRow(row, before))) retained.set(id, row);
+  }
+  return retained;
 }
 
 type PauseBoundary = { at: bigint; resumedAt?: bigint };
@@ -461,8 +480,8 @@ function replayMatches(observations: Observation[], samples: Sample[]) {
     }
     let ms = observedMs;
     if (eventFirst) {
-      // A stale document can lag a whole batch. Keep every witnessed sample
-      // in that batch, so a later rewrite or omission cannot validate the split.
+      // Reconcile the suffix aligned with the lagging document. The separate
+      // witness map also covers rows before this alignment point.
       const before = sampleIndices.get(eventFirst[0].id);
       if (
         before === undefined ||
@@ -552,12 +571,34 @@ export function readStandardLineup(input: StandardLineupInput): {
   evidenceScope.roster = rosterKey(players);
   const previous = input.previous?.forScope(evidenceScope);
   const retain = previous && input.previous;
-  const rows = completeCollection(input.history, gamePath + '/liveEvents') ? readRows(game, boundary, input.history.docs) : null;
+  const history = completeCollection(input.history, gamePath + '/liveEvents') ? readRows(game, boundary, input.history.docs) : null;
+  const rows = history?.rows;
+  const partition = (onCourt: string[]) => restoreLineup({ liveLineup: { onCourt }, roster: players });
+  // Ordering, scope and row shape are independent of the game document clock.
+  // The game can lag history, or a neighbor in the batch can be unusable.
+  let latestWitnessMs = 0;
+  const candidates = new Map<string, ReplayRow>();
+  const replay = (history?.rows ?? []).flatMap(({ id, at, data }) => {
+    const { type, gameClockMs: ms } = data;
+    const lineupRow = isLineup(type);
+    if (!lineupRow && type !== 'clock_start' && type !== 'clock_pause') return [];
+    const on = lineupRow && idList(data.onCourt) ? partition(data.onCourt).onCourt : undefined;
+    const description =
+      type === 'lineup' && (data.description === 'Lineup set' || data.description === 'Lineup updated') ? data.description : undefined;
+    if (finite(ms) && ms >= latestWitnessMs && (!lineupRow || on)) {
+      latestWitnessMs = ms;
+      candidates.set(id, { at, ms, type: String(type), on, description });
+    }
+    return [{ id, at, ms, type: String(type), on, description, lineupRow }];
+  });
+  const priorRows = previous?.witnessedRows;
+  const retainCandidates = () => retainWitnessedRows(priorRows, candidates);
   const clock = readClock(
     game,
     input.now,
     cutoff,
     !!previous?.observations.length ||
+      !!priorRows?.size ||
       !!rows?.some(
         ({ data }) =>
           isLineup(data.type) ||
@@ -566,17 +607,19 @@ export function readStandardLineup(input: StandardLineupInput): {
           (finite(data.gameClockMs) && data.gameClockMs > 0)
       )
   );
+  const observations = [...(previous?.observations ?? [])];
+  const agreed = previous?.agreed;
+  const makeEvidence = (nextAgreed = agreed, witnessedRows = priorRows) =>
+    new LineupEvidence(evidenceScope, { agreed: nextAgreed, witnessedRows, observations });
   const lineup = game.liveLineup;
   if (
     lineup === undefined
       ? !clock?.fresh
       : !object(lineup) || !idList(lineup.onCourt) || (lineup.bench !== undefined && !idList(lineup.bench))
   )
-    return { result: uncertain, evidence: retain };
-  const partition = (onCourt: string[]) => restoreLineup({ liveLineup: { onCourt }, roster: players });
+    return { result: uncertain, evidence: candidates.size ? makeEvidence(agreed, retainCandidates()) : retain };
   const selection = partition(object(lineup) && idList(lineup.onCourt) ? lineup.onCourt : []);
   // Read the validated document even while event history is incomplete, denied or malformed.
-  const observations = [...(previous?.observations ?? [])];
   const observe = (split: Pick<Observation, 'eventFirst' | 'documentFirst' | 'refreshTail'> = {}) => {
     if (clock?.fresh) return;
     const ms = clock?.effectiveClockMs ?? null;
@@ -595,8 +638,6 @@ export function readStandardLineup(input: StandardLineupInput): {
     )
       observations.push({ ms, on: [...selection.onCourt], runningFrom, ...split });
   };
-  const makeEvidence = (agreed = previous?.agreed, confirmedRows = previous?.confirmedRows) =>
-    new LineupEvidence(evidenceScope, { agreed, confirmedRows, observations });
   const documentFirstAfter = (tail: Sample | undefined) => {
     if (!clock?.running || !tail || sameSet(tail.on, selection.onCourt)) return;
     const last = lastOf(observations);
@@ -613,7 +654,6 @@ export function readStandardLineup(input: StandardLineupInput): {
     const last = lastOf(observations);
     const refreshing = !input.history.complete || !input.history.current;
     const unchanged = last && sameSet(last.on, selection.onCourt);
-    const agreed = previous?.agreed;
     const eventFirst = refreshing && unchanged ? last.eventFirst : undefined;
     observe({
       eventFirst,
@@ -625,42 +665,36 @@ export function readStandardLineup(input: StandardLineupInput): {
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
   const samples: Sample[] = [];
   const replayRows = new Map<string, ReplayRow>();
-  let damaged = false;
+  let damaged = history?.damaged ?? false;
   const pauses = new Map<number, PauseBoundary>();
   const clockEvents: { at: bigint; ms: number; paused: boolean }[] = [];
   let trackLiveStartSnapshotPending = false;
   let zeroStart = false;
   let lastMs = 0;
   let latestPartition: string[] | undefined;
-  for (const { id, at, data } of rows) {
-    const lineupRow = isLineup(data.type);
-    if (!lineupRow && data.type !== 'clock_start' && data.type !== 'clock_pause') continue;
-    const on = lineupRow && idList(data.onCourt) ? partition(data.onCourt).onCourt : undefined;
+  for (const { id, at, ms, type, on, description, lineupRow } of replay) {
     if (on) latestPartition = on;
-    const ms = data.gameClockMs;
     if (!finite(ms) || ms < lastMs || (clock && ms > clock.effectiveClockMs)) {
       damaged = true;
       continue;
     }
     lastMs = ms;
     if (!lineupRow) {
-      replayRows.set(id, { at, ms, type: String(data.type) });
-      clockEvents.push({ at, ms, paused: data.type === 'clock_pause' });
+      replayRows.set(id, { at, ms, type });
+      clockEvents.push({ at, ms, paused: type === 'clock_pause' });
     }
-    if (data.type === 'clock_start') {
+    if (type === 'clock_start') {
       const pause = pauses.get(ms);
       if (pause && pause.resumedAt === undefined) pause.resumedAt = at;
       if (ms === 0) zeroStart = true;
       trackLiveStartSnapshotPending = true;
-    } else if (data.type === 'clock_pause') {
+    } else if (type === 'clock_pause') {
       pauses.set(ms, { at });
       trackLiveStartSnapshotPending = false;
     }
     if (!lineupRow) continue;
     // Classic republishes on reopen. Track Live republishes after Start, sampling
     // the running clock after saving the lineup; only the first lineup can be that snapshot.
-    const description =
-      data.type === 'lineup' && (data.description === 'Lineup set' || data.description === 'Lineup updated') ? data.description : undefined;
     const broadcastSnapshot = description === 'Lineup set' || (trackLiveStartSnapshotPending && description === 'Lineup updated');
     trackLiveStartSnapshotPending = false;
     if (!on) {
@@ -669,21 +703,18 @@ export function readStandardLineup(input: StandardLineupInput): {
     }
     const last = lastOf(samples);
     if (last && last.ms !== ms && sameSet(last.on, on) && !broadcastSnapshot) damaged = true;
-    replayRows.set(id, { at, ms, type: String(data.type), on, description });
+    replayRows.set(id, { at, ms, type, on, description });
     samples.push({ id, at, ms, on });
     for (const player of players) setFieldStatus(state, player.id, on.includes(player.id) ? 'onField' : 'bench', ms);
   }
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
-  const agreed = previous?.agreed;
-  // An unchanged tail does not prove the previously reconciled stints survived.
-  // Allow late additions, but never certify a rewrite of already confirmed rows.
-  const missingWitness = !containsConfirmedRows(previous?.confirmedRows, replayRows);
-  const canWitnessSplit = !damaged && !missingWitness && conflict;
+  const missingPrior = !!priorRows && !containsWitnessedRows(priorRows, replayRows);
+  const canWitnessSplit = !damaged && !missingPrior && conflict;
   let eventFirst: Sample[] | undefined;
-  if (clock && canWitnessSplit) {
-    // Look back through the delivered batch, but never before a lineup the
-    // document already acknowledged. Replay still has to match earlier reads.
+  if (conflict && tail && !sameSet(tail.on, selection.onCourt)) {
+    // Align to the last matching partition, but never before an acknowledged
+    // lineup. All valid rows are retained independently of this offset.
     for (let i = samples.length - 2; i >= 0; i--) {
       const sample = samples[i];
       if (agreed && (sample.at < agreed.at || (sample.at === agreed.at && sample.id < agreed.id))) break;
@@ -693,9 +724,14 @@ export function readStandardLineup(input: StandardLineupInput): {
     }
   }
   observe({ eventFirst, documentFirst: canWitnessSplit && !eventFirst ? documentFirstAfter(tail) : undefined });
-  const gap = missingWitness || !replayMatches(boundExtrapolatedClocks(observations, pauses, clockEvents), samples);
-  const evidence = !damaged && !gap && !conflict && clock ? makeEvidence(tail, replayRows) : makeEvidence();
-  if (!clock || conflict) return { result: uncertain, evidence };
+  const matches = replayMatches(boundExtrapolatedClocks(observations, pauses, clockEvents), samples);
+  // A complete, same-tail replay that contradicts a timed document observation
+  // is not corroboration for new rows. In a split or damaged read we cannot
+  // make that comparison yet; retain the valid candidates in case they vanish.
+  const witnessedRows = !damaged && !conflict && clock && !matches ? priorRows : retainCandidates();
+  const gap = missingPrior || !matches;
+  const evidence = makeEvidence(!damaged && !gap && !conflict && clock ? tail : agreed, witnessedRows);
+  if (!clock || conflict || history?.damaged) return { result: uncertain, evidence };
 
   const { anchor: _anchor, ...publicClock } = clock;
   const base = {

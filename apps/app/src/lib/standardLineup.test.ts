@@ -987,6 +987,109 @@ describe('Classic playing-time evidence across reads', () => {
     });
   });
 
+  const witnessedBatchCases = ['lineup', 'substitution', 'sub'].flatMap((type) =>
+    [2000, 3500, 5000].flatMap((benchAt) =>
+      [25, 100, 250].flatMap((lag) =>
+        [
+          'ahead of document',
+          'malformed clock',
+          'malformed lineup',
+          'ahead pause',
+          'missing Start',
+          'negative row',
+          'undated row',
+          'returned partition'
+        ].flatMap((delivery) => [false, true].map((reverse) => ({ type, benchAt, lag, delivery, reverse })))
+      )
+    )
+  );
+
+  it.each(witnessedBatchCases)(
+    'remembers $type at $benchAt ($delivery, lag=$lag, reverse=$reverse)',
+    ({ type, benchAt, lag, delivery, reverse }) => {
+      const read = sequence();
+      const initial = ['p', 'q'];
+      const bench = event('3', type, benchAt, ['q']);
+      const returned = event('4', 'lineup', 6000, initial);
+      returned.data = { ...returned.data, description: 'Lineup set' };
+      const final = event('5', 'sub', 8000, ['p']);
+      const pause = event('6', 'clock_pause', benchAt + 2 * lag, undefined, now - 9996.5);
+      let batch = [...start, bench];
+      let readAt = benchAt + lag;
+      const patch = (input: StandardLineupInput) => {
+        if (delivery === 'malformed clock') input.game.data!.liveClockMs = 'malformed';
+        if (delivery === 'malformed lineup') input.game.data!.liveLineup = 'malformed';
+      };
+      if (delivery === 'ahead of document') readAt = benchAt - lag;
+      if (delivery === 'ahead pause') batch.push(pause);
+      if (delivery === 'missing Start') batch = batch.slice(1);
+      if (delivery === 'negative row') batch.push(event('6', 'sub', -1, ['q']));
+      if (delivery === 'undated row') batch.push(event('6', 'sub', benchAt + 2 * lag, ['p'], null));
+      if (delivery === 'returned partition') {
+        batch.push(returned, final);
+        readAt = 8000 + lag;
+      }
+      if (reverse) batch.reverse();
+
+      read(1000, initial);
+      for (let repeat = 0; repeat < 2; repeat++) {
+        expect(read(readAt + repeat, initial, batch, patch).result).toEqual({ status: 'uncertain' });
+      }
+      const selection = delivery === 'returned partition' ? ['p'] : initial;
+      const intact =
+        delivery === 'returned partition'
+          ? [...start, bench, returned, final]
+          : [...start, bench, ...(delivery === 'ahead pause' ? [pause] : []), returned];
+      for (const ms of [9500, 10000]) {
+        expect(
+          read(
+            ms,
+            selection,
+            intact.filter((row) => row !== bench)
+          ).result
+        ).toMatchObject({
+          status: 'confirmed',
+          time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+        });
+      }
+      const ordered = sequence()(10500, selection, intact).result;
+      expect(ordered).toMatchObject({
+        time: { p: { status: 'recorded', ms: benchAt + 4500 } }
+      });
+      expect(read(10500, selection, intact).result).toEqual(ordered);
+    }
+  );
+
+  it('keeps new witnesses while older witnesses are missing, but drops them on reset', () => {
+    const read = sequence();
+    const initial = ['p', 'q'];
+    const bench = event('3', 'sub', 2000, ['q']);
+    const back = event('4', 'sub', 4000, initial);
+    const final = event('5', 'sub', 6000, ['p']);
+    read(1000, initial);
+    expect(read(1900, initial, [...start, bench]).result).toEqual({ status: 'uncertain' });
+    expect(read(5900, initial, [...start, back, final]).result).toEqual({ status: 'uncertain' });
+    for (const rows of [
+      [...start, back, final],
+      [...start, bench, final]
+    ]) {
+      expect(read(7000, ['p'], rows).result).toMatchObject({
+        time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+      });
+    }
+    expect(read(8000, ['p'], [...start, bench, back, final]).result).toMatchObject({
+      time: { p: value(6000, '00:06'), q: value(6000, '00:06') }
+    });
+    const cutoff = now - 1000;
+    const restarted = [event('1', 'clock_start', 0, undefined, cutoff + 1), event('2', 'lineup', 0, ['q'], cutoff + 2)];
+    expect(
+      read(1000, ['q'], restarted, (input) => {
+        input.game.data!.liveResetAt = cutoff;
+        input.game.data!.liveClockUpdatedAt = cutoff + 1;
+      }).result
+    ).toMatchObject({ time: { p: value(0, '00:00'), q: value(1000, '00:01') } });
+  });
+
   const confirmedBatchCases = ['lineup', 'substitution', 'sub'].flatMap((type) =>
     [2000, 3500, 5000].flatMap((benchAt) =>
       [1, 2, 5].flatMap((repeats) =>
