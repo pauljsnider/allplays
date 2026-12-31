@@ -1060,6 +1060,54 @@ describe('Classic playing-time evidence across reads', () => {
     }
   );
 
+  const regressingWitnessCases = ['clock_pause', 'clock_start', 'lineup'].flatMap((suspectType) =>
+    ['sub', 'substitution', 'lineup'].flatMap((benchType) =>
+      [2000, 3500, 5000].flatMap((benchAt) =>
+        [25, 100, 250].flatMap((lag) =>
+          [false, true].flatMap((malformed) =>
+            [false, true].map((reverse) => ({ suspectType, benchType, benchAt, lag, malformed, reverse }))
+          )
+        )
+      )
+    )
+  );
+
+  it.each(regressingWitnessCases)(
+    'retains $benchType at $benchAt despite an oversized $suspectType (lag=$lag, malformed=$malformed, reverse=$reverse)',
+    ({ suspectType, benchType, benchAt, lag, malformed, reverse }) => {
+      const read = sequence();
+      const initial = ['p', 'q'];
+      const suspect = event('3', suspectType, benchAt + lag + 2000, suspectType === 'lineup' ? initial : undefined);
+      suspect.data!.description = 'Lineup set';
+      const bench = event('4', benchType, benchAt, ['q']);
+      const back = event('5', 'lineup', 8000, initial);
+      back.data!.description = 'Lineup set';
+      const ordered = [...start, bench, back];
+      const inDeliveryOrder = (rows: LineupDocument[]) => (reverse ? rows.slice().reverse() : rows);
+      const running = (input: StandardLineupInput) => {
+        Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: now });
+      };
+      expect(read(1000, initial, start, running).result).toMatchObject({ time: { p: value(1000, '00:01') } });
+      for (let repeat = 0; repeat < (reverse ? 3 : 1); repeat++) {
+        expect(
+          read(benchAt + lag, initial, inDeliveryOrder([...start, suspect, bench]), (input) => {
+            running(input);
+            if (malformed) input.game.data!.liveLineup = 'malformed';
+          }).result
+        ).toEqual({ status: 'uncertain' });
+      }
+      expect(read(10000, initial, inDeliveryOrder([...start, suspect, back]), running).result).toMatchObject({
+        status: 'confirmed',
+        time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+      });
+      const fresh = sequence()(10000, initial, ordered, running).result;
+      expect(fresh).toMatchObject({
+        time: { p: value(benchAt + 2000, '00:0' + Math.floor((benchAt + 2000) / 1000)), q: value(10000, '00:10') }
+      });
+      expect(read(10000, initial, inDeliveryOrder(ordered), running).result).toEqual(fresh);
+    }
+  );
+
   it('keeps new witnesses while older witnesses are missing, but drops them on reset', () => {
     const read = sequence();
     const initial = ['p', 'q'];

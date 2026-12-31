@@ -366,6 +366,40 @@ function containsWitnessedRows(previous: ReadonlyMap<string, ReplayRow>, current
   return true;
 }
 
+function witnessCandidates(
+  rows: ReadonlyMap<string, ReplayRow>,
+  previous: ReadonlyMap<string, ReplayRow> | undefined,
+  clockMs: number | undefined
+) {
+  // Keep outrunning rows for normal split delivery, but not when a later
+  // in-range row proves the batch regresses. Previously witnessed rows still
+  // constrain the order when they are missing from the current delivery.
+  const ordered = [
+    ...Array.from(rows, ([id, row]) => ({ id, row, witnessed: false })),
+    ...Array.from(previous ?? [], ([id, row]) => ({ id, row, witnessed: true }))
+  ].sort((a, b) => compare(a.row.at, b.row.at) || compare(a.id, b.id));
+  let hasLaterInRange = false;
+  let nextWitnessed = Infinity;
+  const rejected = new Set<string>();
+  for (const { id, row, witnessed } of ordered.reverse()) {
+    if (witnessed) {
+      nextWitnessed = Math.min(nextWitnessed, row.ms);
+    } else if (row.ms > nextWitnessed || (clockMs !== undefined && row.ms > clockMs && hasLaterInRange)) {
+      rejected.add(id);
+    } else if (clockMs !== undefined && row.ms <= clockMs) {
+      hasLaterInRange = true;
+    }
+  }
+  let latestMs = 0;
+  const candidates = new Map<string, ReplayRow>();
+  for (const [id, row] of rows) {
+    if (rejected.has(id) || row.ms < latestMs) continue;
+    latestMs = row.ms;
+    candidates.set(id, row);
+  }
+  return { candidates, rejected };
+}
+
 function retainWitnessedRows(previous: ReadonlyMap<string, ReplayRow> | undefined, candidates: ReadonlyMap<string, ReplayRow>) {
   const retained = new Map(previous);
   const absent = [...retained].filter(([id]) => !candidates.has(id)).map(([, row]) => row);
@@ -574,10 +608,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   const history = completeCollection(input.history, gamePath + '/liveEvents') ? readRows(game, boundary, input.history.docs) : null;
   const rows = history?.rows;
   const partition = (onCourt: string[]) => restoreLineup({ liveLineup: { onCourt }, roster: players });
-  // Ordering, scope and row shape are independent of the game document clock.
-  // The game can lag history, or a neighbor in the batch can be unusable.
-  let latestWitnessMs = 0;
-  const candidates = new Map<string, ReplayRow>();
+  const shapedRows = new Map<string, ReplayRow>();
   const replay = (history?.rows ?? []).flatMap(({ id, at, data }) => {
     const { type, gameClockMs: ms } = data;
     const lineupRow = isLineup(type);
@@ -585,14 +616,10 @@ export function readStandardLineup(input: StandardLineupInput): {
     const on = lineupRow && idList(data.onCourt) ? partition(data.onCourt).onCourt : undefined;
     const description =
       type === 'lineup' && (data.description === 'Lineup set' || data.description === 'Lineup updated') ? data.description : undefined;
-    if (finite(ms) && ms >= latestWitnessMs && (!lineupRow || on)) {
-      latestWitnessMs = ms;
-      candidates.set(id, { at, ms, type: String(type), on, description });
-    }
+    if (finite(ms) && ms >= 0 && (!lineupRow || on)) shapedRows.set(id, { at, ms, type: String(type), on, description });
     return [{ id, at, ms, type: String(type), on, description, lineupRow }];
   });
   const priorRows = previous?.witnessedRows;
-  const retainCandidates = () => retainWitnessedRows(priorRows, candidates);
   const clock = readClock(
     game,
     input.now,
@@ -607,6 +634,8 @@ export function readStandardLineup(input: StandardLineupInput): {
           (finite(data.gameClockMs) && data.gameClockMs > 0)
       )
   );
+  const { candidates, rejected } = witnessCandidates(shapedRows, priorRows, clock?.effectiveClockMs);
+  const retainCandidates = () => retainWitnessedRows(priorRows, candidates);
   const observations = [...(previous?.observations ?? [])];
   const agreed = previous?.agreed;
   const makeEvidence = (nextAgreed = agreed, witnessedRows = priorRows) =>
@@ -674,7 +703,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   let latestPartition: string[] | undefined;
   for (const { id, at, ms, type, on, description, lineupRow } of replay) {
     if (on) latestPartition = on;
-    if (!finite(ms) || ms < lastMs || (clock && ms > clock.effectiveClockMs)) {
+    if (rejected.has(id) || !finite(ms) || ms < lastMs || (clock && ms > clock.effectiveClockMs)) {
       damaged = true;
       continue;
     }
