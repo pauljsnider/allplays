@@ -4639,6 +4639,50 @@ for (const change of ["raw sign-out", "live UID before callback", "URL only"]) {
   });
 }
 
+for (const [kind, action, fail] of [
+  ["Player", "next", false], ["Player", "previous", false],
+  ["Player", "close", false], ["Player", "next", true],
+  ["Team", "close", false], ["Team", "close", true],
+]) {
+  test(`classic ${kind} ${action} ${fail ? "rejection" : "success"} keeps focus in the other editor`, async ({ page }) => {
+    const scenario = createScenario();
+    scenario.classicWrites = { [kind]: ["hold"] };
+    await installMocks(page, scenario, { seedOnce: true, realAccess: true });
+    await page.goto(classicFinalUrl);
+    const player = kind === "Player";
+    const prefix = player ? "stats" : "team-stats";
+    const otherPrefix = player ? "team-stats" : "stats";
+    const suffix = action === "close" ? "" : `-${action === "previous" ? "prev" : "next"}`;
+    await page.locator(`#edit-${prefix}-btn`).click();
+    if (action === "previous") await page.locator("#stats-next-btn").click();
+    await page.locator(`#${prefix}-save${suffix}-btn`).click();
+    const status = page.locator(`#${prefix}-editor-status`);
+    await expect(status).toContainText("Saving");
+    await page.locator(`#edit-${otherPrefix}-btn`).click();
+    const field = page.locator(player ? '[data-team-stat-field="turnovers"]' : '[data-stat-field="pts"]');
+    await field.fill("");
+    await page.keyboard.type("1");
+    await expect(field).toHaveValue("1");
+    await page.evaluate(({ kind, fail }) => window.__GAME_CLASSIC_WRITE_RELEASE__[kind + ":0"](fail), { kind, fail });
+    if (fail) {
+      await expect(status).toHaveText("Error: Synthetic write rejected");
+      await expect(page.locator(`#${prefix}-save-btn`)).toBeEnabled();
+    } else if (suffix) {
+      await expect(status).toHaveText("Saved.");
+      await expect(page.locator("#stats-editor-player-meta")).toContainText(action === "previous" ? "Player 1 of 2" : "Player 2 of 2");
+    } else {
+      await expect(page.locator(`#${prefix}-editor-panel`)).toBeHidden();
+    }
+    await page.keyboard.type("2");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue("12");
+    await page.locator(`#${otherPrefix}-save-btn`).click();
+    await expect(page.locator(`#${otherPrefix}-editor-panel`)).toBeHidden();
+    const store = await readStore(page);
+    expect(player ? store.teamStats.turnovers : store.aggregatedStats.p1.stats.pts).toBe(12);
+  });
+}
+
 for (const width of [390, 1280]) {
   test(`classic keyboard, retry and pending panels at ${width}px`, async ({ page }) => {
     const scenario = createScenario();
@@ -4653,6 +4697,14 @@ for (const width of [390, 1280]) {
     await page.keyboard.press("Enter");
     await expect(page.locator("#stats-dnp-toggle")).toBeFocused();
     await expect(page.locator("#stats-save-prev-btn")).toBeDisabled();
+    for (const [button, position] of [["next", 2], ["prev", 1]]) {
+      const arrow = page.locator(`#stats-${button}-btn`);
+      await arrow.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.locator("#stats-editor-player-meta")).toContainText(`Player ${position} of 2`);
+      await expect(arrow).toBeDisabled();
+      await expect(page.locator("#stats-dnp-toggle")).toBeFocused();
+    }
     await page.locator('[data-stat-field="pts"]').fill("15");
     await page.locator("#stats-save-next-btn").click();
     await expect(page.locator("#stats-editor-status")).toHaveText("Saving stats…");

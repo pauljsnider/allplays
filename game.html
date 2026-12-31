@@ -2243,6 +2243,12 @@ Write the match report now:`, excludePlayingTime);
             }).join('');
         }
 
+        function shouldRestoreClassicEditorFocus(panel, hadEditorFocus) {
+            const active = document.activeElement;
+            // Disabling a focused control can return focus to the page body.
+            return panel.contains(active) || (hadEditorFocus && active === document.body);
+        }
+
         function setupPostGameTeamStatEditor({
             teamId,
             gameId,
@@ -2304,11 +2310,11 @@ Write the match report now:`, excludePlayingTime);
                 fieldsEl.querySelector('input:not(:disabled)')?.focus();
             }
 
-            function closeEditor() {
+            function closeEditor(restoreFocus = true) {
                 if (!isEditorCurrent()) return;
                 panel.classList.add('hidden');
                 status.textContent = '';
-                editBtn.focus();
+                if (restoreFocus) editBtn.focus();
             }
 
             async function saveTeamStats() {
@@ -2324,6 +2330,7 @@ Write the match report now:`, excludePlayingTime);
                 });
 
                 const controls = [saveBtn, cancelBtn, editBtn, ...fieldsEl.querySelectorAll('input')];
+                const hadEditorFocus = panel.contains(document.activeElement);
                 busy = true;
                 controls.forEach((button) => {
                     if (button) button.disabled = true;
@@ -2344,12 +2351,13 @@ Write the match report now:`, excludePlayingTime);
                     status.textContent = `Error: ${error.message}`;
                 } finally {
                     if (isEditorCurrent()) {
+                        const restoreFocus = shouldRestoreClassicEditorFocus(panel, hadEditorFocus);
                         busy = false;
                         controls.forEach((button) => {
                             if (button) button.disabled = false;
                         });
-                        if (saved) closeEditor();
-                        else saveBtn.focus();
+                        if (saved) closeEditor(restoreFocus);
+                        else if (restoreFocus) saveBtn.focus();
                     }
                 }
             }
@@ -2463,11 +2471,11 @@ Write the match report now:`, excludePlayingTime);
                 dnpToggle.focus();
             }
 
-            function closeEditor() {
+            function closeEditor(restoreFocus = true) {
                 if (!isEditorCurrent()) return;
                 panel.classList.add('hidden');
                 status.textContent = '';
-                editBtn.focus();
+                if (restoreFocus) editBtn.focus();
             }
 
             async function saveCurrent(direction = null) {
@@ -2492,6 +2500,7 @@ Write the match report now:`, excludePlayingTime);
 
                 const buttons = [saveBtn, savePrevBtn, saveNextBtn, prevBtn, nextBtn, cancelBtn, editBtn, dnpToggle];
                 const inputs = [...fieldsEl.querySelectorAll('input:not(:disabled)')];
+                const hadEditorFocus = panel.contains(document.activeElement);
                 busy = true;
                 [...buttons, ...inputs].forEach((button) => {
                     if (button) button.disabled = true;
@@ -2521,6 +2530,7 @@ Write the match report now:`, excludePlayingTime);
                     status.textContent = `Error: ${error.message}`;
                 } finally {
                     if (isEditorCurrent()) {
+                        const restoreFocus = shouldRestoreClassicEditorFocus(panel, hadEditorFocus);
                         busy = false;
                         [...buttons, ...inputs].forEach((button) => {
                             if (button) button.disabled = false;
@@ -2529,14 +2539,14 @@ Write the match report now:`, excludePlayingTime);
                             currentIndex = getPostGameEditorNextIndex(currentIndex, direction, players.length);
                             renderEditor();
                             status.textContent = 'Saved.';
-                            dnpToggle.focus();
+                            if (restoreFocus) dnpToggle.focus();
                         } else if (saved) {
-                            closeEditor();
+                            closeEditor(restoreFocus);
                         } else {
                             dnpToggle.checked = payload.didNotPlay;
                             prevBtn.disabled = savePrevBtn.disabled = currentIndex === 0;
                             nextBtn.disabled = saveNextBtn.disabled = currentIndex === players.length - 1;
-                            saveBtn.focus();
+                            if (restoreFocus) saveBtn.focus();
                         }
                     }
                 }
@@ -2549,16 +2559,16 @@ Write the match report now:`, excludePlayingTime);
             addAuthBoundEventListener(editBtn, 'click', openEditor, actionContext);
             addAuthBoundEventListener(cancelBtn, 'click', () => { if (!busy) closeEditor(); }, actionContext);
             [editBtn, saveBtn, cancelBtn, dnpToggle].forEach(button => { button.disabled = false; });
-            addAuthBoundEventListener(prevBtn, 'click', () => {
+            function navigatePlayer(direction, button) {
                 if (!isEditorCurrent() || busy || panel.classList.contains('hidden')) return;
-                currentIndex = getPostGameEditorNextIndex(currentIndex, 'previous', players.length);
+                const hadButtonFocus = document.activeElement === button;
+                currentIndex = getPostGameEditorNextIndex(currentIndex, direction, players.length);
                 renderEditor();
-            }, actionContext);
-            addAuthBoundEventListener(nextBtn, 'click', () => {
-                if (!isEditorCurrent() || busy || panel.classList.contains('hidden')) return;
-                currentIndex = getPostGameEditorNextIndex(currentIndex, 'next', players.length);
-                renderEditor();
-            }, actionContext);
+                if (hadButtonFocus && button.disabled) dnpToggle.focus();
+            }
+
+            addAuthBoundEventListener(prevBtn, 'click', () => navigatePlayer('previous', prevBtn), actionContext);
+            addAuthBoundEventListener(nextBtn, 'click', () => navigatePlayer('next', nextBtn), actionContext);
             addAuthBoundEventListener(dnpToggle, 'change', () => {
                 if (!isEditorCurrent() || busy || panel.classList.contains('hidden')) return;
                 const player = players[currentIndex];
