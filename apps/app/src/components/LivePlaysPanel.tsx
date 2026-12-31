@@ -19,6 +19,11 @@ export function LivePlaysPanel({ view, unavailable, lost, reload, back }: Props)
   return (
     <section className="app-card space-y-3 p-4 [overflow-wrap:anywhere]" aria-labelledby="standard-live-plays">
       <h2 id="standard-live-plays" ref={heading} tabIndex={-1} className="text-lg font-black">Live plays</h2>
+      {/* Keep Back in place when Reload disappears or the evidence changes height. */}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={control} onClick={back}>Back to stats</button>
+        {unavailable || lost ? <button type="button" className={control} onClick={() => { heading.current?.focus({ preventScroll: true }); reload(); }}>Reload</button> : null}
+      </div>
       <div role="status" aria-live="polite">
         {view ? (
           <>
@@ -37,10 +42,6 @@ export function LivePlaysPanel({ view, unavailable, lost, reload, back }: Props)
           </ol> : <p>No plays yet.</p>}
         </div>
       ) : null}
-      <div className="flex flex-wrap gap-2">
-        {unavailable || lost ? <button type="button" className={control} onClick={() => { heading.current?.focus(); reload(); }}>Reload</button> : null}
-        <button type="button" className={control} onClick={back}>Back to stats</button>
-      </div>
     </section>
   );
 }
