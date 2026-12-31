@@ -31,6 +31,13 @@ const possessiveCases = [
     [' (use side door)', false], [' — knock first', false], [' / back door', false],
     [' • please wait', false], [': call on arrival', false], ['… ring twice', false],
     [' use side door', false], [' knock twice', false], [' house use side door', false], [' place KNOCK FIRST', false], [' HOME please wait outside', false],
+    ...['house', 'HOME', 'place'].flatMap(descriptor => [
+        ...['down the lane', 'up the hill', 'across the road', 'opposite the mailbox', 'in the cul-de-sac',
+            'where we met last week', 'we are meeting there', 'where they live', 'just beyond our driveway'
+        ].map(note => [' ' + descriptor + ' ' + note, false]),
+        ...['East', 'at Riverbend', 'on Oak', 'Gym', 'Where Eagles Fly', 'Down River', 'of the Arts'
+        ].map(name => [' ' + descriptor + ' ' + name, true])
+    ]),
     [' house at the end of the road', false], [' HOME AT THE END OF THE ROAD', false],
     [' place by the blue mailbox', false], [' house across from the fountain', false],
     [' home behind our building', false], [' place next to a red barn', false],
@@ -90,7 +97,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=6';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=7';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}

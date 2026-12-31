@@ -10,9 +10,11 @@ export function supportsScheduleForecast(location) {
 function isPossessiveHouseholdLabel(location) {
     const noteSeparator = /^(?![-‐‑'’][\p{L}\p{M}\p{N}])[\p{P}\p{S}]/u;
     const arrivalInstruction = /^(?:please|use|knock|ring|buzz|wait|enter|call|text|meet|come|go|turn|pull|leave|bring|(?:front|back|side|rear)\s+(?:door|entrance|gate))(?=$|\s|[\p{P}\p{S}])/iu;
-    // A relative location with a determiner reads as a note, not a named
-    // destination continuation such as "Place East" or "House at Riverbend".
-    const relativeLocationNote = /^(?:at|by|near|behind|beside|beyond|past|around|on|off|under|inside|outside|across\s+from|next\s+to|in\s+front\s+of)\s+(?:the|a|an|our|your|their|my|his|her|its|this|that)\s+\p{L}/iu;
+    // After an explicit household descriptor, look for a short locator
+    // followed by a determiner, or a personal clause. Require both
+    // parts: "down the lane" is a note but "Down River" is ambiguous.
+    const relativeLocationNote = /^(?:(?:just|right|directly|straight|immediately)\s+)?(?:at|by|near|behind|beside|beyond|past|around|on|off|under|inside|outside|across(?:\s+from)?|next\s+to|in(?:\s+front\s+of)?|down|up|opposite|along|over|above|below|through|between|before|after|towards?|adjacent\s+to)\s+(?:the|a|an|our|your|their|my|his|her|its|this|that)\s+\p{L}/iu;
+    const personalClause = /^(?:(?:where|when|that|which|as|if)\s+)?(?:we|you|they|i|he|she)(?:['’](?:re|ll|ve|d|m|s))?\s+\p{L}/iu;
     for (const { index, 0: possessive } of location.matchAll(/(?:\S['’]s|s['’])(?=$|\s|[\p{P}\p{S}])/giu)) {
         const suffix = location.slice(index + possessive.length).trimStart();
         if (!suffix) return true;
@@ -24,7 +26,10 @@ function isPossessiveHouseholdLabel(location) {
         if (!descriptor) continue;
         const afterDescriptor = suffix.slice(descriptor[0].length);
         const rest = afterDescriptor.trimStart();
-        if (!rest || noteSeparator.test(rest) || (rest !== afterDescriptor && (arrivalInstruction.test(rest) || relativeLocationNote.test(rest)))) return true;
+        if (!rest || noteSeparator.test(rest)) return true;
+        if (rest !== afterDescriptor && (
+            arrivalInstruction.test(rest) || relativeLocationNote.test(rest) || personalClause.test(rest)
+        )) return true;
     }
     return false;
 }
