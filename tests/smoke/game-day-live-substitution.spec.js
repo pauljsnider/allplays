@@ -85,27 +85,33 @@ async function installModuleMocks(page) {
             store.teamContextCalls = store.teamContextCalls || [];
             store.teamContextCalls.push({ teamId, gameId });
             saveStore(store);
-            return clone(store.team);
+            return controls.call('context', [teamId, gameId], clone(store.team));
         }
 
-        export async function getGame() {
-            return clone(loadStore().game);
+        function gameFor(store, gameId) {
+            return store.gamesById ? store.gamesById[gameId] ?? null : store.game;
         }
 
-        export async function getPlayers() {
-            return clone(loadStore().players || []);
+        export async function getGame(teamId, gameId) {
+            return controls.call('detail', [teamId, gameId], clone(gameFor(loadStore(), gameId)));
         }
 
-        export async function getGames() {
-            return [clone(loadStore().game)];
+        export async function getPlayers(teamId) {
+            return controls.call('players', [teamId], clone(loadStore().players || []));
         }
 
-        export async function getConfigs() {
-            return clone(loadStore().configs || []);
+        export async function getGames(teamId) {
+            const store = loadStore();
+            const rows = store.gamesById ? Object.values(store.gamesById).filter(game => Object.hasOwn(game, 'date')) : [store.game];
+            return controls.call('inventory', [teamId], clone(rows));
         }
 
-        export async function getMyRsvp() {
-            return null;
+        export async function getConfigs(teamId) {
+            return controls.call('configs', [teamId], clone(loadStore().configs || []));
+        }
+
+        export async function getMyRsvp(teamId, gameId, uid) {
+            return controls.call('startup-rsvp', [teamId, gameId, uid], null);
         }
 
         export async function getRsvpBreakdownByPlayer(teamId, gameId) {
@@ -125,7 +131,8 @@ async function installModuleMocks(page) {
             if (patch.status === 'completed') await controls.call('complete', [teamId, gameId, clone(patch)]);
             const store = loadStore();
             const clonedPatch = clone(patch);
-            store.game = { ...(store.game || {}), ...clonedPatch };
+            if (store.gamesById) store.gamesById[gameId] = { ...store.gamesById[gameId], ...clonedPatch };
+            else store.game = { ...(store.game || {}), ...clonedPatch };
             store.updateCalls = store.updateCalls || [];
             store.updateCalls.push({ teamId, gameId, patch: clonedPatch });
             saveStore(store);
@@ -143,8 +150,9 @@ async function installModuleMocks(page) {
             return null;
         }
 
-        export function subscribeGame(_teamId, _gameId, callback) {
-            return window.gameDayTest.retain('game', callback, clone(loadStore().game));
+        export function subscribeGame(teamId, gameId, callback) {
+            controls.call('subscribe', [teamId, gameId]);
+            return controls.retain('game', callback, clone(gameFor(loadStore(), gameId)));
         }
 
         export function subscribeLiveEvents(_teamId, _gameId, callback) {
@@ -196,8 +204,7 @@ async function installModuleMocks(page) {
         }
 
         export function getUrlParams() {
-            const raw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.search.slice(1);
-            return Object.fromEntries(new URLSearchParams(raw));
+            return Object.fromEntries([...new URLSearchParams(window.location.search), ...new URLSearchParams(window.location.hash.slice(1))]);
         }
 
         export function formatDate(value) {
@@ -262,12 +269,36 @@ async function installModuleMocks(page) {
             return { path: segments.join('/') };
         }
 
+        export const collectionGroup = (_db, group) => group;
+        export const where = (field, _op, value) => ({ field, value });
+        export const query = (_group, constraint) => constraint;
+        const metadata = { fromCache: false, hasPendingWrites: false };
+        function snapshot(path, data, meta = metadata) {
+            return { id: path.split('/').at(-1), ref: { path }, metadata: meta,
+                exists: () => data != null, data: () => structuredClone(data) };
+        }
+
+        export async function getDocs({ field, value }) {
+            const { sharedByPath = {}, sharedMetadata, sharedDenied } = loadStore();
+            const docs = Object.entries(sharedByPath).filter(([, row]) => row[field] === value)
+                .map(([path, data]) => snapshot(path, data));
+            const result = await window.gameDayTest.call('shared', [field, value], { docs, metadata: sharedMetadata?.[field] || metadata });
+            if (sharedDenied === field) throw new Error('Shared branch denied');
+            return result;
+        }
+
         export async function getDoc(reference) {
             const store = loadStore();
+            const physicalGame = reference.path.match(/^teams[/]([^/]+)[/]games[/]([^/]+)$/);
+            if (physicalGame && store.gamesById) {
+                const result = snapshot(reference.path, store.gamesById[physicalGame[2]], store.exactMetadata);
+                return window.gameDayTest.call('exact', [reference.path], result);
+            }
+            window.gameDayTest.call('note', [reference.path]);
             store.coachesOnlyNoteReadCalls = (store.coachesOnlyNoteReadCalls || 0) + 1;
             saveStore(store);
             if (store.coachesOnlyNoteLoadError) throw new Error('Private note read failed');
-            const note = store.coachesOnlyNote;
+            const note = store.notesByPath ? store.notesByPath[reference.path] : store.coachesOnlyNote;
             return {
                 exists() { return !!note; },
                 data() { return note ? JSON.parse(JSON.stringify(note)) : undefined; },
@@ -282,7 +313,8 @@ async function installModuleMocks(page) {
                 ...payload,
                 updatedAt: new Date().toISOString()
             };
-            store.coachesOnlyNote = saved;
+            if (store.notesByPath) store.notesByPath[reference.path] = saved;
+            else store.coachesOnlyNote = saved;
             store.coachesOnlyNoteWriteCalls = store.coachesOnlyNoteWriteCalls || [];
             store.coachesOnlyNoteWriteCalls.push({ path: reference.path, payload: saved });
             saveStore(store);
@@ -948,4 +980,208 @@ test('refreshes clean Wrap-Up fields, retains a refused draft, and does not reop
     await page.goBack();
     await expect(panel).toBeVisible();
     await expect(notes).toHaveValue('old');
+});
+
+const recoveryUrl = '/game-day.html?teamId=team-1&gameId=linked';
+const linkedPath = 'teams/team-1/games/linked';
+const linkedNote = linkedPath + '/coachNotes/main';
+const sharePath = 'leagues/fixture/sharedGames/projected';
+const sharedNote = sharePath + '/teamCoachNotes/team-1';
+
+function recoveryScenario({ nullDate = false, alone = false, mirror = false } = {}) {
+    const fixture = createScenario();
+    Object.assign(fixture.team, {
+        isDelegatedTeamContext: true, delegatedAccess: { full: true, classicStatsManager: true },
+        streamAccessMode: 'confirmed_members'
+    });
+    fixture.gamesById = {
+        linked: { id: 'linked', opponent: 'Linked opponent', status: 'scheduled',
+            gamePlan: { formationId: 'soccer-9v9', numPeriods: 2, lineups: {} },
+            ...(nullDate ? { date: null } : { id: 'stored-game', teamId: 'stored-team',
+                sharedGamePath: sharePath, _sharedGamePath: sharePath }),
+            ...(mirror ? { sharedGameId: 'projected' } : {}) },
+        ...(!alone ? { dated: { id: 'dated', date: '2040-01-01T00:00:00Z', opponent: 'Dated opponent',
+            status: 'scheduled', gamePlan: { formationId: 'soccer-9v9', numPeriods: 2, lineups: {} } } } : {})
+    };
+    fixture.notesByPath = { [linkedNote]: { text: 'Linked note' }, [sharedNote]: { text: 'Unrelated shared note' } };
+    return fixture;
+}
+
+async function startRecovery(page, baseURL, scenario, { holds = [], url = recoveryUrl } = {}) {
+    await page.route('**/recovery-fixture', route => route.fulfill({ contentType: 'text/html', body: '<title>Game Day fixture</title>' }), { times: 1 });
+    await page.goto(new URL('/recovery-fixture', baseURL).href);
+    await page.evaluate(([key, scenario, holds]) => {
+        localStorage.setItem(key, JSON.stringify(scenario));
+        sessionStorage.setItem(key + ':controls', JSON.stringify({ holds, timerDelays: [10000] }));
+    }, [STORE_KEY, scenario, holds]);
+    await page.goto(new URL(url, baseURL).href, { waitUntil: 'domcontentloaded' });
+}
+
+const entryCalls = (page, kind) => page.evaluate(kind =>
+    window.gameDayTest.calls.filter(call => call.kind === kind).map(call => call.args), kind);
+
+for (const width of [390, 1280]) {
+    test.describe(`undated direct Game Day entry at ${width}px`, () => {
+        test.use({ viewport: { width, height: 820 }, hasTouch: width === 390 });
+
+        for (const nullDate of [false, true]) {
+            const alone = (width === 390) === nullDate;
+            test(`opens, drafts and reloads the linked ${nullDate ? 'null' : 'omitted'} date ${alone ? 'alone' : 'beside a dated game'}`, async ({ page, baseURL }) => {
+                const errors = [];
+                page.on('pageerror', error => errors.push(error.message));
+                const fixture = recoveryScenario({ nullDate, alone });
+                await startRecovery(page, baseURL, fixture);
+                const picker = page.locator('#formation-picker');
+                const input = page.locator('#coaches-only-note-input');
+                await expect(page.locator('#subbanner-title')).toHaveText('vs. Linked opponent');
+                await expect(page.locator('#subbanner-date')).toBeEmpty();
+                await expect(page.locator('#gi-opponent')).toHaveText('vs. Linked opponent');
+                await expect(page.locator('#gi-date')).toBeEmpty();
+                await expect(page).toHaveURL(new URL(recoveryUrl, baseURL).href);
+                await expect(input).toHaveValue('Linked note');
+                expect(await entryCalls(page, 'note')).toEqual([[linkedNote]]);
+                expect(await entryCalls(page, 'exact')).toEqual(nullDate ? [] : [[linkedPath]]);
+                expect(await entryCalls(page, 'detail')).toEqual(nullDate ? [['team-1', 'linked']] : []);
+                expect(await entryCalls(page, 'startup-rsvp')).toEqual([['team-1', 'linked', 'coach-1']]);
+                expect(await entryCalls(page, 'read')).toEqual([['team-1', 'linked']]);
+                expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'linked']]);
+                if (!nullDate) {
+                    await page.evaluate(key => window.gameDayTest.emit('game', 0, JSON.parse(localStorage.getItem(key)).gamesById.linked), STORE_KEY);
+                    await input.fill('Updated linked note');
+                    await page.getByRole('button', { name: 'Save private note' }).click();
+                    await expect(page.locator('#coaches-only-note-status')).toHaveText('Private note saved.');
+                    expect((await getStore(page)).coachesOnlyNoteWriteCalls.map(call => call.path)).toEqual([linkedNote]);
+                }
+                await picker.selectOption('basketball-5v5');
+                const save = page.getByRole('button', { name: 'Save Draft', exact: true });
+                await save.focus();
+                await page.keyboard.press('Enter');
+                await expect(page.getByRole('button', { name: 'Saved!' })).toBeVisible();
+                const persisted = await getStore(page);
+                expect(persisted.updateCalls.map(call => call.gameId)).toEqual(['linked']);
+                expect(persisted.gamesById.linked.gamePlan.formationId).toBe('basketball-5v5');
+                expect(Object.hasOwn(persisted.gamesById.linked, 'date')).toBe(nullDate);
+                if (nullDate) expect(persisted.gamesById.linked.date).toBeNull();
+                expect(persisted.gamesById.dated).toEqual(fixture.gamesById.dated);
+                await page.reload({ waitUntil: 'domcontentloaded' });
+                await expect(page.locator('#subbanner-title')).toHaveText('vs. Linked opponent');
+                await expect(picker).toHaveValue('basketball-5v5');
+                await expect(input).toHaveValue(nullDate ? 'Linked note' : 'Updated linked note');
+                expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'linked']]);
+                expect(errors).toEqual([]);
+            });
+        }
+    });
+}
+
+for (const branch of ['homeTeamId', 'awayTeamId']) {
+    for (const evidence of ['complete', 'denied', 'pending', 'cached']) {
+        test(`recovery uses ${evidence} shared evidence for the ${branch} mirror`, async ({ page, baseURL }) => {
+            const fixture = recoveryScenario({ mirror: true });
+            fixture.sharedByPath = { [sharePath]: { [branch]: 'team-1', status: 'scheduled' } };
+            if (evidence === 'denied') fixture.sharedDenied = branch;
+            if (['pending', 'cached'].includes(evidence)) {
+                fixture.sharedMetadata = { [branch]: { fromCache: evidence === 'cached', hasPendingWrites: evidence === 'pending' } };
+            }
+            // This fixture represents an initially partial Classic list.
+            await startRecovery(page, baseURL, fixture, { url: '/game-day.html?teamId=team-1&gameId=dated#gameId=linked' });
+            if (evidence === 'complete') {
+                await expect(page.locator('#subbanner-title')).toHaveText('vs. Dated opponent');
+                await expect(page).toHaveURL(new URL('/game-day.html?teamId=team-1&gameId=dated', baseURL).href);
+                expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'dated']]);
+                expect(await entryCalls(page, 'startup-rsvp')).toEqual([['team-1', 'dated', 'coach-1']]);
+            } else {
+                await expect(page.getByText('Failed to load game data: Could not load selected game.')).toBeVisible();
+                await expect(page).toHaveURL(/gameId=dated#gameId=linked$/);
+                expect(await entryCalls(page, 'subscribe')).toEqual([]);
+                expect(await entryCalls(page, 'detail')).toEqual([]);
+            }
+            expect(await entryCalls(page, 'shared')).toEqual([['homeTeamId', 'team-1'], ['awayTeamId', 'team-1']]);
+            const writes = (await getStore(page)).updateCalls;
+            if (evidence === 'complete') expect(writes.every(write => write.gameId === 'dated' && !write.patch.gamePlan)).toBe(true);
+            else expect(writes).toEqual([]);
+        });
+    }
+}
+
+for (const stage of ['inventory', 'exact', 'shared', 'detail', 'startup-rsvp']) {
+    for (const reject of [false, true]) {
+        test(`permanently retires a held ${stage} ${reject ? 'failure' : 'success'} after an observed away-and-back switch`, async ({ page, baseURL }) => {
+            const fixture = recoveryScenario({ mirror: stage === 'shared' });
+            if (stage === 'detail') fixture.gamesById.linked.status = 'cancelled';
+            await startRecovery(page, baseURL, fixture, { holds: [[stage, 'older']] });
+            await expect.poll(() => page.evaluate(() => window.gameDayTest.calls.some(call => call.hold === 'older'))).toBe(true);
+            await expect(page.getByText('Loading Game Day…')).toBeVisible();
+            const before = await page.evaluate(() => window.gameDayTest.calls.length);
+            await page.evaluate(({ raw, reject }) => {
+                const controls = window.gameDayTest;
+                if (raw) {
+                    const original = controls.auth.currentUser;
+                    controls.auth.currentUser = { uid: 'different' };
+                    controls.emit('raw', 0, controls.auth.currentUser);
+                    controls.auth.currentUser = original;
+                    controls.emit('raw', 0, original);
+                } else {
+                    location.hash = 'gameId=dated';
+                    history.replaceState({}, '', location.pathname + location.search);
+                }
+                controls.release('older', reject ? 'late failure' : undefined);
+            }, { raw: ['exact', 'startup-rsvp'].includes(stage), reject });
+            expect(await page.evaluate(() => ({ calls: window.gameDayTest.calls.length, timers: window.gameDayTest.timers.size,
+                disposed: window.gameDayTest.listeners.get('raw')[0].disposals }))).toEqual({ calls: before, timers: 0, disposed: 1 });
+            await expect(page).toHaveURL(new URL(recoveryUrl, baseURL).href);
+            await expect(page.getByText('Loading Game Day…')).toBeVisible();
+            expect((await getStore(page)).updateCalls).toEqual([]);
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            const winner = stage === 'detail' ? 'dated' : 'linked';
+            await expect(page.locator('#subbanner-title')).toHaveText(winner === 'linked' ? 'vs. Linked opponent' : 'vs. Dated opponent');
+            expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', winner]]);
+        });
+    }
+}
+
+test('distinguishes a deleted linked game from an incomplete read and a genuinely empty team', async ({ page, baseURL }) => {
+    const fixture = recoveryScenario({ alone: true });
+    delete fixture.gamesById.linked;
+    await startRecovery(page, baseURL, fixture);
+    await expect(page.getByText('Could not load selected game.', { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(new URL(recoveryUrl, baseURL).href);
+    const back = page.getByRole('link', { name: '← Back to Dashboard' });
+    await page.keyboard.press('Tab');
+    await expect(back).toBeFocused();
+    expect(await entryCalls(page, 'subscribe')).toEqual([]);
+    await page.goto(buildUrl(baseURL, '/game-day.html?teamId=team-1'));
+    await expect(page.getByText(/No games found for this team/)).toBeVisible();
+    expect(await entryCalls(page, 'exact')).toEqual([]);
+
+    await startRecovery(page, baseURL, { ...recoveryScenario(), exactMetadata: { fromCache: true, hasPendingWrites: false } });
+    await expect(page.getByText('Failed to load game data: Could not load selected game.')).toBeVisible();
+    await expect(page).toHaveURL(new URL(recoveryUrl, baseURL).href);
+    expect(await entryCalls(page, 'subscribe')).toEqual([]);
+});
+
+test('does not add reads for a dated hit or broaden exact recovery to a non-manager', async ({ page, baseURL }) => {
+    const fixture = recoveryScenario();
+    await startRecovery(page, baseURL, fixture, { url: '/game-day.html?teamId=team-1&gameId=dated' });
+    await expect(page.locator('#subbanner-title')).toHaveText('vs. Dated opponent');
+    expect(await entryCalls(page, 'exact')).toEqual([]);
+    expect(await entryCalls(page, 'shared')).toEqual([]);
+
+    fixture.team.delegatedAccess = { full: true, classicStatsManager: false };
+    await startRecovery(page, baseURL, fixture);
+    await expect(page.locator('#subbanner-title')).toHaveText('vs. Dated opponent');
+    expect(await entryCalls(page, 'exact')).toEqual([]);
+    expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'dated']]);
+});
+
+test('hands a recovered Diamond game to its own tracker without enabling Classic writes', async ({ page, baseURL }) => {
+    const fixture = recoveryScenario();
+    fixture.gamesById.linked.trackingEngine = 'diamond-v2';
+    await startRecovery(page, baseURL, fixture, { url: '/game-day.html#teamId=team-1&gameId=linked' });
+    await expect(page.getByRole('heading', { name: 'vs Linked opponent' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Open scorekeeper' })).toHaveAttribute('href', /team-1.*linked|linked.*team-1/);
+    await expect(page.getByRole('button', { name: 'Save Draft' })).toBeHidden();
+    await expect(page).toHaveURL(new URL(recoveryUrl, baseURL).href);
+    expect(await entryCalls(page, 'note')).toEqual([]);
+    expect((await getStore(page)).updateCalls).toEqual([]);
 });

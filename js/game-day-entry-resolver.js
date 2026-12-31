@@ -1,3 +1,4 @@
+import { isOrdinaryGameRequest } from './game-day-requested-game.js?v=1';
 import { pickBestGameId } from './game-day-entry.js?v=1';
 import { isTeamActive } from './team-visibility.js?v=2';
 import { decodeSharedGameSyntheticId, mergeGamesForTeam } from './shared-games.js?v=2';
@@ -145,8 +146,9 @@ export async function resolveGameDayEntry({ teamId, requestedGameId, now = new D
         }
         if (initial && !isTeamActive(initial)) return outcome('team-missing');
         const manager = initial?.delegatedAccess.full === true;
+        const recover = manager && isOrdinaryGameRequest(teamId, requestedGameId);
         stage = manager ? 'manager' : 'candidates';
-        const inventory = manager ? await reads.managerGames(teamId) : checkedCandidates(await reads.candidates(teamId));
+        const inventory = manager ? await reads.managerGames(teamId, ...(recover ? [requestedGameId] : [])) : checkedCandidates(await reads.candidates(teamId));
         stage = 'inventory';
         requireValid(Array.isArray(inventory));
         const ordinary = Array.from(inventory).filter(row => {
@@ -154,7 +156,7 @@ export async function resolveGameDayEntry({ teamId, requestedGameId, now = new D
             requireValid(segment(row.id) && !sharedId(row.id) && (!manager || row.teamId === teamId));
             return eligible;
         }).map(selectionRow);
-        const shared = teamWide(initial?.delegatedAccess) ? await reads.sharedGames(teamId) : [];
+        const shared = teamWide(initial?.delegatedAccess) ? await reads.sharedGames(teamId, ...(recover ? [inventory] : [])) : [];
         requireValid(Array.isArray(shared));
         const winner = await choose(teamId, ordinary, shared, requestedGameId, clock);
         const sharedWinner = winner?.target.kind === 'shared';
