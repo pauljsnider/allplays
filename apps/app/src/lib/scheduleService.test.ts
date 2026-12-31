@@ -8462,6 +8462,30 @@ describe('team schedule game windowing (#2034)', () => {
     });
   });
 
+  it('C1-9 keeps ordinary exact and nearby display matches across schedule entry points', async () => {
+    const teamId = 'team-1', date = new Date('2026-06-24T18:00:00Z');
+    const practice = { id: 'practice', type: 'practice', date };
+    const sibling = { id: 'near', eventId: 'practice__2026-06-23', date, homePacketContent: { blocks: [{ duration: 5 }] } };
+    const exact = { ...sibling, id: 'exact', eventId: 'practice', homePacketContent: { blocks: [{ duration: 8 }] } };
+    vi.mocked(getGames).mockResolvedValue([practice]);
+    vi.mocked(getGame).mockResolvedValue(practice);
+    const options = { teamId, hydrateDetails: false, expandStaffPlayers: false };
+    for (const published of [false, true]) {
+      vi.mocked(getPracticeSessions).mockResolvedValue((published ? [exact, sibling] : [sibling]));
+      vi.mocked(getPracticeSessionByEvent).mockResolvedValue(published ? exact : null);
+      const list = await loadParentSchedule(parentUser, options);
+      const player = await loadParentPlayerSchedule(parentUser, { ...options, playerId: 'p1' });
+      const overview = await loadTeamOverviewSchedule(teamId, teamId, parentUser);
+      const detail = await loadParentScheduleEventDetail(parentUser, { ...options, eventId: 'practice' });
+      for (const rows of [list.events, player.events, overview]) {
+        expect(rows.find(row => row.id === 'practice')).toMatchObject({
+          practiceSessionId: published ? 'exact' : 'near', practiceHomePacketSummary: published ? '1 drill · 8 min' : '1 drill · 5 min'
+        });
+      }
+      expect(detail.events[0].practiceSessionId).toBe(published ? 'exact' : null);
+    }
+  });
+
   it('keeps recurring practice masters available during windowed schedule loads', async () => {
     vi.mocked(getGames).mockResolvedValue([
       {
@@ -10116,6 +10140,15 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
     capacitorCoreMock.isNativePlatform.mockReturnValue(false);
     expect(getPracticePacketCompletions).not.toHaveBeenCalled();
     expect(saveProfileDocument).not.toHaveBeenCalled();
+  });
+
+  it('C1-9 preserves the scoped link intersection with duplicates and unrelated teams', async () => {
+    const other = { teamId: 'other', playerId: 'a' };
+    for (const parentOf of [[other], [other, grant.parentOf[1], grant.parentOf[1]], [grant.parentOf[0], other]]) {
+      docs.set('users/u', { ...grant, parentOf });
+      const result = await load([event(), event('b')], event('a', { childId: null }));
+      expect(result.children.map(child => child.id)).toEqual([...new Set(parentOf.filter(link => link.teamId === 't').map(link => link.playerId))]);
+    }
   });
 
   it('filters before deduplication and isolates failed statuses from confirmed absence', async () => {

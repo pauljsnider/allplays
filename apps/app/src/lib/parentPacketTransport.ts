@@ -36,7 +36,7 @@ function validFields(fields: unknown): fields is Record<string, FirestoreValue> 
   return record(fields) && !Object.hasOwnProperty.call(fields, '__proto__') && Object.values(fields).every(validValue);
 }
 
-function isFirestoreTimestamp(value: unknown) {
+export function isFirestoreTimestamp(value: unknown) {
   if (typeof value !== 'string') return false;
   // Firestore responses use UTC RFC 3339 with up to nanosecond precision.
   const match = /^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]{1,9})?Z$/.exec(value);
@@ -359,7 +359,7 @@ function envelope(value: unknown, ...keys: string[]): asserts value is Record<st
 
 // validFields checks single-kind values recursively. Keep wire-only kinds opaque;
 // never turn links into reads or round a timestamp through milliseconds.
-function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
+export function decodeInventory(fields: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, decodeValue(value)]));
 }
 
@@ -505,6 +505,33 @@ async function inventoryPass(op: PacketOperation, { teamId, childIds }: Inventor
   return { team, players, games, sessions, home, away };
 }
 
+function retryPacketRead(error: unknown) {
+  if (!isNativeRuntime() || !(error instanceof SdkReadFailure)) return false;
+  const code = String((error.cause as { code?: unknown })?.code);
+  return !/(^|\/)(permission-denied|unauthenticated|invalid-argument)$/i.test(code) && isRetryableReadTransportError(error.cause);
+}
+
+// Unlike completion reads, both profile checks belong to the caller's single inventory lifetime.
+export async function readPacketProfile(op: PacketOperation, rest = false) {
+  const { uid, sdk } = op.original;
+  evidence(db.validPacketId(uid));
+  const source = { kind: 'document', path: 'users/' + uid } as const;
+  function profile([row]: InventoryRow[], route: 'auto' | 'rest') {
+    op.check(route === 'auto');
+    evidence(row.path === source.path && row.id === uid && plain(row.data));
+    return { data: row.data, route };
+  }
+  if (sdk && !rest) {
+    try {
+      return profile(await sdkSource(op, '', source), 'auto');
+    } catch (error) {
+      op.check(true);
+      if (!retryPacketRead(error)) throw error;
+    }
+  }
+  return profile(await restReader(op, '', collector(''))(source), 'rest');
+}
+
 /** Internal only. A complete read is neither an eligibility decision nor a transactional snapshot. */
 export async function readPacketInventory(original: PacketSession, caller: Caller, route: 'sdk' | 'rest' | 'auto', input: InventoryScope) {
   let scope: InventoryScope;
@@ -528,9 +555,7 @@ export async function readPacketInventory(original: PacketSession, caller: Calle
       return await inventoryPass(op, scope, true);
     } catch (error) {
       op.check(true);
-      if (route !== 'auto' || !isNativeRuntime() || !(error instanceof SdkReadFailure)) throw error;
-      const code = String((error.cause as { code?: unknown })?.code);
-      if (/(^|\/)(permission-denied|unauthenticated|invalid-argument)$/i.test(code) || !isRetryableReadTransportError(error.cause)) throw error;
+      if (route !== 'auto' || !retryPacketRead(error)) throw error;
       return inventoryPass(op, scope, false);
     }
   });
