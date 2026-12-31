@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { buildConfiguredStatFields, formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns } from '../../js/game-report-stats.js';
+import { describe, expect, it, vi } from 'vitest';
+import { buildConfiguredStatFields, formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns, selectClassicReportCatalog, discoverRecordedReportTeamFields } from '../../js/game-report-stats.js';
 
 describe('game report stat helpers', () => {
   it('keeps soccer config labels even when no aggregated stats docs exist', () => {
@@ -166,5 +166,98 @@ describe('game report stat helpers', () => {
   it('omits invalid event timestamps instead of rendering Invalid Date', () => {
     expect(formatGameReportEventTimestamp({ seconds: undefined })).toBe('');
     expect(formatGameReportEventTimestamp('not-a-date')).toBe('');
+  });
+});
+
+describe('classic Final snapshot selection', () => {
+  const game = { statTrackerConfigId: ' target ' };
+  const team = { sport: 'Basketball' };
+  const rawDefinitions = [
+    { id: 'turnovers', label: 'Old', scope: 'team' },
+    { id: 'turnovers', label: 'Lost', scope: 'team' }
+  ];
+  const target = { name: 'Tie', columns: ['PTS'], baseType: 'Basketball', statDefinitions: rawDefinitions };
+  const peer = { name: 'Tie', id: 'target', columns: ['REB'] };
+  const makeDocs = rows => rows.map(([id, data]) => ({ id, data: vi.fn(() => data) }));
+  const select = (rows, reportGame = game) => {
+    const docs = makeDocs(rows);
+    const selection = selectClassicReportCatalog(docs, reportGame, team);
+    docs.forEach(doc => expect(doc.data).toHaveBeenCalledTimes(1));
+    return selection;
+  };
+
+  it('preserves ordered legacy opponent choice without losing the exact row or its raw definitions', () => {
+    const first = ['a', peer], second = ['target', target];
+    const earlierPeer = select([first, second]);
+    expect(earlierPeer).toMatchObject({
+      config: { id: 'target', columns: ['PTS'] },
+      opponentConfig: { columns: ['REB'] },
+      compatible: false
+    });
+    expect(earlierPeer.rawDefinitions).toBe(rawDefinitions);
+    expect(earlierPeer.config.statDefinitions.filter(({ id }) => id === 'turnovers'))
+      .toEqual([expect.objectContaining({ label: 'Lost' })]);
+    expect(select([second, first])).toMatchObject({
+      config: { columns: ['PTS'] }, opponentConfig: { columns: ['PTS'] }, compatible: true
+    });
+    for (const rows of [[first], [[' target ', target]], []]) {
+      expect(select(rows)).toMatchObject({ config: null, compatible: false, rawDefinitions: [] });
+    }
+  });
+
+  it.each([
+    [{}, true], [{ id: 'target' }, true], [{ id: null }, false], [{ id: ' target ' }, false],
+    [{ id: 'wrong' }, false], [{ id: '' }, false]
+  ])('checks the embedded ID independently of legacy selection (%j)', (embedded, compatible) => {
+    const { config, opponentConfig, rawDefinitions, compatible: result } = select([
+      ['target', { name: 'Tie', columns: ['PTS'], ...embedded }]
+    ]);
+    expect(config).toMatchObject({ id: 'target', columns: ['PTS'] });
+    expect(opponentConfig.columns).toEqual(['PTS']);
+    expect(rawDefinitions).toEqual([]);
+    expect(result).toBe(compatible);
+  });
+
+  it('isolates a malformed neighbor from the selected row and refuses a malformed selected row', () => {
+    const malformed = { columns: ['REB'], statDefinitions: [null] };
+    expect(select([['neighbor', malformed], ['target', target]])).toMatchObject({
+      config: { columns: ['PTS'] }, opponentConfig: null, compatible: false
+    });
+    expect(select([['target', malformed]])).toMatchObject({
+      config: null, opponentConfig: null, compatible: false
+    });
+    expect(select([['neighbor', malformed]], {})).toMatchObject({
+      config: null, opponentConfig: null, compatible: false
+    });
+  });
+
+  it('keeps unassigned sport, sole-row, and empty policy, and preserves assigned empty columns', () => {
+    const hockey = ['hockey', { baseType: 'Hockey', columns: ['GOALS'] }];
+    const basketball = ['basketball', target];
+    const empty = ['empty', { ...target, columns: [] }];
+    expect(select([hockey, basketball], { sport: 'Hockey' }).config.id).toBe('hockey');
+    expect(select([hockey, basketball], { statTrackerConfigId: ' ' }).config.id).toBe('basketball');
+    expect(select([hockey, basketball], { sport: ' ' }).config).toBeNull();
+    expect(select([hockey], {}).config.id).toBe('hockey');
+    for (const rows of [[empty], [hockey, empty], []]) {
+      expect(select(rows, {})).toMatchObject({ config: null, compatible: true });
+    }
+    expect(select([basketball, empty], { statTrackerConfigId: 'empty' })).toMatchObject({
+      config: { id: 'empty', columns: [] }, compatible: true
+    });
+  });
+
+  it('discovers distinct own recorded team keys and keeps zero without editing normalization', () => {
+    const stats = Object.assign(Object.create({ inherited: 4 }), {
+      qa__touch: 0, qa_touch: 19, qatouch: 2, absent: null, missing: undefined, blank: '  '
+    });
+    const fields = [
+      { fieldName: 'qa__touch', label: 'QA__TOUCH' },
+      { fieldName: 'qa_touch', label: 'QA_TOUCH' },
+      { fieldName: 'qatouch', label: 'QATOUCH' }
+    ];
+    expect(discoverRecordedReportTeamFields(stats)).toEqual(fields);
+    delete stats.qatouch;
+    expect(discoverRecordedReportTeamFields(stats)).toEqual(fields.slice(0, 2));
   });
 });

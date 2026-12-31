@@ -94,7 +94,10 @@ describe('post-game stat editor helpers', () => {
             { fieldName: 'coacheffort', label: 'Coach Effort' },
             { fieldName: 'fouls', label: 'FOULS' }
         ]));
-        expect(gameHtml).toContain(`import { resolveLiveStatConfig } from './js/live-game-state.js?v=${releaseVersion('js/live-game-state.js')}';`);
+        const reportModule = readFileSync(new URL('../../js/game-report-stats.js', import.meta.url), 'utf8');
+        expect(gameHtml).toMatch(/selectClassicReportCatalog, discoverRecordedReportTeamFields } from '.\/js\/game-report-stats\.js\?v=\d+';/);
+        expect(gameHtml).toContain('selectClassicReportCatalog(snapshot.docs, game, resolvedTeam)');
+        expect(reportModule).toContain(`import { resolveLiveStatConfig } from './live-game-state.js?v=${releaseVersion('js/live-game-state.js')}';`);
     });
 
     it('builds an absolute stat payload and zeroes the row when a player did not play', () => {
