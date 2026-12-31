@@ -382,6 +382,36 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
         } finally { release.resolve(); await drained.promise; }
         expect(wire.length).toBe(start + 1);
     }, 20_000);
+    it('restarts an empty native SDK status on retryable count failure only', async () => {
+        await login('parent', true);
+        const start = wire.length;
+        for (const code of ['unavailable', 'deadline-exceeded']) {
+            const countCalls = binding.sdkCount.mock.calls.length;
+            binding.sdkCount.mockRejectedValueOnce(Object.assign(Error('count transport failed'), { code }));
+            expect(await status('auto', 'none')).toEqual({ kind: 'owned', rows: [] });
+            expect(binding.sdkCount.mock.calls).toHaveLength(countCalls + 1);
+        }
+        const exact = {
+            path: '/' + session + ':runQuery', params: [], method: 'POST',
+            query: { structuredQuery: {
+                from: [{ collectionId: 'packetCompletions' }],
+                where: { fieldFilter: {
+                    field: { fieldPath: '__name__' }, op: 'EQUAL',
+                    value: { referenceValue: 'projects/demo-allplays/databases/(default)/documents/' + completions + '/' + uid('parent') + '__none' }
+                } }
+            } }
+        };
+        expect(wire.slice(start)).toEqual([exact, exact]);
+
+        // Neither a denied count nor a transport failure after accepting a row can restart.
+        for (const [code, child] of [['permission-denied', 'none'], ['unavailable', 'a']]) {
+            binding.sdkCount.mockRejectedValueOnce(Object.assign(Error('count failed'), { code }));
+            await expect(status('auto', child)).rejects.toThrow(unavailable);
+        }
+        expect(wire.slice(start)).toEqual([exact, exact]);
+        expect((await status('auto', 'a')).rows).toHaveLength(1);
+    });
+
     it('rejects wrong queries, pending metadata and count disagreement in either direction without restarting', async () => {
         await login('parent', true);
         const start = wire.length;

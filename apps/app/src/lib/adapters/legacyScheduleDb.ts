@@ -168,7 +168,7 @@ export async function readCheckedPracticeQuery(path: string, match: { eventId: s
     // Snapshot metadata alone does not reveal a pending delete that removes a row.
     // Compare with the same server query, without waiting for unrelated writes.
     const count = await step<import('firebase/firestore').AggregateQuerySnapshot<{ count: import('firebase/firestore').AggregateField<number> }>>(
-        () => getCountFromServer(source), true);
+        () => getCountFromServer(source).catch(rejectedPracticeRead), true);
     const size = count.data().count;
     if (count.query.firestore !== db || !queryEqual(count.query, source) || !Number.isSafeInteger(size) || size !== rows.length) {
         throw Error('Unverified practice count');
