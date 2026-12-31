@@ -9664,6 +9664,70 @@ describe('cancelScheduledGameForApp', () => {
     expect(vi.mocked(postSharedGameCancellationNotification)).not.toHaveBeenCalled();
   });
 
+  it('does not notify either team when the source SDK write is denied', async () => {
+    vi.mocked(updateGame).mockRejectedValueOnce(new Error('Source write denied'));
+    await expect(cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user))
+      .rejects.toThrow('Source write denied');
+    expect(postChatMessage).not.toHaveBeenCalled();
+    expect(postSharedGameCancellationNotification).not.toHaveBeenCalled();
+  });
+
+  it('returns a chat warning separately from the completed source write', async () => {
+    vi.mocked(updateGame).mockResolvedValueOnce(undefined);
+    vi.mocked(postChatMessage).mockRejectedValueOnce(new Error('Chat unavailable'));
+    await expect(cancelScheduledGameForApp(event, user)).resolves.toEqual({ cancelled: true, notificationError: 'Chat unavailable' });
+    expect(updateGame).toHaveBeenCalledExactlyOnceWith('team-1', 'game-1', {
+      status: 'cancelled', liveStatus: 'cancelled', cancelledAt: expect.any(Date), cancelledBy: user.uid
+    });
+  });
+
+  it.each(['neither', 'source', 'peer'] as const)('checks source and peer REST cancellation separately (%s denied)', async (denied) => {
+    capacitorCoreMock.isNativePlatform.mockReturnValue(true);
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+    vi.mocked(updateGame).mockRejectedValueOnce(new Error('SDK unavailable'));
+    vi.mocked(postChatMessage).mockResolvedValueOnce(undefined as never);
+    vi.mocked(postSharedGameCancellationNotification).mockResolvedValueOnce(undefined as never);
+    const source = '/teams/team-1/games/game-1';
+    const peer = '/teams/team-2/games/game-2';
+    const links = { sharedScheduleId: { stringValue: 'pair' }, sharedScheduleOpponentTeamId: { stringValue: 'team-2' }, sharedScheduleOpponentGameId: { stringValue: 'game-2' } };
+    const writes = new Map<string, Record<string, unknown>>();
+    const calls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string, init: RequestInit) => {
+      const url = new URL(input);
+      const path = url.pathname.split('/documents')[1];
+      expect([source, peer]).toContain(path);
+      const method = init.method ?? 'GET';
+      calls.push(`${method} ${path}`);
+      if (method === 'GET') {
+        return new Response(JSON.stringify({ name: url.pathname, fields: path === source ? links : {} }));
+      }
+      expect(method).toBe('PATCH');
+      const fields = JSON.parse(String(init.body)).fields;
+      expect(fields).toEqual({
+        status: { stringValue: 'cancelled' }, liveStatus: { stringValue: 'cancelled' },
+        cancelledAt: { timestampValue: expect.any(String) }, cancelledBy: { stringValue: user.uid }
+      });
+      expect(url.searchParams.getAll('updateMask.fieldPaths').sort()).toEqual(Object.keys(fields).sort());
+      if ((denied === 'source' && path === source) || (denied === 'peer' && path === peer)) {
+        return new Response(JSON.stringify({ error: { message: 'Rules denied write' } }), { status: 403 });
+      }
+      writes.set(path, fields);
+      return new Response('{}');
+    }));
+    try {
+      const cancellation = cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user);
+      if (denied === 'source') await expect(cancellation).rejects.toThrow('Rules denied write');
+      else await expect(cancellation).resolves.toEqual({ cancelled: true, notificationError: null });
+      expect(calls).toEqual([`GET ${source}`, `PATCH ${source}`, ...(denied === 'source' ? [] : [`GET ${peer}`, `PATCH ${peer}`])]);
+      expect(writes.has(source)).toBe(denied !== 'source');
+      expect(writes.has(peer)).toBe(denied === 'neither');
+      expect(postChatMessage).toHaveBeenCalledTimes(denied === 'source' ? 0 : 1);
+      expect(postSharedGameCancellationNotification).toHaveBeenCalledTimes(denied === 'source' ? 0 : 1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('requests a counterpart notice for reciprocal shared-game metadata', async () => {
     await cancelScheduledGameForApp({ ...event, sharedScheduleOpponentTeamId: 'team-2' }, user);
 
