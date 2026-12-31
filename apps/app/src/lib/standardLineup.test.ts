@@ -495,6 +495,92 @@ describe('Classic playing-time evidence across reads', () => {
     }
   });
 
+  const batchChoices = [['q'], ['p'], [], ['p', 'q']];
+  const batchModes = [
+    'together',
+    'document first',
+    'history first',
+    'refresh before history',
+    'refresh after history',
+    'opening history first',
+    'missing during refresh',
+    'missing in complete history'
+  ] as const;
+
+  it.each(batchModes)('matches ordered replay for batched substitutions (%s)', (mode) => {
+    const initial = ['p', 'q'];
+    const unknown = { p: { status: 'unknown' }, q: { status: 'unknown' } };
+    for (let count = 1; count <= batchChoices.length; count++) {
+      const choices = batchChoices.slice(0, count);
+      const end = 1000 * (count + 1);
+      const final = choices[count - 1];
+      const rows = [...start, ...choices.map((on, i) => event(String(i + 3), 'sub', 2000 + 1000 * i, on))];
+      for (const lag of [25, 100, 250, 500]) {
+        for (const repeats of [1, 2, 4, 8]) {
+          const read = sequence();
+          const refreshAt = (ms: number) => (input: StandardLineupInput) => {
+            runningAt(ms)(input);
+            input.history.complete = false;
+          };
+          if (mode !== 'opening history first') read(0, initial, start, runningAt(1000));
+          if (mode === 'missing during refresh') {
+            expect(read(0, [], rows, refreshAt(1500)).result).toEqual({ status: 'uncertain' });
+          }
+          if (mode === 'missing in complete history') read(0, [], start, runningAt(1500));
+          for (let i = 0; i < repeats; i++) {
+            const ms = end + lag + 10 * i;
+            if (mode === 'document first') read(0, final, start, runningAt(ms));
+            if (mode === 'refresh before history' || mode === 'missing during refresh') {
+              expect(read(0, initial, rows, refreshAt(ms)).result).toEqual({ status: 'uncertain' });
+            }
+            if (mode === 'history first' || mode === 'refresh after history' || mode === 'opening history first') {
+              const split = read(0, initial, rows, runningAt(ms)).result;
+              if (count < 4) expect(split).toEqual({ status: 'uncertain' });
+              if (mode === 'refresh after history') {
+                expect(read(0, initial, rows, refreshAt(ms + 5)).result).toEqual({ status: 'uncertain' });
+              }
+            }
+          }
+          for (const extra of [1100, 1200]) {
+            const at = runningAt(end + extra);
+            const ordered = sequence()(0, final, rows, at).result;
+            const total = (id: string) =>
+              2000 + choices.reduce((ms, on, i) => ms + (on.includes(id) ? (i === count - 1 ? extra : 1000) : 0), 0);
+            expect(ordered).toMatchObject({
+              time: { p: { status: 'recorded', ms: total('p') }, q: { status: 'recorded', ms: total('q') } }
+            });
+            const recovered = read(0, final, rows, at).result;
+            if (mode.startsWith('missing')) {
+              expect(recovered).toMatchObject({ status: 'confirmed', time: unknown });
+            } else {
+              expect(recovered, JSON.stringify({ mode, count, lag, repeats, extra })).toEqual(ordered);
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it.each(['removed', 'moved', 'replaced'] as const)('does not forget a witnessed sample inside a batch that is %s', (change) => {
+    const read = sequence();
+    const initial = ['p', 'q'];
+    const middle = event('3', 'sub', 2000, ['q']);
+    const tail = event('4', 'sub', 3000, ['p']);
+    read(0, initial, start, runningAt(1000));
+    expect(read(0, initial, [...start, middle, tail], runningAt(3100)).result).toEqual({ status: 'uncertain' });
+    const changed = {
+      removed: [],
+      moved: [event('3', 'sub', 2100, ['q'])],
+      replaced: [event('30', 'sub', 2000, ['q'], now - 9997)]
+    }[change];
+    expect(read(0, ['p'], [...start, ...changed, tail], runningAt(4100)).result).toMatchObject({
+      time: { p: { status: 'unknown' }, q: { status: 'unknown' } }
+    });
+    expect(read(0, ['p'], [...start, middle, tail], runningAt(4200)).result).toMatchObject({
+      time: { p: value(3200, '00:03'), q: value(3000, '00:03') }
+    });
+  });
+
   it.each(['together', 'history first', 'document first', 'missing sub'])(
     'bounds each running anchor at its own pause across repeated reconnects (%s)',
     (order) => {

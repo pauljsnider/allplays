@@ -270,7 +270,8 @@ type Observation = {
   ms: number | null;
   on: string[];
   runningFrom?: { ms: number; at: bigint };
-  eventFirst?: { before: Sample; after: Sample };
+  eventFirst?: Sample[];
+  refreshTail?: Sample;
   documentFirst?: Sample;
 };
 type EvidenceScope = { key: string; revision: ConfigRevision; attempt?: string; roster?: string };
@@ -378,7 +379,7 @@ function replayMatches(observations: Observation[], samples: Sample[]) {
   const sampleIndices = new Map(samples.map(({ id }, position) => [id, position]));
   let runEnd = 0;
   let runEndMs = 0;
-  for (const [position, { ms: observedMs, on, eventFirst, documentFirst }] of observations.entries()) {
+  for (const [position, { ms: observedMs, on, eventFirst, documentFirst, refreshTail }] of observations.entries()) {
     if (position === runEnd) {
       runEndMs = observedMs ?? 0;
       do {
@@ -393,18 +394,28 @@ function replayMatches(observations: Observation[], samples: Sample[]) {
     }
     let ms = observedMs;
     if (eventFirst) {
-      // The stale document can describe the outgoing lineup at the transition, but only
-      // if the same adjacent history samples still explain that split write.
-      const next = sampleIndices.get(eventFirst.after.id);
+      // A stale document can lag a whole batch. Keep every witnessed sample
+      // in that batch, so a later rewrite or omission cannot validate the split.
+      const before = sampleIndices.get(eventFirst[0].id);
       if (
-        next === undefined ||
-        next <= index ||
-        !sameSample(samples[next], eventFirst.after) ||
-        !sameSample(samples[next - 1], eventFirst.before)
+        before === undefined ||
+        before < index ||
+        !eventFirst.every((sample, offset) => samples[before + offset] && sameSample(samples[before + offset], sample))
       )
         return false;
-      index = next - 1;
-      ms = eventFirst.after.ms;
+      index = before;
+      ms = eventFirst[1].ms;
+    } else if (refreshTail && ms !== null) {
+      // A refresh did not certify history through this document clock. An
+      // unchanged document can lag the first successor of its confirmed tail.
+      const before = sampleIndices.get(refreshTail.id);
+      if (before !== undefined && before >= index && sameSample(samples[before], refreshTail)) {
+        const next = samples[before + 1];
+        if (next && next.ms <= ms && !sameSet(next.on, on)) {
+          index = before;
+          ms = next.ms;
+        }
+      }
     } else if (documentFirst && ms !== null) {
       // Classic samples the running clock for the event only after saving the lineup.
       // Allow that later clock only for the next transition after the witnessed tail,
@@ -499,7 +510,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   const selection = partition(object(lineup) && idList(lineup.onCourt) ? lineup.onCourt : []);
   // Read the validated document even while event history is incomplete, denied or malformed.
   const observations = [...(previous?.observations ?? [])];
-  const observe = (split: Pick<Observation, 'eventFirst' | 'documentFirst'> = {}) => {
+  const observe = (split: Pick<Observation, 'eventFirst' | 'documentFirst' | 'refreshTail'> = {}) => {
     if (clock?.fresh) return;
     const ms = clock?.effectiveClockMs ?? null;
     const last = lastOf(observations);
@@ -528,7 +539,15 @@ export function readStandardLineup(input: StandardLineupInput): {
   };
   if (!rows) {
     const last = lastOf(observations);
-    observe({ documentFirst: documentFirstAfter(last?.eventFirst?.after ?? last?.documentFirst ?? previous?.agreed) });
+    const refreshing = !input.history.complete || !input.history.current;
+    const unchanged = last && sameSet(last.on, selection.onCourt);
+    const agreed = previous?.agreed;
+    const eventFirst = refreshing && unchanged ? last.eventFirst : undefined;
+    observe({
+      eventFirst,
+      refreshTail: refreshing && unchanged && clock?.running && agreed && sameSet(agreed.on, selection.onCourt) ? agreed : undefined,
+      documentFirst: documentFirstAfter(lastOf(last?.eventFirst ?? []) ?? last?.documentFirst ?? agreed)
+    });
     return { result: uncertain, evidence: makeEvidence() };
   }
   const state = Object.create(null) as Parameters<typeof setFieldStatus>[0];
@@ -577,13 +596,19 @@ export function readStandardLineup(input: StandardLineupInput): {
   }
   const tail = lastOf(samples);
   const conflict = !!latestPartition && !sameSet(latestPartition, selection.onCourt);
-  const outgoing = samples[samples.length - 2];
-  // A tail already confirmed by the game cannot be a newly arrived event.
   const agreed = previous?.agreed;
-  const eventFirst =
-    clock && !damaged && conflict && tail && !(agreed && sameSample(agreed, tail)) && outgoing && sameSet(outgoing.on, selection.onCourt)
-      ? { before: outgoing, after: tail }
-      : undefined;
+  let eventFirst: Sample[] | undefined;
+  if (clock && !damaged && conflict) {
+    // Look back through the delivered batch, but never before a lineup the
+    // document already acknowledged. Replay still has to match earlier reads.
+    for (let i = samples.length - 2; i >= 0; i--) {
+      const sample = samples[i];
+      if (agreed && (sample.at < agreed.at || (sample.at === agreed.at && sample.id < agreed.id))) break;
+      if (!sameSet(sample.on, selection.onCourt)) continue;
+      eventFirst = samples.slice(i);
+      break;
+    }
+  }
   observe({ eventFirst, documentFirst: !damaged && conflict && !eventFirst ? documentFirstAfter(tail) : undefined });
   const missingAnchor = !!agreed && !samples.some((row) => sameSample(row, agreed));
   const gap = missingAnchor || !replayMatches(boundExtrapolatedClocks(observations, pauses), samples);
