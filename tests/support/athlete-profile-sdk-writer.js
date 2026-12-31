@@ -26,12 +26,12 @@ function hydrate(sourceText, names, bindings) {
 // reservation transactions, normalization, app orchestration and upload/rollback code are real.
 export function bindAthleteSdkWriters({
     context, uid, beforeSet, beforeDelete, afterRead, uploadCandidate, imageStorage = null, translateDownloadUrl,
-    firestore = defaultFirestore, firebaseStorage = defaultStorage
+    firestore = defaultFirestore, firebaseStorage = defaultStorage, legacyWriter, appBindings
 }) {
     const db = context.firestore();
     const storage = context.storage();
     const fresh = async (path) => (await firestore.getDocFromServer(firestore.doc(db, path))).data();
-    const writer = hydrate(
+    const writer = legacyWriter ?? hydrate(
         range(legacy, 'async function getDownloadUrlOrDeleteUpload(', 'export async function deleteLegacyImageUpload(') +
         range(legacy, 'function buildParentSeasonKey(', '// Team Chat Functions'),
         ['reserveAthleteProfileMediaOwnership', 'releaseAthleteProfileMediaReservation', 'uploadAthleteProfileMedia',
@@ -81,9 +81,10 @@ export function bindAthleteSdkWriters({
         range(service, 'export async function saveParentAthleteProfileDraft(', 'function normalizePrivateProfile(') +
         range(service, 'function assertLinkedParent(', 'function isParentLinkedToTeam(') +
         range(service, 'function validateImageFile(', 'function findLinkedChild(') +
-        range(service, 'function safeDecode(', 'function startOfDay(');
+        range(service, 'function safeDecode(', 'function startOfDay(') +
+        (legacyWriter ? range(service, 'function buildParentSeasonKey(', 'function getLegacyOrigin(') : '');
     const app = hydrate(stripTypeScriptTypes(appSource), ['saveParentAthleteProfileDraft'], {
-        ...writer, ...appAdapter, createSecureUploadToken,
+        ...writer, ...appAdapter, ...appBindings, createSecureUploadToken,
         safeAthleteClipUrl: draftUtils.normalizeAthleteProfileClipUrl,
         buildAthleteProfileShareUrl: draftUtils.buildAthleteProfileShareUrl
     });

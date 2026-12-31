@@ -1,5 +1,5 @@
 import { auth, db } from './firebase.js?v=4433200';
-import { getDelegatedTeamContext } from './db.js?v=4433241';
+import { getDelegatedTeamContext } from './db.js?v=4433242';
 import * as firestore from './vendor/firebase-firestore.js';
 import { createTrackerLaunchVerifier } from './tracker-launch.js';
 

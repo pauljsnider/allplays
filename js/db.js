@@ -851,7 +851,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443416'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443417'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -11064,7 +11064,9 @@ async function loadRideRequestsForOffer(teamId, gameId, offerId, offerData, opti
 }
 
 async function loadRideOffersForGameId(teamId, gameId, options = {}) {
+    options?.assertCurrent?.();
     const offersSnap = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/rideOffers`));
+    options?.assertCurrent?.();
     const offers = await Promise.all(offersSnap.docs.map(async (offerDoc) => {
         const offerData = offerDoc.data() || {};
         const requests = await loadRideRequestsForOffer(teamId, gameId, offerDoc.id, offerData, options);
