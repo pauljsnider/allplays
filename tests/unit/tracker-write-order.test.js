@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { orderTrackerWrite, trackerPatchKeys, waitForTrackerWrites } from '../../js/tracker-write-order.js';
+import { createTrackerSnapshotRetry, orderTrackerWrite, trackerPatchKeys, waitForTrackerWrites } from '../../js/tracker-write-order.js';
 
 function gate() {
     let release;
@@ -69,5 +69,60 @@ describe('marked tracker write order', () => {
             await settled;
         }
         expect(saved).toEqual(['fresh']);
+    });
+});
+
+describe('marked tracker snapshot reconnect', () => {
+    it.each([false, true])('keeps only the latest snapshot on late rejection (retired=%s)', async retired => {
+        const held = gate();
+        const error = new Error('offline');
+        let current = true;
+        let connected = false;
+        const saved = [];
+        const retry = createTrackerSnapshotRetry({
+            isCurrent: () => current, canRetry: () => connected,
+            isRetryable: failure => failure === error
+        });
+        const old = retry.submit('score', async () => {
+            await held.promise;
+            throw error;
+        });
+        const oldFailure = expect(old).rejects.toBe(error);
+        const write = value => () => {
+            if (!connected) throw error;
+            saved.push(value);
+        };
+        await expect(retry.submit('score', write(0))).rejects.toBe(error);
+        await expect(retry.submit('lineup', write(['a', 'b']))).rejects.toBe(error);
+        current = !retired;
+        connected = true;
+        retry.reconnect();
+        held.release();
+        await oldFailure;
+        retry.reconnect();
+        expect(saved).toEqual(retired ? [] : [0, ['a', 'b']]);
+    });
+
+    it('retries a network failure that settles after the reconnect event, once', async () => {
+        const held = gate();
+        const error = new Error('network');
+        let attempts = 0;
+        const retry = createTrackerSnapshotRetry({
+            isCurrent: () => true, canRetry: () => true,
+            isRetryable: failure => failure === error
+        });
+        const first = retry.submit('score', async () => {
+            if (++attempts === 1) {
+                await held.promise;
+                throw error;
+            }
+        });
+        retry.reconnect();
+        held.release();
+        await expect(first).rejects.toBe(error);
+        retry.reconnect();
+        expect(attempts).toBe(2);
+        await expect(retry.submit('score', () => { throw new Error('permission-denied'); })).rejects.toThrow('permission-denied');
+        expect(retry.has('score')).toBe(false);
     });
 });

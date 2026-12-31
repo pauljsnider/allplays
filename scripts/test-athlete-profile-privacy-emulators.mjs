@@ -62,7 +62,12 @@ try {
         '--test-reporter-destination', report, join(root, 'functions/test/athlete-profile-privacy.emulator.cjs')
       ].map(arg => JSON.stringify(arg)).join(' ')
     ], { cwd: dir, env, stdio: 'ignore' });
-    if (!verifiedOutput(result, readFileSync(report, 'utf8'), expected)) throw new Error();
+    const output = readFileSync(report, 'utf8');
+    if (!verifiedOutput(result, output, expected)) {
+      for (const line of output.split('\n')) if (line.startsWith('FAILED ')) console.error(`${line} (${variant})`);
+      console.error(`${variant}: exit ${result.status ?? result.signal ?? result.error?.code}, ${output === expected.join('\n') + '\n' ? 'every case passed' : 'not every case passed'}`);
+      throw new Error();
+    }
     console.log(`${variant} Firestore rules SHA-256: ${digest}`);
     for (const name of expected) console.log('PASS ' + name);
     console.log(`Athlete privacy emulator tests: ${expected.length} passed, 0 failed, 0 skipped, 0 cancelled (${variant})`);

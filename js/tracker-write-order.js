@@ -46,3 +46,50 @@ export async function waitForTrackerWrites(isCurrent, teamId, gameId) {
     const pending = scopes.get(isCurrent)?.get(gameKey(teamId, gameId));
     if (pending) await Promise.all(new Set(pending.values()));
 }
+
+// A snapshot is absolute, not a delta. Keep only the most recent submission
+// for each independent writer, even when an older attempt fails late.
+export function createTrackerSnapshotRetry({ isCurrent, canRetry, isRetryable, onRetryError }) {
+    const latest = new Map();
+    let reconnectVersion = 0;
+
+    function retry(key, entry) {
+        if (!isCurrent() || !canRetry() || entry.running || latest.get(key) !== entry) return;
+        return attempt(key, entry).catch(onRetryError);
+    }
+
+    async function attempt(key, entry) {
+        const startedAt = reconnectVersion;
+        entry.running = true;
+        let retryable = false;
+        try {
+            return await entry.write();
+        } catch (error) {
+            retryable = isCurrent() && isRetryable(error);
+            throw error;
+        } finally {
+            entry.running = false;
+            if (latest.get(key) === entry) {
+                if (!retryable) latest.delete(key);
+                // The browser can announce reconnection while the SDK is
+                // still rejecting the request from the previous connection.
+                else if (startedAt !== reconnectVersion) retry(key, entry);
+            }
+        }
+    }
+
+    return {
+        submit(key, write) {
+            if (!isCurrent()) return;
+            const entry = { write, running: false };
+            latest.set(key, entry);
+            return attempt(key, entry);
+        },
+        has: key => latest.has(key),
+        reconnect() {
+            reconnectVersion++;
+            for (const [key, entry] of latest) retry(key, entry);
+        },
+        clear: () => latest.clear()
+    };
+}

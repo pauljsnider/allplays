@@ -237,7 +237,7 @@ export const compatibility = [
     ['js/game-replay-playback.js', './firebase.js', '', 'dynamic', 2],
     ['js/diamond-legacy-game-context.js', './firebase.js', '', 'dynamic', 3],
     firebasePair('js/live-tracker.js', 'auth db', 'writeBatch doc setDoc addDoc onSnapshot serverTimestamp runTransaction'),
-    firebasePair('js/track-basketball.js', 'db', writes), firebasePair('track.html', 'db', writes),
+    firebasePair('js/track-basketball.js', 'db', writes), firebasePair('track.html', 'db auth onAuthStateChanged', writes),
     firebasePair('game.html', 'db', 'collection deleteField doc functions getDocs httpsCallable query orderBy runTransaction'),
     firebasePair('organization-schedule.html', 'addDoc collection db deleteDoc doc getDocs Timestamp updateDoc', 'functions httpsCallable'),
     firebasePair('parent-dashboard.html', 'functions httpsCallable', 'auth onAuthStateChanged'),

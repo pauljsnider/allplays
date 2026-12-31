@@ -1,14 +1,14 @@
-import { orderTrackerWrite, waitForTrackerWrites } from './tracker-write-order.js?v=1';
+import { createTrackerSnapshotRetry, orderTrackerWrite, waitForTrackerWrites } from './tracker-write-order.js?v=2';
 import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds, normalizeStoredStatKey } from './stat-leaderboards.js?v=9';
 import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { persistLiveAggregateSnapshot, persistLiveEpochWrites, resetLiveTrackerData } from './live-aggregate-persistence.js?v=6';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433248';
+import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433249';
 import { auth, db } from './firebase.js?v=4433200';
-import { getUrlParams, escapeHtml } from './utils.js?v=443423';
+import { getUrlParams, escapeHtml } from './utils.js?v=443424';
 import { createFinishSummaryDraft } from './track-finish-summary.js?v=1';
-import { checkAuth } from './auth.js?v=4433252';
+import { checkAuth } from './auth.js?v=4433253';
 import { writeBatch, doc, setDoc, addDoc, onSnapshot, serverTimestamp, runTransaction } from './firebase.js?v=4433200';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
@@ -21,7 +21,7 @@ import { resolveFinalScore } from './live-tracker-email.js?v=2';
 import { buildLiveResetEvent } from './live-tracker-reset.js?v=1';
 import { advanceLiveChatUnreadState } from './live-tracker-chat-unread.js?v=2';
 import { buildVideoTimestampMetadata, hasConfiguredLiveStream } from './live-stream-utils.js?v=3';
-import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=95';
+import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=96';
 import { getDefaultLivePeriod, getSportPeriodLabels } from './live-sport-config.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { buildOpponentStatsSnapshotFromEntries } from './live-tracker-finish.js?v=15';
@@ -44,6 +44,29 @@ const markedPlayable = () => !arrivalBoot || (arrivalReady && !arrivalRetired &&
   !arrivalBoot.generation() && location.href === arrivalBoot.original && auth.currentUser?.uid === currentUser?.uid);
 
 const trackerGameWriteScope = arrivalBoot ? { isCurrent: markedPlayable } : undefined;
+
+const markedSnapshotRetry = arrivalBoot ? createTrackerSnapshotRetry({
+  isCurrent: markedPlayable,
+  canRetry: () => !isFinishing && !finishSubmissionLock.active && !finishRetryInProgress && !liveState.pendingFinish,
+  isRetryable: error => isTransientFinalizationFailure(error, { navigatorRef: null }),
+  onRetryError: error => console.warn('Failed to retry live snapshot:', error)
+}) : null;
+
+async function writeLiveSnapshot(key, write) {
+  if (!markedSnapshotRetry) return write();
+  return markedSnapshotRetry.submit(key, () => {
+    if (window.navigator?.onLine === false) {
+      throw Object.assign(new Error('Live snapshot is offline.'), { code: 'unavailable' });
+    }
+    return write();
+  });
+}
+
+function writeGameSnapshot(key, patch) {
+  const teamId = currentTeamId;
+  const gameId = currentGameId;
+  return writeLiveSnapshot(key, () => updateGame(teamId, gameId, patch, trackerGameWriteScope));
+}
 
 // Firestore can retry the callback. It does not send the staged writes until
 // the callback resolves, so check both before reading and before returning it.
@@ -358,14 +381,19 @@ function scheduleScoreSync() {
     if (deferMarkedSnapshot(scheduleScoreSync)) return;
     const homeScore = currentGame?.isHome === false && !currentGame?.sharedScheduleSourceTeamId ? state.away : state.home;
     const awayScore = currentGame?.isHome === false && !currentGame?.sharedScheduleSourceTeamId ? state.home : state.away;
-    if (!markedScoresInFlight && homeScore === liveState.lastSyncedHome && awayScore === liveState.lastSyncedAway) return;
+    if (!markedScoresInFlight && !markedSnapshotRetry?.has('score') && homeScore === liveState.lastSyncedHome && awayScore === liveState.lastSyncedAway) return;
     if (arrivalBoot) markedScoresInFlight++;
     try {
-      await updateGame(currentTeamId, currentGameId, { homeScore, awayScore, scoreOrientation: currentGame?.sharedScheduleSourceTeamId ? 'team-opponent' : 'venue' }, trackerGameWriteScope);
-      if (!markedPlayable()) return;
-      currentGame.scoreOrientation = currentGame.sharedScheduleSourceTeamId ? 'team-opponent' : 'venue';
-      liveState.lastSyncedHome = homeScore;
-      liveState.lastSyncedAway = awayScore;
+      const scoreOrientation = currentGame?.sharedScheduleSourceTeamId ? 'team-opponent' : 'venue';
+      const teamId = currentTeamId;
+      const gameId = currentGameId;
+      await writeLiveSnapshot('score', async () => {
+        await updateGame(teamId, gameId, { homeScore, awayScore, scoreOrientation }, trackerGameWriteScope);
+        if (!markedPlayable()) return;
+        currentGame.scoreOrientation = scoreOrientation;
+        liveState.lastSyncedHome = homeScore;
+        liveState.lastSyncedAway = awayScore;
+      });
     } catch (error) {
       console.warn('Failed to sync live scores:', error);
     } finally {
@@ -383,8 +411,12 @@ function scheduleLiveHasData() {
     if (!markedPlayable()) return;
     liveSync.liveFlagTimeout = null;
     try {
-      await updateGame(currentTeamId, currentGameId, { liveHasData: true }, trackerGameWriteScope);
-      if (markedPlayable() && currentGame) currentGame.liveHasData = true;
+      const teamId = currentTeamId;
+      const gameId = currentGameId;
+      await writeLiveSnapshot('flag', async () => {
+        await updateGame(teamId, gameId, { liveHasData: true }, trackerGameWriteScope);
+        if (markedPlayable() && currentGame) currentGame.liveHasData = true;
+      });
     } catch (error) {
       console.warn('Failed to mark live data flag:', error);
     }
@@ -420,8 +452,11 @@ function schedulePlayerStatsSync(playerId) {
         timeMs: state.stats[playerId]?.time || 0
       }, privateRef: doc(db, `teams/${currentTeamId}/games/${currentGameId}/privatePlayerStats`, playerId),
       privatePayload: Object.keys(privateStats).length ? { stats: privateStats } : null };
-      await orderTrackerWrite(trackerGameWriteScope?.isCurrent, currentTeamId, currentGameId,
-        ['player:' + playerId], () => persistLiveAggregateSnapshot(snapshot));
+      const key = 'player:' + playerId;
+      const teamId = currentTeamId;
+      const gameId = currentGameId;
+      await writeLiveSnapshot(key, () => orderTrackerWrite(trackerGameWriteScope?.isCurrent, teamId, gameId,
+        [key], () => persistLiveAggregateSnapshot(snapshot)));
     } catch (error) {
       console.warn('Failed to sync player stats:', error);
     }
@@ -446,7 +481,7 @@ function scheduleOpponentStatsSync() {
     if (deferMarkedSnapshot(scheduleOpponentStatsSync)) return;
     try {
       const opponentStats = buildOpponentStatsSnapshot();
-      await updateGame(currentTeamId, currentGameId, { opponentStats }, trackerGameWriteScope);
+      await writeGameSnapshot('opponentStats', { opponentStats });
     } catch (error) {
       console.warn('Failed to sync opponent stats:', error);
     }
@@ -1390,7 +1425,7 @@ async function syncClockToGameDoc() {
   };
 
   try {
-    await updateGame(currentTeamId, currentGameId, updates, trackerGameWriteScope);
+    await writeGameSnapshot('clock', updates);
   } catch (error) {
     console.warn('Failed to sync live clock to game doc:', error);
   }
@@ -1676,6 +1711,7 @@ async function syncPendingFinalizationNow() {
     isCurrent: arrivalBoot ? isCurrent : undefined
   });
   if (!isCurrent()) return { skipped: true };
+  markedSnapshotRetry?.clear();
   if (submitted) finishSummaryDraft.consume(submitted);
   await endLiveBroadcast();
   if (!isCurrent()) return { skipped: true };
@@ -1776,7 +1812,7 @@ function lineupSnapshot() {
 }
 
 function persistLiveLineup() {
-  updateGame(currentTeamId, currentGameId, { liveLineup: lineupSnapshot() }, trackerGameWriteScope)
+  writeGameSnapshot('lineup', { liveLineup: lineupSnapshot() })
     .catch(err => console.warn('Failed to sync live lineup:', err));
 }
 
@@ -1973,10 +2009,10 @@ async function startLiveBroadcast() {
       liveStreamStartedAtMs,
       videoTimestampCaptureEnabled: true
     };
-    updateGame(currentTeamId, currentGameId, {
+    writeGameSnapshot('video', {
       liveStreamStartedAtMs,
       videoTimestampCaptureEnabled: true
-    }, trackerGameWriteScope).catch(error => console.warn('Failed to set video timestamp start:', error));
+    }).catch(error => console.warn('Failed to set video timestamp start:', error));
   }
   renderVideoTimestampStatus();
   try {
@@ -2270,7 +2306,10 @@ async function saveAndComplete() {
     encodeRedirectIds: Boolean(arrivalBoot),
     onFinishStateChange: (value) => {
       isFinishing = value;
-      if (arrivalBoot && value) clearLocalTrackerState();
+      if (arrivalBoot && value) {
+        markedSnapshotRetry.clear();
+        clearLocalTrackerState();
+      }
     },
     beforeFinalizationCommit: async () => {
       await drainPendingLiveEventQueue();
@@ -2397,6 +2436,7 @@ async function startStop() {
           getDocs
         });
         if (!markedPlayable()) return;
+        markedSnapshotRetry?.clear();
         Object.assign(currentGame, resetPatch);
         resetFinishSummary();
         await broadcastResetEvent('Tracker reset before restart. Live viewer state cleared.');
@@ -3315,6 +3355,7 @@ export function commitMarkedArrival({ teamId, gameId, team, game, user, config, 
 
 export function retireMarkedArrival() {
   arrivalRetired = true;
+  markedSnapshotRetry?.clear();
   markedNavigation?.abort();
   stopActiveVoiceRecognition();
   for (const timer of [state.tick, liveState.retryTimeout, liveState.finishRetryTimeout, liveState.scoreSyncTimeout,
@@ -3741,6 +3782,7 @@ async function init() {
 
 function retryOnReconnect() {
   if (!markedPlayable()) return;
+  markedSnapshotRetry?.reconnect();
   if (liveState.eventQueue.length > 0) {
     scheduleRetry({ resetBackoff: true });
     return;

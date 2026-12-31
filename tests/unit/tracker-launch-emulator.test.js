@@ -841,6 +841,24 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                 await expect.poll(async () => (await source.collection('liveEvents').where('statKey', '==', 'pts').get()).size)
                     .toBe(2);
 
+                // Drop the browser connection, not the emulator or the test reader.
+                await page.context().setOffline(true);
+                try {
+                    await score.click();
+                    await browserExpect(page.locator('#score-line')).toHaveText('6 — 0');
+                    await score.click();
+                    await browserExpect(page.locator('#score-line')).toHaveText('8 — 0');
+                    await page.waitForTimeout(750); // Let the score and stat debounces fire offline.
+                    expect((await source.get()).data().homeScore).toBe(4);
+                } finally {
+                    await page.context().setOffline(false);
+                }
+                // No more scoring actions: reconnect must persist the latest snapshot.
+                await expect.poll(async () => [(await source.get()).data().homeScore, (await mirror.get()).data().awayScore],
+                    { timeout: 15000 }).toEqual([8, 8]);
+                await expect.poll(async () => (await source.collection('aggregatedStats').doc('start-player').get()).data()?.stats.pts,
+                    { timeout: 15000 }).toBe(8);
+
             } finally {
                 await close();
             }

@@ -266,17 +266,18 @@
     <script type="module">
         import { createFinishSummaryDraft } from './js/track-finish-summary.js?v=1';
         import { getTeamScorePair } from './js/season-record.js';
-        import { getGameDayTeamContext, getGame, getPlayers, getConfigs, logStatEvent, updatePlayerStats, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './js/db.js?v=4433248';
-        import { db } from './js/firebase.js?v=4433200';
+        import { getGameDayTeamContext, getGame, getPlayers, getConfigs, logStatEvent, updatePlayerStats, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './js/db.js?v=4433249';
+        import { db, auth, onAuthStateChanged } from './js/firebase.js?v=4433200';
         import { writeBatch, runTransaction, serverTimestamp, doc, setDoc, addDoc } from './js/firebase.js?v=4433200';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443423';
-        import { checkAuth } from './js/auth.js?v=4433252';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443424';
+        import { checkAuth } from './js/auth.js?v=4433253';
         import { isAISummaryEnabled, applyAISummaryAvailability } from './js/track-ai-summary.js';
         import { resolveSummaryRecipient } from './js/live-tracker-email.js?v=1';
         import { hasScorekeepingTeamAccess } from './js/team-access.js?v=44339';
         import { commitStandardTrackerFinishData, resetStandardTrackerData } from './js/track-finish.js?v=14';
         import { getPrivatePlayerStatIds } from './js/stat-leaderboards.js?v=9';
         import { getLiveStatsEpoch, readLiveStatsForWrite } from './js/live-aggregate-stats.js?v=2';
+        import { getDocFromServer } from './js/vendor/firebase-firestore.js';
         import { getApp } from './js/vendor/firebase-app.js';
         import { getDefaultLivePeriod, getSportPeriodLabels } from './js/live-sport-config.js?v=1';
         import { DIAMOND_ENGINE, buildDiamondTrackerUrl } from './js/diamond-scorebook-routing.js?v=2';
@@ -285,12 +286,6 @@
 
         renderFooter(document.getElementById('footer-container'));
 
-        checkAuth((user) => {
-            renderHeader(document.getElementById('header-container'), user);
-        });
-
-        let currentTeamId = null;
-        let currentGameId = null;
         let currentUser = null;
         let currentConfig = null;
         let currentTeam = null;
@@ -298,13 +293,13 @@
         let homeScore = 0;
         let awayScore = 0;
         let players = [];
-        let opponentPlayers = [
+        const freshOpponents = () => [
             { id: 'opp1', name: '', notes: '' },
             { id: 'opp2', name: '', notes: '' },
             { id: 'opp3', name: '', notes: '' }
         ];
         let isFinishing = false; // Flag to disable beforeunload warning when finishing game
-        let gameState = {
+        const freshGameState = () => ({
             startTime: null,
             elapsed: 0,
             isRunning: false,
@@ -314,37 +309,138 @@
             playerParticipationByPlayerId: {},
             opponentStats: {},
             currentPeriod: 'Q1'
-        };
+        });
+        let opponentPlayers = freshOpponents();
+        let gameState = freshGameState();
+        let visit = null;
+        let acceptedUrl = window.location.href;
+        let acceptedTraversal = false;
+        let rawUid;
+        let enrichedUser = null;
+        let interval;
+        let reportTimeout;
+        let pageHidden = false;
 
         const finishSummaryDraft = createFinishSummaryDraft(
             document.getElementById('gameSummary'), document.getElementById('update-report-summary'));
 
-        checkAuth((user) => {
-            if (!user) {
-                window.location.href = '/app/#/auth';
-                return;
+        function owns(scope) {
+            if (!scope || scope !== visit || auth.currentUser?.uid !== scope.uid) return false;
+            const { teamId, gameId } = getUrlParams();
+            return teamId === scope.teamId && gameId === scope.gameId;
+        }
+
+        function assertVisit(scope) {
+            if (!owns(scope)) throw new Error('Tracker visit ended.');
+        }
+
+        // The SDK may retry a callback or resume it after a pending read.
+        // Refuse each new operation, not just the next chunk.
+        function visitTransaction(scope) {
+            return (database, callback, ...options) => {
+                assertVisit(scope);
+                return runTransaction(database, async tx => {
+                    assertVisit(scope);
+                    const guarded = Object.fromEntries(['get', 'set', 'update', 'delete'].map(method => [
+                        method, (...args) => { assertVisit(scope); return tx[method](...args); }
+                    ]));
+                    const result = await callback(guarded);
+                    assertVisit(scope);
+                    return result;
+                }, ...options);
+            };
+        }
+
+        function retireVisit() {
+            visit = null;
+            trackerReady = false;
+            clearInterval(interval);
+            clearTimeout(reportTimeout);
+            currentTeam = currentGame = currentConfig = null;
+            players = [];
+            gameState = freshGameState();
+            opponentPlayers = freshOpponents();
+            homeScore = awayScore = 0;
+            trackerNeedsReload = isFinishing = false;
+            setFinishSubmissionActive(false);
+            modal.classList.add('hidden');
+            finishForm.reset();
+            finishSummaryDraft.reset();
+            document.getElementById('game-title').textContent = 'Loading...';
+            for (const id of ['game-meta', 'period-selector', 'statsTableBody', 'opponentTableBody', 'emailPreview']) {
+                document.getElementById(id).replaceChildren();
             }
-            currentUser = user;
-            init();
-        });
+            for (const row of document.querySelectorAll('#statsTable thead tr, #opponentTable thead tr')) {
+                row.replaceChildren(...Array.from(row.children).slice(0, 1));
+            }
+            document.getElementById('startBtn').disabled = false;
+            document.getElementById('stopBtn').disabled = true;
+            updateScoreDisplay();
+            updateTimer();
+            renderGameLog();
+        }
+
+        function denyAccess(scope) {
+            retireVisit();
+            alert('You do not have scorekeeping access for this game.');
+            window.location.href = `team.html#teamId=${scope.teamId}`;
+        }
+
+        const needsRsvp = team => String(team?.teamPermissions?.scorekeeping?.mode || '').toLowerCase() === 'all_confirmed';
+
+        async function recheckAccess(scope, user) {
+            const revision = ++scope.accessRevision;
+            const current = () => owns(scope) && revision === scope.accessRevision;
+            const { teamId, gameId, uid } = scope;
+            try {
+                const [team, game] = await Promise.all([
+                    getGameDayTeamContext(teamId, gameId),
+                    // The adapter also preserves its existing shared/public projection
+                    // fallback; cached or pending canonical negatives are not proof.
+                    getGame(teamId, gameId, {
+                        reportFreshness: true, allowCachedReport: false, reportIsCurrent: current
+                    })
+                ]);
+                if (!current()) return;
+                let rsvp = null;
+                if (game && needsRsvp(team) && !hasScorekeepingTeamAccess(user, { ...team, id: teamId }, game)) {
+                    // getMyRsvp returns data without snapshot metadata. Confirm at
+                    // the same direct document boundary, without loading notes.
+                    const snap = await getDocFromServer(doc(db, `teams/${teamId}/games/${gameId}/rsvps/${uid}`));
+                    if (!current() || snap.metadata?.fromCache !== false || snap.metadata?.hasPendingWrites !== false) return;
+                    rsvp = snap.data();
+                }
+                if (!game || game.type === 'practice' || isCancelledGame(game) ||
+                    !isLegacyTrackingEngine(game.trackingEngine) ||
+                    !hasScorekeepingTeamAccess(user, { ...team, id: teamId }, game, rsvp)) denyAccess(scope);
+            } catch (error) {
+                if (current() && /^(?:(?:firestore|functions)\/)?(?:permission-denied|unauthenticated|not-found)$/.test(error?.code)) {
+                    denyAccess(scope);
+                }
+            }
+        }
+
+        function openVisit(user) {
+            const { teamId, gameId } = getUrlParams();
+            if (visit) retireVisit();
+            const scope = { uid: user.uid, teamId, gameId, accessRevision: 0 };
+            visit = scope;
+            init(scope, user);
+        }
 
         function isCancelledGame(game) {
             const status = String(game?.status || '').toLowerCase();
             return status === 'cancelled' || status === 'canceled';
         }
 
-        async function init() {
-            const { teamId, gameId } = getUrlParams();
-            console.log('Track init - teamId:', teamId, 'gameId:', gameId);
+        async function init(scope, user) {
+            const { teamId, gameId } = scope;
+            if (!owns(scope)) return;
             if (!teamId || !gameId) {
                 console.error('Missing teamId or gameId');
                 window.location.href = 'dashboard.html';
                 return;
             }
-            if (currentTeamId !== teamId || currentGameId !== gameId) finishSummaryDraft.reset();
-            currentTeamId = teamId;
-            currentGameId = gameId;
-
             try {
                 const [team, game, playersList] = await Promise.all([
                     getGameDayTeamContext(teamId, gameId),
@@ -352,7 +448,7 @@
                     getPlayers(teamId)
                 ]);
 
-                console.log('Loaded game:', game);
+                if (!owns(scope)) return;
 
                 if (!game) {
                     console.error('Game not found for teamId:', teamId, 'gameId:', gameId);
@@ -384,13 +480,12 @@
                     return;
                 }
 
-                const needsScorekeepingRsvp = String(team?.teamPermissions?.scorekeeping?.mode || '').toLowerCase() === 'all_confirmed';
-                const scorekeepingRsvp = needsScorekeepingRsvp
-                    ? await getMyRsvp(teamId, gameId, currentUser.uid).catch(() => null)
+                const scorekeepingRsvp = needsRsvp(team)
+                    ? await getMyRsvp(teamId, gameId, scope.uid).catch(() => null)
                     : null;
-                if (!hasScorekeepingTeamAccess(currentUser, { ...team, id: teamId }, game, scorekeepingRsvp)) {
-                    alert('You do not have scorekeeping access for this game.');
-                    window.location.href = `team.html#teamId=${teamId}`;
+                if (!owns(scope)) return;
+                if (!hasScorekeepingTeamAccess(user, { ...team, id: teamId }, game, scorekeepingRsvp)) {
+                    denyAccess(scope);
                     return;
                 }
 
@@ -407,7 +502,6 @@
                 if (game.opponentStats && Object.keys(game.opponentStats).length > 0) {
                     // Load existing opponent stats from the game
                     gameState.opponentStats = JSON.parse(JSON.stringify(game.opponentStats));
-                    console.log('Loaded existing opponent stats:', gameState.opponentStats);
                 } else {
                     // Initialize fresh opponent stats
                     opponentPlayers.forEach(p => {
@@ -426,16 +520,13 @@
                     notes: '' // Notes are not stored in gameState.opponentStats directly upon initialization/load, so keep empty.
                 }));
 
-                document.getElementById('game-title').textContent = `vs. ${escapeHtml(game.opponent)}`;
-                document.getElementById('game-meta').textContent = escapeHtml(team.name);
                 const scores = getTeamScorePair(game);
                 homeScore = scores.teamScore || 0;
                 awayScore = scores.opponentScore || 0;
-                updateScoreDisplay();
-
                 // Load Config
                 if (game.statTrackerConfigId) {
                     const configs = await getConfigs(teamId);
+                    if (!owns(scope)) return;
                     currentConfig = configs.find(c => c.id === game.statTrackerConfigId);
                 }
 
@@ -447,10 +538,10 @@
                     };
                 }
                 gameState.currentPeriod = getDefaultLivePeriod({ game, team, config: currentConfig });
-                renderPeriodSelector();
 
                 // Load existing aggregated stats from Firestore into gameState
                 const statsSnapshot = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/aggregatedStats`));
+                if (!owns(scope)) return;
                 statsSnapshot.forEach(doc => {
                     const data = doc.data() || {};
                     gameState.playerStats[doc.id] = readLiveStatsForWrite(data, currentGame);
@@ -463,6 +554,7 @@
 
                 if (getPrivatePlayerStatIds(currentConfig).size) {
                     const privateSnapshot = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`));
+                    if (!owns(scope)) return;
                     privateSnapshot.forEach(row => {
                         gameState.playerStats[row.id] = { ...(gameState.playerStats[row.id] || {}), ...readLiveStatsForWrite(row.data(), currentGame) };
                     });
@@ -482,7 +574,6 @@
                 // Use calculated total if game score is 0 but we have player stats
                 if (totalHomePoints > 0 && homeScore === 0) {
                     homeScore = totalHomePoints;
-                    updateScoreDisplay();
                 }
 
                 // Initialize opponent stats with config columns
@@ -495,18 +586,22 @@
                     });
                 });
 
+                document.getElementById('game-title').textContent = `vs. ${escapeHtml(game.opponent)}`;
+                document.getElementById('game-meta').textContent = escapeHtml(team.name);
+                updateScoreDisplay();
+                renderPeriodSelector();
                 renderStatsTable();
                 renderOpponentTable();
-                setInterval(updateTimer, 1000);
-
-                // Add initial history state for back button handling
-                history.pushState({ trackingPage: true }, '', window.location.href);
-
+                interval = setInterval(() => { if (owns(scope)) updateTimer(); }, 1000);
+                acceptedUrl = window.location.href;
+                ensureHistoryGuard();
                 attachPeriodButtonListeners();
                 trackerReady = true;
                 updateTrackerInteractivity();
 
             } catch (error) {
+                if (!owns(scope)) return;
+                retireVisit();
                 console.error(error);
                 alert("Error loading game data.");
             }
@@ -863,7 +958,7 @@
         let trackerNeedsReload = false;
 
         function isTrackerInputBlocked() {
-            return !trackerReady || trackerBusy;
+            return !owns(visit) || !trackerReady || trackerBusy;
         }
 
         function updateTrackerInteractivity() {
@@ -875,10 +970,16 @@
             updateTrackerInteractivity();
         }
 
-        async function clearTrackedGame() {
-            const resetPatch = await resetStandardTrackerData({ db, runTransaction, doc, collection, getDocs,
-                teamId: currentTeamId, gameId: currentGameId, expectedEpoch: getLiveStatsEpoch(currentGame) });
-            Object.assign(currentGame, resetPatch);
+        async function clearTrackedGame(scope) {
+            const game = currentGame;
+            assertVisit(scope);
+            const resetPatch = await resetStandardTrackerData({
+                db, runTransaction: visitTransaction(scope), doc, collection,
+                getDocs: ref => { assertVisit(scope); return getDocs(ref); },
+                teamId: scope.teamId, gameId: scope.gameId, expectedEpoch: getLiveStatsEpoch(game)
+            });
+            if (!owns(scope)) return;
+            Object.assign(game, resetPatch);
             finishSummaryDraft.reset();
             gameState.startTime = null;
             gameState.elapsed = 0;
@@ -914,22 +1015,25 @@
 
         async function startTimer() {
             if (isTrackerInputBlocked() || trackerNeedsReload || gameState.isRunning) return;
+            const scope = visit;
             setTrackerBusy(true);
             try {
                 const hasLocalActivity = gameState.elapsed > 0 || homeScore > 0 ||
                     awayScore > 0 || gameState.gameLog.length > 0;
 
                 if (!hasLocalActivity) {
-                    const eventsSnap = await getDocs(collection(db, `teams/${currentTeamId}/games/${currentGameId}/events`));
+                    const eventsSnap = await getDocs(collection(db, `teams/${scope.teamId}/games/${scope.gameId}/events`));
+                    if (!owns(scope)) return;
                     if (eventsSnap.size > 0) {
                         const msg = currentGame?.status === 'completed'
                             ? `This game was previously finished and has ${eventsSnap.size} event(s). Starting will clear that data. Continue?`
                             : `This game already has ${eventsSnap.size} tracked event(s). Starting fresh will clear them. Continue?`;
                         if (!confirm(msg)) return;
-                        await clearTrackedGame();
+                        await clearTrackedGame(scope);
                     }
                 }
 
+                if (!owns(scope)) return;
                 gameState.startTime = Date.now() - gameState.elapsed;
                 gameState.isRunning = true;
                 document.getElementById('startBtn').disabled = true;
@@ -937,9 +1041,9 @@
                 addLogEntry('Game started');
                 addLogEntry(`Period: ${gameState.currentPeriod}`);
             } catch (error) {
-                showResetError(error);
+                if (owns(scope)) showResetError(error);
             } finally {
-                setTrackerBusy(false);
+                if (owns(scope)) setTrackerBusy(false);
             }
         }
 
@@ -953,40 +1057,43 @@
         }
 
         async function resetTimer() {
-            if (isTrackerInputBlocked() || trackerNeedsReload ||
-                !confirm('Reset timer and clear all stats? This will also clear saved stats in the database.')) return;
+            if (isTrackerInputBlocked() || trackerNeedsReload) return;
+            const scope = visit;
+            if (!confirm('Reset timer and clear all stats? This will also clear saved stats in the database.') || !owns(scope)) return;
             setTrackerBusy(true);
             try {
-                await clearTrackedGame();
+                await clearTrackedGame(scope);
             } catch (error) {
-                showResetError(error);
+                if (owns(scope)) showResetError(error);
             } finally {
-                setTrackerBusy(false);
+                if (owns(scope)) setTrackerBusy(false);
             }
         }
 
         async function cancelGame() {
             if (isTrackerInputBlocked() || trackerNeedsReload) return;
+            const scope = visit;
             const confirmMsg = 'Are you sure you want to cancel this game? All tracked data will be permanently deleted.';
-            if (!confirm(confirmMsg)) {
-                return;
-            }
-
+            if (!confirm(confirmMsg) || !owns(scope)) return;
             setTrackerBusy(true);
             try {
                 // Delete all events
-                const eventsSnap = await getDocs(collection(db, `teams/${currentTeamId}/games/${currentGameId}/events`));
-                const deleteEventPromises = eventsSnap.docs.map(doc => deleteDoc(doc.ref));
+                const eventsSnap = await getDocs(collection(db, `teams/${scope.teamId}/games/${scope.gameId}/events`));
+                if (!owns(scope)) return;
+                const deleteEventPromises = eventsSnap.docs.map(row => { assertVisit(scope); return deleteDoc(row.ref); });
                 await Promise.all(deleteEventPromises);
+                if (!owns(scope)) return;
 
                 // Delete all aggregated stats
-                const statsSnap = await getDocs(collection(db, `teams/${currentTeamId}/games/${currentGameId}/aggregatedStats`));
-                const deleteStatsPromises = statsSnap.docs.map(doc => deleteDoc(doc.ref));
+                const statsSnap = await getDocs(collection(db, `teams/${scope.teamId}/games/${scope.gameId}/aggregatedStats`));
+                if (!owns(scope)) return;
+                const deleteStatsPromises = statsSnap.docs.map(row => { assertVisit(scope); return deleteDoc(row.ref); });
                 await Promise.all(deleteStatsPromises);
+                if (!owns(scope)) return;
 
                 // Reset game status to scheduled if it was started
                 if (currentGame.status !== 'scheduled') {
-                    await updateGame(currentTeamId, currentGameId, {
+                    await updateGame(scope.teamId, scope.gameId, {
                         status: 'scheduled',
                         homeScore: 0,
                         awayScore: 0,
@@ -998,14 +1105,16 @@
                     });
                 }
 
+                if (!owns(scope)) return;
                 // Navigate back to schedule
                 alert('Game cancelled. All data has been deleted.');
-                window.location.href = `edit-schedule.html#teamId=${currentTeamId}`;
+                window.location.href = `edit-schedule.html#teamId=${scope.teamId}`;
             } catch (error) {
+                if (!owns(scope)) return;
                 console.error('Error cancelling game:', error);
                 alert('Error cancelling game: ' + error.message);
             } finally {
-                setTrackerBusy(false);
+                if (owns(scope)) setTrackerBusy(false);
             }
         }
 
@@ -1192,6 +1301,7 @@
         // AI Summary Generation
         async function generateAIMatchReport() {
             if (isTrackerInputBlocked()) return;
+            const scope = visit;
             const loadingDiv = document.getElementById('aiSummaryLoading');
             const summaryTextarea = document.getElementById('gameSummary');
             const generateBtn = document.getElementById('generateAISummary');
@@ -1209,7 +1319,7 @@
 
                 // Lazy-load Firebase AI module
                 const { getAI, getGenerativeModel, GoogleAIBackend } = await import('./js/firebase-ai.js?v=1');
-                if (!request.isCurrent()) return;
+                if (!owns(scope) || !request.isCurrent()) return;
 
                 // Collect game data
                 const finalHomeScore = parseInt(document.getElementById('finalHomeScore').value) || homeScore;
@@ -1292,6 +1402,7 @@ Write the match report now:`;
                 const model = getGenerativeModel(ai, { model: "gemini-2.5-flash" });
 
                 const result = await model.generateContent(prompt);
+                if (!owns(scope)) return;
                 const text = result.response.text();
 
                 if (!request.accept(text)) return;
@@ -1300,11 +1411,11 @@ Write the match report now:`;
                 updateEmailPreview();
 
             } catch (error) {
-                if (!request.isCurrent()) return;
+                if (!owns(scope) || !request.isCurrent()) return;
                 console.error('Error generating AI summary:', error);
                 alert('Error generating AI summary. Please check console for details.\n\nError: ' + error.message);
             } finally {
-                request.finish();
+                if (owns(scope)) request.finish();
             }
         }
 
@@ -1356,7 +1467,7 @@ Write the match report now:`;
         }
 
         function updateEmailPreview() {
-            if (!trackerReady) return;
+            if (!trackerReady || !owns(visit)) return;
             const finalHome = parseInt(document.getElementById('finalHomeScore').value) || 0;
             const finalAway = parseInt(document.getElementById('finalAwayScore').value) || 0;
             const summary = document.getElementById('gameSummary').value;
@@ -1372,6 +1483,13 @@ Write the match report now:`;
         finishForm.addEventListener('submit', async (e) => {
             e.preventDefault();
             if (isTrackerInputBlocked() || trackerNeedsReload || finishSubmissionActive) return;
+            const scope = visit;
+            const { teamId, gameId, uid } = scope;
+            const game = currentGame;
+            const draft = gameState;
+            const config = currentConfig;
+            const roster = players;
+            const epoch = getLiveStatsEpoch(game);
             const finalHome = parseInt(document.getElementById('finalHomeScore').value);
             const finalAway = parseInt(document.getElementById('finalAwayScore').value);
             const summary = document.getElementById('gameSummary').value;
@@ -1380,37 +1498,39 @@ Write the match report now:`;
             setFinishSubmissionActive(true);
 
             try {
-                const latestGame = await getGame(currentTeamId, currentGameId);
-                if (isCancelledGame(latestGame || currentGame)) {
+                const latestGame = await getGame(teamId, gameId);
+                if (!owns(scope)) return;
+                if (isCancelledGame(latestGame || game)) {
                     alert('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
                     // The unsaved-activity prompt may keep the scorer here.
                     setFinishSubmissionActive(false);
-                    window.location.href = `edit-schedule.html#teamId=${currentTeamId}`;
+                    window.location.href = `edit-schedule.html#teamId=${teamId}`;
                     return;
                 }
 
                 await commitStandardTrackerFinishData({
                     db,
-                    runTransaction,
-                    expectedEpoch: getLiveStatsEpoch(currentGame),
+                    runTransaction: visitTransaction(scope),
+                    expectedEpoch: epoch,
                     doc,
                     collection,
-                    teamId: currentTeamId,
-                    gameId: currentGameId,
-                    currentUserUid: currentUser.uid,
+                    teamId,
+                    gameId,
+                    currentUserUid: uid,
                     serverTimestamp,
-                    gameLog: gameState.gameLog,
-                    players,
-                    playerStatsByPlayerId: gameState.playerStats,
-                    playerParticipationByPlayerId: gameState.playerParticipationByPlayerId,
-                    columns: currentConfig.columns,
-                    statTrackerConfig: currentConfig,
+                    gameLog: draft.gameLog,
+                    players: roster,
+                    playerStatsByPlayerId: draft.playerStats,
+                    playerParticipationByPlayerId: draft.playerParticipationByPlayerId,
+                    columns: config.columns,
+                    statTrackerConfig: config,
                     finalHome,
                     finalAway,
                     summary: submittedSummary.summary,
-                    opponentStats: gameState.opponentStats
+                    opponentStats: draft.opponentStats
                 });
 
+                if (!owns(scope)) return;
                 finishSummaryDraft.consume(submittedSummary);
                 console.log('Game data saved successfully');
 
@@ -1429,13 +1549,15 @@ Write the match report now:`;
                     window.location.href = mailto;
 
                     // Small delay to allow mailto to open before redirecting
-                    setTimeout(() => {
-                        window.location.href = `game.html#teamId=${currentTeamId}&gameId=${currentGameId}`;
+                    reportTimeout = setTimeout(() => {
+                        if (!owns(scope)) return;
+                        window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
                     }, 500);
                 } else {
-                    window.location.href = `game.html#teamId=${currentTeamId}&gameId=${currentGameId}`;
+                    window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
                 }
             } catch (error) {
+                if (!owns(scope)) return;
                 console.error('Error finishing game:', error);
                 alert('Error finishing game: ' + error.message);
                 if (!isFinishing) setFinishSubmissionActive(false);
@@ -1455,77 +1577,100 @@ Write the match report now:`;
         });
         document.getElementById('cancelBtn').addEventListener('click', cancelGame);
 
-        // Period selector
-        document.querySelectorAll('.period-btn').forEach(btn => {
-            btn.addEventListener('click', function () {
-                if (isTrackerInputBlocked()) return;
-                const period = this.getAttribute('data-period');
-                gameState.currentPeriod = period;
-
-                // Update button styles
-                document.querySelectorAll('.period-btn').forEach(b => {
-                    b.classList.remove('bg-blue-600', 'text-white', 'border-blue-600', 'border-2', 'font-bold');
-                    b.classList.add('bg-white', 'text-gray-600', 'border-gray-300', 'border');
-                });
-                this.classList.remove('bg-white', 'text-gray-600', 'border-gray-300', 'border');
-                this.classList.add('bg-blue-600', 'text-white', 'border-blue-600', 'border-2', 'font-bold');
-
-                addLogEntry(`Period changed to ${period}`);
-            });
-        });
-
-        // Navigation warning for unsaved changes
-        window.addEventListener('beforeunload', (event) => {
-            // Skip warning if we're finishing the game successfully
-            if (isFinishing) {
-                return;
-            }
-
-            // Warn if game has started or any stats have been tracked
-            const hasGameActivity = gameState.startTime !== null || // Timer was started
-                gameState.elapsed > 0 || // Game has elapsed time
-                (gameState.gameLog && gameState.gameLog.length > 0) || // Has log entries
-                homeScore > 0 || // Home team scored
-                awayScore > 0; // Away team scored
-
-            if (hasGameActivity) {
-                event.preventDefault();
-                event.returnValue = ''; // Required for Chrome
-                return ''; // For older browsers
-            }
-        });
-
-        // Handle back button navigation
-        let allowNavigation = false;
-
         function checkGameActivity() {
-            return gameState.startTime !== null ||
-                gameState.elapsed > 0 ||
-                (gameState.gameLog && gameState.gameLog.length > 0) ||
-                homeScore > 0 ||
-                awayScore > 0;
+            return trackerReady && !isFinishing && (gameState.startTime !== null ||
+                gameState.elapsed > 0 || gameState.gameLog.length > 0 || homeScore > 0 || awayScore > 0);
         }
 
-        // Listen for back button (popstate event)
-        window.addEventListener('popstate', (event) => {
-            if (allowNavigation) {
-                // Navigation was already confirmed, let it proceed
-                allowNavigation = false;
+        window.addEventListener('beforeunload', (event) => {
+            if (!owns(visit) || !checkGameActivity()) return;
+            event.preventDefault();
+            event.returnValue = '';
+        });
+
+        function ensureHistoryGuard() {
+            if (history.state?.trackingPage) return;
+            // An accepted traversal already owns its entry. Replacing rather
+            // than pushing leaves the browser's Forward destination intact.
+            if (acceptedTraversal) history.replaceState({ trackingPage: true }, '', acceptedUrl);
+            else {
+                // Mark the tab's first entry before adding our guard. Later,
+                // history.length will also count games in Forward history.
+                if (history.length === 1) {
+                    history.replaceState({ ...history.state, trackerStart: true }, '', acceptedUrl);
+                }
+                history.pushState({ trackingPage: true }, '', acceptedUrl);
+            }
+        }
+
+        function navigateTracker(event) {
+            if (pageHidden) return;
+            const url = window.location.href;
+            const sentinelBack = event.type === 'popstate' && url === acceptedUrl &&
+                trackerReady && !history.state?.trackingPage;
+            if (url === acceptedUrl && !sentinelBack) return;
+            if (!sentinelBack && owns(visit)) {
+                acceptedUrl = url;
+                acceptedTraversal = true;
+                if (trackerReady) ensureHistoryGuard();
                 return;
             }
+            const stay = checkGameActivity() && auth.currentUser?.uid === visit?.uid &&
+                !confirm('You have an active game in progress. Any unsaved data will be lost. Do you want to leave?');
+            // Two entries (original + guard) also cover older unmarked tabs.
+            if (sentinelBack && (history.state?.trackerStart || history.length === 2)) {
+                // Return to our guard without losing the draft or Forward history.
+                history.forward();
+                return;
+            }
+            if (stay) {
+                history.pushState({ trackingPage: true }, '', acceptedUrl);
+                return;
+            }
+            acceptedUrl = url;
+            acceptedTraversal = true;
+            retireVisit();
+            if (sentinelBack) {
+                history.back();
+                return;
+            }
+            if (enrichedUser && enrichedUser.uid === auth.currentUser?.uid) openVisit(enrichedUser);
+        }
 
-            if (checkGameActivity()) {
-                // Game is active, warn user
-                const confirmLeave = confirm('You have an active game in progress. Any unsaved data will be lost. Do you want to leave?');
+        window.addEventListener('popstate', navigateTracker);
+        window.addEventListener('hashchange', navigateTracker);
+        window.addEventListener('pagehide', () => {
+            pageHidden = true;
+            retireVisit();
+        });
+        window.addEventListener('pageshow', event => {
+            if (event.persisted) window.location.reload();
+        });
 
-                if (!confirmLeave) {
-                    // User wants to stay, push state back to prevent navigation
-                    history.pushState({ trackingPage: true }, '', window.location.href);
-                } else {
-                    // User confirmed leaving, set flag and go back
-                    allowNavigation = true;
-                    history.back();
-                }
+        // Install all bindings before either subscription can deliver synchronously.
+        const header = document.getElementById('header-container');
+        function syncRawAuth(user) {
+            const uid = user?.uid ?? null;
+            if (pageHidden || uid !== (auth.currentUser?.uid ?? null) || rawUid === uid) return;
+            rawUid = uid;
+            enrichedUser = currentUser = null;
+            retireVisit();
+            renderHeader(header, null);
+            if (!uid) window.location.href = '/app/#/auth';
+        }
+
+        onAuthStateChanged(auth, syncRawAuth);
+        checkAuth(user => {
+            if (pageHidden || (user?.uid ?? null) !== (auth.currentUser?.uid ?? null)) return;
+            syncRawAuth(user);
+            if (!user) return;
+            enrichedUser = currentUser = user;
+            renderHeader(header, user);
+            if (window.location.href !== acceptedUrl) return; // Let the traversal handler decide.
+            if (trackerReady && owns(visit)) {
+                recheckAccess(visit, user);
+            } else {
+                openVisit(user);
             }
         });
     </script>

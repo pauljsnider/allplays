@@ -1,4 +1,4 @@
-import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=1';
+import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { publicReportTerminalStatus } from './final-game-lock.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
@@ -853,7 +853,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443423'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443424'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
