@@ -57,6 +57,7 @@
 </head>
 <body class="bg-gray-50 min-h-screen">
 
+    <div id="workspace" hidden inert>
     <div id="header-container"></div>
 
     <div class="max-w-7xl mx-auto px-4 pt-4 pb-2">
@@ -491,14 +492,17 @@
         </div>
     </div>
 
+    </div>
+    <div id="entry-error"></div>
     <!-- Loading overlay -->
-    <div id="loading-overlay" class="fixed inset-0 bg-white bg-opacity-80 flex items-center justify-center z-40">
+    <div role="status" id="loading-overlay" class="fixed inset-0 bg-white bg-opacity-80 flex items-center justify-center z-40">
         <div class="text-center">
             <div class="w-8 h-8 border-4 border-primary-500 border-t-transparent rounded-full animate-spin mx-auto mb-3"></div>
             <div class="text-sm text-gray-500">Loading Game Day…</div>
         </div>
     </div>
 
+    <div id="limited-workspace" hidden inert></div>
     <div id="footer-container" class="mt-16"></div>
 
     <script type="module">
@@ -506,7 +510,7 @@
         import { getApp } from './js/vendor/firebase-app.js';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
         import * as firebase from './js/firebase.js?v=4433200';
-        import { createGameDayStats } from './js/game-day-stat-guard.js?v=1';
+        import { createGameDayStats } from './js/game-day-stat-guard.js?v=2';
         import * as sdk from './js/vendor/firebase-firestore.js';
         import { doc, getDocFromServer, serverTimestamp, setDoc } from './js/vendor/firebase-firestore.js';
         import {
@@ -542,7 +546,7 @@
             eligibleAddition, needsSharedEvidence, ordinaryRow, remergeWithRecoveredGame
         } from './js/game-day-requested-game.js?v=1';
         import { buildGameDayBroadcastSetupUrl, resolveGameDayBroadcastStatus } from './js/game-day-broadcast.js?v=5';
-        import { createGameDayRsvpController } from './js/game-day-rsvp-controls.js?v=6';
+        import { createGameDayRsvpController } from './js/game-day-rsvp-controls.js?v=7';
         import { DIAMOND_ENGINE, buildDiamondTrackerUrl, buildDiamondViewerUrl } from './js/diamond-scorebook-routing.js?v=2';
         import { isLegacyTrackingEngine } from './js/tracking-engine.js?v=1';
         import {
@@ -726,15 +730,16 @@
         };
         const gameDayRsvpController = createGameDayRsvpController({
             state,
+            active: managerCurrent,
             documentRef: document,
             escapeHtml,
             submitRsvpForPlayer: (teamId, gameId, userId, payload) => submitRsvpForPlayer(teamId, gameId, userId, {
                 ...payload,
-                skipAvailabilityCutoff: true
+                skipAvailabilityCutoff: true, active: managerCurrent
             }),
             loadRsvps: async (valid, options) => {
                 const result = await loadRsvps(() => pageCurrent() && valid(), options);
-                if (result && pageCurrent()) statsGrid?.render();
+                if (result && valid()) statsGrid?.render();
                 return result;
             }
         });
@@ -743,7 +748,7 @@
 
         function getChatStorageKey() {
             if (!state.teamId || !state.gameId) return null;
-            return `gameDayChat-${state.teamId}-${state.gameId}`;
+            return `gameDayChatByAccount:${JSON.stringify([state.user.uid, state.teamId, state.gameId])}`;
         }
 
         function normalizeChatMode(mode) {
@@ -796,6 +801,7 @@
         }
 
         function persistLocalChatState() {
+            if (!managerCurrent()) return;
             try {
                 const key = getChatStorageKey();
                 if (!key) return;
@@ -819,6 +825,7 @@
         }
 
         async function persistFirestoreChatStateNow() {
+            if (!managerCurrent()) return;
             if (!state.teamId || !state.gameId) return;
             const mode = normalizeChatMode(state.chatMode);
             const history = sanitizeChatHistory(state.chatHistory);
@@ -830,32 +837,33 @@
                     gameDayChatMode: mode,
                     gameDayChatHistory: history,
                     gameDayChatUpdatedAt: new Date()
-                });
+                }, managerCurrent);
+                if (!managerCurrent()) return;
                 state.lastPersistedChatSignature = signature;
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.warn('Failed to persist game day chat state:', err);
             } finally {
+                if (!managerCurrent()) return;
                 state.chatPersistInFlight = false;
             }
         }
 
         function schedulePersistFirestoreChatState(delayMs = 450) {
+            if (!managerCurrent()) return;
             if (!state.teamId || !state.gameId) return;
             if (state.chatPersistTimer) clearTimeout(state.chatPersistTimer);
             state.chatPersistTimer = setTimeout(() => {
+                if (!managerCurrent()) return;
                 state.chatPersistTimer = null;
-                if (pageCurrent()) persistFirestoreChatStateNow();
+                persistFirestoreChatStateNow();
             }, delayMs);
         }
 
         function hydrateChatState(game) {
             const fromGameDoc = extractChatStateFromGameDoc(game);
-            const didApplyRemote = fromGameDoc ? applyChatState(fromGameDoc) : false;
-            if (!didApplyRemote) {
-                loadLocalChatState();
-                if (state.chatHistory.length) schedulePersistFirestoreChatState(250);
-            }
-            persistLocalChatState();
+            if (fromGameDoc) applyChatState(fromGameDoc);
+            else loadLocalChatState();
             state.lastPersistedChatSignature = fromGameDoc
                 ? getChatStateSignature(fromGameDoc.chatMode, fromGameDoc.chatHistory)
                 : '';
@@ -1007,6 +1015,7 @@
         }
 
         window.cyclePlayerColor = function(playerId, event) {
+            if (!managerCurrent()) return;
             if (event) { event.preventDefault(); event.stopPropagation(); }
             const current = state.playerColors[playerId];
             state.playerColors[playerId] = (current === undefined) ? 0 : (current + 1) % PLAYER_COLORS.length;
@@ -1017,40 +1026,65 @@
         };
 
         // ==================== AUTH ====================
-        let retireEntry;
-        let activeAuthUid = null;
-        let session = 0, pageCurrent = () => false, statsGrid, fullLegacy = false;
-        const stopAuth = onAuthStateChanged(auth, user => {
-            if (pageInitialized && user?.uid !== activeAuthUid) {
-                session++;
-                retireEntry?.();
+        const workspace = document.getElementById('workspace');
+        const limited = document.getElementById('limited-workspace');
+        const errorShell = document.getElementById('entry-error');
+        const feedback = new Set();
+        let ended = false, hidden = false, restored = false, ready = false, manager = false;
+        let observedUid, profile, target;
+        function managerCurrent() {
+            return ready && manager && pageCurrent() && state.teamId === target.teamId &&
+                state.gameId === target.gameId && isLegacyTrackingEngine(state.game?.trackingEngine);
+        }
+
+        function later(callback, delay) {
+            const timer = setTimeout(() => {
+                feedback.delete(timer);
+                if (managerCurrent()) callback();
+            }, delay);
+            feedback.add(timer);
+        }
+
+        // A document owns at most one entry. Auth routing outlives that entry.
+        function clearEntry() {
+            ready = false;
+            errorShell.replaceChildren();
+            hideLoading();
+            if (ended) return;
+            ended = true;
+            session++;
+            profile = target = null;
+            stopRouteWatch?.();
+            gameDayRsvpController.dispose();
+            resetCoachesOnlyNotePanelForPrincipalChange();
+            statsGrid?.dispose();
+            statsGrid = null;
+            window.clearInterval(state.broadcastStatusTimer);
+            clearTimeout(state.chatPersistTimer);
+            feedback.forEach(timer => clearTimeout(timer));
+            feedback.clear();
+            state.unsubscribers.splice(0).forEach(fn => { try { fn(); } catch {} });
+            editedWrapupFields.clear();
+            for (const key of Object.keys(state)) state[key] = null;
+            for (const root of [workspace, limited]) {
+                root.querySelectorAll('textarea,input').forEach(field => { field.value = ''; });
+                root.inert = root.hidden = true;
+                root.replaceChildren();
             }
-        });
-        const stopProfile = checkAuth(async (user) => {
-            if (user?.uid !== auth.currentUser?.uid) return;
-            const nextAuthUid = user?.uid || '';
-            const principalChanged = activeAuthUid !== null && activeAuthUid !== nextAuthUid;
-            if (principalChanged) retireEntry?.();
-            if (principalChanged) resetCoachesOnlyNotePanelForPrincipalChange();
-            activeAuthUid = nextAuthUid;
-            if (!user) {
-                state.user = null;
-                window.location.href = '/app/#/auth';
-                return;
-            }
-            state.user = user;
-            renderHeader(document.getElementById('header-container'), user);
-            if (pageInitialized) {
-                if (principalChanged) window.location.reload();
-                else if (session) window.location.reload();
-                return;
-            }
+        }
+
+        function boot() {
+            if (ended || pageInitialized || !observedUid || observedUid !== profile?.uid ||
+                observedUid !== auth.currentUser?.uid) return;
             pageInitialized = true;
-            await initPage();
-        });
+            state.user = profile;
+            void initPage();
+        }
+
+        let stopRouteWatch;
+        let session = 0, pageCurrent = () => false, statsGrid, fullLegacy = false;
 
         async function initPage() {
-            retireEntry?.();
             const { teamId, gameId: requested } = getUrlParams();
             const gameId = requested?.replace(/^shared::/, 'shared_');
             if (!teamId) {
@@ -1071,37 +1105,36 @@
                 const params = getUrlParams();
                 return params.teamId === teamId && params.gameId === id;
             };
-            let retired = false;
             let normalizing = false;
             const routeChanged = event => {
-                if (!matchesRoute() || (event.newURL && event.newURL !== href)) retire();
+                if (!matchesRoute() || (event.newURL && event.newURL !== href)) clearEntry();
             };
             const navigating = event => {
-                if (!normalizing && event.destination.url !== href) retire();
+                if (!normalizing && event.destination.url !== href) clearEntry();
             };
             function stopWatching() {
-                stopAuth?.();
                 window.removeEventListener('hashchange', routeChanged);
                 window.removeEventListener('popstate', routeChanged);
-                window.removeEventListener('pagehide', retire);
                 window.navigation?.removeEventListener('navigate', navigating);
-                if (retireEntry === retire) retireEntry = undefined;
+                stopRouteWatch = undefined;
             }
-            function retire() {
-                if (retired) return;
-                retired = true;
-                stopWatching();
-                statsGrid?.dispose();
-                resetCoachesOnlyNotePanelForPrincipalChange();
-                window.clearInterval(state.broadcastStatusTimer);
-                clearTimeout(state.chatPersistTimer);
-                state.unsubscribers.splice(0).forEach(fn => { try { fn(); } catch {} });
-            }
-            const current = pageCurrent = () => !retired && session === owner && auth.currentUser?.uid === uid &&
+            const current = pageCurrent = () => !ended && observedUid === uid && session === owner && auth.currentUser?.uid === uid &&
                 state.user?.uid === uid && window.location.href === href && matchesRoute();
+            function reveal(full = false) {
+                if (!current()) return;
+                normalize(state.gameId);
+                if (!current()) return;
+                target = { teamId, gameId: state.gameId };
+                manager = full;
+                startBroadcastStatusTimer();
+                ready = true;
+                for (const root of [workspace, limited]) root.inert = root.hidden = false;
+                hideLoading();
+            }
             function normalize(resolvedGameId) {
                 normalizing = true;
                 normalizeGameDayUrl(teamId, resolvedGameId);
+                if (ended || observedUid !== uid || auth.currentUser?.uid !== uid) return;
                 if (!matchesRoute(resolvedGameId)) history.replaceState({}, '', buildGameDayUrl(teamId, resolvedGameId));
                 selected = resolvedGameId;
                 href = window.location.href;
@@ -1116,17 +1149,16 @@
             const commitGame = (id, game) => {
                 state.gameId = id;
                 state.game = game;
-                startBroadcastStatusTimer();
             };
 
             try {
                 if (current()) {
-                    retireEntry = retire;
+                    stopRouteWatch = stopWatching;
                     window.addEventListener('hashchange', routeChanged);
                     window.addEventListener('popstate', routeChanged);
-                    window.addEventListener('pagehide', retire);
                     window.navigation?.addEventListener('navigate', navigating);
                 } else return;
+                renderHeader(document.getElementById('header-container'), state.user);
                 const [team, players, configs, games] = await Promise.all([
                     getGameDayTeamContext(teamId, isSharedGameRoute ? null : gameId),
                     getPlayers(teamId),
@@ -1173,10 +1205,6 @@
                         : `No games found for this team. Add one in edit-schedule.html#teamId=${teamId}`);
                     return;
                 }
-                if (!recovering) {
-                    state.gameId = resolvedGameId;
-                    normalize(resolvedGameId);
-                }
 
                 const recoveredWinner = recovered?.id === resolvedGameId;
                 const game = recoveredWinner ? recovered : await getGame(teamId, resolvedGameId);
@@ -1195,8 +1223,6 @@
                     : null;
                 if (!current()) return;
                 if (recovering) {
-                    normalize(resolvedGameId);
-                    if (!current()) return;
                     commitContext(team, players, configs);
                     commitGame(resolvedGameId, game);
                 }
@@ -1213,18 +1239,22 @@
                 }
                 if (accessInfo.accessLevel === 'stream-score') {
                     renderLimitedStreamAndScoreAccess(accessInfo);
+                    reveal();
                     return;
                 }
                 if (accessInfo.accessLevel === 'scorekeep') {
                     renderLimitedScorekeepingAccess(accessInfo);
+                    reveal();
                     return;
                 }
                 if (accessInfo.accessLevel === 'stream') {
                     renderLimitedStreamAccess(accessInfo);
+                    reveal();
                     return;
                 }
                 if (accessInfo.accessLevel === 'videographer') {
                     renderLimitedVideographerAccess(accessInfo);
+                    reveal();
                     return;
                 }
                 if (game.trackingEngine === DIAMOND_ENGINE) {
@@ -1232,6 +1262,7 @@
                     // Keep this legacy workspace passive and hand full managers to
                     // the same React scorer used by web and native clients.
                     renderLimitedScorekeepingAccess(accessInfo);
+                    reveal();
                     return;
                 }
                 if (!isLegacyTrackingEngine(game.trackingEngine)) {
@@ -1242,7 +1273,6 @@
                 fullLegacy = !isSharedGameRoute || resolvedGameId === gameId;
                 if (!fullLegacy) document.getElementById('stats-status').textContent = 'Player stats unavailable. Reload to retry.';
                 initializeCoachesOnlyNotePanel();
-                void loadCoachesOnlyNote();
 
                 hydrateChatState(game);
 
@@ -1287,8 +1317,6 @@
                 renderSubbanner();
 
                 // Load async data
-                gameDayRsvpController.refreshRsvps();
-                loadLastGame();
                 if (recoveredWinner) subscribeToGameUpdates({ fullAccess: true, recoveredIdentity: { teamId, gameId } });
                 else subscribeToGameUpdates({ fullAccess: true });
 
@@ -1300,8 +1328,14 @@
                 renderCurrentMode();
                 renderChatHistory();
                 // Hydrating a blank chat must not put a local game write in front of the first stat.
-                setChatMode(state.chatMode, state.chatMode !== 'ask' || state.chatHistory.length > 0);
-                hideLoading();
+                paintChatMode(state.chatMode);
+                reveal(true);
+                if (!managerCurrent()) return;
+                persistLocalChatState();
+                if (state.chatMode !== 'ask' || state.chatHistory.length) schedulePersistFirestoreChatState();
+                void loadCoachesOnlyNote();
+                gameDayRsvpController.refreshRsvps();
+                loadLastGame();
 
 
             } catch (err) {
@@ -1342,7 +1376,7 @@
                         state.lastPersistedChatSignature = getChatStateSignature(remoteChat.chatMode, remoteChat.chatHistory);
                         persistLocalChatState();
                         renderChatHistory();
-                        setChatMode(state.chatMode);
+                        paintChatMode(state.chatMode);
                     }
                 }
                 markAiChatContextDirty();
@@ -1355,15 +1389,15 @@
                 }
                 // Detect transitions
                 if (updatedGame.liveStatus === 'live' && prevLiveStatus !== 'live' && state.mode !== 'gameday') {
-                    if (confirm('The game is now live! Switch to Game Day mode?')) setMode('gameday');
+                    if (managerCurrent() && confirm('The game is now live! Switch to Game Day mode?')) setMode('gameday');
                 } else if (shouldPromptWrapupOnCompletion({
                     prevLiveStatus,
                     nextLiveStatus: updatedGame.liveStatus,
                     mode: state.mode
                 })) {
-                    if (confirm('Game marked as completed. Open Wrap-Up?')) setMode('wrapup');
+                    if (managerCurrent() && confirm('Game marked as completed. Open Wrap-Up?')) setMode('wrapup');
                 }
-            }, (err) => console.error('subscribeGame error', err));
+            }, (err) => pageCurrent() && console.error('subscribeGame error', err));
             state.unsubscribers.push(unsubGame);
         }
 
@@ -1374,7 +1408,7 @@
                 if (!pageCurrent()) return;
                 state.aggregatedStats = stats;
                 markAiChatContextDirty();
-            }, (err) => console.error('subscribeAggregatedStats error', err));
+            }, (err) => pageCurrent() && console.error('subscribeAggregatedStats error', err));
             state.unsubscribers.push(unsubStats);
 
             if (state.mode === 'gameday') {
@@ -1394,7 +1428,7 @@
                 state.liveEvents = state.boundedLiveEvents;
                 markAiChatContextDirty();
                 renderLiveEventLog();
-            }, (err) => console.error('subscribeLiveEvents error', err));
+            }, (err) => pageCurrent() && console.error('subscribeLiveEvents error', err));
             state.unsubscribers.push(unsubLive);
         }
 
@@ -1411,7 +1445,7 @@
                     markAiChatContextDirty();
                 }
             } catch (err) {
-                console.error('getLiveEvents error', err);
+                if (pageCurrent()) console.error('getLiveEvents error', err);
             } finally {
                 if (pageCurrent()) state.completedLiveEventsLoadInFlight = false;
             }
@@ -1443,6 +1477,7 @@
 
         // ==================== MODE SWITCHING ====================
         window.setMode = function(mode) {
+            if (!managerCurrent()) return;
             if (mode === 'wrapup' && isWrapupOpen()) return;
             state.mode = mode;
             if (mode === 'gameday') mountStats();
@@ -1506,7 +1541,7 @@
 
         function startBroadcastStatusTimer() {
             if (state.broadcastStatusTimer !== null) return;
-            state.broadcastStatusTimer = window.setInterval(renderGameDayBroadcastEntryPoints, 10_000);
+            state.broadcastStatusTimer = window.setInterval(() => ready && pageCurrent() && renderGameDayBroadcastEntryPoints(), 10_000);
         }
 
         // ==================== PRE-GAME ====================
@@ -1574,16 +1609,19 @@
             const ta = document.getElementById('scouting-notes');
             ta.value = state.game?.scoutingNotes || '';
             ta.onblur = async () => {
+                if (!managerCurrent()) return;
                 const text = ta.value.trim();
                 const status = document.getElementById('scouting-save-status');
                 try {
                     status.textContent = 'Saving…';
-                    await updateGame(state.teamId, state.gameId, { scoutingNotes: text });
+                    await updateGame(state.teamId, state.gameId, { scoutingNotes: text }, managerCurrent);
+                    if (!managerCurrent()) return;
                     state.game = { ...state.game, scoutingNotes: text };
                     markAiChatContextDirty();
                     status.textContent = 'Saved';
-                    setTimeout(() => { status.textContent = ''; }, 2000);
+                    later(() => { status.textContent = ''; }, 2000);
                 } catch (err) {
+                    if (!managerCurrent()) return;
                     status.textContent = 'Save failed';
                 }
             };
@@ -1621,7 +1659,7 @@
             const retryButton = document.getElementById('coaches-only-note-retry');
             state.coachesOnlyNotePrincipalUid = state.user?.uid || '';
             panel?.classList.remove('hidden');
-            input?.addEventListener('input', updateCoachesOnlyNoteControls);
+            input?.addEventListener('input', () => managerCurrent() && updateCoachesOnlyNoteControls());
             saveButton?.addEventListener('click', saveCoachesOnlyNoteDraft);
             retryButton?.addEventListener('click', loadCoachesOnlyNote);
             updateCoachesOnlyNoteControls();
@@ -1645,6 +1683,7 @@
         }
 
         async function loadCoachesOnlyNote() {
+            if (!managerCurrent()) return;
             if (state.coachesOnlyNoteLoadInFlight) return;
             const input = document.getElementById('coaches-only-note-input');
             const retryButton = document.getElementById('coaches-only-note-retry');
@@ -1662,18 +1701,18 @@
                 const note = await loadCoachesOnlyGameNote({
                     db,
                     doc,
-                    getDoc: getDocFromServer,
+                    getDoc: (...args) => managerCurrent() && getDocFromServer(...args),
                     teamId: state.teamId,
                     gameId: state.gameId,
                     sharedGamePath: state.game?._sharedGamePath || state.game?.sharedGamePath || ''
                 });
-                if (requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
+                if (!managerCurrent() || requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
                 state.coachesOnlyNoteLoaded = true;
                 state.coachesOnlyNoteSavedText = note.text;
                 if (input) input.value = note.text;
                 setCoachesOnlyNoteStatus(note.exists ? 'Private note loaded.' : 'No private note yet.');
             } catch (error) {
-                if (requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
+                if (!managerCurrent() || requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
                 console.error('Unable to load coaches-only note:', error);
                 if (hadCompleteValue) {
                     setCoachesOnlyNoteStatus('Refresh failed. Keeping the last loaded note.', { isError: true });
@@ -1683,7 +1722,7 @@
                 }
                 retryButton?.classList.remove('hidden');
             } finally {
-                if (requestGeneration === state.coachesOnlyNoteRequestGeneration && principalUid === state.user?.uid) {
+                if (managerCurrent() && requestGeneration === state.coachesOnlyNoteRequestGeneration && principalUid === state.user?.uid) {
                     state.coachesOnlyNoteLoadInFlight = false;
                     updateCoachesOnlyNoteControls();
                 }
@@ -1691,6 +1730,7 @@
         }
 
         async function saveCoachesOnlyNoteDraft() {
+            if (!managerCurrent()) return;
             const input = document.getElementById('coaches-only-note-input');
             if (!input || !state.coachesOnlyNoteLoaded || state.coachesOnlyNoteSaveInFlight || !state.user?.uid) return;
             const draft = input.value;
@@ -1705,7 +1745,7 @@
                 const saved = await saveCoachesOnlyGameNote({
                     db,
                     doc,
-                    setDoc,
+                    setDoc: (...args) => managerCurrent() && setDoc(...args),
                     serverTimestamp,
                     teamId: state.teamId,
                     gameId: state.gameId,
@@ -1713,15 +1753,15 @@
                     text: draft,
                     sharedGamePath: state.game?._sharedGamePath || state.game?.sharedGamePath || ''
                 });
-                if (requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
+                if (!managerCurrent() || requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
                 state.coachesOnlyNoteSavedText = saved.text;
                 setCoachesOnlyNoteStatus('Private note saved.');
             } catch (error) {
-                if (requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
+                if (!managerCurrent() || requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid) return;
                 console.error('Unable to save coaches-only note:', error);
                 setCoachesOnlyNoteStatus('Save failed. Your draft is still here; try again.', { isError: true });
             } finally {
-                if (requestGeneration === state.coachesOnlyNoteRequestGeneration && principalUid === state.user?.uid) {
+                if (managerCurrent() && requestGeneration === state.coachesOnlyNoteRequestGeneration && principalUid === state.user?.uid) {
                     state.coachesOnlyNoteSaveInFlight = false;
                     updateCoachesOnlyNoteControls();
                 }
@@ -1778,6 +1818,7 @@
         }
 
         window.generateCoachFocus = async function() {
+            if (!managerCurrent()) return;
             const el = document.getElementById('ai-focus-text');
             el.textContent = 'Generating…';
             try {
@@ -1796,15 +1837,17 @@ Last 3 game results: ${recentResults || 'None'}
 Respond with ONLY the directive text, no markdown.`;
 
                 const result = await model.generateContent(prompt);
+                if (!managerCurrent()) return;
                 el.textContent = result.response.text().trim();
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('generateCoachFocus error', err);
                 el.textContent = buildFallbackCoachFocus();
             }
         };
 
         // ==================== AI CHAT ====================
-        window.setChatMode = function(mode, persist = true) {
+        function paintChatMode(mode) {
             state.chatMode = normalizeChatMode(mode);
             document.getElementById('chat-mode-ask').className =
                 state.chatMode === 'ask'
@@ -1817,6 +1860,11 @@ Respond with ONLY the directive text, no markdown.`;
             const hint = document.getElementById('chat-mode-hint');
             hint.textContent = state.chatMode === 'ask' ? 'Ask anything about your game' : 'Get AI lineup suggestions';
             renderChatStarters();
+        }
+
+        window.setChatMode = function(mode, persist = true) {
+            if (!managerCurrent()) return;
+            paintChatMode(mode);
             persistLocalChatState();
             if (persist) schedulePersistFirestoreChatState();
         };
@@ -1848,6 +1896,7 @@ Respond with ONLY the directive text, no markdown.`;
         }
 
         window.sendChatMessage = async function(text) {
+            if (!managerCurrent()) return;
             const input = document.getElementById('chat-input');
             const sendBtn = document.getElementById('chat-send-btn');
             const msg = text || input.value.trim();
@@ -1867,6 +1916,7 @@ Respond with ONLY the directive text, no markdown.`;
 
                 thinkingEl = appendChatBubble('…', 'ai');
                 const response = await model.generateContent(buildChatPrompt(msg));
+                if (!managerCurrent()) return;
                 const aiText = response.response.text().trim();
                 thinkingEl.textContent = '';
                 state.chatHistory.push({ role: 'assistant', text: aiText });
@@ -1902,6 +1952,7 @@ Respond with ONLY the directive text, no markdown.`;
 
                 thinkingEl.textContent = aiText;
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('sendChatMessage error', err);
                 const summary = formatAiErrorSummary(err);
                 const fallback = state.chatMode === 'lineup'
@@ -1919,6 +1970,7 @@ Respond with ONLY the directive text, no markdown.`;
                 persistLocalChatState();
                 schedulePersistFirestoreChatState();
             } finally {
+                if (!managerCurrent()) return;
                 input.disabled = false;
                 if (sendBtn) sendBtn.disabled = false;
                 input.focus();
@@ -2025,6 +2077,7 @@ Assistant:`;
         }
 
         function acceptLineupProposal(proposal) {
+            if (!managerCurrent()) return;
             // Map proposal player names to player IDs
             const nameToId = {};
             state.players.forEach(p => { nameToId[p.name] = p.id; });
@@ -2058,6 +2111,7 @@ Assistant:`;
         }
 
         window.onFormationChange = function(formationId) {
+            if (!managerCurrent()) return;
             state.formationId = formationId || null;
             markAiChatContextDirty();
             if (formationId) {
@@ -2129,6 +2183,7 @@ Assistant:`;
         }
 
         window.switchPeriodTab = function(period) {
+            if (!managerCurrent()) return;
             state.activePeriod = period;
             const periods = getPeriods(state.formationId);
             periods.forEach(p => {
@@ -2207,10 +2262,12 @@ Assistant:`;
         }
 
         window.startDragPlayer = function(event, playerId) {
+            if (!managerCurrent()) return;
             event.dataTransfer.setData('playerId', playerId);
         };
 
         window.dropOnPosition = function(event, posId) {
+            if (!managerCurrent()) return;
             event.preventDefault();
             event.currentTarget.classList.remove('drag-over');
             const playerId = event.dataTransfer.getData('playerId');
@@ -2224,6 +2281,7 @@ Assistant:`;
         };
 
         window.clearPosition = function(posId) {
+            if (!managerCurrent()) return;
             const period = state.activePeriod;
             if (state.rotationPlan[period]) {
                 delete state.rotationPlan[period][posId];
@@ -2283,6 +2341,7 @@ Assistant:`;
         }
 
         window.balancePlayingTime = function() {
+            if (!managerCurrent()) return;
             if (!state.formationId) return;
             const formation = FORMATIONS[state.formationId];
             const periods = getPeriods(state.formationId);
@@ -2315,6 +2374,7 @@ Assistant:`;
         };
 
         window.aiOptimizeLineup = async function() {
+            if (!managerCurrent()) return;
             if (!state.formationId) { alert('Select a formation first.'); return; }
             const formation = FORMATIONS[state.formationId];
             const going = state.rsvpBreakdown?.going || [];
@@ -2331,6 +2391,7 @@ Formation: ${state.formationId} — Positions (use these exact IDs as keys): ${f
 Goal: balance playing time. Equal minutes for all going players.
 Respond ONLY with valid JSON.`;
                 const result = await model.generateContent(prompt);
+                if (!managerCurrent()) return;
                 const text = result.response.text().trim();
                 const jsonMatch = text.match(/\{[\s\S]*\}/);
                 if (jsonMatch) {
@@ -2341,6 +2402,7 @@ Respond ONLY with valid JSON.`;
                     appendChatBubble('Could not parse lineup. Try asking in chat.', 'ai');
                 }
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('aiOptimizeLineup error', err);
                 const fallbackProposal = buildRoundRobinLineupByName();
                 if (fallbackProposal) {
@@ -2414,21 +2476,25 @@ Respond ONLY with valid JSON.`;
             btn.disabled = true;
             try {
                 const buildResult = await builder();
+                if (!managerCurrent()) return;
                 const gamePlan = buildResult?.gamePlan || buildResult;
-                await updateGame(state.teamId, state.gameId, { gamePlan });
+                await updateGame(state.teamId, state.gameId, { gamePlan }, managerCurrent);
+                if (!managerCurrent()) return;
                 state.gamePlan = gamePlan;
                 if (state.game) state.game.gamePlan = gamePlan;
                 let postPersistError = null;
                 if (typeof buildResult?.afterPersist === 'function') {
                     try {
                         await buildResult.afterPersist(gamePlan);
+                        if (!managerCurrent()) return;
                     } catch (err) {
+                        if (!managerCurrent()) return;
                         postPersistError = err;
                     }
                 }
                 btn.textContent = successLabel;
                 renderLineupPublishStatus();
-                setTimeout(() => {
+                later(() => {
                     btn.textContent = orig;
                     btn.disabled = false;
                 }, 2000);
@@ -2437,6 +2503,7 @@ Respond ONLY with valid JSON.`;
                     alert('Lineup published successfully, but the team notification could not be sent. Please notify your team manually.');
                 }
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('persistGamePlanWithButton error', err);
                 btn.textContent = 'Error';
                 btn.disabled = false;
@@ -2445,6 +2512,7 @@ Respond ONLY with valid JSON.`;
         }
 
         window.saveDraftGamePlan = async function() {
+            if (!managerCurrent()) return;
             if (!state.formationId) { alert('Select a formation first.'); return; }
             await persistGamePlanWithButton('[onclick="saveDraftGamePlan()"]', 'Saving…', 'Saved!', async () => (
                 buildLineupDraftPayload(getCurrentGamePlanShape())
@@ -2452,6 +2520,7 @@ Respond ONLY with valid JSON.`;
         };
 
         window.publishGamePlan = async function() {
+            if (!managerCurrent()) return;
             if (!state.formationId) { alert('Select a formation first.'); return; }
             await persistGamePlanWithButton('[onclick="publishGamePlan()"]', 'Publishing…', 'Published!', async () => {
                 const recipients = getLineupNotificationRecipients();
@@ -2507,7 +2576,7 @@ Respond ONLY with valid JSON.`;
                 `${state.team?.name || 'Team'} vs ${game?.opponent || 'Opponent'}`;
             updateScoreDisplay();
             renderGDPeriodTabs();
-            setGameViewTab(state.gameViewTab);
+            paintGameViewTab(state.gameViewTab);
             populateSubDropdowns();
         }
 
@@ -2551,6 +2620,7 @@ Respond ONLY with valid JSON.`;
         }
 
         window.setActivePeriod = function(period) {
+            if (!managerCurrent()) return;
             const periods = getGameDayPeriods();
             state.activePeriodGD = normalizeActivePeriod(periods, period);
             renderGDPeriodTabs();
@@ -2558,7 +2628,8 @@ Respond ONLY with valid JSON.`;
             populateSubDropdowns();
         };
 
-        window.setGameViewTab = function(tab) {
+        window.setGameViewTab = tab => managerCurrent() && paintGameViewTab(tab);
+        function paintGameViewTab(tab) {
             state.gameViewTab = tab;
             statsGrid?.render();
             const coachView = document.getElementById('gd-coach-view');
@@ -2717,6 +2788,7 @@ Respond ONLY with valid JSON.`;
         }
 
         window.applySub = async function() {
+            if (!managerCurrent()) return;
             const outId = document.getElementById('sub-out-select').value;
             const inId = document.getElementById('sub-in-select').value;
             if (!outId || !inId) { alert('Select both OUT and IN players.'); return; }
@@ -2737,11 +2809,14 @@ Respond ONLY with valid JSON.`;
 
             try {
                 await updateGame(state.teamId, state.gameId, {
-                rotationActual: state.rotationActual,
-                rotationPlan: state.rotationPlan // Persist the updated plan for consistency
-            });
+                    rotationActual: state.rotationActual,
+                    rotationPlan: state.rotationPlan // Persist the updated plan for consistency
+                }, managerCurrent);
+                if (!managerCurrent()) return;
                 await logCoachEvent(`Sub: ${subResult.outPlayer.name} → ${subResult.inPlayer.name}`, 'substitution');
+                if (!managerCurrent()) return;
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('applySub error', err);
             }
             renderFieldDiagram();
@@ -2749,6 +2824,7 @@ Respond ONLY with valid JSON.`;
         };
 
         window.adjustScore = function(side, delta) {
+            if (!managerCurrent()) return;
             if (side === 'home') {
                 state.score.home = Math.max(0, state.score.home + delta);
             } else {
@@ -2758,6 +2834,7 @@ Respond ONLY with valid JSON.`;
         };
 
         window.saveScore = async function() {
+            if (!managerCurrent()) return;
             try {
                 const scoreUpdatedAt = new Date().toISOString();
                 await updateGame(state.teamId, state.gameId, {
@@ -2767,13 +2844,15 @@ Respond ONLY with valid JSON.`;
                     scoreUpdatedAt,
                     scoreUpdatedBy: state.user?.uid || null,
                     scoreStreamSessionId: state.game?.broadcastSession?.id || null
-                });
+                }, managerCurrent);
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('saveScore error', err);
             }
         };
 
         window.logCoachEvent = async function(text, type = 'note') {
+            if (!managerCurrent()) return;
             const input = document.getElementById('coaching-note-input');
             const eventText = text || input?.value?.trim();
             if (!eventText) return;
@@ -2793,8 +2872,9 @@ Respond ONLY with valid JSON.`;
                 // Use direct updateGame with arrayUnion equivalent — append to notes
                 await updateGame(state.teamId, state.gameId, {
                     coachingNotes: state.coachingNotes
-                });
+                }, managerCurrent);
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('logCoachEvent error', err);
             }
         };
@@ -2821,7 +2901,7 @@ Respond ONLY with valid JSON.`;
         // ==================== STATS VIEW ====================
         function mountStats() {
             if (fullLegacy && pageCurrent()) statsGrid ??= createGameDayStats({
-                state, current: pageCurrent, session: String(session), firebase, api: { getDelegatedTeamContext, broadcastLiveEvent }, sdk, document
+                state, current: pageCurrent, canEdit: managerCurrent, session: String(session), firebase, api: { getDelegatedTeamContext, broadcastLiveEvent }, sdk, document
             });
         }
 
@@ -2851,6 +2931,7 @@ Respond ONLY with valid JSON.`;
         const editedWrapupFields = new Set();
         const wrapupPanel = document.getElementById('wrapup-panel');
         wrapupPanel.addEventListener('input', ({ target }) => {
+            if (!managerCurrent()) return;
             if (isWrapupOpen() && Object.hasOwn(wrapupFields, target.id)) {
                 editedWrapupFields.add(target.id);
             }
@@ -2877,9 +2958,10 @@ Respond ONLY with valid JSON.`;
             wrapupPanel.classList.add('hidden');
             editedWrapupFields.clear();
         }
-        window.closeWrapup = closeWrapup;
+        window.closeWrapup = () => managerCurrent() && closeWrapup();
 
         window.analyzeGame = async function() {
+            if (!managerCurrent()) return;
             const status = document.getElementById('wrapup-ai-status');
             status.classList.remove('hidden');
             status.textContent = 'Analyzing game… this may take a moment.';
@@ -2903,6 +2985,7 @@ Respond ONLY with valid JSON.`;
                 });
 
                 const result = await model.generateContent(prompt);
+                if (!managerCurrent()) return;
                 const text = result.response.text().trim();
                 const jsonMatch = text.match(/\{[\s\S]*\}/);
                 if (jsonMatch) {
@@ -2910,19 +2993,22 @@ Respond ONLY with valid JSON.`;
                     const items = (parsed.practiceFeedItems || []).map(item => ({
                         ...item, addedAt: new Date().toISOString()
                     }));
-                    await updateGame(state.teamId, state.gameId, { practiceFeedItems: items });
+                    await updateGame(state.teamId, state.gameId, { practiceFeedItems: items }, managerCurrent);
+                    if (!managerCurrent()) return;
                     state.game = { ...state.game, practiceFeedItems: items };
                     status.textContent = `Practice feed generated: ${items.length} focus area(s) saved.`;
                 } else {
                     status.textContent = 'Could not parse AI response. Try again.';
                 }
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('analyzeGame error', err);
                 status.textContent = 'AI error: ' + err.message;
             }
         };
 
         window.generateSummary = async function() {
+            if (!managerCurrent()) return;
             const status = document.getElementById('wrapup-ai-status');
             status.classList.remove('hidden');
             status.textContent = 'Generating game summary…';
@@ -2942,17 +3028,21 @@ Respond ONLY with valid JSON.`;
                     notes
                 });
                 const result = await model.generateContent(prompt);
+                if (!managerCurrent()) return;
                 const summary = result.response.text().trim();
-                await updateGame(state.teamId, state.gameId, { summary });
+                await updateGame(state.teamId, state.gameId, { summary }, managerCurrent);
+                if (!managerCurrent()) return;
                 state.game = { ...state.game, summary };
                 status.textContent = 'Summary saved! Visible on the match report.';
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('generateSummary error', err);
                 status.textContent = 'AI error: ' + err.message;
             }
         };
 
         window.finishGame = async function() {
+            if (!managerCurrent()) return;
             const completionPayload = buildFinishGamePayload({
                 homeScoreValue: document.getElementById('wrapup-home-score').value,
                 awayScoreValue: document.getElementById('wrapup-away-score').value,
@@ -2960,12 +3050,14 @@ Respond ONLY with valid JSON.`;
             });
 
             try {
-                await updateGame(state.teamId, state.gameId, completionPayload);
+                await updateGame(state.teamId, state.gameId, completionPayload, managerCurrent);
+                if (!managerCurrent()) return;
                 window.location.href = buildMatchReportUrl({
                     teamId: state.teamId,
                     gameId: state.gameId
                 });
             } catch (err) {
+                if (!managerCurrent()) return;
                 console.error('finishGame error', err);
                 alert('Error saving: ' + err.message);
             }
@@ -3021,7 +3113,6 @@ Respond ONLY with valid JSON.`;
         }
 
         function renderLimitedScorekeepingAccess(accessInfo) {
-            hideLoading();
             const trackerUrl = getScorekeepingTrackerUrl();
             const watchUrl = state.game?.trackingEngine === DIAMOND_ENGINE
                 ? buildDiamondViewerUrl({ teamId: state.teamId, gameId: state.gameId })
@@ -3052,11 +3143,10 @@ Respond ONLY with valid JSON.`;
                         <a href="${watchUrl}" class="inline-flex items-center justify-center rounded-lg bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">Open live viewer</a>
                     </div>
                 </section>`;
-            document.getElementById('footer-container')?.before(main);
+            limited.append(main);
         }
 
         function renderLimitedStreamAccess(accessInfo) {
-            hideLoading();
             const externalUrl = getStreamExternalUrl(state.team);
             const broadcastSetupUrl = buildGameDayBroadcastSetupUrl({ teamId: state.teamId, gameId: state.gameId, game: state.game });
             const broadcastStatus = resolveGameDayBroadcastStatus(state.game);
@@ -3090,11 +3180,10 @@ Respond ONLY with valid JSON.`;
                         ${streamButton}
                     </div>
                 </section>`;
-            document.getElementById('footer-container')?.before(main);
+            limited.append(main);
         }
 
         function renderLimitedVideographerAccess(accessInfo) {
-            hideLoading();
             const broadcastSetupUrl = buildGameDayBroadcastSetupUrl({ teamId: state.teamId, gameId: state.gameId, game: state.game });
             const broadcastStatus = resolveGameDayBroadcastStatus(state.game);
             renderTeamAdminBanner(document.getElementById('banner-container'), {
@@ -3123,11 +3212,10 @@ Respond ONLY with valid JSON.`;
                         ${broadcastSetupUrl ? `<a href="${broadcastSetupUrl}" class="inline-flex items-center justify-center rounded-lg bg-gray-900 px-4 py-2 text-sm font-semibold text-white hover:bg-gray-800">Open broadcast setup</a>` : ''}
                     </div>
                 </section>`;
-            document.getElementById('footer-container')?.before(main);
+            limited.append(main);
         }
 
         function renderLimitedStreamAndScoreAccess(accessInfo) {
-            hideLoading();
             const externalUrl = getStreamExternalUrl(state.team);
             const trackerUrl = getScorekeepingTrackerUrl();
             const broadcastSetupUrl = buildGameDayBroadcastSetupUrl({ teamId: state.teamId, gameId: state.gameId, game: state.game });
@@ -3176,12 +3264,12 @@ Respond ONLY with valid JSON.`;
                         Begin Streaming starts a leased local device preview only. External ingest, recording, and server-side broadcast authorization remain separate provider responsibilities.
                     </div>
                 </section>`;
-            document.getElementById('footer-container')?.before(main);
+            limited.append(main);
         }
 
         function showError(msg) {
-            hideLoading();
-            document.body.innerHTML = `<div class="flex items-center justify-center min-h-screen">
+            clearEntry();
+            errorShell.innerHTML = `<div role="alert" class="flex items-center justify-center min-h-screen">
                 <div class="text-center p-8">
                     <div class="text-red-500 text-lg font-bold mb-2">Error</div>
                     <div class="text-gray-600">${escapeHtml(msg)}</div>
@@ -3190,16 +3278,35 @@ Respond ONLY with valid JSON.`;
             </div>`;
         }
 
-        // Reinitialize an open Wrap-Up restored from the browser back-forward cache.
-        window.addEventListener('pageshow', (event) => {
-            if (event.persisted) window.location.reload();
+        const stopAuth = onAuthStateChanged(auth, user => {
+            const uid = user?.uid ?? null;
+            if (hidden || uid !== (auth.currentUser?.uid ?? null) || observedUid === uid) return;
+            const initial = observedUid === undefined;
+            observedUid = uid;
+            if (initial && uid && (!profile || profile.uid === uid)) return boot();
+            clearEntry();
+            if (uid) window.location.reload();
+            else window.location.href = '/app/#/auth';
+        });
+        const stopProfile = checkAuth(user => {
+            if (ended || !user || user.uid !== auth.currentUser?.uid) return;
+            profile = user;
+            if (pageInitialized && observedUid === user.uid) state.user = user;
+            boot();
+        });
+        window.addEventListener('pagehide', () => {
+            hidden = true;
+            clearEntry();
+            stopAuth?.();
+            stopProfile?.();
+        }, { once: true });
+        window.addEventListener('pageshow', event => {
+            if (!event.persisted || !hidden || restored) return;
+            restored = true;
+            observedUid = auth.currentUser?.uid ?? null;
+            window.location.reload();
         });
 
-        // Cleanup on page unload
-        window.addEventListener('beforeunload', () => {
-            retireEntry?.();
-            stopProfile?.();
-        });
     </script>
 </body>
 </html>

@@ -149,7 +149,7 @@ describe('game-day page wiring', () => {
     expect(source).toContain('window.publishGamePlan');
     expect(source).toContain('postChatMessage(');
     expect(source).toContain('afterPersist: async () => {');
-    expect(source).toContain("await updateGame(state.teamId, state.gameId, { gamePlan });");
+    expect(source).toContain("await updateGame(state.teamId, state.gameId, { gamePlan }, managerCurrent);");
     expect(source).toContain('renderLineupPublishStatus');
   });
 

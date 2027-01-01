@@ -5044,14 +5044,16 @@ async function deleteSharedScheduleCounterpart(game) {
     }
 }
 
-async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previousGame = null) {
+async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previousGame = null, active) {
     const sourceRef = doc(db, `teams/${teamId}/games`, gameId);
     const hadCounterpart = !!(previousGame?.sharedScheduleOpponentTeamId && previousGame?.sharedScheduleOpponentGameId);
     const nextShouldMirror = shouldMirrorSharedGame(sourceGame, teamId);
     const opponentTeamChanged = hadCounterpart && previousGame.sharedScheduleOpponentTeamId !== sourceGame.opponentTeamId;
 
     if (hadCounterpart && (!nextShouldMirror || opponentTeamChanged)) {
+        assertActiveSave(active);
         await deleteSharedScheduleCounterpart(previousGame);
+        assertActiveSave(active);
         await updateDoc(sourceRef, buildSharedScheduleDetachUpdate());
     }
 
@@ -5059,7 +5061,9 @@ async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previou
         return;
     }
 
+    assertActiveSave(active);
     const sourceTeam = await getTeam(teamId, { includeInactive: true });
+    assertActiveSave(active);
     if (!sourceTeam) {
         console.warn('Failed to sync shared schedule counterpart: source team not found', teamId);
         return;
@@ -5082,21 +5086,24 @@ async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previou
     let createdCounterpartRef = null;
 
     if (counterpartRef && counterpartGameId) {
+        assertActiveSave(active);
         await updateDoc(counterpartRef, mirrorPayload);
     } else {
+        assertActiveSave(active);
         const newCounterpartRef = await addDoc(collection(db, `teams/${counterpartTeamId}/games`), mirrorPayload);
         counterpartGameId = newCounterpartRef.id;
         createdCounterpartRef = newCounterpartRef;
     }
 
     try {
+        assertActiveSave(active);
         await updateDoc(sourceRef, buildSharedScheduleSourceUpdate({
             sharedScheduleId,
             counterpartTeamId,
             counterpartGameId
         }));
     } catch (error) {
-        if (createdCounterpartRef) {
+        if (createdCounterpartRef && (!active || active())) {
             try {
                 await deleteDoc(createdCounterpartRef);
             } catch (rollbackError) {
@@ -5133,10 +5140,13 @@ export async function saveGamePlan(teamId, gameId, gamePlan) {
     await updateDoc(docRef, { gamePlan });
 }
 
-export async function updateGame(teamId, gameId, gameData) {
+export async function updateGame(teamId, gameId, gameData, active) {
+    assertActiveSave(active);
     const previousGame = await getGame(teamId, gameId);
+    assertActiveSave(active);
     const docRef = getGameDocRef(teamId, gameId);
     await updateDoc(docRef, gameData);
+    if (active && !active()) return;
     if (isSharedGameSyntheticId(gameId)) {
         return;
     }
@@ -5148,8 +5158,9 @@ export async function updateGame(teamId, gameId, gameData) {
     const shouldSync = shouldMirrorSharedGame(nextGame, teamId) || !!previousGame?.sharedScheduleId;
     if (shouldSync) {
         try {
-            await syncSharedScheduleCounterpart(teamId, gameId, nextGame, previousGame);
+            await syncSharedScheduleCounterpart(teamId, gameId, nextGame, previousGame, active);
         } catch (error) {
+            if (active && !active()) return;
             console.warn('Failed to sync shared schedule counterpart:', error);
         }
     }
@@ -10845,6 +10856,7 @@ export async function submitRsvpForPlayer(teamId, gameId, userId, { displayName,
         response, // 'going' | 'maybe' | 'not_going'
         respondedAt
     });
+    assertActiveSave(active);
     await writeRsvpNote(teamId, gameId, docId, {
         userId: effectiveUserId,
         displayName,
@@ -10868,6 +10880,7 @@ export async function submitRsvpForPlayer(teamId, gameId, userId, { displayName,
         }
     }
 
+    assertActiveSave(active);
     // Refresh the denormalized summary in the background (fresh roster) so the
     // RSVP write resolves immediately instead of blocking on the recompute.
     refreshGameRsvpSummaryInBackground(teamId, gameId, { freshRoster: true, active });

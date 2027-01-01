@@ -4,6 +4,7 @@ function getStatusElement(documentRef) {
 
 export function createGameDayRsvpController({
     state,
+    active = () => true,
     documentRef = document,
     escapeHtml,
     submitRsvpForPlayer,
@@ -12,6 +13,8 @@ export function createGameDayRsvpController({
     clearTimeoutFn = clearTimeout,
     consoleRef = console
 }) {
+    let disposed = false;
+    const owned = () => !disposed && active();
     let editNumber = 0;
     let readNumber = 0;
     let feedbackTimer;
@@ -21,9 +24,9 @@ export function createGameDayRsvpController({
     function beginRefresh(options) {
         const edit = editNumber;
         const read = ++readNumber;
-        const isCurrent = () => edit === editNumber && read === readNumber;
+        const isCurrent = () => owned() && edit === editNumber && read === readNumber;
         const finished = (async () => {
-            const loaded = await loadRsvps(isCurrent, options);
+            const loaded = isCurrent() && await loadRsvps(isCurrent, options);
             if (isCurrent() && loaded === true) needsReconciliation = false;
             return loaded;
         })();
@@ -41,6 +44,7 @@ export function createGameDayRsvpController({
     }
 
     function renderRsvpPanel() {
+        if (!owned()) return;
         const breakdown = state.rsvpBreakdown;
         if (!breakdown) return;
         const el = documentRef.getElementById('rsvp-panel');
@@ -109,12 +113,12 @@ export function createGameDayRsvpController({
     }
 
     async function setCoachPlayerRsvp(playerId, response) {
-        if (!playerId || !response) return;
+        if (!owned() || !playerId || !response) return;
         const edit = ++editNumber;
         latestWriteFailed = false;
         // Invalidate reads before the write starts, not just when it settles.
         ++readNumber;
-        let isCurrent = () => edit === editNumber;
+        let isCurrent = () => owned() && edit === editNumber;
         let writeSucceeded = false;
         if (feedbackTimer !== undefined) clearTimeoutFn(feedbackTimer);
         feedbackTimer = undefined;
@@ -128,6 +132,7 @@ export function createGameDayRsvpController({
                 playerId,
                 response
             });
+            if (!owned()) return;
             needsReconciliation = true;
             if (edit !== editNumber) {
                 // An earlier write can acknowledge either before or after the newer write fails.
@@ -159,6 +164,13 @@ export function createGameDayRsvpController({
     }
 
     return {
+        dispose() {
+            if (disposed) return;
+            disposed = true;
+            ++editNumber;
+            ++readNumber;
+            if (feedbackTimer !== undefined) clearTimeoutFn(feedbackTimer);
+        },
         refreshRsvps: () => beginRefresh().finished,
         renderRsvpPanel,
         setCoachPlayerRsvp

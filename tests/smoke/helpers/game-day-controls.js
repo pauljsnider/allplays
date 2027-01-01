@@ -28,7 +28,7 @@ export async function installGameDayControls(page, storeKey) {
             const entry = { callback, disposals: 0 };
             entries.push(entry);
             listeners.set(kind, entries);
-            if (initial.length) callback(...initial);
+            if (initial.length && setup.defer !== kind) callback(...initial);
             return () => { entry.disposals++; };
         };
         const emit = (kind, index, value) => listeners.get(kind)[index].callback(value);
