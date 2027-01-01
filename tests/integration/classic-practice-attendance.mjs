@@ -54,7 +54,27 @@ const bootstrap = `
     import { getAuth, connectAuthEmulator, signInAnonymously } from './vendor/firebase-auth.js';
     import { initializeFirestore, connectFirestoreEmulator } from './vendor/firebase-firestore.js';
     import { registerPrimaryAppCheckContext } from './firebase-app-check-rest.js?v=2';
+    import * as firestore from './vendor/firebase-firestore.js';
     export * from './vendor/firebase-firestore.js';
+    export async function getDocs(query) {
+        const params = new URLSearchParams(location.hash.slice(1));
+        const eventId = params.get('eventId');
+        if (window.failLookup && eventId && firestore.queryEqual(query, firestore.query(
+            firestore.collection(db, 'teams/' + params.get('teamId') + '/practiceSessions'),
+            firestore.where('eventId', '==', eventId), firestore.limit(1)
+        ))) {
+            window.failLookup = false;
+            throw new Error('Fixture: transient event lookup failure');
+        }
+        return firestore.getDocs(query);
+    }
+    export async function addDoc(collection, data) {
+        if (window.failCreate && collection.path.endsWith('/practiceSessions')) {
+            window.failCreate = false;
+            throw new Error('Fixture: transient creation failure');
+        }
+        return firestore.addDoc(collection, data);
+    }
     const options = { projectId: 'demo-allplays', apiKey: 'demo-key' };
     const app = initializeApp(options);
     export const auth = getAuth(app), db = initializeFirestore(app, { experimentalForceLongPolling: true, experimentalLongPollingOptions: { timeoutSeconds: 5 } });
@@ -133,6 +153,11 @@ try {
         await p.click('#btn-mode-practice');
         await expect.poll(async () => (await read()).status.stringValue).toBe('active');
     }
+    async function expectSessionId(p) {
+        const currentId = () => p.evaluate(() => window.fixture.state.sessionId);
+        await expect.poll(currentId).toBeTruthy();
+        return currentId();
+    }
     async function verify(status, count) {
         await expect(page.locator('#attendance-count')).toHaveText(count + ' / 3 checked in');
         await expect(page.locator('#practice-attendance-summary')).toHaveText('Checked in: ' + count + '/3');
@@ -155,6 +180,41 @@ try {
         assert.deepEqual(await read(path.trim()), { eventId: str('neighbor') });
         return checkedInAt;
     }
+    // Failed startup must not discard local planning or require a reload.
+    const recovery = await context.newPage();
+    await recovery.addInitScript(() => { window.failLookup = true; });
+    await recovery.goto(url);
+    await expect(recovery.locator('#attendance-status')).toHaveText('Could not load attendance');
+    await recovery.evaluate(() => {
+        window.fixture.state.canvasBlocks = [{ drillTitle: 'Retry passing', type: 'Technical', duration: 12 }];
+        document.getElementById('session-duration').value = '42';
+        document.getElementById('session-duration').dispatchEvent(new Event('input'));
+        document.getElementById('attendance-refresh').click();
+    });
+    await expect(button(recovery, 'two', 'Late')).toHaveAttribute('aria-disabled', 'false', { timeout: 8000 });
+    assert.deepEqual(await read(), initial); // Refresh of an existing practice is read-only.
+    await recovery.click('#btn-save-session');
+    await expect.poll(async () => (await read()).blocks?.arrayValue?.values?.[0]?.mapValue.fields.drillTitle)
+        .toEqual(str('Retry passing'));
+    assert.deepEqual((await read()).duration, int(42));
+    await recovery.close();
+
+    const createRecovery = await context.newPage();
+    await createRecovery.addInitScript(() => { window.failCreate = true; });
+    await createRecovery.goto(url.replace('eventId=event', 'eventId=retry-create'));
+    await expect(createRecovery.locator('#attendance-status')).toHaveText('Could not load attendance');
+    await createRecovery.evaluate(() => {
+        window.fixture.state.canvasBlocks = [{ drillTitle: 'Retry creation', type: 'Technical', duration: 10 }];
+    });
+    await createRecovery.click('#btn-save-session');
+    const recoveredId = await expectSessionId(createRecovery);
+    const recoveredPath = team + '/practiceSessions/' + recoveredId;
+    own.push(root + '/' + recoveredPath);
+    await expect.poll(async () => (await read(recoveredPath)).blocks.arrayValue.values?.[0]?.mapValue.fields.drillTitle)
+        .toEqual(str('Retry creation'));
+    assert.deepEqual((await read(recoveredPath)).eventId, str('retry-create'));
+    await createRecovery.close();
+
     await open(page);
     const stale = await context.newPage();
     await stale.setViewportSize({ width: 1280, height: 900 });

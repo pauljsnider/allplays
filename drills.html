@@ -601,10 +601,10 @@
             createPracticeSession, updatePracticeSession,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, getPracticeSession, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433249';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443424';
-        import { requireAuth } from './js/auth.js?v=4433253';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443400';
+        } from './js/db.js?v=4433250';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443425';
+        import { requireAuth } from './js/auth.js?v=4433254';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443401';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';
@@ -846,7 +846,7 @@
                 document.getElementById('main-content').classList.remove('hidden');
 
                 // Background hydration: attendance/favorites/session/context load independently.
-                const attendancePromise = initializeAttendance().catch((err) => {
+                const attendancePromise = initializeAttendance(capturePracticeScope()).catch((err) => {
                     console.warn('Attendance initialization failed:', err);
                     showToast('Could not load attendance yet', 'error');
                 });
@@ -878,22 +878,11 @@
                         });
                 }
 
-                const sessionPromise = state.eventId
-                    ? Promise.all([attendancePromise, lastPracticeSeedPromise]).then(() => loadOrCreateEventSession())
-                    : Promise.resolve();
-
-                startup = Promise.all([attendancePromise, sessionPromise]);
-                startup.then(() => refreshAttendance(), () => showAttendanceError('Could not load attendance'));
-                sessionPromise
-                    .catch((err) => {
-                        console.warn('Session hydration failed:', err);
-                        showToast('Could not load saved practice session', 'error');
-                    })
-                    .finally(() => {
-                        loadContextRail().catch((err) => {
-                            console.warn('Context rail load failed:', err);
-                        });
-                    });
+                startupInputs = Promise.all([attendancePromise, lastPracticeSeedPromise]);
+                const current = capturePracticeScope();
+                void ensureSessionHydrated().catch(() => {}).then(() => {
+                    if (current()) return loadContextRail();
+                });
 
             } catch (err) {
                 console.error('Init error:', err);
@@ -905,17 +894,24 @@
                     </div>`;
             }
         }
-        let startup, creating, defaults, confirmed, pageUser;
+        let startupInputs, startup, creating, defaults, confirmed, pageUser;
+        let hydrated = false, practiceScope = 0;
         let pendingStatus = 0, generation = 0, saving = false, ready = false, retired = false;
         const notice = document.getElementById('attendance-status');
         const refresh = document.getElementById('attendance-refresh');
-        refresh.onclick = () => refreshAttendance();
-        window.addEventListener('pagehide', () => { retired = true; generation++; ready = false; });
+        refresh.onclick = () => refreshPracticeAttendance();
+        window.addEventListener('pagehide', () => {
+            retired = true;
+            generation++;
+            practiceScope++;
+            ready = false;
+            if (!hydrated) startup = null;
+        });
         window.addEventListener('pageshow', e => {
             if (!e.persisted) return;
             retired = false;
-            if (pageUser !== auth.currentUser || !startup) location.reload();
-            else startup.then(() => refreshAttendance(), () => location.reload());
+            if (pageUser !== auth.currentUser || !startupInputs) location.reload();
+            else void refreshPracticeAttendance();
         });
         window.addEventListener('hashchange', () => {
             const next = parseHashParams();
@@ -926,6 +922,51 @@
             }
         });
         init();
+
+        function capturePracticeScope() {
+            const { teamId, eventId } = state;
+            const scope = practiceScope;
+            return () => {
+                const target = parseHashParams();
+                return !retired && practiceScope === scope && pageUser === auth.currentUser &&
+                    target.teamId === teamId && target.eventId === eventId;
+            };
+        }
+
+        async function ensureSessionHydrated() {
+            const current = capturePracticeScope();
+            if (!startupInputs || !current()) throw new Error('Practice unavailable');
+            if (!startup) {
+                const attempt = startupInputs.then(async () => {
+                    if (!current()) throw new Error('Practice unavailable');
+                    if (state.eventId) await loadOrCreateEventSession(current);
+                    if (!current()) throw new Error('Practice unavailable');
+                    hydrated = true;
+                    void refreshAttendance();
+                }).catch(error => {
+                    if (startup === attempt) startup = null;
+                    if (current()) {
+                        showAttendanceError('Could not load attendance');
+                        showToast('Could not load saved practice session', 'error');
+                    }
+                    throw error;
+                });
+                startup = attempt;
+            }
+            await startup;
+            if (!current()) throw new Error('Practice unavailable');
+        }
+
+        async function refreshPracticeAttendance() {
+            if (hydrated) return refreshAttendance();
+            refresh.hidden = true;
+            notice.textContent = 'Loading attendance…';
+            try {
+                await ensureSessionHydrated();
+            } catch {
+                // The failed attempt already provided feedback while its page was current.
+            }
+        }
 
         async function loadLastPracticeSeed() {
             const notesPanel = document.getElementById('context-last-practice-notes');
@@ -992,8 +1033,9 @@
             `).join('');
         }
 
-        async function initializeAttendance() {
+        async function initializeAttendance(current = capturePracticeScope()) {
             const roster = await getPlayers(state.teamId);
+            if (!current()) return;
             state.playerRoster = roster || [];
             defaults = {
                 rosterSize: state.playerRoster.length,
@@ -1012,13 +1054,15 @@
             renderAttendancePanel();
         }
 
-        async function loadOrCreateEventSession() {
+        async function loadOrCreateEventSession(current) {
             const existing = await getPracticeSessionByEvent(state.teamId, state.eventId, { classic: true });
+            if (!current()) return;
             if (existing) {
                 applySessionData(existing);
                 return;
             }
-            if (!defaults) await initializeAttendance();
+            if (!defaults) await initializeAttendance(current);
+            if (!current()) return;
             const sessionDate = document.getElementById('session-date').value;
             const durationInput = document.getElementById('session-duration');
             let sessionDuration = parseInt(durationInput?.value, 10) || 60;
@@ -1026,7 +1070,7 @@
                 sessionDuration = state.lastPracticeSeed.duration;
                 if (durationInput) durationInput.value = String(sessionDuration);
             }
-            state.sessionId = await upsertPracticeSessionForEvent(state.teamId, state.eventId, {
+            const sessionId = await upsertPracticeSessionForEvent(state.teamId, state.eventId, {
                 sourcePage: state.sourcePage || 'edit-schedule',
                 date: sessionDate ? new Date(sessionDate) : new Date(),
                 duration: sessionDuration,
@@ -1042,14 +1086,19 @@
                         notes: state.lastPracticeSeed.notes || []
                     } : null
                 }
-            }, { classic: true });
-            const created = await getPracticeSession(state.teamId, state.sessionId);
-            if (created) applySessionData({ ...created, id: state.sessionId });
+            }, { classic: true, current });
+            if (!current()) return;
+            const created = await getPracticeSession(state.teamId, sessionId);
+            if (!current()) return;
+            if (!created) throw new Error('Practice unavailable');
+            applySessionData({ ...created, id: sessionId });
         }
 
         function applySessionData(session) {
             state.sessionId = session.id;
-            state.canvasBlocks = Array.isArray(session.blocks) ? session.blocks.slice().sort((a, b) => (a.order || 0) - (b.order || 0)) : [];
+            if (!state.canvasBlocks.length) {
+                state.canvasBlocks = Array.isArray(session.blocks) ? session.blocks.slice().sort((a, b) => (a.order || 0) - (b.order || 0)) : [];
+            }
             if (state.eventId && state.eventMeta?.date) {
                 // For schedule-linked sessions, keep date aligned with the source practice event.
                 document.getElementById('session-date').value = state.eventMeta.date;
@@ -1057,20 +1106,21 @@
                 const d = session.date.toDate ? session.date.toDate() : new Date(session.date);
                 if (!isNaN(d.getTime())) document.getElementById('session-date').value = d.toISOString().split('T')[0];
             }
-            // Always prefer saved draft/session duration when present.
-            // The hash eventDuration is only a fallback for brand-new sessions.
-            if (session.duration) {
-                document.getElementById('session-duration').value = String(Math.max(15, parseInt(session.duration, 10) || 60));
-            } else if (state.eventId && state.eventMeta?.duration && Number.isFinite(state.eventMeta.duration)) {
-                document.getElementById('session-duration').value = String(Math.max(15, state.eventMeta.duration));
+            // Adopt the saved duration unless the coach already edited it during loading.
+            if (!state.durationManuallyEdited) {
+                if (session.duration) {
+                    document.getElementById('session-duration').value = String(Math.max(15, parseInt(session.duration, 10) || 60));
+                } else if (state.eventId && state.eventMeta?.duration && Number.isFinite(state.eventMeta.duration)) {
+                    document.getElementById('session-duration').value = String(Math.max(15, state.eventMeta.duration));
+                }
             }
             if (session.attendance && Array.isArray(session.attendance.players ?? []) &&
                 (session.attendance.players ?? []).every(p => typeof p?.playerId === 'string')) {
                 state.attendance = { ...session.attendance, players: session.attendance.players ?? [] };
             }
-            state.aiChatHistory = Array.isArray(session.aiChatHistory) ? session.aiChatHistory : [];
+            state.aiChatHistory = [...(Array.isArray(session.aiChatHistory) ? session.aiChatHistory : []), ...state.aiChatHistory];
             state.gameIntelligence = session.aiContext?.gameIntelligence || state.gameIntelligence || null;
-            if (session.homePacketContent?.blocks) {
+            if (session.homePacketContent?.blocks && !state.homePacketBlocks.length) {
                 state.homePacketBlocks = normalizeHomePacketBlocks(session.homePacketContent.blocks);
             }
             if (session.aiContext?.lastPractice) {
@@ -3262,8 +3312,11 @@ ${text}
                 };
             }
             try {
-                await startup;
+                await ensureSessionHydrated();
+                const current = capturePracticeScope();
                 if (creating) await creating;
+                if (!current()) return;
+                data.duration = parseInt(document.getElementById('session-duration').value, 10) || 60;
                 if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
                 else await createClassicSession({ ...data, attendancePlayers: getCheckedInCount() });
                 showToast('Session saved');
@@ -3304,8 +3357,10 @@ ${text}
         // ==================== AI CHAT ====================
         async function ensurePracticeSessionExists(status = 'draft') {
             if (!requireFullPlanningAccess('Saving practice plans')) return null;
-            await startup;
+            await ensureSessionHydrated();
+            const current = capturePracticeScope();
             if (creating) await creating;
+            if (!current()) throw new Error('Practice unavailable');
             if (state.sessionId) return state.sessionId;
             const seed = {
                 date: new Date(document.getElementById('session-date').value),
@@ -4397,8 +4452,10 @@ ${userPrompt}
                 } : null
             };
             state.aiChatHistory = [...(state.aiChatHistory || []), userTurn, assistantTurn];
-            await startup;
+            await ensureSessionHydrated();
+            const current = capturePracticeScope();
             if (creating) await creating;
+            if (!current()) throw new Error('Practice unavailable');
             if (!state.sessionId) {
                 const seed = {
                     date: new Date(document.getElementById('session-date').value),
@@ -4415,6 +4472,7 @@ ${userPrompt}
                 }
                 await createClassicSession(seed);
             }
+            if (!current()) return;
             await updatePracticeSession(state.teamId, state.sessionId, {
                 aiChatHistory: state.aiChatHistory,
                 blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i }))
@@ -4663,8 +4721,10 @@ ${userPrompt}
                 }
             };
             try {
-                await startup;
+                await ensureSessionHydrated();
+                const current = capturePracticeScope();
                 if (creating) await creating;
+                if (!current()) return;
                 if (!state.sessionId) {
                     const seed = {
                         date: new Date(document.getElementById('session-date').value),
@@ -4767,7 +4827,7 @@ ${userPrompt}
             list.setAttribute('aria-busy', 'true');
             renderAttendancePanel();
             try {
-                if (!defaults && (!sessionId || !state.attendance)) await initializeAttendance();
+                if (!defaults && (!sessionId || !state.attendance)) await initializeAttendance(current);
                 if (!current()) return;
                 if (!sessionId) {
                     if (eventId) throw new Error('Practice unavailable');

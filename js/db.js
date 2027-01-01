@@ -851,7 +851,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443424'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443425'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -9998,6 +9998,8 @@ export async function getPracticeSessionByEvent(teamId, eventId, { classic = fal
         limitQuery(1)
     );
     const snapshot = await getDocs(q);
+    // An offline cache miss is not proof that Classic should create a session.
+    if (classic && snapshot.empty && snapshot.metadata?.fromCache) throw new Error('Practice lookup unavailable');
     if (snapshot.empty) return null;
     const d = snapshot.docs[0];
     if (classic) return { ...d.data(), id: d.id };
@@ -10043,8 +10045,9 @@ export async function updatePracticeSession(teamId, sessionId, data) {
 /**
  * Create or update a practice session linked to a schedule event
  */
-export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false } = {}) {
+export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, current } = {}) {
     const existing = await getPracticeSessionByEvent(teamId, eventId, { classic });
+    if (current && !current()) throw new Error('Practice unavailable');
     if (existing) {
         if (classic) {
             data = { ...data };

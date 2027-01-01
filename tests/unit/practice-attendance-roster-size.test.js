@@ -100,3 +100,25 @@ it('Classic existing-match upsert keeps the real document id and omits creation-
     expect(updateDoc).toHaveBeenLastCalledWith(expect.objectContaining({ path: 'teams/team/practiceSessions/real ' }),
         { blocks: [], eventType: 'practice', eventId: 'event', updatedAt: 'mock-timestamp' });
 });
+
+it('does not create a Classic practice from an offline cache miss', async () => {
+    const { getDocs, addDoc } = await import('../../js/firebase.js?v=4433200');
+    const { upsertPracticeSessionForEvent } = await import('../../js/db.js');
+    getDocs.mockResolvedValue({ empty: true, metadata: { fromCache: true } });
+    await expect(upsertPracticeSessionForEvent('team', 'event', {}, { classic: true }))
+        .rejects.toThrow('Practice lookup unavailable');
+    expect(addDoc).not.toHaveBeenCalled();
+});
+
+it('does not dispatch the upsert if its page retired during the lookup', async () => {
+    const { getDocs, addDoc } = await import('../../js/firebase.js?v=4433200');
+    const { upsertPracticeSessionForEvent } = await import('../../js/db.js');
+    let active = true;
+    getDocs.mockImplementationOnce(async () => {
+        active = false;
+        return { empty: true, metadata: { fromCache: false } };
+    });
+    await expect(upsertPracticeSessionForEvent('team', 'event', {}, { classic: true, current: () => active }))
+        .rejects.toThrow('Practice unavailable');
+    expect(addDoc).not.toHaveBeenCalled();
+});
