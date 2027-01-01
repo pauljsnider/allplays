@@ -212,6 +212,7 @@ The dormant linked-Final schedule API in `js/db.js` pins both canonical game rec
 The app single-game picker scopes its verified tracker inventory to the active account, effective staff team, and current lookup attempt. The bounded ID-ordered read requires fresh staff proof; its SDK count detects a shifted window but is not transactional. Tournament and Edit keep the ordinary picker read, and assigned scorekeeping keeps its unbounded read.
 
 The dormant tracker launch verifier in `js/tracker-launch.js` requires both an exact-game manager grant and two matching server reads of the raw game/config setup, with bounded history checks. Web and app bind it to their existing SDK; a choice must be rechecked before dispatch or arrival because these reads are not one transaction.
+The disabled Standard baseball preview is a separate read-only observer. It reconciles exact game and config reads with bounded live-event and reset watches and server counts, and displays only the newest complete situation that agrees with the saved half. Neither a confirmed epoch nor an unconfirmed preview changes stat or Undo behavior or grants live publication.
 
 The raw web module and React bundle can use different Firebase SDK copies. The optional Firestore write transport stays pinned to the SDK and live app that shared the database; callers must reacquire it before dispatch, and Firestore rules still decide authorization.
 
