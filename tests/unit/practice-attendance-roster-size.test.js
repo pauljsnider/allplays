@@ -89,3 +89,14 @@ describe('updatePracticeAttendance roster size', () => {
         expect(drillsHtml).not.toContain("from './js/db.js?v=94';");
     });
 });
+
+it('Classic existing-match upsert keeps the real document id and omits creation-only fields', async () => {
+    const { getDocs } = await import('../../js/firebase.js?v=4433200');
+    const { upsertPracticeSessionForEvent } = await import('../../js/db.js');
+    getDocs.mockResolvedValue({ empty: false, docs: [{ id: 'real ', data: () => ({ id: 'other' }) }] });
+    const seed = { attendance: {}, attendancePlayers: 0, aiContext: {}, blocks: [] };
+    const id = await upsertPracticeSessionForEvent('team', 'event', seed, { classic: true });
+    expect(id).toBe('real ');
+    expect(updateDoc).toHaveBeenLastCalledWith(expect.objectContaining({ path: 'teams/team/practiceSessions/real ' }),
+        { blocks: [], eventType: 'practice', eventId: 'event', updatedAt: 'mock-timestamp' });
+});

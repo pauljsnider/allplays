@@ -9990,7 +9990,7 @@ export async function getPracticeSession(teamId, sessionId) {
 /**
  * Get a practice session linked to a specific schedule event
  */
-export async function getPracticeSessionByEvent(teamId, eventId) {
+export async function getPracticeSessionByEvent(teamId, eventId, { classic = false } = {}) {
     if (!teamId || !eventId) return null;
     const q = query(
         collection(db, `teams/${teamId}/practiceSessions`),
@@ -10000,6 +10000,7 @@ export async function getPracticeSessionByEvent(teamId, eventId) {
     const snapshot = await getDocs(q);
     if (snapshot.empty) return null;
     const d = snapshot.docs[0];
+    if (classic) return { ...d.data(), id: d.id };
     return { id: d.id, ...d.data() };
 }
 
@@ -10042,9 +10043,15 @@ export async function updatePracticeSession(teamId, sessionId, data) {
 /**
  * Create or update a practice session linked to a schedule event
  */
-export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}) {
-    const existing = await getPracticeSessionByEvent(teamId, eventId);
+export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false } = {}) {
+    const existing = await getPracticeSessionByEvent(teamId, eventId, { classic });
     if (existing) {
+        if (classic) {
+            data = { ...data };
+            delete data.attendance;
+            delete data.attendancePlayers;
+            delete data.aiContext;
+        }
         await updatePracticeSession(teamId, existing.id, {
             ...data,
             eventId,
