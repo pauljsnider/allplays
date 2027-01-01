@@ -1,3 +1,5 @@
+import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
+import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { publicReportTerminalStatus } from './final-game-lock.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { getLiveStatsEpoch, liveStatsMetadata, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
@@ -245,7 +247,7 @@ export async function normalizeParentScopeLinks(parentLinks = []) {
         staleLinkCount
     };
 }
-import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=5';
+import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=11';
 import { buildPublishedBracketView } from './bracket-management.js?v=1';
 import { buildRolloverPlayerCopy, buildRolloverPrivateRosterFields } from './team-rollover.js?v=4';
 import { isPublicTrackingItem, normalizeTrackingItem, normalizeTrackingStatus } from './player-tracking-summary.js?v=1';
@@ -851,7 +853,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443423'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443428'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -3174,19 +3176,7 @@ export async function getPlayers(teamId, options = {}) {
     // keep ordering stable and human-friendly on the client.
     const snapshot = await getDocs(collection(db, `teams/${teamId}/players`));
     const players = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-    const sorted = players.sort((a, b) => {
-        const an = (a.number ?? '').toString().trim();
-        const bn = (b.number ?? '').toString().trim();
-        const ai = an === '' ? NaN : Number.parseInt(an, 10);
-        const bi = bn === '' ? NaN : Number.parseInt(bn, 10);
-        const aIsNum = Number.isFinite(ai);
-        const bIsNum = Number.isFinite(bi);
-        if (aIsNum && bIsNum) return ai - bi;
-        if (aIsNum && !bIsNum) return -1;
-        if (!aIsNum && bIsNum) return 1;
-        if (an !== bn) return an.localeCompare(bn);
-        return String(a.name || '').localeCompare(String(b.name || ''));
-    });
+    const sorted = players.sort(compareRosterPlayers);
     return includeInactive ? sorted : sorted.filter(isActivePlayer);
 }
 
@@ -5044,6 +5034,36 @@ async function deleteSharedScheduleCounterpart(game) {
     }
 }
 
+// A Game Hub launch scopes scoring to one local game, not its schedule link.
+const trackerGameLiveFields = new Set([
+    'homeScore', 'awayScore', 'scoreOrientation', 'liveHasData', 'liveLineup', 'opponentStats',
+    'liveClockMs', 'liveClockRunning', 'liveClockPeriod', 'liveClockUpdatedAt',
+    'liveStreamStartedAtMs', 'videoTimestampCaptureEnabled'
+]);
+
+async function updateGameInTrackerScope(teamId, gameId, gameData, isCurrent) {
+    if (!isCurrent()) return;
+    if (isSharedGameSyntheticId(gameId) || Object.keys(gameData).some(key => !trackerGameLiveFields.has(key))) {
+        throw new Error('Tracker snapshots can only change live fields on the checked game.');
+    }
+    const sourceRef = getTeamGameDocRef(teamId, gameId);
+    const assertCurrent = () => {
+        if (!isCurrent()) throw new Error('Tracker scope retired.');
+    };
+    try {
+        await runTransaction(db, async (transaction) => {
+            assertCurrent();
+            const snapshot = await transaction.get(sourceRef);
+            assertCurrent();
+            if (!snapshot.exists()) throw new Error('Game no longer exists.');
+            transaction.update(sourceRef, gameData);
+            assertCurrent();
+        });
+    } catch (error) {
+        if (isCurrent()) throw error;
+    }
+}
+
 async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previousGame = null) {
     const sourceRef = doc(db, `teams/${teamId}/games`, gameId);
     const hadCounterpart = !!(previousGame?.sharedScheduleOpponentTeamId && previousGame?.sharedScheduleOpponentGameId);
@@ -5054,10 +5074,7 @@ async function syncSharedScheduleCounterpart(teamId, gameId, sourceGame, previou
         await deleteSharedScheduleCounterpart(previousGame);
         await updateDoc(sourceRef, buildSharedScheduleDetachUpdate());
     }
-
-    if (!nextShouldMirror) {
-        return;
-    }
+    if (!nextShouldMirror) return;
 
     const sourceTeam = await getTeam(teamId, { includeInactive: true });
     if (!sourceTeam) {
@@ -5133,7 +5150,13 @@ export async function saveGamePlan(teamId, gameId, gamePlan) {
     await updateDoc(docRef, { gamePlan });
 }
 
-export async function updateGame(teamId, gameId, gameData) {
+export async function updateGame(teamId, gameId, gameData, { isCurrent } = {}) {
+    if (isCurrent) {
+        // Hold the field slots until every Firestore retry
+        // has settled, not just until preparation or first dispatch.
+        return orderTrackerWrite(isCurrent, teamId, gameId, trackerPatchKeys(gameData),
+            () => updateGameInTrackerScope(teamId, gameId, gameData, isCurrent));
+    }
     const previousGame = await getGame(teamId, gameId);
     const docRef = getGameDocRef(teamId, gameId);
     await updateDoc(docRef, gameData);

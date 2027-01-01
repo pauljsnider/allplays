@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { addFinishPlanWritesToBatch, commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from '../../js/live-tracker-save-complete.js';
-import { buildFinishCompletionPlan } from '../../js/live-tracker-finish.js';
+import { buildFinishCompletionPlan, executeFinishNavigationPlan } from '../../js/live-tracker-finish.js';
 import { hasPlayerProfileParticipation } from '../../js/player-profile-stats.js';
 
 function buildDocRef(...args) {
@@ -452,3 +452,46 @@ it.each([undefined, '  New report\nSecond line  ', ''])(
     expect(context.finishSummaryDraft.consume).toHaveBeenCalledWith({ revision: 1, summary: reportSummary });
   }
 );
+
+it.each(['resolve', 'reject'])('does not handle a held game commit that settles after retirement (%s)', async outcome => {
+  let settle, started;
+  const commit = new Promise((resolve, reject) => { settle = outcome === 'resolve' ? resolve : reject; });
+  const dispatched = new Promise(resolve => { started = resolve; });
+  const harness = buildHarness();
+  let current = true;
+  const onFinishStateChange = vi.fn(), onCommitFailure = vi.fn();
+  const finish = runSaveAndCompleteWorkflow({
+    ...harness.context, isCurrent: () => current, onFinishStateChange, onCommitFailure,
+    persistFinishWrites: async writes => {
+      if (writes.some(write => write.kind === 'update')) {
+        started();
+        await commit;
+      }
+    }
+  });
+  expect(await Promise.race([dispatched.then(() => 'dispatched'), finish])).toBe('dispatched');
+  current = false;
+  settle(new Error('Late failure'));
+  expect(await finish).toMatchObject({ skipped: true });
+  expect(harness.endLiveBroadcast).not.toHaveBeenCalled();
+  expect(harness.context.alertFn).not.toHaveBeenCalled();
+  expect(onFinishStateChange).not.toHaveBeenCalled();
+  expect(onCommitFailure).not.toHaveBeenCalled();
+  expect(harness.navigationCalls).toHaveLength(0);
+});
+
+it('uses encoded IDs and rechecks the scope for the redirect after the mail client', () => {
+  const teamId = 'team + &', gameId = 'game + &';
+  const plan = buildFinishCompletionPlan({ teamId, gameId, sendEmail: true, encodeRedirectIds: true });
+  const navigate = vi.fn(), schedule = vi.fn();
+  let current = true;
+  executeFinishNavigationPlan(plan.navigation, { navigate, schedule, isCurrent: () => current });
+  expect(navigate.mock.calls[0][0]).toMatch(/^mailto:/);
+  const [redirect, delay] = schedule.mock.calls[0];
+  expect(delay).toBe(500);
+  redirect();
+  expect(Object.fromEntries(new URLSearchParams(navigate.mock.calls[1][0].split('#')[1]))).toEqual({ teamId, gameId });
+  current = false;
+  redirect();
+  expect(navigate).toHaveBeenCalledTimes(2);
+});
