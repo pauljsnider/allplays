@@ -981,3 +981,50 @@ for (const beta of [false, true]) {
         });
     }
 }
+
+for (const firstEntry of [true, false]) {
+    test(`Basketball Beta second Back ${firstEntry ? 'keeps the draft and Forward game' : 'exits to the prior page'}`, async ({ page, baseURL }) => {
+        await page.route('https://www.googletagmanager.com/**', route => route.abort());
+        await installScenario(page, { scorekeeping: true });
+        await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({
+            contentType: 'application/javascript',
+            body: buildDbStub({ scorekeeping: true, opponent: 'Lions' })
+                .replace("id: 'game-1',", "id: new URLSearchParams(location.hash.slice(1)).get('gameId'),")
+                .replace('opponent: "Lions"', 'opponent: location.hash.includes("game-2") ? "Bears" : "Lions"')
+        }));
+        const prompts = [];
+        page.on('dialog', async dialog => { prompts.push(dialog.message()); await dialog.accept(); });
+        const url = new URL('/track-basketball.html#teamId=team-1&gameId=game-1', baseURL).href;
+        if (firstEntry) {
+            await Promise.all([page.waitForURL(url), page.evaluate(href => location.replace(href), url)]);
+        } else {
+            await page.route('**/prior.html', route => route.fulfill({ contentType: 'text/html', body: '<h1>Prior page</h1>' }));
+            await page.goto('/prior.html');
+            await page.goto(url);
+        }
+        const title = page.locator('#game-subtitle');
+        await expect(title).toContainText('vs. Lions');
+        await page.evaluate(() => { location.hash = 'teamId=team-1&gameId=game-2'; });
+        await expect(title).toContainText('vs. Bears');
+        await page.goBack();
+        await expect(title).toContainText('vs. Lions');
+        await page.locator('[data-bench="player-1"]').click();
+        await page.locator('#start-stop').click();
+        await page.locator('[data-player="player-1"][data-stat="pts"][data-delta="1"]').click();
+        const score = page.locator('#score-line');
+        await expect(score).toHaveText('1 — 0');
+        await expect(page.locator('#clock-mobile')).toHaveText(/:[0-5][1-9]/);
+        await page.goBack();
+        if (firstEntry) {
+            await expect(title).toContainText('vs. Lions');
+            await expect(score).toHaveText('1 — 0');
+            await page.locator('#undo-mini').click();
+            await expect(score).toHaveText('0 — 0');
+            await page.goForward();
+            await expect(title).toContainText('vs. Bears');
+        } else {
+            await expect(page.getByRole('heading', { name: 'Prior page' })).toBeVisible();
+        }
+        expect(prompts.filter(message => message.includes('Leaving now'))).toHaveLength(firstEntry ? 2 : 1);
+    });
+}

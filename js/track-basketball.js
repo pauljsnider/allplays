@@ -1274,7 +1274,8 @@ function setupNavigationWarning() {
   });
 
   try {
-    history.replaceState({ trackingPage: true }, '', window.location.href);
+    // Mark the first entry before adding the guard: length includes Forward games.
+    history.replaceState({ trackingPage: true, trackerStart: history.length === 1 }, '', window.location.href);
     history.pushState({ trackingPage: true }, '', window.location.href);
   } catch {
     // ignore
@@ -1288,6 +1289,12 @@ function setupNavigationWarning() {
 
     if (!hasUnsavedActivity()) return followRoute();
     const confirmLeave = confirm('Game in progress. Leaving now will lose unsaved changes. Leave this page?');
+    if (history.state?.trackerStart && owns(visit)) {
+      // Returning to our guard is not another request to leave.
+      allowNavigation = true;
+      history.forward();
+      return;
+    }
     if (!confirmLeave) {
       try {
         history.pushState({ trackingPage: true }, '', visit.url);
@@ -1298,10 +1305,6 @@ function setupNavigationWarning() {
     }
 
     if (!owns(visit)) return followRoute();
-    if (history.length <= 2) {
-      history.forward();
-      return;
-    }
     retire();
     allowNavigation = true;
     history.back();
