@@ -498,7 +498,12 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                             complete: true, game: { liveResetEventId: { value: marker.eventId } },
                             rows: [...Array(3).fill(expect.anything()), expect.objectContaining({ id: marker.eventId })]
                         } }, beforeReset);
-                        expect(projected(reader)).toMatchObject({ home: 0, away: 0, set: 'Set 1', serve: managed, plays: [] });
+                        expect(projected(reader)).toBe('empty');
+
+                        const resetActivity = reader.states.length;
+                        await updateDoc(ref, { opponentStats: { o1: { dig: 1 } }, liveStartedAt: serverTimestamp() });
+                        await reader.check({ kind: 'evidence', evidence: { game: { opponentStatsPresent: true } } }, resetActivity);
+                        expect(projected(reader)).toBe('empty');
                     });
                 } finally {
                     wire.dispose();
@@ -834,7 +839,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                                 expect(data.rows.map(row => row.id)).toEqual(ids(watched.page).reverse());
                                 expect(data.rows.every(row => row.origin === 'unproven' && !('description' in row))).toBe(true);
                                 if (data.rows.some(row => row.type.value === 'reset') && exact.game.data().liveHasData === true) {
-                                    expect(projectVolleyballView(reader.state().evidence, () => ({ effectiveClockMs: 0 }))).toBeNull();
+                                    expect(projectVolleyballView(reader.state().evidence, () => ({ effectiveClockMs: 0 }))).toBe('empty');
                                 }
                                 return data.rows;
                             }

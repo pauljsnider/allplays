@@ -378,7 +378,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const [, tickLiveClock] = useReducer((tick: number) => tick + 1, 0);
   const liveView = evidence ? projectVolleyballView(evidence, resolveLiveGameClockSnapshot) : null;
   const running = evidence?.game.liveClockRunning;
-  const tickClock = liveView?.elapsed !== undefined && running?.kind === 'value' && running.value;
+  const tickClock = liveView !== 'empty' && liveView?.elapsed !== undefined && running?.kind === 'value' && running.value;
   useLayoutEffect(() => {
     if (!tickClock) return;
     // Render from the saved clock anchor. The reader still owns expiry and invalidation.

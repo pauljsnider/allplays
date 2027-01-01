@@ -43,7 +43,7 @@ test.beforeAll(async () => {
                         const live = useStandardLivePlays();
                         return live.showing ? h(LivePlaysPanel, {
                             view: live.state?.kind === 'evidence' ?
-                                { home: 0, away: 0, set: 'Set 1', serve: 'Home', plays: [] } : null,
+                                'empty' : null,
                             unavailable: live.state?.kind === 'unavailable',
                             lost: live.lost, back: live.back, reload: live.reload
                         }) : h('button', { onClick: () => live.open(scope) }, 'Live plays');
@@ -91,7 +91,7 @@ for (const { width, fault, failures } of [
             await page.goto(`${origin}${mount}#/schedule/team/game/track`);
             const launch = page.getByRole('button', { name: 'Live plays', exact: true });
             const unavailable = page.getByText('Live situation unavailable.', { exact: true });
-            const empty = page.getByText('No plays yet.', { exact: true });
+            const empty = page.getByText('Nothing to show yet', { exact: true });
             const reload = page.getByRole('button', { name: 'Reload', exact: true });
             await launch.click();
             await expect.poll(() => urls.length).toBe(1);

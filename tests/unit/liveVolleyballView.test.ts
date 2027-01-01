@@ -25,16 +25,11 @@ describe('confirmed Classic volleyball view', () => {
       f.row('rally', { homeScore: 2, awayScore: 1, outcome: 'ace', pointWinner: 'home', servingTeam: 'home', period: 'First' })
     )).toMatchObject({ home: 1, away: 2, yourTeam: 'Away', set: 'Second', serve: 'Away' });
   });
-  it('seeds only absent-both or confirmed zero untouched totals', () => {
-    expect(view()).toMatchObject({ home: 0, away: 0, plays: [] });
-    f.data.game.homeScore = 0;
-    expect(view()).toBeNull();
-    f.data.game.awayScore = 0;
-    expect(view()).toMatchObject({ home: 0, away: 0, plays: [] });
-    Object.assign(f.data.game, { homeScore: 3, awayScore: 1 });
-    expect(view()).toBeNull();
-    Object.assign(f.data.game, { homeScore: null, awayScore: null });
-    expect(view()).toBeNull();
+  it('shows no situation for a confirmed page with no rallies even after a game-only update', () => {
+    expect(view()).toBe('empty');
+    Object.assign(f.data.game, { homeScore: 0, awayScore: 0, opponentStats: { p1: { dig: 1 } },
+      liveStartedAt: new Timestamp(9, 1), scoreUpdatedAt: 9000 });
+    expect(view()).toBe('empty');
   });
   it.each([
     ['volleyball', { homeScore: 1, awayScore: 1, pointWinner: 'away', servingTeam: 'away', outcome: 'ace', sideOut: false }],
@@ -77,11 +72,11 @@ describe('confirmed Classic volleyball view', () => {
       outcome: 'ace', pointWinner: 'home', servingTeam: 'home', period: 'Set 1'
     }))).toMatchObject({ yourTeam: 'Away' });
   });
-  it('uses a matching Classic clock start but not a lone period switch as the source of zero defaults', () => {
+  it('shows no situation from start or period rows alone', () => {
     Object.assign(f.data.game, { homeScore: 0, awayScore: 0, liveStatus: 'live', liveClockMs: 0, liveClockRunning: false });
     expect(view(f.row('start', { type: 'clock_start', homeScore: 0, awayScore: 0, period: 'Set 2', gameClockMs: 0 })))
-      .toMatchObject({ set: 'Set 2', serve: 'Home', elapsed: 0 });
-    expect(view(f.row('set', { type: 'period_change', period: 'Set 2' }))).toBeNull();
+      .toBe('empty');
+    expect(view(f.row('set', { type: 'period_change', period: 'Set 2' }))).toBe('empty');
   });
   it.each(['period_change', 'clock_sync', 'clock_start', 'clock_pause', 'lineup', 'note', 'stat', 'score_update', 'undo'])(
     'does not let %s rebase cumulative scores between rallies', (type) => {
@@ -101,34 +96,20 @@ describe('confirmed Classic volleyball view', () => {
     }
   );
 
-  it('does not seed an untouched game from an empty feed with contrary activity', () => {
-    for (const opponentStats of [null, {}]) {
-      f.data.game.opponentStats = opponentStats;
-      expect(view()).toMatchObject({ home: 0, away: 0, plays: [] });
-    }
-    f.data.game.opponentStats = { p1: { ace: 3 } };
-    expect(view()).toBeNull();
-    delete f.data.game.opponentStats;
-    f.data.game.liveClockPeriod = 'Set 2';
-    expect(view()).toBeNull();
-  });
-
-  it.each([
-    { opponentStats: { p1: { ace: 3 } } }, { scoreUpdatedAt: 5000 },
-    { liveClockMs: 1234, liveClockRunning: false }
-  ])('does not infer start-only defaults with contrary activity (%j)', (activity) => {
-    Object.assign(f.data.game, { homeScore: 0, awayScore: 0, liveStatus: 'live', liveStartedAt: 1000, liveHasData: true,
-      liveClockPeriod: 'Set 2' });
-    expect(view()).toMatchObject({ home: 0, away: 0, set: 'Set 2', serve: 'Home' });
-    Object.assign(f.data.game, activity);
-    expect(view()).toBeNull();
-  });
-
   it('refuses malformed or duplicate labels rather than coercing the raw config', () => {
+    Object.assign(f.data.game, { homeScore: 1, awayScore: 0 });
+    const rally = f.row('rally', { homeScore: 1, awayScore: 0, outcome: 'ace', pointWinner: 'home',
+      servingTeam: 'home', period: 'First' });
     f.data.config.periods = ['First', { label: ' First ' }];
-    expect(view()).toBeNull();
+    expect(view(rally)).toBeNull();
     f.data.config.periods = ['First', { label: 2 }];
-    expect(view()).toBeNull();
+    expect(view(rally)).toBeNull();
+  });
+
+  it('requires a set from the game or rows even with a confirmed rally', () => {
+    Object.assign(f.data.game, { homeScore: 1, awayScore: 0 });
+    expect(view(f.row('rally', { homeScore: 1, awayScore: 0, outcome: 'ace', pointWinner: 'home',
+      servingTeam: 'home' }))).toBeNull();
   });
   it('never uses a score-update row to bypass a contradictory rally', () => {
     Object.assign(f.data.game, { homeScore: 2, awayScore: 0, period: 'Set 1', servingTeam: 'home' });
@@ -183,32 +164,25 @@ describe('confirmed Classic volleyball view', () => {
       home: 0, away: 0, serve: 'Home', plays: [{ id: 'start' }, { id: 'side-out' }, { id: 'ace' }, { id: 'undo-ace' }, { id: 'undo-side-out' }]
     });
   });
-  it.each([
-    { homeScore: 2 }, { homeScore: 0 }, { homeScore: 3, awayScore: 1 },
-    { gameClockMs: 1234 }, { period: 'Set 3' }, { servingTeam: 'away' },
-    { liveResetEventId: 'other' }, { liveResetAt: new Timestamp(8, 1) },
-    { liveStatsEpoch: 'id:other' }, { liveStatsVersion: 2 }, { period: null }
-  ])('does not discard contradictory state on a matched reset marker (%j)', (fields) => {
-    Object.assign(f.data.game, {
-      homeScore: 0, awayScore: 0, liveResetEventId: 'reset', liveResetAt: new Timestamp(8, 0),
-      liveStatus: 'scheduled', liveHasData: false, liveClockRunning: false, liveClockMs: 0, liveClockPeriod: 'Set 1'
-    });
-    const reset = (state: Record<string, unknown>) =>
-      f.row('reset', { eventId: 'reset', type: 'reset', createdAt: new Timestamp(7, 0), ...state });
-    const older = f.row('older', { createdAt: new Timestamp(6, 0), homeScore: 2, awayScore: 1 });
-    expect(view(reset({}), older)).toMatchObject({ plays: [] });
-    expect(view(reset({ homeScore: 0, awayScore: 0, gameClockMs: 0, period: 'Set 1' }), older))
-      .toMatchObject({ plays: [] });
-    expect(view(reset(fields), older)).toBeNull();
-  });
-
-  it('withdraws a confirmed reset when an unproved matching rally arrives', () => {
-    Object.assign(f.data.game, {
-      homeScore: 0, awayScore: 0, liveResetEventId: 'reset', liveResetAt: new Timestamp(8, 0),
-      liveStatus: 'scheduled', liveHasData: false, liveClockRunning: false, liveClockMs: 0
-    });
-    const reset = f.row('reset', { type: 'reset', createdAt: new Timestamp(7, 0) });
-    expect(view(reset)).toMatchObject({ plays: [] });
-    expect(view(f.row('late', { homeScore: 0, awayScore: 0, createdAt: new Timestamp(7, 1), liveStatsEpoch: 'id:reset' }), reset)).toBeNull();
-  });
+  it.each([{ liveResetEventId: 'reset' }, { liveResetAt: new Timestamp(8, 0) }])(
+    'shows no situation after reset (%j), including with game-only updates or a racing rally', (resetFields) => {
+      Object.assign(f.data.game, {
+        ...resetFields, homeScore: 0, awayScore: 0, liveStatus: 'scheduled', liveHasData: false,
+        liveClockRunning: false, liveClockMs: 0, liveStartedAt: new Timestamp(1, 0),
+        opponentStats: { p1: { name: 'Fixture', number: '4', dig: 0 } }
+      });
+      const reset = f.row('reset', { type: 'reset', createdAt: new Timestamp(8, 0) });
+      expect(view(reset)).toBe('empty');
+      expect(view()).toBe('empty');
+      f.data.game.opponentStats.p1.dig = 1;
+      expect(view(reset)).toBe('empty');
+      f.data.game.opponentStats.p1.dig = 0;
+      f.data.game.liveStartedAt = new Timestamp(8, 1000);
+      expect(view(reset)).toBe('empty');
+      Object.assign(f.data.game, { homeScore: 1, period: 'Set 1', servingTeam: 'home' });
+      const rally = f.row('late', { homeScore: 1, awayScore: 0, period: 'Set 1', pointWinner: 'home',
+        servingTeam: 'home', outcome: 'ace', createdAt: new Timestamp(9, 0) });
+      expect(view(rally, reset)).toBe('empty');
+    }
+  );
 });

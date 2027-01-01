@@ -465,8 +465,5 @@ export function getLivePlaysDisplayContext(baseline: object) {
   }))) return null;
   const labels = (getSportPeriodLabels({ game, team, config }) as string[]).slice(0, 5);
   if (!labels.length || new Set(labels).size !== labels.length) return null;
-  return { labels, live: game.liveStatus === 'live', scheduled: game.liveStatus === 'scheduled',
-    hasOpponentActivity: game.opponentStats != null &&
-      (!map(game.opponentStats) || Object.keys(game.opponentStats).length > 0),
-    untouched: [game.status, game.liveStatus].every((status) => status == null || status === 'scheduled') };
+  return { labels };
 }

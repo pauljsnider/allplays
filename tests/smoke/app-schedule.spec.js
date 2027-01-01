@@ -3101,7 +3101,8 @@ for (const width of [320, 1280]) {
             await page.route(/\/src\/lib\/adapters\/liveVolleyballView\.ts(\?.*)?$/, route => route.fulfill({
                 contentType: 'application/javascript',
                 body: `export function projectVolleyballView() {
-                    return { home: 0, away: 0, yourTeam: 'Away', set: ${JSON.stringify(label)}, serve: 'Away', plays: [] };
+                    return window.previewRally ? { home: 0, away: 1, yourTeam: 'Away', set: ${JSON.stringify(label)}, serve: 'Away',
+                        plays: [{ id: 'rally', label: 'Away ace' }] } : 'empty';
                 }`
             }));
             await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -3128,7 +3129,14 @@ for (const width of [320, 1280]) {
             await expect(page.getByText('Loading live situation…')).toBeVisible();
             expect(await page.evaluate(() => window.previewReloads)).toBe(1);
             await page.evaluate(() => window.finishPreviewReload());
-            await expect(page.getByText('No plays yet.')).toBeVisible();
+            await expect(page.getByText('Nothing to show yet', { exact: true })).toBeVisible();
+            await expect(page.getByRole('region', { name: 'Live plays' }).getByText(/^(Home|Away|Elapsed:)|Serving:/)).toHaveCount(0);
+            await expect(page.getByRole('heading', { name: 'Recent plays' })).toHaveCount(0);
+            await expect(reload).toBeVisible();
+            await expect(page.getByRole('button', { name: 'Back to stats' })).toBeVisible();
+            await reload.click();
+            await page.evaluate(() => { window.previewRally = true; window.finishPreviewReload(); });
+            await expect(page.getByText('Away ace', { exact: true })).toBeVisible();
             await expect(page.getByText(label, { exact: false })).toBeVisible();
             expect(await page.locator('img[src="x"]').count()).toBe(0);
             expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -3137,8 +3145,10 @@ for (const width of [320, 1280]) {
             await expect(page.getByText('Stats are read-only. Return to Game hub.')).toBeVisible();
             await launch.click();
             await reload.click();
-            await page.evaluate(() => { window.finishPreviewReload(); window.retirePreview(); });
-            await expect(page.getByText('No plays yet.')).toHaveCount(0);
+            await page.evaluate(() => { window.previewRally = false; window.finishPreviewReload(); });
+            await expect(page.getByText('Nothing to show yet', { exact: true })).toBeVisible();
+            await page.evaluate(() => window.retirePreview());
+            await expect(page.getByText('Nothing to show yet', { exact: true })).toHaveCount(0);
             await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
             await page.getByRole('link', { name: 'Game hub' }).click();
             await expect(page).toHaveURL(/#\/schedule\/team-1\/game-1\?section=game$/);
