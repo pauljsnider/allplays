@@ -13,6 +13,8 @@ const firebaseMocks = vi.hoisted(() => ({
     db: {},
     functions: {},
     collection: vi.fn((db, path) => ({ db, path })),
+    query: (ref, order) => ({ ...ref, order }),
+    orderBy: field => field,
     getDocs: vi.fn(),
     httpsCallable: vi.fn()
 }));
@@ -57,14 +59,13 @@ beforeEach(() => {
         }
     });
     dbMocks.getPlayers.mockResolvedValue([{ id: 'player-1', name: 'Pat', number: '7' }]);
-    dbMocks.getConfigs.mockResolvedValue([]);
     dbMocks.getGameEvents.mockResolvedValue([
         { id: 'event-2', text: ' Later basket ', period: 'Q2', clock: ' 02:00 ', timestamp: { seconds: 2 } },
         { id: 'event-1', message: ' Opening tip ', period: '', gameTime: ' 08:00 ', timestamp: 'not-a-date' },
         { id: '', text: 'Missing event id' }
     ]);
     dbMocks.getTeamStatsForGame.mockResolvedValue({});
-    firebaseMocks.getDocs.mockResolvedValue(snapshot([]));
+    firebaseMocks.getDocs.mockImplementation(async ref => ref.path.endsWith('/statTrackerConfigs') ? { docs: [] } : snapshot([]));
 });
 
 describe('React app game report event and opponent mapping', () => {

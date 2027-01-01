@@ -80,6 +80,9 @@ const dbMocks = vi.hoisted(() => ({
 }));
 
 const firebaseMocks = vi.hoisted(() => ({
+  Timestamp: { now: () => new Date() },
+  addDoc: vi.fn(),
+  limit: vi.fn(), orderBy: vi.fn(), startAfter: vi.fn(),
   collection: vi.fn(),
   db: {},
   doc: vi.fn(),
@@ -141,6 +144,8 @@ vi.mock('../../../../js/db.js', () => dbMocks);
 vi.mock('../../../../js/auth.js', () => ({ sendInviteEmail: vi.fn() }));
 // Exercise the real shared invitation helper through the React service boundary.
 vi.mock('../../../../js/firebase.js', () => firebaseMocks);
+vi.mock('../../../../js/firebase.js?v=4433200', () => firebaseMocks);
+vi.mock('../../../../js/firebase-images.js?v=18', () => ({ imageStorage: {}, ensureImageAuth: vi.fn(), requireImageAuth: vi.fn() }));
 vi.mock('../../../../js/roster-profile-fields.js', () => ({
   collectRosterParentContacts: vi.fn((player: any, options: any = {}) => {
     const contacts = [
@@ -461,6 +466,45 @@ describe('createStatTrackerConfigForApp', () => {
     await old;
     const reopened = await loadParentTeamDetail('team-1', null);
     expect(reopened.statTrackerConfigs.map((row) => row.name)).toEqual(['Current', 'Custom config']);
+  });
+
+  it.each([false, true])('round trips the app writer through the report selector (REST: %s)', async rest => {
+    const legacy = await vi.importActual<typeof import('../../../../js/db.js')>('../../../../js/db.js');
+    const { selectClassicReportCatalog } = await import('@legacy/game-report-stats.js');
+    const path = 'teams/team-1/statTrackerConfigs';
+    const patch = { ...config, columns: ['REB'], statDefinitions: [{ id: 'reb' }] };
+    if (rest) {
+      dbMocks.createConfig.mockRejectedValueOnce(Error('unavailable'));
+      dbMocks.updateConfig.mockRejectedValueOnce(Error('unavailable'));
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json(document)).mockResolvedValueOnce(Response.json(document));
+    } else {
+      firebaseMocks.collection.mockReturnValueOnce(path);
+      firebaseMocks.doc.mockReturnValueOnce(path + '/saved');
+      firebaseMocks.addDoc.mockResolvedValueOnce({ id: savedConfigId });
+      dbMocks.createConfig.mockImplementationOnce(legacy.createConfig);
+      dbMocks.updateConfig.mockImplementationOnce(legacy.updateConfig);
+    }
+    const stored: Record<string, unknown> = { neighbor: 7 };
+    for (const [index, input] of [config, patch].entries()) {
+      if (!index) expect(await createStatTrackerConfigForApp('team-1', owner, input)).toBe(savedConfigId);
+      else await updateStatTrackerConfigForApp('team-1', savedConfigId, owner, input);
+      if (rest) {
+        const [url, init] = vi.mocked(fetch).mock.calls[index] as [string, RequestInit];
+        expect(new URL(url).pathname.endsWith('/documents/' + path + (index ? '/saved' : ''))).toBe(true);
+        expect(init.method).toBe(index ? 'PATCH' : 'POST');
+        const fields = JSON.parse(String(init.body)).fields;
+        if (index) expect(new URL(url).searchParams.getAll('updateMask.fieldPaths').sort()).toEqual(Object.keys(fields).sort());
+        expect(fields).not.toHaveProperty('neighbor');
+        Object.assign(stored, { name: fields.name.stringValue, columns: fields.columns.arrayValue.values.map((v: any) => v.stringValue) });
+      } else {
+        const [ref, data] = (index ? firebaseMocks.updateDoc : firebaseMocks.addDoc).mock.calls[0];
+        expect(ref).toBe(path + (index ? '/saved' : ''));
+        Object.assign(stored, data);
+      }
+      expect(stored.neighbor).toBe(7);
+      const selected = selectClassicReportCatalog([{ id: savedConfigId, data: () => stored }], { statTrackerConfigId: savedConfigId }, {});
+      expect(selected.config.columns).toEqual(input.columns);
+    }
   });
 
   it('uses resource names for native create and keeps unknown acknowledgements committed', async () => {

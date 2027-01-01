@@ -13,6 +13,8 @@ const firebaseMocks = vi.hoisted(() => ({
     db: {},
     functions: {},
     collection: vi.fn((db, path) => ({ db, path })),
+    query: (ref, order) => ({ ...ref, order }),
+    orderBy: field => field,
     getDocs: vi.fn(),
     httpsCallable: vi.fn()
 }));
@@ -56,15 +58,12 @@ beforeEach(() => {
         { id: 'player-3', name: 'Drew', number: '11' },
         { id: 'player-4', name: 'Casey', number: '15' }
     ]);
-    dbMocks.getConfigs.mockResolvedValue([
-        { id: 'cfg-1', baseType: 'basketball', columns: ['PTS', 'REB'] }
-    ]);
     dbMocks.getGameEvents.mockResolvedValue([
         { id: 'play-2', playerId: 'player-2', text: 'Sam grabbed a rebound', period: 'Q2', gameTime: '4:30', timestamp: { seconds: 1779393900 } },
         { id: 'play-1', playerId: 'player-1', statKey: 'pts', value: 2, text: 'Pat scored in transition', period: 'Q1', gameTime: '8:12', timestamp: { seconds: 1779393000 } }
     ]);
     dbMocks.getTeamStatsForGame.mockResolvedValue({ turnovers: 6, assists: 11 });
-    firebaseMocks.getDocs.mockResolvedValue(snapshot([
+    firebaseMocks.getDocs.mockImplementation(async ref => ref.path.endsWith('/statTrackerConfigs') ? { docs: [{ id: 'cfg-1', data: () => ({ name: 'Standard', baseType: 'basketball', columns: ['PTS', 'REB'] }) }] } : snapshot([
         { id: 'player-1', data: { stats: { pts: 12, reb: 5, fouls: 1 }, timeMs: 1200000 } },
         { id: 'player-2', data: { stats: {}, timeMs: 0, didNotPlay: false } },
         { id: 'player-3', data: { stats: {}, timeMs: 0, didNotPlay: true, participationStatus: 'did-not-appear' } }
