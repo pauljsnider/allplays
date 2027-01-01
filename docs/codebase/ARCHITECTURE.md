@@ -249,6 +249,8 @@ draft or make the canonical thread ready for history and sends.
 
 Basketball Live stores explicit Match Report publication separately from the email recap. Replaying a queued finish without a strict publication marker and a string summary omits the summary field from the final write, even for legacy queues.
 
+The inactive scorer-bound Finish store checkpoints an exact local copy before detaching producer-owned drafts, and checkpoints cleanup before retiring it. These local records do not authorize a server write or fence older tabs; do not activate the store without the compatibility and authoritative checks in #6104.
+
 React/Capacitor game wrap-up includes summary and practice focus in its completion patch only when this run successfully generates both. The optional email recap uses only the generated summary from that successful save, not the open screen’s snapshot.
 
 My Teams may render streamed cards or the previous list while loading, but Fees and Add player only auto-open after the current load completes fresh discovery and enrichment with no incomplete source.
