@@ -531,7 +531,13 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
             for (const scenario of ['success', 'rejection', 'current']) {
                 const game = 'finish + & ' + scenario;
                 const gamePath = team + '/games/' + game;
-                const before = { ...raw(), sport: 'Basketball', statTrackerConfigId: 'finish-config' };
+                const linked = scenario === 'current' ? { opponentTeamId: peerId, sharedScheduleId: prefix + '-finish',
+                    sharedScheduleOpponentTeamId: peerId, sharedScheduleOpponentGameId: 'finish-peer' } : {};
+                const before = { ...raw(), sport: 'Basketball', statTrackerConfigId: 'finish-config', ...linked };
+                const peerPath = peer + '/games/finish-peer';
+                const peerBefore = { ...raw(), opponentTeamId: teamId, sharedScheduleId: linked.sharedScheduleId,
+                    sharedScheduleOpponentTeamId: teamId, sharedScheduleOpponentGameId: game };
+                if (scenario === 'current') await create(peerPath, peerBefore);
                 await create(gamePath, before);
                 const playerPath = team + '/players/finish-player';
                 if (scenario === 'success') await create(playerPath, { name: 'Finish fixture', number: 1 });
@@ -574,7 +580,8 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                             return getUrlParams();
                         })()`);
                         expect(params).toMatchObject({ teamId, gameId: game });
-                        expect((await db.doc(gamePath).get()).data().status).toBe('completed');
+                        expect((await db.doc(gamePath).get()).data()).toMatchObject({ ...linked, status: 'completed' });
+                        expect((await db.doc(peerPath).get()).data()).toEqual(peerBefore);
                     } else {
                         await page.waitForFunction(() => window.fixtureFinishStarted);
                         await page.evaluate(() => { location.hash = '#retired'; });
@@ -938,7 +945,7 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
                         expect((await peerGame.get()).data()).toEqual(peerData);
                     } else {
                         await browserExpect(page.locator('#opp-team-search')).toBeVisible();
-                        await page.getByRole('button', { name: 'Clear', exact: true }).click();
+                        await page.locator('#opp-team-clear').click();
                         await expect.poll(async () => (await source.get()).data().sharedScheduleOpponentGameId).toBeNull();
                         expect((await peerGame.get()).exists).toBe(false);
                     }
