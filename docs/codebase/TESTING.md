@@ -185,7 +185,7 @@ serialized behind the exact-SHA Firebase release.
 `deploy-prod.yml` runs on `master` push or manual dispatch:
 
 1. Exact-head successful PR validation is verified for reuse, or root/rules/Functions tests and focused regression smoke run as a fallback.
-   The `unit-tests` job runs its Diamond, unit, and rules suites side by side, and all three must pass.
+   The `unit-tests` job runs its Diamond and unit suites and three parts of the rules suite side by side, and all five must pass. Each rules test file is in exactly one part (`RULES_SHARD`).
 2. A credential-free job builds the app and exact-commit deploy handoff.
 3. It detects rules, indexes, Storage, and backfill changes.
 4. The protected deploy job validates the handoff before OIDC.

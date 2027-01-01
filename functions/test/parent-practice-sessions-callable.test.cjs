@@ -490,44 +490,68 @@ test('held legacy success requires the same independently verified child after s
   }
 });
 
-test('both removal writers are authoritative, including when an alias survives without its key', async () => {
+test('frozen historical output cannot establish a missing legacy player key', async () => {
+  const historical = { ...aliasProfile, parentPlayerKeys: [] };
+  const fixture = setup({}, historical, liveRoster());
+  for (const input of [list, { ...list, cursor: cursor('text', 'old') }, exact, { ...exact, eventId: 'missing' }]) {
+    await rejects(fixture.call(input, context()), 'permission-denied');
+  }
+});
+
+test('both removal writers preserve current indexed survivors without switching held proof', async () => {
   const { buildUpdatedUserParentGrants } = require('../parent-link-removal-core.cjs');
-  const { buildRevokedParentAccess, buildRevokedPrivatePlayerAccess } = require('../household-access-core.cjs');
+  const { buildHouseholdAccessRevocationPlan } = require('../household-access-core.cjs');
   const canonical = link(teamId, 'sibling'), alias = aliasProfile.parentOf[0];
-  const rosterRemoval = (profile, playerId) => buildUpdatedUserParentGrants(profile, teamId, playerId);
-  const householdRemoval = (profile, playerId) => buildRevokedParentAccess(profile, { teamId, playerId });
-  for (const remove of [rosterRemoval, householdRemoval]) {
-    for (const first of ['player', 'sibling']) {
-      // Canonical sibling is deliberately first and independently confirmed.
-      const mixed = { ...aliasProfile, parentOf: [canonical, alias],
-        parentPlayerKeys: [...aliasProfile.parentPlayerKeys, 'team::sibling'] };
-      const waiting = Promise.withResolvers(), held = Promise.withResolvers();
-      const steps = { exact: () => { waiting.resolve(); return held.promise; } };
-      const oldContact = { parents: [{ userId: 'parent' }] };
-      const roster = { [teamPath]: {}, [playerPath]: {}, [privatePath]: oldContact,
-        [teamPath + '/players/sibling']: {}, [teamPath + '/players/sibling/private/profile']: oldContact };
-      const fixture = setup(steps, mixed, roster);
-      const pending = fixture.call(exact, context());
-      await waiting.promise;
-      fixture.profiles.parent = remove(mixed, first);
-      const removed = teamPath + '/players/' + first + '/private/profile';
-      fixture.roster[removed] = remove === householdRemoval ?
-        buildRevokedPrivatePlayerAccess(oldContact, 'parent') : { parents: [] };
-      assert.deepEqual(fixture.roster[removed].parents, []);
-      delete steps.exact;
-      const keptKey = first === 'player' ? 'team::sibling' : 'team::player';
-      const survivorWorks = first === 'player' || remove === rosterRemoval;
-      assert.equal(fixture.profiles.parent.parentPlayerKeys.includes(keptKey), survivorWorks);
-      if (survivorWorks) assert.equal((await fixture.call(exact, context())).teamId, teamId);
-      else await rejects(fixture.call(exact, context()), 'permission-denied');
-      const checked = first === 'player' ? pending : rejects(pending, 'permission-denied');
-      held.resolve([row()]);
-      await checked;
-      const last = first === 'player' ? 'sibling' : 'player';
-      // The household writer targets canonical rows and does not remove
-      // an alias by ID; use the actual roster writer for that last link.
-      fixture.profiles.parent = (last === 'player' ? rosterRemoval : remove)(fixture.profiles.parent, last);
-      await rejects(fixture.call(exact, context()), 'permission-denied');
+  const uid = 'parent', organizer = 'organizer';
+  const rosterRemoval = (profile, playerId) => ({
+    userUpdate: buildUpdatedUserParentGrants(profile, teamId, playerId),
+    privateProfileUpdate: { parents: [] }
+  });
+  const householdRemoval = (userData, playerId, privateProfile) => buildHouseholdAccessRevocationPlan({
+    organizerUserId: organizer, membershipId: 'member', userData, privateProfile,
+    membership: { organizerUserId: organizer, status: 'active', userId: uid, teamId, playerId },
+    accessCodes: [{ id: 'code', type: 'household_invite', organizerUserId: organizer,
+      familyMembershipId: 'member', used: true, usedBy: uid, status: 'accepted' }]
+  });
+  for (const remove of [householdRemoval, rosterRemoval]) {
+    for (const parentOf of [[canonical, alias], [alias, canonical]]) {
+      for (const first of ['sibling', 'player']) {
+        for (const [input, stage, docs] of [[list, 'seed', []],
+          [{ ...list, cursor: cursor('text', 'old') }, 'candidates', [row()]],
+          [exact, 'exact', [row()]], [{ ...exact, eventId: 'missing' }, 'exact', []]]) {
+          const mixed = { ...aliasProfile, parentOf,
+            parentPlayerKeys: [...aliasProfile.parentPlayerKeys, 'team::sibling'] };
+          const reference = setup({}, { parentOf: [canonical], parentTeamIds: [teamId] });
+          const waiting = Promise.withResolvers(), held = Promise.withResolvers();
+          const steps = { [stage]: () => { waiting.resolve(); return held.promise; },
+            anchor: () => [row()], hydrate: () => [row()] };
+          const oldContact = { parents: [{ userId: uid }] };
+          const roster = { [teamPath]: {}, [playerPath]: {}, [privatePath]: oldContact,
+            [teamPath + '/players/sibling']: {}, [teamPath + '/players/sibling/private/profile']: oldContact };
+          const fixture = setup(steps, mixed, roster);
+          const pending = fixture.call(input, context());
+          const checked = parentOf[0] === (first === 'player' ? alias : canonical)
+            ? rejects(pending, 'permission-denied') : pending;
+          await waiting.promise;
+          const removeChild = id => {
+            const path = teamPath + '/players/' + id + '/private/profile';
+            const change = remove(fixture.profiles.parent, id, fixture.roster[path]);
+            fixture.profiles.parent = change.userUpdate;
+            fixture.roster[path] = change.privateProfileUpdate;
+          };
+          removeChild(first);
+          delete steps[stage];
+          held.resolve(docs);
+          await checked;
+          const survivor = first === 'player' ? 'sibling' : 'player';
+          assert.deepEqual(fixture.profiles.parent.parentPlayerKeys, [teamId + '::' + survivor]);
+          for (const fresh of [list, exact, { ...exact, eventId: 'missing' }]) {
+            assert.deepEqual(await fixture.call(fresh, context()), await reference.call(fresh, context()));
+          }
+          removeChild(survivor);
+          for (const fresh of [list, input, exact]) await rejects(fixture.call(fresh, context()), 'permission-denied');
+        }
+      }
     }
   }
 });

@@ -23,9 +23,9 @@ Firebase.
 
 ## Tech Stack
 
-- **Frontend**: Pure HTML, JavaScript (ES Modules), Tailwind CSS (CDN).
-- **Backend**: Firebase (Auth, Firestore, Storage).
-- **Hosting**: Firebase Hosting (or any static host).
+- **Web and mobile**: The legacy site uses HTML and JavaScript. The React/TypeScript app lives in [`apps/app`](apps/app), runs at `/app/`, and ships to iOS and Android via Capacitor.
+- **Backend and hosting**: Firebase Auth, Firestore, Storage, Functions, and Hosting.
+- **ChatGPT integration**: [MCP service](services/chatgpt-mcp). See the [stack reference](docs/codebase/STACK.md) for runtimes and tooling.
 
 ## Setup & Deployment
 

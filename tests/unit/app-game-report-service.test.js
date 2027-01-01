@@ -15,6 +15,8 @@ const firebaseMocks = vi.hoisted(() => ({
     db: {},
     functions: {},
     collection: vi.fn((db, path) => ({ db, path })),
+    query: (ref, order) => ({ ...ref, order }),
+    orderBy: field => field,
     getDocs: vi.fn(),
     httpsCallable: vi.fn()
 }));
@@ -58,15 +60,12 @@ beforeEach(() => {
         { id: 'player-3', name: 'Drew', number: '11' },
         { id: 'player-4', name: 'Casey', number: '15' }
     ]);
-    dbMocks.getConfigs.mockResolvedValue([
-        { id: 'cfg-1', baseType: 'basketball', columns: ['PTS', 'REB'] }
-    ]);
     dbMocks.getGameEvents.mockResolvedValue([
         { id: 'play-2', playerId: 'player-2', text: 'Sam grabbed a rebound', period: 'Q2', gameTime: '4:30', timestamp: { seconds: 1779393900 } },
         { id: 'play-1', playerId: 'player-1', statKey: 'pts', value: 2, text: 'Pat scored in transition', period: 'Q1', gameTime: '8:12', timestamp: { seconds: 1779393000 } }
     ]);
     dbMocks.getTeamStatsForGame.mockResolvedValue({ turnovers: 6, assists: 11 });
-    firebaseMocks.getDocs.mockResolvedValue(snapshot([
+    firebaseMocks.getDocs.mockImplementation(async ref => ref.path.endsWith('/statTrackerConfigs') ? { docs: [{ id: 'cfg-1', data: () => ({ name: 'Standard', baseType: 'basketball', columns: ['PTS', 'REB'] }) }] } : snapshot([
         { id: 'player-1', data: { stats: { pts: 12, reb: 5, fouls: 1 }, timeMs: 1200000 } },
         { id: 'player-2', data: { stats: {}, timeMs: 0, didNotPlay: false } },
         { id: 'player-3', data: { stats: {}, timeMs: 0, didNotPlay: true, participationStatus: 'did-not-appear' } }
@@ -149,7 +148,6 @@ it.each([true, false])('reads exact classic corrections from persisted writer sn
     const [touch, hidden] = reverse ? ['qa__touch', 'qa_touch'] : ['qa_touch', 'qa__touch'];
     const rawDefinitions = [{ id: hidden, visibility: 'private', scope: 'player' }];
     const resolvedConfig = { baseType: 'basketball', columns: ['PTS', 'Points', touch, '3-Pt'], statDefinitions: rawDefinitions };
-    dbMocks.getConfigs.mockResolvedValue([resolvedConfig]);
     const stats = { pts: 12, [touch]: 4, retired_count: 17, '3pt': 5, fouls: 0 };
     const team = { turnovers: 3, team_touch: 8, team__touch: 7, teamtouch: 0 };
     f.rows.set(f.publicRef.path, { stats: { ...stats } });
@@ -174,7 +172,9 @@ it.each([true, false])('reads exact classic corrections from persisted writer sn
         expect(f.snapshot(f.publicRef).data().stats).toEqual(stats);
         expect(f.snapshot(f.privateRef).data().stats).toEqual({ [hidden]: 77 });
         expect(f.snapshot(f.teamRef).data()).toMatchObject({ stats: team, marker: 1 });
-        firebaseMocks.getDocs.mockResolvedValue(snapshot([{ id: 'player-1', data: f.snapshot(f.publicRef).data() }]));
+        firebaseMocks.getDocs.mockImplementation(async ref => ref.path === 'teams/t/statTrackerConfigs'
+            ? { docs: [{ id: 'cfg-1', data: () => ({ name: 'Standard', ...resolvedConfig }) }] }
+            : snapshot([{ id: 'player-1', data: f.snapshot(f.publicRef).data() }]));
         dbMocks.getTeamStatsForGame.mockResolvedValue(f.snapshot(f.teamRef).data().stats);
         const report = await loadGameReportSections('t', 'g');
         expect(report.statKeys).toEqual(['pts', touch, '3pt', 'fouls']);

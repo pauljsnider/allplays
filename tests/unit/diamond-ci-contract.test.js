@@ -191,21 +191,27 @@ describe("Diamond scorebook CI contract", () => {
   });
 
   it("splits the production unit job into suites without losing a test", () => {
-    const { jobs } = loadWorkflow(".github/workflows/deploy-prod.yml").workflow;
+    const { workflow } = loadWorkflow(".github/workflows/deploy-prod.yml");
+    const { jobs } = workflow;
     const job = jobs["unit-tests"];
     expect(job.strategy).toEqual({
       "fail-fast": false,
-      matrix: { suite: ["diamond", "unit", "rules"] },
+      matrix: { suite: ["diamond", "unit", "rules-1", "rules-2", "rules-3"] },
     });
     expect(job["continue-on-error"]).toBeUndefined();
 
     const tests = job.steps.filter((step) => step.run?.startsWith("npm run "));
-    expect(tests.map((step) => [step.if, step.run])).toEqual([
-      ["matrix.suite == 'diamond'", "npm run test:diamond:ci"],
-      ["matrix.suite == 'unit'", "npm run test:unit -- --reporter=dot"],
-      ["matrix.suite == 'rules'", "npm run test:storage-rules:ci"],
-      ["matrix.suite == 'unit'", "npm run test:functions:auth-email"],
+    expect(tests.map((step) => [step.if, step.run, step.env])).toEqual([
+      ["matrix.suite == 'diamond'", "npm run test:diamond:ci", undefined],
+      ["matrix.suite == 'unit'", "npm run test:unit -- --reporter=dot", undefined],
+      ["matrix.suite == 'rules-1'", "npm run test:storage-rules:ci", { RULES_SHARD: "1/3" }],
+      ["matrix.suite == 'rules-2'", "npm run test:storage-rules:ci", { RULES_SHARD: "2/3" }],
+      ["matrix.suite == 'rules-3'", "npm run test:storage-rules:ci", { RULES_SHARD: "3/3" }],
+      ["matrix.suite == 'unit'", "npm run test:functions:auth-email", undefined],
     ]);
+    // Nothing else may set it: a part that nobody runs would be tests that nobody runs.
+    expect(workflow.env?.RULES_SHARD).toBeUndefined();
+    expect(job.env?.RULES_SHARD).toBeUndefined();
     for (const step of job.steps) {
       expect(step["continue-on-error"]).toBeUndefined();
       if (!tests.includes(step)) expect(step.if).toBeUndefined();
@@ -221,6 +227,23 @@ describe("Diamond scorebook CI contract", () => {
       "${{ needs.unit-tests.result }}",
     );
     expect(gate.steps[0].run).toContain('"$UNIT_TEST_RESULT" != "success"');
+  });
+
+  it("runs all rules tests without RULES_SHARD, and one part of them with it", () => {
+    const command = packageJson.scripts["test:storage-rules:ci"];
+    const part = command.match(/--no-file-parallelism (.*?) && node --test/)[1];
+    const expand = (env) =>
+      spawnSync("sh", ["-c", `printf '%s' "${part}"`], {
+        env: { PATH: process.env.PATH, ...env },
+        encoding: "utf8",
+      }).stdout;
+    expect(expand({})).toBe("");
+    expect(expand({ RULES_SHARD: "" })).toBe("");
+    expect(expand({ RULES_SHARD: "2/3" })).toBe("--shard=2/3");
+    // Pull requests and the manual check run them whole.
+    for (const path of [".github/workflows/pr-fast.yml", ".github/workflows/ci.yml"]) {
+      expect(loadWorkflow(path).source, path).not.toContain("RULES_SHARD");
+    }
   });
 
   it("wires one default-dark Diamond UI variable through every web and Capacitor artifact", () => {

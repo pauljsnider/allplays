@@ -337,6 +337,17 @@ describe('legacyScheduleDb live-event reads', () => {
 });
 
 describe('legacyScheduleDb delegated team context reads', () => {
+    it('tags malformed strict envelopes without changing existing callers or SDK failures', async () => {
+        const error = new Error('Delegated team context response is invalid.');
+        const call = vi.fn().mockResolvedValue({ data: { item: {}, partial: true } });
+        vi.mocked(httpsCallable).mockReturnValue(call as never);
+        await expect(getDelegatedTeamContext('t', 'g')).resolves.toEqual({});
+        await expect(getDelegatedTeamContext('t', 'g', true)).rejects.toMatchObject({ code: 'invalid-context' });
+        call.mockResolvedValueOnce({ data: { item: [] } }).mockRejectedValueOnce(error);
+        await expect(getDelegatedTeamContext('t', 'g')).rejects.toMatchObject({ code: 'invalid-context' });
+        await expect(getDelegatedTeamContext('t', 'g', true)).rejects.toBe(error);
+    });
+
     it('loads the bounded callable projection without invoking the canonical legacy team reader', async () => {
         const callable = vi.fn().mockResolvedValue({
             data: {
