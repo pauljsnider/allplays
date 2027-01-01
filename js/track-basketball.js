@@ -12,7 +12,7 @@ import { canApplySubstitution, applySubstitution, canApplySubstitutionQueue, can
 import { resolveFinalScore, resolveSummaryRecipient } from './live-tracker-email.js?v=2';
 import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=10';
 import { getLiveStatsEpoch } from './live-aggregate-stats.js?v=2';
-import { createClassicGuard, pendingClassicWrites } from './classic-player-stat-guard.js?v=1';
+import { createClassicGuard, pendingClassicWrites } from './classic-player-stat-guard.js?v=2';
 import { getDocFromServer, getDocsFromServer } from './vendor/firebase-firestore.js';
 import { hasScorekeepingTeamAccess } from './team-access.js?v=44339';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
@@ -458,34 +458,40 @@ function renderLog() {
   });
 }
 
-function saveHistory(action) {
-  // Deep clone current state for undo
+function saveHistory(action, at = visit.guard.mark(), kind = 'lineup') {
+  // A substitution or opponent play can already have happened during a scoring read.
+  const index = state.history.findIndex(item => item.at > at);
+  const before = state.history[index] || state;
   const snapshot = {
-    action,
-    period: state.period,
-    clock: state.clock,
-    home: state.home,
-    away: state.away,
-    onCourt: [...state.onCourt],
-    bench: [...state.bench],
-    stats: JSON.parse(JSON.stringify(state.stats)),
-    log: [...state.log],
-    subs: [...state.subs],
-    opp: JSON.parse(JSON.stringify(state.opp)),
-    scoreLogIsComplete: state.scoreLogIsComplete
+    action, at, kind,
+    period: before.period,
+    clock: before.clock,
+    home: before.home,
+    away: before.away,
+    onCourt: [...before.onCourt],
+    bench: [...before.bench],
+    stats: JSON.parse(JSON.stringify(before.stats)),
+    log: before.log.filter(item => visit.guard.order(item) < at),
+    subs: [...before.subs],
+    opp: JSON.parse(JSON.stringify(before.opp)),
+    scoreLogIsComplete: before.scoreLogIsComplete
   };
-  state.history.push(snapshot);
-  // Keep only last 50 actions
+  state.history.splice(index < 0 ? state.history.length : index, 0, snapshot);
   if (state.history.length > 50) state.history.shift();
 }
 
 function undo() {
   if (trackerBusy) return;
-  if (!state.history.length) {
-    addLog('Nothing to undo');
+  const input = logInput();
+  return visit.guard.command(() => prepareUndo(input));
+}
+
+function prepareUndo(input) {
+  const prev = state.history.findLast(item => item.at < input.at);
+  if (!prev) {
+    addLog('Nothing to undo', null, input);
     return;
   }
-  const prev = state.history.at(-1);
   const keys = new Set();
   for (const id of new Set([...Object.keys(state.stats), ...Object.keys(prev.stats)])) {
     const before = state.stats[id] || {}, after = prev.stats[id] || {};
@@ -497,23 +503,34 @@ function undo() {
     if (data?.type === 'stat' && !data.isOpponent && state.log.includes(item) !== prev.log.includes(item))
       keys.add(data.statKey);
   }
-  const opponents = JSON.stringify(state.opp);
-  const log = state.log;
-  const head = log[0];
   const apply = () => {
-    if (state.history.at(-1) !== prev || log !== state.log || head !== log[0] || opponents !== JSON.stringify(state.opp)) return;
-    state.history.pop();
-    const { action, ...snapshot } = prev;
-    if (keys.size) {
-      snapshot.clock = state.clock;
-      for (const id of Object.keys(snapshot.stats)) snapshot.stats[id].time = state.stats[id]?.time ?? snapshot.stats[id].time;
+    const index = state.history.indexOf(prev);
+    if (index < 0) return;
+    state.history.splice(index, 1);
+    const { action, at, kind, ...snapshot } = prev;
+    const later = state.history.slice(index);
+    // Preserve newer independent plays and carry the reversal into their undo snapshots.
+    for (const target of [...later, state]) {
+      const log = [...target.log.filter(item => visit.guard.order(item) > input.at), ...snapshot.log];
+      target.log = log;
+      target.home = snapshot.home;
+      target.scoreLogIsComplete = snapshot.scoreLogIsComplete;
+      for (const id of Object.keys(snapshot.stats)) {
+        target.stats[id] = { ...snapshot.stats[id], time: target.stats[id]?.time ?? snapshot.stats[id].time };
+      }
+      if (kind === 'lineup') {
+        target.onCourt = [...snapshot.onCourt];
+        target.bench = [...snapshot.bench];
+        target.subs = [...snapshot.subs];
+      } else if (kind === 'opponent') {
+        target.away = snapshot.away;
+        target.opp = JSON.parse(JSON.stringify(snapshot.opp));
+      }
     }
-    Object.assign(state, snapshot);
     renderAll();
-    addLog(`Undid: ${action}`);
+    addLog(`Undid: ${action}`, null, input);
   };
-  if (keys.size) return visit.guard.intent([...keys], apply);
-  apply();
+  return { keys: [...keys], apply };
 }
 
 function renderAll() {
@@ -531,9 +548,16 @@ function safeDecrement(currentValue, delta) {
   return Math.max(0, base - change);
 }
 
-function addLog(text, undoData = null) {
-  state.log.unshift({ text, ts: Date.now(), period: state.period, clock: formatClock(state.clock), undoData });
+function logInput() {
+  return { at: visit.guard.mark(), ts: Date.now(), period: state.period, clock: formatClock(state.clock) };
+}
+
+function addLog(text, undoData = null, input = logInput()) {
+  const { at, ...timing } = input;
+  const entry = { text, ...timing, undoData };
+  visit.guard.insert(state.log, entry, at);
   renderLog();
+  return entry;
 }
 
 function renderFinish() {
@@ -1029,13 +1053,18 @@ function addStat(id, key, delta) {
   }
   // Lineup eligibility belongs to the tap, not to when the freshness read finishes.
   if (!state.onCourt.includes(id)) return;
+  const input = logInput();
   return visit.guard.intent([key], () => {
-    saveHistory(`#${getNum(id)} ${key.toUpperCase()} +${delta}`);
-    state.stats[id][key] += delta;
-    if (isPointsColumn(key)) state.home += delta;
-    addLog(`#${getNum(id)} ${key.toUpperCase()} +${delta}`, {
+    const text = `#${getNum(id)} ${key.toUpperCase()} +${delta}`;
+    saveHistory(text, input.at, 'home');
+    const entry = addLog(text, {
       type: 'stat', playerId: id, statKey: key, value: delta, isOpponent: false
-    });
+    }, input);
+    for (const target of [state, ...state.history.filter(item => item.at > input.at)]) {
+      target.stats[id][key] += delta;
+      if (isPointsColumn(key)) target.home += delta;
+      if (target !== state) visit.guard.insert(target.log, entry, input.at);
+    }
     renderHeader();
     renderLive();
   });
@@ -1049,7 +1078,7 @@ function addOppStat(id, key, delta) {
     alert('Please start the game timer before recording stats.');
     return;
   }
-  saveHistory(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`);
+  saveHistory(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, visit.guard.mark(), 'opponent');
   opp.stats[key] += delta;
   if (isPointsColumn(key)) state.away += delta;
   addLog(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, {
@@ -1237,16 +1266,19 @@ function attachEvents() {
   els.copyEmail.addEventListener('click', copyEmailToClipboard);
   els.clearLog.addEventListener('click', () => {
     if (trackerBusy || !owns(visit)) return;
-    const log = state.log;
-    const head = log[0];
-    const keys = log.flatMap(({ undoData: d }) => d?.type === 'stat' && !d.isOpponent ? [d.statKey] : []);
-    const clear = () => {
-      if (log !== state.log || log[0] !== head) return;
-      state.log = [];
-      state.scoreLogIsComplete = false;
-      renderLog();
-    };
-    if (keys.length) visit.guard.intent(keys, clear); else clear();
+    const guard = visit.guard;
+    const at = guard.mark();
+    guard.command(() => {
+      const entries = new Set(state.log.filter(item => guard.order(item) < at));
+      const keys = [...entries].flatMap(({ undoData: d }) => d?.type === 'stat' && !d.isOpponent ? [d.statKey] : []);
+      return { keys, apply() {
+        for (const target of [state, ...state.history.filter(item => item.at > at)]) {
+          target.log = target.log.filter(item => !entries.has(item));
+          target.scoreLogIsComplete = false;
+        }
+        renderLog();
+      } };
+    });
   });
   updateSubsButton();
   if (els.autoFill) {

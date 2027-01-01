@@ -247,3 +247,36 @@ it('keeps a delayed read from applying after timeout and a successful retry', as
         expect(effects).toEqual(['accepted']);
     } finally { vi.useRealTimers(); }
 });
+
+it('matches serial input across 320 mixes of queued edits, immediate logs, Undo, Clear and read gaps', async () => {
+    const { game, create } = fixture(true);
+    const guard = create();
+    await guard.load(game, defaults);
+    for (let seed = 0; seed < 320; seed++) {
+        const actual = [], expected = [];
+        let pattern = seed;
+        for (let i = 0; i < 6; i++, pattern >>= 2) {
+            const at = guard.mark();
+            const op = pattern % 4;
+            if (op < 2) {
+                const add = () => guard.insert(actual, { at }, at);
+                if (op) add();
+                else guard.intent(['pts'], add);
+                expected.unshift(at);
+            } else {
+                if (op === 2) expected.shift();
+                else expected.length = 0;
+                guard.command(() => {
+                    const earlier = actual.filter(item => guard.order(item) < at);
+                    const remove = op === 2 ? earlier.slice(0, 1) : earlier;
+                    return { keys: ['pts'], apply: () => {
+                        for (const item of remove) actual.splice(actual.indexOf(item), 1);
+                    } };
+                });
+            }
+            if (seed & (1 << i)) await guard.drain();
+        }
+        await guard.drain();
+        expect(actual.map(item => item.at), String(seed)).toEqual(expected);
+    }
+});

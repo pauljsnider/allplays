@@ -246,12 +246,35 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         }
         await verify();
     }
+    // Input order is local to this visit, independent of wall clock and SDK latency.
+    const orders = new WeakMap();
+    let serial = 0;
+    const mark = () => ++serial;
+    const order = item => orders.get(item) ?? 0;
+    function insert(log, entry, at) {
+        orders.set(entry, at);
+        const index = log.findIndex(item => order(item) < at);
+        log.splice(index < 0 ? log.length : index, 0, entry);
+    }
     function intent(keys, apply) {
         if (!active() || uncertain || !baseline) return;
         if (!keys.every(allowed)) { show(incompatible); return; }
+        return command(() => ({ keys, apply }));
+    }
+    // Resolve relative commands only after all preceding intents have settled.
+    function command(prepare) {
+        if (!active()) return;
+        const prepared = pending ? null : prepare();
+        if (!pending && !prepared) return;
+        if (prepared && !prepared.keys.length) return prepared.apply();
+        if (uncertain || !baseline) return;
         pending++;
         tail = tail.then(async () => {
             assert();
+            const next = prepared || prepare();
+            if (!next) return;
+            const { keys, apply } = next;
+            if (!keys.length) return apply();
             requireEvidence(keys.every(allowed), incompatible);
             await refresh();
             assert();
@@ -343,7 +366,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         return true;
     }
     return {
-        load, intent, events, reset, cancel, fail, allowed,
+        load, intent, command, mark, order, insert, events, reset, cancel, fail, allowed,
         drain: () => tail,
         get pending() { return pending; },
         get ready() { return active() && !!baseline && !uncertain; },

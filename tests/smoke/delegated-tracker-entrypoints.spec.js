@@ -195,6 +195,10 @@ test.beforeEach(async ({ page }) => {
                 return { metadata, ref, id: ref.path.split('/').at(-1), data: () => data, exists: () => !!data };
             }
             export async function getDocFromServer(ref) {
+                if (window.holdClassic) {
+                    window.holdClassic = false;
+                    await new Promise(resolve => { window.releaseClassic = resolve; });
+                }
                 const db = await import('/js/db.js');
                 return snap(ref, ref.path.includes('/statTrackerConfigs/') ? (await db.getConfigs())[0] : await db.getGame());
             }
@@ -900,4 +904,80 @@ for (const boundary of ['game read', 'rejected game read', 'transaction read', '
             { path: 'teams/team-1/games/game-2', patch: expect.objectContaining({ homeScore: 12, awayScore: 8 }) }
         ]);
     });
+}
+
+for (const beta of [false, true]) {
+    for (const scenario of ['double Undo', 'immediate Undo', 'period', ...(beta ? ['Clear', 'swap'] : ['decrement'])]) {
+        test(`Classic command order: ${scenario} beta=${beta}`, async ({ page }) => {
+            await page.route('https://www.googletagmanager.com/**', route => route.abort());
+            await installScenario(page, { scorekeeping: true });
+            if (scenario === 'swap') {
+                await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({
+                    contentType: 'application/javascript',
+                    body: buildDbStub({ scorekeeping: true }).replace("number: '4' }]", "number: '4' }, { id: 'p2', name: 'Sam', number: '5' }]")
+                }));
+            }
+            await page.goto(`/track${beta ? '-basketball' : ''}.html#teamId=team-1&gameId=game-1`);
+            if (beta) await page.locator('[data-bench="player-1"]').click();
+            await page.locator(beta ? '#start-stop' : '#startBtn').click();
+            await expect(page.locator(beta ? '#start-stop' : '#stopBtn')).toBeEnabled();
+            const tap = page.locator(beta ? '[data-player="player-1"][data-stat="pts"][data-delta="1"]'
+                : "[onclick=\"incrementStat('player-1', 'pts', 1, false)\"]");
+            const undo = page.locator(beta ? '#undo-mini' : '#undoLastBtn');
+            const score = page.locator(beta ? '#score-line' : '#home-score');
+            const log = page.locator(beta ? '#log-mobile' : '#gameLog');
+            const total = n => expect(score).toHaveText(beta ? n + ' — 0' : String(n));
+            await tap.click();
+            await total(1);
+            await tap.click();
+            await total(2);
+            await page.evaluate(() => { window.holdClassic = true; });
+            const clock = page.locator(beta ? '#clock-mobile' : '#timer');
+            await clock.evaluate(node => {
+                window.tapClock = node.textContent;
+                document.addEventListener('click', () => { window.tapClock = node.textContent; }, { once: true, capture: true });
+            });
+            if (scenario === 'immediate Undo') await page.locator(beta
+                ? '[data-player="player-1"][data-stat="pts"][data-delta="2"]'
+                : "[onclick=\"incrementStat('player-1', 'pts', 2, false)\"]").click();
+            else if (scenario === 'decrement') await clock.evaluate(node => {
+                window.tapClock = node.textContent;
+                window.decrementStat('player-1', 'pts', false);
+            });
+            else await (scenario === 'double Undo' ? undo : tap).click();
+            await page.waitForFunction(() => !!window.releaseClassic);
+            const time = await page.evaluate(() => window.tapClock);
+            if (scenario.includes('Undo')) await undo.click();
+            else if (scenario === 'swap') await page.locator('#full-line-swap').click();
+            else {
+                if (scenario === 'Clear') await page.locator('#clear-log-mobile').evaluate(btn => btn.click());
+                await page.locator('[data-period="Q2"]').click();
+                await expect(clock).not.toHaveText(time);
+            }
+            await page.evaluate(() => window.releaseClassic());
+            if (scenario === 'double Undo') await total(0);
+            else if (scenario === 'immediate Undo') {
+                await tap.click();
+                await total(3);
+                await expect(log).toContainText(beta ? 'Undid:' : '+1 PTS');
+            } else if (scenario === 'swap') {
+                await total(3);
+                await expect(log.locator(':scope > div').first()).toContainText('Full line swap');
+                await undo.click();
+                await expect(tap).toBeVisible();
+                await total(3);
+                await undo.click();
+                await total(2);
+            } else {
+                await total(scenario === 'decrement' ? 1 : 3);
+                const rows = log.locator(':scope > div');
+                if (scenario === 'Clear') await expect(rows).toHaveCount(1);
+                else {
+                    await expect(rows.nth(1)).toContainText('Q1');
+                    await expect(rows.nth(1)).toContainText(beta ? time : time.slice(1));
+                }
+                await expect(rows.first()).toContainText('Period changed');
+            }
+        });
+    }
 }

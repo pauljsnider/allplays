@@ -276,7 +276,7 @@
         import { resolveSummaryRecipient } from './js/live-tracker-email.js?v=1';
         import { hasScorekeepingTeamAccess } from './js/team-access.js?v=44339';
         import { commitStandardTrackerFinishData, resetStandardTrackerData } from './js/track-finish.js?v=10';
-        import { createClassicGuard, pendingClassicWrites } from './js/classic-player-stat-guard.js?v=1';
+        import { createClassicGuard, pendingClassicWrites } from './js/classic-player-stat-guard.js?v=2';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
         import { getDocFromServer, getDocsFromServer } from './js/vendor/firebase-firestore.js';
         import { getApp } from './js/vendor/firebase-app.js';
@@ -834,12 +834,13 @@
                 alert('Please start the game timer before recording stats.');
                 return;
             }
-            const apply = () => applyIncrementStat(playerId, statKey, value, isOpponent);
+            const input = logInput();
+            const apply = () => applyIncrementStat(playerId, statKey, value, isOpponent, input);
             if (isOpponent) return apply();
             if (players.some(p => p.id === playerId)) return visit.guard.intent([statKey], apply);
         };
 
-        function applyIncrementStat(playerId, statKey, value, isOpponent) {
+        function applyIncrementStat(playerId, statKey, value, isOpponent, input) {
             const statEl = document.getElementById(`stat-${playerId}-${statKey}`);
             const currentVal = Number(statEl.textContent);
             const newVal = currentVal + value;
@@ -887,19 +888,20 @@
                     isOpponent: false,
                     playerName: player.name,
                     playerNumber: player.number
-                });
+                }, input);
             }
         };
 
         window.decrementStat = async function (playerId, statKey, isOpponent) {
             if (isTrackerInputBlocked()) return;
             const scope = visit;
-            const apply = refresh => applyDecrementStat(scope, playerId, statKey, isOpponent, refresh);
+            const input = logInput();
+            const apply = refresh => applyDecrementStat(scope, playerId, statKey, isOpponent, refresh, input);
             if (isOpponent) return apply();
             if (players.some(p => p.id === playerId)) return visit.guard.intent([statKey], apply);
         };
 
-        async function applyDecrementStat(scope, playerId, statKey, isOpponent, refresh) {
+        async function applyDecrementStat(scope, playerId, statKey, isOpponent, refresh, input) {
             const statEl = document.getElementById(`stat-${playerId}-${statKey}`);
             const currentVal = Number(statEl.textContent);
             if (currentVal === 0) return;
@@ -941,7 +943,7 @@
                     updateScoreDisplay();
                 }
 
-                addLogEntry(`#${player.number || '-'} ${player.name} -${value} ${statKey.toUpperCase()}`);
+                addLogEntry(`#${player.number || '-'} ${player.name} -${value} ${statKey.toUpperCase()}`, null, input);
             }
         };
 
@@ -1126,15 +1128,13 @@
             return `${minutes}:${seconds.toString().padStart(2, '0')}`;
         }
 
-        async function addLogEntry(text, undoData = null) {
-            const entry = {
-                text: text,
-                time: getGameTime(),
-                period: gameState.currentPeriod,
-                timestamp: Date.now(),
-                undoData: undoData
-            };
-            gameState.gameLog.unshift(entry);
+        function logInput() {
+            return { at: visit.guard.mark(), time: getGameTime(), period: gameState.currentPeriod, timestamp: Date.now() };
+        }
+
+        async function addLogEntry(text, undoData = null, input = logInput()) {
+            const { at, ...timing } = input;
+            visit.guard.insert(gameState.gameLog, { text, ...timing, undoData }, at);
             renderGameLog();
             // Note: Game log will be saved to Firebase when game is finished
         }
@@ -1159,16 +1159,20 @@
         window.undoLogEntry = function (index) {
             if (isTrackerInputBlocked()) return;
             const entry = gameState.gameLog[index];
-
-            if (!entry) return;
-            const apply = () => {
-                const position = gameState.gameLog.indexOf(entry);
-                if (position >= 0) reverseEntry(entry, position);
-            };
-            if (entry.undoData?.type === 'stat' && !entry.undoData.isOpponent)
-                return visit.guard.intent([entry.undoData.statKey], apply);
-            apply();
+            return visit.guard.command(() => gameState.gameLog.includes(entry) && removeEntry(entry));
         };
+
+        function removeEntry(entry) {
+            if (!entry) return;
+            const { undoData } = entry;
+            return {
+                keys: undoData?.type === 'stat' && !undoData.isOpponent ? [undoData.statKey] : [],
+                apply() {
+                    const position = gameState.gameLog.indexOf(entry);
+                    if (position >= 0) reverseEntry(entry, position);
+                }
+            };
+        }
 
         function reverseEntry(entry, index) {
             // Only undo stat changes, not notes
@@ -1573,11 +1577,13 @@ Write the match report now:`;
         document.getElementById('resetBtn').addEventListener('click', resetTimer);
         document.getElementById('undoLastBtn').addEventListener('click', () => {
             if (isTrackerInputBlocked()) return;
-            if (gameState.gameLog.length > 0) {
-                undoLogEntry(0); // Undo the most recent entry (index 0)
-            } else {
-                alert('No actions to undo');
-            }
+            const guard = visit.guard;
+            const at = guard.mark();
+            guard.command(() => {
+                const entry = gameState.gameLog.find(item => guard.order(item) < at);
+                if (!entry) return alert('No actions to undo');
+                return removeEntry(entry);
+            });
         });
         document.getElementById('cancelBtn').addEventListener('click', cancelGame);
 

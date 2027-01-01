@@ -1,3 +1,4 @@
+import { loadedGuard } from '../helpers/classic-snapshots.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { applySubstitution } from '../../js/live-tracker-integrity.js';
@@ -25,8 +26,8 @@ function extractFunction(sourceText, name) {
     throw new Error(`Function ${name} did not terminate`);
 }
 
-function createHooks() {
-    const factory = new Function('applySubstitution', `
+async function createHooks() {
+    const factory = new Function('applySubstitution', 'visit', `
 let trackerBusy = false;
 let subSequence = 0;
 let roster = [
@@ -72,6 +73,8 @@ const playerName = (id) => roster.find((player) => player.id === id)?.name || ''
 ${extractFunction(source, 'formatClock')}
 ${extractFunction(source, 'safeDecrement')}
 ${extractFunction(source, 'createSubEntry')}
+${extractFunction(source, 'logInput')}
+${extractFunction(source, 'prepareUndo')}
 ${extractFunction(source, 'addLog')}
 ${extractFunction(source, 'revertLogEntry')}
 ${extractFunction(source, 'removeLogEntry')}
@@ -87,12 +90,12 @@ return {
 };
 `);
 
-    return factory(applySubstitution);
+    return factory(applySubstitution, { guard: await loadedGuard({ status: "live" }) });
 }
 
 describe('track basketball substitution undo', () => {
-    it('removing a substitution event restores lineup state and clears substitution history', () => {
-        const hooks = createHooks();
+    it('removing a substitution event restores lineup state and clears substitution history', async () => {
+        const hooks = await createHooks();
 
         hooks.applySub('p1', 'p6');
         expect(hooks.state.onCourt).toContain('p6');
@@ -113,8 +116,8 @@ describe('track basketball substitution undo', () => {
         expect(hooks.state.log).toEqual([]);
     });
 
-    it('undo restores substitution history snapshots alongside lineup state', () => {
-        const hooks = createHooks();
+    it('undo restores substitution history snapshots alongside lineup state', async () => {
+        const hooks = await createHooks();
         const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1710000000000);
 
         hooks.saveHistory('Sub: #1 → #6');

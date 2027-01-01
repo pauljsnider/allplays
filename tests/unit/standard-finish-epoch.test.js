@@ -398,6 +398,7 @@ async function trackerFixture(beta, { existing = true, confirmClear = true, befo
           'return { start: startStop, pause: startStop, finish: saveAndComplete };'
         : slice('window.updateOpponentName =', 'let trackerBusy') +
           slice('let trackerBusy', 'function updateTimer()') +
+          slice('function getGameTime()', 'async function addLogEntry') +
           slice('window.undoLogEntry =', 'function generateEmailBody(') +
           slice("finishForm.addEventListener('submit'", "document.getElementById('startBtn').addEventListener") +
           'trackerReady = true; return { start: startTimer, pause: stopTimer, reset: resetTimer, cancel: cancelGame, edit: window.updateOpponentName, shot: window.incrementStat, undo: window.undoLogEntry, finish: () => finishForm.submit({ preventDefault() {} }) };';
