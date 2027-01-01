@@ -58,8 +58,36 @@ describe('scorekeeping access wiring', () => {
         const liveEventsRule = gameRules.match(/match \/liveEvents\/\{eventId\} \{[\s\S]*?\n        \}/)?.[0] || '';
 
         expect(rules).toContain('function canScorekeepGame(teamId, gameId)');
-        expect(rules).toContain('allow update: if isScorekeepingGameUpdate(teamId, gameId);');
-        expect(rules).toMatch(/allow update: if !isDiamondProtectedGameMutation\(\) &&\s+!isBroadcastSessionOnlyUpdate\(\) &&\s+!isReplayArchiveMutation\(\) &&\s+\(isTeamOwnerOrAdmin\(teamId\) \|\|\s+\(isOfficialForGame\(\) && isOfficialGameUpdate\(\)\) \|\|\s+isVideographyGameUpdate\(teamId, gameId\)\) && !isBadgeScoreMutation\(\);/);
+        expect(gameRules).toContain('allow update: if isManagedGameUpdate(teamId, gameId);');
+        const dispatch = rules.match(/function isManagedGameUpdate[^}]+}/)?.[0].replace(/\s+/g, ' ');
+        expect(dispatch).toBe([
+            'function isManagedGameUpdate(teamId, gameId) {',
+            'let changed = request.resource.data.diff(resource.data).affectedKeys();',
+            'return ((isOfficialGameUpdate() && isOfficialForGame()) || isTeamOwnerOrAdmin(teamId))',
+            '? isManagedGamePatch(changed) && validFinishUpdate(changed, false)',
+            ': (isScorekeeperGamePatch(teamId, gameId, changed) &&',
+            'hasScorekeepingAssignment(teamId, gameId) && validFinishUpdate(changed, true)) ||',
+            '(isVideographyGameUpdate(teamId, gameId) && isManagedGamePatch(changed)); }'
+        ].join(' '));
+        expect(rules).toMatch(/function isManagedGamePatch[^}]+!isDiamondProtectedGameMutationFor\(changed\) &&\s+!isBroadcastSessionOnlyUpdateFor\(changed\) &&\s+!changed.hasAny\(replayArchiveFields\(\)\) &&\s+!isBadgeScoreMutationFor\(changed\)/);
+        expect(rules).toMatch(/function isScorekeeperGamePatch[^}]+changed.hasOnly\(scoreProjectionGameFields\(\).concat\(\['updatedAt'\]\)\)[^}]+!isBadgeScoreMutationFor\(changed\) && isScoreMetadataAttributionValid\(\);/);
+        expect(rules).toMatch(/function hasTeamOwnerOrAdminAccess[^}]+\|\|\s+isGlobalAdmin\(\);/);
+        expect(rules).toMatch(/function validFinishUpdate[^}]+'finishManifest' in before \|\| 'finishManifest' in after\s+\? finishTransition\(before, after, changed, delegated\)\s+: validLegacyCompletion\(delegated\);/);
+        expect(rules).toMatch(/function finishTransition[^}]+!delegated && 'finishManifest' in before && validFinishReset[^}]+changed.hasAny\(\['finishManifest'\]\)\s+\? firstFinish[^}]+: validLegacyCompletion\(delegated\)/);
+        expect(rules).toMatch(/function isVideographyGameUpdate[^}]+hasOnly\(\[[^\]]*?\]\) && isScoreMetadataAttributionValid\(\) &&\s+hasVideographyAssignment\(teamId, gameId\);/);
+        expect(rules).toMatch(/function canVideographGame[^}]+!isTeamOwnerOrAdmin\(teamId\) && hasVideographyAssignment\(teamId, gameId\);/);
+        expect(rules).toMatch(/function diamondServerOwnedGameFields[^}]+'standardInstanceId'/);
+        expect(rules).toMatch(/function scoreProjectionGameFields[^}]+'finishManifest'/);
+
+        expect(gameRules).toMatch(/allow create: if isTeamOwnerOrAdmin\(teamId\) &&\s+!request.resource.data.keys\(\).hasAny\(diamondServerOwnedGameFields\(\).concat\(\['badgeScoreControl', 'finishManifest'\]\)\)/);
+        expect(rules).toMatch(/function validLegacyCompletion[^}]+isDelegatedScorekeeperLifecycleTransitionAllowed\(\) &&\s+isDelegatedScorekeeperCompletionAttributionValid\(\)/);
+        expect(rules).toMatch(/function firstFinish[^}]+validFirstAttribution\(\) &&\s+validFinishReceipt\(receipt, before\)/);
+        expect(rules).toMatch(/function canScorekeepGame[^}]+!isTeamOwnerOrAdmin\(teamId\) &&\s+scorekeeperVisibleGameExists\(teamId, gameId\) &&\s+hasScorekeepingAssignment\(teamId, gameId\)/);
+        expect(rules).not.toContain('match /trackerStaff/');
+        const scripts = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')).scripts;
+        expect(scripts['test:storage-rules:ci'].split(' ').filter(arg =>
+            arg === 'tests/unit/standard-stat-visibility-rules.test.js')).toHaveLength(1);
+
         expect(rules).toContain('allow update: if isReplayArchiveOnlyUpdate() &&');
         expect(rules).toContain('allow update: if isStreamingGameUpdate(teamId, gameId);');
         for (const legacyProjectionRule of [eventsRule, aggregatedStatsRule, teamStatsRule]) {

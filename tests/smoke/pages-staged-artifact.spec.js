@@ -84,7 +84,7 @@ test.describe('exact staged GitHub Pages artifact', () => {
                         </head>
                         <body>
                             <script type="module">
-                                import { isDiamondScorebookUiEnabled } from '/js/launch-features.js?v=3';
+                                import { isDiamondScorebookUiEnabled } from '/js/launch-features.js?v=5';
                                 document.body.dataset.stagedDiamond = String(isDiamondScorebookUiEnabled());
                                 window.__ALLPLAYS_CONFIG__ = { diamondScorebookUiEnabled: false };
                                 document.body.dataset.overriddenDiamond = String(isDiamondScorebookUiEnabled());
