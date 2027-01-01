@@ -5,6 +5,10 @@ import { hash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { getLiveStatsEpoch, liveStatsMatchEpoch } from '../js/live-aggregate-stats.js';
 import { resolveGameReplayPlaybackSource } from '../js/game-replay-video.js';
+import { createOverlayState, filterOverlayReplayStreams, reconcileOverlayLiveEvents } from '../js/live-game-overlay-model.js';
+import { buildReplaySessionState } from '../js/live-game-replay.js';
+import * as stateTools from '../js/live-game-state.js';
+import { loadReplayActionSource } from '../js/replay-action-source.js';
 import { isTrackedReplayScore } from '../js/live-game-overlay-actions.js';
 import { getSportPeriodLabels } from '../js/live-sport-config.js';
 import { buildFinishEventDocumentId } from '../js/track-finish.js';
@@ -105,6 +109,10 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
         const s = proof.get(version.path), bindings = new Map();
         const context = { ...scope, policy, kind, rowId, version, membership: 'current', bindings,
             roster: new Set(m.roster || []), producer: s.producer, periods, scoringKeys: [] };
+        const sourceKind = kind === 'liveEvents' ? 'live' : 'finalized';
+        const teamScore = event => isTrackedReplayScore(event, teamId, trackerConfig, { sourceKind });
+        // Tracker capture applies to either side. Replay source selection is team-only.
+        const captureScore = event => teamScore({ ...event, isOpponent: false });
         function inspect(playerId, side, entries) {
             const map = new Map(), seen = new Map();
             bindings.set(playerId, map);
@@ -128,8 +136,7 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
                     // Reader scoring uses the physical key, while the projector
                     // checks the approved canonical key. Do not promote aliases
                     // the reader treats as non-scoring.
-                    if (raw.type === 'stat' && isTrackedReplayScore(raw, teamId, trackerConfig,
-                        { sourceKind: kind === 'liveEvents' ? 'live' : 'finalized' })) context.scoringKeys.push(result.key);
+                    if (raw.type === 'stat' && captureScore(raw)) context.scoringKeys.push(result.key);
                 }
                 map.set(key, source);
             }
@@ -161,7 +168,13 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
             const result = projectStandardEvent(clean, context);
             check(result.status !== 'incomplete');
             if (result.data) {
-                check((live ? result.data.createdAt : result.data.timestamp) !== undefined);
+                const candidate = result.data;
+                if (teamScore(raw) !== teamScore(candidate)) issue();
+                if (raw.type === 'stat' && raw.videoTimestampCaptureActive === true &&
+                    Number.isFinite(raw.streamRelativeTimestampMs) && raw.streamRelativeTimestampMs >= 0 &&
+                    captureScore(raw) && (!captureScore(candidate) || candidate.videoTimestampCaptureActive !== true ||
+                        candidate.streamRelativeTimestampMs !== raw.streamRelativeTimestampMs)) issue();
+                check((live ? candidate.createdAt : candidate.timestamp) !== undefined);
                 views.set((live ? 'live/' : 'plays/') + rowId, result.data);
             } else {
                 skipped++;
@@ -204,6 +217,31 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
     }
     if (game.replayAlignment && !Object.hasOwn(events, game.replayAlignment.sourceKind)) issue();
     return { views, patch, ambiguous, skipped };
+}
+
+// Check ordered SDK readback against both the projected source sequence
+// and the shared reader's actual replay sequence. Force each source independently
+// so the normal team-score fallback cannot hide a mismatch in the other source.
+const replayOrders = { plays: ['timestamp', 'desc'], live: ['createdAt', 'asc'] };
+async function verifyReplayReadback(kind, staged, views, game, teamId, gameId, config) {
+    const live = kind === 'live', sourceKind = live ? 'live' : 'finalized', prefix = kind + '/';
+    const expectedIds = [...views.keys()].filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
+    check(same(staged.map(row => row.id), expectedIds));
+    let liveEvents = [];
+    if (live) {
+        const epoch = filterOverlayReplayStreams({ replayEvents: staged, fallbackResetAt: game.liveResetAt });
+        const session = buildReplaySessionState({ teamId, gameId, game, replayEvents: epoch.replayEvents });
+        const state = createOverlayState({ team: {}, game: { ...game, liveResetAt: null } });
+        reconcileOverlayLiveEvents(state, session.replayEvents, stateTools);
+        liveEvents = [...state.events].reverse();
+    }
+    const source = await loadReplayActionSource({ teamId, gameId, config, liveEvents,
+        game: { ...game, replayAlignment: { sourceKind } },
+        database: live ? {} : { getGameEvents: () => staged } });
+    const expected = views.get('replay/' + sourceKind);
+    if (expected) check(source.sourceKind === sourceKind && source.actionRev === expected.actionRev &&
+        same(source.events.map(row => row.id), expected.ids));
+    else check(!source.events.length);
 }
 
 // Reject lossy SDK decodes before creating or accepting an archive. Compare
@@ -385,6 +423,11 @@ async function scan(tx, options, phase, previous) {
             continue;
         }
         check(!missing.length && same(views, actual));
+        for (const [kind, order] of Object.entries(replayOrders)) {
+            const staged = await get(db.collection(dest + kind).orderBy(...order).limit(401));
+            await verifyReplayReadback(kind, staged.docs.map(d => ({ id: d.id, ...data(d) })),
+                views, rows[0].raw, teamId, gameId, config?.raw);
+        }
         if (['copy', 'verify'].includes(phase) && same(old, { ...base, phase: 'copied', retained: old?.retained })) {
             if (phase === 'verify') writes.push(() => tx.set(cp, verified));
             continue;

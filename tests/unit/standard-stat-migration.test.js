@@ -6,7 +6,8 @@ import { buildTrackerEventDocument } from '../../apps/app/src/lib/statTrackingEv
 import { standardFixtures } from '../../functions/test/standard-stat-fixtures.cjs';
 import { resolveStandardStatPolicy } from '../../functions/standard-stat-visibility.cjs';
 import { projectStandardEvent, projectStandardReplay } from '../../functions/standard-stat-projector.cjs';
-import { isTrackedReplayScore } from '../../js/live-game-overlay-actions.js';
+import { buildVideoTimestampMetadata } from '../../js/live-stream-utils.js';
+import { fingerprintReplayActions, isTrackedReplayScore } from '../../js/live-game-overlay-actions.js';
 import { getSportPeriodLabels } from '../../js/live-sport-config.js';
 import { resolveGameReplayPlaybackSource } from '../../js/game-replay-video.js';
 import { runStandardHistory, projectHistory } from '../../_migration/standard-stat-views.mjs';
@@ -20,7 +21,7 @@ const version = snap => ({ path: snap.ref.path, createTime: time(snap.createTime
 const row = (kind, rowId, raw, v = version(f.snapshot(kind === 'game' ? root : root + '/' + kind + '/' + rowId, raw))) =>
     ({ kind, rowId, raw, version: v });
 function binding(r, key = 'point', playerId = 'p1', side = 'team') {
-    const { kind, rowId, version } = r, metricId = 'm-' + key;
+    const { kind, rowId, version } = r, metricId = 'm-' + key.replace(/[^a-zA-Z0-9_-]/g, '-');
     const identity = { ...f.scope, instanceId: 'i1', resetEpoch: '', playerId, side, kind, rowId, metricId };
     return { key, metricId, status: 'historical-complete', identity, version,
         history: [{ identity, aliases: [key], decision: 'public' }] };
@@ -203,6 +204,49 @@ it('T6: matches configured replay scoring and period labels across 400 rows', as
             expect(views.get('replay/' + sourceKind).actionRev).toBe(projectStandardReplay(replayRows,
                 { ...scope, sourceKind, complete: true, game: f.game }).actionRev);
             expect(() => projectHistory({ ...args, config: { ...args.config, version: null } })).toThrow();
+        }
+    }
+});
+
+it('T6: requires scoring parity for canonical, renamed and historical keys on both sides', async () => {
+    const cases = [
+        ['Field Goals', 'field goals', false], ['3-PT', '3-pt', false],
+        ['PTS', 'point', false], ['Points', 'point', false], ['Goals', 'goal', false],
+        ['PTS', 'pts', true], ['Points', 'points', true], ['Goals', 'goals', true],
+        ['Buckets', 'buckets', true], ['Buckets', 'assists', true]
+    ];
+    for (const [column, statKey, supported] of cases) {
+        const config = { columns: [column, 'Assists'], scoringColumn: column };
+        for (const isOpponent of [false, true]) {
+            const list = Array.from({ length: 100 }, (_, offset) => {
+                const scoring = statKey === column.toLowerCase();
+                const capture = buildVideoTimestampMetadata({ game: { youtubeVideoId: '0123456789a',
+                    liveStreamStartedAtMs: 10000 }, nowMs: 10000 + offset, isScoringEvent: scoring });
+                return { text: 'stat', clock: '2:05', period: 'Q1', ts: 100 + offset,
+                    undoData: { type: 'stat', playerId: 'p1', statKey, isOpponent, value: 2, ...capture } };
+            });
+            if (statKey === column.toLowerCase()) {
+                expect(list[0].undoData).toMatchObject({ videoTimestampCaptureActive: true, streamRelativeTimestampMs: 0 });
+                expect(list.at(-1).undoData.streamRelativeTimestampMs).toBe(99);
+            }
+            const final = buildFinishCompletionPlan({ log: list, requestedHome: 3, requestedAway: 1 });
+            for (const [kind, collection, raws] of [
+                ['liveEvents', 'live', list.map((r, i) => ({ ...r.undoData, createdAt: 100 + i }))],
+                ['events', 'plays', final.eventWrites.map(w => w.data).reverse()]
+            ]) {
+                const rows = raws.map((raw, i) => row(kind, 'e' + i, raw));
+                const { views, ambiguous } = projectHistory(await input(rows, f.game, config));
+                // Opponent-only aliases without captured timing change neither team selection nor offsets.
+                const blocked = !supported && (!isOpponent || list[0].undoData.videoTimestampCaptureActive === true);
+                expect(ambiguous > 0, JSON.stringify({ column, statKey, kind, isOpponent })).toBe(blocked);
+                if (blocked) continue;
+                for (const { raw, rowId } of rows) {
+                    const data = views.get(collection + '/' + rowId);
+                    expect(data.isOpponent).toBe(isOpponent);
+                    expect(data.streamRelativeTimestampMs).toBe(raw.streamRelativeTimestampMs);
+                    expect(data.videoTimestampCaptureActive).toBe(raw.videoTimestampCaptureActive);
+                }
+            }
         }
     }
 });
@@ -475,6 +519,57 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             await doc(root + '/liveEvents/media').delete();
             await refresh();
             expect((await shadow()).code).toBe(0);
+
+            // Compare the actual staged query order, not an ID-keyed map.
+            const secondAt = 1750000000;
+            const at = t => typeof t === 'number' ? t : t.seconds * 1000 + Math.floor(t.nanoseconds / 1e6);
+            await doc(root).update({ replayVideo: canonical });
+            for (const [z, a, matches] of [
+                [new Timestamp(secondAt, 101000), new Timestamp(secondAt, 102000), false],
+                [new Timestamp(secondAt, 100000), secondAt * 1000 + 1000, false],
+                [new Timestamp(secondAt, 0), new Timestamp(secondAt, 1000000), true],
+                [secondAt * 1000, secondAt * 1000, true]
+            ]) {
+                for (const [kind, field] of [['events', 'timestamp'], ['liveEvents', 'createdAt']]) {
+                    await doc(root + '/' + kind + '/z').set({ type: 'clock_start', [field]: z });
+                    await doc(root + '/' + kind + '/a').set({ type: 'clock_pause', [field]: a });
+                }
+                const finalized = await db.collection(root + '/events').orderBy('timestamp', 'desc').get();
+                const marks = await buildVerifiedFinalizedReplayAlignment({ videoId, durationSec: 100,
+                    events: finalized.docs.map(d => ({ id: d.id, type: d.get('type'), timestamp: at(d.get('timestamp')),
+                        text: d.id === 'z' ? 'clock start' : 'clock pause' })),
+                    marks: [{ id: 'z', earliestSec: 1, latestSec: 2, verificationRef: secret }] });
+                const selectedRecording = { ...marks.recording, recordingId: 'r1', sourceRevision: 'b'.repeat(64) };
+                await refresh({ replay: { finalized: { recording: selectedRecording,
+                    proof: { ...scope, ...selectedRecording, sourceKind: 'finalized', complete: true, alignment: marks } } } });
+                expect(await shadow()).toMatchObject({ code: matches ? 0 : 1, verified: matches ? 1 : 0 });
+                expect((await read(cp)).phase).toBe(matches ? 'verified' : 'copied');
+                if (!matches) continue;
+                for (const [source, projected, field, direction, replayKind] of [
+                    ['events', 'plays', 'timestamp', 'desc', 'finalized'],
+                    ['liveEvents', 'live', 'createdAt', 'asc', 'live']
+                ]) {
+                    const ids = async collection => (await db.collection(collection).orderBy(field, direction).get()).docs.map(d => d.id);
+                    const expected = await ids(root + '/' + source);
+                    expect(await ids(dest + '/' + projected)).toEqual(expected);
+                    const replay = await read(dest + '/replay/' + replayKind);
+                    const actionIds = replayKind === 'finalized' || at(z) === at(a) ? expected.reverse() : expected;
+                    expect(replay.ids).toEqual(actionIds);
+                    expect(replay.actionRev).toBe(await fingerprintReplayActions(actionIds.map(id => ({
+                        id, type: id === 'z' ? 'clock_start' : 'clock_pause', period: '',
+                        description: id === 'z' ? 'clock start' : 'clock pause',
+                        createdAtMs: at(id === 'z' ? z : a), serverCreatedAtMs: at(id === 'z' ? z : a)
+                    }))));
+                    if (replayKind === 'finalized') expect(replay.alignment).toEqual(marks);
+                }
+            }
+            for (const kind of ['events', 'liveEvents']) {
+                for (const id of ['z', 'a']) await doc(root + '/' + kind + '/' + id).delete();
+            }
+            await doc(root).update({ replayVideo: remove });
+            await refresh();
+            expect((await shadow()).code).toBe(0);
+
 
             // Physical instances, not local IDs. A delayed response must
             // neither certify a changed set nor prune its replacement.
