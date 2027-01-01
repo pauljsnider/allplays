@@ -338,6 +338,36 @@ describe('GameReportSections', () => {
     expect(screen.queryByLabelText('Play-by-play audio controls')).toBeNull();
   });
 
+  it('labels recorded times first and omits unavailable times independently', async () => {
+    const dates = [0, 1, 2, 3].map((minute) => new Date(2026, 0, 1, 9, minute));
+    const recorded = dates.map((date) => 'Recorded: ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    const plays = [
+      { text: 'First', clock: '', timestamp: dates[0] },
+      { text: 'Foul', clock: '01:28', timestamp: dates[1] },
+      { text: 'Rebound', clock: '', timestamp: dates[2] },
+      { text: 'Second', clock: '03:17', gameTime: '01:28', timestamp: dates[3] },
+      { text: 'Horn', clock: '00:00', timestamp: null },
+      { text: 'Start', clock: '8:00', timestamp: null },
+      { text: 'Untimed', clock: ' ', timestamp: null }
+    ].map((play) => ({ ...play, id: play.text, period: 'Q1' }));
+    gameReportServiceMocks.loadGameReportSections.mockResolvedValue(buildReport('Mixed times', {}, plays));
+    render(<GameReportSections event={buildEvent()} />);
+    await screen.findByText('Mixed times');
+    fireEvent.click(screen.getByRole('button', { name: 'Plays' }));
+    const rows = screen.getByLabelText('Play-by-play log').children;
+    expect(
+      Array.from(rows, (row) => Array.from(row.querySelectorAll('.min-w-0 > div:first-child, .min-w-0 span'), (el) => el.textContent))
+    ).toEqual([
+      ['First', recorded[0]],
+      ['Foul', recorded[1], 'Game clock: 01:28'],
+      ['Rebound', recorded[2]],
+      ['Second', recorded[3], 'Game clock: 03:17'],
+      ['Horn', 'Game clock: 00:00'],
+      ['Start', 'Game clock: 8:00'],
+      ['Untimed']
+    ]);
+  });
+
   it('renders plays before the secondary audio control and keeps the toggle behavior', async () => {
     gameReportServiceMocks.loadGameReportSections.mockResolvedValue(
       buildReport('Live report.', {}, [
@@ -639,6 +669,7 @@ describe('GameReportSections', () => {
       statVisibility: 'public'
     });
     expect(screen.getByText('Late bucket')).toBeTruthy();
+    expect(screen.getByText('Game clock: 0:12')).toBeVisible();
     expect(gameReportServiceMocks.loadGameReportSections).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Summary' }));
