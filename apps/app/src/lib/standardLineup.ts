@@ -611,7 +611,13 @@ export function readStandardLineup(input: StandardLineupInput): {
     if (!lineupRow && type !== 'clock_start' && type !== 'clock_pause') return [];
     const on = lineupRow && idList(data.onCourt) ? partition(data.onCourt).onCourt : undefined;
     const description =
-      type === 'lineup' && (data.description === 'Lineup set' || data.description === 'Lineup updated') ? data.description : undefined;
+      type === 'lineup' &&
+      (data.description === 'Lineup set' ||
+        data.description === 'Lineup updated' ||
+        data.description === 'Lineup auto-filled' ||
+        data.description === 'Lineup cleared')
+        ? data.description
+        : undefined;
     if (finite(ms) && ms >= 0 && (!lineupRow || on)) shapedRows.set(id, { at, ms, type: String(type), on, description });
     return [{ id, at, ms, type: String(type), on, description, lineupRow }];
   });
@@ -720,7 +726,12 @@ export function readStandardLineup(input: StandardLineupInput): {
     if (!on) continue;
     // Classic republishes on reopen. Track Live republishes after Start, sampling
     // the running clock after saving the lineup; only the first lineup can be that snapshot.
-    const broadcastSnapshot = description === 'Lineup set' || (trackLiveStartSnapshotPending && description === 'Lineup updated');
+    // Classic's controls also publish when Auto-fill has nobody to add or Clear has nobody to remove.
+    const broadcastSnapshot =
+      description === 'Lineup set' ||
+      (trackLiveStartSnapshotPending && description === 'Lineup updated') ||
+      (description === 'Lineup auto-filled' && on.length < 5 && on.length === players.length) ||
+      (description === 'Lineup cleared' && on.length === 0);
     trackLiveStartSnapshotPending = false;
     const last = lastOf(samples);
     if (last && last.ms !== ms && sameSet(last.on, on) && !broadcastSnapshot) damaged = true;

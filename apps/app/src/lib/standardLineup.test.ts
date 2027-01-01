@@ -138,6 +138,31 @@ describe('complete Classic lineup snapshots', () => {
     expect(confirmed(fixture(live(7000, ['p']), rows)).time).toEqual({ p: value(7000, '00:07'), q: value(0, '00:00') });
   });
 
+  it.each([
+    ['Lineup auto-filled', ['p', 'q'], 7000],
+    ['Lineup cleared', [], 0]
+  ] as const)('accepts an unchanged %s snapshot', (description, on, expectedMs) => {
+    const rows = [start[0], event('2', 'lineup', 0, on), event('3', 'lineup', 5000, on)];
+    rows[2].data = { ...rows[2].data, description, bench: on.length ? [] : ['p', 'q'] };
+    expect(confirmed(fixture(live(7000, [...on]), rows)).time).toEqual({
+      p: value(expectedMs, on.length ? '00:07' : '00:00'),
+      q: value(expectedMs, on.length ? '00:07' : '00:00')
+    });
+  });
+
+  it.each([
+    ['Lineup auto-filled', ['p']],
+    ['Lineup cleared', ['p']],
+    ['Lineup updated', ['p', 'q']]
+  ] as const)('does not excuse unexplained repeated snapshots labeled %s', (description, on) => {
+    const rows = [start[0], event('2', 'lineup', 0, on), event('4', 'lineup', 5000, on)];
+    const selection = [...on];
+    rows[2].data = { ...rows[2].data, description, bench: ['p', 'q'].filter((id) => !selection.some((active) => active === id)) };
+    // A pause cancels the pending Track Live Start broadcast exception.
+    rows.splice(2, 0, event('3', 'clock_pause', 4000));
+    expect(confirmed(fixture(live(7000, [...on]), rows)).time).toEqual({ p: { status: 'unknown' }, q: { status: 'unknown' } });
+  });
+
   it.each([5000, 5400])('accepts the unchanged Track Live timer-start snapshot at %s ms', (snapshotMs) => {
     const snapshot = event('5', 'lineup', snapshotMs, ['p', 'q']);
     snapshot.data = { ...snapshot.data, description: 'Lineup updated', bench: [] };
@@ -418,6 +443,66 @@ describe('Classic playing-time evidence across reads', () => {
     Object.assign(input.game.data!, { liveClockRunning: true, liveClockUpdatedAt: now - 10000 });
     input.now = now - 10000 + ms;
   };
+
+  const noOpSchedules = ['Lineup auto-filled', 'Lineup cleared'].flatMap((description) =>
+    [1000, 2000, 3000].flatMap((changeAt) =>
+      [1, 2, 3].flatMap((repeats) =>
+        ['together', 'event first', 'document first', 'refresh'].flatMap((delivery) =>
+          ['intact', 'missing change', 'missing return', 'missing witness'].map((history) => ({
+            description,
+            changeAt,
+            repeats,
+            delivery,
+            history
+          }))
+        )
+      )
+    )
+  );
+
+  it.each(noOpSchedules)('replays $description ($changeAt, $repeats, $delivery, $history)', (schedule) => {
+    const { description, changeAt, repeats, delivery, history } = schedule;
+    const autoFill = description === 'Lineup auto-filled';
+    const on = autoFill ? ['p', 'q'] : [];
+    const changed = ['q'];
+    const baseline = [start[0], event('2', 'lineup', 0, on)];
+    const change = event('3', 'lineup', changeAt, changed);
+    const returned = event('4', 'lineup', changeAt + 1000, on);
+    const snapshots = Array.from({ length: repeats }, (_, i) => {
+      const row = event(String(5 + i), 'lineup', 5000 + i * 300, on);
+      row.data = { ...row.data, description, bench: autoFill ? [] : ['p', 'q'] };
+      return row;
+    });
+    const complete = [...baseline, change, returned, ...snapshots];
+    const read = sequence();
+    read(500, on, baseline);
+    if (delivery === 'event first') read(changeAt, on, [...baseline, change]);
+    if (delivery === 'document first') read(changeAt, changed, baseline);
+    if (delivery === 'refresh') {
+      read(changeAt, changed, baseline, (input) => {
+        input.history.complete = false;
+      });
+    }
+    read(changeAt, changed, history === 'missing change' ? baseline : [...baseline, change]);
+    if (history === 'missing return') read(changeAt + 1000, on, [...baseline, change, returned]);
+    const witness = snapshots[0];
+    if (history === 'missing witness') {
+      read(5500, on, [...baseline, change, returned, witness]);
+    }
+    const rows = complete.filter(
+      (row) =>
+        !(history === 'missing change' && row === change) &&
+        !(history === 'missing return' && row === returned) &&
+        !(history === 'missing witness' && row === witness)
+    );
+    const ordered = sequence()(7000, on, complete).result;
+    expect(ordered).toMatchObject({
+      time: autoFill ? { p: value(6000, '00:06'), q: value(7000, '00:07') } : { p: value(0, '00:00'), q: value(1000, '00:01') }
+    });
+    const replayed = read(7000, on, [...rows].reverse()).result;
+    if (history === 'intact') expect(replayed).toEqual(ordered);
+    else expect(replayed).toMatchObject({ time: { p: { status: 'unknown' }, q: { status: 'unknown' } } });
+  });
 
   it.each(['opening', 'repeated opening', 'history refresh'])('reconciles a delayed lineup after %s', (scenario) => {
     const read = sequence();
