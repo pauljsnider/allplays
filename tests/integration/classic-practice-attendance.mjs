@@ -57,18 +57,28 @@ const bootstrap = `
     import * as firestore from './vendor/firebase-firestore.js';
     export * from './vendor/firebase-firestore.js';
     export async function getDocs(query) {
+        if (query.path?.endsWith('/players') && window.rosterGate) {
+            if (++window.rosterReads === 1) throw new Error('Fixture: transient roster failure');
+            await window.rosterGate;
+        }
+
         const params = new URLSearchParams(location.hash.slice(1));
         const eventId = params.get('eventId');
-        if (window.failLookup && eventId && firestore.queryEqual(query, firestore.query(
+        if ((window.failLookup || window.lookupGate) && eventId && firestore.queryEqual(query, firestore.query(
             firestore.collection(db, 'teams/' + params.get('teamId') + '/practiceSessions'),
             firestore.where('eventId', '==', eventId), firestore.limit(1)
         ))) {
-            window.failLookup = false;
-            throw new Error('Fixture: transient event lookup failure');
+            if (window.failLookup) {
+                window.failLookup = false;
+                throw new Error('Fixture: transient event lookup failure');
+            }
+            window.lookupStarted = true;
+            await window.lookupGate;
         }
         return firestore.getDocs(query);
     }
     export async function addDoc(collection, data) {
+        if (collection.path.endsWith('/practiceSessions')) window.createCalls = (window.createCalls || 0) + 1;
         if (window.failCreate && collection.path.endsWith('/practiceSessions')) {
             window.failCreate = false;
             throw new Error('Fixture: transient creation failure');
@@ -314,6 +324,101 @@ try {
         assert.deepEqual((await read(target)).attendancePlayers, int(0));
         await fresh.close();
     }
+    const savedBlocks = { arrayValue: { values: [map({ drillTitle: str('Saved drill'), duration: int(8), order: int(0) })] } };
+    const savedPacket = map({ blocks: { arrayValue: { values: [map({ drillTitle: str('Saved homework'), duration: int(4) })] } }, extra });
+    const titles = fields => fields.blocks.arrayValue.values.map(b => b.mapValue.fields.drillTitle.stringValue);
+    for (const action of ['practice', 'draft', 'chat', 'packet']) {
+        const delayed = await context.newPage();
+        const event = 'delayed-' + action;
+        const target = team + '/practiceSessions/' + event;
+        await create(target, { eventId: str(event), status: str('completed'), blocks: savedBlocks, homePacketContent: savedPacket });
+        const before = await read(target);
+        await delayed.addInitScript(() => { window.lookupGate = new Promise(resolve => { window.releaseLookup = resolve; }); });
+        await delayed.goto(url.replace('eventId=event', 'eventId=' + event));
+        await expect.poll(() => delayed.evaluate(() => window.lookupStarted)).toBe(true);
+        await delayed.evaluate(() => {
+            window.fixture.state.canvasBlocks = [{ drillTitle: 'Local drill', type: 'Technical', duration: 5 }];
+        });
+        const operation = delayed.evaluate(async action => {
+            window.actionStarted = true;
+            if (action === 'practice') await window.setMode('practice');
+            if (action === 'draft') {
+                // Opening the editor is not a request to replace saved homework.
+                const opening = window.generateHomePacket();
+                window.closeHomePacket();
+                await window.saveSession();
+                await opening;
+            }
+            if (action === 'chat') await window.fixture.persistAiTurn('fixture', 'answer', {});
+            if (action === 'packet') {
+                await window.generateHomePacket();
+                if (!document.getElementById('home-packet-modal').classList.contains('hidden')) {
+                    window.removeHomePacketBlock(0);
+                    window.resetHomePacketFromTimeline();
+                    await window.saveHomePacket();
+                }
+            }
+        }, action);
+        await expect.poll(() => delayed.evaluate(() => window.actionStarted)).toBe(true);
+        await delayed.evaluate(() => window.releaseLookup());
+        await operation;
+        if (action === 'packet') {
+            await expect.poll(async () => (await read(target)).homePacketContent.mapValue.fields.blocks.arrayValue.values
+                .map(b => b.mapValue.fields.drillTitle.stringValue)).toEqual(['Saved drill', 'Local drill']);
+        } else {
+            await expect.poll(async () => titles(await read(target))).toEqual(['Saved drill', 'Local drill']);
+            assert.deepEqual((await read(target)).homePacketContent, before.homePacketContent);
+        }
+        await delayed.close();
+    }
+    for (const scenario of ['draft', 'overlap', 'retired', 'retired-error']) {
+        const recovery = await context.newPage();
+        await recovery.addInitScript(() => {
+            window.rosterReads = 0;
+            window.rosterGate = new Promise((resolve, reject) => {
+                window.releaseRoster = resolve;
+                window.rejectRoster = reject;
+            });
+            window.rosterGate.catch(() => {});
+        });
+        await recovery.goto(origin + '/drills.html#teamId=' + team.slice(6));
+        await expect.poll(() => recovery.evaluate(() => window.rosterReads)).toBeGreaterThanOrEqual(1);
+        await recovery.evaluate(() => {
+            window.fixture.state.canvasBlocks = [{ drillTitle: 'During roster load', duration: 5 }];
+        });
+        const saving = recovery.evaluate(async scenario => {
+            const draft = window.saveSession();
+            if (scenario === 'overlap') await window.setMode('practice');
+            await draft;
+        }, scenario);
+        await expect.poll(() => recovery.evaluate(() => window.rosterReads)).toBeGreaterThanOrEqual(2);
+        await recovery.evaluate(scenario => {
+            if (scenario.startsWith('retired')) window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+            if (scenario === 'retired-error') window.rejectRoster(new Error('Fixture: roster retry rejected'));
+            else window.releaseRoster();
+        }, scenario);
+        await saving;
+        if (scenario.startsWith('retired')) {
+            assert.equal(await recovery.evaluate(() => window.createCalls || 0), 0);
+            await recovery.evaluate(() => {
+                window.rosterGate = null;
+                window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+            });
+            await recovery.evaluate(() => window.saveSession());
+        }
+        const id = await expectSessionId(recovery);
+        const target = team + '/practiceSessions/' + id;
+        own.push(root + '/' + target);
+        assert.equal(await recovery.evaluate(() => window.createCalls), 1);
+        const fields = await read(target);
+        assert.deepEqual(fields.attendancePlayers, int(1));
+        const attendance = fields.attendance.mapValue.fields;
+        assert.deepEqual(attendance.checkedInCount, int(1));
+        assert.equal(attendance.players.arrayValue.values.length, 1);
+        assert.deepEqual(attendance.players.arrayValue.values[0].mapValue.fields.status, str('present'));
+        await recovery.close();
+    }
+    console.log('Passed: delayed timeline and packet hydration, roster recovery, shared create and page retirement');
     await verifyRoles();
     console.log('Passed: phone, desktop, stale mark, reload, lost acknowledgement, typed raw reads', { reads, commits });
 } finally {

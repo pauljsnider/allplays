@@ -15,7 +15,7 @@ import {
     getTelemetryRouteDaily,
     getTelemetryEventDaily,
     getTelemetrySessions
-} from './db.js?v=4433250';
+} from './db.js?v=4433251';
 import {
     db,
     collection,
@@ -30,8 +30,8 @@ import {
     updateDoc,
     serverTimestamp
 } from './firebase.js?v=4433200';
-import { renderHeader, renderFooter, escapeHtml } from './utils.js?v=443425';
-import { checkAuth } from './auth.js?v=4433254';
+import { renderHeader, renderFooter, escapeHtml } from './utils.js?v=443426';
+import { checkAuth } from './auth.js?v=4433255';
 import { DEFAULT_ADMIN_PAGE_SIZE, buildBoundedAdminDashboardScope, loadAdminCollectionPage, loadInitialAdminBootstrap } from './admin-bootstrap.js?v=3';
 import { loadTelemetryOnTabActivation, reloadTelemetryDashboard } from './admin-telemetry-lazy-load.js?v=1';
 import {

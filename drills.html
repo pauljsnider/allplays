@@ -601,10 +601,10 @@
             createPracticeSession, updatePracticeSession,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, getPracticeSession, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433250';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443425';
-        import { requireAuth } from './js/auth.js?v=4433254';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443401';
+        } from './js/db.js?v=4433251';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443426';
+        import { requireAuth } from './js/auth.js?v=4433255';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443402';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';
@@ -650,6 +650,7 @@
             voiceListening: false,
             durationManuallyEdited: false,
             homePacketBlocks: [],
+            homePacketDraft: null, // Existing packet, generated preview, and explicit edits are distinct.
             homePacketDragIndex: null,
             homePacketLibraryOpen: false,
             homePacketCompletions: [],
@@ -846,9 +847,10 @@
                 document.getElementById('main-content').classList.remove('hidden');
 
                 // Background hydration: attendance/favorites/session/context load independently.
-                const attendancePromise = initializeAttendance(capturePracticeScope()).catch((err) => {
+                const current = capturePracticeScope();
+                const attendancePromise = initializeAttendance(current).catch((err) => {
                     console.warn('Attendance initialization failed:', err);
-                    showToast('Could not load attendance yet', 'error');
+                    if (current()) showToast('Could not load attendance yet', 'error');
                 });
                 const lastPracticeSeedPromise = loadLastPracticeSeed().then((seed) => {
                     // New ad-hoc planning: default duration from previous practice when not manually edited.
@@ -879,7 +881,6 @@
                 }
 
                 startupInputs = Promise.all([attendancePromise, lastPracticeSeedPromise]);
-                const current = capturePracticeScope();
                 void ensureSessionHydrated().catch(() => {}).then(() => {
                     if (current()) return loadContextRail();
                 });
@@ -895,7 +896,7 @@
             }
         }
         let startupInputs, startup, creating, defaults, confirmed, pageUser;
-        let hydrated = false, practiceScope = 0;
+        let hydrated = false, practiceScope = 0, modeRequest = 0, packetRequest = 0;
         let pendingStatus = 0, generation = 0, saving = false, ready = false, retired = false;
         const notice = document.getElementById('attendance-status');
         const refresh = document.getElementById('attendance-refresh');
@@ -905,6 +906,11 @@
             generation++;
             practiceScope++;
             ready = false;
+            creating = null;
+            pendingStatus = 0;
+            resetSaveDraftButton();
+            document.getElementById('chat-input').disabled = false;
+            document.getElementById('chat-send-btn').disabled = false;
             if (!hydrated) startup = null;
         });
         window.addEventListener('pageshow', e => {
@@ -1086,7 +1092,7 @@
                         notes: state.lastPracticeSeed.notes || []
                     } : null
                 }
-            }, { classic: true, current });
+            }, { classic: true, current, reuseExisting: true });
             if (!current()) return;
             const created = await getPracticeSession(state.teamId, sessionId);
             if (!current()) return;
@@ -1096,9 +1102,10 @@
 
         function applySessionData(session) {
             state.sessionId = session.id;
-            if (!state.canvasBlocks.length) {
-                state.canvasBlocks = Array.isArray(session.blocks) ? session.blocks.slice().sort((a, b) => (a.order || 0) - (b.order || 0)) : [];
-            }
+            // Before the first read, the canvas contains only local additions.
+            const savedBlocks = Array.isArray(session.blocks) ? session.blocks.slice().sort((a, b) => (a.order || 0) - (b.order || 0)) : [];
+            if (savedBlocks.length) endDragBlock(); // A drag begun on the local canvas has stale indices.
+            state.canvasBlocks = [...savedBlocks, ...state.canvasBlocks];
             if (state.eventId && state.eventMeta?.date) {
                 // For schedule-linked sessions, keep date aligned with the source practice event.
                 document.getElementById('session-date').value = state.eventMeta.date;
@@ -1120,7 +1127,8 @@
             }
             state.aiChatHistory = [...(Array.isArray(session.aiChatHistory) ? session.aiChatHistory : []), ...state.aiChatHistory];
             state.gameIntelligence = session.aiContext?.gameIntelligence || state.gameIntelligence || null;
-            if (session.homePacketContent?.blocks && !state.homePacketBlocks.length) {
+            state.hasSavedHomePacket = session.homePacketContent != null;
+            if (Array.isArray(session.homePacketContent?.blocks)) {
                 state.homePacketBlocks = normalizeHomePacketBlocks(session.homePacketContent.blocks);
             }
             if (session.aiContext?.lastPractice) {
@@ -1137,13 +1145,20 @@
             renderAttendancePanel();
             renderLastPracticeNotes();
             renderChatHistory();
-            loadHomePacketCompletions().then(() => {
-                renderHomePacketEditor();
-            }).catch(() => {});
         }
 
         // ==================== MODE SWITCHING ====================
-        function setMode(mode) {
+        async function setMode(mode) {
+            const requested = ++modeRequest;
+            const current = capturePracticeScope();
+            if (mode === 'practice' && state.eventId && !hydrated) {
+                try {
+                    await ensureSessionHydrated();
+                } catch {
+                    return; // The load already reported the failure; leave the planner available.
+                }
+                if (!current() || modeRequest !== requested) return;
+            }
             state.currentMode = mode;
             ['planning', 'practice', 'library'].forEach(m => {
                 const el = document.getElementById(`view-${m}`);
@@ -1158,7 +1173,7 @@
             });
             if (mode === 'practice') {
                 initPracticeMode();
-                markPracticeStatus('active').catch(err => {
+                await markPracticeStatus('active').catch(err => {
                     console.warn('Failed to set practice active:', err);
                 });
             }
@@ -2631,6 +2646,7 @@ ${JSON.stringify({
             event.preventDefault();
             event.stopPropagation();
             event.currentTarget.classList.remove('drag-over');
+            if (draggedBlockIndex === null) return;
             const sourceIndexRaw = event.dataTransfer.getData('text/plain');
             const sourceIndex = sourceIndexRaw !== '' ? parseInt(sourceIndexRaw, 10) : draggedBlockIndex;
             if (Number.isNaN(sourceIndex) || sourceIndex === null || sourceIndex === structureIndex) return;
@@ -2909,6 +2925,7 @@ ${JSON.stringify({
         async function dropBlock(event, targetIndex) {
             event.preventDefault();
             document.querySelectorAll('.timeline-drop-zone.active').forEach(z => z.classList.remove('active'));
+            if (draggedBlockIndex === null) return;
             const sourceIndexRaw = event.dataTransfer.getData('text/plain');
             const sourceIndex = sourceIndexRaw ? parseInt(sourceIndexRaw, 10) : draggedBlockIndex;
             if (Number.isNaN(sourceIndex) || sourceIndex === null || sourceIndex === targetIndex) return;
@@ -3285,48 +3302,52 @@ ${text}
             return false;
         }
 
+        function resetSaveDraftButton() {
+            const saveBtn = document.getElementById('btn-save-session');
+            if (saveBtn) {
+                saveBtn.disabled = false;
+                saveBtn.textContent = 'Save Draft';
+            }
+        }
+
         async function saveSession() {
             if (!requireFullPlanningAccess('Saving practice plans')) return;
-            if (state.canvasBlocks.length === 0) { showToast('Add drills to canvas first', 'error'); return; }
+            const current = capturePracticeScope();
+            if (!current()) return;
             const saveBtn = document.getElementById('btn-save-session');
             if (saveBtn) {
                 saveBtn.disabled = true;
                 saveBtn.textContent = 'Saving...';
             }
-            const data = {
-                date: new Date(document.getElementById('session-date').value),
-                duration: parseInt(document.getElementById('session-duration').value) || 60,
-                blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })),
-                eventId: state.eventId || null,
-                eventType: state.eventId ? 'practice' : null,
-                sourcePage: state.sourcePage || 'drills',
-                status: 'draft'
-            };
-            if (state.homePacketBlocks.length > 0) {
-                data.homePacketGenerated = true;
-                data.homePacketReminderDueAt = data.date;
-                data.homePacketContent = {
-                    blocks: normalizeHomePacketBlocks(state.homePacketBlocks),
-                    totalMinutes: state.homePacketBlocks.reduce((sum, b) => sum + (parseInt(b.duration, 10) || 0), 0),
-                    updatedAt: new Date()
-                };
-            }
             try {
                 await ensureSessionHydrated();
-                const current = capturePracticeScope();
                 if (creating) await creating;
                 if (!current()) return;
-                data.duration = parseInt(document.getElementById('session-duration').value, 10) || 60;
-                if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
-                else await createClassicSession({ ...data, attendancePlayers: getCheckedInCount() });
-                showToast('Session saved');
-            } catch (err) {
-                showToast('Failed to save: ' + err.message, 'error');
-            } finally {
-                if (saveBtn) {
-                    saveBtn.disabled = false;
-                    saveBtn.textContent = 'Save Draft';
+                if (!state.canvasBlocks.length) {
+                    showToast('Add drills to canvas first', 'error');
+                    return;
                 }
+                const data = {
+                    date: new Date(document.getElementById('session-date').value),
+                    duration: parseInt(document.getElementById('session-duration').value, 10) || 60,
+                    blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })),
+                    eventId: state.eventId || null,
+                    eventType: state.eventId ? 'practice' : null,
+                    sourcePage: state.sourcePage || 'drills',
+                    status: 'draft'
+                };
+                const packetDraft = state.homePacketDraft;
+                if (packetDraft && state.homePacketBlocks.length) Object.assign(data, buildHomePacketPayload());
+                if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
+                else await createClassicSession(data, current);
+                if (current()) {
+                    if (data.homePacketContent) confirmHomePacketSave(packetDraft);
+                    showToast('Session saved');
+                }
+            } catch (err) {
+                if (current()) showToast('Failed to save: ' + err.message, 'error');
+            } finally {
+                if (current()) resetSaveDraftButton();
             }
         }
 
@@ -3355,10 +3376,9 @@ ${text}
         }
 
         // ==================== AI CHAT ====================
-        async function ensurePracticeSessionExists(status = 'draft') {
+        async function ensurePracticeSessionExists(status, current) {
             if (!requireFullPlanningAccess('Saving practice plans')) return null;
             await ensureSessionHydrated();
-            const current = capturePracticeScope();
             if (creating) await creating;
             if (!current()) throw new Error('Practice unavailable');
             if (state.sessionId) return state.sessionId;
@@ -3371,50 +3391,58 @@ ${text}
                 sourcePage: state.sourcePage || 'drills',
                 status
             };
-            await createClassicSession(seed);
+            await createClassicSession(seed, current);
             return state.sessionId;
         }
 
-        async function createClassicSession(data) {
+        function createClassicSession(data, current) {
+            if (!current()) throw new Error('Practice unavailable');
+            if (creating) return creating;
+            if (state.eventId || state.sessionId) throw new Error('Practice already linked');
             ready = false;
             renderAttendancePanel();
-            if (!defaults) await initializeAttendance();
-            const seed = { ...data, attendance: defaults };
-            creating = state.eventId
-                ? upsertPracticeSessionForEvent(state.teamId, state.eventId, seed, { classic: true })
-                : createPracticeSession(state.teamId, seed);
-            try {
-                state.sessionId = await creating;
+            const attempt = Promise.resolve().then(async () => {
+                if (!current()) throw new Error('Practice unavailable');
+                if (!defaults) await initializeAttendance(current);
+                if (!current() || !defaults) throw new Error('Practice unavailable');
+                const sessionId = await createPracticeSession(state.teamId, { ...data, attendance: defaults });
+                if (!current()) return;
+                state.sessionId = sessionId;
                 void refreshAttendance();
-            } catch (error) {
-                showAttendanceError('Could not create practice. Try saving the practice again.');
+            }).catch(error => {
+                if (current()) showAttendanceError('Could not create practice. Try saving the practice again.');
                 throw error;
-            } finally {
-                creating = null;
-            }
+            }).finally(() => {
+                if (creating === attempt) creating = null;
+            });
+            creating = attempt;
+            return attempt;
         }
 
-        async function markPracticeStatus(status) {
-            if (state.accessLevel !== 'full') return;
-            const user = auth.currentUser;
+        async function markPracticeStatus(status, current = capturePracticeScope()) {
+            if (state.accessLevel !== 'full' || !current()) return;
             pendingStatus++;
             renderAttendancePanel();
             try {
-                const sessionId = await ensurePracticeSessionExists(status);
-                if (!sessionId || retired || user !== auth.currentUser) return;
+                const sessionId = await ensurePracticeSessionExists(status, current);
+                if (!sessionId || !current()) return;
                 await updatePracticeSession(state.teamId, sessionId, {
                     status,
                     blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i }))
                 });
             } finally {
-                pendingStatus--;
-                if (!retired && user === auth.currentUser) renderAttendancePanel();
+                if (current()) {
+                    pendingStatus--;
+                    renderAttendancePanel();
+                }
             }
         }
 
         async function completePractice() {
+            const current = capturePracticeScope();
             try {
-                await markPracticeStatus('completed');
+                await markPracticeStatus('completed', current);
+                if (!current()) return;
                 state.practiceRunning = false;
                 if (state.practiceTimer) clearInterval(state.practiceTimer);
                 stopActiveVoiceRecognition();
@@ -3423,7 +3451,7 @@ ${text}
                 showToast('Practice marked completed');
             } catch (err) {
                 console.warn('Failed to complete practice:', err);
-                showToast('Failed to mark completed', 'error');
+                if (current()) showToast('Failed to mark completed', 'error');
             }
         }
 
@@ -3748,6 +3776,7 @@ ${text}
         }
 
         async function sendChat() {
+            const current = capturePracticeScope();
             const input = document.getElementById('chat-input');
             const text = input.value.trim();
             if (!text) return;
@@ -3793,6 +3822,7 @@ ${text}
                     aiText = await generateAiAnswer(text, attendanceSummary);
                 }
             } catch (err) {
+                if (!current()) return;
                 const aiErrorSummary = formatAiErrorSummary(err);
                 if (effectiveIntent === 'plan') {
                     console.warn('Gemini planning failed, using fallback:', aiErrorSummary, err);
@@ -3811,11 +3841,14 @@ ${text}
                     showToast(`AI unavailable (${aiErrorSummary})`, 'error');
                 }
             } finally {
-                input.disabled = false;
-                sendBtn.disabled = false;
-                input.focus();
+                if (current()) {
+                    input.disabled = false;
+                    sendBtn.disabled = false;
+                    input.focus();
+                }
             }
 
+            if (!current()) return;
             const lastBubble = container.querySelector('.chat-bubble-ai:last-child');
             if (lastBubble) {
                 lastBubble.innerHTML = `
@@ -3830,11 +3863,11 @@ ${text}
             scrollChatToBottom();
 
             try {
-                await persistAiTurn(text, aiText, attendanceSummary, aiProposal);
-                renderChatHistory();
+                await persistAiTurn(text, aiText, attendanceSummary, aiProposal, current);
+                if (current()) renderChatHistory();
             } catch (err) {
                 console.warn('Failed to persist AI turn:', err);
-                showToast('Chat updated but history did not save', 'error');
+                if (current()) showToast('Chat updated but history did not save', 'error');
             }
         }
 
@@ -4422,7 +4455,8 @@ ${userPrompt}
             return blocks;
         }
 
-        async function persistAiTurn(userText, assistantText, attendanceSummary, aiProposal = null) {
+        async function persistAiTurn(userText, assistantText, attendanceSummary, aiProposal = null, current = capturePracticeScope()) {
+            if (!current()) return;
             const turnIdBase = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
             const userTurn = {
                 turnId: `${turnIdBase}_u`,
@@ -4453,7 +4487,6 @@ ${userPrompt}
             };
             state.aiChatHistory = [...(state.aiChatHistory || []), userTurn, assistantTurn];
             await ensureSessionHydrated();
-            const current = capturePracticeScope();
             if (creating) await creating;
             if (!current()) throw new Error('Practice unavailable');
             if (!state.sessionId) {
@@ -4470,7 +4503,7 @@ ${userPrompt}
                     const { sessionId, date, duration, notes } = state.lastPracticeSeed;
                     seed.aiContext = { lastPractice: { sessionId, date, duration, notes } };
                 }
-                await createClassicSession(seed);
+                await createClassicSession(seed, current);
             }
             if (!current()) return;
             await updatePracticeSession(state.teamId, state.sessionId, {
@@ -4553,50 +4586,66 @@ ${userPrompt}
                 input.addEventListener('change', (e) => {
                     const idx = parseInt(e.target.dataset.homeDur, 10);
                     if (!Number.isInteger(idx) || !state.homePacketBlocks[idx]) return;
+                    state.homePacketDraft = { kind: 'edited' };
                     state.homePacketBlocks[idx].duration = Math.max(1, parseInt(e.target.value, 10) || 1);
                     renderHomePacketEditor();
                 });
             });
         }
 
-        async function loadHomePacketCompletions() {
-            if (!state.sessionId) {
-                state.homePacketCompletions = [];
-                return;
-            }
+        async function loadHomePacketCompletions(current) {
+            const { teamId, sessionId } = state;
+            if (!current() || !sessionId) return;
             try {
-                state.homePacketCompletions = await getPracticePacketCompletions(state.teamId, state.sessionId);
+                const completions = await getPracticePacketCompletions(teamId, sessionId);
+                if (current() && state.sessionId === sessionId) state.homePacketCompletions = completions;
             } catch (err) {
-                console.warn('Failed loading packet completions:', err);
-                state.homePacketCompletions = [];
+                if (current() && state.sessionId === sessionId) {
+                    console.warn('Failed loading packet completions:', err);
+                    state.homePacketCompletions = [];
+                }
             }
         }
 
-        function generateHomePacket() {
+        async function generateHomePacket() {
             if (!requireFullPlanningAccess('Home packets')) return;
+            const request = ++packetRequest;
+            const inScope = capturePracticeScope();
+            const current = () => inScope() && request === packetRequest;
+            if (state.eventId && !hydrated) {
+                try {
+                    await ensureSessionHydrated();
+                } catch {
+                    return; // Never build an editable placeholder over an unread saved packet.
+                }
+            }
+            if (!current()) return;
             if (state.canvasBlocks.length === 0 && state.homePacketBlocks.length === 0) {
                 showToast('Add drills first', 'error');
                 return;
             }
             if (!state.homePacketBlocks.length) {
                 state.homePacketBlocks = seedHomePacketFromTimeline();
+                // Retain draft saving of a new generated packet, but not over a stored empty packet.
+                if (state.homePacketDraft?.kind !== 'edited' && !state.hasSavedHomePacket) state.homePacketDraft = { kind: 'preview' };
             }
-            loadHomePacketCompletions().then(() => {
-                renderHomePacketEditor();
-            }).catch(() => {
-                renderHomePacketEditor();
+            renderHomePacketEditor();
+            void loadHomePacketCompletions(current).then(() => {
+                if (current()) renderHomePacketEditor();
             });
             state.homePacketLibraryOpen = false;
             renderHomePacketLibraryPicker([]);
             document.getElementById('home-packet-modal').classList.remove('hidden');
         }
         function closeHomePacket() {
+            packetRequest++;
             document.getElementById('home-packet-modal').classList.add('hidden');
             state.homePacketLibraryOpen = false;
             renderHomePacketLibraryPicker([]);
         }
 
         function resetHomePacketFromTimeline() {
+            state.homePacketDraft = { kind: 'edited' };
             state.homePacketBlocks = seedHomePacketFromTimeline();
             renderHomePacketEditor();
             showToast('Home packet reset from timeline');
@@ -4668,6 +4717,7 @@ ${userPrompt}
                 showToast('Drill not available yet', 'error');
                 return;
             }
+            state.homePacketDraft = { kind: 'edited' };
             state.homePacketBlocks.push({
                 drillId: drill.id,
                 drillTitle: drill.title || 'Home Drill',
@@ -4692,6 +4742,7 @@ ${userPrompt}
             event.preventDefault();
             const sourceIndex = state.homePacketDragIndex;
             if (sourceIndex === null || sourceIndex === targetIndex) return;
+            state.homePacketDraft = { kind: 'edited' };
             const moved = state.homePacketBlocks.splice(sourceIndex, 1)[0];
             state.homePacketBlocks.splice(targetIndex, 0, moved);
             state.homePacketDragIndex = null;
@@ -4699,32 +4750,42 @@ ${userPrompt}
         }
 
         function removeHomePacketBlock(index) {
+            state.homePacketDraft = { kind: 'edited' };
             state.homePacketBlocks.splice(index, 1);
             renderHomePacketEditor();
         }
 
-        async function saveHomePacket() {
-            if (!requireFullPlanningAccess('Saving home packets')) return;
-            if (!state.homePacketBlocks.length) {
-                showToast('Add at least one home drill', 'error');
-                return;
-            }
-            const normalizedBlocks = normalizeHomePacketBlocks(state.homePacketBlocks);
-            const homePacketReminderDueAt = new Date(document.getElementById('session-date').value);
-            const payload = {
+        function buildHomePacketPayload() {
+            const blocks = normalizeHomePacketBlocks(state.homePacketBlocks);
+            return {
                 homePacketGenerated: true,
-                homePacketReminderDueAt,
+                homePacketReminderDueAt: new Date(document.getElementById('session-date').value),
                 homePacketContent: {
-                    blocks: normalizedBlocks,
-                    totalMinutes: normalizedBlocks.reduce((sum, b) => sum + (parseInt(b.duration, 10) || 0), 0),
+                    blocks,
+                    totalMinutes: blocks.reduce((sum, b) => sum + b.duration, 0),
                     updatedAt: new Date()
                 }
             };
+        }
+
+        function confirmHomePacketSave(draft) {
+            state.hasSavedHomePacket = true;
+            if (state.homePacketDraft === draft) state.homePacketDraft = null;
+        }
+
+        async function saveHomePacket() {
+            if (!requireFullPlanningAccess('Saving home packets')) return;
+            const current = capturePracticeScope();
             try {
                 await ensureSessionHydrated();
-                const current = capturePracticeScope();
                 if (creating) await creating;
                 if (!current()) return;
+                if (!state.homePacketBlocks.length) {
+                    showToast('Add at least one home drill', 'error');
+                    return;
+                }
+                const packetDraft = state.homePacketDraft;
+                const payload = buildHomePacketPayload();
                 if (!state.sessionId) {
                     const seed = {
                         date: new Date(document.getElementById('session-date').value),
@@ -4736,17 +4797,17 @@ ${userPrompt}
                         status: 'draft',
                         ...payload
                     };
-                    await createClassicSession(seed);
+                    await createClassicSession(seed, current);
                 } else {
                     await updatePracticeSession(state.teamId, state.sessionId, payload);
                 }
-                state.homePacketBlocks = normalizedBlocks;
-                await loadHomePacketCompletions();
+                if (!current()) return;
+                confirmHomePacketSave(packetDraft);
                 showToast('Home packet saved');
                 closeHomePacket();
             } catch (err) {
                 console.warn('Failed to save home packet:', err);
-                showToast('Failed to save home packet', 'error');
+                if (current()) showToast('Failed to save home packet', 'error');
             }
         }
 
@@ -4827,7 +4888,7 @@ ${userPrompt}
             list.setAttribute('aria-busy', 'true');
             renderAttendancePanel();
             try {
-                if (!defaults && (!sessionId || !state.attendance)) await initializeAttendance(current);
+                if (!defaults && sessionId && !state.attendance) await initializeAttendance(current);
                 if (!current()) return;
                 if (!sessionId) {
                     if (eventId) throw new Error('Practice unavailable');

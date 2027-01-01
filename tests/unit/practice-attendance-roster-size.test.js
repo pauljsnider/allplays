@@ -122,3 +122,14 @@ it('does not dispatch the upsert if its page retired during the lookup', async (
         .rejects.toThrow('Practice unavailable');
     expect(addDoc).not.toHaveBeenCalled();
 });
+
+it('reopens a match found during Classic creation without writing any seed fields', async () => {
+    updateDoc.mockClear();
+    const { getDocs, addDoc } = await import('../../js/firebase.js?v=4433200');
+    const { upsertPracticeSessionForEvent } = await import('../../js/db.js');
+    getDocs.mockResolvedValue({ empty: false, docs: [{ id: 'real ', data: () => ({ id: 'other' }) }] });
+    await expect(upsertPracticeSessionForEvent('team', 'event', { blocks: [], duration: 60 },
+        { classic: true, reuseExisting: true })).resolves.toBe('real ');
+    expect(updateDoc).not.toHaveBeenCalled();
+    expect(addDoc).not.toHaveBeenCalled();
+});

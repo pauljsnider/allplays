@@ -1,4 +1,4 @@
-import { classicStatFields, normalizeStatKey } from './game-report-stats.js?v=19';
+import { classicStatFields, normalizeStatKey } from './game-report-stats.js?v=20';
 import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=5';
 
 const DEFAULT_POST_GAME_STAT_FIELDS = [

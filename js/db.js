@@ -851,7 +851,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443425'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443426'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -10045,10 +10045,12 @@ export async function updatePracticeSession(teamId, sessionId, data) {
 /**
  * Create or update a practice session linked to a schedule event
  */
-export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, current } = {}) {
+export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, current, reuseExisting = false } = {}) {
     const existing = await getPracticeSessionByEvent(teamId, eventId, { classic });
     if (current && !current()) throw new Error('Practice unavailable');
     if (existing) {
+        // Hydration must not write creation defaults over a match found by the second lookup.
+        if (reuseExisting) return existing.id;
         if (classic) {
             data = { ...data };
             delete data.attendance;
