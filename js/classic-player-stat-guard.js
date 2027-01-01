@@ -1,4 +1,4 @@
-import { buildPlayerStatPolicy, canUsePlayerStatRoute, checkPlayerStatFreshness } from './player-stat-visibility.js?v=1';
+import { buildPlayerStatPolicy, canUsePlayerStatRoute, checkPlayerStatFreshness } from './player-stat-visibility.js?v=3';
 import { normalizeStatTrackerConfig, getPrivatePlayerStatIds, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=11';
 import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { getTeamScorePair } from './season-record.js';
