@@ -1,3 +1,5 @@
+const { isPracticeAnchorId } = require('./parent-practice-time-page.cjs');
+
 function compactString(value) {
   return value == null ? '' : String(value).trim();
 }
@@ -8,8 +10,29 @@ function uniqueStrings(values = []) {
     .filter(Boolean))];
 }
 
-function isTargetParentLink(link = {}, teamId, playerId) {
-  return compactString(link.teamId) === teamId && compactString(link.playerId) === playerId;
+function isExactLinkId(value) {
+  return isPracticeAnchorId(value) && value.trim() === value && !/[:\p{Cc}]/u.test(value);
+}
+
+function exactLinkedPlayerId(link, teamId) {
+  if (link?.teamId !== teamId || !Object.hasOwn(link, 'teamId') || !isExactLinkId(teamId)) return null;
+  const field = Object.hasOwn(link, 'playerId') ? 'playerId' : 'childId';
+  return Object.hasOwn(link, field) && isExactLinkId(link[field]) ? link[field] : null;
+}
+
+function isTargetParentLink(link, teamId, playerId) {
+  if (compactString(link?.teamId) === teamId && compactString(link?.playerId) === playerId) return true;
+  return exactLinkedPlayerId(link, teamId) === playerId;
+}
+
+function keepStoredTeamGrants(values, belongsToTeam, eligible) {
+  const seen = new Set();
+  return (Array.isArray(values) ? values : []).filter(value => {
+    if (!belongsToTeam(value)) return true;
+    if (!eligible.has(value) || seen.has(value)) return false;
+    seen.add(value);
+    return true;
+  });
 }
 
 function buildRevokedParentAccess(userData = {}, target = {}) {
@@ -21,15 +44,24 @@ function buildRevokedParentAccess(userData = {}, target = {}) {
 
   const parentOf = (Array.isArray(userData.parentOf) ? userData.parentOf : [])
     .filter((link) => !isTargetParentLink(link, teamId, playerId));
-  const parentTeamIds = uniqueStrings(parentOf.map((link) => link?.teamId));
-  const parentPlayerKeys = uniqueStrings(parentOf.map((link) => (
-    link?.teamId && link?.playerId ? `${link.teamId}::${link.playerId}` : ''
-  )));
+  // Removal only subtracts grants. Unrelated teams may still rely on
+  // stored indexes even when their link rows do not describe those grants.
+  const prefix = teamId + '::';
+  const retainedKeys = new Set();
+  for (const link of parentOf) {
+    const id = exactLinkedPlayerId(link, teamId);
+    if (id !== null && id !== playerId) retainedKeys.add(prefix + id);
+  }
+  const parentTeamIds = keepStoredTeamGrants(userData.parentTeamIds,
+    value => value === teamId, new Set(retainedKeys.size ? [teamId] : []));
+  const parentPlayerKeys = keepStoredTeamGrants(userData.parentPlayerKeys,
+    value => typeof value === 'string' && value.startsWith(prefix), retainedKeys);
   const roles = uniqueStrings(userData.roles)
     .filter((role) => role !== 'parent' || parentOf.length > 0);
 
   return {
-    parentOf,
+    // An absent link field preserves index-only access on unrelated teams; [] denies it.
+    ...(Object.hasOwn(userData, 'parentOf') ? { parentOf } : {}),
     parentTeamIds,
     parentPlayerKeys,
     roles
