@@ -5,7 +5,10 @@ import { buildFinishCompletionPlan } from '../../js/live-tracker-finish.js';
 import { buildTrackerEventDocument } from '../../apps/app/src/lib/statTrackingEvent.ts';
 import { standardFixtures } from '../../functions/test/standard-stat-fixtures.cjs';
 import { resolveStandardStatPolicy } from '../../functions/standard-stat-visibility.cjs';
-import { projectStandardEvent } from '../../functions/standard-stat-projector.cjs';
+import { projectStandardEvent, projectStandardReplay } from '../../functions/standard-stat-projector.cjs';
+import { isTrackedReplayScore } from '../../js/live-game-overlay-actions.js';
+import { getSportPeriodLabels } from '../../js/live-sport-config.js';
+import { resolveGameReplayPlaybackSource } from '../../js/game-replay-video.js';
 import { runStandardHistory, projectHistory } from '../../_migration/standard-stat-views.mjs';
 
 const projectId = 'demo-allplays', databaseId = '(default)', runId = 'local1';
@@ -27,10 +30,11 @@ function evidence(rows, configVersion = null, extra = {}) {
         sources: rows.map(r => ({ version: r.version, membership: 'current',
             bindings: r.raw.statKey ? [binding(r, r.raw.statKey, r.raw.playerId, r.raw.isOpponent ? 'opponent' : 'team')] : [] })) };
 }
-async function input(list, game = f.game) {
-    const policy = await resolveStandardStatPolicy({ ...f.scope, readDocument: p => f.snapshot(p, p === root ? game : f.config) });
+async function input(list, game = f.game, raw = f.config) {
+    const config = f.snapshot(f.configPath, raw);
+    const policy = await resolveStandardStatPolicy({ ...f.scope, readDocument: p => p === root ? f.snapshot(p, game) : config });
     const rows = [row('game', 'g1', game), ...list];
-    return { policy, rows, manifest: evidence(rows, policy.configVersion) };
+    return { policy, config: policy.configVersion ? { raw, version: version(config) } : undefined, rows, manifest: evidence(rows, policy.configVersion) };
 }
 it('T1: rejects target mistakes before discovery, including a claimed local endpoint', async () => {
     const db = new Firestore({ projectId, host: '127.0.0.1:18231', ssl: false });
@@ -98,9 +102,7 @@ it('T3–4: checks epochs, nested and lone aliases, private values, notes and pa
     for (const key of ['points', 'point', 'pt', 'pts', 'PTS', 'timeMs']) {
         for (const flat of [true, false]) {
             const totals = { [key]: 0 }, raw = { ...(flat ? totals : { stats: totals }), didNotPlay: false };
-            const args = await input([row('aggregatedStats', 'p1', raw)]);
-            args.policy = await resolveStandardStatPolicy({ ...f.scope, readDocument: p =>
-                f.snapshot(p, p === root ? f.game : { columns: ['pts', 'timeMs'] }) });
+            const args = await input([row('aggregatedStats', 'p1', raw)], f.game, { columns: ['pts', 'timeMs'] });
             args.manifest.sources[1].bindings.push(binding(args.rows[1], key));
             const { views, ambiguous } = projectHistory(args);
             expect(ambiguous).toBe(0);
@@ -167,17 +169,56 @@ it('T5: editable and generated copies require independent proof and oriented sco
         expect(projectHistory(args).patch).toEqual({ [key]: '1-2' });
     }
 });
+it('T6: matches configured replay scoring and period labels across 400 rows', async () => {
+    const config = { columns: ['BUCKETS', 'PTS'], scoringColumn: 'BUCKETS',
+        periods: ['First Half', { label: 'Second Half' }] };
+    for (const [kind, sourceKind, collection, timeField] of [
+        ['events', 'finalized', 'plays', 'timestamp'], ['liveEvents', 'live', 'live', 'createdAt']
+    ]) {
+        for (const statKey of ['buckets', 'pts']) {
+            const rows = Array.from({ length: 100 }, (_, offset) => row(kind, 'e' + offset, {
+                ...f.liveEvents[0], statKey, period: offset % 2 ? 'Q1' : 'First Half',
+                [timeField]: 100 + (kind === 'events' ? 99 - offset : offset),
+                videoTimestampCaptureActive: true, streamRelativeTimestampMs: offset
+            }));
+            const args = await input(rows, f.game, config);
+            const { views, ambiguous } = projectHistory(args);
+            expect(ambiguous).toBe(0);
+            const periods = getSportPeriodLabels({ game: f.game, config });
+            for (const { rowId, raw } of rows) {
+                const projected = views.get(collection + '/' + rowId);
+                expect(projected.period).toBe(periods.includes(raw.period) ? periods[0] : 'Q1');
+                const scoring = isTrackedReplayScore(raw, f.scope.teamId, config, { sourceKind });
+                expect(projected.streamRelativeTimestampMs).toBe(scoring ? raw.streamRelativeTimestampMs : undefined);
+                expect(projected.videoTimestampCaptureActive).toBe(scoring ? true : undefined);
+            }
+            // Replay fingerprints cover period and action order; compare with
+            // the shared projector fed the reader-derived context.
+            const replayRows = rows.map((r, i) => ({ raw: r.raw, context: {
+                ...scope, complete: true, kind, rowId: r.rowId, version: r.version,
+                membership: 'current', policy: args.policy, periods,
+                scoringKeys: isTrackedReplayScore(r.raw, f.scope.teamId, config, { sourceKind }) ? [statKey] : [],
+                bindings: new Map([['p1', new Map([[statKey, args.manifest.sources[i + 1].bindings[0]]])]])
+            } }));
+            expect(views.get('replay/' + sourceKind).actionRev).toBe(projectStandardReplay(replayRows,
+                { ...scope, sourceKind, complete: true, game: f.game }).actionRev);
+            expect(() => projectHistory({ ...args, config: { ...args.config, version: null } })).toThrow();
+        }
+    }
+});
+
 it('T6: preserves verified marks, live ties, clock and offsets; stale proof cannot rebind', async () => {
     const { buildVerifiedFinalizedReplayAlignment } = await import('../../scripts/verified-finalized-replay-alignment.mjs');
-    const raw = { ...f.liveEvents[0], gameTime: '2:05', period: 'Q1', videoTimestampCaptureActive: true,
+    const raw = { ...f.liveEvents[0], statKey: 'pts', gameTime: '2:05', period: 'Q1', videoTimestampCaptureActive: true,
         streamRelativeTimestampMs: 0, description: 'UNDO ' + secret };
     const timestamp = Date.parse('2025-02-01T00:00:00+04:30');
+    const videoId = '0123456789a', durationSec = 100;
+    const game = { ...f.game, replayVideo: { status: 'ready', provider: 'youtube', videoId } };
     const args = await input([row('events', 'e1', { ...raw, timestamp }),
-        ...['a', 'b'].map(k => row('liveEvents', k, { ...raw, createdAt: timestamp, gameClockMs: 4 }))]);
+        ...['a', 'b'].map(k => row('liveEvents', k, { ...raw, createdAt: timestamp, gameClockMs: 4 }))], game);
     const { views } = projectHistory(args);
     expect(views.get('live/a')).toMatchObject({ gameClockMs: 4, streamRelativeTimestampMs: 0, createdAt: timestamp });
     expect(views.get('replay/live').ids).toEqual(['b', 'a']);
-    const videoId = '0123456789a', durationSec = 100;
     const alignment = await buildVerifiedFinalizedReplayAlignment({ videoId, durationSec,
         events: [{ id: 'e1', ...views.get('plays/e1') }],
         marks: [{ id: 'e1', earliestSec: 1, latestSec: 2, verificationRef: secret }] });
@@ -382,6 +423,59 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                 await doc(target).delete();
             }
 
+            const { buildVerifiedFinalizedReplayAlignment } = await import('../../scripts/verified-finalized-replay-alignment.mjs');
+            const videoId = '0123456789a', replacementId = '0123456789b';
+            const mediaEvent = { type: 'clock_start', timestamp: 100, text: 'clock start' };
+            const alignment = await buildVerifiedFinalizedReplayAlignment({ videoId, durationSec: 100,
+                events: [{ id: 'media', ...mediaEvent }],
+                marks: [{ id: 'media', earliestSec: 1, latestSec: 2, verificationRef: secret }] });
+            const recording = { ...alignment.recording, recordingId: 'r1', sourceRevision: 'b'.repeat(64) };
+            const replay = {};
+            for (const [sourceKind, kind, raw] of [
+                ['finalized', 'events', mediaEvent],
+                ['live', 'liveEvents', { type: 'clock_start', createdAt: 100, description: 'clock start' }]
+            ]) {
+                await doc(root + '/' + kind + '/media').create(raw);
+                replay[sourceKind] = { recording, proof: { ...scope, ...recording, complete: true, sourceKind,
+                    alignment: { ...alignment, sourceKind } } };
+            }
+            const { FieldValue } = await import('firebase-admin/firestore');
+            const remove = FieldValue.delete();
+            const canonical = { status: 'ready', provider: 'youtube', videoId };
+            const legacyVideo = id => ({ status: 'ready', publicUrl: 'https://youtu.be/' + id });
+            const checkpointBefore = version(await doc(cp).get());
+            const archiveCount = (await db.collection(cp + '/archives').get()).size;
+            for (const [fields, selected] of [
+                [{ replayVideoFallbackDisabled: true }, null],
+                [{ replayVideoFallbackDisabled: remove, recordedVideo: legacyVideo(replacementId) }, replacementId],
+                [{ recordedVideo: remove }, null],
+                [{ replayVideo: canonical, replayStatus: 'unavailable' }, null],
+                [{ replayVideo: remove, replayStatus: remove, recordedVideo: legacyVideo(replacementId),
+                    videoReplay: legacyVideo(videoId) }, null],
+                [{ videoReplay: remove, recordedVideo: remove, replayVideo: canonical }, videoId],
+                [{ replayVideo: remove, recordedVideo: legacyVideo(videoId) }, videoId]
+            ]) {
+                await doc(root).update(fields);
+                await refresh({ replay });
+                expect(resolveGameReplayPlaybackSource(await read(root)).videoId ?? null).toBe(selected);
+                const matches = selected === videoId;
+                expect(await shadow()).toMatchObject({ code: matches ? 0 : 1, verified: matches ? 1 : 0 });
+                for (const kind of ['finalized', 'live']) {
+                    const staged = await read(dest + '/replay/' + kind);
+                    if (matches) expect(staged.alignment).toEqual(replay[kind].proof.alignment);
+                    else expect(staged).toBeUndefined();
+                }
+                if (!matches) {
+                    expect(version(await doc(cp).get())).toEqual(checkpointBefore);
+                    expect((await db.collection(cp + '/archives').get()).size).toBe(archiveCount);
+                }
+            }
+            await doc(root).update({ recordedVideo: remove });
+            await doc(root + '/events/media').delete();
+            await doc(root + '/liveEvents/media').delete();
+            await refresh();
+            expect((await shadow()).code).toBe(0);
+
             // Physical instances, not local IDs. A delayed response must
             // neither certify a changed set nor prune its replacement.
             const second = 'teams/t2/games/g1';
@@ -470,9 +564,31 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             const reset = { resetId: 'discard-1', first: 'Q1', uid: 'u1', stamp: precise, serve: null };
             await doc(root).update(discardProjection(await read(root), reset).fields);
             await doc(root + '/liveEvents/' + reset.resetId).create(discardMarker(reset));
+            await teamStats.delete();
             await refresh({ configVersion: version(await config.get()), resetEpoch: 'id:discard-1', opponentSource: 'removed' });
             expect(await shadow()).toMatchObject({ code: 0, verified: 2 });
             expect(await read(dest + '/live/discard-1')).toMatchObject({ type: 'reset', createdAt: 10345 });
+            // The team singleton must agree with the reset, unless the
+            // versioned manifest explicitly excludes it from the current set.
+            for (const [epoch, membership, code] of [
+                ['id:old', 'current', 1], [null, 'current', 1],
+                ['id:discard-1', 'current', 0], ['id:old', 'obsolete', 0]
+            ]) {
+                await teamStats.set({ stats: { pts: 2 },
+                    ...(epoch ? { liveStatsVersion: 1, liveStatsEpoch: epoch } : {}) });
+                await refresh({ configVersion: version(await config.get()), resetEpoch: 'id:discard-1', opponentSource: 'removed' });
+                if (membership === 'obsolete') {
+                    const observation = await read(manifest);
+                    observation.sources.find(s => s.version.path === teamStats.path).membership = membership;
+                    await doc(manifest).set(observation);
+                }
+                const prior = version(await doc(cp).get());
+                expect(await shadow()).toMatchObject({ code, verified: code ? 1 : 2 });
+                if (code) expect(version(await doc(cp).get())).toEqual(prior);
+            }
+            await teamStats.delete();
+            await refresh({ configVersion: version(await config.get()), resetEpoch: 'id:discard-1', opponentSource: 'removed' });
+            expect((await shadow()).code).toBe(0);
             const target = doc(dest + '/live/discard-1'), value = await read(target.path);
             await target.delete();
             await target.create(value);

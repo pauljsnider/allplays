@@ -4,6 +4,9 @@ import { Firestore, FieldPath } from 'firebase-admin/firestore';
 import { hash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { getLiveStatsEpoch, liveStatsMatchEpoch } from '../js/live-aggregate-stats.js';
+import { resolveGameReplayPlaybackSource } from '../js/game-replay-video.js';
+import { isTrackedReplayScore } from '../js/live-game-overlay-actions.js';
+import { getSportPeriodLabels } from '../js/live-sport-config.js';
 import { buildFinishEventDocumentId } from '../js/track-finish.js';
 import { getTeamScorePair } from '../functions/score-orientation-core.cjs';
 import { resolveStandardStatPolicy, classifyStandardStat } from '../functions/standard-stat-visibility.cjs';
@@ -30,13 +33,30 @@ function metrics(raw) {
 
 // The adapter supplies complete physical rows in reader order. Its protected
 // manifest has one versioned decision per source, including obsolete tails.
-export function projectHistory({ rows, manifest: m, policy }) {
+export function projectHistory({ rows, manifest: m, policy, config }) {
     const { teamId, gameId, instanceId, resetEpoch, generation, finish } = m;
     const game = rows[0].raw, scope = { teamId, gameId, instanceId, resetEpoch, complete: true };
     check(m.complete === true && [teamId, gameId, instanceId, generation].every(id) &&
         teamId === policy.teamId && gameId === policy.gameId && policy.status !== 'unavailable' &&
         same(m.configVersion, policy.configVersion ?? null) && same(rows[0].version, policy.gameVersion) &&
         resetEpoch === getLiveStatsEpoch(game) && (!Object.hasOwn(game, 'instanceId') || game.instanceId === instanceId));
+    check(policy.status === 'configured' ? record(config?.raw) && same(config.version, policy.configVersion) : !config);
+    const trackerConfig = config?.raw;
+    const label = v => typeof v === 'string' && v.trim().length > 0;
+    const periodList = v => v == null || (Array.isArray(v) &&
+        v.every(p => label(p) || (record(p) && label(p.label))));
+    check((trackerConfig?.scoringColumn == null || typeof trackerConfig.scoringColumn === 'string') &&
+        periodList(trackerConfig?.periods) && periodList(game.periods));
+    const periods = getSportPeriodLabels({ game, config: trackerConfig });
+    const playback = m.replay || game.replayAlignment ? resolveGameReplayPlaybackSource(game) : null;
+    for (const sourceKind of ['finalized', 'live']) {
+        const media = m.replay?.[sourceKind];
+        if (game.replayAlignment?.sourceKind === sourceKind) {
+            check(media && same(media.proof?.alignment, game.replayAlignment));
+        }
+        if (media) check(playback.state === 'playable' && playback.provider === 'youtube' &&
+            playback.videoId === media.recording?.videoId);
+    }
     const proof = new Map(m.sources.map(s => [s.version.path, s]));
     check(rows.length === proof.size && proof.size === m.sources.length);
     const views = new Map(), patch = {}, privateStats = new Map(), events = { finalized: [], live: [] };
@@ -66,7 +86,7 @@ export function projectHistory({ rows, manifest: m, policy }) {
             skipped++;
             return false;
         }
-        if (['aggregatedStats', 'privatePlayerStats', 'trackerStaff'].includes(kind)) check(liveStatsMatchEpoch(raw, game));
+        if (['aggregatedStats', 'privatePlayerStats', 'teamStats', 'trackerStaff'].includes(kind)) check(liveStatsMatchEpoch(raw, game));
         if (kind === 'privatePlayerStats' || kind === 'teamStats') {
             const values = metrics(raw);
             check(values.every(([, v]) => Number.isFinite(v)));
@@ -84,7 +104,7 @@ export function projectHistory({ rows, manifest: m, policy }) {
     for (const { raw, version, kind, rowId } of current) {
         const s = proof.get(version.path), bindings = new Map();
         const context = { ...scope, policy, kind, rowId, version, membership: 'current', bindings,
-            roster: new Set(m.roster || []), producer: s.producer };
+            roster: new Set(m.roster || []), producer: s.producer, periods, scoringKeys: [] };
         function inspect(playerId, side, entries) {
             const map = new Map(), seen = new Map();
             bindings.set(playerId, map);
@@ -103,7 +123,14 @@ export function projectHistory({ rows, manifest: m, policy }) {
                 const source = { ...b, privatePlayerStats: companion };
                 const result = classifyStandardStat(policy, source, key);
                 if (result.decision === 'unknown' || (result.key && seen.has(result.key) && seen.get(result.key) !== value)) issue();
-                if (result.key) seen.set(result.key, value);
+                if (result.key) {
+                    seen.set(result.key, value);
+                    // Reader scoring uses the physical key, while the projector
+                    // checks the approved canonical key. Do not promote aliases
+                    // the reader treats as non-scoring.
+                    if (raw.type === 'stat' && isTrackedReplayScore(raw, teamId, trackerConfig,
+                        { sourceKind: kind === 'liveEvents' ? 'live' : 'finalized' })) context.scoringKeys.push(result.key);
+                }
                 map.set(key, source);
             }
         }
@@ -168,11 +195,6 @@ export function projectHistory({ rows, manifest: m, policy }) {
     }
     for (const [sourceKind, list] of Object.entries(events)) {
         const media = m.replay?.[sourceKind];
-        if (game.replayAlignment?.sourceKind === sourceKind) {
-            check(game.replayVideo && media && same(media.proof?.alignment, game.replayAlignment));
-        }
-        if (media && game.replayVideo) check(game.replayVideo.status === 'ready' &&
-            media.recording.videoId === game.replayVideo.videoId);
         const context = { ...media?.recording, ...scope, game, sourceKind };
         const { events: actions, actionRev, alignment } = projectStandardReplay(list, context, media?.proof);
         const capped = sourceKind === 'finalized' && rows.filter(r => r.kind === 'events').length >= 200;
@@ -264,11 +286,12 @@ async function scan(tx, options, phase, previous) {
         const manifest = data(input), head = data(await get(ref('trackerView/current')));
         check(!head && (!old || (old.runId === runId && old.projectId === projectId &&
             old.databaseId === databaseId && old.teamId === teamId && old.gameId === gameId)));
+        let config;
         const policy = await resolveStandardStatPolicy({ teamId, gameId, readDocument: async path => {
             if (path === root) return game;
-            const config = await get(db.doc(path));
-            data(config);
-            return config;
+            const snapshot = await get(db.doc(path));
+            if (snapshot.exists) config = { raw: data(snapshot), version: version(snapshot) };
+            return snapshot;
         } });
         const cleaned = old?.phase === 'scrubbed' && game.updateTime.isEqual(checkpoint.updateTime)
             && same(manifest?.sources?.find(s => s.version.path === root)?.version, old.original);
@@ -310,14 +333,9 @@ async function scan(tx, options, phase, previous) {
         }
         const revision = digest([original, policy.configVersion, rows.map(r => r.version), input.exists && version(input)]);
         observed.push(revision);
-        if (phase === 'copy') {
-            if (old?.revision === revision) check(!missing.length);
-            writes.push(...missing);
-            result.copied += missing.length;
-        }
         let plan;
         try {
-            plan = projectHistory({ rows, manifest, policy });
+            plan = projectHistory({ rows, manifest, policy, config });
         } catch {
             result.ambiguous++;
             result.blocked++;
@@ -328,6 +346,11 @@ async function scan(tx, options, phase, previous) {
         result.skipped += skipped;
         if (ambiguous) result.blocked++;
         if (phase === 'inventory' || ambiguous) continue;
+        if (phase === 'copy') {
+            if (old?.revision === revision) check(!missing.length);
+            writes.push(...missing);
+            result.copied += missing.length;
+        }
         const actual = new Map(), targets = [];
         for (const kind of ['plays', 'live', 'totals', 'opponents', 'replay']) {
             for (const d of await list(db.collection(dest + kind))) {
