@@ -10169,7 +10169,11 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
         return failure;
       });
       const p = await load([...rows, event(), event('b'), event(), event('c'), event('staff-team-t'), event('x'), event(' a')]);
-      expect(read.mock.calls.flat()).toEqual(['users/u', key, path + 'u__b', path + 'u__c']);
+      const expectedReads = ['users/u', key, path + 'u__b', path + 'u__c'];
+      if (route === 'sdk' && failure instanceof Error && (failure === offline || failure.message === 'timeout')) {
+        expectedReads.push(path + 'u__c');
+      }
+      expect(read.mock.calls.flat()).toEqual(expectedReads);
       expect(p.children).toEqual(['a', 'b', 'c'].map(id => ({ id, name: id })));
       expect(p.completions).toEqual([{ ...done, id: 'u__a', parentName: null, childName: null }]);
       expect(p.unavailableChildIds).toEqual(['c']);
@@ -10336,6 +10340,25 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
         expect(write).toHaveBeenCalledTimes(count + 1);
       }
     }
+  });
+
+  if (route === 'sdk') it('recovers only the failed native completion read over REST', async () => {
+    docs.set(key, done);
+    read.mockResolvedValueOnce(grant).mockRejectedValueOnce({ code: 'unavailable' });
+    const packet = await load([event(), event('b')]);
+    expect(packet).toMatchObject({ completions: [done], unavailableChildIds: [] });
+    expect(packetIO.get.mock.calls.map(([ref]) => ref)).toEqual(['users/u', key, path + 'u__b']);
+    expect(request.mock.calls.map(([url, options]) => [url.split('/documents/')[1], options.method])).toEqual([[key, 'GET']]);
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  if (route === 'sdk') it('does not retry refused completion reads or web reads over REST', async () => {
+    read.mockResolvedValueOnce(grant).mockRejectedValueOnce({ code: 'permission-denied', message: 'offline' });
+    expect((await load()).unavailableChildIds).toEqual(['a']);
+    capacitorCoreMock.isNativePlatform.mockReturnValue(false);
+    read.mockResolvedValueOnce(grant).mockRejectedValueOnce(offline);
+    expect((await load()).unavailableChildIds).toEqual(['a']);
+    expect(request).not.toHaveBeenCalled();
   });
 
   if (route === 'sdk') it('selects fallback only for packaged profile transport failures', async () => {

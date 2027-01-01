@@ -9961,6 +9961,10 @@ function packetRefused(error: unknown) {
   return /(^|\/)(permission-denied|unauthenticated|invalid-argument)$/i.test(String((error as { code?: unknown })?.code));
 }
 
+function canRetryPacketRead(api: typeof sdkPackets, error: unknown) {
+  return api === sdkPackets && isNativeRuntime() && !packetRefused(error) && isRetryableReadTransportError(error);
+}
+
 async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeof sdkPackets) {
   assertPacketSession(s);
   let api = fixedRoute ?? (s.sdk ? sdkPackets : nativePackets);
@@ -9969,7 +9973,7 @@ async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeo
     profile = await api.profile(s);
   } catch (error) {
     assertPacketSession(s);
-    if (fixedRoute || api !== sdkPackets || !isNativeRuntime() || packetRefused(error) || !isRetryableReadTransportError(error)) throw error;
+    if (fixedRoute || !canRetryPacketRead(api, error)) throw error;
     api = nativePackets;
     profile = await api.profile(s);
   } finally {
@@ -10368,7 +10372,12 @@ export async function loadScopedParentPracticePacket(
       const startedPending = unsettled();
       assertPacketSession(s);
       try {
-        const status = packetStatus(await api.read(s, target));
+        const row = await api.read(s, target).catch(error => {
+          assertPacketSession(s);
+          if (!canRetryPacketRead(api, error)) throw error;
+          return nativePackets.read(s, target);
+        });
+        const status = packetStatus(row);
         if (!status && (startedPending || unsettled())) throw Error('Unconfirmed packet status');
         return status;
       } finally {
