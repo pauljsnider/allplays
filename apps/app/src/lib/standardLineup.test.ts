@@ -399,7 +399,7 @@ describe('independent Classic replay', () => {
       expect(clean).toEqual({ p: value(benchMs + 2000, '00:0' + (benchMs / 1000 + 2)), q: value(10000, '00:10') });
 
       const bad = { ...bench, data: { ...bench.data! } };
-      let middle = [bad];
+      let middle: LineupDocument[] = [bad];
       switch (fault) {
         case 'regression-before':
           middle = [event('3', 'clock_pause', benchMs + 500), bench];
