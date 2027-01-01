@@ -1,5 +1,6 @@
 // Fixed adoption floors from the versions tested on master. Bump only current alongside browser references.
 const minimum = Object.freeze({
+    'js/classic-practice-attendance.js': '1',
     'js/help-workflow-chrome.js': '1',
     'js/stat-leaderboards.js': '4', 'js/stat-config-presets.js': '4',
     'js/team-stat-config-migration.js': '4', 'js/track-finish.js': '9',
@@ -17,6 +18,7 @@ const minimum = Object.freeze({
 });
 
 export const current = Object.freeze({
+    'js/classic-practice-attendance.js': '1',
     'js/help-workflow-chrome.js': '12',
     'js/db.js': '4433249', 'js/auth.js': '4433253', 'js/utils.js': '443424',
     'js/admin.js': '443395', 'js/badge-controller.js': '20', 'js/certificates/studio.js': '443419',
