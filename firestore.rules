@@ -4339,11 +4339,16 @@ service cloud.firestore {
         }
 
         function standardSegment(v) {
+          // Short ASCII IDs already satisfy the byte and whitespace checks.
+          return v is string && (v.matches('[a-zA-Z0-9-][a-zA-Z0-9_-]{0,127}') ? true :
+                                 standardExtendedSegment(v));
+        }
+
+        function standardExtendedSegment(v) {
           let ws = standardWhitespace();
-          return v is string && (v.matches('[a-zA-Z0-9-][a-zA-Z0-9_-]*') ? v.size() <= 1500 :
-                 !(v in ['', '.', '..']) && v.toUtf8().size() <= 1500 &&
+          return !(v in ['', '.', '..']) && v.toUtf8().size() <= 1500 &&
                  !v.matches('(?s)(.*[/].*|' + ws + '.*|.*' + ws + ')') &&
-                 !v.matches('__[^\\n\\r\\x{2028}\\x{2029}]*__'));
+                 !v.matches('__[^\\n\\r\\x{2028}\\x{2029}]*__');
         }
 
         // Mirror resolveStandardStatPolicy and standardGame, including legacy
@@ -4400,11 +4405,19 @@ service cloud.firestore {
           return team == null ? canReadGameSubcollectionDocument(teamId, gameId) :
                  canReadPublicGameDocument(team.data, g) ? true :
                  !isSignedIn() ? false :
-                 isAuthorizedOfficialForGame(g) || isParentForTeam(teamId) ? true :
+                 standardUserAccess() ? true :
+                 isAuthorizedOfficialForGame(g) ? true :
                  team.data.get('ownerId', null) == request.auth.uid ? true :
                  team.data.get('ownerId', '') == '' && currentAuthEmailMatchesTeamOwner(team.data) ? true :
                  standardAdminEmail(team.data.get('adminEmails', [])) ? true :
-                 canReadScopedGameHelper(teamId, gameId) || isGlobalAdmin();
+                 canReadScopedGameHelper(teamId, gameId);
+        }
+
+        // Check both user-document grants with one lookup.
+        function standardUserAccess() {
+          let user = get(/databases/$(database)/documents/users/$(request.auth.uid));
+          return user != null && (user.data.get('isAdmin', false) == true ||
+                                  teamId in user.data.get('parentTeamIds', []));
         }
 
         // Match currentAuthEmailMatchesAdminList in one list intersection.

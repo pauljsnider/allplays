@@ -1020,6 +1020,8 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s appr
         }
         await seed({ 'teams/t1': { ...team, streamAccessMode: 'selected_volunteers',
             streamVolunteerEmails: [alias('legacy-stream')] } });
+        await seed({ 'users/verified-global': { isAdmin: true } });
+        await audience(client('verified-global', alias('verified-global'), true), true);
         const yes = ['owner', 'global', 'selected', 'video', 'stream', 'parent', 'second', 'official'];
         const no = ['coach', 'assistant', 'player', 'volunteer', 'paid', 'other', 'cross', 'new', null];
         for (const uid of [...yes, ...no]) await audience(client(uid), yes.includes(uid));
@@ -1107,6 +1109,21 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s appr
 
     if (!exercise) return;
 
+    it('matches existing event access for combinations of parent and global grants', async () => {
+        const db = client('member', alias('member'), true);
+        for (const isAdmin of [true, false, null, 0, 1, 'true']) {
+            for (let mask = 0; mask < 64; mask++) {
+                const parentTeamIds = ['t2', 't3', 't1', 't4', 't5', 't6'].filter((_, i) => mask & (1 << i));
+                await seed({ 'users/member': { isAdmin, parentTeamIds } });
+                const allowed = isAdmin === true || parentTeamIds.includes('t1');
+                await Promise.all([
+                    check(get(db, gamePath + '/events/e1'), allowed, events[0]),
+                    check(get(db, headPath), allowed, head)
+                ]);
+            }
+        }
+    }, 120000);
+
     it('compares admin aliases with existing event access across generated spellings', async () => {
         await seed({ 'users/mixed': { isAdmin: false } });
         const email = alias('Mixed');
@@ -1160,7 +1177,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s appr
             { sharedScheduleSourceTeamId: 't1' }, { sharedScheduleSourceTeamId: 't2' }]) await compare(patch);
         for (const id of ['shared_g', 'sharedh_g', 'shared::g', 'g\ufeff', '\u00a0g']) await compare({}, id);
         const boundary = 'é'.repeat(750);
-        for (const id of ['', '.', '..', 'a/b', '__x__', ' cfg', 'cfg\u2028', '\ufeffcfg', 'c f', boundary, boundary + 'a']) {
+        for (const id of ['', '.', '..', 'a/b', '__x__', ' cfg', 'cfg\u2028', '\ufeffcfg', 'c f', 'a'.repeat(128), 'a'.repeat(129), boundary, boundary + 'a']) {
             await compare({ statTrackerConfigId: id });
         }
     }, 180000);
