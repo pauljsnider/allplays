@@ -30,6 +30,8 @@ it('shows a practice location without game labels or links to a household', () =
     'Parents’ home walk around back',
     'Grandparents’ place where everyone is meeting',
     'Parents’ home once you get there knock',
+    'Coach Taylor’s house take the gravel driveway',
+    'Parents’ home walk to the back door',
   ]) {
     rerender(<EventDetailsPanel event={{ ...event, location }} open />);
     expect(screen.getByText(location)).toBeTruthy();

@@ -618,7 +618,10 @@ test.describe('edit schedule imported calendar rows', () => {
 
             let previous = 'Legacy East';
             const arrivalNote = width === 390 ? 'Parents’ home walk around back' : 'Parents’ home once you get there knock';
-            for (const location of [household, arrivalNote, 'Miller’s #7 North']) {
+            const pathNote = width === 390 ? 'Coach Taylor’s house take the gravel driveway' : 'Parents’ home walk to the back door';
+            const householdLabels = [household, arrivalNote, pathNote];
+            const namedVenue = width === 390 ? 'Miller’s House Take Five' : 'Miller’s Place Walk of Fame';
+            for (const location of [...householdLabels, namedVenue, 'Miller’s #7 North']) {
                 await row('Saved Practice').getByRole('button', { name: 'Edit', exact: true }).click();
                 await expect(page.locator('#practiceLocation')).toHaveValue(previous);
                 await page.locator('#practiceLocation').fill(location);
@@ -626,14 +629,14 @@ test.describe('edit schedule imported calendar rows', () => {
                 await page.locator('#submit-practice-btn').click();
                 await expect.poll(() => page.evaluate(() => localStorage.getItem('fixture-practice-location'))).toBe(location);
                 await filter('Upcoming Practices');
-                if (location === household || location === arrivalNote) await plain('Saved Practice', location);
+                if (householdLabels.includes(location)) await plain('Saved Practice', location);
                 else await linked('Saved Practice', location);
 
                 previous = location;
                 await page.reload();
                 await filter('Upcoming Practices');
                 await expect(row('Saved Practice')).toHaveCount(1);
-                if (location === household || location === arrivalNote) await plain('Saved Practice', location);
+                if (householdLabels.includes(location)) await plain('Saved Practice', location);
                 else await linked('Saved Practice', location);
             }
             expect(errors).toEqual([]);

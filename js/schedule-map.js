@@ -9,6 +9,10 @@ export function supportsScheduleForecast(location) {
 // Require an instruction or a recognizable clause, not just a word that
 // could start a venue name (e.g. Walk of Fame or Once Upon a Time).
 const qualifiedArrivalInstruction = /^(?:(?:please|just|then)\s+)*(?:(?:don['’]t|do\s+not)\s+\p{L}|(?:walk|drive|follow|continue|head)\s+(?:(?:the|our|your|their|this|that)\s+\p{L}|(?:around|out)\s+back\b|(?:straight|upstairs|downstairs|inside|outside)(?=$|\s|[\p{P}\p{S}])))/iu;
+// After house/home/place, require an explicit path object rather than treating
+// the leading verb as an instruction (e.g. Take Five or Walk Through Time).
+const pathInstructionPrefix = /^(?:(?:please|just|then)\s+)*(?:take\s+|(?:walk|drive|head|continue|follow|go|come|turn|enter|pull)\s+(?:to|through|up|down|towards?|past|along|from|around|into|onto|across|over|under|out\s+of)\s+)/iu;
+const pathObject = /^(?:the|a|an|our|your|their|my|his|her|its|this|that)\s+(?:[\p{L}\p{M}-]+\s+)*?(?:driveway|drive|lane|road|path|walkway|sidewalk|stairs?|steps?|gate|entrance|door|mailbox|fence|corner|right|left)(?=$|\p{P}|\s+(?:and|then|until|to|at|on|by)\s)/iu;
 const householdClause = /^(?:where|when|once|before|after|until)\s+(?:we|you|they|i|he|she|everyone|everybody|someone|somebody|(?:the|our|your|their|my)\s+[\p{L}\p{M}]+)\s+(?:(?:is|are|am|was|were|will|can)\s+\p{L}|(?:get|arrive|live|meet|wait|leave|return)s?(?=$|\s|[\p{P}\p{S}]))/iu;
 
 // Read the suffix at each possessive boundary, not apostrophes inside names.
@@ -32,10 +36,11 @@ function isPossessiveHouseholdLabel(location) {
         const afterDescriptor = suffix.slice(descriptor[0].length);
         const rest = afterDescriptor.trimStart();
         if (!rest || noteSeparator.test(rest)) return true;
-        if (rest !== afterDescriptor && (
-            arrivalInstruction.test(rest) || qualifiedArrivalInstruction.test(rest) ||
-            relativeLocationNote.test(rest) || personalClause.test(rest) || householdClause.test(rest)
-        )) return true;
+        if (rest === afterDescriptor) continue;
+        const pathPrefix = pathInstructionPrefix.exec(rest);
+        if (pathPrefix ? pathObject.test(rest.slice(pathPrefix[0].length)) : arrivalInstruction.test(rest)) return true;
+        if (qualifiedArrivalInstruction.test(rest) || relativeLocationNote.test(rest) ||
+            personalClause.test(rest) || householdClause.test(rest)) return true;
     }
     return false;
 }

@@ -25,10 +25,19 @@ const householdNotes = [
     'walk around back', 'follow the gravel drive', 'just follow the gravel drive',
     'where everyone is meeting', 'where the family lives', 'once you get there knock',
     'when the hosts arrive', 'after we arrive',
+    'take the gravel driveway', 'take the second right', 'then take our gravel driveway',
+    'walk to the back door', 'walk through the side gate', 'drive up the driveway',
+    'head toward the mailbox', 'continue past the mailbox', 'follow along the fence',
+    'please turn into our driveway', 'enter from their gravel lane', 'go around the corner',
+    'come down our lane', 'pull onto the gravel driveway',
 ];
 const namedContinuations = [
     'Walk of Fame', 'Follow River', 'Where Eagles Fly', 'Where the Wild Things Are',
-    'Once Upon a Time', 'After Hours', 'Near North', 'at Riverbend', 'East', 'on Oak', 'Gym'
+    'Once Upon a Time', 'After Hours', 'Near North', 'at Riverbend', 'East', 'on Oak', 'Gym',
+    'Take Five', 'Take the Lead', 'Walk to Remember', 'Walk Through Time', 'Drive Up North',
+    'Head Toward Morning', 'Continue Past Midnight', 'Follow Along Alder Run',
+    'Turn Into Gold', 'Enter From Ash Lane', 'Go Around Again', 'Come Down River',
+    'Pull onto Oak',
 ];
 const householdBoundary = ['Taylor', 'Coach Taylor', 'Parents', 'Grandparents'].flatMap(owner =>
     ["'", '’'].flatMap(mark => ['', '  '].flatMap(pad => ['house', 'home', 'place'].flatMap(descriptor =>
@@ -120,7 +129,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=8';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=9';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -136,8 +145,9 @@ describe.each([
             "Parents' — knock first", 'Grandparents’ / back door', 'Taylor’s house use side door', 'Taylor’s house at the end of the road', "Parents' place by the blue mailbox",
             'Coach Taylor’s house don’t ring the bell', 'Parents’ home walk around back',
             'Coach Taylor’s house just follow the gravel drive', 'Grandparents’ place where everyone is meeting',
-            'Parents’ home once you get there knock'];
-        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", '  Aster "A" & <Annex> #2  '];
+            'Parents’ home once you get there knock', 'Coach Taylor’s house take the gravel driveway',
+            'Parents’ home walk to the back door'];
+        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", "Miller’s Place Walk of Fame", "Miller’s House Take Five", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;
             for (const location of [venues[0], household, ...personal, ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {
