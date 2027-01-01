@@ -324,3 +324,7 @@ inside the credentialed job.
 - `.github/workflows/deploy-preview.yml`
 - `.github/workflows/deploy-preview-trusted.yml`
 - `.github/workflows/deploy-prod.yml`
+
+### Classic Watch feed evidence
+
+The optional Watch sidecar is separate from Plays and report freshness. A consumer owns retained actual document IDs, their accepted versions and ordered-query eligibility; it must retire this state on scope loss and may set `readOnlyEvidence` only for an isolated SDK client that cannot have local writes. A complete ordered scan proves nothing about documents excluded by `orderBy(createdAt)`. No product page opts in yet.
