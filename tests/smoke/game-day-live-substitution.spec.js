@@ -248,6 +248,7 @@ async function installModuleMocks(page) {
         export function getGenerativeModel() {
             return {
                 async generateContent() {
+                    await window.gameDayTest.call("generate", []);
                     return { response: { text() { return '{}'; } } };
                 }
             };
@@ -1302,4 +1303,53 @@ test('failed setup drains the game listener and leaves auth routing active', asy
         return [before, Object.keys(localStorage).filter(k => k.startsWith('gameDayChatByAccount:'))];
     })).toEqual([[1,0,0], []]);
     await expect(page.locator('#entry-error')).toBeEmpty();
+});
+
+for (const reject of [false, true]) {
+    test('drops pending manager continuations after pagehide: ' + (reject ? 'failure' : 'success'), async ({page, baseURL}) => {
+        await seedScenario(page, baseURL);
+        await openGameDay(page, baseURL);
+        const effects = await page.evaluate(async reject => {
+            const c = window.gameDayTest;
+            const actions = ['generateCoachFocus', 'sendChatMessage', 'aiOptimizeLineup', 'analyzeGame', 'generateSummary'];
+            c.timerDelays.add(450);
+            actions.forEach(name => c.hold('generate', name));
+            c.hold('complete', 'finish');
+            const work = actions.map(name => window[name]('fixture'));
+            work.push(window.finishGame());
+            const cache = JSON.stringify(localStorage);
+            const button = document.querySelector('#chat-send-btn');
+            const status = document.querySelector('#wrapup-ai-status');
+            dispatchEvent(new Event('pagehide'));
+            status.textContent = 'retired';
+            for (const name of [...actions, 'finish']) c.release(name, reject ? 'late' : undefined);
+            for (const id of c.timers.keys()) c.fire(id, true);
+            await Promise.all(work);
+            return { status: status.textContent, busy: button.disabled,
+                local: Object.keys(localStorage).filter(k => k.startsWith('gameDayChatByAccount:'))
+                    .every(k => localStorage[k] === JSON.parse(cache)[k]) };
+        }, reject);
+        expect(effects).toEqual({status:'retired', busy:true, local:true});
+        expect((await getStore(page)).updateCalls.map(call => call.patch.status)).toEqual(reject ? [] : ['completed']);
+        await expect(page).toHaveURL(/game-day.html/);
+    });
+}
+
+test('Diamond handoff never grants Classic actions and clears on sign-out', async ({page, baseURL}) => {
+    const fixture = createScenario();
+    fixture.game.trackingEngine = 'diamond-v2';
+    await seedScenario(page, baseURL, fixture);
+    await page.goto(new URL('/game-day.html?teamId=team-1&gameId=game-1', baseURL).href);
+    await expect(page.locator('#limited-workspace main')).toBeVisible();
+    await page.evaluate(async () => {
+        await window.saveScore();
+        await window.setCoachPlayerRsvp('p1','going');
+        const c = window.gameDayTest;
+        navigation.addEventListener('navigate', e => e.preventDefault());
+        c.auth.currentUser = null;
+        c.emit('raw', 0, null);
+    });
+    await expect(page.locator('#limited-workspace')).toBeEmpty();
+    expect(await entryCalls(page,'write')).toEqual([]);
+    expect((await getStore(page)).updateCalls).toEqual([]);
 });

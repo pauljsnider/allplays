@@ -1030,7 +1030,7 @@
         const limited = document.getElementById('limited-workspace');
         const errorShell = document.getElementById('entry-error');
         const feedback = new Set();
-        let ended = false, hidden = false, restored = false, ready = false, manager = false;
+        let ended = false, pageHidden = false, restored = false, ready = false, manager = false;
         let observedUid, profile, target;
         function managerCurrent() {
             return ready && manager && pageCurrent() && state.teamId === target.teamId &&
@@ -3280,7 +3280,7 @@ Respond ONLY with valid JSON.`;
 
         const stopAuth = onAuthStateChanged(auth, user => {
             const uid = user?.uid ?? null;
-            if (hidden || uid !== (auth.currentUser?.uid ?? null) || observedUid === uid) return;
+            if (pageHidden || uid !== (auth.currentUser?.uid ?? null) || observedUid === uid) return;
             const initial = observedUid === undefined;
             observedUid = uid;
             if (initial && uid && (!profile || profile.uid === uid)) return boot();
@@ -3295,13 +3295,13 @@ Respond ONLY with valid JSON.`;
             boot();
         });
         window.addEventListener('pagehide', () => {
-            hidden = true;
+            pageHidden = true;
             clearEntry();
             stopAuth?.();
             stopProfile?.();
         }, { once: true });
         window.addEventListener('pageshow', event => {
-            if (!event.persisted || !hidden || restored) return;
+            if (!event.persisted || !pageHidden || restored) return;
             restored = true;
             observedUid = auth.currentUser?.uid ?? null;
             window.location.reload();
