@@ -1,0 +1,589 @@
+// npx firebase emulators:exec --config firebase.game-day-emulator.json --only auth,firestore --project demo-allplays "node tests/integration/classic-practice-attendance.mjs"
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { chromium, expect } from '@playwright/test';
+
+const projectId = 'demo-allplays';
+const { FIRESTORE_EMULATOR_HOST: store, FIREBASE_AUTH_EMULATOR_HOST: authHost } = process.env;
+for (const host of [store, authHost]) assert.match(host, /^127\.0\.0\.1:\d+$/);
+assert.equal(process.env.GCLOUD_PROJECT, projectId);
+const root = 'projects/' + projectId + '/databases/(default)/documents';
+const endpoint = 'http://' + store + '/v1/' + root;
+const team = 'teams/' + randomUUID();
+const path = team + '/practiceSessions/right ';
+const completion = path + '/packetCompletions/fixture';
+const own = [];
+async function raw(suffix, body) {
+    const res = await fetch(endpoint + suffix, {
+        headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+        method: body ? 'POST' : 'GET', body, redirect: 'error'
+    });
+    assert.equal(res.status, 200, suffix);
+    return res.json();
+}
+async function create(id, fields) {
+    const name = root + '/' + id;
+    await raw(':commit', JSON.stringify({ writes: [{ update: { name, fields }, currentDocument: { exists: false } }] }, (k, v) => Object.is(v, -0) ? "-0" : v)
+        .replaceAll('"doubleValue":"-0"', '"doubleValue":-1e-400'));
+    own.push(name);
+}
+async function read(id = path) {
+    const name = root + '/' + id;
+    const [{ found }] = await raw(':batchGet', JSON.stringify({ documents: [name] }));
+    assert.equal(found.name, name);
+    return found.fields;
+}
+const str = stringValue => ({ stringValue });
+const int = integerValue => ({ integerValue: String(integerValue) });
+const map = fields => ({ mapValue: { fields } });
+const timestamp = { timestampValue: '2026-01-01T01:00:00.123456Z' };
+const extra = map({ wide: int('9007199254740993'), integral: { doubleValue: 1 }, negative: { doubleValue: '-0' }, timestamp });
+const player = (id, status, attrs) => map({ playerId: str(id), displayName: str(id), note: str('keep'), status: str(status), ...attrs });
+const rows = [
+    player('one', 'present', { checkedInAt: int(0), playerNumber: str('0'), extra }),
+    player('two', 'absent', { playerNumber: int(0), extra }),
+    player('three', 'late', { checkedInAt: timestamp })
+];
+const browser = await chromium.launch();
+const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo' });
+const origin = 'http://127.0.0.1:4177';
+let commits = 0, reads = 0, drop = false, intercept;
+const bootstrap = `
+    import { initializeApp } from './vendor/firebase-app.js';
+    import { getAuth, connectAuthEmulator, signInAnonymously } from './vendor/firebase-auth.js';
+    import { initializeFirestore, connectFirestoreEmulator } from './vendor/firebase-firestore.js';
+    import { registerPrimaryAppCheckContext } from './firebase-app-check-rest.js?v=2';
+    import * as firestore from './vendor/firebase-firestore.js';
+    export * from './vendor/firebase-firestore.js';
+    export async function getDocs(query) {
+        if (query.path?.endsWith('/players') && window.rosterGate) {
+            if (++window.rosterReads === 1) throw new Error('Fixture: transient roster failure');
+            await window.rosterGate;
+        }
+
+        const params = new URLSearchParams(location.hash.slice(1));
+        const eventId = params.get('eventId');
+        if ((window.failLookup || window.lookupGate) && eventId && firestore.queryEqual(query, firestore.query(
+            firestore.collection(db, 'teams/' + params.get('teamId') + '/practiceSessions'),
+            firestore.where('eventId', '==', eventId), firestore.limit(1)
+        ))) {
+            if (window.failLookup) {
+                window.failLookup = false;
+                throw new Error('Fixture: transient event lookup failure');
+            }
+            window.lookupStarted = true;
+            await window.lookupGate;
+        }
+        return firestore.getDocs(query);
+    }
+    export async function updateDoc(ref, data) {
+        if (data.status === 'draft' && window.draftGate) {
+            window.draftStarted = true;
+            await window.draftGate;
+        }
+        if (ref.path.includes('/practiceSessions/')) window.updates = (window.updates || 0) + 1;
+        return firestore.updateDoc(ref, data);
+    }
+    export async function addDoc(collection, data) {
+        if (collection.path.endsWith('/practiceSessions')) window.createCalls = (window.createCalls || 0) + 1;
+        if (window.failCreate && collection.path.endsWith('/practiceSessions')) {
+            window.failCreate = false;
+            throw new Error('Fixture: transient creation failure');
+        }
+        return firestore.addDoc(collection, data);
+    }
+    const options = { projectId: 'demo-allplays', apiKey: 'demo-key' };
+    const app = initializeApp(options);
+    export const auth = getAuth(app), db = initializeFirestore(app, { experimentalForceLongPolling: true, experimentalLongPollingOptions: { timeoutSeconds: 5 } });
+    connectAuthEmulator(auth, 'http://${authHost}', { disableWarnings: true });
+    connectFirestoreEmulator(db, '127.0.0.1', ${store.split(':')[1]});
+    await auth.authStateReady();
+    if (!auth.currentUser) await signInAnonymously(auth);
+    registerPrimaryAppCheckContext({ options, tokenGetter: async () => ({ token: 'fixture' }) });
+    export const storage = {}, functions = {}, httpsCallable = () => async () => ({}),
+        ref = null, uploadBytes = null, getDownloadURL = null, deleteObject = null;
+`;
+const html = readFileSync('drills.html', 'utf8');
+const firebaseUrl = html.match(/from '(\.\/js\/firebase.js\?v=\d+)'/)[1];
+const stubs = {
+    'firebase.js': bootstrap,
+    'auth.js': `import { auth } from '/${firebaseUrl.slice(2)}'; export const requireAuth = async () => auth.currentUser;`,
+    'firebase-images.js': 'export const imageStorage = {}, ensureImageAuth = null, requireImageAuth = null;',
+    'team-admin-banner.js': "export const renderTeamAdminBanner = () => {}, getTeamAccessInfo = () => ({hasAccess:true,accessLevel:window.parentView ? 'parent' : 'full'});",
+    'utils.js': 'export const resolveZip = null, renderHeader = () => {}, renderFooter = () => {}, escapeHtml = String, shareOrCopy = null;',
+    'firebase-ai.js': 'export const getAI = null, getGenerativeModel = null, GoogleAIBackend = null;'
+};
+try {
+    await context.route('**/*', async route => {
+        const req = route.request(), url = new URL(req.url());
+        if (url.host === authHost) return route.fulfill({ response: await route.fetch({ maxRedirects: 0 }) });
+        if (url.host === store) { try { return await route.fulfill({response: await route.fetch({ maxRedirects: 0 })}); } catch { return route.abort(); } }
+        if (url.origin === 'https://firestore.googleapis.com' && url.pathname.startsWith('/v1/' + root + ':')) {
+            assert.equal(req.headers()['x-firebase-appcheck'], 'fixture');
+            assert.match(req.headers().authorization, /^Bearer .+/);
+            const write = url.pathname.endsWith(':commit');
+            if (write) commits++; else reads++;
+            if (write && intercept) {
+                const first = intercept;
+                intercept = null;
+                await first();
+            }
+            const res = await fetch('http://' + store + url.pathname, {
+                method: 'POST', headers: { Authorization: req.headers().authorization, 'Content-Type': 'application/json' },
+                body: req.postData(), redirect: 'error'
+            });
+            const body = await res.text();
+            if (write && drop) return route.abort();
+            return route.fulfill({ status: res.status, body, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' } });
+        }
+        if (url.origin !== origin) return route.abort();
+        if (url.pathname === '/drills.html') return route.fulfill({ contentType: 'text/html',
+            body: html.replace('        init();', '        init(); window.fixture = { state, persistActiveBlockNotes, persistGameIntelligenceContext, persistAiTurn };') });
+        if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html></html>' });
+        if (!/^\/js\/[\w./-]+\.js$/.test(url.pathname)) return route.abort();
+        const body = stubs[url.pathname.slice(4)] ?? readFileSync('.' + url.pathname, 'utf8');
+        return route.fulfill({ contentType: 'text/javascript', body });
+    });
+    const page = await context.newPage();
+    page.on('pageerror', e => console.error(e.message));
+    await page.goto(origin);
+    const uid = await page.evaluate(async url => (await import(url)).auth.currentUser.uid, firebaseUrl);
+    await create(team, { ownerId: str(uid), name: str('Fixture') });
+    await create('users/' + uid, { isAdmin: { booleanValue: false } });
+    await create(path, {
+        eventId: str('event'), id: str('wrong'), status: str('draft'),
+        attendance: map({ rosterSize: str('12'), players: { arrayValue: { values: rows } }, extra }),
+        aiContext: map({ gameIntelligence: extra, lastPractice: extra, attendanceSummary: map({ extra, checkedIn: int(2), total: int(3) }) }),
+        homePacketContent: map({ extra })
+    });
+    await create(path.trim(), { eventId: str('neighbor') });
+    await create(completion, { completedAt: timestamp });
+    const initial = await read();
+    const original = initial.attendance.mapValue.fields.players.arrayValue.values;
+    assert.equal(original[0].mapValue.fields.extra.mapValue.fields.wide.integerValue, '9007199254740993');
+    assert.ok(Object.is(Number(original[0].mapValue.fields.extra.mapValue.fields.negative.doubleValue), -0));
+    const url = origin + '/drills.html#teamId=' + team.slice(6) + '&eventId=event';
+    const button = (p, id, label) => p.locator('[data-player-id="' + id + '"] button').filter({ hasText: label });
+    async function open(p) {
+        await p.goto(url);
+        await expect(button(p, 'two', 'Late')).toHaveAttribute('aria-disabled', 'false', { timeout: 20000 });
+        await p.click('#btn-mode-practice');
+        await expect(button(p, "two", "Late")).toHaveAttribute("aria-disabled", "false");
+        await expect.poll(async () => (await read()).status.stringValue).toBe('active');
+    }
+    async function expectSessionId(p) {
+        const currentId = () => p.evaluate(() => window.fixture?.state.sessionId);
+        await expect.poll(currentId).toBeTruthy();
+        return currentId();
+    }
+    async function verify(status, count) {
+        await expect(page.locator('#attendance-count')).toHaveText(count + ' / 3 checked in');
+        await expect(page.locator('#practice-attendance-summary')).toHaveText('Checked in: ' + count + '/3');
+        const saved = await read(), attendance = saved.attendance.mapValue.fields;
+        const [first, second, third] = attendance.players.arrayValue.values;
+        assert.deepEqual([first, third], [original[0], original[2]]);
+        const { checkedInAt, ...rest } = second.mapValue.fields;
+        assert.deepEqual(rest, { ...original[1].mapValue.fields, status: str(status) });
+        assert.deepEqual(saved.attendancePlayers, int(count));
+        assert.deepEqual(attendance.checkedInCount, int(count));
+        assert.deepEqual(attendance.rosterSize, str('12'));
+        assert.deepEqual(attendance.extra, initial.attendance.mapValue.fields.extra);
+        const ai = saved.aiContext.mapValue.fields;
+        for (const key of ['gameIntelligence', 'lastPractice']) assert.deepEqual(ai[key], initial.aiContext.mapValue.fields[key]);
+        assert.deepEqual(ai.attendanceSummary.mapValue.fields.extra, initial.aiContext.mapValue.fields.attendanceSummary.mapValue.fields.extra);
+        assert.deepEqual(ai.presentPlayerIds.arrayValue.values, (count === 3 ? ['one', 'two', 'three'] : ['one', 'three']).map(str));
+        assert.deepEqual(saved.id, str('wrong'));
+        assert.deepEqual(saved.homePacketContent, initial.homePacketContent);
+        assert.deepEqual(await read(completion), { completedAt: timestamp });
+        assert.deepEqual(await read(path.trim()), { eventId: str('neighbor') });
+        return checkedInAt;
+    }
+    // Failed startup must not discard local planning or require a reload.
+    const recovery = await context.newPage();
+    await recovery.addInitScript(() => { window.failLookup = true; });
+    await recovery.goto(url);
+    await expect(recovery.locator('#attendance-status')).toHaveText('Could not load attendance');
+    await recovery.evaluate(() => {
+        window.fixture.state.canvasBlocks = [{ drillTitle: 'Retry passing', type: 'Technical', duration: 12 }];
+        document.getElementById('session-duration').value = '42';
+        document.getElementById('session-duration').dispatchEvent(new Event('input'));
+        document.getElementById('attendance-refresh').click();
+    });
+    await expect(button(recovery, 'two', 'Late')).toHaveAttribute('aria-disabled', 'false', { timeout: 8000 });
+    assert.deepEqual(await read(), initial); // Refresh of an existing practice is read-only.
+    await recovery.click('#btn-save-session');
+    await expect.poll(async () => (await read()).blocks?.arrayValue?.values?.[0]?.mapValue.fields.drillTitle)
+        .toEqual(str('Retry passing'));
+    assert.deepEqual((await read()).duration, int(42));
+    await recovery.close();
+
+    const createRecovery = await context.newPage();
+    await createRecovery.addInitScript(() => { window.failCreate = true; });
+    await createRecovery.goto(url.replace('eventId=event', 'eventId=retry-create'));
+    await expect(createRecovery.locator('#attendance-status')).toHaveText('Could not load attendance');
+    await createRecovery.evaluate(() => {
+        window.fixture.state.canvasBlocks = [{ drillTitle: 'Retry creation', type: 'Technical', duration: 10 }];
+    });
+    await createRecovery.click('#btn-save-session');
+    const recoveredId = await expectSessionId(createRecovery);
+    const recoveredPath = team + '/practiceSessions/' + recoveredId;
+    own.push(root + '/' + recoveredPath);
+    await expect.poll(async () => (await read(recoveredPath)).blocks.arrayValue.values?.[0]?.mapValue.fields.drillTitle)
+        .toEqual(str('Retry creation'));
+    assert.deepEqual((await read(recoveredPath)).eventId, str('retry-create'));
+    await createRecovery.close();
+
+    await open(page);
+    const stale = await context.newPage();
+    await stale.setViewportSize({ width: 1280, height: 900 });
+    await open(stale);
+    await expect(button(page, 'two', 'Late')).toHaveAttribute('aria-disabled', 'false');
+    await button(page, 'two', 'Late').click();
+    const check = await verify('late', 3);
+    assert.ok(check.timestampValue);
+    if (process.env.CLASSIC_SCREENSHOT) await page.locator('#attendance-list').screenshot({ path: process.env.CLASSIC_SCREENSHOT });
+    await button(stale, 'two', 'Present').click();
+    await expect(stale.locator('#attendance-status')).toContainText('Review');
+    assert.equal(commits, 1);
+    await page.reload();
+    await open(page);
+    await button(page, 'two', 'Present').click();
+    await expect(button(page, 'two', 'Present')).toHaveClass(/active-present/);
+    assert.deepEqual(await verify('present', 3), check);
+    drop = true;
+    await button(page, 'two', 'Absent').click();
+    await expect(page.locator('#attendance-status')).toContainText('Save not confirmed');
+    await expect(button(page, 'two', 'Present')).toHaveClass(/active-present/);
+    await page.click('#attendance-refresh');
+    assert.deepEqual(await verify('absent', 2), { nullValue: null });
+    assert.equal(commits, 3);
+    drop = false;
+    // Different row before read: merge, even on the stale desktop.
+    await button(stale, 'one', 'Absent').click();
+    await expect(stale.locator('#attendance-count')).toHaveText('1 / 3 checked in');
+    await button(page, 'two', 'Late').click();
+    await expect(page.locator('#attendance-count')).toHaveText('2 / 3 checked in');
+    await expect(button(page, 'one', 'Absent')).toHaveClass(/active-absent/);
+    // Different row after read: the version check must defeat the paused write.
+    intercept = async () => {
+        await button(stale, 'three', 'Absent').click();
+        await expect(button(stale, 'three', 'Absent')).toHaveClass(/active-absent/);
+        await expect(stale.locator('#attendance-count')).toHaveText('1 / 3 checked in');
+    };
+    await button(page, 'two', 'Present').dblclick();
+    await expect(page.locator('#attendance-status')).toContainText('Review');
+    await expect(button(page, 'two', 'Late')).toHaveClass(/active-late/);
+    assert.equal(commits, 7);
+    assert.deepEqual((await read()).attendance.mapValue.fields.players.arrayValue.values.map(p => p.mapValue.fields.status),
+        ['absent', 'late', 'absent'].map(str));
+    const changed = await read();
+    async function checkNeighbors() {
+        const latest = await read();
+        for (const key of ['attendance', 'attendancePlayers']) assert.deepEqual(latest[key], changed[key]);
+        for (const key of ['attendanceSummary', 'presentPlayerIds', 'lastPractice']) {
+            assert.deepEqual(latest.aiContext.mapValue.fields[key], changed.aiContext.mapValue.fields[key]);
+        }
+        assert.deepEqual(await read(completion), { completedAt: timestamp });
+        return latest;
+    }
+    await stale.evaluate(async () => {
+        window.fixture.state.canvasBlocks = [{ drillTitle: 'Pass', type: 'Technical', duration: 5 }];
+        await window.saveSession();
+    });
+    assert.deepEqual((await checkNeighbors()).status, str('draft'));
+    await stale.evaluate(async () => {
+        window.fixture.state.gameIntelligence = { title: 'updated' };
+        await window.fixture.persistGameIntelligenceContext();
+    });
+    assert.deepEqual((await checkNeighbors()).aiContext.mapValue.fields.gameIntelligence, map({ title: str('updated') }));
+    await page.evaluate(() => window.fixture.persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 }));
+    const chat = await checkNeighbors();
+    assert.deepEqual(chat.aiContext.mapValue.fields.gameIntelligence, map({ title: str('updated') }));
+    assert.equal(chat.aiChatHistory.arrayValue.values.length, 2);
+    await stale.evaluate(async () => { window.generateHomePacket(); await window.saveHomePacket(); });
+    assert.deepEqual((await checkNeighbors()).homePacketGenerated, { booleanValue: true });
+    await stale.evaluate(() => window.completePractice());
+    assert.deepEqual((await checkNeighbors()).status, str('completed'));
+    // An empty saved map must not borrow any active roster rows.
+    await create(team + '/players/new', { name: str('New') });
+    await create(team + '/practiceSessions/empty', { eventId: str('empty'), attendance: map({}) });
+    await stale.goto(url.replace('eventId=event', 'eventId=empty'));
+    await expect(stale.locator('#attendance-count')).toHaveText('0 / 0 checked in');
+    await expect(stale.locator('.attendance-btn')).toHaveCount(0);
+    await raw(':commit', JSON.stringify({ writes: [{ delete: root + '/' + path }] }));
+    own.splice(own.indexOf(root + '/' + path), 1);
+    await button(page, 'two', 'Present').click();
+    await expect(page.locator('#attendance-status')).toHaveText('Failed to save attendance');
+    await expect(button(page, 'two', 'Late')).toHaveClass(/active-late/);
+    assert.equal(commits, 7);
+    for (const suffix of ['', '&eventId=fresh']) {
+        const fresh = await context.newPage();
+        await fresh.goto(origin + '/drills.html#teamId=' + team.slice(6) + suffix);
+        await expect(fresh.locator('#main-content')).not.toHaveClass(/hidden/);
+        if (suffix) await expectSessionId(fresh);
+        else await expect.poll(() => fresh.evaluate(() => window.fixture?.state.attendance?.players.length)).toBe(1);
+        await fresh.click('#btn-mode-practice');
+        await expect(button(fresh, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false', { timeout: 15000 });
+        const newId = await fresh.evaluate(() => window.fixture?.state.sessionId);
+        const target = team + '/practiceSessions/' + newId;
+        assert.ok(newId && !own.includes(root + '/' + target));
+        own.push(root + '/' + target);
+        const seed = (await read(target)).attendance.mapValue.fields;
+        assert.deepEqual(seed.checkedInCount, int(1));
+        assert.deepEqual(seed.editedAt, { nullValue: null });
+        await button(fresh, 'new', 'Absent').click();
+        await expect(fresh.locator('#attendance-count')).toHaveText('0 / 1 checked in');
+        assert.deepEqual((await read(target)).attendancePlayers, int(0));
+        await fresh.close();
+    }
+    // Calendar UIDs are opaque fields, not Firestore path segments.
+    const uidTarget = team + '/practiceSessions/calendar';
+    await create(uidTarget, { eventId: str('calendar/item'), attendance: map({ players: { arrayValue: { values: rows } } }) });
+    const calendar = await context.newPage();
+    await calendar.goto(url.replace('eventId=event', 'eventId=calendar%2Fitem'));
+    await expect(button(calendar, 'two', 'Late')).toHaveAttribute('aria-disabled', 'false');
+    await calendar.click('#btn-mode-practice');
+    await button(calendar, 'two', 'Late').click();
+    await expect(button(calendar, 'two', 'Late')).toHaveClass(/active-late/);
+    const linked = await read(uidTarget);
+    assert.deepEqual(linked.attendancePlayers, int(3));
+    await raw(':commit', JSON.stringify({ writes: [{ update: { name: root + '/' + uidTarget, fields: { eventId: str('other/item') } },
+        updateMask: { fieldPaths: ['eventId'] } }] }));
+    await button(calendar, 'two', 'Absent').click();
+    await expect(calendar.locator('#attendance-status')).toHaveText('Failed to save attendance');
+    assert.deepEqual((await read(uidTarget)).attendance, linked.attendance);
+    await calendar.close();
+
+    const savedBlocks = { arrayValue: { values: [map({ drillTitle: str('Saved drill'), duration: int(8), order: int(0) })] } };
+    const savedPacket = map({ blocks: { arrayValue: { values: [map({ drillTitle: str('Saved homework'), duration: int(4) })] } }, extra });
+    const titles = fields => fields.blocks.arrayValue.values.map(b => b.mapValue.fields.drillTitle.stringValue);
+    const parent = await context.newPage();
+    await parent.addInitScript(() => { window.parentView = true; });
+    await create(team + '/practiceSessions/play', { eventId: str('play'), blocks: savedBlocks });
+    await parent.goto(url.replace('eventId=event', 'eventId=play'));
+    await expectSessionId(parent);
+    await parent.click('#btn-mode-practice');
+    await expect.poll(() => parent.evaluate(() => window.fixture.state.currentMode)).toBe('practice');
+    assert.equal(await parent.evaluate(() => (window.updates || 0) + (window.createCalls || 0)), 0);
+    assert.deepEqual(await read(team + '/practiceSessions/play'), { eventId: str('play'), blocks: savedBlocks });
+    await parent.close();
+
+    // Compare neighboring actions with master at the same dispatch boundaries.
+    const protectedFields = { attendance: initial.attendance, aiContext: initial.aiContext, attendancePlayers: int(2) };
+    function preserved(fields) {
+        for (const key of Object.keys(protectedFields)) assert.deepEqual(fields[key], protectedFields[key]);
+    }
+    for (const action of ['practice', 'draft', 'chat', 'packet']) {
+        const delayed = await context.newPage();
+        const event = 'delayed-' + action;
+        const target = team + '/practiceSessions/' + event;
+        await create(target, { eventId: str(event), status: str('completed'), blocks: savedBlocks, homePacketContent: savedPacket, ...protectedFields });
+        await delayed.addInitScript(() => { window.lookupGate = new Promise(resolve => { window.releaseLookup = resolve; }); });
+        await delayed.goto(url.replace('eventId=event', 'eventId=' + event) + '&eventDate=2026-09-01');
+        await expect.poll(() => delayed.evaluate(() => window.lookupStarted)).toBe(true);
+        await delayed.evaluate(() => {
+            window.fixture.state.canvasBlocks = [{ drillTitle: 'Local drill', type: 'Technical', duration: 5 }];
+        });
+        const operation = delayed.evaluate(async action => {
+            window.actionStarted = true;
+            if (action === 'practice') await window.setMode('practice');
+            if (action === 'draft') {
+                // Opening the editor is not a request to replace saved homework.
+                const opening = window.generateHomePacket();
+                window.closeHomePacket();
+                await window.saveSession();
+                await opening;
+            }
+            if (action === 'chat') await window.fixture.persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
+            if (action === 'packet') {
+                await window.generateHomePacket();
+                if (!document.getElementById('home-packet-modal').classList.contains('hidden')) {
+                    window.removeHomePacketBlock(0);
+                    window.resetHomePacketFromTimeline();
+                    await window.saveHomePacket();
+                }
+            }
+        }, action);
+        await expect.poll(() => delayed.evaluate(() => window.actionStarted)).toBe(true);
+        await delayed.evaluate(() => { window.lookupGate = null; window.releaseLookup(); });
+        await operation;
+        await expectSessionId(delayed);
+        if (action === 'practice') await expect.poll(async () => (await read(target)).status).toEqual(str('active'));
+        const final = await read(target);
+        preserved(final);
+        assert.equal(await delayed.evaluate(() => window.createCalls || 0), 0);
+        console.log('Delayed', action, titles(final), final.homePacketContent.mapValue.fields.blocks.arrayValue.values[0].mapValue.fields.drillTitle);
+        await delayed.close();
+    }
+    const originalDate = { timestampValue: '2026-02-04T00:00:00Z' };
+    const movedDate = { timestampValue: '2026-02-09T00:00:00Z' };
+    const standalone = await context.newPage();
+    await standalone.goto(origin + '/drills.html#teamId=' + team.slice(6));
+    await expect.poll(() => standalone.evaluate(() => Boolean(window.fixture?.state.attendance))).toBe(true);
+    await standalone.evaluate(async () => {
+        window.fixture.state.canvasBlocks = [{ drillTitle: 'Standalone drill', duration: 5 }];
+        document.getElementById('session-date').value = '2026-02-04';
+        await window.generateHomePacket();
+        await window.saveHomePacket();
+    });
+    const standaloneTarget = team + '/practiceSessions/' + await expectSessionId(standalone);
+    own.push(root + '/' + standaloneTarget);
+    const published = await read(standaloneTarget);
+    assert.deepEqual(published.homePacketReminderDueAt, originalDate);
+    await standalone.locator('#session-date').fill('2026-02-09');
+    await standalone.evaluate(() => window.saveSession());
+    const moved = await read(standaloneTarget);
+    assert.deepEqual(moved.date, movedDate);
+    assert.deepEqual(moved.homePacketReminderDueAt, movedDate);
+    assert.deepEqual(moved.homePacketContent.mapValue.fields.blocks, published.homePacketContent.mapValue.fields.blocks);
+    await standalone.close();
+
+    // A rescheduled link uses its new date, but never overrides a custom packet deadline.
+    const explicitDeadline = { timestampValue: '2026-02-14T00:00:00.123456Z' };
+    const reminderFunction = readFileSync('functions/index.js', 'utf8')
+        .match(/function getPracticePacketReminderDueDate\([^]*?\n}/)[0];
+    const deadlineFields = [...reminderFunction.matchAll(/packet\.(\w+)/g)].map(([, field]) => field);
+    assert.ok(deadlineFields.includes('dueAt'));
+    for (const deadlineField of [null, ...deadlineFields]) {
+        const event = 'rescheduled-' + (deadlineField || 'default');
+        const target = team + '/practiceSessions/' + event;
+        const content = deadlineField ? map({ ...savedPacket.mapValue.fields, [deadlineField]: explicitDeadline }) : savedPacket;
+        await create(target, {
+            eventId: str(event), status: str('draft'), blocks: savedBlocks, date: originalDate,
+            homePacketGenerated: { booleanValue: true }, homePacketContent: content,
+            homePacketReminderDueAt: deadlineField ? explicitDeadline : originalDate
+        });
+        const before = await read(target);
+        const reopened = await context.newPage();
+        await reopened.goto(url.replace('eventId=event', 'eventId=' + event) + '&eventDate=2026-02-09');
+        await expectSessionId(reopened);
+        await reopened.evaluate(() => window.saveSession());
+        const saved = await read(target);
+        assert.deepEqual(saved.date, movedDate);
+        console.log('Reminder', deadlineField, saved.homePacketReminderDueAt, 'preserved content',
+            JSON.stringify(saved.homePacketContent) === JSON.stringify(before.homePacketContent));
+        assert.ok(saved.homePacketReminderDueAt.timestampValue);
+        await reopened.close();
+    }
+    for (const scenario of ['notes', 'completion', 'reorder', 'proposal', 'chat']) {
+        const event = 'draft-race-' + scenario;
+        const target = team + '/practiceSessions/' + event;
+        await create(target, { eventId: str(event), status: str('draft'), blocks: savedBlocks, ...protectedFields });
+        const racing = await context.newPage();
+        await racing.goto(url.replace('eventId=event', 'eventId=' + event));
+        await expectSessionId(racing);
+        await racing.evaluate(() => {
+            window.draftGate = new Promise(resolve => { window.releaseDraft = resolve; });
+            window.pendingDraft = window.saveSession();
+        });
+        await expect.poll(() => racing.evaluate(() => window.draftStarted)).toBe(true);
+        await racing.evaluate(async action => {
+            const { state, persistActiveBlockNotes, persistAiTurn } = window.fixture;
+            if (action === 'completion') return window.completePractice();
+            if (action === 'notes') state.canvasBlocks[0].notes = ['New note'];
+            if (action === 'reorder') state.canvasBlocks.unshift({ drillTitle: 'First', duration: 4 });
+            if (action === 'proposal') {
+                state.aiChatHistory = [{ role: 'assistant', turnId: 'turn', aiProposal: { status: 'pending',
+                    blocks: [{ drillTitle: 'Added', duration: 5 }] } }];
+                return window.acceptAiProposal('turn', 'append', 'all');
+            }
+            if (action === 'chat') return persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
+            await persistActiveBlockNotes();
+        }, scenario);
+        const newer = await read(target);
+        preserved(newer);
+        await racing.evaluate(() => { window.releaseDraft(); return window.pendingDraft; });
+        const final = await read(target);
+        preserved(final);
+        console.log('Delayed draft', scenario, 'newer status/blocks retained',
+            JSON.stringify([newer.status, newer.blocks]) === JSON.stringify([final.status, final.blocks]));
+        assert.deepEqual(final.aiChatHistory, newer.aiChatHistory);
+        await racing.close();
+    }
+    for (const retire of [true, false]) {
+        const recovery = await context.newPage();
+        const event = 'roster-' + retire;
+        const target = team + '/practiceSessions/' + event;
+        await create(target, { eventId: str(event), blocks: savedBlocks, homePacketContent: savedPacket });
+        await recovery.addInitScript(() => {
+            window.rosterReads = 0;
+            window.rosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
+        });
+        await recovery.goto(url.replace('eventId=event', 'eventId=' + event));
+        await expectSessionId(recovery);
+        await expect(recovery.locator('#attendance-status')).toHaveText('Could not load attendance');
+        await recovery.evaluate(() => document.getElementById('attendance-refresh').click());
+        await expect.poll(() => recovery.evaluate(() => window.rosterReads)).toBe(2);
+        await recovery.evaluate(async retire => {
+            if (retire) window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+            else await Promise.all([window.saveSession(), window.setMode('practice')]);
+            window.releaseRoster();
+        }, retire);
+        if (!retire) await expect(button(recovery, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false');
+        assert.equal(await recovery.evaluate(() => window.createCalls || 0), 0);
+        const final = await read(target);
+        assert.equal(final.attendance, undefined);
+        assert.deepEqual(titles(final), ['Saved drill']);
+        assert.ok(final.homePacketContent);
+        await recovery.close();
+    }
+    await verifyRoles();
+    console.log('Passed: phone, desktop, stale mark, reload, lost acknowledgement, typed raw reads', { reads, commits });
+} finally {
+    await browser.close();
+    if (own.length) await raw(':commit', JSON.stringify({ writes: own.reverse().map(name => ({ delete: name })) }));
+}
+
+async function verifyRoles() {
+    async function account(method, payload, admin = false) {
+        const res = await fetch('http://' + authHost + '/identitytoolkit.googleapis.com/v1/accounts:' + method + '?key=demo-key', {
+            method: 'POST', redirect: 'error', body: JSON.stringify(payload),
+            headers: { 'Content-Type': 'application/json', ...(admin ? { Authorization: 'Bearer owner' } : {}) }
+        });
+        assert.ok(res.ok, method);
+        return res.json();
+    }
+    for (const role of ['legacy', 'listed', 'global', 'parent', 'second-parent', 'player', 'scorekeeper',
+        'streamer', 'volunteer', 'coach', 'other-team', 'unverified', 'new', 'visitor']) {
+        const id = randomUUID(), target = 'teams/' + id;
+        const credentials = { email: id + '@example.invalid', password: randomUUID(), returnSecureToken: true };
+        const { localId } = await account('signUp', credentials);
+        if (role !== 'unverified') await account('update', { localId, emailVerified: true }, true);
+        const { idToken } = await account('signInWithPassword', credentials);
+        const writable = ['legacy', 'listed', 'global'].includes(role);
+        const parent = role.endsWith('parent');
+        await create('users/' + localId, {
+            isAdmin: { booleanValue: role === 'global' }, role: str(role),
+            parentTeamIds: { arrayValue: { values: parent ? [str(id)] : [] } }
+        });
+        await create(target, {
+            ownerId: str(role === 'legacy' ? '' : 'other'),
+            ownerEmail: str(role === 'legacy' ? credentials.email : ''),
+            adminEmails: { arrayValue: { values: ['unverified', 'listed'].includes(role) ? [str(credentials.email)] : [] } }
+        });
+        if (role === 'other-team') await create('teams/' + randomUUID(), { ownerId: str(localId) });
+        const existing = target + '/practiceSessions/old';
+        await create(existing, { attendancePlayers: int(0) });
+        const docName = root + '/' + existing;
+        async function attempt(method, payload, allowed) {
+            const res = await fetch(endpoint + ':' + method, {
+                method: 'POST', redirect: 'error', body: JSON.stringify(payload),
+                headers: { 'Content-Type': 'application/json', ...(role === 'visitor' ? {} : { Authorization: 'Bearer ' + idToken }) }
+            });
+            const result = await res.json();
+            if (allowed) assert.equal(res.status, 200, role + method);
+            else assert.ok([401, 403].includes(res.status) || result[0]?.error?.status === 'PERMISSION_DENIED', role + method + res.status);
+        }
+        await attempt('batchGet', { documents: [docName] }, writable || parent);
+        const [{ found }] = await raw(':batchGet', JSON.stringify({ documents: [docName] }));
+        await attempt('commit', { writes: [{ update: { name: docName, fields: { attendancePlayers: int(1) } },
+            updateMask: { fieldPaths: ['attendancePlayers'] }, currentDocument: { updateTime: found.updateTime } }] }, writable);
+        assert.deepEqual((await read(existing)).attendancePlayers, int(writable ? 1 : 0));
+        const next = root + '/' + target + '/practiceSessions/new';
+        await attempt('commit', { writes: [{ update: { name: next, fields: { status: str('draft') } },
+            currentDocument: { exists: false } }] }, writable);
+        if (writable) own.push(next);
+    }
+    console.log('Passed: 14 role cases for exact read, masked update and create');
+}

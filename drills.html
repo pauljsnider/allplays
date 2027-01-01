@@ -249,7 +249,7 @@
                         </div>
                         <div class="flex items-center gap-3">
                             <span id="practice-drill-counter" class="text-xs text-gray-400">Drill 1 of 0</span>
-                            <span id="practice-attendance-summary" class="text-[10px] font-medium px-2 py-1 rounded-full bg-gray-700 text-gray-200">Checked in: 0/0</span>
+                            <span id="practice-attendance-summary" class="text-[10px] font-medium px-2 py-1 rounded-full bg-gray-700 text-gray-200">Checked in: …</span>
                             <button onclick="setMode('planning')" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-gray-700 text-gray-300 hover:bg-gray-600">Exit to Planning</button>
                             <button onclick="completePractice()" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-emerald-600 text-white hover:bg-emerald-500">Complete Practice</button>
                         </div>
@@ -337,10 +337,12 @@
                                     <p class="text-sm font-semibold text-white">Live Check-in</p>
                                 </div>
                                 <div class="flex items-center gap-2">
-                                    <span id="attendance-count" class="text-xs font-medium px-2 py-1 rounded-lg bg-gray-700 text-gray-200">0 / 0 checked in</span>
+                                    <span id="attendance-count" class="text-xs font-medium px-2 py-1 rounded-lg bg-gray-700 text-gray-200">Loading attendance…</span>
                                     <button id="attendance-toggle-btn" onclick="toggleAttendancePanel()" class="text-xs px-2 py-1 rounded-lg bg-gray-700 text-gray-200 hover:bg-gray-600">Collapse</button>
                                 </div>
                             </div>
+                            <span id="attendance-status" role="status" class="text-xs"></span>
+                            <button hidden id="attendance-refresh" class="text-sm underline">Refresh attendance</button>
                             <div id="attendance-list" class="space-y-2 text-sm max-h-64 overflow-y-auto scroll-thin"></div>
                         </div>
                     </div>
@@ -597,7 +599,7 @@
             getDrills, getPublishedDrills, getTeamDrills, getDrill, createDrill, updateDrill, deleteDrill, uploadDrillDiagram, deleteUploadedMediaObjects,
             getDrillFavorites, addDrillFavorite, removeDrillFavorite,
             createPracticeSession, updatePracticeSession,
-            getPracticeSessionByEvent, upsertPracticeSessionForEvent, updatePracticeAttendance, getPracticeSessions, getPracticePacketCompletions,
+            getPracticeSessionByEvent, upsertPracticeSessionForEvent, getPracticeSession, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
         } from './js/db.js?v=4433248';
         import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443423';
@@ -610,6 +612,8 @@
         import { createSafeImageElement, resolveSafeDrillDiagramUrl } from './js/safe-image-url.js?v=1';
         import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=6';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
+        import { auth } from './js/firebase.js?v=4433200';
+        import { classicAttendance } from './js/classic-practice-attendance.js?v=1';
         import { getApp } from './js/vendor/firebase-app.js';
 
         // ==================== STATE ====================
@@ -754,6 +758,15 @@
         async function init() {
             try {
                 const user = await requireAuth();
+                pageUser = user;
+                auth.onAuthStateChanged(next => {
+                    if (next !== pageUser) {
+                        retired = true;
+                        generation++;
+                        ready = false;
+                        location.reload();
+                    }
+                });
                 const profile = await getUserProfile(user.uid);
                 if (profile?.isAdmin) user.isAdmin = true;
                 if (profile?.parentOf) user.parentOf = profile.parentOf;
@@ -869,6 +882,11 @@
                     ? Promise.all([attendancePromise, lastPracticeSeedPromise]).then(() => loadOrCreateEventSession())
                     : Promise.resolve();
 
+                sessionPromise.then(() => {
+                    if (state.eventId) void refreshAttendance();
+                }, () => {
+                    if (!retired && !state.sessionId) showAttendanceError('Could not load attendance');
+                });
                 sessionPromise
                     .catch((err) => {
                         console.warn('Session hydration failed:', err);
@@ -890,6 +908,26 @@
                     </div>`;
             }
         }
+        let defaults, attendanceId, confirmed, pageUser;
+        let pendingStatus = 0, generation = 0, saving = false, ready = false, retired = false;
+        const notice = document.getElementById('attendance-status');
+        const refresh = document.getElementById('attendance-refresh');
+        refresh.onclick = () => refreshAttendance(null, true);
+        window.addEventListener('pagehide', () => { retired = true; generation++; ready = false; });
+        window.addEventListener('pageshow', e => {
+            if (!e.persisted) return;
+            retired = false;
+            if (pageUser !== auth.currentUser) location.reload();
+            else void refreshAttendance();
+        });
+        window.addEventListener('hashchange', () => {
+            const next = parseHashParams();
+            if (state.teamId !== next.teamId || state.eventId !== next.eventId) {
+                retired = true;
+                generation++;
+                location.reload();
+            }
+        });
         init();
 
         async function loadLastPracticeSeed() {
@@ -957,10 +995,11 @@
             `).join('');
         }
 
-        async function initializeAttendance() {
+        async function initializeAttendance(current = () => true) {
             const roster = await getPlayers(state.teamId);
+            if (!current()) return;
             state.playerRoster = roster || [];
-            state.attendance = {
+            defaults = {
                 rosterSize: state.playerRoster.length,
                 checkedInCount: state.playerRoster.length,
                 updatedAt: new Date(),
@@ -973,15 +1012,17 @@
                     note: null
                 }))
             };
+            if (!state.attendance) state.attendance = defaults;
             renderAttendancePanel();
         }
 
         async function loadOrCreateEventSession() {
-            const existing = await getPracticeSessionByEvent(state.teamId, state.eventId);
+            const existing = await getPracticeSessionByEvent(state.teamId, state.eventId, { classic: true });
             if (existing) {
                 applySessionData(existing);
                 return;
             }
+            if (state.accessLevel !== 'full') return;
             const sessionDate = document.getElementById('session-date').value;
             const durationInput = document.getElementById('session-duration');
             let sessionDuration = parseInt(durationInput?.value, 10) || 60;
@@ -996,7 +1037,7 @@
                 location: state.eventMeta?.location || null,
                 title: state.eventMeta?.title || 'Practice',
                 blocks: [],
-                attendance: state.attendance,
+                attendance: defaults,
                 aiContext: {
                     lastPractice: state.lastPracticeSeed ? {
                         sessionId: state.lastPracticeSeed.sessionId,
@@ -1005,9 +1046,10 @@
                         notes: state.lastPracticeSeed.notes || []
                     } : null
                 }
-            });
-            const created = await getPracticeSessionByEvent(state.teamId, state.eventId);
-            if (created) applySessionData(created);
+            }, { classic: true, reuseExisting: true });
+            const createdId = state.sessionId;
+            const created = await getPracticeSession(state.teamId, createdId);
+            if (created && createdId === state.sessionId) applySessionData({ ...created, id: createdId });
         }
 
         function applySessionData(session) {
@@ -1027,20 +1069,9 @@
             } else if (state.eventId && state.eventMeta?.duration && Number.isFinite(state.eventMeta.duration)) {
                 document.getElementById('session-duration').value = String(Math.max(15, state.eventMeta.duration));
             }
-            if (session.attendance) {
-                state.attendance = {
-                    rosterSize: session.attendance.rosterSize || 0,
-                    checkedInCount: session.attendance.checkedInCount || 0,
-                    updatedAt: session.attendance.updatedAt || new Date(),
-                    editedAt: session.attendance.editedAt || null,
-                    players: (session.attendance.players || []).map(p => ({
-                        playerId: p.playerId,
-                        displayName: p.displayName || 'Unknown Player',
-                        status: p.status || 'absent',
-                        checkedInAt: p.checkedInAt || null,
-                        note: p.note || null
-                    }))
-                };
+            if (session.attendance && Array.isArray(session.attendance.players ?? []) &&
+                (session.attendance.players ?? []).every(p => typeof p?.playerId === 'string')) {
+                state.attendance = { ...session.attendance, players: session.attendance.players ?? [] };
             }
             state.aiChatHistory = Array.isArray(session.aiChatHistory) ? session.aiChatHistory : [];
             state.gameIntelligence = session.aiContext?.gameIntelligence || state.gameIntelligence || null;
@@ -1441,15 +1472,8 @@ ${JSON.stringify({
         async function persistGameIntelligenceContext() {
             if (!state.sessionId || !state.gameIntelligence) return;
             try {
-                const existingAiContext = state.gameIntelligence ? { gameIntelligence: state.gameIntelligence } : {};
                 await updatePracticeSession(state.teamId, state.sessionId, {
-                    aiContext: {
-                        ...existingAiContext,
-                        presentPlayerIds: (state.attendance?.players || [])
-                            .filter(p => p.status === 'present' || p.status === 'late')
-                            .map(p => p.playerId),
-                        attendanceSummary: getAttendanceSummary()
-                    }
+                    'aiContext.gameIntelligence': state.gameIntelligence
                 });
             } catch (err) {
                 console.warn('Failed to persist game intelligence context:', err);
@@ -3228,8 +3252,6 @@ ${text}
                 date: new Date(document.getElementById('session-date').value),
                 duration: parseInt(document.getElementById('session-duration').value) || 60,
                 blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })),
-                attendance: state.attendance,
-                attendancePlayers: getCheckedInCount(),
                 eventId: state.eventId || null,
                 eventType: state.eventId ? 'practice' : null,
                 sourcePage: state.sourcePage || 'drills',
@@ -3245,13 +3267,8 @@ ${text}
                 };
             }
             try {
-                if (state.sessionId) {
-                    await updatePracticeSession(state.teamId, state.sessionId, data);
-                } else if (state.eventId) {
-                    state.sessionId = await upsertPracticeSessionForEvent(state.teamId, state.eventId, data);
-                } else {
-                    state.sessionId = await createPracticeSession(state.teamId, data);
-                }
+                if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
+                else await createClassicSession({ ...data, attendance: state.attendance, attendancePlayers: getCheckedInCount() });
                 showToast('Session saved');
             } catch (err) {
                 showToast('Failed to save: ' + err.message, 'error');
@@ -3301,21 +3318,32 @@ ${text}
                 sourcePage: state.sourcePage || 'drills',
                 status
             };
-            state.sessionId = state.eventId
-                ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, seed)
-                : await createPracticeSession(state.teamId, seed);
+            await createClassicSession(seed);
             return state.sessionId;
+        }
+
+        async function createClassicSession(seed) {
+            state.sessionId = state.eventId
+                ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, seed, { classic: true })
+                : await createPracticeSession(state.teamId, seed);
+            void refreshAttendance();
         }
 
         async function markPracticeStatus(status) {
             if (state.accessLevel !== 'full') return;
-            const sessionId = await ensurePracticeSessionExists(status);
-            if (!sessionId) return;
-            await updatePracticeSession(state.teamId, sessionId, {
-                status,
-                blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })),
-                attendance: state.attendance
-            });
+            pendingStatus++;
+            renderAttendancePanel();
+            try {
+                const sessionId = await ensurePracticeSessionExists(status);
+                if (!sessionId || retired || auth.currentUser !== pageUser) return;
+                await updatePracticeSession(state.teamId, sessionId, {
+                    status,
+                    blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i }))
+                });
+            } finally {
+                pendingStatus--;
+                if (!retired) renderAttendancePanel();
+            }
         }
 
         async function completePractice() {
@@ -4369,27 +4397,14 @@ ${userPrompt}
                     sourcePage: state.sourcePage || 'drills',
                     status: 'draft'
                 };
-                state.sessionId = state.eventId
-                    ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, seed)
-                    : await createPracticeSession(state.teamId, seed);
+                if (state.lastPracticeSeed) {
+                    const { sessionId, date, duration, notes } = state.lastPracticeSeed;
+                    seed.aiContext = { lastPractice: { sessionId, date: date || null, duration, notes: notes || [] } };
+                }
+                await createClassicSession(seed);
             }
             await updatePracticeSession(state.teamId, state.sessionId, {
                 aiChatHistory: state.aiChatHistory,
-                aiContext: {
-                    gameIntelligence: state.gameIntelligence || null,
-                    lastPractice: state.lastPracticeSeed ? {
-                        sessionId: state.lastPracticeSeed.sessionId || null,
-                        date: state.lastPracticeSeed.date || null,
-                        duration: state.lastPracticeSeed.duration || null,
-                        notes: state.lastPracticeSeed.notes || []
-                    } : null,
-                    presentPlayerIds: (state.attendance?.players || []).filter(p => p.status === 'present' || p.status === 'late').map(p => p.playerId),
-                    attendanceSummary: {
-                        present: attendanceSummary.present,
-                        late: attendanceSummary.late,
-                        absent: attendanceSummary.absent
-                    }
-                },
                 blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i }))
             });
         }
@@ -4648,9 +4663,7 @@ ${userPrompt}
                         status: 'draft',
                         ...payload
                     };
-                    state.sessionId = state.eventId
-                        ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, seed)
-                        : await createPracticeSession(state.teamId, seed);
+                    await createClassicSession(seed);
                 } else {
                     await updatePracticeSession(state.teamId, state.sessionId, payload);
                 }
@@ -4683,17 +4696,23 @@ ${userPrompt}
             headerSummary.textContent = `Checked in: ${checkedIn}/${total}`;
             if (toggleBtn) toggleBtn.textContent = state.practiceAttendanceCollapsed ? 'Expand' : 'Collapse';
 
+            const disabled = !ready || saving || pendingStatus > 0 || state.accessLevel !== 'full';
+            const active = list.contains(document.activeElement) ? document.activeElement : null;
+            const focusId = active?.closest('[data-player-id]')?.dataset.playerId;
+            const focusText = active?.textContent;
             list.innerHTML = state.attendance.players.map(p => `
                 <div class="flex items-center justify-between" data-player-id="${escapeHtml(p.playerId)}">
-                    <span class="text-gray-200">${escapeHtml(p.displayName)}</span>
+                    <span class="text-gray-200">${escapeHtml(p.displayName ?? 'Unknown Player')}</span>
                     <div class="flex gap-1">
-                        <button ${state.accessLevel !== 'full' ? 'disabled' : ''} onclick="setAttendanceStatus('${escapeHtml(p.playerId)}','present', this)" class="attendance-btn ${p.status === 'present' ? 'active-present' : ''} text-[10px] px-2 py-1 rounded-md ${state.accessLevel !== 'full' ? 'opacity-50 cursor-not-allowed' : ''}">Present</button>
-                        <button ${state.accessLevel !== 'full' ? 'disabled' : ''} onclick="setAttendanceStatus('${escapeHtml(p.playerId)}','late', this)" class="attendance-btn ${p.status === 'late' ? 'active-late' : ''} text-[10px] px-2 py-1 rounded-md ${state.accessLevel !== 'full' ? 'opacity-50 cursor-not-allowed' : ''}">Late</button>
-                        <button ${state.accessLevel !== 'full' ? 'disabled' : ''} onclick="setAttendanceStatus('${escapeHtml(p.playerId)}','absent', this)" class="attendance-btn ${p.status === 'absent' ? 'active-absent' : ''} text-[10px] px-2 py-1 rounded-md ${state.accessLevel !== 'full' ? 'opacity-50 cursor-not-allowed' : ''}">Absent</button>
+                        <button ${state.accessLevel !== 'full' ? 'disabled' : ''} aria-disabled="${disabled}" onclick="setAttendanceStatus(this.closest('[data-player-id]').dataset.playerId,'present', this)" class="attendance-btn ${p.status === 'present' ? 'active-present' : ''} text-[10px] px-2 py-1 rounded-md ${state.accessLevel !== 'full' ? 'opacity-50 cursor-not-allowed' : ''}">Present</button>
+                        <button ${state.accessLevel !== 'full' ? 'disabled' : ''} aria-disabled="${disabled}" onclick="setAttendanceStatus(this.closest('[data-player-id]').dataset.playerId,'late', this)" class="attendance-btn ${p.status === 'late' ? 'active-late' : ''} text-[10px] px-2 py-1 rounded-md ${state.accessLevel !== 'full' ? 'opacity-50 cursor-not-allowed' : ''}">Late</button>
+                        <button ${state.accessLevel !== 'full' ? 'disabled' : ''} aria-disabled="${disabled}" onclick="setAttendanceStatus(this.closest('[data-player-id]').dataset.playerId,'absent', this)" class="attendance-btn ${p.status === 'absent' ? 'active-absent' : ''} text-[10px] px-2 py-1 rounded-md ${state.accessLevel !== 'full' ? 'opacity-50 cursor-not-allowed' : ''}">Absent</button>
                     </div>
                 </div>
             `).join('');
             list.classList.toggle('hidden', !!state.practiceAttendanceCollapsed);
+            if (active) Array.from(list.querySelectorAll('.attendance-btn')).find(btn =>
+                btn.closest('[data-player-id]').dataset.playerId === focusId && btn.textContent === focusText)?.focus({ preventScroll: true });
         }
 
         function toggleAttendancePanel() {
@@ -4714,31 +4733,63 @@ ${userPrompt}
             renderNotesPanel();
         }
 
-        async function setAttendanceStatus(playerId, status, buttonEl) {
-            if (state.accessLevel !== 'full') return;
-            const p = state.attendance?.players?.find(x => x.playerId === playerId);
-            if (!p) return;
-            p.status = status;
-            p.checkedInAt = status === 'present' || status === 'late' ? new Date() : null;
-            state.attendance.checkedInCount = getCheckedInCount();
-            state.attendance.updatedAt = new Date();
-            state.attendance.editedAt = new Date();
+        function showAttendanceError(message) {
+            notice.textContent = message;
+            refresh.hidden = false;
+            ready = false;
+        }
 
-            const row = buttonEl.closest('[data-player-id]');
-            if (row) {
-                row.querySelectorAll('.attendance-btn').forEach(btn => btn.classList.remove('active-present', 'active-late', 'active-absent'));
-                buttonEl.classList.add(status === 'present' ? 'active-present' : status === 'late' ? 'active-late' : 'active-absent');
-            }
+        async function refreshAttendance(intent, retry = false) {
+            if (retired || !state.user || state.accessLevel !== 'full') return;
+            const { teamId, sessionId, eventId, accessLevel } = state;
+            const uid = state.user.uid;
+            const op = ++generation;
+            const current = () => !retired && op === generation && pageUser === auth.currentUser && pageUser?.uid === uid &&
+                teamId === state.teamId && sessionId === state.sessionId && eventId === state.eventId &&
+                accessLevel === state.accessLevel && parseHashParams().teamId === teamId && parseHashParams().eventId === eventId;
+            if (!current()) return;
+            saving = true;
+            refresh.hidden = true;
+            notice.textContent = intent ? 'Saving attendance…' : 'Loading attendance…';
+            const list = document.getElementById('attendance-list');
+            list.setAttribute('aria-busy', 'true');
             renderAttendancePanel();
-
-            if (state.sessionId) {
-                try {
-                    await updatePracticeAttendance(state.teamId, state.sessionId, state.attendance);
-                } catch (err) {
-                    console.warn('Attendance update failed:', err);
-                    showToast('Failed to save attendance', 'error');
+            try {
+                // A retry may locate an existing session, but never starts planning or creates one.
+                let target = sessionId || attendanceId;
+                if (!target && retry && eventId) {
+                    target = (await getPracticeSessionByEvent(teamId, eventId, { classic: true }))?.id;
+                    if (!current()) return;
+                }
+                if (!target) throw new Error('Practice unavailable');
+                if (target !== attendanceId) confirmed = null;
+                attendanceId = target;
+                if (!defaults && retry) await initializeAttendance(current);
+                if (!current()) return;
+                const result = await classicAttendance({ auth, uid, teamId, sessionId: target, eventId, current, defaults,
+                    before: confirmed, intent });
+                if (!current()) return;
+                if (result.uncertain) return showAttendanceError('Save not confirmed. Refresh attendance.');
+                if (!result.snapshot) throw new Error('Unavailable');
+                confirmed = result.snapshot;
+                state.attendance = confirmed.attendance;
+                ready = true;
+                notice.textContent = result.conflict ? 'Attendance changed. Review the marks and try again.' : '';
+            } catch {
+                if (current()) showAttendanceError(intent ? 'Failed to save attendance' : 'Could not load attendance');
+            } finally {
+                if (current()) {
+                    saving = false;
+                    list.setAttribute('aria-busy', 'false');
+                    renderAttendancePanel();
                 }
             }
+        }
+
+        async function setAttendanceStatus(playerId, status) {
+            if (state.accessLevel !== 'full' || saving || pendingStatus || !ready || !confirmed ||
+                !state.attendance?.players.some(p => p.playerId === playerId)) return;
+            await refreshAttendance({ playerId, status });
         }
 
         // ==================== PRACTICE MODE ====================
