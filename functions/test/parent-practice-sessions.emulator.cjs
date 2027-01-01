@@ -552,9 +552,50 @@ async function verifyHouseholdRemovals({ t, db, teamId, createDoc, seedProfile, 
   const known = 'canonical', legacy = 'legacy';
   const context = uid => ({ auth: { uid, token: { email_verified: true, firebase: { sign_in_provider: 'password' } } } });
   const own = (ref, fields) => createDoc(ref.path, fields);
-  await seed(secondTeam, [['unrelated', { eventId }]]);
+  await seed(secondTeam, [['unrelated', { ...makePracticeData(), eventId }]]);
   await createDoc('securityPolicies/verifiedEmail', { mode: 'enforce' });
   const originalTransaction = db.runTransaction.bind(db);
+
+  // Index-only profiles use team access only when parentOf is absent.
+  for (const links of [{}, { parentOf: [] }, { parentOf: null }, { parentOf: 'invalid' }]) {
+    for (const otherKeys of [[], [secondTeam + '::other']]) {
+      const uid = randomUUID(), organizerUserId = randomUUID(), id = teamId + '-' + uid;
+      const grant = { organizerUserId, teamId: id, playerId: known };
+      const profile = await seedProfile(uid, { ...links, parentTeamIds: [id, secondTeam],
+        parentPlayerKeys: [id + '::' + known, ...otherKeys], roles: ['parent'] });
+      await createDoc('publicUserProfiles/' + uid, { discoveryTeamIds: [id, secondTeam] });
+      await createDoc('teams/' + id, { ownerId: organizerUserId });
+      await createDoc('teams/' + id + '/players/' + known, { active: true });
+      const membership = await own(db.collection('users/' + organizerUserId + '/familyMemberships').doc(),
+        { ...grant, userId: uid, status: 'active' });
+      await own(db.collection('accessCodes').doc(), { ...grant, familyMembershipId: membership.id,
+        type: 'household_invite', status: 'accepted', used: true, usedBy: uid });
+      const read = (teamId, input) => listParentPracticeSessions.run({ teamId, ...input }, context(uid));
+      const explicit = Object.hasOwn(links, 'parentOf');
+      const readOther = async () => {
+        const results = [];
+        for (const input of [{}, { eventId }]) {
+          if (explicit) await assert.rejects(read(secondTeam, input), { code: 'permission-denied' });
+          else {
+            const result = await read(secondTeam, input);
+            assert.equal(result.items[0].id, 'unrelated');
+            results.push(result);
+          }
+        }
+        return results;
+      };
+      const before = await readOther();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await revokeHouseholdMemberAccess.run({ membershipId: membership.id }, context(organizerUserId));
+        assert.deepEqual(await readOther(), before);
+        const updated = (await profile.get()).data();
+        assert.equal(Object.hasOwn(updated, 'parentOf'), explicit);
+        assert.deepEqual(updated.parentTeamIds, [secondTeam]);
+        assert.deepEqual(updated.parentPlayerKeys, otherKeys);
+        for (const input of [{}, { eventId }]) await assert.rejects(read(id, input), { code: 'permission-denied' });
+      }
+    }
+  }
 
   for (const isPublic of [false, true]) {
     for (const reverse of [false, true]) {

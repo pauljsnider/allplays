@@ -60,7 +60,8 @@ function buildRevokedParentAccess(userData = {}, target = {}) {
     .filter((role) => role !== 'parent' || parentOf.length > 0);
 
   return {
-    parentOf,
+    // An absent link field preserves index-only access on unrelated teams; [] denies it.
+    ...(Object.hasOwn(userData, 'parentOf') ? { parentOf } : {}),
     parentTeamIds,
     parentPlayerKeys,
     roles
