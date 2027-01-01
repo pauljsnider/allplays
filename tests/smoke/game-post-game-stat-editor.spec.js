@@ -3557,7 +3557,8 @@ test.describe("Exact Classic catalog in a second time zone", () => {
       scenario.teamStats = fixture.teamCells.length > 1
         ? { turnovers: 0, qa__touch: 0, qa_touch: 19, qatouch: 2, absent: null, blank: " " }
         : { turnovers: 0 };
-      await installMocks(page, scenario);
+      scenario.privatePlayerStats = {};
+      await installMocks(page, scenario, { seedOnce: true });
       await page.goto("/game.html#teamId=team-1&gameId=game-1");
       for (const [prefix, fields, values] of [
         ["stats", fixture.playerFields, { points: "23", reb: "0" }],
@@ -3598,6 +3599,21 @@ test.describe("Exact Classic catalog in a second time zone", () => {
       const readCount = fixture.teamCells.length > 1 ? 2 : 1;
       expect(store.configReadPaths).toEqual(Array(readCount).fill("teams/team-1/statTrackerConfigs"));
       expect(store.configConstraints).toEqual(Array(readCount).fill([{ field: "name", direction: "asc" }]));
+      if (!fixture.refused && fixture.game.statTrackerConfigId.trim() === "exact") {
+        await page.locator("#edit-stats-btn").click();
+        await page.locator('[data-stat-field="points"]').fill("24");
+        await page.locator("#stats-save-btn").click();
+        await expect(page.locator("#stats-body tr").first()).toContainText("24");
+        await page.locator("#edit-team-stats-btn").click();
+        await page.locator('[data-team-stat-field="turnovers"]').fill("5");
+        await page.locator("#team-stats-save-btn").click();
+        await expect(cards.first()).toContainText("5");
+        await page.locator("#edit-stats-btn").click();
+        await expect(page.locator('[data-stat-field="points"]')).toHaveValue("24");
+        await page.reload();
+        await expect(page.locator("#stats-body tr").first()).toContainText("24");
+        await expect(cards.first()).toContainText("5");
+      }
     });
   }
 });
@@ -3690,7 +3706,7 @@ for (const width of [390, 1280]) {
     const [{ actorUid, payload }] = after.setCompletedGamePlayerStatsCalls;
     expect(actorUid).toBe("coach-2");
     expect(splitPlayerStatsByVisibility(payload.statTrackerConfig, payload.stats)).toEqual({
-      publicStats: { pts: 10, recoveries: 3, fouls: 0 }, privateStats: { effort: 11 },
+      publicStats: { pts: 10, reb: 4, ast: 2, recoveries: 3, fouls: 0 }, privateStats: { effort: 11 },
     });
     expect(after.setCompletedGameTeamStatsCalls).toMatchObject([
       { actorUid: "coach-2", payload: { stats: { turnovers: 9 } } },
@@ -4928,4 +4944,88 @@ test("classic offline corrections keep both drafts and retry after reconnect", a
   await page.locator("#edit-team-stats-btn").click();
   await expect(player).toHaveValue("17");
   await expect(team).toHaveValue("15");
+});
+
+for (const reverse of [false, true]) {
+  test(`Classic exact saved counts survive both panels and reload (reverse=${reverse})`, async ({ page }) => {
+    await page.setViewportSize({ width: reverse ? 390 : 1280, height: 850 });
+    const scenario = createScenario();
+    const [visible, hidden] = reverse ? ["qa__touch", "qa_touch"] : ["qa_touch", "qa__touch"];
+    scenario.config.columns = ["PTS", visible];
+    scenario.config.statDefinitions = [{ id: hidden, visibility: "private", scope: "player" }];
+    scenario.privatePlayerStats = { p1: { stats: { [hidden]: 77 } } };
+    const stats = { pts: 12, [visible]: 4, retired_count: 17, fouls: 0 };
+    scenario.aggregatedStats.p1.stats = { ...stats };
+    const team = { turnovers: 3, team_touch: 8, team__touch: 9 };
+    scenario.teamStats = { ...team };
+    await installMocks(page, scenario, { seedOnce: true });
+    await page.goto(classicFinalUrl);
+    const cell = page.locator("#stats-body tr").first().locator("td");
+    for (const i of reverse ? [1, 0] : [0, 1]) {
+      await page.locator("#edit-stats-btn").click();
+      await expect(page.locator('[data-stat-field="retired_count"]')).toHaveCount(0);
+      await expect(page.locator(`[data-stat-field="${hidden}"]`)).toHaveValue("77");
+      const key = i ? visible : "pts";
+      stats[key] = i ? 6 : 13;
+      await page.locator(`[data-stat-field="${key}"]`).fill(String(stats[key]));
+      await page.locator("#stats-save-btn").click();
+      await expect(cell.nth(2)).toHaveText(String(stats.pts));
+      await expect(cell.nth(3)).toHaveText(String(stats[visible]));
+      await expect(page.locator("#stats-body")).not.toContainText("77");
+      await page.locator("#edit-team-stats-btn").click();
+      const field = i ? "team_touch" : "turnovers";
+      team[field] = i ? 10 : 5;
+      await page.locator(`[data-team-stat-field="${field}"]`).fill(String(team[field]));
+      await page.locator("#team-stats-save-btn").click();
+      await expect(page.locator("#team-stats-editor-panel")).toBeHidden();
+      const store = await readStore(page);
+      expect(store.aggregatedStats.p1.stats).toEqual(stats);
+      expect(store.privatePlayerStats.p1.stats).toEqual({ [hidden]: 77 });
+      expect(store.teamStats).toEqual(team);
+    }
+    await page.reload();
+    await expect(cell.nth(3)).toHaveText("6");
+    await page.locator("#edit-team-stats-btn").click();
+    await expect(page.locator('[data-team-stat-field="team_touch"]')).toHaveValue("10");
+    await page.locator("#edit-stats-btn").click();
+    await page.locator("#stats-dnp-toggle").check();
+    await page.locator("#stats-save-btn").click();
+    await expect(page.locator("#stats-editor-panel")).toBeHidden();
+    const store = await readStore(page);
+    expect(store.aggregatedStats.p1.stats).toEqual({ pts: 0, [visible]: 0, retired_count: 17, fouls: 0 });
+    expect(store.privatePlayerStats.p1.stats).toEqual({ [hidden]: 0 });
+  });
+}
+
+test("Classic blocked row and empty-key team retain warnings without disabling neighbours", async ({ page }) => {
+  const scenario = createScenario();
+  scenario.players.push({ id: "p3", name: "Player 3", number: "3" });
+  scenario.privatePlayerStats.p2.stats.unknown = 9876;
+  scenario.teamStats = { "": 7 };
+  scenario.config.statDefinitions = scenario.config.statDefinitions.filter(d => d.scope !== "team");
+  await installMocks(page, scenario);
+  await page.goto(classicFinalUrl);
+  await page.locator("#edit-team-stats-btn").click();
+  await expect(page.locator("#team-stats-editor-status")).toContainText("Cannot verify");
+  await page.locator("#team-stats-save-btn").dispatchEvent("click");
+  await page.locator("#team-stats-cancel-btn").click();
+  await page.locator("#edit-stats-btn").click();
+  await page.locator("#stats-save-next-btn").click();
+  await expect(page.locator("#stats-editor-status")).toContainText("Cannot verify");
+  await expect(page.locator("#stats-editor-fields")).toBeEmpty();
+  for (const id of ["dnp-toggle", "save-btn", "save-next-btn", "save-prev-btn"]) {
+    const control = page.locator("#stats-" + id);
+    await expect(control).toBeDisabled();
+    await control.dispatchEvent(id === "dnp-toggle" ? "change" : "click");
+  }
+  await expect(page.locator("#stats-editor-status")).toContainText("Cannot verify");
+  await expect(page.locator("body")).not.toContainText("9876");
+  await page.locator("#stats-next-btn").click();
+  await expect(page.locator("#stats-next-btn")).toBeDisabled();
+  await expect(page.locator("#stats-editor-status")).toBeEmpty();
+  await page.locator("#stats-save-btn").click();
+  await expect(page.locator("#stats-editor-panel")).toBeHidden();
+  const store = await readStore(page);
+  expect(store.setCompletedGamePlayerStatsCalls).toHaveLength(2);
+  expect(store.setCompletedGameTeamStatsCalls ?? []).toHaveLength(0);
 });

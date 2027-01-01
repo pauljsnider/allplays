@@ -6,6 +6,7 @@ import {
     buildCompletedGamePlayerStatsPayload,
     buildCompletedGameTeamStatsPayload,
     getPostGameEditorNextIndex,
+    canEditTeamCounts, verifiedPlayerSplit,
     resolvePostGameEditorDidNotPlay,
     resolvePostGameStatFields,
     resolvePostGameTeamStatFields
@@ -274,11 +275,11 @@ describe('post-game stat editor helpers', () => {
         const setupEnd = pageSource.indexOf('function setupStatSheetControls', setupStart);
         const setupSource = pageSource.slice(setupStart, setupEnd);
 
-        expect(setupSource).toContain('tableStatsMap = statsMap');
-        expect(setupSource).toContain('tableStatsMap[player.id] = publicStats;');
-        expect(setupSource).toContain('statsMap[player.id] = { ...(payload.stats || {}) };');
+        expect(setupSource).toContain('privateMap = new Map()');
+        expect(setupSource).toContain('statsMap[player.id] = split.publicStats;');
+        expect(setupSource).toContain('privateMap.set(player.id, split.privateStats);');
         expect(setupSource).not.toContain('editorStatsMap[player.id]');
-        expect(pageSource).toContain('tableStatsMap: statsMap');
+        expect(pageSource).toContain('statsMap, privateRows');
     });
 
     it('renders missing configured stats as blank cells instead of forced zeros', () => {
@@ -310,5 +311,59 @@ describe('post-game stat editor helpers', () => {
         const playerEditorSource = pageSource.slice(playerEditorStart);
         expect(playerEditorSource).toContain('normalizeStatKey(field.fieldName)');
         expect(playerEditorSource).toContain('data-stat-field=');
+    });
+});
+
+it('preserves distinct classic keys, first resolved label and noneditable counts through DNP', () => {
+    const savedStats = { pts: 12, qa_touch: 4, qa__touch: 7, qatouch: 0, retired_count: 17 };
+    const resolvedConfig = { columns: ['PTS', 'Points', 'QA_TOUCH', 'QA__TOUCH', 'QATOUCH'] };
+    const statFields = resolvePostGameStatFields({ resolvedConfig, statsMap: { p: savedStats } });
+    expect(statFields.map(f => f.fieldName)).toEqual(['pts', 'qa_touch', 'qa__touch', 'qatouch', 'fouls']);
+    expect(buildCompletedGamePlayerStatsPayload({ savedStats, statFields, didNotPlay: true }).stats)
+        .toEqual({ pts: 0, qa_touch: 0, qa__touch: 0, qatouch: 0, retired_count: 17, fouls: 0 });
+});
+
+describe('Classic source proof', () => {
+    const privateDef = { id: 'qa_touch', visibility: 'private', scope: 'player' };
+    function verify(publicRow, privateRow, rawDefinitions, proposed) {
+        const resolvedConfig = { columns: ['PTS', 'QA_TOUCH'], statDefinitions: rawDefinitions };
+        const statFields = resolvePostGameStatFields({ resolvedConfig, statsMap: { p: publicRow } });
+        return verifiedPlayerSplit({ publicRow, privateRow, rawDefinitions, resolvedConfig, statFields, proposed });
+    }
+    it('accepts one explicit private base alongside a column but rejects masked conflicts before creation', () => {
+        expect(verify({ pts: 4 }, {}, [privateDef], { pts: 5, qa_touch: 9, fouls: 0 }))
+            .toEqual({ publicStats: { pts: 5, fouls: 0 }, privateStats: { qa_touch: 9 } });
+        for (const conflict of [privateDef, { id: 'QA_-TOUCH' }, { ...privateDef, scope: 'team' },
+            { ...privateDef, formula: 'pts + pts' }, { ...privateDef, visibility: 'public' }]) {
+            for (const defs of [[privateDef, conflict], [conflict, privateDef]]) {
+                expect(verify({ pts: 4 }, {}, defs)).toBeNull();
+                expect(verify({ pts: 4 }, { qa_touch: 7 }, defs)).toBeNull();
+            }
+        }
+    });
+    it('refuses unknown, overlapping, reclassified, lost or changed carry keys', () => {
+        expect(verify({}, { unknown: 1 }, [privateDef])).toBeNull();
+        expect(verify({ qa_touch: 4 }, { qa_touch: 7 }, [privateDef])).toBeNull();
+        expect(verify({ qa_touch: 4 }, {}, [privateDef])).toBeNull();
+        expect(verify({}, { qa_touch: 7 }, [])).toBeNull();
+        for (const proposed of [{}, { other: 17 }, { retired: 0 }]) {
+            expect(verify({ retired: 17 }, {}, [], { ...proposed, pts: 5, qa_touch: 1, fouls: 0 })).toBeNull();
+        }
+    });
+    it('refuses invalid count identities in either panel', () => {
+        for (const stats of [{ '': 1 }, { 'x-y': 1 }, { __reserved__: 4 }, { ['a'.repeat(1501)]: 2 },
+            { x: Number.MAX_SAFE_INTEGER + 1 }, { X: 2, x: 3 }]) {
+            expect(verify(stats, {}, [])).toBeNull();
+            expect(canEditTeamCounts(stats, resolvePostGameTeamStatFields({ teamStats: stats }))).toBe(false);
+        }
+    });
+    it('discovers exact keys and keeps first team labels', () => {
+        const stats = { x: 0, x_y: 3, x__y: 4, xy: 1 };
+        for (const columns of [undefined, [], ['X', 'XY', 'X_Y', 'X__Y']]) {
+            const fields = resolvePostGameStatFields({ resolvedConfig: { columns }, statsMap: { p: stats } });
+            expect(fields.map(f => f.fieldName).sort()).toEqual(['fouls', 'x', 'x__y', 'x_y', 'xy']);
+        }
+        const resolvedConfig = { statDefinitions: ['First', 'Second'].map(label => ({ id: 'xy', label, scope: 'team' })) };
+        expect(resolvePostGameTeamStatFields({ resolvedConfig, teamStats: stats })[0]).toEqual({ fieldName: 'xy', label: 'First' });
     });
 });
