@@ -1,5 +1,5 @@
 import { canTrustScoreLogForFinalization, reconcileFinalScoreFromLog } from './live-tracker-integrity.js';
-import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } from './stat-leaderboards.js?v=5';
+import { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } from './stat-leaderboards.js?v=11';
 
 export function buildScoreReconciliationNote(requestedHome, requestedAway, finalHome, finalAway) {
   return `Score reconciled from ${requestedHome}-${requestedAway} to ${finalHome}-${finalAway} based on scoring events`;
@@ -80,6 +80,7 @@ export function buildFinishCompletionPlan({
   summary = '',
   reportSummary,
   sendEmail = false,
+  encodeRedirectIds = false,
   teamId,
   gameId,
   isHome = true,
@@ -215,7 +216,9 @@ export function buildFinishCompletionPlan({
     })
   };
 
-  const redirectHref = `game.html#teamId=${teamId}&gameId=${gameId}`;
+  const redirectHref = encodeRedirectIds
+    ? 'game.html#' + new URLSearchParams({ teamId, gameId })
+    : `game.html#teamId=${teamId}&gameId=${gameId}`;
   const navigation = [];
 
   if (sendEmail) {
@@ -289,10 +292,11 @@ export function executeFinishNavigationPlan(navigation = [], {
   navigate = (href) => {
     window.location.href = href;
   },
-  schedule = (callback, delayMs) => window.setTimeout(callback, delayMs)
+  schedule = (callback, delayMs) => window.setTimeout(callback, delayMs),
+  isCurrent = () => true
 } = {}) {
   (Array.isArray(navigation) ? navigation : []).forEach((step) => {
-    const run = () => navigate(step.href);
+    const run = () => { if (isCurrent()) navigate(step.href); };
     if ((step?.delayMs || 0) > 0) {
       schedule(run, step.delayMs);
       return;

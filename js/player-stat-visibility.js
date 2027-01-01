@@ -1,5 +1,5 @@
 import { validatePlayerStatConfig } from './player-stat-config-validation.js?v=1';
-import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=5';
+import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=11';
 
 const refused = Object.freeze({ ok: false });
 const uncertain = Symbol('uncertain');

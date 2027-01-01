@@ -8,8 +8,10 @@ import { current, releaseVersion } from './browser-release.js';
 
 // [consumer, exact path form, required bindings, kind (default static), count, split declarations]
 export const entries = [
-    ...'admin badge-controller live-game live-game-overlay live-tracker team-media track-basketball'.split(' ')
+    ...'admin badge-controller live-game live-game-overlay team-media track-basketball'.split(' ')
         .map(name => [`${name}.html`, `js/${name}.js`, '', 'src']),
+    ['live-tracker.html', './js/live-tracker.js', '', 'dynamic'],
+    ['live-tracker.html', './js/tracker-arrival.js', '', 'dynamic'],
     ['certificates.html', './js/certificates/studio.js', '', 'src'],
     ['team-fees.html', './js/team-fees-admin.js', '', 'src'],
     ['tracking-items.html', './js/tracking-items-admin.js', '', 'src']
@@ -200,7 +202,8 @@ export const compatibility = [
     ['team.html', boards, 'aggregateSeasonStatsByPlayerId buildPlayerLeaderboardSnapshot selectAnalyticsConfig'],
     ['track-live.html', boards, split + ' ' + privateIds], ['track.html', boards, privateIds],
     ['js/db.js', localBoards, 'normalizeStatTrackerConfig ' + split],
-    ...['js/live-tracker-finish.js', 'js/live-tracker.js'].map(file => [file, localBoards, split + ' ' + privateIds]),
+    ['js/live-tracker-finish.js', localBoards, split + ' ' + privateIds],
+    ['js/live-tracker.js', localBoards, split + ' ' + privateIds + ' normalizeStoredStatKey'],
     ...['js/post-game-stat-editor.js', 'js/stat-config-presets.js'].map(file => [file, localBoards, 'normalizeStatTrackerConfig']),
     ['js/track-basketball.js', localBoards, privateIds], ['js/track-finish.js', localBoards, split], ['js/track-statsheet-apply.js', localBoards, split],
     ['edit-config.html', './js/stat-config-presets.js', 'getStatConfigPresetOptions getStatConfigPresetById serializeAdvancedStatDefinitions'],
@@ -226,12 +229,15 @@ export const compatibility = [
     ['js/badge-controller.js', './auth.js', 'checkAuth'], ['js/badge-controller.js', './db.js', 'getUserTeamsWithAccess getGames'],
     ['js/certificates/studio.js', '../db.js', 'getTeam getCertificateDefaults listCertificates'],
     ['js/live-tracker.js', './db.js', 'getTeam getGameDayTeamContext getTeams getGame getPlayers getConfigs updateGame collection getDocs query subscribeLiveChat postLiveChatMessage setGameLiveStatus'],
+    ['js/tracker-arrival.js', './tracker-launch-web.js', 'createWebTrackerLaunchVerifier'],
+    ['js/tracker-arrival.js', './tracker-launch.js', 'trackerArrivalTarget requireNoBasketballWork documentId record queryRows same'],
+    ['js/tracker-launch-web.js', './tracker-launch.js', 'createTrackerLaunchVerifier'],
     ['js/live-tracker.js', './utils.js', 'getUrlParams escapeHtml'], ['js/live-game-overlay.js', './utils.js', 'shareOrCopy'],
     ['js/team-fees-admin.js', './db.js', '', 'dynamic'], ['js/live-game-overlay.js', './db.js', '', 'dynamic'],
     ['js/live-game-overlay.js', './auth.js', '', 'dynamic'], ['js/live-game-overlay.js', './live-game-state.js', '', 'dynamic', 2],
     ['js/game-replay-playback.js', './firebase.js', '', 'dynamic', 2],
     ['js/diamond-legacy-game-context.js', './firebase.js', '', 'dynamic', 3],
-    firebasePair('js/live-tracker.js', 'db', 'writeBatch doc setDoc addDoc onSnapshot serverTimestamp runTransaction'),
+    firebasePair('js/live-tracker.js', 'auth db', 'writeBatch doc setDoc addDoc onSnapshot serverTimestamp runTransaction'),
     firebasePair('js/track-basketball.js', 'db', writes), firebasePair('track.html', 'db auth onAuthStateChanged', writes),
     firebasePair('game.html', 'db', 'auth collection deleteField doc functions getDocs httpsCallable onAuthStateChanged query orderBy runTransaction'),
     firebasePair('organization-schedule.html', 'addDoc collection db deleteDoc doc getDocs Timestamp updateDoc', 'functions httpsCallable'),

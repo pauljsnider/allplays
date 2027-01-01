@@ -1,3 +1,3 @@
-import { checkAuth } from './auth.js?v=4433252';
-import { renderHeader, renderFooter } from './utils.js?v=443423';
+import { checkAuth } from './auth.js?v=4433258';
+import { renderHeader, renderFooter } from './utils.js?v=443429';
 export { checkAuth, renderHeader, renderFooter };
