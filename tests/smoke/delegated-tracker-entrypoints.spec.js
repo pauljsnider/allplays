@@ -33,11 +33,11 @@ const LEGACY_ENGINE_TRACKERS = [
 ];
 
 function buildDbStub({ scorekeeping, gameStatus = 'scheduled', sport = 'Basketball', trackingEngine = null,
-    opponent = 'Rockets', homeScore = 0, awayScore = 0, delayHydration = false }) {
+    opponent = 'Rockets', homeScore = 0, awayScore = 0, columns = ['PTS'], scoringColumn, delayHydration = false }) {
     const config = delayHydration
         ? { id: 'config-1', columns: ['SHOTS'],
             statDefinitions: [{ id: 'effort', label: 'Effort', scope: 'player', visibility: 'private' }] }
-        : { id: 'config-1', name: `${sport} standard`, baseType: sport, columns: ['PTS'] };
+        : { id: 'config-1', name: `${sport} standard`, baseType: sport, columns, scoringColumn };
     return `
 const holdHydration = name => {
     const held = window.held ??= new Set();
@@ -1123,4 +1123,22 @@ for (const beta of [false, true]) {
             });
         }
     }
+}
+
+for (const width of [390, 1280]) {
+    test(`Beta public foul buttons share one count at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await page.route('https://www.googletagmanager.com/**', route => route.abort());
+        await installScenario(page, { scorekeeping: true, columns: ['PTS', 'FOULS'], scoringColumn: 'PTS' });
+        await page.goto('/track-basketball.html#teamId=team-1&gameId=game-1');
+        await page.locator('[data-bench="player-1"]').click();
+        await page.locator('#start-stop').click();
+        const buttons = page.locator('[data-player="player-1"][data-stat="fouls"]');
+        await expect(buttons).toHaveCount(2);
+        await buttons.first().click();
+        await buttons.last().click();
+        await expect(page.getByText(/^FLS 2$/)).toBeVisible();
+        await page.getByRole('button', { name: 'Finish', exact: true }).click();
+        await expect(page.getByRole('button', { name: 'Save & Complete' })).toBeEnabled();
+    });
 }

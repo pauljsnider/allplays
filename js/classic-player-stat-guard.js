@@ -225,7 +225,14 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
                 label: raw?.columns[i] ?? label, display: beta ? label.toUpperCase() : label, direct: label.toLowerCase(),
                 key: (beta ? label.toUpperCase() : label).toLowerCase()
             }));
-            if (beta) controls.push({ label: 'FLS', display: 'FLS', direct: 'fouls', key: 'fouls' });
+            if (beta) {
+                const implicit = { label: 'FLS', display: 'FLS', direct: 'fouls', key: 'fouls' };
+                // Beta renders both buttons, but they edit one counter only for a verified public pair.
+                const configured = controls.find(c => c.key === implicit.key && c.direct === implicit.direct);
+                if (!configured || !canUsePlayerStatRoute(policy, [configured, implicit], 'public').ok) {
+                    controls.push(implicit);
+                }
+            }
             for (const control of controls) control.target = destination(control.key);
             privateIds = getPrivatePlayerStatIds(config);
             const data = await stage(expected);

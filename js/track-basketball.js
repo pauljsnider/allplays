@@ -12,7 +12,7 @@ import { canApplySubstitution, applySubstitution, canApplySubstitutionQueue, can
 import { resolveFinalScore, resolveSummaryRecipient } from './live-tracker-email.js?v=2';
 import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=16';
 import { getLiveStatsEpoch } from './live-aggregate-stats.js?v=2';
-import { createClassicGuard, pendingClassicWrites } from './classic-player-stat-guard.js?v=4';
+import { createClassicGuard, pendingClassicWrites } from './classic-player-stat-guard.js?v=5';
 import { getDocFromServer, getDocsFromServer } from './vendor/firebase-firestore.js';
 import { hasScorekeepingTeamAccess } from './team-access.js?v=44339';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';

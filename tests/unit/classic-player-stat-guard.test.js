@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createClassicGuard } from '../../js/classic-player-stat-guard.js';
-import { resetStandardTrackerData } from '../../js/track-finish.js';
+import { buildAggregatedStatsWrites, resetStandardTrackerData } from '../../js/track-finish.js';
 import { snapshot, storeReader } from '../helpers/classic-snapshots.js';
 
 const gamePath = 'teams/t/games/a';
@@ -107,6 +107,39 @@ describe.each([true, false])('classic verified baseline (beta %s)', beta => {
         store.delete(publicPath);
         await guard.intent(['pts'], apply);
         expect(apply).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['FOULS', 'Fouls', 'fouls', 'PF', 'FLS', 'REB'])('round trips public %s through scoring and Finish', async column => {
+        const key = column.toLowerCase();
+        for (const explicit of [false, true]) for (let value = 0; value < 15; value++) {
+            const { store, game, create } = fixture(beta);
+            store.delete(privatePath);
+            store.delete(publicPath);
+            const columns = ['PTS', column];
+            store.set(configPath, { columns, scoringColumn: 'PTS', ...(explicit && { statDefinitions: [
+                { id: key, acronym: column, visibility: 'public', scope: 'player' }
+            ] }) });
+            const fresh = create();
+            const { config } = await fresh.load(game, defaults);
+            expect(fresh.allowed(key)).toBe(true);
+            expect(fresh.canFinish).toBe(true);
+            const finish = stats => {
+                const [write] = buildAggregatedStatsWrites({ players: [{ id: 'p', name: 'Sam' }],
+                    playerStatsByPlayerId: { p: stats }, columns, statTrackerConfig: config, includeTimeMs: beta });
+                expect(write.privateData).toBeNull();
+                store.set(publicPath, write.publicData);
+            };
+            const initial = { pts: 2, ...(beta && { time: 1000, fouls: 1 }), [key]: value };
+            finish(initial);
+            const guard = create();
+            const { stats } = await guard.load(game, defaults);
+            expect(stats.p).toEqual(initial);
+            await guard.intent([key], () => stats.p[key]++);
+            await guard.intent(['pts'], () => stats.p.pts++);
+            expect(guard.canFinish).toBe(true);
+            finish(stats.p);
+            expect((await create().load(game, defaults)).stats.p).toEqual({ ...initial, pts: 3, [key]: value + 1 });
+        }
     });
 
     it('checks independent bindings including implicit fouls and refused captions', async () => {
@@ -304,4 +337,15 @@ it('matches serial input across 320 mixes of queued edits, immediate logs, Undo,
         await guard.drain();
         expect(actual.map(item => item.at), String(seed)).toEqual(expected);
     }
+});
+
+it.each(['FLS', 'FOULS'])('keeps conflicting Beta %s bindings unavailable', async label => {
+    const { store, game, create } = fixture(true);
+    store.delete(privatePath);
+    store.set(configPath, { columns: ['PTS', 'FOULS'], scoringColumn: 'PTS',
+        statDefinitions: [{ ...config.statDefinitions[0], label }] });
+    const guard = create();
+    await guard.load(game, defaults);
+    expect(guard.allowed('fouls')).toBe(false);
+    expect(guard.canFinish).toBe(false);
 });
