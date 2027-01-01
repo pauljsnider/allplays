@@ -120,8 +120,8 @@ async function boot(page, fixture, uid = null) {
     await page.goto(origin + '/harness');
     await page.evaluate(async ({ team, game, path, events }) => {
         const db = await import('/js/db.js?v=4433254');
-        const history = await import('/js/live-game-overlay-history.js?v=9');
-        const { createOverlayFeedController } = await import('/js/live-game-overlay-feed.js?v=6');
+        const history = await import('/js/live-game-overlay-history.js?v=8');
+        const { createOverlayFeedController } = await import('/js/live-game-overlay-feed.js?v=5');
         const sdk = await import('/js/firebase.js?v=4433200');
         const { Timestamp, getDocFromServer, getDocsFromServer, setDoc, updateDoc, deleteDoc } =
             await import('/js/vendor/firebase-firestore.js');
@@ -435,4 +435,48 @@ fixtures('real scan uses 100 pages and a single probe for exactly 2000 and rejec
             last: { completeOrderedMembership: false, rows: [{ id: 'overflow', confirmed: true }] } });
         expect(overflow.pageSizes).toEqual([...Array(100).fill(20), 1]);
     } finally { await finish(page); }
+});
+
+fixtures('a hidden local mutation is not complete ordered membership even with a server-backed list', async ({ page, fixture }) => {
+    await boot(page, fixture, fixture.owner);
+    let open;
+    let held;
+    const waiting = new Promise(resolve => { held = resolve; });
+    const release = new Promise(resolve => { open = resolve; });
+    await page.route('**/google.firestore.v1.Firestore/Write/channel?**', async route => {
+        if (route.request().method() === 'POST' && route.request().postData()?.includes(encodeURIComponent(fixture.events + '/a'))) {
+            held();
+            await release;
+        }
+        await route.continue();
+    });
+    try {
+        await page.evaluate(() => {
+            h.defaultRows = [];
+            h.cleanup.push(h.db.subscribeLiveEvents(h.team, h.game, rows => h.defaultRows.push(rows)));
+        });
+        await expect.poll(() => page.evaluate(() => h.defaultRows.at(-1)?.length)).toBe(3);
+        await page.evaluate(() => {
+            h.pendingRemoval = h.deleteDoc(h.sdk.doc(h.sdk.db, h.events, 'a')).then(() => 'allowed', error => error.code);
+        });
+        await Promise.race([waiting, new Promise((_, reject) => {
+            const timeout = setTimeout(() => reject(new Error('Local write did not reach the test gate')), 8000);
+            void waiting.then(() => clearTimeout(timeout));
+        })]);
+        expect(await fixture.admin(async db => (await getDocFromServer(doc(db, fixture.events + '/a'))).exists())).toBe(true);
+        const scan = await page.evaluate(async () => {
+            const scans = [];
+            await h.history.getOverlayLiveEventHistory(h.team, h.game, undefined, { onEvidence: batch => scans.push(batch) });
+            return scans[0];
+        });
+        expect(scan).toMatchObject({ fromCache: false, completeOrderedMembership: false });
+        expect(scan.rows.map(row => row.id)).not.toContain('a');
+        open();
+        expect(await page.evaluate(() => h.pendingRemoval)).toBe('permission-denied');
+        await expect.poll(() => page.evaluate(() => h.defaultRows.at(-1)?.length)).toBe(3);
+    } finally {
+        open();
+        await page.evaluate(() => h.pendingRemoval);
+        await finish(page);
+    }
 });

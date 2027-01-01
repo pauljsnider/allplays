@@ -158,3 +158,37 @@ it('a synchronous evidence-driven restart owns only the replacement cleanup and 
     expect(stops[1]).toHaveBeenCalledOnce();
     expect(h.timers.size).toBe(0);
 });
+
+it.each(['new delivery', 'retired', 'exact miss'])('fences the refresh-overlap point lane: %s', async state => {
+    const history = gate();
+    const point = gate();
+    const loadHistory = vi.fn().mockReturnValueOnce(history.promise).mockResolvedValue([{ id: 'replacement' }]);
+    const readEvents = vi.fn((_ids, _cancelled, options) => point.promise.then(() => {
+        options.onEvidence(batch('point', [row('actual', { exists: false })], { requestedId: 'actual' }));
+        return [{ id: 'actual', row: null }];
+    }));
+    const h = controller({ feed: { loadHistory, readEvents } });
+    h.feed.authChanged('first'); await tick();
+    const { next, options } = h.windows[0];
+    options.onEvidence(batch('window', [row('actual')]));
+    next([{ id: 'actual' }]);
+    h.entries.set('actual', retained('actual', 5));
+    history.resolve([]);
+    await tick();
+    expect(readEvents.mock.calls.map(([ids]) => ids)).toEqual([['actual']]);
+    if (state === 'new delivery') {
+        options.onEvidence(batch('window', [row('actual', { confirmed: false })]));
+        next([{ id: 'actual', updated: true }]);
+    } else if (state === 'retired') {
+        h.feed.authChanged('second');
+        await tick();
+        expect(loadHistory).toHaveBeenCalledTimes(2);
+    }
+    point.resolve();
+    await tick();
+    const removals = h.delivered.mock.calls.flatMap(([batch]) => batch.rows).filter(row => !row.exists);
+    expect(removals).toEqual(state === 'exact miss' ? [expect.objectContaining({ id: 'actual', expectedVersion: 5 })] : []);
+    if (state === 'new delivery') expect(h.onEvents.mock.lastCall[0]).toEqual([{ id: 'actual', updated: true }]);
+    if (state === 'retired') expect(h.onEvents.mock.lastCall[0]).toEqual([{ id: 'replacement' }]);
+    h.feed.stop();
+});
