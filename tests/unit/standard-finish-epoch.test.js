@@ -1,3 +1,5 @@
+import { snapshot, storeReader, loadedGuard } from '../helpers/classic-snapshots.js';
+const guardSource = readFileSync(new URL('../../js/classic-player-stat-guard.js', import.meta.url), 'utf8');
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { commitStandardTrackerFinishData, resetStandardTrackerData } from '../../js/track-finish.js';
@@ -28,7 +30,7 @@ function fixture({ before = () => {}, retry = () => false, game = { liveResetAt:
                     get: async ref => {
                         expect(writing).toBe(false);
                         const data = structuredClone(documents.get(ref.path));
-                        return { data: () => data };
+                        return snapshot(ref, data);
                     },
                     set: (ref, data) => { writing = true; staged.push(['set', ref.path, data]); },
                     update: (ref, data) => { writing = true; staged.push(['update', ref.path, data]); },
@@ -164,10 +166,13 @@ describe('standard and Basketball Beta epoch-safe finish', () => {
             expect(submit).toContain('expectedEpoch: epoch');
             expect(submit).toContain('runTransaction: visitTransaction(scope)');
         } else {
-            expect(source).toContain('expectedEpoch: getLiveStatsEpoch(currentGame)');
-            expect(source).toContain('runTransaction,');
+            const submit = source.slice(source.indexOf('async function saveAndComplete()'), source.indexOf('function copyEmailToClipboard()'));
+            expect(submit).toContain('const game = currentGame;');
+            expect(submit).toContain('expectedEpoch: getLiveStatsEpoch(game)');
+            expect(submit).toContain('return runTransaction(database, async tx => {');
         }
-        expect(source).toContain('readLiveStatsForWrite(');
+        expect(source).toContain('guard.load(game,');
+        expect(guardSource).toContain('readLiveStatsForWrite(data, game)');
         expect(source).not.toContain('expectedEpoch: getLiveStatsEpoch(latestGame)');
     });
 });
@@ -256,8 +261,10 @@ describe('standard/Beta reset publication', () => {
         expect(readLiveStatsForWrite({ stats: { pts: 12 }, ...liveStatsMetadata(game) }, game)).toEqual({ pts: 12 });
         expect(() => readLiveStatsForWrite({ stats: { effort: 7 } }, game)).toThrow('unknown reset epoch');
         const beta = readFileSync(new URL('../../js/track-basketball.js', import.meta.url), 'utf8');
-        const privateBlock = beta.slice(beta.indexOf('privateStatsSnapshot.forEach'));
-        expect(privateBlock).toContain('readLiveStatsForWrite(d.data(), currentGame)');
+        expect(beta).toContain('beta: true');
+        expect(guardSource).toContain("list('privatePlayerStats')");
+        expect(guardSource).toContain('for (const source of [pub, companion])');
+        expect(guardSource).toContain('readLiveStatsForWrite(data, game)');
     });
     it('publishes Live Tracker start-over before scanning and preserves accepted current-epoch rows', async () => {
         const f = fixture();
@@ -323,20 +330,23 @@ describe('standard/Beta reset publication', () => {
     });
     it.each(['../../track.html', '../../js/track-basketball.js'])('uses guarded reset and updates local epoch only after success in %s', path => {
         const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-        const resetCall = source.indexOf('const resetPatch = await resetStandardTrackerData(');
+        expect(guardSource).toContain('await resetStandardTrackerData(');
+        const resetCall = source.indexOf('await scope.guard.reset()');
         expect(resetCall).toBeGreaterThan(0);
-        const patch = source.indexOf(path.endsWith('track.html') ? 'Object.assign(game, resetPatch)' : 'Object.assign(currentGame, resetPatch)', resetCall);
+        const patch = source.indexOf(path.endsWith('track.html') ? 'Object.assign(game, data.patch)' : 'Object.assign(currentGame, data.patch)', resetCall);
         expect(patch).toBeGreaterThan(resetCall);
         if (path.endsWith('track.html')) expect(source.slice(resetCall, patch)).toContain('if (!owns(scope)) return;');
     });
 });
 
 // Run the shipped handlers against the same synthetic store as the epoch tests.
-function trackerFixture(beta, { existing = true, confirmClear = true, before, opponentStats = {
+async function trackerFixture(beta, { existing = true, confirmClear = true, before, opponentStats = {
     opp1: { name: 'Opponent A', number: '7', shots: 2, retired: 9, ...(beta ? { fouls: 3 } : {}) },
     opp2: { name: 'Opponent B', number: '12', shots: 4 }
 } } = {}) {
-    const f = fixture({ before, game: { status: 'completed', liveResetAt: 1000, opponentStats } });
+    const f = fixture({ before, game: { status: 'completed', liveResetAt: 1000, opponentStats, statTrackerConfigId: 'test' } });
+    f.documents.set('teams/t/statTrackerConfigs/test', { columns: ['SHOTS'],
+        statDefinitions: [{ id: 'effort', scope: 'player', visibility: 'private', acronym: 'EFFORT' }] });
     const game = structuredClone(f.documents.get(gamePath));
     if (existing) {
         f.documents.set(`${gamePath}/events/old`, {});
@@ -352,20 +362,19 @@ function trackerFixture(beta, { existing = true, confirmClear = true, before, op
         addEventListener(event, fn) { this[event] = fn; }
     };
     const playerStats = { p: { shots: 5, time: 72000 } };
-    const standard = { elapsed: 0, playerStats, opponentStats: structuredClone(opponentStats),
+    const standard = { playerNotes: {}, elapsed: 0, playerStats, opponentStats: structuredClone(opponentStats),
         playerParticipationByPlayerId: { p: ['Q1'] }, gameLog: [] };
     const basketball = { clock: 0, stats: playerStats, home: 0, away: 0, log: [], subs: ['old'],
         onCourt: ['p'], history: ['old'], subQueue: ['old'], pendingOut: 'p', pendingIn: 'q',
         opp: Object.entries(opponentStats).map(([id, { name, number, ...stats }]) => ({ id, name, number, stats }))
     };
     const alerts = [];
-    const getDocs = async ({ path }) => {
-        const docs = [...f.documents.keys()].filter(key => key.startsWith(path + '/')).map(path => ({ ref: { path } }));
-        return { docs, size: docs.length };
-    };
-    const io = { getDocs, getGame: async () => f.documents.get(gamePath) };
+    const sdk = storeReader(f.documents);
+    const io = { getDocs: sdk.getDocsFromServer, getGame: async () => f.documents.get(gamePath) };
+    const guard = await loadedGuard(game, { ...sdk, beta, runTransaction: f.payload.runTransaction,
+        getDocsFromServer: ref => io.getDocs(ref), resetStandardTrackerData });
     const context = {
-        ...f.payload, currentTeamId: 't', currentGameId: 'g', currentUser: { uid: 'coach' },
+        ...f.payload, guard, renderStatsTable() {}, renderLive() {}, isPointsColumn: () => false, currentTeamId: 't', currentGameId: 'g', currentUser: { uid: 'coach' },
         currentGame: game, currentConfig: { columns: ['SHOTS'] }, roster: f.payload.players,
         collection: (_db, path) => ({ path }), getDocs: ref => io.getDocs(ref), getGame: () => io.getGame(),
         getLiveStatsEpoch, resetStandardTrackerData, commitStandardTrackerFinishData,
@@ -383,18 +392,19 @@ function trackerFixture(beta, { existing = true, confirmClear = true, before, op
         resolveFinalScoreForCompletion: ({ requestedHome, requestedAway }) => ({ home: requestedHome, away: requestedAway })
     };
     const code = beta
-        ? slice('function statDefaults(', 'let subSequence') +
+        ? slice('function installTotals(', 'async function init(') + slice('function statDefaults(', 'let subSequence') +
           slice('let trackerBusy', 'function tick()') +
           slice('async function saveAndComplete()', 'function copyEmailToClipboard') +
           'return { start: startStop, pause: startStop, finish: saveAndComplete };'
         : slice('window.updateOpponentName =', 'let trackerBusy') +
           slice('let trackerBusy', 'function updateTimer()') +
+          slice('function getGameTime()', 'async function addLogEntry') +
           slice('window.undoLogEntry =', 'function generateEmailBody(') +
           slice("finishForm.addEventListener('submit'", "document.getElementById('startBtn').addEventListener") +
           'trackerReady = true; return { start: startTimer, pause: stopTimer, reset: resetTimer, cancel: cancelGame, edit: window.updateOpponentName, shot: window.incrementStat, undo: window.undoLogEntry, finish: () => finishForm.submit({ preventDefault() {} }) };';
     const handlers = new Function(...Object.keys(context), `
         let homeScore = 0, awayScore = 0, isFinishing = false, finishSubmissionActive = false, reportTimeout;
-        const visit = { teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
+        const visit = { guard, teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
         const owns = scope => visit === scope;
         const assertVisit = scope => { if (!owns(scope)) throw Error('Unexpected visit'); };
         ${beta ? '' : slice('function visitTransaction(', 'function retireVisit(')}
@@ -402,12 +412,12 @@ function trackerFixture(beta, { existing = true, confirmClear = true, before, op
         function setFinishSubmissionActive(active) { finishSubmissionActive = active; setTrackerBusy(active); }
         ${code}
     `)(...Object.values(context));
-    return { ...f, ...handlers, game, standard, basketball, alerts, io, node, draft: context.finishSummaryDraft };
+    return { ...f, ...handlers, guard, game, standard, basketball, alerts, io, node, draft: context.finishSummaryDraft };
 }
 
 describe('tracker clear and same-tab completion', () => {
     it.each(['reset', 'standard', 'beta'])('%s saves only the new baseline, including editable opponent identities', async mode => {
-        const f = trackerFixture(mode === 'beta');
+        const f = await trackerFixture(mode === 'beta');
         const lateSummary = f.draft.startAI(() => {});
         f.node(mode === 'beta' ? 'notesFinal' : 'gameSummary').value = 'Old draft';
         await (mode === 'reset' ? f.reset() : f.start());
@@ -436,8 +446,22 @@ describe.each(['standard', 'beta'])('%s tracker operations', mode => {
     const running = f => beta ? f.basketball.running : f.standard.isRunning;
     const controls = f => f.node(beta ? 'main' : 'standard-tracker');
 
+    it.each([true, false])('rechecks activity after queued play before cold Start (activity=%s)', async activity => {
+        const f = await create({});
+        const log = beta ? f.basketball.log : f.standard.gameLog;
+        const pending = f.guard.intent(['shots'], () => {
+            if (activity) log.push({ text: 'Play' });
+        });
+        const starting = f.start();
+        await pending;
+        await starting;
+        expect(running(f)).toBe(true);
+        expect(Boolean(f.game.liveResetEventId)).toBe(!activity);
+        expect(f.alerts).toEqual([]);
+    });
+
     it.each(['ordinary', 'declined', 'reopened'])('preserves saved totals on %s completion', async scenario => {
-        const f = create({ existing: scenario !== 'ordinary', confirmClear: false });
+        const f = await create({ existing: scenario !== 'ordinary', confirmClear: false });
         if (scenario !== 'reopened') await f.start();
         if (scenario === 'ordinary') {
             expect(running(f)).toBe(true);
@@ -462,7 +486,7 @@ describe.each(['standard', 'beta'])('%s tracker operations', mode => {
     });
 
     it.each(['read', 'cleanup'])('blocks overlapping actions during %s and applies success once', async phase => {
-        const f = create();
+        const f = await create();
         const getDocs = f.io.getDocs;
         let release;
         const pending = new Promise(resolve => { release = resolve; });
@@ -497,7 +521,7 @@ describe.each(['standard', 'beta'])('%s tracker operations', mode => {
     });
 
     it('blocks Start, Reset and Cancel while Finish reads the game', async () => {
-        const f = create();
+        const f = await create();
         let release;
         f.io.getGame = () => new Promise(resolve => { release = resolve; });
         const finish = f.finish();
@@ -515,7 +539,7 @@ describe.each(['standard', 'beta'])('%s tracker operations', mode => {
     });
 
     it.each(['read', 'cleanup'])('keeps the old data and requires reload after failed %s', async phase => {
-        const f = create();
+        const f = await create();
         const getDocs = f.io.getDocs;
         f.io.getDocs = async ref => {
             if (phase === 'read' || f.documents.get(gamePath).liveResetEventId) throw Error('Offline');
@@ -537,7 +561,7 @@ describe.each(['standard', 'beta'])('%s tracker operations', mode => {
 });
 
 it('declining Standard Reset does not change the game or its draft', async () => {
-    const f = trackerFixture(false, { confirmClear: false });
+    const f = await trackerFixture(false, { confirmClear: false });
     f.node('gameSummary').value = 'Draft';
     await f.reset();
     expect(f.committed).toHaveLength(0);
@@ -546,7 +570,7 @@ it('declining Standard Reset does not change the game or its draft', async () =>
 });
 
 it('does not clear Standard local state when the reset write is refused', async () => {
-    const f = trackerFixture(false, { before: () => { throw Error('Permission denied'); } });
+    const f = await trackerFixture(false, { before: () => { throw Error('Permission denied'); } });
     f.node('gameSummary').value = 'Draft';
     await f.reset();
     expect(f.alerts).toEqual(['Error resetting game: Permission denied Reload before trying again.']);
@@ -557,7 +581,7 @@ it('does not clear Standard local state when the reset write is refused', async 
 });
 
 it.each([false, true])('saves only the new Standard shot after adding a row (undo=%s)', async undo => {
-    const f = trackerFixture(false);
+    const f = await trackerFixture(false);
     await f.reset();
     await f.start();
     f.node('addOpponentBtn').click();

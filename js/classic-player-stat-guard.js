@@ -1,0 +1,387 @@
+import { buildPlayerStatPolicy, canUsePlayerStatRoute, checkPlayerStatFreshness } from './player-stat-visibility.js?v=3';
+import { normalizeStatTrackerConfig, getPrivatePlayerStatIds, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=11';
+import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
+import { getTeamScorePair } from './season-record.js';
+import { shouldMirrorSharedGame } from './shared-schedule-sync.js?v=7';
+
+const unavailable = 'Player stats unavailable. Reload to retry.';
+const incompatible = 'Check the stat configuration before saving.';
+const review = 'Check saved stats before continuing. Reload the game.';
+const lanes = new Map();
+let sequence = 0;
+function requireEvidence(ok, message = unavailable) {
+    if (!ok) throw Error(message);
+}
+const safe = key => typeof key === 'string' && !!key.trim() && !['constructor', '__proto__', 'prototype'].includes(key);
+const record = data => data && Object.getPrototypeOf(data) === Object.prototype;
+const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function complete(snapshot) {
+    requireEvidence(snapshot.metadata?.fromCache === false && snapshot.metadata.hasPendingWrites === false
+        && !snapshot.partial && !snapshot.isPartial && snapshot.full !== false);
+}
+function identity(data, fields) {
+    requireEvidence(record(data) && Object.entries(fields).every(([key, value]) =>
+        !Object.hasOwn(data, key) || data[key] === value));
+}
+
+// A pending SDK delete can disappear from the local query before server settlement.
+// Keep this fence across visit replacement; never time out a dispatched mutation.
+function laneFor(path) {
+    if (!lanes.has(path)) lanes.set(path, { pending: new Set(), version: 0 });
+    return lanes.get(path);
+}
+
+export function pendingClassicWrites(teamId, gameId) {
+    const pending = lanes.get(`teams/${teamId}/games/${gameId}`)?.pending;
+    return pending?.size ? Promise.allSettled([...pending]) : null;
+}
+
+export function createClassicGuard({ teamId, gameId, uid, active, status, beta = false,
+    db, doc, collection, getDocFromServer, getDocsFromServer, getCountFromServer, runTransaction, resetStandardTrackerData }) {
+    const gamePath = `teams/${teamId}/games/${gameId}`;
+    const lane = laneFor(gamePath);
+    const session = String(++sequence);
+    let expected, configPath, configId, raw, policy, controls, privateIds, legacy, baseline;
+    let effective;
+    const checked = new Map();
+    let generation = 0, pending = 0, tail = Promise.resolve(), uncertain = false, refreshFailed = false;
+    const assert = () => requireEvidence(active(), 'Tracker visit ended.');
+    const show = message => { if (active()) status.textContent = message; };
+    function fail(error) {
+        refreshFailed = true;
+        show(uncertain ? review : error?.message === incompatible ? incompatible : unavailable);
+    }
+    function write(start) {
+        assert();
+        lane.version++;
+        const task = Promise.resolve().then(() => { assert(); return start(); });
+        lane.pending.add(task);
+        return task.finally(() => { lane.pending.delete(task); lane.version++; });
+    }
+    async function read(start) {
+        assert();
+        const version = lane.version;
+        let timer;
+        try {
+            const result = await Promise.race([start(), new Promise((_, reject) => {
+                timer = setTimeout(() => reject(Error(unavailable)), 10000);
+            })]);
+            assert();
+            requireEvidence(version === lane.version);
+            return result;
+        } finally { clearTimeout(timer); }
+    }
+    async function exact(path, tx) {
+        const ref = doc(db, path);
+        const snap = await read(() => tx ? tx.get(ref) : getDocFromServer(ref));
+        const id = path.split('/').at(-1);
+        requireEvidence(snap.ref.path === path && snap.id === id);
+        if (!tx) complete(snap);
+        const exists = snap.exists();
+        const data = snap.data();
+        if (exists) requireEvidence(exists === true && !data.partial && !data.isPartial && data.full !== false);
+        if (exists) identity(data, { id, path, teamId: path.split('/')[1],
+            ...(path === configPath ? { configId: id, statTrackerConfigId: id } : { gameId: id }) });
+        else requireEvidence(exists === false && data === undefined && path === configPath);
+        return { data, path, id, exists, metadata: snap.metadata, full: true, source: 'server' };
+    }
+    function match(game, target, patch = {}) {
+        const fields = ['type', 'status', 'liveStatus', 'trackingEngine', 'scoreOrientation', 'isHome',
+            'sharedScheduleSourceTeamId', 'statTrackerConfigId', 'liveResetEventId', 'liveResetAt'];
+        const orientation = data => getTeamScorePair({ ...data, homeScore: 1, awayScore: 2 }).teamScore;
+        requireEvidence(orientation(game) === orientation(target) && fields.every(key => equal(game[key], target[key])) &&
+            Object.keys(patch).every(key => equal(game[key], patch[key])), incompatible);
+    }
+    async function verify(target = expected, patch = {}, tx) {
+        const game = await exact(gamePath, tx);
+        match(game.data, target, patch);
+        const config = configPath ? await exact(configPath, tx) : null;
+        requireEvidence(equal(config?.data?.columns, raw?.columns) &&
+            (config?.data?.scoringColumn ?? null) === (raw?.scoringColumn ?? null) &&
+            equal(config?.data?.statDefinitions, raw?.statDefinitions) && !!config?.exists === !!raw, incompatible);
+        // A held config response must not carry an old game into the next edit.
+        if (configPath && !tx) match((await exact(gamePath)).data, target, patch);
+        if (!tx && !legacy) {
+            const scope = { uid, session, generation, teamId, gameId, gamePath, configId, configPath,
+                epoch: getLiveStatsEpoch(target), config: raw };
+            const result = await checkPlayerStatFreshness(scope, {
+                current: () => active() && scope, readGame: () => game, readConfig: () => config, getLiveStatsEpoch
+            });
+            requireEvidence(result === (configPath ? 'ready' : 'unassigned'), incompatible);
+        }
+        assert();
+        return game.data;
+    }
+    async function inventory(ref) {
+        const path = ref.path;
+        const [list, count] = await read(() => Promise.all([getDocsFromServer(ref), getCountFromServer(ref)]));
+        complete(list);
+        requireEvidence(list.query.path === path && count.query.path === path && Array.isArray(list.docs)
+            && list.size === list.docs.length && list.size === count.data().count && list.empty === !list.size);
+        const seen = new Set();
+        for (const row of list.docs) {
+            complete(row);
+            requireEvidence(row.exists() && safe(row.id) && !row.id.includes('/') && !seen.has(row.id)
+                && row.ref.path === path + '/' + row.id);
+            seen.add(row.id);
+            const data = row.data();
+            identity(data, { teamId, gameId, path: row.ref.path, ...(!path.endsWith('/events') && { id: row.id, playerId: row.id }) });
+            requireEvidence(!data.partial && data.full !== false);
+        }
+        return list;
+    }
+    const list = name => inventory(collection(db, gamePath + '/' + name));
+    // Group emitted competitors, not roster rows. Both the button spelling and
+    // the direct stored key must survive the tracker's actual split unchanged.
+    function destination(key) {
+        const { publicStats, privateStats } = splitPlayerStatsByVisibility(effective, { [key]: 1 });
+        return Object.keys(privateStats)[0] || Object.keys(publicStats)[0];
+    }
+    function compatible(key) {
+        if (!checked.has(key)) checked.set(key, checkBinding(key));
+        return checked.get(key);
+    }
+    function checkBinding(key) {
+        if (!safe(key) || (beta && key === 'time')) return false;
+        const target = destination(key);
+        const binding = policy.bind([], 'split');
+        const owner = binding.lookup(key);
+        const peers = controls.filter(c => c.key === key || c.target === target || (owner &&
+            (binding.lookup(c.key) === owner || binding.lookup(c.label) === owner)));
+        if (peers.length > 1 || !safe(target)) return false;
+        const control = peers[0];
+        if (control && (!canUsePlayerStatRoute(policy, peers, 'split').ok ||
+            !canUsePlayerStatRoute(policy, [{ label: control.display, key: control.direct }], 'split').ok ||
+            control.key !== control.direct)) return false;
+        return canUsePlayerStatRoute(policy, [{ label: key, key }], 'split').ok;
+    }
+    function allowed(key) {
+        return !!baseline && !uncertain && active() && controls.some(c => c.key === key) &&
+            compatible(key) && (!legacy || baseline.keys.has(key));
+    }
+    async function stage(game, afterReset = false) {
+        const [pub, companion] = await Promise.all([list('aggregatedStats'),
+            beta || privateIds.size || legacy || afterReset ? list('privatePlayerStats') : null]);
+        const stats = {}, participation = {}, keys = new Set();
+        requireEvidence(!legacy || companion.empty, incompatible);
+        for (const source of [pub, companion]) for (const row of source?.docs || []) {
+            const data = row.data();
+            requireEvidence((!Object.hasOwn(data, 'stats') || record(data.stats)) &&
+                Object.entries(data.stats || {}).every(([k, v]) => safe(k) && Number.isFinite(v)));
+            if ('liveStatsEpoch' in data || 'liveStatsVersion' in data)
+                requireEvidence(data.liveStatsVersion === 1 && typeof data.liveStatsEpoch === 'string');
+            const values = readLiveStatsForWrite(data, game);
+            if (!liveStatsMatchEpoch(data, game)) {
+                requireEvidence(!afterReset);
+                continue;
+            }
+            const target = stats[row.id] ??= {};
+            for (const [key, value] of Object.entries(values)) {
+                requireEvidence(key === destination(key) && compatible(key) && !Object.hasOwn(target, key)
+                    && privateIds.has(key) === (source === companion), incompatible);
+                target[key] = value;
+                keys.add(key);
+            }
+            if (source === pub) {
+                const { participated, participationStatus, didNotPlay, timeMs } = data;
+                requireEvidence([participated, didNotPlay].every(flag => flag === undefined || typeof flag === 'boolean') &&
+                    (participationStatus === undefined || typeof participationStatus === 'string'));
+                participation[row.id] = { participated, participationStatus, didNotPlay };
+                if (beta && timeMs !== undefined) {
+                    requireEvidence(Number.isFinite(timeMs));
+                    target.time = timeMs;
+                }
+            }
+        }
+        return { stats, participation, keys, size: pub.size + (companion?.size || 0) };
+    }
+    async function load(game, defaults) {
+        show('Loading player stats…');
+        try {
+            requireEvidence([teamId, gameId].every(id => safe(id) && id.trim() === id && !id.includes('/')));
+            while (lane.pending.size) { await Promise.allSettled([...lane.pending]); assert(); }
+            const first = await exact(gamePath);
+            match(first.data, game);
+            expected = { ...first.data };
+            if (expected.liveResetEventId != null)
+                requireEvidence(safe(expected.liveResetEventId) && expected.liveResetEventId === expected.liveResetEventId.trim());
+            if (expected.liveResetAt != null) requireEvidence(getLiveStatsEpoch(expected));
+            requireEvidence(!('statTrackerConfigId' in expected) || expected.statTrackerConfigId !== undefined, incompatible);
+            configId = expected.statTrackerConfigId ?? null;
+            requireEvidence(configId === null || configId === '' || (typeof configId === 'string' &&
+                configId.trim() === configId && !/[\/\x00-\x1f]/.test(configId) && !/^(?:\.{1,2}|__.*__)$/.test(configId)), incompatible);
+            configPath = configId ? `teams/${teamId}/statTrackerConfigs/${configId}` : null;
+            raw = configPath ? (await exact(configPath)).data : null;
+            legacy = configId !== null && !raw;
+            if (raw) {
+                requireEvidence(raw.scoringColumn == null || typeof raw.scoringColumn === 'string', incompatible);
+                raw = structuredClone(raw);
+            }
+            policy = buildPlayerStatPolicy(raw || {});
+            requireEvidence(policy.ok, incompatible);
+            const config = raw ? normalizeStatTrackerConfig({ ...raw, id: configId }) : defaults;
+            effective = config;
+            controls = config.columns.map((label, i) => ({
+                label: raw?.columns[i] ?? label, display: beta ? label.toUpperCase() : label, direct: label.toLowerCase(),
+                key: (beta ? label.toUpperCase() : label).toLowerCase()
+            }));
+            if (beta) {
+                const implicit = { label: 'FLS', display: 'FLS', direct: 'fouls', key: 'fouls' };
+                // Beta renders both buttons, but they edit one counter only for a verified public pair.
+                const configured = controls.find(c => c.key === implicit.key && c.direct === implicit.direct);
+                if (!configured || !canUsePlayerStatRoute(policy, [configured, implicit], 'public').ok) {
+                    controls.push(implicit);
+                }
+            }
+            for (const control of controls) control.target = destination(control.key);
+            privateIds = getPrivatePlayerStatIds(config);
+            const data = await stage(expected);
+            await verify();
+            assert();
+            baseline = data;
+            show(controls.some(c => !compatible(c.key)) || (legacy && !data.keys.size) ? incompatible : '');
+            return { config, ...data };
+        } catch (error) { fail(error); return { config: effective || defaults }; }
+    }
+    async function refresh() {
+        requireEvidence(baseline && !uncertain);
+        assert();
+        if (legacy) {
+            await verify();
+            const data = await stage(expected);
+            requireEvidence(equal([...baseline.keys].sort(), [...data.keys].sort()), incompatible);
+        }
+        await verify();
+    }
+    // Input order is local to this visit, independent of wall clock and SDK latency.
+    const orders = new WeakMap();
+    let serial = 0;
+    const mark = () => ++serial;
+    const order = item => orders.get(item) ?? 0;
+    function insert(log, entry, at) {
+        orders.set(entry, at);
+        const index = log.findIndex(item => order(item) < at);
+        log.splice(index < 0 ? log.length : index, 0, entry);
+    }
+    function intent(keys, apply) {
+        if (!active() || uncertain || !baseline) return;
+        if (!keys.every(allowed)) { show(incompatible); return; }
+        return command(() => ({ keys, apply }));
+    }
+    // Resolve relative commands only after all preceding intents have settled.
+    function command(prepare) {
+        if (!active()) return;
+        const prepared = pending ? null : prepare();
+        if (!pending && !prepared) return;
+        if (prepared && !prepared.keys.length) return prepared.apply();
+        if (uncertain || !baseline) return;
+        pending++;
+        tail = tail.then(async () => {
+            assert();
+            const next = prepared || prepare();
+            if (!next) return;
+            const { keys, apply } = next;
+            if (!keys.length) return apply();
+            requireEvidence(keys.every(allowed), incompatible);
+            await refresh();
+            assert();
+            refreshFailed = false;
+            show('');
+            await apply(refresh);
+        }).catch(fail).finally(() => { pending--; });
+        return tail;
+    }
+    async function events() {
+        requireEvidence(baseline && !uncertain);
+        const result = await list('events');
+        await refresh();
+        assert();
+        return result;
+    }
+    async function reset() {
+        requireEvidence(!pending);
+        await refresh();
+        assert();
+        const resetEventId = crypto.randomUUID(), resetAt = Date.now();
+        const patch = { liveResetEventId: resetEventId, liveResetAt: resetAt, status: 'scheduled',
+            homeScore: 0, awayScore: 0, opponentStats: {}, summary: '' };
+        const target = { ...expected, ...patch };
+        let published = false;
+        async function transaction(database, callback) {
+            await write(() => runTransaction(database, async tx => {
+                await verify(published ? target : expected, published ? patch : {}, tx);
+                assert();
+                const guarded = Object.fromEntries(['get', 'update', 'delete'].map(method =>
+                    [method, (...args) => { assert(); return tx[method](...args); }]));
+                await callback(guarded);
+                assert();
+            }));
+            published = true;
+        }
+        uncertain = true;
+        const saved = await resetStandardTrackerData({ db, doc, collection, teamId, gameId, resetEventId, resetAt,
+            expectedEpoch: getLiveStatsEpoch(expected), getDocs: inventory, runTransaction: transaction });
+        assert();
+        const [data, remaining] = await Promise.all([stage(target, true), list('events')]);
+        requireEvidence(remaining.docs.every(row => liveStatsMatchEpoch(row.data(), target)));
+        await verify(target, patch);
+        assert();
+        expected = target;
+        generation++;
+        baseline = data;
+        uncertain = refreshFailed = false;
+        show('');
+        return { patch: saved, ...data };
+    }
+    async function cancel(confirm, remove, update) {
+        requireEvidence(!pending);
+        await refresh();
+        assert();
+        if (!confirm()) return false;
+        assert();
+        const targets = () => Promise.all(['events', 'aggregatedStats'].map(list));
+        await verify();
+        assert();
+        const rows = (await targets()).flatMap(group => group.docs);
+        await refresh();
+        assert();
+        uncertain = true;
+        const results = await Promise.allSettled(rows.map(row => write(() => remove(row.ref))));
+        requireEvidence(results.every(result => result.status === 'fulfilled'));
+        assert();
+        requireEvidence((await targets()).every(group => group.empty));
+        const game = await verify();
+        assert();
+        const patch = {};
+        if (game.status !== 'scheduled') {
+            Object.assign(patch, { status: 'scheduled', homeScore: 0, awayScore: 0 });
+            for (const key of ['opponent', 'opponentTeamId', 'opponentTeamName', 'opponentTeamPhoto'])
+                if (key in game) patch[key] = game[key];
+            await write(() => update(teamId, gameId, patch));
+        }
+        const saved = await verify({ ...expected, ...patch }, patch);
+        if (patch.status && shouldMirrorSharedGame(saved, teamId)) {
+            requireEvidence(saved.sharedScheduleId && saved.sharedScheduleOpponentGameId &&
+                saved.sharedScheduleOpponentTeamId === saved.opponentTeamId);
+            const mirror = await exact(`teams/${saved.opponentTeamId}/games/${saved.sharedScheduleOpponentGameId}`);
+            requireEvidence(mirror.data.sharedScheduleId === saved.sharedScheduleId &&
+                mirror.data.sharedScheduleSourceTeamId === teamId && mirror.data.sharedScheduleOpponentGameId === gameId &&
+                mirror.data.status === 'scheduled' && mirror.data.homeScore === 0 && mirror.data.awayScore === 0);
+        }
+        requireEvidence((await targets()).every(group => group.empty));
+        assert();
+        return true;
+    }
+    return {
+        load, intent, command, mark, order, insert, events, reset, cancel, fail, allowed,
+        drain: () => tail,
+        async settleForCleanup() {
+            await tail;
+            return this.ready && !pending && !refreshFailed;
+        },
+        get pending() { return pending; },
+        get ready() { return active() && !!baseline && !uncertain; },
+        get uncertain() { return uncertain; },
+        get canFinish() { return this.ready && !refreshFailed && controls.every(c => compatible(c.key)) && (!legacy || baseline.keys.size > 0); }
+    };
+}
