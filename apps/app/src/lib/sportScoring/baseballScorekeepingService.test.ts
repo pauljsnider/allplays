@@ -16,6 +16,28 @@ describe('confirmed Standard situation', () => {
     const score = row('c', 3000, { type: 'score_update', period: 'H1' });
     expect(evaluateBaseballSituation({ period: 'T8' }, [score, play], []).kind).toBe('confirmed');
   });
+  it('converges on the first play across neutral feed gaps, repeats and delivery orders', () => {
+    const game = { period: 'T8' };
+    const expected = evaluateBaseballSituation(game, [play], []);
+    for (let size = 0; size <= 37; size++) {
+      for (const types of [['clock_sync'], ['score_update'], ['clock_pause', 'score_update']]) {
+        const neutral = Array.from({ length: size }, (_, i) =>
+          row(String(i), i, { type: types[i % types.length], period: 'H1' }));
+        for (const position of [0, Math.floor(size / 2), size]) {
+          const deliveries = [...neutral];
+          deliveries.splice(position, 0, play, play);
+          const seen = new Map<string, typeof play>();
+          for (const event of deliveries) {
+            seen.set(event.id, event);
+            const head = [...seen.values()].sort((a, b) => b.time.nanoseconds - a.time.nanoseconds).slice(0, 20);
+            const result = evaluateBaseballSituation(game, head, []);
+            if (seen.has(play.id)) expect(result).toEqual(expected);
+            else expect(result.kind).toBe('unavailable');
+          }
+        }
+      }
+    }
+  });
   it('keeps intervening play across matching ack, but not an unknown boundary or conflicting half', () => {
     const marker = row('reset', 500, { type: 'reset', eventId: 'reset' });
     expect(evaluateBaseballSituation({ period: 'T8' }, [play, marker], [marker]).kind).toBe('unknown-epoch');

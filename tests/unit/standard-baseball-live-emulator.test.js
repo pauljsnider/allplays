@@ -229,7 +229,7 @@ describe.skipIf(process.env.STANDARD_BASEBALL_EMULATOR !== '1')('mounted Standar
     }
 
     it.each([false, true])('reviews the same real situation without adding or locking any writes (native=%s)', async native => {
-        const view = await mount({ native });
+        await mount({ native });
         await find(confirmed);
         const paths = binding.calls.filter(call => call.kind === 'document').map(call => call.source.path);
         expect(paths).toEqual(expect.arrayContaining([game, team + '/statTrackerConfigs/fixture']));
@@ -251,38 +251,97 @@ describe.skipIf(process.env.STANDARD_BASEBALL_EMULATOR !== '1')('mounted Standar
             await counts(0, 1);
         }
         expect(screen.queryByText(confirmed)).toBeNull();
-        view.unmount();
+        const later = delta => now.constructor.fromMillis(now.toMillis() + delta);
+        try {
+            await create(feed + '/score', { type: 'score_update', period: 'H1', createdAt: later(2) });
+            await create(feed + '/older', { type: 'baseball', baseballState: state, createdAt: later(-1) });
+            await db.doc(feed + '/first').delete();
+            const prefix = store.query(store.collection(binding.db, feed), store.orderBy('createdAt', 'desc'),
+                store.orderBy(store.documentId(), 'desc'), store.endAt(store.Timestamp.fromMillis(now.toMillis() - 1), 'older'),
+                store.limit(20));
+            await waitFor(() => expect(binding.calls.some(({ kind, source }) =>
+                kind === 'count' && store.queryEqual(source, prefix))).toBe(true), { timeout: 8000 });
+            expect(screen.getByText(unavailable)).toBeTruthy();
+            await create(feed + '/newer', { type: 'baseball', baseballState: { ...state, balls: 3 }, createdAt: later(1) });
+            await find('Top 8 · 3 balls · 1 strike · 2 outs · Bases: 1, 3');
+        } finally {
+            cleanup();
+            for (const id of ['score', 'older', 'newer']) await db.doc(feed + '/' + id).delete();
+            await db.doc(feed + '/first').set({ type: 'baseball', period: 'T8', baseballState: state, createdAt: now });
+        }
         await mount({ native });
         await find(confirmed);
     }, 45_000);
 
-    it.each([false, true])('shows the first confirmed play after saving on an empty feed (native=%s)', async native => {
+    const firstPlayCases = [false, true].flatMap(native =>
+        [0, 19, 20, 21].flatMap(size => ['none', 'save', 'undo'].flatMap(action =>
+            (action === 'none' ? ['grid'] : ['grid', 'opponent-grid']).map(side => ({ native, size, action, side })))));
+    it.each(firstPlayCases)('first play after $size neutral rows: $action $side native=$native', async ({ native, size, action, side }) => {
         const first = db.doc(feed + '/first');
         const play = (await first.get()).data();
-        await first.delete();
+        const neutral = Array.from({ length: size }, (_, i) => db.doc(feed + '/neutral-' + i));
+        const batch = db.batch();
+        batch.delete(first);
+        neutral.forEach((ref, i) => batch.set(ref, {
+            type: i % 2 ? 'clock_sync' : 'score_update', period: 'H1',
+            createdAt: now.constructor.fromMillis(now.toMillis() - size + i)
+        }));
+        await batch.commit();
         try {
             await mount({ native });
             await find(unavailable);
-            const section = await grid(native ? 'opponent-grid' : 'grid');
-            fireEvent.click(await within(section).findByRole('button', { name: /1B/i }));
-            await counts(1, 0);
-            const undo = screen.getByRole('button', { name: 'Undo last' });
-            await waitFor(() => expect(undo.disabled).toBe(false));
-            if (native) {
-                fireEvent.click(undo);
-                await counts(0, 0);
+            let undo;
+            if (action !== 'none') {
+                fireEvent.click(await within(await grid(side)).findByRole('button', { name: /1B/i }));
+                await counts(1, size);
+                undo = screen.getByRole('button', { name: 'Undo last' });
+                await waitFor(() => expect(undo.disabled).toBe(false));
+                if (action === 'undo') {
+                    fireEvent.click(undo);
+                    await counts(0, size);
+                }
             }
             await first.set(play);
             await find(confirmed);
-            if (!native) {
+            if (action === 'save') {
                 fireEvent.click(undo);
-                await counts(0, 1);
+                await counts(0, size + 1);
                 await find(unavailable);
             }
         } finally {
             cleanup();
-            await first.set(play);
+            const restore = db.batch();
+            neutral.forEach(ref => restore.delete(ref));
+            await restore.set(first, play).commit();
         }
+    }, 45_000);
+
+    it.each([false, true])('does not retire a play awaiting authority at save (late rejection=%s)', async reject => {
+        const authority = store.query(store.collection(binding.db, game + '/teamStats'),
+            store.orderBy(store.documentId()), store.limit(1));
+        let release, captured = false, sawPage = false;
+        const gate = new Promise(resolve => { release = resolve; });
+        binding.read = async (kind, source) => {
+            if (kind === 'page') sawPage = true;
+            if (!sawPage || kind !== 'count' || !store.queryEqual(source, authority)) return;
+            captured = true;
+            await gate;
+            if (reject) throw Object.assign(Error('Stale read'), { code: 'permission-denied' });
+        };
+        try {
+            await mount({ native: reject });
+            await waitFor(() => expect(captured).toBe(true), { timeout: 10000 });
+            expect(screen.queryByText(confirmed)).toBeNull();
+            binding.read = null;
+            fireEvent.click(await within(await grid('grid')).findByRole('button', { name: /1B/i }));
+            await counts(1, 1);
+            await find(confirmed);
+            await act(async () => { release(); await gate; });
+            expect(screen.getByText(confirmed)).toBeTruthy();
+            fireEvent.click(screen.getByRole('button', { name: 'Undo last' }));
+            await counts(0, 1);
+            await find(unavailable);
+        } finally { release(); }
     }, 45_000);
 
     it('does not expose a status to public viewers or mismatched bridge identities', async () => {

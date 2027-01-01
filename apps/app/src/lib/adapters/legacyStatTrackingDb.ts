@@ -5,7 +5,7 @@ import { assertPacketSession, capturePacketSession } from '../authService';
 import { getLiveScoreBlockReason } from '../liveScoreEligibility';
 import { isLegacyTrackingEngine } from '../trackingEngine';
 import { isSharedScheduleTarget } from '../scheduleLogic';
-import { compareBaseballEvidence, evaluateBaseballSituation, findBaseballEvidenceCandidate, type BaseballEvidenceRow, type BaseballSituationEvidence } from '../sportScoring/baseballScorekeepingService';
+import { compareBaseballEvidence, evaluateBaseballSituation, type BaseballEvidenceRow, type BaseballSituationEvidence } from '../sportScoring/baseballScorekeepingService';
 import { collection, getCountFromServer, query, where, runTransaction as legacyRunTransaction, db as legacyDb, deleteDoc as legacyDeleteDoc, doc as legacyDoc, increment as legacyIncrement, setDoc as legacySetDoc } from '@legacy/firebase.js';
 import { splitPlayerStatsByVisibility as legacySplitPlayerStatsByVisibility } from '@legacy/stat-leaderboards.js';
 
@@ -129,8 +129,6 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
   let resetWatch: Page | undefined, memberWatch: Page | undefined, tailWatch: Page | undefined, authorityWatch: Page | undefined;
   let last: Extract<Preview, { kind: 'confirmed' }> | undefined;
   let retired: { epoch: string; row: BaseballEvidenceRow } | undefined;
-  let retireUnseen = false;
-  let verifiedNoCandidate: { head: Page; members: Page } | undefined;
   function refresh() {
     if (stopped) return;
     const version = ++generation;
@@ -260,17 +258,13 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
         insist(length < CAP);
         const prefix = sdk.query(live, ...order, sdk.endAt(docs[length - 1]), sdk.limit(CAP));
         insist(await step(() => exactCount(prefix)) === length);
-        if (retireUnseen) { retired = preview; retireUnseen = false; }
         if (retired?.epoch === preview.epoch && compareBaseballEvidence(preview.row, retired.row) <= 0) return;
-        last = preview;
       }
       // Grants may change without modifying any document in the live feed.
       const stillGranted = await step(() => exactCount(authority));
       if (stillGranted !== 0 && stillGranted !== 1) return refuse();
-      // Only a complete, reconciled page can prove there was no play to retire.
-      verifiedNoCandidate = preview.kind === 'unavailable' && rows.length < CAP && !findBaseballEvidenceCandidate(rows)
-        ? { head: headWatch, members: memberWatch } : undefined;
-      if (verifiedNoCandidate) retireUnseen = false;
+      // A candidate awaiting the final authority check has not been shown.
+      if (preview.kind === 'confirmed') last = preview;
       presented = true;
       deliver(preview);
     } catch (error) {
@@ -294,24 +288,8 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
   queued = setTimeout(() => { void sample(generation); }, 0);
   expiry = setTimeout(deadline, DEADLINE);
   return { stop, retire() {
+    // Repeated taps keep the same floor until a newer situation is shown.
     retired = last;
-    // Also retire the newest relevant evidence already delivered by the SDK
-    // if its server cross-check was still pending at the tap.
-    if (headWatch && gameWatch && resetWatch) {
-      try {
-        const game = exactDoc(gameWatch, gameRef);
-        const rows = exactPage(headWatch, head, path).map(evidenceRow);
-        const observed = evaluateBaseballSituation(game, rows, exactPage(resetWatch, resets, path).map(evidenceRow));
-        const row = findBaseballEvidenceCandidate(rows);
-        if (row && observed.kind !== 'unknown-epoch' &&
-            (!retired || retired.epoch !== observed.epoch || compareBaseballEvidence(row, retired.row) > 0)) {
-          retired = { epoch: observed.epoch, row };
-        }
-      } catch { /* A dirty local snapshot is not an admissible baseline. */ }
-    }
-    const noCandidate = verifiedNoCandidate && verifiedNoCandidate.head === headWatch &&
-      verifiedNoCandidate.members === memberWatch;
-    retireUnseen = !retired && !noCandidate;
     refresh();
   } };
 }
