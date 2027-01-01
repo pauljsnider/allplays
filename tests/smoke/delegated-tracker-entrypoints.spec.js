@@ -807,3 +807,97 @@ for (const [width, choice, replay] of [[390, 'preserve'], [1280, 'replace'], [39
         expect(saved.summary).toBe(choice === 'preserve' ? newerReport : choice === 'clear' ? '' : replacement);
     });
 }
+
+for (const boundary of ['game read', 'rejected game read', 'transaction read', 'commit response']) {
+    test(`Basketball Beta retires a pending Finish at the ${boundary}`, async ({ page }) => {
+        await page.route('https://www.googletagmanager.com/**', route => route.abort());
+        const dbStub = buildDbStub({ scorekeeping: true }).replace(
+            'export async function getGame() {',
+            `export async function getGame(_teamId, gameId = new URLSearchParams(location.hash.slice(1)).get('gameId')) {
+                await window.holdFinishBoundary('game read');
+                if (gameId === 'game-2') return {
+                    id: gameId, opponent: 'Bears', homeScore: 12, awayScore: 8,
+                    status: 'scheduled', liveStatus: 'scheduled', statTrackerConfigId: 'config-1'
+                };`
+        );
+        await page.addInitScript(boundary => {
+            window.holdFinishBoundary = name => {
+                if (!window.armFinishHold || boundary.replace('rejected ', '') !== name) return;
+                window.armFinishHold = false;
+                return new Promise((resolve, reject) => {
+                    window.releaseFinish = () => boundary.startsWith('rejected')
+                        ? reject(new Error('Held game read rejected')) : resolve();
+                });
+            };
+        }, boundary);
+        await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({
+            contentType: 'application/javascript', body: dbStub
+        }));
+        await page.route(/\/js\/firebase\.js\?v=\d+$/, route => route.fulfill({
+            contentType: 'application/javascript',
+            body: FIREBASE_STUB.replace('doc(_db, path) { return { path }; }',
+                "doc(_db, ...parts) { return { path: parts.join('/') }; }")
+                .replace(/export async function runTransaction[^\n]+/, `export async function runTransaction(_db, callback) {
+                    const writes = [];
+                    await callback({
+                        get: async () => {
+                            await window.holdFinishBoundary('transaction read');
+                            return { data: () => ({ status: 'scheduled' }) };
+                        },
+                        set: (ref, patch) => writes.push({ path: ref.path, patch }),
+                        delete: ref => writes.push({ path: ref.path, patch: {} }),
+                        update: (ref, patch) => writes.push({ path: ref.path, patch })
+                    });
+                    const saved = JSON.parse(sessionStorage.getItem('beta-finish-writes') || '[]');
+                    sessionStorage.setItem('beta-finish-writes', JSON.stringify([...saved, ...writes]));
+                    await window.holdFinishBoundary('commit response');
+                }`)
+        }));
+        await page.route(/\/js\/track-basketball\.js\?v=\d+$/, async route => {
+            const response = await route.fetch();
+            const body = (await response.text())
+                .replace('return saveAndComplete();', 'return window.fixtureFinish = saveAndComplete();')
+                .replaceAll(/window\.location\.href = (`game\.html#[^`]+`);/g,
+                    'if (window.allowFinishNavigation) window.location.href = $1; else window.retiredNavigation = $1;');
+            await route.fulfill({ response, body });
+        });
+        await page.route(/\/game\.html$/, route => route.fulfill({ body: 'Game report' }));
+        const dialogs = [];
+        page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.accept(); });
+        const writes = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('beta-finish-writes') || '[]'));
+        const openFinish = () => page.getByRole('button', { name: 'Finish', exact: true }).click();
+        const save = page.locator('#finish-save');
+
+        await page.goto('/track-basketball.html#teamId=team-1&gameId=game-1');
+        await openFinish();
+        await page.evaluate(() => { window.armFinishHold = true; });
+        await save.click();
+        await page.waitForFunction(() => !!window.releaseFinish);
+        try {
+            await page.evaluate(() => { location.hash = 'teamId=team-1&gameId=game-2'; });
+            await expect(page.locator('#game-subtitle')).toContainText('vs. Bears');
+            await openFinish();
+        } finally {
+            await page.evaluate(async () => { window.releaseFinish(); await window.fixtureFinish; });
+        }
+
+        const retiredWrites = await writes();
+        if (boundary === 'commit response') {
+            expect(retiredWrites.length).toBeGreaterThan(0);
+            expect(retiredWrites.every(row => /^teams\/team-1\/games\/game-1(?:\/|$)/.test(row.path))).toBe(true);
+            expect(retiredWrites.every(row => row.patch.status !== 'completed')).toBe(true);
+        } else {
+            expect(retiredWrites).toEqual([]);
+        }
+        expect(dialogs).toEqual([]);
+        await expect(page).toHaveURL(/\/track-basketball\.html#teamId=team-1&gameId=game-2$/);
+        expect(await page.evaluate(() => window.retiredNavigation)).toBeUndefined();
+        await expect(save).toBeEnabled();
+        await page.evaluate(() => { window.allowFinishNavigation = true; });
+        await save.click();
+        await expect(page).toHaveURL(/\/game\.html#teamId=team-1&gameId=game-2$/);
+        expect((await writes()).filter(row => row.patch.status === 'completed')).toEqual([
+            { path: 'teams/team-1/games/game-2', patch: expect.objectContaining({ homeScore: 12, awayScore: 8 }) }
+        ]);
+    });
+}

@@ -45,7 +45,7 @@ function makeHarness(page) {
     const liveState = {};
     const preview = get(modal ? 'emailPreview' : 'email-text');
     const bindings = {
-        visit: { ready: true, guard }, owns: scope => scope.guard === guard,
+        visit: { ready: true, guard, teamId: 'team-test', gameId: 'game-test', uid: 'fixture' }, owns: scope => scope.guard === guard,
         document, window: { location: { set href(url) { navigate(url); } } }, setTimeout: schedule,
         alert, console: { log: noop, warn: noop, error: noop },
         currentTeamId: 'team-test', currentGameId: 'game-test',

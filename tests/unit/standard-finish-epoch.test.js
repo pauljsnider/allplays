@@ -166,8 +166,10 @@ describe('standard and Basketball Beta epoch-safe finish', () => {
             expect(submit).toContain('expectedEpoch: epoch');
             expect(submit).toContain('runTransaction: visitTransaction(scope)');
         } else {
-            expect(source).toContain('expectedEpoch: getLiveStatsEpoch(currentGame)');
-            expect(source).toContain('runTransaction,');
+            const submit = source.slice(source.indexOf('async function saveAndComplete()'), source.indexOf('function copyEmailToClipboard()'));
+            expect(submit).toContain('const game = currentGame;');
+            expect(submit).toContain('expectedEpoch: getLiveStatsEpoch(game)');
+            expect(submit).toContain('return runTransaction(database, async tx => {');
         }
         expect(source).toContain('guard.load(game,');
         expect(guardSource).toContain('readLiveStatsForWrite(data, game)');

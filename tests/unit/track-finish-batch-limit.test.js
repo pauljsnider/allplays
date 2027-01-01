@@ -714,7 +714,9 @@ describe('standard tracker finish batch limits', () => {
             runTransaction: vi.fn(),
             serverTimestamp: vi.fn(),
             getLiveStatsEpoch: () => '',
-            writeBatch: vi.fn()
+            writeBatch: vi.fn(),
+            visit: { teamId: 'team-1', gameId: 'game-1', uid: 'coach-1' },
+            owns: scope => scope?.gameId === 'game-1'
         };
 
         await runBodyWithContext(body, context);

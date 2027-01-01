@@ -738,7 +738,15 @@ function generateEmailRecap() {
 }
 
 async function saveAndComplete() {
-  if (trackerBusy || trackerNeedsReload || isFinishing || els.finishSave.disabled) return;
+  const scope = visit;
+  const active = () => owns(scope);
+  if (!active() || trackerBusy || trackerNeedsReload || isFinishing || els.finishSave.disabled) return;
+  const { teamId, gameId, uid } = scope;
+  const game = currentGame;
+  const draft = state;
+  const players = roster;
+  const config = currentConfig;
+  const assertActive = () => { if (!active()) throw new Error('Tracker visit ended.'); };
   setTrackerBusy(true);
   els.finishSave.disabled = true;
 
@@ -765,21 +773,22 @@ async function saveAndComplete() {
     const submittedSummary = finishSummaryDraft.submit();
     const sendEmail = els.finishSendEmail?.checked;
 
-    const latestGame = await getGame(currentTeamId, currentGameId);
-    if (isCancelledGame(latestGame || currentGame)) {
+    const latestGame = await getGame(teamId, gameId);
+    if (!active()) return;
+    if (isCancelledGame(latestGame || game)) {
       alert('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
-      window.location.href = `edit-schedule.html#teamId=${currentTeamId}`;
+      window.location.href = `edit-schedule.html#teamId=${teamId}`;
       return;
     }
 
     // 1. Build opponentStats in same shape as track.html
     const opponentStats = {};
-    state.opp.forEach(opp => {
+    draft.opp.forEach(opp => {
       opponentStats[opp.id] = {
         name: opp.name || '',
         number: opp.number || ''
       };
-      (currentConfig?.columns || []).forEach(col => {
+      (config?.columns || []).forEach(col => {
         const key = col.toLowerCase();
         opponentStats[opp.id][key] = opp.stats?.[key] || 0;
       });
@@ -790,25 +799,38 @@ async function saveAndComplete() {
     // 2. Persist events, aggregated stats, and the completed game update in chunks.
     await commitStandardTrackerFinishData({
       db,
-      runTransaction,
-      expectedEpoch: getLiveStatsEpoch(currentGame),
+      runTransaction: (database, callback) => {
+        assertActive();
+        return runTransaction(database, async tx => {
+          assertActive();
+          // Firestore can resume after a read or retry this callback.
+          const guarded = Object.fromEntries(['get', 'set', 'update', 'delete'].map(method => [
+            method, (...args) => { assertActive(); return tx[method](...args); }
+          ]));
+          const result = await callback(guarded);
+          assertActive();
+          return result;
+        });
+      },
+      expectedEpoch: getLiveStatsEpoch(game),
       doc,
       collection,
-      teamId: currentTeamId,
-      gameId: currentGameId,
-      currentUserUid: currentUser.uid,
+      teamId,
+      gameId,
+      currentUserUid: uid,
       serverTimestamp,
-      gameLog: state.log,
-      players: roster,
-      playerStatsByPlayerId: state.stats,
-      columns: currentConfig?.columns || [],
-      statTrackerConfig: currentConfig,
+      gameLog: draft.log,
+      players,
+      playerStatsByPlayerId: draft.stats,
+      columns: config?.columns || [],
+      statTrackerConfig: config,
       finalHome,
       finalAway,
       summary: submittedSummary.summary,
       opponentStats,
       includeTimeMs: true
     });
+    if (!active()) return;
     finishSummaryDraft.consume(submittedSummary);
     isFinishing = true;
 
@@ -822,16 +844,18 @@ async function saveAndComplete() {
       const mailto = `mailto:${recipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
       window.location.href = mailto;
       setTimeout(() => {
-        window.location.href = `game.html#teamId=${currentTeamId}&gameId=${currentGameId}`;
+        if (!active()) return;
+        window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
       }, 500);
     } else {
-      window.location.href = `game.html#teamId=${currentTeamId}&gameId=${currentGameId}`;
+      window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
     }
   } catch (error) {
+    if (!active()) return;
     console.error('Error finishing game:', error);
     alert('Error finishing game: ' + error.message);
   } finally {
-    if (!isFinishing) {
+    if (active() && !isFinishing) {
       els.finishSave.disabled = false;
       setTrackerBusy(false);
     }
