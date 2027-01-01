@@ -3454,7 +3454,26 @@ describe('Schedule', () => {
     expect((screen.getByLabelText('Game 1 opponent') as HTMLInputElement).value).toBe('Tigers');
 
     fireEvent.change(screen.getByLabelText('Game 2 opponent'), { target: { value: 'Lions' } });
-    fireEvent.change(screen.getByLabelText('Game 2 location'), { target: { value: 'Field 2' } });
+    const firstLocation = screen.getByLabelText('Game 1 location');
+    const secondLocation = screen.getByLabelText('Game 2 location');
+    const hint = (field: HTMLElement) => document.getElementById(field.getAttribute('aria-describedby') || '');
+    const setLocation = (field: HTMLElement, value: string) => fireEvent.change(field, { target: { value } });
+
+    expect(hint(firstLocation)).toBeNull();
+    expect(hint(secondLocation)).toBeNull();
+    setLocation(firstLocation, 'Legacy East');
+    setLocation(secondLocation, 'Dad’s');
+    expect(hint(firstLocation)?.textContent).toBe(
+      'Add a venue type such as Gym or a street address to show Forecast. You can still save this location.'
+    );
+    expect(hint(secondLocation)?.textContent).toBe(
+      'Add a venue or street address to show Directions and Forecast. You can still save this location.'
+    );
+    expect(hint(firstLocation)?.id).not.toBe(hint(secondLocation)?.id);
+    setLocation(secondLocation, 'Blue Valley Rec');
+    expect(hint(secondLocation)?.textContent).toBe(hint(firstLocation)?.textContent);
+    setLocation(firstLocation, 'Main Gym');
+    expect(hint(firstLocation)).toBeNull();
     fireEvent.change(screen.getByLabelText('Game 2 starts'), { target: { value: '2026-06-25T18:30' } });
     fireEvent.change(screen.getByLabelText('Game 2 ends'), { target: { value: '2026-06-25T20:00' } });
 
@@ -3469,7 +3488,7 @@ describe('Schedule', () => {
         poolName: 'Pool A',
         games: [
           expect.objectContaining({ opponent: 'Tigers', location: 'Main Gym' }),
-          expect.objectContaining({ opponent: 'Lions', location: 'Field 2' })
+          expect.objectContaining({ opponent: 'Lions', location: 'Blue Valley Rec' })
         ]
       }), auth.user);
     });

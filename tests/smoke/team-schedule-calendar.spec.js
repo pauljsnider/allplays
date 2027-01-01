@@ -1575,7 +1575,7 @@ for (const first of ['previous', 'current']) {
 }
 
 for (const width of [390, 1280]) {
-    test(`team schedule links only likely venues at ${width}px`, async ({ page, context, baseURL }, testInfo) => {
+    test(`team schedule links named venues at ${width}px`, async ({ page, context, baseURL }, testInfo) => {
         await page.setViewportSize({ width, height: 844 });
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
@@ -1583,18 +1583,18 @@ for (const width of [390, 1280]) {
         const calendarUrl = origin + '/test-schedule.ics';
         const dateAt = index => addDays(new Date(), 2 + index);
         const household = `Household's ${'A'.repeat(100)}`;
-        const labels = ["Dad's", 'Dad’s', 'TBD', 'Main Gym', '123 Main St', household];
+        const labels = ["Dad's", 'Dad’s', 'TBD', 'Main Gym', '123 Main St', household, 'Riverside Minerals #8 North', 'Miller’s #7 North', 'Legacy East', 'Blue Valley Rec', 'Étoile, Nord & Co #12 East'];
         const saved = [], calendar = [];
 
         for (const [index, location] of labels.entries()) {
-            for (const [kind, type] of ['practice', 'game'].entries()) {
-                const key = `${type} ${index + 1}`;
-                const date = dateAt(index * 4 + kind * 2);
+            for (const type of ['practice', 'game']) {
+                const key = `${type} ${101 + index}`;
+                const date = dateAt(index);
                 saved.push({ id: `saved-${index}-${type}`, title: `Saved ${key}`,
                     opponent: `Saved ${key}`, type, status: 'scheduled', date: makeIso(date), location });
-                const start = makeIso(dateAt(index * 4 + kind * 2 + 1)).replace(/[-:]|\.\d+/g, '');
+                const start = makeIso(dateAt(index + 12)).replace(/[-:]|\.\d+/g, '');
                 calendar.push('BEGIN:VEVENT', `UID:import-${index}-${type}`, `DTSTART:${start}`,
-                    `SUMMARY:Imported ${key}`, `LOCATION:${location}`, 'END:VEVENT');
+                    `SUMMARY:Imported ${key}`, `LOCATION:${location.replaceAll(',', '\\,')}`, 'END:VEVENT');
             }
         }
 
@@ -1616,7 +1616,7 @@ for (const width of [390, 1280]) {
         const check = async (type) => {
             for (const [index, location] of labels.entries()) {
                 for (const source of ['Saved', 'Imported']) {
-                    const row = list.locator(':scope > div.group').filter({ hasText: `${source} ${type} ${index + 1}` });
+                    const row = list.locator(':scope > div.group').filter({ hasText: `${source} ${type} ${101 + index}` });
                     const links = row.locator('a[href^="https://www.google.com/maps/"]');
                     if (index < 3 || location === household) {
                         const text = row.getByText(location, { exact: true });
@@ -1635,7 +1635,7 @@ for (const width of [390, 1280]) {
         await check('practice');
         await page.screenshot({ path: testInfo.outputPath('team-practices.png') });
         expect(mapsRequests).toBe(0);
-        const venue = list.getByRole('link', { name: 'Main Gym', exact: true }).first();
+        const venue = list.getByRole('link', { name: 'Riverside Minerals #8 North', exact: true }).first();
         await venue.focus();
         const popupPromise = page.waitForEvent('popup');
         await venue.press('Enter');
@@ -1659,8 +1659,8 @@ for (const width of [390, 1280]) {
         await page.reload();
         await calendarFailed;
         await page.locator('#schedule-filter-upcoming-practices').click();
-        await expect(list.getByText('Saved practice 1', { exact: false })).toBeVisible();
-        await expect(list.getByText('Imported practice 1', { exact: false })).toHaveCount(0);
+        await expect(list.getByText('Saved practice 101', { exact: false })).toBeVisible();
+        await expect(list.getByText('Imported practice 101', { exact: false })).toHaveCount(0);
         expect(errors).toEqual([]);
     });
 }

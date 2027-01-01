@@ -14,7 +14,7 @@ import {
   type ScheduleStatTrackerConfigOption,
   type ScheduleTournamentCreateFormInput
 } from '../../lib/scheduleService';
-import { looksLikeVenueLocation, validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
+import { looksLikeVenueLocation, supportsScheduleForecast, validateExternalCalendarUrl, type ParentScheduleTeamOption } from '../../lib/scheduleLogic';
 import type { AuthState } from '../../lib/types';
 import { WORKFLOW_TIMING, startWorkflowTimer } from '../../lib/workflowTiming';
 import { useScheduleTrackerLookup } from './useScheduleTrackerLookup';
@@ -603,7 +603,10 @@ function ScheduleLocationField({ value, onChange, label }: {
   label?: string;
 }) {
   const hintId = useId();
-  const showHint = value?.trim() && !looksLikeVenueLocation(value);
+  const showHint = value?.trim() && !supportsScheduleForecast(value);
+  const hint = showHint && looksLikeVenueLocation(value)
+    ? 'Add a venue type such as Gym or a street address to show Forecast. You can still save this location.'
+    : 'Add a venue or street address to show Directions and Forecast. You can still save this location.';
   return (
     <div>
       <label className="text-xs font-bold uppercase tracking-wide text-gray-600">
@@ -611,7 +614,7 @@ function ScheduleLocationField({ value, onChange, label }: {
         <input className="auth-input mt-1" aria-label={label} aria-describedby={showHint ? hintId : undefined}
           value={value || ''} onChange={(event) => onChange(event.target.value)} />
       </label>
-      {showHint ? <p id={hintId} className="mt-1 text-xs text-gray-600">Add a venue or street address to show Directions and Forecast. You can still save this location.</p> : null}
+      {showHint ? <p id={hintId} className="mt-1 text-xs text-gray-600">{hint}</p> : null}
     </div>
   );
 }
