@@ -774,7 +774,7 @@ try {
     }
     // A mark owns the same document even if startup or a first-save acknowledgement arrives late.
     for (const [order, actions] of [['startup-last', ['practice', 'draft', 'chat', 'packet']],
-        ['ack-last', ['draft', 'chat', 'packet']]]) {
+        ['ack-last', ['draft', 'chat', 'packet']], ['recovered', ['draft']]]) {
         for (const action of actions) {
             const race = await context.newPage();
             if (order === 'ack-last') await race.setViewportSize({ width: 1280, height: 900 });
@@ -782,7 +782,10 @@ try {
             const target = team + '/practiceSessions/' + event;
             await create(target, { eventId: str(event), status: str('draft'), blocks: savedBlocks, ...protectedFields });
             await race.addInitScript(order => {
-                const gates = order === 'startup-last' ? ['previousGate'] : ['previousGate', 'upsertAckGate'];
+                window.failLookup = order === 'recovered';
+                const gates = [];
+                if (order !== 'recovered') gates.push('previousGate');
+                if (order !== 'startup-last') gates.push('upsertAckGate');
                 for (const name of gates) {
                     window[name] = new Promise(resolve => { window['release' + name] = () => {
                         window[name] = null;
@@ -796,7 +799,8 @@ try {
             try {
                 await race.goto(url.replace('eventId=event', 'eventId=' + event));
                 await expect(race.locator('#main-content')).toBeVisible();
-                await expect.poll(() => race.evaluate(() => window.previousGateStarted)).toBe(true);
+                if (order === 'recovered') await expect(race.locator('#attendance-status')).toHaveText('Could not load attendance');
+                else await expect.poll(() => race.evaluate(() => window.previousGateStarted)).toBe(true);
                 await race.evaluate(action => {
                     window.fixture.state.canvasBlocks = [{ drillTitle: 'Race drill', duration: 5 }];
                     window.firstRaceSave = (async () => {
@@ -809,19 +813,28 @@ try {
                         if (action === 'practice') window.setMode('practice');
                     })();
                 }, action);
-                if (order === 'ack-last') {
-                    await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
-                    await race.evaluate(() => window.releasepreviousGate());
-                } else {
-                    await race.evaluate(() => window.firstRaceSave);
-                }
-                if (action !== 'practice') {
+                if (order === 'startup-last') await race.evaluate(() => window.firstRaceSave);
+                else await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
+                if (order === 'recovered') {
+                    // Refresh alone identifies the existing practice. Draft still owes its acknowledgement.
+                    await race.evaluate(() => {
+                        window.lookupGate = new Promise((_, reject) => { window.failPractice = () => reject(new Error('Offline')); });
+                    });
+                    await race.click('#btn-mode-practice');
+                    await expect.poll(() => race.evaluate(() => window.lookupStarted)).toBe(true);
+                    await race.evaluate(() => { window.lookupGate = null; });
+                    await race.click('#attendance-refresh');
+                    await expect(race.locator('#attendance-status')).toHaveText('');
+                    await race.evaluate(() => window.failPractice());
+                    assert.equal(await race.evaluate(() => window.fixture.state.sessionId), null);
+                } else if (action !== 'practice') {
+                    if (order === 'ack-last') await race.evaluate(() => window.releasepreviousGate());
                     await expectSessionId(race);
                     await race.click('#btn-mode-practice');
                 }
                 const late = button(race, 'two', 'Late');
                 await expect(late).toHaveAttribute('aria-disabled', 'false');
-                await expect.poll(async () => (await read(target)).status).toEqual(str('active'));
+                await expect.poll(async () => (await read(target)).status).toEqual(str(order === 'recovered' ? 'draft' : 'active'));
                 const before = commits;
                 intercept = async () => { commitStarted = true; await heldCommit; };
                 await late.click();

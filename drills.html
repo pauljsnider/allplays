@@ -3408,7 +3408,7 @@ ${text}
                     blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i }))
                 });
             } catch (err) {
-                if (currentPracticePage() && !state.sessionId && !attendanceId) {
+                if (currentPracticePage() && !attendanceTarget()) {
                     showAttendanceError('Attendance unavailable. To retry saving, leave and re-enter Practice.', false);
                 }
                 throw err;
@@ -4815,23 +4815,21 @@ ${userPrompt}
             return Boolean(target && target === attendanceId && (saving || confirmed?.attendance));
         }
 
+        const attendanceTarget = () => state.sessionId || attendanceId;
         function hydrateAttendance() {
             // Startup, roster and save acknowledgements only bootstrap attendance.
-            // A same-document typed read or mark owns the UI, including its final notice.
-            if (!ownsAttendance(state.sessionId || attendanceId)) void refreshAttendance();
+            if (!ownsAttendance(attendanceTarget())) void refreshAttendance();
         }
 
         async function refreshAttendance(intent, retry = false) {
             if (retired || !state.user || state.accessLevel !== 'full') return;
-            const { teamId, sessionId, eventId, accessLevel } = state;
+            const { teamId, eventId, accessLevel } = state;
             const uid = state.user.uid;
-            let target = sessionId || attendanceId;
+            let target = attendanceTarget();
             const op = ++generation;
-            // A read-only recovery can keep its exact target when Practice learns the same ID.
-            // An intent or a different target must still match the original session.
+            // Learning the same document through another caller is not a switch.
             const current = () => !retired && op === generation && pageUser === auth.currentUser && pageUser?.uid === uid &&
-                teamId === state.teamId && eventId === state.eventId &&
-                (sessionId === state.sessionId || (!intent && !sessionId && target === state.sessionId)) &&
+                teamId === state.teamId && eventId === state.eventId && target === attendanceTarget() &&
                 accessLevel === state.accessLevel && parseHashParams().teamId === teamId && parseHashParams().eventId === eventId;
             if (!current()) return;
             saving = true;
@@ -4843,8 +4841,9 @@ ${userPrompt}
             try {
                 // A retry may locate an existing session, but never starts planning or creates one.
                 if (!target && retry && eventId) {
-                    target = (await getPracticeSessionByEvent(teamId, eventId, { classic: true }))?.id;
+                    const found = await getPracticeSessionByEvent(teamId, eventId, { classic: true });
                     if (!current()) return;
+                    target = found?.id;
                 }
                 if (!target) throw new Error('Practice unavailable');
                 if (target !== attendanceId) confirmed = null;
