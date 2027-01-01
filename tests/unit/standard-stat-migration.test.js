@@ -13,6 +13,7 @@ import { resolveGameReplayPlaybackSource } from '../../js/game-replay-video.js';
 import { Timestamp as WebTimestamp } from 'firebase/firestore';
 import { normalizeOverlayEvent } from '../../js/live-game-overlay-model.js';
 import { normalizeLiveEventScores } from '../../js/live-event-score-orientation.js';
+import { loadReplayActionSource } from '../../js/replay-action-source.js';
 import { playerActions } from '../../js/player-replay.js';
 import { runStandardHistory, projectHistory } from '../../_migration/standard-stat-views.mjs';
 
@@ -392,6 +393,85 @@ it('T6: blocks dropping a historical clock used for Finish pairing', async () =>
 
 // Run only inside a disposable, initially empty demo emulator. No database wipe.
 describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', () => {
+    it.each([
+        ['preserves matching copies', 'fouls', '0:05', 345000000, ['score', 'tap'], true],
+        ['preserves distinct clocks', 'foul', '0:06', 345000000, ['score', 'tap', 'finish-log-000001'], true],
+        ['blocks changed combined history', 'foul', '0:05', 345000000, ['score', 'tap', 'finish-log-000001'], false],
+        ['blocks changed finalized timing', 'fouls', '0:05', 345678000, ['score', 'tap'], false],
+        ['preserves matching copies without configuration', 'fouls', '0:05', 345000000, ['score', 'tap'], true, true]
+    ])('T6: %s on ordered Firestore readback', async (_, key, clock, nanos, ids, verifies, unconfigured) => {
+        expect(process.env.FIRESTORE_EMULATOR_HOST).toMatch(/^127\.0\.0\.1:\d+$/);
+        const db = new Firestore({ projectId });
+        const gameRef = db.doc(root), configRef = db.doc(f.configPath);
+        const game = { ...f.game, id: 'g1', status: 'completed', hasRecordedReplay: true,
+            statTrackerConfigId: unconfigured ? null : 'cfg' };
+        const config = unconfigured ? undefined : { columns: ['PTS', 'Fouls'], scoringColumn: 'PTS' };
+        const stat = (statKey, value) => ({ type: 'stat', playerId: 'p1', isOpponent: false, statKey, value });
+        const finalId = buildFinishEventDocumentId(0);
+        const finish = buildFinishCompletionPlan({
+            log: [{ clock, period: 'Q1', ts: 1, text: 'synthetic', undoData: stat('fouls', 1) }],
+            requestedHome: 2, requestedAway: 0, currentUserUid: 'fixture'
+        }).eventWrites[0].data;
+        const readRows = async (path, kind, field, dir) =>
+            (await db.collection(path + '/' + kind).orderBy(field, dir).get()).docs.map(doc => {
+                const data = doc.data();
+                for (const k of ['createdAt', 'timestamp']) {
+                    if (data[k] instanceof Timestamp) data[k] = new WebTimestamp(data[k].seconds, data[k].nanoseconds);
+                }
+                return { ...data, id: doc.id };
+            });
+        const read = async (path, live, plays) => {
+            const liveEvents = await readRows(path, live, 'createdAt', 'asc');
+            const finalized = await readRows(path, plays, 'timestamp', 'desc');
+            const actions = await playerActions({ ...f.scope, game, team: {}, configs: config ? [{ ...config, id: 'cfg' }] : [],
+                playerId: 'p1', finalized }, { database: { getLiveEvents: async () => liveEvents },
+                authorize: async () => ({ hasVideo: false }) });
+            const source = await loadReplayActionSource({ ...f.scope, game: { ...game, replayAlignment: { sourceKind: 'finalized' } },
+                config, liveEvents: [], database: { getGameEvents: async () => finalized } });
+            return { ids: actions.map(action => action.id), times: source.events.map(event => event.createdAtMs) };
+        };
+        try {
+            if (config) await configRef.create(config);
+            await gameRef.create(game);
+            const rows = [row('game', 'g1', game, version(await gameRef.get()))];
+            for (const [kind, id, raw] of [
+                ['events', finalId, { ...finish, timestamp: new Timestamp(10, nanos) }],
+                ['liveEvents', 'score', { ...stat('pts', 2), period: 'Q1', gameClockMs: 1000, createdAt: 50 }],
+                ['liveEvents', 'tap', { ...stat(key, 1), period: 'Q1', gameClockMs: 5000, createdAt: 100 }]
+            ]) {
+                const ref = gameRef.collection(kind).doc(id);
+                await ref.create(raw);
+                rows.push(row(kind, id, raw, version(await ref.get())));
+            }
+            await gameRef.collection('trackerPolicy').doc('d1-input').create(evidence(rows, config ? version(await configRef.get()) : null));
+            const original = await read(root, 'liveEvents', 'events');
+            expect(original).toEqual({ ids, times: [10000 + nanos / 1e6] });
+            const result = await runStandardHistory({ db, ...options, mode: 'shadow' });
+            const checkpoint = await gameRef.collection('trackerPolicy').doc('d1-' + runId).get();
+            const staged = await read(root + '/trackerViews/d1-' + runId, 'live', 'plays');
+            if (verifies) {
+                expect(result).toMatchObject({ code: 0, verified: 1 });
+                expect(checkpoint.get('phase')).toBe('verified');
+                expect(staged).toEqual(original);
+            } else {
+                expect(result).toMatchObject({ code: 1, verified: 0, ambiguous: 1 });
+                expect(checkpoint.get('phase')).toBe('copied');
+                expect(staged).toEqual({ ids: ['score', 'tap'], times: [10345] });
+            }
+            const archived = (await checkpoint.ref.collection('archives').get()).docs
+                .find(doc => doc.get('version.path') === root + '/events/' + finalId);
+            expect(archived.get('source.timestamp')).toEqual(new Timestamp(10, nanos));
+            expect(await read(root, 'liveEvents', 'events')).toEqual(original);
+        } finally {
+            try {
+                await db.recursiveDelete(gameRef);
+                if (config) await configRef.delete();
+            } finally {
+                await db.terminate();
+            }
+        }
+    }, 30000);
+
     it('T1–11: committed snapshots, masked cleanup, interruptions and access parity', async () => {
         const host = process.env.FIRESTORE_EMULATOR_HOST;
         expect(host).toMatch(/^127\.0\.0\.1:\d+$/);
@@ -453,8 +533,8 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             expect(baseline[0]).toBe(true);
             expect(baseline.at(-1)).toBe('permission-denied');
             const precise = new Timestamp(10, 345678000);
-            await doc(event).create({ type: 'clock_start', text: secret, timestamp: precise,
-                createdBy: 'u1', undoData: { nested: [{ empty: [], blank: {}, key: null }] } });
+            await doc(event).create({ type: 'clock_start', text: secret, timestamp: Timestamp.fromMillis(10345),
+                createdBy: 'u1', undoData: { nested: [{ empty: [], blank: {}, key: null, timestamp: precise }] } });
             const initial = await doc(event).get();
             const refresh = async (extra = {}) => {
                 const rows = [row('game', 'g1', {}, version(await doc(root).get()))];
