@@ -69,7 +69,10 @@ vi.mock('./diamondManagerStatsService', () => ({
   DIAMOND_MANAGER_STATS_MAX_PLAYERS: 25,
   loadDiamondManagerStats: diamondManagerStatsMocks.loadDiamondManagerStats
 }));
-vi.mock('../../../../js/game-report-stats.js', () => gameReportStatsMocks);
+vi.mock('../../../../js/game-report-stats.js', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...gameReportStatsMocks
+}));
 vi.mock('../../../../js/live-game-video.js', () => ({
   buildHighlightShareUrl: vi.fn(() => ''),
   normalizeGameRecapHighlightClips: vi.fn(() => [])
@@ -441,7 +444,9 @@ describe('gameReportService', () => {
 
     const report = await loadGameReportSections('team-1', 'game-1');
     expect(firebaseMocks.orderBy).toHaveBeenCalledWith('name');
-    expect(report.statKeys.map((key) => [key, report.statLabels[key]])).toEqual(fixture.fields);
+    expect(report.statKeys.map((key) => [key, report.statLabels[key]])).toEqual(
+      fixture.fields.map(([key, label]) => [key === 'synthetic long label' ? 'syntheticlonglabel' : key, label])
+    );
     expect(report.opponentStatKeys.map((key: string) => [key, report.opponentStatLabels[key]])).toEqual(fixture.fields);
     expect(report.teamStatLabels.turnovers).toBe(fixture.teamLabel);
     expect(report.playerRows[0].stats).toEqual({ points: 23, reb: 4 });

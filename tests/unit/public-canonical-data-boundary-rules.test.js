@@ -1,3 +1,4 @@
+import { buildCompletedGamePlayerStatsPayload, verifiedPlayerSplit, resolvePostGameStatFields } from "../../js/post-game-stat-editor.js";
 import { projectVolleyballView } from '../../apps/app/src/lib/adapters/liveVolleyballView';
 import { browserSpecifier } from '../helpers/browser-release.js';
 import { readFileSync } from 'node:fs';
@@ -313,6 +314,24 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             .rejects.toThrow('Tracking reset changed');
         expect(await read(publicPath)).toMatchObject({ stats: { pts: 12 } });
         expect(await read(privatePath)).toBeUndefined();
+        const resolvedConfig = { ...payload.statTrackerConfig, columns: ['PTS'] };
+        const statFields = resolvePostGameStatFields({ resolvedConfig });
+        for (const retired_count of [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1]) {
+            await testEnv.withSecurityRulesDisabled(async context => {
+                await updateDoc(doc(context.firestore(), publicPath), { 'stats.retired_count': retired_count });
+            });
+            const savedStats = (await read(publicPath)).stats;
+            const edit = buildCompletedGamePlayerStatsPayload({ savedStats, statFields, values: { pts: 13 } });
+            const split = verifiedPlayerSplit({ publicRow: savedStats, privateRow: {}, resolvedConfig,
+                rawDefinitions: config.statDefinitions, statFields, proposed: edit.stats });
+            if (Number.isSafeInteger(retired_count)) {
+                expect(split.publicStats).toEqual({ pts: 13, retired_count, fouls: 0 });
+                await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, ...edit, statTrackerConfig: resolvedConfig });
+            } else {
+                expect(split).toBeNull();
+            }
+            expect((await read(publicPath)).stats).toEqual({ pts: 13, retired_count, fouls: 0 });
+        }
         await testEnv.withSecurityRulesDisabled(async (context) => {
             await updateDoc(doc(context.firestore(), gamePath), { badgeScoreControl: true });
         });
