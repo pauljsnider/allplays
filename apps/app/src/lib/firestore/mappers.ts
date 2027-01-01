@@ -1,3 +1,5 @@
+import { isLegacyLivePlaysGame } from '../adapters/livePlaysEligibility';
+import { STANDARD_LIVE_PLAYS_ENABLED } from '../standardLivePlaysFlag';
 import { getTeamScorePair } from '../adapters/legacyScoreOrientation';
 import type {
   ChatAttachmentFirestoreRecord,
@@ -481,6 +483,8 @@ export function mapScheduleEventRecord(value: unknown, fallbackId = ''): Schedul
     hasReplayShareMarker,
     gameId: asTrimmedString(decoded.gameId),
     status: asTrimmedString(decoded.status),
+    ...(STANDARD_LIVE_PLAYS_ENABLED ? { livePlaysSportHint: decoded.sport ? String(decoded.sport) : undefined,
+      livePlaysBlocked: !isLegacyLivePlaysGame(decoded, id) } : {}),
     liveStatus: asTrimmedString(decoded.liveStatus),
     isCancelled: decoded.isCancelled === true,
     deleted: decoded.deleted === true,
