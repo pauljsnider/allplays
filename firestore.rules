@@ -537,17 +537,20 @@ service cloud.firestore {
              get(rsvpPath).data.get('response', get(rsvpPath).data.get('status', '')) in ['going', 'yes', 'confirmed', 'attending'];
     }
 
+    function hasScorekeepingAssignment(teamId, gameId) {
+      let permission = teamPermission(teamId, 'scorekeeping');
+      let mode = permission.get('mode', '');
+      return (mode == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
+             (mode == 'selected' && request.auth.uid in permission.get('memberIds', []));
+    }
+
     function canScorekeepGame(teamId, gameId) {
       return isSignedIn() &&
              isSafeDocumentId(teamId) &&
              isSafeDocumentId(gameId) &&
              !isTeamOwnerOrAdmin(teamId) &&
              scorekeeperVisibleGameExists(teamId, gameId) &&
-             (
-               (teamPermission(teamId, 'scorekeeping').get('mode', '') == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
-               (teamPermission(teamId, 'scorekeeping').get('mode', '') == 'selected' &&
-                request.auth.uid in teamPermission(teamId, 'scorekeeping').get('memberIds', []))
-             );
+             hasScorekeepingAssignment(teamId, gameId);
     }
 
     function gameUsesDiamondScorebook(teamId, gameId) {
@@ -563,6 +566,7 @@ service cloud.firestore {
 
     function diamondServerOwnedGameFields() {
       return [
+        'standardInstanceId',
         'trackingEngine', 'trackingEngineActivatedAt', 'trackingEngineActivatedBy',
         'trackingEngineRevision', 'diamondScorebookInstanceId',
         'diamondStatConfigSnapshotHash', 'diamondProjectionRevision',
@@ -750,6 +754,10 @@ service cloud.firestore {
              (existingLiveStatus in ['scheduled', 'live'] && nextLiveStatus == 'completed');
     }
 
+    function hasCompletion(game) {
+      return game.get('status', '') == 'completed' || game.get('liveStatus', '') == 'completed';
+    }
+
     function isDelegatedScorekeeperLifecycleTransitionAllowed() {
       let existingStatus = resource.data.get('status', 'scheduled');
       let nextStatus = request.resource.data.get('status', existingStatus);
@@ -771,26 +779,27 @@ service cloud.firestore {
               (existingLiveStatus in ['scheduled', 'live'] && nextLiveStatus == 'completed'));
     }
 
+    function keepsAttribution() {
+      return !changesAny(['completedAt', 'completedBy', 'completedByName']);
+    }
+
+    function validFirstAttribution() {
+      let name = request.resource.data.get('completedByName', '');
+      return request.resource.data.completedBy == request.auth.uid &&
+             request.resource.data.completedAt == request.time &&
+             (!changesAny(['completedByName']) ||
+              (name is string && name.size() > 0 && name.size() <= 120));
+    }
+
     function isDelegatedScorekeeperCompletionAttributionValid() {
-      let completionAlreadyRecorded = resource.data.get('status', 'scheduled') == 'completed' ||
-        resource.data.get('liveStatus', 'scheduled') == 'completed';
-      let completionFieldsChanged = request.resource.data.diff(resource.data).affectedKeys()
-        .hasAny(['completedAt', 'completedBy', 'completedByName']);
-      let completedByNameChanged = request.resource.data.diff(resource.data).affectedKeys()
-        .hasAny(['completedByName']);
       return isDelegatedScorekeeperCompletionTransition()
-        ? (completionAlreadyRecorded
-            ? !completionFieldsChanged &&
+        ? (hasCompletion(resource.data)
+            ? keepsAttribution() &&
               request.resource.data.completedBy is string &&
               request.resource.data.completedBy.size() > 0 &&
               request.resource.data.completedAt is timestamp
-            : request.resource.data.completedBy == request.auth.uid &&
-              request.resource.data.completedAt == request.time &&
-              (!completedByNameChanged ||
-               (request.resource.data.completedByName is string &&
-                request.resource.data.completedByName.size() > 0 &&
-                request.resource.data.completedByName.size() <= 120)))
-        : !completionFieldsChanged;
+            : validFirstAttribution())
+        : keepsAttribution();
     }
 
     function isScoreMetadataAttributionValid() {
@@ -800,6 +809,7 @@ service cloud.firestore {
 
     function scoreProjectionGameFields() {
       return [
+        'finishManifest',
         'homeScore', 'awayScore', 'scoreOrientation', 'summary', 'status', 'liveStatus',
         'opponentStats', 'completedAt', 'completedBy', 'completedByName',
         'scoreUpdatedAt', 'scoreUpdatedBy', 'scoreStreamSessionId'
@@ -819,15 +829,114 @@ service cloud.firestore {
                .data.get('badgeScoreControl', false) == true;
     }
 
+    // The receipt declares a run; checking its rows is a separate server responsibility.
+    function validFinishReceipt(receipt, game) {
+      return receipt is map && receipt.size() == 5 &&
+             receipt.id is string && receipt.id.matches('^[A-Za-z0-9_-]{1,64}$') &&
+             receipt.count is int && receipt.count >= 0 && receipt.count < 1000000 &&
+             receipt.instanceId is string && receipt.instanceId != '' &&
+             receipt.instanceId == game.get('standardInstanceId', null) &&
+             (receipt.resetId == null || receipt.resetId is string) &&
+             (receipt.resetAt == null || receipt.resetAt is timestamp || positiveMillis(receipt.resetAt));
+    }
+
+    function positiveMillis(timeValue) {
+      return timeValue is int && timeValue > 0;
+    }
+
+    function freshResetId(id, prior) {
+      return id is string && id.matches('^[A-Za-z0-9_-]{1,128}$') &&
+             (!(prior is string) || id != prior.trim());
+    }
+
+    // Only a different reset ID retires a receipt. A time-only difference
+    // (including a change of representation) is not a new generation.
+    function staleFinish(receipt, game) {
+      return validFinishReceipt(receipt, game) &&
+             freshResetId(game.get('liveResetEventId', null), receipt.resetId);
+    }
+
+    function validFinishReset(before, after, receipt, changed) {
+      let id = after.get('liveResetEventId', null);
+      let resetAt = after.get('liveResetAt', null);
+      let status = after.get('status', null);
+      let scheduled = status == 'scheduled';
+      let liveScheduled = after.get('liveStatus', null) == 'scheduled';
+      let clear = !('finishManifest' in after);
+      // Standard/Beta and track-live can leave the other flag untouched.
+      // Explicit removal requires the full start-over or import shape.
+      return keepsAttribution() && (clear || !changed.hasAny(['finishManifest'])) &&
+             (changed.hasAny(['liveResetEventId'])
+               ? freshResetId(id, before.get('liveResetEventId', null)) &&
+                 (!(receipt is map) || freshResetId(id, receipt.get('resetId', null))) &&
+                 (positiveMillis(resetAt) || resetAt == request.time) &&
+                 ((liveScheduled && (scheduled || status == 'completed') &&
+                   (!clear || changed.hasAny(['liveResetAt']))) ||
+                  (!clear && ((scheduled && !changed.hasAny(['liveStatus'])) ||
+                              (liveScheduled && !changed.hasAny(['status'])))))
+               // Live repeats its server timestamp after deleting obsolete rows.
+               : !clear && scheduled && liveScheduled && !changed.hasAny(['status', 'liveStatus']) &&
+                 resetAt == request.time && staleFinish(receipt, before));
+    }
+
+    // First completion specializes the delegated lifecycle: neither flag
+    // was complete, and an existing flag cannot disappear.
+    function firstFinish(before, after, receipt, prior) {
+      let status = before.get('status', 'scheduled');
+      let next = after.get('status', 'scheduled');
+      let live = after.get('liveStatus', 'scheduled');
+      return status in ['scheduled', 'live'] &&
+             before.get('liveStatus', 'scheduled') in ['scheduled', 'live'] &&
+             !after.diff(before).removedKeys().hasAny(['status', 'liveStatus']) &&
+             ((next == 'completed' && live in ['scheduled', 'live', 'completed']) ||
+              (next == status && live == 'completed')) &&
+             validFirstAttribution() &&
+             validFinishReceipt(receipt, before) &&
+             receipt.resetId == before.get('liveResetEventId', null) &&
+             receipt.resetAt == before.get('liveResetAt', null) &&
+             (!('finishManifest' in before) || (staleFinish(prior, before) && prior.id != receipt.id));
+    }
+
+    function keepsCompletedFlag(before, changed, field) {
+      return before.get(field, '') != 'completed' || !changed.hasAny([field]);
+    }
+
+    function validLegacyCompletion(delegated) {
+      return !delegated || (isDelegatedScorekeeperLifecycleTransitionAllowed() &&
+                            isDelegatedScorekeeperCompletionAttributionValid());
+    }
+
+    function finishTransition(before, after, delegated) {
+      let changed = after.diff(before).affectedKeys();
+      let prior = before.get('finishManifest', null);
+      return changed.hasAny(['liveResetAt', 'liveResetEventId'])
+        ? !delegated && 'finishManifest' in before && validFinishReset(before, after, prior, changed)
+        : changed.hasAny(['finishManifest'])
+          ? firstFinish(before, after, after.get('finishManifest', null), prior)
+          : validLegacyCompletion(delegated) && (hasCompletion(before)
+            ? keepsCompletedFlag(before, changed, 'status') &&
+              keepsCompletedFlag(before, changed, 'liveStatus') && keepsAttribution()
+            : staleFinish(prior, before) || (keepsAttribution() && !changed.hasAny(['status', 'liveStatus'])));
+    }
+
+    function validFinishUpdate(delegated) {
+      let before = resource.data;
+      let after = request.resource.data;
+      return 'finishManifest' in before || 'finishManifest' in after
+        ? finishTransition(before, after, delegated)
+        : validLegacyCompletion(delegated);
+    }
+
     function isScorekeepingGameUpdate(teamId, gameId) {
       return request.resource.data.diff(resource.data).affectedKeys()
                .hasOnly(scoreProjectionGameFields().concat(['updatedAt'])) &&
+             // A global admin uses the manager grant even when selected.
+             // Avoid a second full email-list evaluation for that case.
+             (!('finishManifest' in request.resource.data) || !isGlobalAdmin()) &&
              canScorekeepGame(teamId, gameId) &&
              !gameUsesDiamondScorebook(teamId, gameId) &&
              isScoreMetadataAttributionValid() &&
-             isDelegatedScorekeeperLifecycleTransitionAllowed() &&
-             isDelegatedScorekeeperCompletionAttributionValid() &&
-             !isBadgeScoreMutation();
+             !isBadgeScoreMutation() && validFinishUpdate(true);
     }
 
     function isVideographyGameUpdate(teamId, gameId) {
@@ -4116,7 +4225,7 @@ service cloud.firestore {
       match /games/{gameId} {
         allow read: if canReadGameDocument(teamId, gameId, resource.data);
         allow create: if isTeamOwnerOrAdmin(teamId) &&
-                         !request.resource.data.keys().hasAny(diamondServerOwnedGameFields().concat(['badgeScoreControl'])) &&
+                         !request.resource.data.keys().hasAny(diamondServerOwnedGameFields().concat(['badgeScoreControl', 'finishManifest'])) &&
                          !request.resource.data.keys().hasAny(replayArchiveFields());
         allow delete: if isTeamOwnerOrAdmin(teamId);
         // Keep the delegated scorekeeping path independent from the broader
@@ -4130,7 +4239,8 @@ service cloud.firestore {
                         !isReplayArchiveMutation() &&
                         (isTeamOwnerOrAdmin(teamId) ||
                          (isOfficialForGame() && isOfficialGameUpdate()) ||
-                         isVideographyGameUpdate(teamId, gameId)) && !isBadgeScoreMutation();
+                         isVideographyGameUpdate(teamId, gameId)) && !isBadgeScoreMutation() &&
+                        validFinishUpdate(false);
         // Replay links use a separate, bounded schema path so their provider
         // validation does not consume the expression budget of other roles.
         allow update: if isReplayArchiveOnlyUpdate() &&

@@ -59,7 +59,20 @@ describe('scorekeeping access wiring', () => {
 
         expect(rules).toContain('function canScorekeepGame(teamId, gameId)');
         expect(rules).toContain('allow update: if isScorekeepingGameUpdate(teamId, gameId);');
-        expect(rules).toMatch(/allow update: if !isDiamondProtectedGameMutation\(\) &&\s+!isBroadcastSessionOnlyUpdate\(\) &&\s+!isReplayArchiveMutation\(\) &&\s+\(isTeamOwnerOrAdmin\(teamId\) \|\|\s+\(isOfficialForGame\(\) && isOfficialGameUpdate\(\)\) \|\|\s+isVideographyGameUpdate\(teamId, gameId\)\) && !isBadgeScoreMutation\(\);/);
+        expect(rules).toMatch(/allow update: if !isDiamondProtectedGameMutation\(\) &&\s+!isBroadcastSessionOnlyUpdate\(\) &&\s+!isReplayArchiveMutation\(\) &&\s+\(isTeamOwnerOrAdmin\(teamId\) \|\|\s+\(isOfficialForGame\(\) && isOfficialGameUpdate\(\)\) \|\|\s+isVideographyGameUpdate\(teamId, gameId\)\) && !isBadgeScoreMutation\(\) &&\s+validFinishUpdate\(false\);/);
+        expect(rules).toMatch(/function isScorekeepingGameUpdate[^}]+!isBadgeScoreMutation\(\) && validFinishUpdate\(true\);/);
+        expect(rules).toMatch(/function diamondServerOwnedGameFields[^}]+'standardInstanceId'/);
+        expect(rules).toMatch(/function scoreProjectionGameFields[^}]+'finishManifest'/);
+
+        expect(gameRules).toMatch(/allow create: if isTeamOwnerOrAdmin\(teamId\) &&\s+!request.resource.data.keys\(\).hasAny\(diamondServerOwnedGameFields\(\).concat\(\['badgeScoreControl', 'finishManifest'\]\)\)/);
+        expect(rules).toMatch(/function validLegacyCompletion[^}]+isDelegatedScorekeeperLifecycleTransitionAllowed\(\) &&\s+isDelegatedScorekeeperCompletionAttributionValid\(\)/);
+        expect(rules).toMatch(/function firstFinish[^}]+validFirstAttribution\(\) &&\s+validFinishReceipt\(receipt, before\)/);
+        expect(rules).toMatch(/function canScorekeepGame[^}]+!isTeamOwnerOrAdmin\(teamId\) &&\s+scorekeeperVisibleGameExists\(teamId, gameId\) &&\s+hasScorekeepingAssignment\(teamId, gameId\)/);
+        expect(rules).not.toContain('match /trackerStaff/');
+        const scripts = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8')).scripts;
+        expect(scripts['test:storage-rules:ci'].split(' ').filter(arg =>
+            arg === 'tests/unit/standard-stat-visibility-rules.test.js')).toHaveLength(1);
+
         expect(rules).toContain('allow update: if isReplayArchiveOnlyUpdate() &&');
         expect(rules).toContain('allow update: if isStreamingGameUpdate(teamId, gameId);');
         for (const legacyProjectionRule of [eventsRule, aggregatedStatsRule, teamStatsRule]) {
