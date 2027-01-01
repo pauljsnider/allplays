@@ -16,7 +16,6 @@ import {
   type SchedulePracticeFormInput,
   type PracticeRecurrenceFormInput,
   type ScheduleStatTrackerConfigOption,
-  loadScopedParentPracticePacket,
   onPracticePacketConfirmed,
   loadStaffPracticePacket,
   loadStaffPracticeAttendance,
@@ -33,6 +32,7 @@ import {
   type ScopedParentPracticePacket,
   type ScheduleHomeScoringPlayer,
 } from '../../lib/scheduleService';
+import { readPublishedPractice } from '../../lib/standalonePractice';
 import { assertPacketSession, capturePacketSession } from '../../lib/authService';
 import { getLiveScoreBlockReason, isFinalGame, LiveScorePublishingClosedError } from '../../lib/liveScoreEligibility';
 import type { PlayerGameStatResult, LineupDraftPreviewResult } from '../../lib/scheduleGameDayService';
@@ -4602,32 +4602,23 @@ function ParentPacketPanel({ standalone, auth, event, childEvents, requested, ch
           try { assertPacketSession(session); return active; } catch { return false; }
         };
         current.current = live;
-        if (!matches) {
-          if (!standalone) throw Error();
-          const published = await loadScopedParentPracticePacket(standalone, [], uid);
-          if (live()) {
-            setPacket(published);
-            setPacketError('Status unavailable');
-          }
-          return;
-        }
         const sessionId = event.practiceSessionId ?? event.id;
-        const anchor = staffAnchor ? matches.find(row => row.isLinkedParentChild && !row.isStaffTeamScope &&
-          row.practiceHomePacketSummary && row.practiceHomePacket && (!selectedId || row.childId === selectedId)) || event : event;
-        // A profile or shared link may identify a roster player outside this detail.
-        // Keep the authorized drills, but do not select a replacement child.
-        if (selectedId && anchor.childId !== selectedId) {
-          const published = await loadScopedParentPracticePacket(anchor, [], uid);
-          if (live()) setPacket(published);
-          return;
-        }
-        unsubscribe = onPracticePacketConfirmed((team, id, practice, completion) => {
+        const anchor = !matches ? standalone : staffAnchor ? matches.find(row => row.isLinkedParentChild &&
+          !row.isStaffTeamScope && row.practiceHomePacketSummary && row.practiceHomePacket &&
+          (!selectedId || row.childId === selectedId)) || event : event;
+        if (!anchor) throw Error();
+        // A roster link or incomplete detail can show drills, never a substitute child.
+        const rows = matches && (!selectedId || anchor.childId === selectedId) ? matches : [];
+        if (rows.length) unsubscribe = onPracticePacketConfirmed((team, id, practice, completion) => {
           if (live() && team === event.teamId && id === event.id && practice === sessionId && completion.parentUserId === uid) {
             setConfirmed(rows => upsertPacketCompletion(rows, completion));
           }
         });
-        const loaded = await loadScopedParentPracticePacket(anchor, matches, uid);
-        if (live()) setPacket(loaded);
+        const loaded = await readPublishedPractice(anchor, rows, session);
+        if (live()) {
+          setPacket(loaded);
+          if (!matches || loaded?.statusUnavailable) setPacketError('Status unavailable');
+        }
       } catch {
         if (live()) setPacketError('Unable to load the practice packet.');
       } finally {

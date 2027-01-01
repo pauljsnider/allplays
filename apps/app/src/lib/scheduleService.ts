@@ -9940,7 +9940,7 @@ async function loadPracticePacketCompletions(teamId: string, sessionId: string) 
   );
 }
 
-export type ScopedParentPracticePacket = ParentPracticePacket & { unavailableChildIds: string[] };
+export type ScopedParentPracticePacket = ParentPracticePacket & { unavailableChildIds: string[]; statusUnavailable?: boolean };
 type PacketTarget = Parameters<typeof sdkPackets.read>[1];
 type PacketBinding = Pick<ParentPracticePacket, 'teamId' | 'eventId' | 'sessionId'> & {
   session: PacketSession;

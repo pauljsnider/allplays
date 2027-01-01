@@ -6113,6 +6113,21 @@ describe('ScheduleEventDetail practice timeline', () => {
     isTeamAdmin: false, practiceHomePacketSummary: 'Drill', practiceHomePacket: buildPracticePacket().homePacket
   });
 
+  it('keeps the current drills without a child action until completion checks recover', async () => {
+    const row = packetRow('player-1');
+    const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+    loader.mockRejectedValueOnce(Error('Offline')).mockResolvedValueOnce(buildPracticePacket({ children: [] }))
+      .mockResolvedValueOnce(buildPracticePacket());
+    const view = render(packetHub(row));
+    await view.findByText('Ball mastery');
+    expect(loader).toHaveBeenLastCalledWith(row, [], auth.user!.uid);
+    expect(view.getByText('Status unavailable')).toBeTruthy();
+    expect(view.queryByText(/Mark complete:|^Complete$|Needs completion/)).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: 'Retry' }));
+    expect(await view.findByText('Mark complete: Avery Smith')).toBeEnabled();
+    expect(loader).toHaveBeenLastCalledWith(row, [row], auth.user!.uid);
+  });
+
   it.each(['child', 'practice', 'generation', 'remount'])('retires old packet reads after %s changes', async change => {
     const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
     const first = packetRow('a');

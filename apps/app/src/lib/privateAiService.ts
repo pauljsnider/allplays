@@ -1,4 +1,4 @@
-import { standalonePublication } from './standalonePractice';
+import { readPublishedPractice, standalonePublication } from './standalonePractice';
 import { assertPacketSession, capturePacketSession, type PacketSession } from './authService';
 import { buildResourcePacketAiTools } from './resourcePacketsAiTools';
 import {
@@ -3870,24 +3870,19 @@ async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unkn
     }
     const detail = await loadParentScheduleEventDetail(user, { teamId: anchor.teamId, eventId: anchor.id });
     assertPacketSession(session);
-    if (detail.isPartial) {
-      const standalone = mode === 'read' && standalonePublication(anchor, detail.events);
-      if (!standalone) throw Error('Unable to load the practice packet.');
-      const packet = await loadScopedParentPracticePacket(standalone, [], session.uid);
-      assertPacketSession(session);
-      if (!packet) throw Error('No practice packet was found for this practice.');
-      return { rows: [], packet, session };
-    }
-    const published = detail.events.filter(row => row.teamId === anchor.teamId && row.id === anchor.id &&
+    const published = detail.isPartial ? [] : detail.events.filter(row => row.teamId === anchor.teamId && row.id === anchor.id &&
       row.type === 'practice' && row.practiceHomePacketSummary && row.practiceHomePacket &&
       (row.practiceSessionId ?? row.id) === sessionId);
     const rows = published.filter(row => !row.isStaffTeamScope && row.isLinkedParentChild !== false);
     const parent = rows.find(row => !confirming || row.childId === args.childId);
-    const event = parent ?? (mode === 'read' ? published.find(row => row.isStaffTeamScope && (row.isTeamStaff || row.isTeamAdmin)) : undefined);
+    const reading = mode === 'read';
+    const event = parent ?? (reading && (detail.isPartial ? standalonePublication(anchor, detail.events)
+      : published.find(row => row.isStaffTeamScope && (row.isTeamStaff || row.isTeamAdmin))));
     if (!event) throw Error('Unable to load the practice packet.');
-    const packet = await loadScopedParentPracticePacket(event, detail.events, session.uid);
+    const packet = reading ? await readPublishedPractice(event, parent ? detail.events : [], session)
+      : await loadScopedParentPracticePacket(event, detail.events, session.uid);
     assertPacketSession(session);
-    if (!packet || (parent && !packet.children.length)) throw Error('No practice packet was found for this practice.');
+    if (!packet || (!reading && !packet.children.length)) throw Error('No practice packet was found for this practice.');
     return { rows, packet, session };
   } catch (error) {
     if (confirming) throw Error(expiredPacketPreview);
@@ -6205,6 +6200,7 @@ function summarizePracticePacket(packet: NonNullable<Awaited<ReturnType<typeof l
     location: packet.location,
     homePacket: packet.homePacket,
     children: (packet.children || []).map((child: any) => pickFields(child, ['id', 'name'])),
+    ...(packet.statusUnavailable && { statusUnavailable: true }),
     unavailableChildIds: packet.unavailableChildIds.filter(id => id !== confirmed?.childId),
     completions: completions.map((completion) => pickFields(completion, [
       'id',

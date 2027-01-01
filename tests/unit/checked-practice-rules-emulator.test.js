@@ -630,7 +630,32 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
         };
         const summary = () => ai.runPrivateAiTool(user, { name: 'get_practice_packet', args });
         try {
-            let view = render(tree(b));
+            // Current detail already supplied the drills. Losing completion evidence
+            // must not take them away or invent a child, count or action.
+            const profile = store.doc('users/' + user.uid);
+            const { parentOf } = (await profile.get()).data();
+            await profile.update({ parentOf: null });
+            let view;
+            try {
+                view = render(tree(b));
+                await view.findByText('Drill');
+                expect(view.getByText('Status unavailable')).toBeTruthy();
+                expect(view.queryByText(/^(Complete|Completed|Needs completion|Mark complete:.*)$/)).toBeNull();
+                expect(await summary()).toMatchObject({ ok: true, data: {
+                    homePacket: { blocks }, children: [], completions: [], statusUnavailable: true
+                } });
+                expect(await ai.runPrivateAiTool(user, { name: 'mark_practice_packet_complete', args })).toMatchObject({ ok: false });
+                counts([]);
+                expect(binding.writes).toEqual([]);
+            } finally {
+                await profile.update({ parentOf });
+            }
+            fireEvent.click(view.getByText('Retry'));
+            await view.findByText('a: Completed');
+            expect(view.getByRole('button', { name: 'Mark complete: b' })).toBeTruthy();
+            counts();
+            view.unmount();
+            view = render(tree(b));
             await view.findByText('Status unavailable', {}, { timeout: 8000 });
             expect(view.getByText('a: Completed')).toBeTruthy();
             counts();
