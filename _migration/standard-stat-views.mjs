@@ -1,11 +1,13 @@
 // Import-only simulator. d1-input is a protected, synthetic observation, not a
 // writer contract. No inferred membership, policy history or operational target.
 import { Firestore, FieldPath } from 'firebase-admin/firestore';
+import { Timestamp as WebTimestamp } from 'firebase/firestore';
 import { hash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { getLiveStatsEpoch, liveStatsMatchEpoch } from '../js/live-aggregate-stats.js';
 import { resolveGameReplayPlaybackSource } from '../js/game-replay-video.js';
-import { createOverlayState, filterOverlayReplayStreams, reconcileOverlayLiveEvents } from '../js/live-game-overlay-model.js';
+import { createOverlayState, filterOverlayReplayStreams, formatOverlayClock, normalizeOverlayEvent, reconcileOverlayLiveEvents } from '../js/live-game-overlay-model.js';
+import { normalizeLiveEventScores } from '../js/live-event-score-orientation.js';
 import { buildReplaySessionState } from '../js/live-game-replay.js';
 import * as stateTools from '../js/live-game-state.js';
 import { loadReplayActionSource } from '../js/replay-action-source.js';
@@ -33,6 +35,30 @@ const metadata = new Set(('id name number photoUrl playerId playerName playerNum
 function metrics(raw) {
     check(!Object.hasOwn(raw, 'stats') || record(raw.stats));
     return [...Object.entries(raw).filter(([key]) => !metadata.has(key)), ...Object.entries(raw.stats || {})];
+}
+
+// Admin Timestamp.toMillis truncates fractions; the web reader does not.
+function webEventTimes(row) {
+    const event = { ...row };
+    for (const key of ['createdAt', 'clientCreatedAt', 'timestamp']) {
+        const value = event[key];
+        if (Number.isInteger(value?.seconds) && Number.isInteger(value.nanoseconds) &&
+            typeof value.toMillis === 'function') {
+            event[key] = new WebTimestamp(value.seconds, value.nanoseconds);
+        }
+    }
+    return event;
+}
+
+// Compare the source as read, not a second projection of the candidate.
+function replayFields(row, live, game) {
+    const event = live ? normalizeOverlayEvent(webEventTimes(row)) : row;
+    const clock = event.gameTime || event.clock ||
+        (Number.isFinite(event.gameClockMs) ? formatOverlayClock(event.gameClockMs) : '');
+    const scores = live ? normalizeLiveEventScores(game, event) : event;
+    return [event.period || '', String(clock).replace(/^0+(?=\d)/, ''), event.gameClockMs,
+        scores.homeScore, scores.awayScore, event.manualScoreSide,
+        ...(live ? [event.createdAtMs, event.serverCreatedAtMs] : [])];
 }
 
 // The adapter supplies complete physical rows in reader order. Its protected
@@ -169,7 +195,9 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
             check(result.status !== 'incomplete');
             if (result.data) {
                 const candidate = result.data;
-                if (teamScore(raw) !== teamScore(candidate)) issue();
+                if (!same(replayFields({ id: rowId, ...raw }, live, game),
+                    replayFields({ id: rowId, ...candidate }, live, game)) ||
+                    teamScore(raw) !== teamScore(candidate)) issue();
                 if (raw.type === 'stat' && raw.videoTimestampCaptureActive === true &&
                     Number.isFinite(raw.streamRelativeTimestampMs) && raw.streamRelativeTimestampMs >= 0 &&
                     captureScore(raw) && (!captureScore(candidate) || candidate.videoTimestampCaptureActive !== true ||

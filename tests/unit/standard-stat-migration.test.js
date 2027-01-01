@@ -10,6 +10,10 @@ import { buildVideoTimestampMetadata } from '../../js/live-stream-utils.js';
 import { fingerprintReplayActions, isTrackedReplayScore } from '../../js/live-game-overlay-actions.js';
 import { getSportPeriodLabels } from '../../js/live-sport-config.js';
 import { resolveGameReplayPlaybackSource } from '../../js/game-replay-video.js';
+import { Timestamp as WebTimestamp } from 'firebase/firestore';
+import { normalizeOverlayEvent } from '../../js/live-game-overlay-model.js';
+import { normalizeLiveEventScores } from '../../js/live-event-score-orientation.js';
+import { playerActions } from '../../js/player-replay.js';
 import { runStandardHistory, projectHistory } from '../../_migration/standard-stat-views.mjs';
 
 const projectId = 'demo-allplays', databaseId = '(default)', runId = 'local1';
@@ -279,6 +283,113 @@ it('T6: preserves verified marks, live ties, clock and offsets; stale proof cann
     expect(projectHistory(args).views.get('replay/finalized').alignment).toBeNull();
 });
 
+it('T6: compares approved live times with web reader times across arrival orders', async () => {
+    const t = 1750000000000;
+    const iso = ms => new Date(ms).toISOString();
+    for (const [clientA, clientB, precise, matches] of [
+        [iso(t + 2000), iso(t + 1000), false, false],
+        [iso(t + 6000), undefined, false, false],
+        [iso(t + 1000), iso(t + 2000), false, false],
+        [undefined, undefined, true, false],
+        [t + 2000, t + 1000, false, true],
+        [undefined, undefined, false, true],
+        [t + 1000, t + 1000, false, true]
+    ]) {
+        for (let n = 0; n < 32; n++) {
+            const rows = ['a', 'b'].map((id, index) => row('liveEvents', id, {
+                type: index ? 'clock_start' : 'clock_pause', gameClockMs: n * 1000,
+                createdAt: precise ? new Timestamp(t / 1000, 101000 + index * 1000) :
+                    Timestamp.fromMillis(t + 3000 + index * 1000 + n),
+                clientCreatedAt: index ? clientB : clientA
+            }));
+            const { views, ambiguous } = projectHistory(await input(rows));
+            const times = event => {
+                const { createdAtMs, serverCreatedAtMs } = normalizeOverlayEvent(event);
+                return [createdAtMs, serverCreatedAtMs];
+            };
+            const original = rows.map(({ raw }) => times({ ...raw,
+                createdAt: new WebTimestamp(raw.createdAt.seconds, raw.createdAt.nanoseconds) }));
+            const staged = rows.map(({ rowId }) => times(views.get('live/' + rowId)));
+            expect(staged.every((v, i) => v.every((x, j) => x === original[i][j]))).toBe(matches);
+            expect(ambiguous === 0, JSON.stringify({ clientA, clientB, precise, n })).toBe(matches);
+        }
+    }
+});
+
+it('T6: requires reader-equivalent score snapshots in either game orientation', async () => {
+    for (const isHome of [true, false]) {
+        for (const scoreOrientation of ['venue', 'team-opponent']) {
+            const game = { type: 'game', isHome, scoreOrientation };
+            for (const type of ['clock_sync', 'score_update', 'clock_start', 'clock_pause', 'period_change']) {
+                for (const [id, fields, producer, matchesAway] of [
+                    ['legacy', {}, undefined, true],
+                    ['app-live-history', {}, undefined, true],
+                    ['badge', { source: 'badge-score-controller' }, undefined, false],
+                    ['badge', { source: 'badge-score-controller' }, 'badge-score-controller', true],
+                    ['badge', { scoreOrientation: 'venue' }, undefined, true],
+                    ['legacy', { awayScore: undefined }, undefined, false]
+                ]) {
+                    for (let n = 0; n < 10; n++) {
+                        const raw = { type, createdAt: 2000, gameClockMs: 2000,
+                            homeScore: n, awayScore: n + 1, ...fields };
+                        const args = await input([row('liveEvents', id, raw)], game);
+                        args.manifest.sources[1].producer = producer;
+                        const { views, ambiguous } = projectHistory(args);
+                        const scores = event => {
+                            const { homeScore, awayScore } = normalizeLiveEventScores(game, { id, ...event });
+                            return [homeScore, awayScore];
+                        };
+                        expect(scores(views.get('live/' + id)).every((v, i) => v === scores(raw)[i]))
+                            .toBe(!!(isHome && raw.awayScore !== undefined || matchesAway));
+                        expect(ambiguous === 0).toBe(!!(isHome && raw.awayScore !== undefined || matchesAway));
+                    }
+                }
+            }
+        }
+    }
+});
+
+it('T6: requires the combined player reader to pair approved live and Finish copies', async () => {
+    const config = { columns: ['PTS'], periods: ['First Half', 'Second Half'] };
+    for (const [period, settings, matches] of [
+        ['First Half', { ...config, periods: ['Q1', 'Q2'] }, false],
+        ['First Half', null, false],
+        ['First Half', config, true],
+        ['Q1', null, true]
+    ]) {
+        const game = { ...f.game, id: 'g1', status: 'completed', hasRecordedReplay: true,
+            ...(settings ? {} : { statTrackerConfigId: null }) };
+        for (let n = 0; n < 100; n++) {
+            const stat = { ...f.liveEvents[0], statKey: 'pts' };
+            const clock = Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0');
+            const finish = buildFinishCompletionPlan({
+                log: [{ ts: 1000, clock, period, undoData: stat }], requestedHome: 2, requestedAway: 0
+            }).eventWrites[0];
+            const finalId = buildFinishEventDocumentId(0);
+            const live = { ...stat, createdAt: 1000, gameClockMs: n * 1000, period };
+            const args = await input([row('events', finalId, finish.data), row('liveEvents', 'tap', live)], game, settings);
+            const { views, ambiguous } = projectHistory(args);
+            const actions = async (liveRow, finalRow) => (await playerActions({
+                teamId: 't1', game, team: {}, configs: settings ? [{ id: 'cfg', ...settings }] : [],
+                playerId: 'p1', finalized: [{ ...finalRow, id: finalId }]
+            }, { database: { getLiveEvents: async () => [{ ...liveRow, id: 'tap' }] },
+                authorize: async () => ({ hasVideo: false }) })).map(action => action.id);
+            expect(await actions(live, finish.data)).toEqual(['tap']);
+            expect(await actions(views.get('live/tap'), views.get('plays/' + finalId)))
+                .toEqual(matches ? ['tap'] : ['tap', finalId]);
+            expect(ambiguous === 0).toBe(matches);
+        }
+    }
+});
+
+it('T6: blocks dropping a historical clock used for Finish pairing', async () => {
+    const raw = { type: 'clock_pause', timestamp: 1000, clock: '02:05', period: 'Q1' };
+    expect(projectHistory(await input([row('events', 'legacy', raw)])).ambiguous).toBe(1);
+    expect(projectHistory(await input([row('events', 'legacy', {
+        ...raw, gameTime: '02:05'
+    })])).ambiguous).toBe(0);
+});
+
 // Run only inside a disposable, initially empty demo emulator. No database wipe.
 describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', () => {
     it('T1–11: committed snapshots, masked cleanup, interruptions and access parity', async () => {
@@ -527,6 +638,7 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             for (const [z, a, matches] of [
                 [new Timestamp(secondAt, 101000), new Timestamp(secondAt, 102000), false],
                 [new Timestamp(secondAt, 100000), secondAt * 1000 + 1000, false],
+                [new Timestamp(secondAt, 0), secondAt * 1000 + 1000, false],
                 [new Timestamp(secondAt, 0), new Timestamp(secondAt, 1000000), true],
                 [secondAt * 1000, secondAt * 1000, true]
             ]) {
@@ -542,8 +654,10 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                 const selectedRecording = { ...marks.recording, recordingId: 'r1', sourceRevision: 'b'.repeat(64) };
                 await refresh({ replay: { finalized: { recording: selectedRecording,
                     proof: { ...scope, ...selectedRecording, sourceKind: 'finalized', complete: true, alignment: marks } } } });
+                const prior = await doc(cp).get();
                 expect(await shadow()).toMatchObject({ code: matches ? 0 : 1, verified: matches ? 1 : 0 });
-                expect((await read(cp)).phase).toBe(matches ? 'verified' : 'copied');
+                if (z.nanoseconds) expect(version(await doc(cp).get())).toEqual(version(prior));
+                else expect((await read(cp)).phase).toBe(matches ? 'verified' : 'copied');
                 if (!matches) continue;
                 for (const [source, projected, field, direction, replayKind] of [
                     ['events', 'plays', 'timestamp', 'desc', 'finalized'],
@@ -566,6 +680,24 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             for (const kind of ['events', 'liveEvents']) {
                 for (const id of ['z', 'a']) await doc(root + '/' + kind + '/' + id).delete();
             }
+            const t = 1750000000000;
+            for (const [clientTimes, matches] of [
+                [[new Date(t + 2000).toISOString(), new Date(t + 1000).toISOString()], false],
+                [[t + 2000, t + 1000], true]
+            ]) {
+                for (const [i, id] of ['a', 'b'].entries()) {
+                    await doc(root + '/liveEvents/' + id).set({
+                        type: i ? 'clock_start' : 'clock_pause', gameClockMs: 1000,
+                        createdAt: Timestamp.fromMillis(t + 3000 + i * 1000), clientCreatedAt: clientTimes[i]
+                    });
+                }
+                await refresh();
+                const prior = version(await doc(cp).get());
+                expect(await shadow()).toMatchObject({ code: matches ? 0 : 1, verified: matches ? 1 : 0 });
+                if (matches) expect((await read(dest + '/replay/live')).ids).toEqual(['b', 'a']);
+                else expect(version(await doc(cp).get())).toEqual(prior);
+            }
+            for (const id of ['a', 'b']) await doc(root + '/liveEvents/' + id).delete();
             await doc(root).update({ replayVideo: remove });
             await refresh();
             expect((await shadow()).code).toBe(0);
@@ -656,7 +788,7 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             expect(await read(map)).toEqual({});
             expect(await read(foreign)).toEqual({ unchanged: true });
             const { discardProjection, discardMarker } = await import('../../functions/tracking-discard-proof.cjs');
-            const reset = { resetId: 'discard-1', first: 'Q1', uid: 'u1', stamp: precise, serve: null };
+            const reset = { resetId: 'discard-1', first: 'Q1', uid: 'u1', stamp: Timestamp.fromMillis(10345), serve: null };
             await doc(root).update(discardProjection(await read(root), reset).fields);
             await doc(root + '/liveEvents/' + reset.resetId).create(discardMarker(reset));
             await teamStats.delete();
