@@ -83,6 +83,47 @@ describe('confirmed Classic volleyball view', () => {
       .toMatchObject({ set: 'Set 2', serve: 'Home', elapsed: 0 });
     expect(view(f.row('set', { type: 'period_change', period: 'Set 2' }))).toBeNull();
   });
+  it.each(['period_change', 'clock_sync', 'clock_start', 'clock_pause', 'lineup', 'note', 'stat', 'score_update', 'undo'])(
+    'does not let %s rebase cumulative scores between rallies', (type) => {
+      Object.assign(f.data.game, { homeScore: 1, awayScore: 1, period: 'Set 2', servingTeam: 'away' });
+      const before = f.row('before', { homeScore: 1, awayScore: 0, pointWinner: 'home', servingTeam: 'home',
+        outcome: 'ace', sideOut: false, period: 'Set 1' });
+      const middle = (homeScore: number, awayScore: number) => f.row('middle', {
+        type, homeScore, awayScore, period: 'Set 2', createdAt: new Timestamp(8, 0)
+      });
+      const after = (homeScore: number, awayScore: number) => f.row('after', {
+        homeScore, awayScore, pointWinner: 'away', servingTeam: 'away', outcome: 'away_point',
+        sideOut: true, period: 'Set 2', createdAt: new Timestamp(9, 0)
+      });
+      expect(view(after(1, 1), middle(1, 0), before)).toMatchObject({ home: 1, away: 1, set: 'Set 2' });
+      Object.assign(f.data.game, { homeScore: 0, awayScore: 2 });
+      expect(view(after(0, 2), middle(0, 1), before)).toBeNull();
+    }
+  );
+
+  it('does not seed an untouched game from an empty feed with contrary activity', () => {
+    for (const opponentStats of [null, {}]) {
+      f.data.game.opponentStats = opponentStats;
+      expect(view()).toMatchObject({ home: 0, away: 0, plays: [] });
+    }
+    f.data.game.opponentStats = { p1: { ace: 3 } };
+    expect(view()).toBeNull();
+    delete f.data.game.opponentStats;
+    f.data.game.liveClockPeriod = 'Set 2';
+    expect(view()).toBeNull();
+  });
+
+  it.each([
+    { opponentStats: { p1: { ace: 3 } } }, { scoreUpdatedAt: 5000 },
+    { liveClockMs: 1234, liveClockRunning: false }
+  ])('does not infer start-only defaults with contrary activity (%j)', (activity) => {
+    Object.assign(f.data.game, { homeScore: 0, awayScore: 0, liveStatus: 'live', liveStartedAt: 1000, liveHasData: true,
+      liveClockPeriod: 'Set 2' });
+    expect(view()).toMatchObject({ home: 0, away: 0, set: 'Set 2', serve: 'Home' });
+    Object.assign(f.data.game, activity);
+    expect(view()).toBeNull();
+  });
+
   it('refuses malformed or duplicate labels rather than coercing the raw config', () => {
     f.data.config.periods = ['First', { label: ' First ' }];
     expect(view()).toBeNull();
@@ -142,6 +183,25 @@ describe('confirmed Classic volleyball view', () => {
       home: 0, away: 0, serve: 'Home', plays: [{ id: 'start' }, { id: 'side-out' }, { id: 'ace' }, { id: 'undo-ace' }, { id: 'undo-side-out' }]
     });
   });
+  it.each([
+    { homeScore: 2 }, { homeScore: 0 }, { homeScore: 3, awayScore: 1 },
+    { gameClockMs: 1234 }, { period: 'Set 3' }, { servingTeam: 'away' },
+    { liveResetEventId: 'other' }, { liveResetAt: new Timestamp(8, 1) },
+    { liveStatsEpoch: 'id:other' }, { liveStatsVersion: 2 }, { period: null }
+  ])('does not discard contradictory state on a matched reset marker (%j)', (fields) => {
+    Object.assign(f.data.game, {
+      homeScore: 0, awayScore: 0, liveResetEventId: 'reset', liveResetAt: new Timestamp(8, 0),
+      liveStatus: 'scheduled', liveHasData: false, liveClockRunning: false, liveClockMs: 0, liveClockPeriod: 'Set 1'
+    });
+    const reset = (state: Record<string, unknown>) =>
+      f.row('reset', { eventId: 'reset', type: 'reset', createdAt: new Timestamp(7, 0), ...state });
+    const older = f.row('older', { createdAt: new Timestamp(6, 0), homeScore: 2, awayScore: 1 });
+    expect(view(reset({}), older)).toMatchObject({ plays: [] });
+    expect(view(reset({ homeScore: 0, awayScore: 0, gameClockMs: 0, period: 'Set 1' }), older))
+      .toMatchObject({ plays: [] });
+    expect(view(reset(fields), older)).toBeNull();
+  });
+
   it('withdraws a confirmed reset when an unproved matching rally arrives', () => {
     Object.assign(f.data.game, {
       homeScore: 0, awayScore: 0, liveResetEventId: 'reset', liveResetAt: new Timestamp(8, 0),

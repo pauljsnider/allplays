@@ -847,7 +847,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                       {play.kind === 'note' ? (
                         <button type="button" className="secondary-button mt-1 !min-h-11 px-3 text-xs"
                           aria-label={`Remove note ${play.sequence} for ${play.label}`}
-                          disabled={Boolean(savingCellId) || undoing || preview} onClick={() => removeNote(play.sequence)}>Remove note</button>
+                          disabled={Boolean(savingCellId) || undoing} onClick={() => removeNote(play.sequence)}>Remove note</button>
                       ) : null}
                     </li>
                   ))}

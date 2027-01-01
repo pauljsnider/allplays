@@ -248,14 +248,29 @@ describe('StandardTracker', () => {
       return handle;
     });
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
-      events: [buildEvent({ livePlaysSportHint: 'volleyball', livePlaysManagerHint: true })]
+      events: [buildEvent({ opponentTeamId: 'linked', livePlaysSportHint: 'volleyball', livePlaysManagerHint: true })]
     });
+    scheduleServiceMocks.loadOpponentScoringPlayers.mockResolvedValue([
+      { id: 'p2', name: 'Taylor Guard', number: '9', stats: {} }
+    ]);
     renderTracker();
     const launch = await screen.findByRole('button', { name: 'Live plays' });
     const buttons = screen.getAllByRole('button', { name: /add one|Undo last/ });
     expect(buttons.length).toBeGreaterThan(2);
     for (const button of buttons) expect(button).toBeDisabled();
+    for (const name of ['Avery Smith', 'Taylor Guard']) {
+      const field = screen.getByRole('textbox', { name: new RegExp('Notes.*' + name) });
+      const log = screen.getByRole('button', { name: new RegExp('Log.*' + name) });
+      fireEvent.change(field, { target: { value: 'Observation for ' + name } });
+      fireEvent.click(log);
+      const remove = screen.getByRole('button', { name: new RegExp('Remove note.*' + name) });
+      expect(remove).toBeEnabled();
+      fireEvent.click(remove);
+      expect(screen.queryByText('Observation for ' + name)).not.toBeInTheDocument();
+      fireEvent.click(log);
+    }
     fireEvent.click(launch);
+    expect(screen.queryByRole('button', { name: /Remove note/ })).toBeNull();
     expect(screen.getByRole('heading', { name: 'Live plays' })).toHaveFocus();
     expect(await screen.findByText('Live situation unavailable.')).toBeVisible();
     expect(screen.queryByRole('button', { name: /add one/ })).toBeNull();
@@ -265,6 +280,13 @@ describe('StandardTracker', () => {
     expect(handle.close).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Live plays' })).toHaveFocus();
     expect(screen.getByText('Stats are read-only. Return to Game hub.')).toBeVisible();
+    for (const name of ['Avery Smith', 'Taylor Guard']) {
+      expect(screen.getByRole('textbox', { name: new RegExp('Notes.*' + name) })).toHaveValue('Observation for ' + name);
+      const remove = screen.getByRole('button', { name: new RegExp('Remove note.*' + name) });
+      expect(remove).toBeEnabled();
+      fireEvent.click(remove);
+      expect(screen.queryByText('Observation for ' + name)).not.toBeInTheDocument();
+    }
     for (const button of buttons) {
       expect(button).toBeDisabled();
       fireEvent.click(button);

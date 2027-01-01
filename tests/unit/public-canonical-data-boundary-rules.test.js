@@ -489,6 +489,16 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                         await updateDoc(ref, { homeScore: 3 });
                         await reader.check({ kind: 'evidence', evidence: { game: { homeScore: { value: 3 } } } }, count);
                         expect(projected(reader)).toBeNull();
+
+                        const beforeReset = reader.states.length;
+                        await resetClassicGame(ref, started, payload => publish(teamId, gameId, payload), {
+                            ...marker, homeScore: 0, awayScore: 0, gameClockMs: 0, period: 'Set 1'
+                        });
+                        await reader.check({ kind: 'evidence', evidence: {
+                            complete: true, game: { liveResetEventId: { value: marker.eventId } },
+                            rows: [...Array(3).fill(expect.anything()), expect.objectContaining({ id: marker.eventId })]
+                        } }, beforeReset);
+                        expect(projected(reader)).toMatchObject({ home: 0, away: 0, set: 'Set 1', serve: managed, plays: [] });
                     });
                 } finally {
                     wire.dispose();
