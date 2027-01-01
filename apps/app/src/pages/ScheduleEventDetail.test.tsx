@@ -23,7 +23,8 @@ const scheduleServiceMocks = vi.hoisted(() => ({
   createParentScheduleRideOffer: vi.fn(),
   enableRsvpForImportedCalendarEvent: vi.fn(),
   loadScheduleStatTrackerConfigsForApp: vi.fn<(...args: any[]) => Promise<any[]>>(() => Promise.resolve([{ id: 'cfg-basketball', name: 'Basketball' }])),
-  loadParentPracticePacket: vi.fn(),
+  onPracticePacketConfirmed: vi.fn(),
+  loadScopedParentPracticePacket: vi.fn(),
   loadStaffPracticePacket: vi.fn<(...args: any[]) => Promise<any>>(() => Promise.resolve({
     sessionId: 'session-1',
     teamId: 'team-1',
@@ -54,7 +55,7 @@ const scheduleServiceMocks = vi.hoisted(() => ({
     invalidateEvent: (...args: any[]) => scheduleServiceMocks.invalidateStaffRsvpAvailabilityEvent(...args)
   })),
   loadAutoFilledLineupDraftPreviewForApp: vi.fn<(...args: any[]) => Promise<any>>(() => Promise.resolve({ availablePlayers: [] as any[], goingPlayers: [] as any[], gamePlan: null as any })),
-  markParentPracticePacketComplete: vi.fn(),
+  markScopedParentPracticePacketComplete: vi.fn(),
   publishGamePlanForApp: vi.fn(),
   releaseParentScheduleAssignmentClaim: vi.fn(),
   removeScheduleAssignment: vi.fn(),
@@ -378,6 +379,7 @@ function buildEvent(overrides: Record<string, unknown> = {}) {
 
 function buildPracticePacket(overrides: Record<string, unknown> = {}) {
   return {
+    unavailableChildIds: [],
     sessionId: 'session-1',
     teamId: 'team-1',
     eventId: 'practice-1',
@@ -5642,7 +5644,7 @@ describe('ScheduleEventDetail practice attendance', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue({
       sessionId: 'session-1',
       teamId: 'team-1',
@@ -5716,7 +5718,7 @@ describe('ScheduleEventDetail practice attendance', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
 
     renderScheduleEventDetail();
 
@@ -5749,7 +5751,7 @@ describe('ScheduleEventDetail practice attendance', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue({
       sessionId: 'session-1',
       teamId: 'team-1',
@@ -5820,7 +5822,7 @@ describe('ScheduleEventDetail practice attendance', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue({
       sessionId: 'session-1',
       teamId: 'team-1',
@@ -5920,7 +5922,7 @@ describe('ScheduleEventDetail practice timeline', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue(null);
 
     renderScheduleEventDetail();
@@ -5981,7 +5983,7 @@ describe('ScheduleEventDetail practice timeline', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue(null);
     renderScheduleEventDetail();
     fireEvent.click((await screen.findAllByRole('button', { name: 'More' }))[0]);
@@ -6061,7 +6063,7 @@ describe('ScheduleEventDetail practice timeline', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticePacket.mockResolvedValue({
       sessionId: 'session-1',
@@ -6092,6 +6094,101 @@ describe('ScheduleEventDetail practice timeline', () => {
     expect((screen.getByLabelText('Due date') as HTMLInputElement).value).toBe('2026-05-24');
   });
 
+  function packetHub(event: ReturnType<typeof buildEvent>, rows = [event], requested = event.childId) {
+    return (
+      <MemoryRouter>
+        <scheduleGameHubSectionModule.ScheduleGameHubSection
+          auth={auth} event={event} childEvents={rows} packetChildId={requested} shareRowsCurrent
+          requestedPanel={null} onPanelChange={vi.fn()} onScoreUpdated={vi.fn()} onLiveClockUpdated={vi.fn()}
+          onWrapupCompleted={vi.fn()} onStatsheetImported={vi.fn()} onGameCancelled={vi.fn()}
+          onPracticeOccurrenceCancelled={vi.fn()} onGamePlanPublished={vi.fn()} onReplayVideoUpdated={vi.fn()} onEventRefresh={vi.fn()}
+        />
+      </MemoryRouter>
+    );
+  }
+
+  const packetRow = (childId: string, practiceSessionId = 'session-1') => buildEvent({
+    type: 'practice', id: 'practice-1', childId, childName: childId, practiceSessionId,
+    isTeamAdmin: false, practiceHomePacketSummary: 'Drill', practiceHomePacket: buildPracticePacket().homePacket
+  });
+
+  it.each(['child', 'practice', 'generation', 'remount'])('retires old packet reads after %s changes', async change => {
+    const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+    const first = packetRow('a');
+    const next = packetRow(change === 'child' ? 'b' : 'a', change === 'practice' ? 'session-2' : 'session-1');
+    for (const lateFailure of [false, true]) {
+      let release!: () => void;
+      loader.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        release = () => lateFailure ? reject(Error()) : resolve(buildPracticePacket({ location: 'Old gym' }));
+      }));
+      let view = render(packetHub(first));
+      expect(view.getByText('Loading packet...')).toBeTruthy();
+      const child = { id: next.childId, name: 'Selected' };
+      const packet = buildPracticePacket({ children: [child], sessionId: next.practiceSessionId });
+      loader.mockResolvedValueOnce(packet);
+      if (change === 'generation') scoreSession.generation++;
+      if (change === 'remount') {
+        view.unmount();
+        view = render(packetHub(next));
+      } else view.rerender(packetHub(next));
+      await view.findByText('Mark complete: Selected');
+      await act(async () => release());
+      expect(view.queryByText(/Old gym|Unable to load the practice packet/)).toBeNull();
+      expect(view.getByText('Mark complete: Selected')).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it('keeps simultaneous sibling states distinct and applies only current confirmed updates during retry', async () => {
+    const rows = ['a','b','c'].map(id => packetRow(id));
+    const children = rows.map(row => ({ id: row.childId, name: row.childName }));
+    const done = (childId: string) => ({ parentUserId: auth.user!.uid, childId, status: 'completed' });
+    const packet = buildPracticePacket({ children, completions: [done('a')], unavailableChildIds: ['b'] });
+    const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+    loader.mockResolvedValueOnce(packet);
+    let release!: () => void;
+    loader.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(packet); }));
+    const view = render(packetHub(rows[1], rows));
+    await view.findByText('Status unavailable');
+    expect(view.getByText('a: Completed')).toBeTruthy();
+    expect(view.getByText('c: Needs completion')).toBeTruthy();
+    expect(view.getByText('Mark complete: b')).toBeEnabled();
+    fireEvent.click(view.getByText('Retry'));
+    const calls = scheduleServiceMocks.onPracticePacketConfirmed.mock.calls;
+    const notify = calls[calls.length - 1][0];
+    await act(async () => {
+      notify('team-1', 'practice-1', 'other', done('c'));
+      notify('team-1', 'practice-1', 'session-1', { ...done('c'), parentUserId: 'other' });
+      notify('team-1', 'practice-1', 'session-1', done('b'));
+      release();
+    });
+    expect(view.getByText('Packet completed')).toBeTruthy();
+    expect(view.getByText('c: Needs completion')).toBeTruthy();
+    expect(view.queryByText('Status unavailable')).toBeNull();
+  });
+
+  it('uses the linked child beside a staff anchor but never substitutes a missing selection', async () => {
+    const anchor = { ...packetRow('staff-team-team-1'), isStaffTeamScope: true, isLinkedParentChild: false };
+    const a = packetRow('a'), b = packetRow('b');
+    const rows = [anchor, a, b, packetRow('wrong', 'other')];
+    const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+    const children = [{ id: 'a', name: 'First' }, { id: 'b', name: 'Second' }];
+    const packet = buildPracticePacket({ children });
+    loader.mockResolvedValue(packet);
+    const view = render(packetHub(anchor, rows));
+    await view.findByText('First: Needs completion');
+    expect(view.queryByText(/Mark complete:/)).toBeNull();
+    expect(loader).toHaveBeenLastCalledWith(a, [anchor, a, b], auth.user!.uid);
+    view.rerender(packetHub(anchor, rows, 'b'));
+    fireEvent.click(await view.findByText('Mark complete: Second'));
+    const calls = scheduleServiceMocks.markScopedParentPracticePacketComplete.mock.calls;
+    expect(calls[calls.length - 1][0]).toBe(packet);
+    expect(calls[calls.length - 1][2]).toBe(children[1]);
+    view.rerender(packetHub(a, [a], 'b'));
+    await view.findByText('Unable to load the practice packet.');
+    expect(view.queryByText(/Mark complete:|marked complete\./)).toBeNull();
+  });
+
   it('shows the practice packet first and hides the timeline for non-admin practice viewers', async () => {
     scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
       events: [buildEvent({
@@ -6104,7 +6201,7 @@ describe('ScheduleEventDetail practice timeline', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(buildPracticePacket());
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(buildPracticePacket());
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue(null);
 
     const { container } = renderScheduleEventDetail();
@@ -6143,7 +6240,7 @@ describe('ScheduleEventDetail practice timeline', () => {
       })],
       children: []
     });
-    scheduleServiceMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleServiceMocks.loadStaffPracticeAttendance.mockResolvedValue(null);
 
     renderScheduleEventDetail();

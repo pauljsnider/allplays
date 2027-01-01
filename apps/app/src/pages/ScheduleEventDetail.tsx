@@ -208,6 +208,7 @@ type ConfirmedGamePatch = Partial<Pick<ParentScheduleEvent,
 >> & { statSheetPhotoUrl?: string; period?: string | null };
 type ConfirmedGameField = keyof ConfirmedGamePatch;
 type DetailRows = {
+  packetRows?: ParentScheduleEvent[];
   events: ParentScheduleEvent[];
   confirmed: ReadonlyMap<string, ReadonlySet<ConfirmedGameField>>;
 };
@@ -436,7 +437,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         });
         return patchConfirmedGame(event, pickGameFields(source, retained), source.rawReplayLifecycle ?? {});
       });
-      return { events, confirmed: new Map() };
+      return { events, confirmed: new Map(), packetRows: result.isPartial ? undefined : result.events };
     });
     hasLoadedEventRef.current = result.events.length > 0;
     const firstChildId = result.events[0]?.childId;
@@ -675,7 +676,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         confirmed.set(event.eventKey, fields);
         return patchConfirmedGame(event, allowed, raw);
       });
-      return { events, confirmed };
+      return { ...current, events, confirmed };
     });
   }, [events, matchesGame, selectedEvent]);
 
@@ -984,6 +985,8 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
                 auth={auth}
                 event={selectedEvent}
                 childEvents={events}
+                packetChildId={requestedChildId || selectedChildId}
+                packetRows={rows.packetRows ?? null}
                 shareRowsCurrent={shareRowsCurrent}
                 requestedPanel={requestedGameHubPanel}
                 onPanelChange={selectGameHubPanel}

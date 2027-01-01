@@ -61,7 +61,6 @@ import {
   updatePracticeSession,
   updateTeam,
   upsertPracticeSessionForEvent,
-  upsertPracticePacketCompletion,
   postChatMessage,
   postSharedGameCancellationNotification,
   cancelOccurrence,
@@ -9940,22 +9939,6 @@ async function loadPracticePacketCompletions(teamId: string, sessionId: string) 
   );
 }
 
-async function nativeUpsertPracticePacketCompletion(teamId: string, sessionId: string, payload: Record<string, unknown>) {
-  const parentUserId = compactString(payload.parentUserId);
-  const childId = compactString(payload.childId);
-  if (!parentUserId || !childId) throw new Error('parentUserId and childId are required');
-  const docId = `${parentUserId}__${childId}`;
-  await nativePatchDocument(`teams/${encodeURIComponent(teamId)}/practiceSessions/${encodeURIComponent(sessionId)}/packetCompletions/${encodeURIComponent(docId)}`, {
-    parentUserId,
-    parentName: payload.parentName || 'Parent',
-    childId,
-    childName: payload.childName || null,
-    status: 'completed',
-    completedAt: new Date(),
-    updatedAt: new Date()
-  });
-}
-
 export type ScopedParentPracticePacket = ParentPracticePacket & { unavailableChildIds: string[] };
 type PacketTarget = Parameters<typeof sdkPackets.read>[1];
 type PacketBinding = Pick<ParentPracticePacket, 'teamId' | 'eventId' | 'sessionId'> & {
@@ -10354,7 +10337,7 @@ export async function loadScopedParentPracticePacket(
   }
   const rows = childEvents.filter(row => publishedPractice(row) && row.teamId === teamId && row.id === eventId &&
     (row.practiceSessionId ?? row.id) === sessionId && validPacketId(row.childId) &&
-    !row.isStaffTeamScope && !row.childId.startsWith('staff-team-'));
+    row.isLinkedParentChild !== false && !row.isStaffTeamScope && !row.childId.startsWith('staff-team-'));
   const candidates = rows.length ? getPracticePacketChildren(rows, rows[0]) : [];
   // Keep the display fallback out of the persisted label.
   const names = new Map<string, string>();
@@ -10439,6 +10422,14 @@ async function saveScopedMark(s: PacketSession, target: PacketTarget, key: strin
   return { ...payload, id: s.uid + '__' + target.childId, status: 'completed', completedAt: new Date(), updatedAt: new Date() };
 }
 
+type PacketListener = (teamId: string, eventId: string, sessionId: string, completion: PracticePacketCompletion) => void;
+const packetListeners = new Set<PacketListener>();
+
+export function onPracticePacketConfirmed(listener: PacketListener) {
+  packetListeners.add(listener);
+  return () => { packetListeners.delete(listener); };
+}
+
 export async function markScopedParentPracticePacketComplete(
   packet: ScopedParentPracticePacket, user: AuthUser, child: ParentPracticePacketChild
 ): Promise<PracticePacketCompletion> {
@@ -10455,7 +10446,12 @@ export async function markScopedParentPracticePacketComplete(
       (childName !== null && typeof childName !== 'string')) throw Error('Invalid practice packet labels.');
   let work = pendingMarks.get(key);
   if (!work) {
-    work = Promise.resolve().then(() => saveScopedMark(s, target, key, { parentUserId, parentName, childId, childName }));
+    work = Promise.resolve().then(() => saveScopedMark(s, target, key, { parentUserId, parentName, childId, childName }))
+      .then(completion => {
+        assertPacketSession(s);
+        for (const notify of packetListeners) notify(teamId, binding.eventId, sessionId, completion);
+        return completion;
+      });
     pendingMarks.set(key, work);
   }
   try {
@@ -10466,60 +10462,6 @@ export async function markScopedParentPracticePacketComplete(
     if (pendingMarks.get(key) === work) pendingMarks.delete(key);
     assertPacketSession(s);
   }
-}
-
-export async function loadParentPracticePacket(event: ParentScheduleEvent, childEvents: ParentScheduleEvent[] = []): Promise<ParentPracticePacket | null> {
-  if (event.type !== 'practice' || !event.practiceHomePacketSummary || !event.practiceHomePacket) {
-    return null;
-  }
-  const sessionId = getPracticePacketSessionId(event);
-  if (!sessionId) {
-    return null;
-  }
-  const completions = normalizePracticePacketCompletions(await loadPracticePacketCompletions(event.teamId, sessionId).catch(() => []));
-  return {
-    sessionId,
-    teamId: event.teamId,
-    eventId: event.id,
-    title: event.title || 'Practice',
-    date: event.date,
-    location: getScheduleLocationLabel(event),
-    homePacket: event.practiceHomePacket,
-    completions,
-    children: getPracticePacketChildren(childEvents, event)
-  };
-}
-
-export async function markParentPracticePacketComplete(packet: ParentPracticePacket, user: AuthUser, child: ParentPracticePacketChild): Promise<PracticePacketCompletion> {
-  if (!packet?.teamId || !packet?.sessionId) {
-    throw new Error('Practice packet is not linked to a session.');
-  }
-  if (!child?.id) {
-    throw new Error('Select a child before marking complete.');
-  }
-  await ensureParentTeamAccess(user, packet.teamId);
-  const payload = buildPracticePacketCompletionPayloadBase({
-    currentUserId: user.uid,
-    currentUser: user,
-    childId: child.id,
-    childName: child.name || null
-  });
-
-  try {
-    await withTimeout(Promise.resolve(upsertPracticePacketCompletion(packet.teamId, packet.sessionId, payload)), 'Packet completion');
-  } catch (error) {
-    if (!isNativeRuntime()) throw error;
-    logScheduleWarning('Falling back to REST packet completion.', 'practice-packet-completion-save', error, { fallback: 'rest', teamId: packet.teamId, sessionId: packet.sessionId, childId: child.id });
-    await nativeUpsertPracticePacketCompletion(packet.teamId, packet.sessionId, payload);
-  }
-
-  return {
-    ...payload,
-    id: `${user.uid}__${child.id}`,
-    status: 'completed',
-    completedAt: new Date(),
-    updatedAt: new Date()
-  };
 }
 
 export type RideOfferInput = {

@@ -6,7 +6,7 @@ import * as runtime from './nativeRuntime';
 import { initializeApp, deleteApp } from 'firebase/app';
 import { Timestamp, GeoPoint, Bytes, doc, getFirestore } from 'firebase/firestore';
 import { capturePacketSession, packetToken } from './authService';
-import { readCheckedPractice as checked, readPacketFeed, readPacketInventory as inventory, runPacketOperation as run, sdkPackets as sdk, nativePackets as rest } from './parentPacketTransport';
+import { readPacketFeed, readPacketInventory as inventory, runPacketOperation as run, sdkPackets as sdk, nativePackets as rest } from './parentPacketTransport';
 
 import { calendar, single, series, first, second, chicago, override } from '../../../../tests/fixtures/packet-calendar.js';
 import { fetchAndParseCalendar as display, getCalendarEventTrackingId } from './adapters/legacyScheduleHelpers';
@@ -23,7 +23,7 @@ vi.mock('./adapters/legacyFirebaseAppCheck', async load => ({ ...await load<obje
 const plugin = vi.hoisted(() => ({ addListener: vi.fn(), getCurrentUser: vi.fn(), getIdToken: vi.fn() }));
 vi.mock('@capacitor-firebase/authentication', () => ({ FirebaseAuthentication: plugin }));
 vi.mock('./adapters/legacyScheduleDb', async () => ({
-  db: primaryDb, isDefaultPracticeBinding: (app: unknown, db: unknown) => app === primaryDb.app && db === primaryDb,
+  db: primaryDb,
   Timestamp: (await import('firebase/firestore')).Timestamp, doc: ref, collection: ref, collectionGroup: ref,
   where: (...args: unknown[]) => args, query: (...args: unknown[]) => args, getDoc: raw, getDocs: raw,
   ...await import('@legacy/parent-packet-completion.js'), upsertPracticePacketCompletion: save
@@ -1153,107 +1153,64 @@ describe('packet feed', () => {
   });
 });
 
-describe('checked practice REST evidence', () => {
-  const team = { teamId: target.teamId };
-  const parent = 'https://firestore.googleapis.com/v1/' + base + 'teams/t%25';
-  const list = parent + '/practiceSessions/s%3F/packetCompletions?pageSize=100';
-  const readTime = '2026-01-02T03:04:05.123456789Z';
-  const serveOnce = (payload: unknown, status = 200) => request.mockImplementationOnce(async u => response(u, payload, status));
-  const completions = () => checked(capture(), caller(), 'rest', { kind: 'completions', ...target });
-  const exact = () => checked(capture(), caller(), 'rest', { kind: 'owned', ...target });
+describe('practice REST evidence on the shipping readers', () => {
+  const exact = () => rest.read(capture(), target);
+  const session = wire(root + '/practiceSessions/p', { date: stamp, eventId: str('ali/as') });
 
-  it('keeps an exact timed empty status independent of the authorized list', async () => {
-    serveOnce({ documents: [document] });
-    expect(await completions()).toEqual({ kind: 'completions', rows: [{ path, id, data: { ...input, status: 'completed' } }] });
-    expect(request.mock.calls[0][0]).toBe(list);
-    serveOnce([{ readTime }]);
-    expect(await exact()).toEqual({ kind: 'owned', rows: [] });
-    const [address, sent] = request.mock.calls[1];
-    expect(address).toBe(parent + '/practiceSessions/s%3F:runQuery');
-    expect(JSON.parse(sent.body)).toEqual({ structuredQuery: {
-      from: [{ collectionId: 'packetCompletions' }],
-      where: { fieldFilter: { field: { fieldPath: '__name__' }, op: 'EQUAL', value: { referenceValue: name } } }
-    } });
+  it('keeps confirmed absence independent of list permissions and uses only the exact URL', async () => {
+    serve([document, missing(name)]);
+    expect(await exact()).toEqual({ ...input, status: 'completed', id });
+    expect(await exact()).toBeNull();
+    expect(request.mock.calls.map(([address, init]) => [address, init.method])).toEqual([[url, 'GET'], [url, 'GET']]);
   });
 
-  it.each([false, null, {}, 'none'])('rejects supplied non-array page documents %s before delivery', async documents => {
-    serveOnce({ documents: [document], nextPageToken: 'next' });
-    serveOnce({ documents });
-    await expect(completions()).rejects.toThrow('Practice packet unavailable.');
-    expect(request.mock.calls.map(([u]) => u)).toEqual([list, list + '&pageToken=next']);
-    serveOnce({});
-    expect((await completions()).rows).toEqual([]);
+  it.each([false, null, {}, 'none'])('rejects non-array page documents %s before delivery', async documents => {
+    await denied(...required, {}, { documents: [session], ...cursor }, { documents });
+    expect(request.mock.calls[request.mock.calls.length - 1][0]).toContain('pageToken=');
+    serve();
+    expect((await remote()).sessions).toEqual([]);
   });
 
-  it('keeps the filter and limit for the projected recheck and discards a shadow ID', async () => {
-    const winner = { name: base + 'teams/t%/practiceSessions/physical', fields: { eventId: str('ali/as') } };
-    const args = { ...team, eventId: 'ali/as' };
-    for (const kind of ['initial','recheck'] as const) {
-      serveOnce([{ readTime, document: kind === 'initial' ? { ...winner, fields: { ...winner.fields, id: str('shadow') } } : winner }]);
-      const result = await checked(capture(), caller(), 'rest', { ...args, kind });
-      expect(result).toEqual({ kind, rows: [{ id: 'physical', path: 'teams/t%/practiceSessions/physical', data: { eventId: 'ali/as' } }] });
-    }
-    const [initial, recheck] = request.mock.calls.map(([address, init]) => {
-      expect(address).toBe(parent + ':runQuery');
-      return JSON.parse(init.body).structuredQuery;
-    });
-    expect(initial).toEqual({
-      from: [{ collectionId: 'practiceSessions' }],
-      where: { fieldFilter: { field: { fieldPath: 'eventId' }, op: 'EQUAL', value: str('ali/as') } }, limit: 1
-    });
-    expect(recheck).toEqual({ ...initial, select: { fields: ['eventId','homePacketGenerated','homePacketContent'].map(fieldPath => ({ fieldPath })) } });
+  it('keeps the physical session ID and rejects shadows in the inventory', async () => {
+    serve([...required, {}, { documents: [session] }, empty, empty]);
+    expect((await remote()).sessions).toEqual([{ path: root + '/practiceSessions/p', id: 'p', data: { date, eventId: 'ali/as' } }]);
+    await denied(...required, {}, { documents: [{ ...session, fields: { ...session.fields, id: str('shadow') } }] });
   });
 
   it.each([[], [{ done: true }], [{ readTime: '2001-02-29T00:00:00Z' }], [{ document: { ...document, name: name + 'x' } }]].map(payload => ({ payload })))(
-    'rejects untimed, malformed or wrong-path exact evidence %j', async ({ payload }) => {
-      serveOnce(payload);
-      await expect(exact()).rejects.toThrow('Practice packet unavailable.');
+    'rejects untimed, malformed or wrong-path evidence %j', async ({ payload }) => {
+      serve([payload, { ...document, name: name + 'x' }]);
+      await expect(exact()).rejects.toThrow();
+      await expect(exact()).rejects.toThrow();
+      await denied(...required, {}, {}, payload);
     }
   );
-  it('follows an empty intermediate page and rejects a nonterminal result at the cap', async () => {
-    serveOnce({ nextPageToken: 'empty-page' });
-    serveOnce({ documents: [document] });
-    expect((await completions()).rows).toHaveLength(1);
-    expect(request.mock.calls[1][0]).toBe(list + '&pageToken=empty-page');
 
-    function pages(terminal: boolean) {
-      let page = 0;
-      request.mockImplementation(async address => {
-        const documents = Array.from({ length: 100 }, (_, i) => {
-          const childId = String(page * 100 + i);
-          return { name: name.slice(0, name.lastIndexOf('/') + 1) + uid + '__' + childId, fields: { ...fields, childId: str(childId) } };
-        });
-        page++;
-        return response(address, { documents, ...((page < 20 || !terminal) && { nextPageToken: String(page) }) });
-      });
-    }
-    pages(true);
-    expect((await completions()).rows).toHaveLength(2000);
-    pages(false);
-    await expect(completions()).rejects.toThrow('Practice packet unavailable.');
+  it('follows an empty intermediate session page and rejects a nonterminal result at the cap', async () => {
+    serve([...required, {}, cursor, { documents: [session] }, empty, empty]);
+    expect((await remote()).sessions).toHaveLength(1);
+    expect(request.mock.calls[required.length + 2][0]).toContain('pageToken=');
+    const pages = Array.from({ length: 20 }, (_, n) => ({
+      documents: Array.from({ length: 100 }, (_, i) => wire(root + '/practiceSessions/' + (100 * n + i), { date: stamp })),
+      ...(n === 19 ? {} : { nextPageToken: String(n) })
+    }));
+    serve([...required, {}, ...pages, empty, empty]);
+    expect((await remote()).sessions).toHaveLength(2000);
+    await denied(...required, {}, ...pages.slice(0, -1), { ...pages[19], ...cursor });
   });
 
-  it('rejects disagreement across overlapping projections without issuing a winner GET', async () => {
-    const physical = base + 'teams/t%/practiceSessions/standalone';
-    const raw = { name: physical, fields: { eventId: str('ali/as'), date: str('2030-01-01') } };
-    serveOnce([{ readTime, document: raw }]);
-    serveOnce([{ readTime, document: { ...raw, fields: { ...raw.fields, date: str('2030-01-02') } } }]);
-    await expect(checked(capture(), caller(), 'rest', {
-      ...team, kind: 'candidates', matches: [{ by: 'alias', value: 'ali/as' }, { by: 'id', value: 'standalone' }]
-    })).rejects.toThrow('Practice packet unavailable.');
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(request.mock.calls.every(([, init]) => init.method === 'POST')).toBe(true);
+  it('rejects overlapping pages with conflicting session data before further queries', async () => {
+    await denied(...required, {}, { documents: [session], ...cursor },
+      { documents: [{ ...session, fields: { ...session.fields, eventId: str('other') } }] });
+    expect(request.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
   });
 
   it('refreshes once only after a current explicit 401', async () => {
-    serveOnce({}, 401);
-    serveOnce([{ readTime }]);
-    expect((await exact()).rows).toEqual([]);
+    serve([reply({}, 401), missing(name), reply({}, 401), reply({}, 401)]);
+    expect(await exact()).toBeNull();
     expect(token.mock.calls).toEqual([[false], [true]]);
     token.mockClear();
-    serveOnce({}, 401);
-    serveOnce({}, 401);
-    await expect(exact()).rejects.toThrow('Practice packet unavailable.');
+    await expect(exact()).rejects.toThrow();
     expect(token.mock.calls).toEqual([[false], [true]]);
   });
 
@@ -1263,19 +1220,20 @@ describe('checked practice REST evidence', () => {
       name: name.slice(0, name.lastIndexOf('/') + 1) + composite,
       fields: { ...fields, parentUserId: str(uid + '__branch'), childId: str('ball') }
     };
-    serveOnce({ documents: [row] });
-    expect((await completions()).rows[0].id).toBe(composite);
-    serveOnce([{ readTime, document: row }]);
-    await expect(checked(capture(), caller(), 'rest', { kind: 'owned', ...target, childId })).rejects.toThrow('Practice packet unavailable.');
+    serve([row, { ...row, fields: { ...fields, childId: str(childId) } }]);
+    await expect(rest.read(capture(), { ...target, childId })).rejects.toThrow();
+    expect(await rest.read(capture(), { ...target, childId })).toMatchObject({ id: composite, childId, parentUserId: uid });
   });
 
   it('retires same-UID sign-in and primary-app replacements before delivering stale pages', async () => {
     for (const change of ['same UID', 'primary app']) {
       const started = deferred<void>(), oldPage = deferred<Response>();
       request.mockImplementationOnce(async () => { started.resolve(); return oldPage.promise; });
-      const old = completions();
-      const refused = expect(old).rejects.toThrow('Practice packet unavailable.');
       const previous = auth.app;
+      const context = caller();
+      context.check.mockImplementation(() => { if (auth.app !== previous) throw Error(); });
+      const old = remote(context);
+      const refused = expect(old).rejects.toThrow(unavailable);
       try {
         await started.promise;
         if (change === 'same UID') replace();
@@ -1283,11 +1241,10 @@ describe('checked practice REST evidence', () => {
         await refused;
       } finally {
         auth.app = previous;
-        serveOnce({});
-        expect((await completions()).rows).toEqual([]);
-        oldPage.resolve(response(list, { documents: [document] }));
+        oldPage.resolve(response(url, document));
+        serve();
+        expect((await remote()).sessions).toEqual([]);
       }
     }
   });
-
 });

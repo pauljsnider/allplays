@@ -36,6 +36,8 @@ const profileMocks = vi.hoisted(() => ({
 }));
 
 const authMocks = vi.hoisted(() => ({
+    capturePacketSession: uid => ({ uid, sdk: true }),
+    assertPacketSession: vi.fn(),
     firebaseAuth: {
         app: {
             options: {
@@ -87,6 +89,13 @@ const firebaseMocks = vi.hoisted(() => {
     };
 });
 
+vi.mock('../../js/parent-packet-completion.js', () => ({
+    validPacketId: id => Boolean(id),
+    getConfirmedPacketProfile: profileMocks.loadProfileDocument,
+    getParentPracticePacketCompletion: vi.fn(async (teamId, sessionId, uid, childId) =>
+        childId === 'player-2' ? { id: uid + '__' + childId, parentUserId: uid, childId, status: 'completed' } : null)
+}));
+import { getParentPracticePacketCompletion } from '../../js/parent-packet-completion.js';
 vi.mock('../../js/db.js', () => dbMocks);
 vi.mock('../../js/firebase.js', () => firebaseMocks);
 vi.mock('../../apps/app/src/lib/profileService.ts', () => profileMocks);
@@ -121,9 +130,9 @@ vi.mock('../../js/snack-helpers.js', () => ({
 
 import {
     loadStaffPracticePacket,
-    loadParentPracticePacket,
+    loadScopedParentPracticePacket,
     loadParentSchedule,
-    markParentPracticePacketComplete,
+    markScopedParentPracticePacketComplete,
     saveStaffPracticePacket
 } from '../../apps/app/src/lib/scheduleService.ts';
 
@@ -203,12 +212,13 @@ afterEach(() => {
 describe('React app practice packet service', () => {
     it('loads a practice packet with completions and scoped family children', async () => {
         const event = practiceEvent();
-        const packet = await loadParentPracticePacket(event, [
+        const packet = await loadScopedParentPracticePacket(event, [
             event,
             practiceEvent({ eventKey: 'team-1::practice-1::player-2', childId: 'player-2', childName: 'Sam' })
-        ]);
+        ], user().uid);
 
-        expect(dbMocks.getPracticePacketCompletions).toHaveBeenCalledWith('team-1', 'session-1');
+        expect(dbMocks.getPracticePacketCompletions).not.toHaveBeenCalled();
+        expect(getParentPracticePacketCompletion.mock.calls).toEqual(['player-1', 'player-2'].map(id => ['team-1', 'session-1', user().uid, id]));
         expect(packet).toMatchObject({
             sessionId: 'session-1',
             teamId: 'team-1',
@@ -227,16 +237,16 @@ describe('React app practice packet service', () => {
     });
 
     it('returns null when a practice does not have packet blocks', async () => {
-        await expect(loadParentPracticePacket(practiceEvent({
+        await expect(loadScopedParentPracticePacket(practiceEvent({
             practiceHomePacketSummary: null,
             practiceHomePacket: null
-        }))).resolves.toBeNull();
+        }), [], user().uid)).resolves.toBeNull();
         expect(dbMocks.getPracticePacketCompletions).not.toHaveBeenCalled();
     });
 
     it('marks one child complete using the same completion payload as parent-dashboard', async () => {
-        const packet = await loadParentPracticePacket(practiceEvent(), [practiceEvent()]);
-        const completion = await markParentPracticePacketComplete(packet, user(), { id: 'player-1', name: 'Pat' });
+        const packet = await loadScopedParentPracticePacket(practiceEvent(), [practiceEvent()], user().uid);
+        const completion = await markScopedParentPracticePacketComplete(packet, user(), packet.children[0]);
 
         expect(dbMocks.upsertPracticePacketCompletion).toHaveBeenCalledWith('team-1', 'session-1', {
             parentUserId: 'user-1',

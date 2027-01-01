@@ -10,12 +10,15 @@ import * as apps from '@legacy/vendor/firebase-app.js';
 import * as authSdk from '@legacy/vendor/firebase-auth.js';
 import * as sdk from '@legacy/vendor/firebase-firestore.js';
 
-const binding = vi.hoisted(() => ({ auth: null, db: null, native: false, nativeUid: null, pluginToken: vi.fn(), sdkRead: vi.fn(), sdkCount: vi.fn() }));
+const binding = vi.hoisted(() => ({ paths: [], writes: [], lists: 0, schedule: vi.fn(), detail: vi.fn(), auth: null, db: null, native: false, nativeUid: null, pluginToken: vi.fn(), sdkRead: vi.fn() }));
+vi.mock('../../apps/app/src/lib/scheduleService', async original => ({
+    ...await original(), loadParentSchedule: binding.schedule, loadParentScheduleEventDetail: binding.detail
+}));
 vi.mock('@legacy/firebase.js', async () => ({
-    ...await import('@legacy/vendor/firebase-firestore.js'), db: binding.db, auth: binding.auth
+    ...await import('@legacy/vendor/firebase-firestore.js'), db: binding.db, auth: binding.auth, functions: {}, httpsCallable: vi.fn(), storage: {}, ref: vi.fn(), uploadBytes: vi.fn(), getDownloadURL: vi.fn(), deleteObject: vi.fn()
 }));
 vi.mock('@legacy/firebase.js?v=4433200', async () => ({
-    ...await import('@legacy/vendor/firebase-firestore.js'), db: binding.db, auth: binding.auth
+    ...await import('@legacy/vendor/firebase-firestore.js'), db: binding.db, auth: binding.auth, functions: {}, httpsCallable: vi.fn(), storage: {}, ref: vi.fn(), uploadBytes: vi.fn(), getDownloadURL: vi.fn(), deleteObject: vi.fn()
 }));
 vi.mock('@legacy/firebase-images.js?v=18', () => ({ imageStorage: {}, ensureImageAuth: vi.fn(), requireImageAuth: vi.fn() }));
 vi.mock('../../apps/app/src/lib/firebaseAuthRuntime', async () => ({
@@ -35,8 +38,23 @@ vi.mock('@legacy/vendor/firebase-firestore.js', async original => {
     const real = await original();
     return {
         ...real,
-        getDocsFromServer: source => binding.sdkRead(source, real.getDocsFromServer),
-        getCountFromServer: source => binding.sdkCount(source, real.getCountFromServer)
+        getDocFromServer: async ref => {
+            if (binding.forceRest && ref.path.startsWith('users/')) throw Object.assign(Error('Offline'), { code: 'unavailable' });
+            if (ref.path.includes('/packetCompletions/')) binding.paths.push(['sdk',ref.path]);
+            return binding.sdkRead(ref, real.getDocFromServer);
+        },
+        getDocs: source => {
+            if (source.path?.endsWith('/packetCompletions')) binding.lists++;
+            return real.getDocs(source);
+        },
+        setDoc: (ref, value, options) => {
+            if (ref.path.includes('/packetCompletions/')) {
+                expect(options).toEqual({ merge: true });
+                binding.writes.push(ref.path);
+                return binding.dispatch(() => real.setDoc(ref, value, options));
+            }
+            return real.setDoc(ref, value, options);
+        }
     };
 });
 
@@ -53,7 +71,7 @@ const deferred = () => {
     return { promise, resolve };
 };
 
-describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice readers against Auth and Firestore rules', () => {
+describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers against Auth and Firestore rules', () => {
     const run = randomUUID(), password = 'fixture-only-password';
     const uid = role => run + '-' + role;
     const email = role => 'fixture-' + uid(role) + '@practice.invalid';
@@ -65,7 +83,7 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
     const eventId = 'calendar/source';
     const blocks = [{ title: '  Drill  ', duration: 0 }];
     const ownedPaths = [], users = [], traffic = [], wire = [];
-    let app, admin, store, dom, proxy, hold, mutate, read, capture, authWire;
+    let app, admin, store, dom, proxy, hold, mutate, service, transport, capture, authWire;
     const make = async (path, data) => {
         await store.doc(path).create(data);
         ownedPaths.push(path);
@@ -146,7 +164,7 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
         vi.stubGlobal('__allplaysPrimaryAppCheckTokenGetter', async () => ({ token: 'fixture' }));
         vi.spyOn(Capacitor, 'isPluginAvailable').mockReturnValue(true);
         binding.sdkRead.mockImplementation((source, actual) => actual(source));
-        binding.sdkCount.mockImplementation((source, actual) => actual(source));
+        binding.dispatch = send => send();
         binding.pluginToken.mockImplementation(async ({ forceRefresh }) => ({
             token: await binding.auth.currentUser.getIdToken(forceRefresh)
         }));
@@ -157,14 +175,22 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
             expect(url.pathname.startsWith(restRoot)).toBe(true);
             expect(init.headers['X-Firebase-AppCheck']).toBe('fixture');
             const query = init.body ? JSON.parse(init.body) : undefined;
-            expect(init.method === 'GET' || (init.method === 'POST' && /:(runQuery|batchGet)$/.test(url.pathname))).toBe(true);
+            const path = url.pathname.slice(restRoot.length + 1);
+            if (path.includes('/packetCompletions/')) {
+                if (init.method === 'PATCH') binding.writes.push(path);
+                else binding.paths.push(['rest',path]);
+            }
+            if (path.endsWith('/packetCompletions')) binding.lists++;
+            expect(init.method === 'GET' || init.method === 'PATCH' || (init.method === 'POST' && /:(runQuery|batchGet)$/.test(url.pathname))).toBe(true);
             wire.push({ path: url.pathname.slice(restRoot.length), params: [...url.searchParams], query, method: init.method });
-            const real = await authWire('http://' + storeHost + url.pathname + url.search, init);
+            const send = () => authWire('http://' + storeHost + url.pathname + url.search, init);
+            const real = init.method === 'PATCH' ? await binding.dispatch(send) : await send();
             const raw = await real.json();
             const reply = mutate ? await mutate(raw, url, real.status) : raw;
             return Object.defineProperty(new Response(JSON.stringify(reply), { status: real.status }), 'url', { value: url.href });
         });
-        ({ readCheckedPractice: read } = await import('../../apps/app/src/lib/parentPacketTransport'));
+        transport = await import('../../apps/app/src/lib/parentPacketTransport');
+        service = await import('../../apps/app/src/lib/scheduleService');
         ({ capturePacketSession: capture } = await import('../../apps/app/src/lib/authService'));
     }, 60_000);
 
@@ -202,89 +228,83 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
         if (native) localStorage.setItem(fallbackKey, JSON.stringify({ uid: uid(role), provider: 'native-plugin' }));
         binding.native = native;
     }
-    const requestRead = (route, input, ctrl = new AbortController()) =>
-        read(capture(binding.auth.currentUser?.uid ?? binding.nativeUid), { signal: ctrl.signal, deadline: Date.now() + 9000, check() {} }, route, { teamId, ...input });
-    const status = (route, childId) => requestRead(route, { kind: 'owned', sessionId, childId });
-    const list = route => requestRead(route, { kind: 'completions', sessionId });
-    const initial = (route, target = teamId) => requestRead(route, { kind: 'initial', eventId, teamId: target });
+    const current = () => capture(binding.auth.currentUser?.uid ?? binding.nativeUid);
+    const status = (route, childId) => transport[route === 'sdk' ? 'sdkPackets' : 'nativePackets']
+        .read(current(), { teamId, sessionId, childId });
+    const staffEvent = { type: 'practice', teamId, id: 'practice', practiceSessionId: sessionId,
+        isTeamAdmin: true, isDbGame: true, date: new Date(), childId: 'a', childName: 'a', location: 'Gym' };
+    const published = { ...staffEvent, practiceHomePacketSummary: 'Drill', practiceHomePacket: { blocks } };
+    const load = (event = published) => service.loadScopedParentPracticePacket(event, [event], current().uid);
+    const link = role => store.doc('users/' + uid(role)).update({
+        parentOf: [{ teamId, playerId: 'a' }], parentPlayerKeys: [teamId + '::a']
+    });
 
-    it('selects the exact first SDK source, keeps the REST projected recheck bounded, and retains fallback inputs', async () => {
+    it('retains legacy publication selection for stored, recurring, calendar and standalone events', async () => {
         await login('owner');
-        expect(await initial('sdk')).toEqual({ kind: 'initial', rows: [{ path: session, id: sessionId, data: { eventId, homePacketGenerated: false } }] });
-        const query = traffic.find(x => typeof x === 'object' && x.from[0].collectionId === 'practiceSessions');
-        expect(query.where.fieldFilter).toEqual({ field: { fieldPath: 'eventId' }, op: 'EQUAL', value: { stringValue: eventId } });
-        expect(query.limit).toBe(1);
-        expect(query.orderBy).toBeUndefined();
-        for (const native of [false, true]) {
-            await login('owner', native);
-            const start = wire.length;
-            expect((await initial('rest')).rows[0].id).toBe(sessionId);
-            const earlier = sessions + '/p1';
-            await store.doc(earlier).create({ eventId, homePacketGenerated: false });
+        const db = await import('../../apps/app/src/lib/adapters/legacyScheduleDb');
+        expect(await db.getPracticeSessionByEvent(teamId, eventId)).toMatchObject({ eventId, homePacketGenerated: false });
+        expect((await db.getPracticeSession(teamId, 'recurring')).date.nanoseconds).toBe(123456000);
+        expect((await db.getPracticeSession(teamId, 'standalone')).homePacketContent).toEqual({ blocks });
+        await link('parent');
+        for (const native of [false,true]) {
+            await login('parent', native);
+            binding.forceRest = native;
             try {
-                expect((await requestRead('auto', { kind: 'recheck', eventId })).rows[0].id).toBe('p1');
-                const [first, second] = wire.slice(start);
-                expect(first.path).toBe('/' + team + ':runQuery');
-                expect(second.query.structuredQuery).toEqual({
-                    ...first.query.structuredQuery,
-                    select: { fields: ['eventId','homePacketGenerated','homePacketContent'].map(fieldPath => ({ fieldPath })) }
-                });
-            } finally { await store.doc(earlier).delete(); }
-            const alias = { by: 'alias', value: eventId };
-            expect((await requestRead('auto', { kind: 'candidates', matches: [alias, { by: 'id', value: sessionId }] })).rows.map(r => r.id)).toEqual([sessionId,'p3']);
-            const recurring = (await requestRead('auto', { kind: 'candidates', matches: [{ by: 'recurring', value: eventId }] })).rows;
-            expect(recurring.map(r => r.id)).toEqual(['recurring']);
-            expect(recurring[0].data.date.nanoseconds).toBe(123456000); // Firestore stores microseconds.
-            const standalone = { by: 'id', value: 'standalone' };
-            expect((await requestRead('auto', { kind: 'candidates', matches: [standalone] })).rows[0].data).toEqual({ date: '2030-01-01' });
-            expect((await requestRead('auto', { kind: 'winner', match: standalone, sessionId: standalone.value })).rows[0].data).toEqual({ homePacketContent: { blocks } });
-            expect(wire.at(-1)).toEqual({
-                path: '/' + sessions + '/standalone', query: undefined, method: 'GET',
-                params: ['eventId','homePacketGenerated','homePacketContent'].map(k => ['mask.fieldPaths', k])
-            });
+                for (const [id, practiceSessionId, sourceType] of [
+                    ['practice',sessionId], ['series__2030-05-06','recurring'], ['calendar','p3'], ['standalone',null,'practice-session']
+                ]) {
+                    const event = { ...published, id, practiceSessionId, sourceType };
+                    const packet = await load(event);
+                    expect(packet.sessionId).toBe(practiceSessionId ?? id);
+                    expect(binding.paths.at(-1)).toEqual([native ? 'rest' : 'sdk',
+                        sessions + '/' + packet.sessionId + '/packetCompletions/' + uid('parent') + '__a']);
+                }
+                const start = binding.paths.length;
+                await expect(load({ ...published, practiceSessionId: '' })).rejects.toThrow();
+                expect(await load({ ...published, practiceHomePacket: null })).toBeNull();
+                expect((await load({ ...published, isLinkedParentChild: false })).children).toEqual([]);
+                expect(binding.paths.length).toBe(start);
+            } finally { binding.forceRest = false; }
         }
-    }, 20_000);
+    }, 30000);
 
     it('keeps list permission independent of exact ownership and denies unrelated principals', async () => {
         const allow = ['owner','listed','global','parent','unverified','second'];
-        for (const role of [...allow, 'player','helper','other-coach','visitor']) {
+        await link('parent');
+        await link('second');
+        for (const role of [...allow,'player','helper','other-coach','visitor']) {
             await login(role);
+            const collection = path => sdk.getDocsFromServer(sdk.collection(binding.db, path));
+            if (allow.includes(role)) {
+                const docs = (await collection(completions)).docs;
+                expect(docs.length).toBe(3);
+                expect(new Set(docs.map(r => r.data().childId))).toEqual(new Set(['a','b']));
+                expect(docs.every(r => r.ref.path === completions + '/' + r.id)).toBe(true);
+            } else await expect(collection(completions)).rejects.toHaveProperty('code','permission-denied');
+            const other = collection('teams/' + otherTeamId + '/practiceSessions');
+            if (['second','global','other-coach'].includes(role)) expect((await other).size).toBe(1);
+            else await expect(other).rejects.toHaveProperty('code','permission-denied');
             for (const route of ['sdk','rest']) {
-                if (allow.includes(role)) {
-                    expect((await initial(route)).rows[0].id).toBe(sessionId);
-                    const { rows } = await list(route);
-                    expect(rows.length).toBe(3);
-                    expect(new Set(rows.map(r => r.data.childId))).toEqual(new Set(['a','b']));
-                    expect(rows.every(r => !('id' in r.data) && r.path === completions + '/' + r.id)).toBe(true);
-                    const owned = await status(route, 'a');
-                    expect(owned.rows.length).toBe(['parent','second'].includes(role) ? 1 : 0);
-                    if (owned.rows.length) expect(owned.rows[0].id).toBe(uid(role) + '__a');
-                } else {
-                    await expect(initial(route)).rejects.toThrow(unavailable);
-                    await expect(list(route)).rejects.toThrow(unavailable);
-                    await expect(status(route, 'a')).rejects.toThrow(unavailable);
-                }
-                if (['second','global','other-coach'].includes(role)) expect((await initial(route, otherTeamId)).rows).toHaveLength(1);
-                else await expect(initial(route, otherTeamId)).rejects.toThrow(unavailable);
+                if (['parent','second'].includes(role)) {
+                    expect(await status(route,'a')).toMatchObject({ id: uid(role) + '__a', childId: 'a' });
+                    await expect(status(route,'none')).rejects.toThrow();
+                } else if (['owner','global','listed'].includes(role)) {
+                    expect(await status(route,'a')).toBeNull();
+                } else await expect(status(route,'a')).rejects.toThrow();
+                const access = await load().catch(() => null);
+                expect(access?.children.length || 0).toBe(['parent','second'].includes(role) ? 1 : 0);
             }
         }
         for (const role of ['legacy','missing-owner']) {
             await login(role);
-            for (const route of ['sdk','rest']) {
-                const result = initial(route, run + '-' + role);
-                expect((await result).rows).toEqual([]);
-            }
+            expect((await sdk.getDocsFromServer(sdk.collection(binding.db, 'teams/' + run + '-' + role + '/practiceSessions'))).size).toBe(0);
         }
-        await login('parent');
-        const forbiddenMissing = sdk.doc(binding.db, completions + '/' + uid('parent') + '__none');
-        await expect(sdk.getDocFromServer(forbiddenMissing)).rejects.toHaveProperty('code', 'permission-denied');
-        expect((await status('sdk','none')).rows).toEqual([]);
-        for (const route of ['sdk','rest']) {
-            await login('owner');
-            expect((await requestRead(route, { kind: 'document', path: team + '/games/optional' })).rows).toEqual([]);
-            await expect(requestRead(route, { kind: 'document', path: team + '/players/missing' })).rejects.toThrow(unavailable);
-        }
-    }, 45_000);
+        await login('owner');
+        expect((await sdk.getDocFromServer(sdk.doc(binding.db, team + '/games/optional'))).exists()).toBe(false);
+        await expect(load()).rejects.toThrow();
+        await login(null);
+        expect(() => capture(uid('parent'))).toThrow();
+    }, 45000);
 
     async function held(write, check) {
         const state = hold = { started: deferred(), release: deferred() };
@@ -310,147 +330,134 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
         await make(owner('b'), finishRow('owner','b'));
         expect((await store.doc(owner('a')).get()).exists).toBe(false);
         ownedPaths.push(owner('a'));
-        await held(() => sdk.setDoc(sdk.doc(binding.db, owner('a')), finishRow('owner','a')), async () => {
-            expect((await status('sdk','b')).rows[0].path).toBe(owner('b'));
-            expect((await status('sdk','c')).rows).toEqual([]);
+        await held(() => sdk.setDoc(sdk.doc(binding.db, owner('a')), finishRow('owner','a'), { merge: true }), async () => {
+            expect((await status('sdk','b')).id).toBe(uid('owner') + '__b');
+            expect(await status('sdk','c')).toBeNull();
             expect((await store.doc(owner('a')).get()).exists).toBe(false);
         });
+        await held(() => sdk.updateDoc(sdk.doc(binding.db, owner('b')), { childName: 'pending' }), async () => {
+            await expect(status('sdk','b')).rejects.toThrow();
+            expect((await status('sdk','a')).childId).toBe('a');
+        });
+        // Only the rules fixture deletes. Keep the old server-count control for
+        // that overlay, and independently check the exact REST document.
         await held(() => sdk.deleteDoc(sdk.doc(binding.db, owner('b'))), async () => {
             expect((await store.doc(owner('b')).get()).exists).toBe(true);
-            await expect(status('sdk','b')).rejects.toThrow(unavailable);
+            const source = sdk.query(sdk.collection(binding.db, completions), sdk.where(sdk.documentId(), '==', uid('owner') + '__b'));
+            expect((await sdk.getDocsFromServer(source)).size).toBe(0);
+            expect((await sdk.getCountFromServer(source)).data().count).toBe(1);
+            expect((await status('rest','b')).childId).toBe('b');
         });
-        expect((await status('sdk','b')).rows).toEqual([]);
-        expect((await status('sdk','a')).rows[0].path).toBe(owner('a'));
+        expect(await status('sdk','b')).toBeNull();
+        expect((await status('sdk','a')).id).toBe(uid('owner') + '__a');
         expect((await store.doc(session).get()).get('id')).toBe('stored-shadow');
-        const exactQueries = traffic.filter(x => typeof x === 'object' && x.from[0].collectionId === 'packetCompletions' && x.where);
-        expect(exactQueries.at(-1).where.fieldFilter).toEqual({
-            field: { fieldPath: '__name__' }, op: 'EQUAL',
-            value: { referenceValue: 'projects/demo-allplays/databases/(default)/documents/' + owner('a') }
-        });
-    }, 25_000);
+        expect(binding.paths.at(-1)).toEqual(['sdk',owner('a')]);
+    }, 25000);
 
-    it('restores exact completion evidence after a held SDK delete is denied', async () => {
-        // This parent can query the team but has no player grant to delete the row.
+    it('restores exact completion evidence after a held SDK write is denied', async () => {
         await login('parent');
         const path = completions + '/' + uid('parent') + '__a';
-        const before = await status('sdk', 'a');
-        expect(before.rows.map(row => row.path)).toEqual([path]);
+        const before = await status('sdk','a');
         const stored = await store.doc(path).get();
         await held(
-            () => expect(sdk.deleteDoc(sdk.doc(binding.db, path))).rejects.toHaveProperty('code', 'permission-denied'),
+            () => expect(sdk.updateDoc(sdk.doc(binding.db, path), { verifiedPlayback: true })).rejects.toHaveProperty('code', 'permission-denied'),
             async () => {
-                await expect(status('sdk', 'a')).rejects.toThrow(unavailable);
+                await expect(status('sdk','a')).rejects.toThrow();
                 expect((await store.doc(path).get()).data()).toEqual(stored.data());
             }
         );
-        expect(await status('sdk', 'a')).toEqual(before);
+        expect(await status('sdk','a')).toEqual(before);
         expect((await store.doc(path).get()).updateTime.isEqual(stored.updateTime)).toBe(true);
-    }, 25_000);
+    }, 25000);
 
     it('checks real multipage responses, refuses partial results, then allows a fresh exact read', async () => {
-        await login('owner', true);
-        for (let i = 0; i < 100; i++) await make(owner('roster-' + i), finishRow('owner','roster-' + i));
+        await login('other-coach', true);
+        const root = 'teams/' + otherTeamId;
+        await make(root + '/players/a', { active: true });
+        await store.doc(root + '/practiceSessions/' + sessionId).update({ date: Timestamp.now() });
+        for (let i = 0; i < 100; i++) await make(root + '/practiceSessions/roster-' + i, { date: Timestamp.now() });
+        const inventory = () => transport.readPacketInventory(current(), {
+            signal: new AbortController().signal, deadline: Date.now() + 12000, check() {}
+        }, 'rest', { teamId: otherTeamId, childIds: ['a'] });
         const start = wire.length;
-        expect((await list('rest')).rows.length).toBeGreaterThan(100);
-        expect(wire.slice(start)).toHaveLength(2);
-        expect(wire[start].params).toEqual([['pageSize','100']]);
+        expect((await inventory()).sessions).toHaveLength(101);
+        const pages = wire.slice(start).filter(w => w.path.endsWith('/practiceSessions'));
+        expect(pages).toHaveLength(2);
+        expect(pages[0].params).toEqual([['pageSize','100']]);
         for (const breakPage of [
-            () => ({ documents: false }),
-            () => ({ documents: null }),
+            () => ({ documents: false }), () => ({ documents: null }),
             (raw, url) => ({ ...raw, nextPageToken: url.searchParams.get('pageToken') }),
             raw => ({ ...raw, nextPageToken: ' ' }),
             raw => ({ ...raw, documents: [raw.documents[0], ...raw.documents] }),
-            raw => ({ ...raw, documents: [{ ...raw.documents[0], name: raw.documents[0].name.replace(teamId, otherTeamId) }] })
+            raw => ({ ...raw, documents: [{ ...raw.documents[0], name: raw.documents[0].name.replace(otherTeamId, teamId) }] })
         ]) {
             mutate = (raw, url) => url.searchParams.has('pageToken') ? breakPage(raw,url) : raw;
             try {
-                await expect(list('rest')).rejects.toThrow(unavailable);
-                expect((await status('rest','roster-0')).rows[0].id).toBe(uid('owner') + '__roster-0');
+                await expect(inventory()).rejects.toThrow(unavailable);
+                expect(await transport.nativePackets.read(current(), { teamId: otherTeamId, sessionId, childId: 'a' })).toBeNull();
             } finally { mutate = null; }
         }
-        expect((await list('rest')).rows.length).toBeGreaterThan(100);
-    }, 35_000);
+        expect((await inventory()).sessions).toHaveLength(101);
+    }, 35000);
 
     it('restarts a native read only on an SDK transport failure and does not deliver retired work', async () => {
-        await login('owner', true);
+        await login('parent', true);
         const start = wire.length;
         await sdk.disableNetwork(binding.db);
-        try { expect((await initial('auto')).rows[0].id).toBe(sessionId); }
+        try { expect((await load()).completions[0].childId).toBe('a'); }
         finally { await sdk.enableNetwork(binding.db); }
-        expect(wire.length).toBe(start + 1);
+        expect(wire.length).toBe(start + 2);
         binding.sdkRead.mockRejectedValueOnce(Object.assign(Error('denied'), { code: 'permission-denied' }));
-        await expect(initial('auto')).rejects.toThrow(unavailable);
-        expect(wire.length).toBe(start + 1);
-        const ready = deferred(), release = deferred(), drained = deferred();
-        binding.sdkRead.mockImplementationOnce(async (q, actual) => {
-            try {
-                const snapshot = await actual(q);
-                ready.resolve();
-                await release.promise;
-                return snapshot;
-            } finally { drained.resolve(); }
-        });
-        const controller = new AbortController();
-        const pending = requestRead('auto', { kind: 'owned', childId: 'a', sessionId }, controller);
-        const refused = expect(pending).rejects.toThrow(unavailable);
-        try {
-            await Promise.race([ready.promise, pending]);
-            controller.abort();
-            await refused;
-            expect((await status('auto','b')).rows).toEqual([]);
-        } finally { release.resolve(); await drained.promise; }
-        expect(wire.length).toBe(start + 1);
-    }, 20_000);
-    it('restarts an empty native SDK status on retryable count failure only', async () => {
-        await login('parent', true);
-        const start = wire.length;
-        for (const code of ['unavailable', 'deadline-exceeded']) {
-            const countCalls = binding.sdkCount.mock.calls.length;
-            binding.sdkCount.mockRejectedValueOnce(Object.assign(Error('count transport failed'), { code }));
-            expect(await status('auto', 'none')).toEqual({ kind: 'owned', rows: [] });
-            expect(binding.sdkCount.mock.calls).toHaveLength(countCalls + 1);
-        }
-        const exact = {
-            path: '/' + session + ':runQuery', params: [], method: 'POST',
-            query: { structuredQuery: {
-                from: [{ collectionId: 'packetCompletions' }],
-                where: { fieldFilter: {
-                    field: { fieldPath: '__name__' }, op: 'EQUAL',
-                    value: { referenceValue: 'projects/demo-allplays/databases/(default)/documents/' + completions + '/' + uid('parent') + '__none' }
-                } }
-            } }
-        };
-        expect(wire.slice(start)).toEqual([exact, exact]);
-
-        // Neither a denied count nor a transport failure after accepting a row can restart.
-        for (const [code, child] of [['permission-denied', 'none'], ['unavailable', 'a']]) {
-            binding.sdkCount.mockRejectedValueOnce(Object.assign(Error('count failed'), { code }));
-            await expect(status('auto', child)).rejects.toThrow(unavailable);
-        }
-        expect(wire.slice(start)).toEqual([exact, exact]);
-        expect((await status('auto', 'a')).rows).toHaveLength(1);
-    });
-
-    it('rejects wrong queries, pending metadata and count disagreement in either direction without restarting', async () => {
-        await login('parent', true);
-        const start = wire.length;
-        const wrong = sdk.query(sdk.collection(binding.db, completions), sdk.where(sdk.documentId(), '==', uid('parent') + '__wrong'));
-        binding.sdkRead.mockImplementationOnce((_q, actual) => actual(wrong));
-        await expect(status('auto','none')).rejects.toThrow(unavailable);
+        await expect(load()).rejects.toThrow();
+        expect(wire.length).toBe(start + 2);
+        const ready = deferred(), release = deferred();
         binding.sdkRead.mockImplementationOnce(async (q, actual) => {
             const snapshot = await actual(q);
-            Object.defineProperty(snapshot, 'metadata', { value: { fromCache: false, hasPendingWrites: true } });
+            ready.resolve();
+            await release.promise;
             return snapshot;
         });
-        await expect(status('auto','a')).rejects.toThrow(unavailable);
-        for (const [child, count] of [['a',0],['none',1]]) {
-            binding.sdkCount.mockImplementationOnce(q => Promise.resolve({ query: q, data: () => ({ count }) }));
-            await expect(status('auto',child)).rejects.toThrow(unavailable);
+        const pending = status('sdk','a');
+        try {
+            await Promise.race([ready.promise, pending]);
+            await login('parent', true);
+        } finally { release.resolve(); }
+        await expect(pending).rejects.toThrow();
+        expect((await status('sdk','a')).childId).toBe('a');
+    }, 25000);
+
+    it('retries a transient profile transport failure once, never a denied or empty status', async () => {
+        await login('parent', true);
+        for (const code of ['unavailable','permission-denied','unauthenticated','invalid-argument']) {
+            const start = wire.length;
+            binding.sdkRead.mockRejectedValueOnce(Object.assign(Error('fixture'), { code }));
+            if (code === 'unavailable') expect((await load()).completions[0].childId).toBe('a');
+            else await expect(load()).rejects.toThrow();
+            expect(wire.length - start).toBe(code === 'unavailable' ? 2 : 0);
         }
-        binding.sdkCount.mockImplementationOnce((_q, actual) => actual(wrong));
-        await expect(status('auto','none')).rejects.toThrow(unavailable);
+        await login('owner', true);
+        const start = wire.length;
+        expect(await status('sdk','none')).toBeNull();
         expect(wire.length).toBe(start);
-        expect((await status('auto','a')).rows).toHaveLength(1);
+    });
+
+    it('rejects wrong documents, pending metadata and cached results without restarting', async () => {
+        await login('owner', true);
+        const start = wire.length;
+        binding.sdkRead.mockImplementationOnce((_q, actual) => actual(sdk.doc(binding.db, owner('wrong'))));
+        await expect(status('sdk','none')).rejects.toThrow();
+        for (const flag of ['hasPendingWrites','fromCache']) {
+            for (const child of ['a','none']) {
+                binding.sdkRead.mockImplementationOnce(async (q, actual) => {
+                    const snapshot = await actual(q);
+                    Object.defineProperty(snapshot, 'metadata', { value: { fromCache: false, hasPendingWrites: false, [flag]: true } });
+                    return snapshot;
+                });
+                await expect(status('sdk',child)).rejects.toThrow();
+            }
+        }
+        expect(wire.length).toBe(start);
+        expect((await status('sdk','a')).childId).toBe('a');
     });
 
     it('uses actual loopback Auth credentials on both native-only routes without SDK reads', async () => {
@@ -469,9 +476,8 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
             const pluginToken = binding.pluginToken.getMockImplementation();
             binding.pluginToken.mockResolvedValue({ token: idToken });
             try {
-                expect((await initial('auto')).rows[0].id).toBe(sessionId);
-                expect((await status('auto','a')).rows[0].id).toBe(uid('parent') + '__a');
-                expect((await list('auto')).rows.length).toBeGreaterThan(1);
+                expect((await load()).completions[0].id).toBe(uid('parent') + '__a');
+                expect((await status('rest','a')).id).toBe(uid('parent') + '__a');
                 expect(binding.sdkRead.mock.calls.length).toBe(browserSdkCalls);
             } finally {
                 binding.pluginToken.mockImplementation(pluginToken);
@@ -480,5 +486,188 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('dormant practice
             }
         }
     });
+
+    it('keeps staff list, editing and attendance independent of parent status failure', async () => {
+        await login('owner');
+        const user = { uid: uid('owner') };
+        await make('users/' + user.uid, { parentTeamIds: [teamId], parentPlayerKeys: [teamId + '::a'], parentOf: [{ teamId, playerId: 'a' }] });
+        const event = { ...published, practiceSessionId: 'staff' };
+        await make(sessions + '/staff', { eventId: event.id });
+        await make(sessions + '/staff/packetCompletions/' + uid('parent') + '__a', finishRow('parent','a'));
+        binding.sdkRead.mockImplementationOnce((q, actual) => actual(q)).mockRejectedValueOnce(Error('Offline'));
+        expect(await load(event)).toMatchObject({ unavailableChildIds: ['a'], completions: [] });
+        const input = { packetTitle: 'Practice work', blocks: [{ drillTitle: 'Touches', duration: 10 }] };
+        const saved = await service.saveStaffPracticePacket(event, user, input, [event]);
+        expect(saved.completions).toMatchObject([{ parentUserId: uid('parent') }]);
+        await service.saveStaffPracticeAttendance(event, user, {
+            rosterSize: 1, players: [{ playerId: 'a', displayName: 'a', status: 'present' }]
+        });
+        expect(await service.loadStaffPracticePacket(event, [event], user)).toMatchObject({
+            packetTitle: input.packetTitle, completions: [{ parentUserId: uid('parent') }]
+        });
+        expect((await store.doc(sessions + '/staff').get()).get('attendance.players')).toMatchObject([{ playerId: 'a', status: 'present' }]);
+        expect(await load(event)).toMatchObject({ completions: [], unavailableChildIds: [] });
+    });
+
+    it.each([false,true])('Schedule and persisted AI reviews agree on exact rows (forced REST: %s)', async native => {
+        const role = native ? 'second' : 'parent';
+        const user = { uid: uid(role), displayName: 'Fixture' };
+        await store.doc('users/' + user.uid).update({
+            parentOf: ['a','b'].map(playerId => ({ teamId, playerId })),
+            parentPlayerKeys: [teamId + '::a', teamId + '::b']
+        });
+        await login(role, native);
+        binding.forceRest = native;
+        binding.paths.length = binding.writes.length = binding.lists = 0;
+        const ai = await import('../../apps/app/src/lib/privateAiService');
+        const mcp = await import('../../apps/app/src/lib/mcpActionReviewService');
+        const { ScheduleGameHubSection } = await import('../../apps/app/src/pages/schedule/ScheduleGameHubSection');
+        const { createElement: h } = await import('react');
+        const { MemoryRouter } = await import('react-router-dom');
+        const { render, fireEvent, waitFor, cleanup } = await import('@testing-library/react/pure');
+        const row = childId => ({
+            teamId, teamName: 'Practice team', id: 'practice', eventKey: 'practice:' + childId, type: 'practice',
+            date: new Date(), location: 'Gym', isDbGame: true, isCancelled: false, assignments: [], childId, childName: childId,
+            practiceSessionId: sessionId, practiceHomePacketSummary: 'Drill', practiceHomePacket: { blocks }, isLinkedParentChild: true
+        });
+        const a = row('a'), b = row('b');
+        const events = [a,b,a,row('other'),{ ...row('c'), teamId: otherTeamId },{ ...row('c'), practiceSessionId: 'p3' }];
+        binding.schedule.mockResolvedValue({ events: [a,b] });
+        binding.detail.mockResolvedValue({ events });
+        const tree = event => h(MemoryRouter, null, h(ScheduleGameHubSection, { auth: { user }, event, childEvents: events }));
+        const args = { eventId: a.id, teamId, childId: 'b', sessionId: 'ignore', packetReview: 'ignore' };
+        const exact = child => completions + '/' + user.uid + '__' + child;
+        const before = await store.doc(exact('a')).get();
+        const peer = await store.doc(completions + '/' + uid(native ? 'parent' : 'second') + '__a').get();
+        expect((await store.doc(exact('b')).get()).exists).toBe(false);
+        ownedPaths.push(exact('b'));
+        const counts = (ids = ['a','b']) => {
+            expect(binding.paths.splice(0).sort()).toEqual(ids.map(id => [native ? 'rest' : 'sdk',exact(id)]));
+            expect(binding.lists).toBe(0);
+        };
+        const summary = () => ai.runPrivateAiTool(user, { name: 'get_practice_packet', args });
+        try {
+            const view = render(tree(b));
+            await view.findByText('Status unavailable', {}, { timeout: 8000 });
+            expect(view.getByText('a: Completed')).toBeTruthy();
+            counts();
+            fireEvent.click(view.getByText('Retry'));
+            await view.findByText('Status unavailable');
+            counts();
+            expect(await summary()).toMatchObject({ ok: true, data: { unavailableChildIds: ['b'], completions: [{ childId: 'a' }] } });
+            counts();
+            // No acknowledgement, no stored row: a read retry cannot replay the write.
+            binding.dispatch = async () => { throw Error('Offline'); };
+            fireEvent.click(view.getByRole('button', { name: 'Mark complete: b' }));
+            await view.findByText('Unable to mark the packet complete.');
+            expect(view.queryByText('Packet completed')).toBeNull();
+            counts(['b']);
+            fireEvent.click(view.getByText('Retry'));
+            await view.findByText('Status unavailable');
+            counts();
+            expect(binding.writes.splice(0)).toEqual([exact('b')]);
+            binding.dispatch = send => send();
+            const detail = deferred(), started = deferred();
+            binding.detail.mockImplementationOnce(() => { started.resolve(); return detail.promise; });
+            const stale = summary();
+            await Promise.race([started.promise, stale]);
+            await login(role, native);
+            detail.resolve({ events });
+            expect((await stale).ok).toBe(false);
+            expect(binding.paths).toEqual([]);
+            const review = { name: 'mark_practice_packet_complete', args };
+            const expired = 'That AI preview expired. Prepare the change again before confirming.';
+            for (const reason of ['removed','session','partial','retired','older','runtime']) {
+                const staged = await ai.runPrivateAiTool(user, review);
+                counts();
+                expect(staged.requiresConfirmation).toBe(true);
+                ai.resetPrivateAiModel();
+                const ref = store.doc('users/' + user.uid + '/privateAiPendingActions/' + staged.confirmationId);
+                if (reason === 'removed') binding.detail.mockResolvedValueOnce({ events: [a] });
+                if (reason === 'partial') binding.detail.mockResolvedValueOnce({ events, isPartial: true });
+                if (reason === 'session') binding.detail.mockResolvedValueOnce({ events: [{ ...b, practiceSessionId: 'other' }] });
+                if (reason === 'retired') await login(role, native);
+                if (reason === 'older') await ref.update({ args: { teamId, eventId: 'practice', childId: 'b' } });
+                const runtime = reason === 'runtime' ? await import('../../apps/app/src/lib/privateAiService?fresh') : ai;
+                expect(await runtime.executeConfirmedPrivateAiAction(user, staged.confirmationId)).toMatchObject({ ok: false, error: expired });
+                expect(binding.paths).toEqual([]);
+                expect(binding.writes).toEqual([]);
+                expect((await store.doc(exact('b')).get()).exists).toBe(false);
+            }
+            view.unmount();
+            const live = render(tree(b));
+            await live.findByText('Status unavailable');
+            counts();
+            for (const mode of ['alias','conversation','mcp']) {
+                const requestId = randomUUID();
+                if (mode === 'mcp') {
+                    await make('users/' + user.uid + '/privateAiPendingActions/mcp_' + requestId, {
+                        userId: user.uid, toolName: 'mcp_review_request', requestTool: 'mark_practice_packet_complete',
+                        requestDigest: requestId, reviewStatus: 'requested', expiresAt: new Date(Date.now() + 60000).toISOString(),
+                        teamId, payloadScope: 'user', args
+                    });
+                    await mcp.prepareMcpActionReview(user, requestId);
+                }
+                const staged = mode === 'mcp' ? null : await ai.runPrivateAiTool(user, {
+                    name: mode === 'alias' ? 'complete_practice_packet' : 'mark_practice_packet_complete', args
+                });
+                if (staged) expect(staged, staged.error).toMatchObject({ ok: true, requiresConfirmation: true });
+                counts();
+                ai.resetPrivateAiModel();
+                const pending = staged ? await ai.loadPrivateAiPendingAction(user, staged.confirmationId)
+                    : (await mcp.loadMcpActionReview(user, requestId)).pending;
+                expect(pending.args).toMatchObject({ teamId, eventId: 'practice', childId: 'b', sessionId });
+                expect(pending.args.packetReview).not.toBe('ignore');
+                const started = deferred(), release = deferred();
+                binding.dispatch = async send => {
+                    started.resolve();
+                    await release.promise;
+                    const value = await send();
+                    if (mode === 'conversation') throw Error('Acknowledgement lost');
+                    return value;
+                };
+                const execution = mode === 'mcp' ? mcp.confirmMcpActionReview(user, requestId, pending).then(r => r.result)
+                    : mode === 'alias' ? ai.executeConfirmedPrivateAiAction(user, pending.id)
+                        : ai.generatePrivateAiAnswer(user, 'confirm ' + pending.id, []).then(r => r.toolResults[0]);
+                try {
+                    await Promise.race([started.promise, execution]);
+                    if (mode === 'alias') {
+                        fireEvent.click(live.getByRole('button', { name: 'Mark complete: b' }));
+                        await live.findByText('Saving');
+                        expect(live.queryByText('Packet completed')).toBeNull();
+                        expect((await store.doc(exact('b')).get()).exists).toBe(false);
+                    }
+                } finally { release.resolve(); }
+                const result = await execution;
+                expect(result, result.error).toMatchObject({ ok: true, data: { child: { id: 'b' }, packet: {
+                    unavailableChildIds: [], completions: [{ childId: 'a' },{ childId: 'b' }]
+                } } });
+                counts(mode === 'conversation' ? ['a','b','b'] : undefined);
+                await waitFor(() => expect(live.getByText('Packet completed')).toBeTruthy());
+                if (mode === 'alias') await live.findByText('b marked complete.');
+                expect(binding.writes.splice(0)).toEqual([exact('b')]);
+                expect((await store.doc(exact('b')).get()).data()).toMatchObject({
+                    parentUserId: user.uid, childId: 'b', childName: 'b', parentName: 'Fixture', status: 'completed',
+                    completedAt: expect.any(Timestamp), updatedAt: expect.any(Timestamp)
+                });
+            }
+            live.unmount();
+            const reopened = render(tree(b));
+            await reopened.findByText('Packet completed');
+            counts();
+            expect((await summary()).data.completions).toMatchObject([{ childId: 'a' },{ childId: 'b' }]);
+            counts();
+            expect((await before.ref.get()).updateTime.isEqual(before.updateTime)).toBe(true);
+            expect((await peer.ref.get()).updateTime.isEqual(peer.updateTime)).toBe(true);
+        } finally {
+            cleanup();
+            binding.dispatch = send => send();
+            binding.forceRest = false;
+            for (const collection of ['privateAiPendingActions','privateAiActionAudit','privateAiConversations']) {
+                const docs = await store.collection('users/' + user.uid + '/' + collection).get();
+                for (const doc of docs.docs) if (!ownedPaths.includes(doc.ref.path)) ownedPaths.push(doc.ref.path);
+            }
+        }
+    }, 60000);
 
 });
