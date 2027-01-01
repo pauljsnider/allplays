@@ -338,15 +338,30 @@ export async function getTeam(teamId: string, options?: { includeInactive?: bool
     return await Promise.resolve(options === undefined ? legacyGetTeam(teamId) : legacyGetTeam(teamId, options));
 }
 
-export async function getDelegatedTeamContext(teamId: string, gameId?: string | null) {
+export function sameScoringApp(app: { name: string }) {
+    return app?.name === '[DEFAULT]' && app === db.app && app === legacyFirebaseFunctions.app;
+}
+
+export function readScoringSnapshot(path: string): Promise<TrackerSnapshot> {
+    return getDocFromServer(doc(db, path));
+}
+
+export async function getGameScoringPlayers(teamId: string, gameId: string): Promise<unknown> {
+    const call = legacyFirebaseHttpsCallable(legacyFirebaseFunctions, 'getGameScoringPlayers');
+    return (await call({ teamId, gameId }))?.data;
+}
+
+export async function getDelegatedTeamContext(teamId: string, gameId?: string | null, strict = false) {
     const callable = legacyFirebaseHttpsCallable(legacyFirebaseFunctions, 'getDelegatedTeamContext');
     const response = await callable({
         teamId,
         ...(gameId ? { gameId } : {})
     });
-    const item = (response as any)?.data?.item;
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-        throw new Error('Delegated team context response is invalid.');
+    const data = response?.data as Record<string, unknown> | undefined;
+    const item = data?.item;
+    if (!item || typeof item !== 'object' || Array.isArray(item) ||
+        (strict && (!data || typeof data !== 'object' || Array.isArray(data) || Reflect.ownKeys(data).length !== 1 || !Object.prototype.hasOwnProperty.call(data, 'item')))) {
+        throw Object.assign(new Error('Delegated team context response is invalid.'), { code: 'invalid-context' });
     }
     return item as Record<string, unknown>;
 }
