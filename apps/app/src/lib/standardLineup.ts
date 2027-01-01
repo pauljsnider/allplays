@@ -366,37 +366,33 @@ function containsWitnessedRows(previous: ReadonlyMap<string, ReplayRow>, current
   return true;
 }
 
-function witnessCandidates(
-  rows: ReadonlyMap<string, ReplayRow>,
-  previous: ReadonlyMap<string, ReplayRow> | undefined,
-  clockMs: number | undefined
-) {
-  // Keep outrunning rows for normal split delivery, but not when a later
-  // in-range row proves the batch regresses. Previously witnessed rows still
-  // constrain the order when they are missing from the current delivery.
+function witnessCandidates(rows: ReadonlyMap<string, ReplayRow>, previous: ReadonlyMap<string, ReplayRow> | undefined) {
   const ordered = [
     ...Array.from(rows, ([id, row]) => ({ id, row, witnessed: false })),
     ...Array.from(previous ?? [], ([id, row]) => ({ id, row, witnessed: true }))
-  ].sort((a, b) => compare(a.row.at, b.row.at) || compare(a.id, b.id));
-  let hasLaterInRange = false;
-  let nextWitnessed = Infinity;
+  ].sort((a, b) => compare(a.row.at, b.row.at) || compare(a.id, b.id) || Number(b.witnessed) - Number(a.witnessed));
+
+  // Already witnessed rows anchor server order even if absent in this delivery.
+  // A new row below that floor must not disqualify an earlier witness.
   const rejected = new Set<string>();
+  let floor = 0;
+  for (const { id, row, witnessed } of ordered) {
+    if (witnessed) floor = Math.max(floor, row.ms);
+    else if (row.ms < floor) rejected.add(id);
+  }
+
+  // Among new rows, an earlier overshoot cannot erase a later, lower transition.
+  // This applies whether the document clock is behind, caught up, or unusable.
+  // A monotonic event-first batch may still extend past the document clock.
+  let ceiling = Infinity;
   for (const { id, row, witnessed } of ordered.reverse()) {
-    if (witnessed) {
-      nextWitnessed = Math.min(nextWitnessed, row.ms);
-    } else if (row.ms > nextWitnessed || (clockMs !== undefined && row.ms > clockMs && hasLaterInRange)) {
-      rejected.add(id);
-    } else if (clockMs !== undefined && row.ms <= clockMs) {
-      hasLaterInRange = true;
+    if (witnessed) ceiling = Math.min(ceiling, row.ms);
+    else if (!rejected.has(id)) {
+      if (row.ms > ceiling) rejected.add(id);
+      else ceiling = row.ms;
     }
   }
-  let latestMs = 0;
-  const candidates = new Map<string, ReplayRow>();
-  for (const [id, row] of rows) {
-    if (rejected.has(id) || row.ms < latestMs) continue;
-    latestMs = row.ms;
-    candidates.set(id, row);
-  }
+  const candidates = new Map([...rows].filter(([id]) => !rejected.has(id)));
   return { candidates, rejected };
 }
 
@@ -634,7 +630,7 @@ export function readStandardLineup(input: StandardLineupInput): {
           (finite(data.gameClockMs) && data.gameClockMs > 0)
       )
   );
-  const { candidates, rejected } = witnessCandidates(shapedRows, priorRows, clock?.effectiveClockMs);
+  const { candidates, rejected } = witnessCandidates(shapedRows, priorRows);
   const retainCandidates = () => retainWitnessedRows(priorRows, candidates);
   const observations = [...(previous?.observations ?? [])];
   const agreed = previous?.agreed;
@@ -703,7 +699,7 @@ export function readStandardLineup(input: StandardLineupInput): {
   let latestPartition: string[] | undefined;
   for (const { id, at, ms, type, on, description, lineupRow } of replay) {
     if (on) latestPartition = on;
-    if (rejected.has(id) || !finite(ms) || ms < lastMs || (clock && ms > clock.effectiveClockMs)) {
+    if (rejected.has(id) || !finite(ms) || ms < lastMs || (lineupRow && !on) || (clock && ms > clock.effectiveClockMs)) {
       damaged = true;
       continue;
     }
@@ -721,15 +717,11 @@ export function readStandardLineup(input: StandardLineupInput): {
       pauses.set(ms, { at });
       trackLiveStartSnapshotPending = false;
     }
-    if (!lineupRow) continue;
+    if (!on) continue;
     // Classic republishes on reopen. Track Live republishes after Start, sampling
     // the running clock after saving the lineup; only the first lineup can be that snapshot.
     const broadcastSnapshot = description === 'Lineup set' || (trackLiveStartSnapshotPending && description === 'Lineup updated');
     trackLiveStartSnapshotPending = false;
-    if (!on) {
-      damaged = true;
-      continue;
-    }
     const last = lastOf(samples);
     if (last && last.ms !== ms && sameSet(last.on, on) && !broadcastSnapshot) damaged = true;
     replayRows.set(id, { at, ms, type, on, description });
