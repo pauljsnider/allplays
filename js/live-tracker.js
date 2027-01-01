@@ -4,11 +4,11 @@ import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from '.
 import { persistLiveAggregateSnapshot, persistLiveEpochWrites, resetLiveTrackerData } from './live-aggregate-persistence.js?v=6';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433254';
+import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433255';
 import { auth, db } from './firebase.js?v=4433200';
-import { getUrlParams, escapeHtml } from './utils.js?v=443429';
+import { getUrlParams, escapeHtml } from './utils.js?v=443430';
 import { createFinishSummaryDraft } from './track-finish-summary.js?v=1';
-import { checkAuth } from './auth.js?v=4433258';
+import { checkAuth } from './auth.js?v=4433259';
 import { writeBatch, doc, setDoc, addDoc, onSnapshot, serverTimestamp, runTransaction } from './firebase.js?v=4433200';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
@@ -21,7 +21,7 @@ import { resolveFinalScore } from './live-tracker-email.js?v=2';
 import { buildLiveResetEvent } from './live-tracker-reset.js?v=1';
 import { advanceLiveChatUnreadState } from './live-tracker-chat-unread.js?v=2';
 import { buildVideoTimestampMetadata, hasConfiguredLiveStream } from './live-stream-utils.js?v=3';
-import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=101';
+import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=102';
 import { getDefaultLivePeriod, getSportPeriodLabels } from './live-sport-config.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { buildOpponentStatsSnapshotFromEntries } from './live-tracker-finish.js?v=17';
@@ -32,8 +32,8 @@ import {
   writePersistedLiveTrackerPendingFinish,
   readPersistedLiveTrackerState,
   writePersistedLiveTrackerState
-} from './live-tracker-queue.js?v=2';
-import { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from './live-tracker-save-complete.js?v=17';
+} from './live-tracker-queue.js?v=3';
+import { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from './live-tracker-save-complete.js?v=18';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
 
 const arrivalBoot = window.trackerArrivalBoot;

@@ -18,7 +18,8 @@ import {
   type ScheduleOpponentStatsEntry,
   type ScheduleStatTrackerConfigOption
 } from '../lib/scheduleService';
-import { countStatEvents } from '../lib/adapters/legacyStatTrackingDb';
+import { STANDARD_BASEBALL_LIVE_ENABLED } from '../lib/launchFeatures';
+import { countStatEvents, eligibleStandardBaseballGame, observeStandardBaseballSituation } from '../lib/adapters/legacyStatTrackingDb';
 import { getLiveClockViewModel, type ParentScheduleEvent } from '../lib/scheduleLogic';
 import { createDefaultStatTrackingService, type TrackerLogEntry, type TrackerScoreState } from '../lib/statTrackingService';
 import {
@@ -373,6 +374,30 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
 
   const preview = STANDARD_LIVE_PLAYS_ENABLED && event?.livePlaysManagerHint === true &&
     !!config && isLivePlaysCandidate(event.livePlaysSportHint, config);
+
+  const [liveSituation, setLiveSituation] = useState<string | null>(null);
+  const liveReader = useRef<ReturnType<typeof observeStandardBaseballSituation> | null>(null);
+  useLayoutEffect(() => {
+    if (!STANDARD_BASEBALL_LIVE_ENABLED) return;
+    setLiveSituation(null);
+    if (preview || loading || partialDetail || accessDenied || !visitReady || !event || !config || !auth.user ||
+        !event.canUpdateScore || event.statTrackerConfigId !== config.id ||
+        !eligibleStandardBaseballGame(decodedEventId, event, config.baseType)) return;
+    const reader = observeStandardBaseballSituation({
+      uid: auth.user.uid, teamId: decodedTeamId, gameId: decodedEventId, configId: config.id, sport: event.sport
+    }, preview => {
+      if (preview.kind === 'refused') return setLiveSituation(null);
+      if (preview.kind === 'checking') return setLiveSituation('Checking live situation…');
+      if (preview.kind !== 'confirmed') return setLiveSituation('Live situation unavailable');
+      const { half, inning, balls, strikes, outs, bases } = preview.state;
+      const occupied = [bases.first, bases.second, bases.third].flatMap((on, index) => on ? [index + 1] : []);
+      const count = (n: number, label: string) => n + ' ' + label + (n === 1 ? '' : 's');
+      setLiveSituation(`${half === 'top' ? 'Top' : 'Bottom'} ${inning} · ${count(balls, 'ball')} · ${count(strikes, 'strike')} · ${count(outs, 'out')} · ${occupied.length ? 'Bases: ' + occupied.join(', ') : 'Bases empty'}`);
+    });
+    liveReader.current = reader;
+    return () => { liveReader.current = null; reader.stop(); };
+  }, [accessDenied, auth.user, config, decodedEventId, decodedTeamId, event, loading, partialDetail, preview, visitReady]);
+
   const showing = preview && live.showing;
   const evidence = showing && live.state?.kind === 'evidence' ? live.state.evidence : null;
   const [, tickLiveClock] = useReducer((tick: number) => tick + 1, 0);
@@ -608,6 +633,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
       rowId: player.id, label: visitRowLabel(player, index, side), text: `${cell.column.label} +1`
     } : null;
     const cellId = `${isOpponent ? 'opponent' : 'team'}:${cell.playerId}:${cell.column.key}`;
+    if (STANDARD_BASEBALL_LIVE_ENABLED) liveReader.current?.retire();
     tracker.busy = true;
     setSavingCellId(cellId);
     setStatus(null);
@@ -695,6 +721,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const undoLast = async () => {
     const tracker = trackerRef.current;
     if (!auth.user || !tracker || tracker.busy || (STANDARD_LIVE_PLAYS_ENABLED && (preview || tracker.preview || tracker.config !== config))) return;
+    if (STANDARD_BASEBALL_LIVE_ENABLED) liveReader.current?.retire();
     tracker.busy = true;
     setUndoing(true);
     setStatus(null);
@@ -854,6 +881,10 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                 </ol>
               ) : <p className="mt-2 text-sm text-gray-600">No plays this visit.</p>}
             </section>
+          ) : null}
+
+          {STANDARD_BASEBALL_LIVE_ENABLED && liveSituation !== null ? (
+            <p role="status" className="break-words rounded-xl bg-white p-3 text-sm text-gray-700">{liveSituation}</p>
           ) : null}
 
           {viewModel.columns.length && viewModel.rows.length ? (

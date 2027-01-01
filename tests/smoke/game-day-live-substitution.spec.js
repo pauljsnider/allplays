@@ -76,6 +76,7 @@ async function installModuleMocks(page) {
             return JSON.parse(JSON.stringify(value));
         }
 
+        export async function discoverPublicTeams() { return controls.call('search', [], { teams: [] }); }
         export async function getTeam() {
             return clone(loadStore().team);
         }
@@ -273,6 +274,7 @@ async function installModuleMocks(page) {
             return { path: segments.join('/') };
         }
 
+        export const collection = () => "teams", orderBy = () => ({}), limit = () => ({});
         export const collectionGroup = (_db, group) => group;
         export const where = (field, _op, value) => ({ field, value });
         export const query = (_group, constraint) => constraint;
@@ -1353,3 +1355,78 @@ test('Diamond handoff never grants Classic actions and clears on sign-out', asyn
     expect(await entryCalls(page,'write')).toEqual([]);
     expect((await getStore(page)).updateCalls).toEqual([]);
 });
+
+for (const mode of ['full', 'limited', 'failed', 'late']) {
+    test('real header search belongs to the ready Game Day entry: ' + mode, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width: mode === 'limited' ? 390 : 1280, height: 900 });
+        await page.route(/\/js\/utils\.js(?:\?.*)?$/, route => route.continue());
+        const search = /\/js\/global-search\.js(?:\?.*)?$/;
+        if (mode === 'late') {
+            await page.route(search, async route => {
+                const response = await route.fetch();
+                await route.fulfill({ response, body: 'await new Promise(resolve => window.releaseSearch = resolve);\n' + await response.text() });
+            });
+        }
+        const fixture = createScenario({ failStats: mode === 'failed' });
+        if (mode === 'limited') fixture.game.trackingEngine = 'diamond-v2';
+        await startRecovery(page, baseURL, fixture, {
+            holds: [['inventory', 'boot'], ['search', 'pendingSearch']], url: '/game-day.html?teamId=team-1&gameId=game-1'
+        });
+        const dialog = page.locator('[data-global-search-root]');
+        const input = dialog.locator('input');
+        const unavailable = async () => {
+            await page.keyboard.press('Control+k');
+            await expect(dialog).toHaveCount(0);
+            await expect(page.locator('body')).not.toHaveClass(/overflow-hidden/);
+            await expect(page.locator('#header-container button, #header-container a')).toHaveCount(0);
+        };
+        await expect.poll(() => entryCalls(page, 'inventory')).toHaveLength(1);
+        await expect(page.getByText('Loading Game Day…')).toBeVisible();
+        await unavailable();
+        await page.evaluate(() => window.gameDayTest.release('boot'));
+        if (mode === 'failed') {
+            const back = page.getByRole('link', { name: '← Back to Dashboard' });
+            await back.focus();
+            await unavailable();
+            await expect(back).toBeFocused();
+            return;
+        }
+        await expect(page.locator('#header-container header')).toBeVisible();
+        if (mode === 'late') {
+            await page.waitForFunction(() => !!window.releaseSearch);
+        } else {
+            await expect(page.locator('[data-global-search-icon]')).toHaveCount(1);
+            await page.keyboard.press('Control+k');
+            await expect(input).toBeFocused();
+            await input.fill('draft');
+            await expect.poll(() => entryCalls(page, 'search')).toHaveLength(1);
+            await page.evaluate(() => {
+                const c = window.gameDayTest;
+                c.emit('raw', 0, c.profile);
+                c.emit('profile', 0, { ...c.profile });
+            });
+            await expect(input).toBeFocused();
+            await expect(input).toHaveValue('draft');
+            if (mode === 'limited') await page.keyboard.press('Escape');
+        }
+        await page.evaluate(async mode => {
+            if (mode === 'limited') {
+                navigation.addEventListener('navigate', e => e.preventDefault());
+                const c = window.gameDayTest;
+                c.auth.currentUser = null;
+                c.emit('raw', 0, null);
+            } else {
+                window.dispatchEvent(new PageTransitionEvent('pagehide'));
+            }
+            if (mode !== 'late') {
+                window.gameDayTest.release('pendingSearch', mode === 'limited' ? 'late failure' : undefined);
+            } else {
+                window.releaseSearch();
+                await import(performance.getEntriesByType('resource').find(r => r.name.includes('/global-search.js')).name);
+            }
+        }, mode);
+        await unavailable();
+        await page.keyboard.press('Tab');
+        await expect(page.locator('[data-global-search-root] :focus, #header-container :focus')).toHaveCount(0);
+    });
+}

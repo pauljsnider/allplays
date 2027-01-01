@@ -53,3 +53,6 @@ export function applyRegistrationPaymentLaunchState<T extends Record<string, any
     onlinePaymentUnavailable: !offlinePaymentEnabled
   };
 }
+
+// Standard live situation is read-only and disabled in shipping builds.
+export const STANDARD_BASEBALL_LIVE_ENABLED = false;
