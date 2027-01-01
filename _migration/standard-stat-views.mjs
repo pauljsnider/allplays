@@ -1,6 +1,6 @@
 // Import-only simulator. d1-input is a protected, synthetic observation, not a
 // writer contract. No inferred membership, policy history or operational target.
-import { Firestore, FieldPath } from 'firebase-admin/firestore';
+import { Firestore, FieldPath, Timestamp } from 'firebase-admin/firestore';
 import { Timestamp as WebTimestamp } from 'firebase/firestore';
 import { hash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
@@ -51,6 +51,19 @@ function webEventTimes(row) {
     return event;
 }
 
+// Only certify reset evidence that both persisted-data readers interpret alike.
+function verifyResetScope(game, resetEpoch) {
+    const { liveResetEventId, liveResetAt } = game;
+    check(liveResetEventId == null || (typeof liveResetEventId === 'string' && liveResetEventId.trim() !== ''));
+    if (liveResetAt != null) {
+        check(typeof liveResetAt === 'number' || typeof liveResetAt === 'string' ||
+            liveResetAt instanceof Date || liveResetAt instanceof Timestamp || liveResetAt instanceof WebTimestamp);
+        // Validate an explicitly supplied timestamp even when the ID takes precedence.
+        check(getLiveStatsEpoch({ liveResetAt }) !== '');
+    }
+    check(resetEpoch === getLiveStatsEpoch(game) && resetEpoch === getLiveStatsEpoch(webEventTimes(game)));
+}
+
 // Compare the source as read, not a second projection of the candidate.
 function replayFields(row, live, game) {
     const event = live ? normalizeOverlayEvent(webEventTimes(row)) : row;
@@ -69,8 +82,8 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
     const game = rows[0].raw, scope = { teamId, gameId, instanceId, resetEpoch, complete: true };
     check(m.complete === true && [teamId, gameId, instanceId, generation].every(id) &&
         teamId === policy.teamId && gameId === policy.gameId && policy.status !== 'unavailable' &&
-        same(m.configVersion, policy.configVersion ?? null) && same(rows[0].version, policy.gameVersion) &&
-        resetEpoch === getLiveStatsEpoch(game));
+        same(m.configVersion, policy.configVersion ?? null) && same(rows[0].version, policy.gameVersion));
+    verifyResetScope(game, resetEpoch);
     for (const key of ['standardInstanceId', 'instanceId']) {
         if (Object.hasOwn(game, key)) check(game[key] === instanceId);
     }
