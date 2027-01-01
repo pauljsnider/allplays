@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const { test } = require('node:test');
 
 process.env.GCLOUD_PROJECT = 'demo-schedules'; // node --test gives each file its own process
@@ -11,12 +12,17 @@ const { onSchedule } = require('firebase-functions/v2/scheduler');
 // A release updates every scheduled job, and "every 24 hours" then starts to wait again.
 // With several releases a day the wait never ends: six jobs stopped on December 24, 2026 (#6068).
 // This asks the loaded functions, as a deploy does, so it doesn't matter how a schedule is written.
-const schedulesOf = (exported) => Object.entries(exported)
-  .filter(([, fn]) => fn?.__endpoint?.scheduleTrigger)
-  .map(([name, fn]) => {
-    const { schedule, timeZone } = fn.__endpoint.scheduleTrigger;
+// It uses the deploy's own list, which also finds jobs in groups: exports.group = { job } is deployed as group-job.
+// A schedule that is only known at deploy time is refused in tests/unit/functions-schedule-literals.test.js.
+const { extractStack } = require(path.resolve(require.resolve('firebase-functions/v1'), '../../runtime/loader.js'));
+const schedulesOf = (exported) => {
+  const endpoints = {};
+  extractStack(exported, endpoints, [], {});
+  return Object.entries(endpoints).filter(([, { scheduleTrigger }]) => scheduleTrigger).map(([name, { scheduleTrigger }]) => {
+    const { schedule, timeZone } = scheduleTrigger;
     return { name, schedule, timeZone: typeof timeZone === 'string' ? timeZone : null };
   });
+};
 const waitsForHours = ({ schedule }) => /^\s*every\s+(?:\d+\s+)?(?:hour|day)s?\b/i.test(schedule);
 const names = (jobs) => jobs.map(({ name }) => name).sort();
 
@@ -56,4 +62,22 @@ test('a new job that waits for hours is found however it is written, and nothing
   };
   assert.equal(schedulesOf(added).length, 9);
   assert.deepEqual(names(schedulesOf(added).filter(waitsForHours)), ['days', 'newer', 'newerOptions', 'options', 'plain', 'spaced']);
+});
+
+test('a job in a group is found as well, one or two levels deep', () => {
+  const run = async () => {};
+  const ways = (schedule) => ({
+    older: functions.pubsub.schedule(schedule).onRun(run),
+    newer: onSchedule(schedule, run),
+    options: onSchedule({ schedule }, run)
+  });
+  const grouped = (schedule) => ({ jobs: { ...ways(schedule), nightly: ways(schedule) } });
+  const found = ['jobs-newer', 'jobs-nightly-newer', 'jobs-nightly-older', 'jobs-nightly-options', 'jobs-older', 'jobs-options'];
+  for (const schedule of ['every 24 hours', 'every 2 hours', 'every 1 day']) {
+    assert.deepEqual(names(schedulesOf(grouped(schedule)).filter(waitsForHours)), found);
+  }
+  for (const schedule of ['every 15 minutes', '7 3 * * *']) {
+    assert.deepEqual(names(schedulesOf(grouped(schedule))), found);
+    assert.deepEqual(schedulesOf(grouped(schedule)).filter(waitsForHours), []);
+  }
 });
