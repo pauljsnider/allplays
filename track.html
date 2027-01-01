@@ -1485,6 +1485,7 @@ Write the match report now:`;
         document.getElementById('finalHomeScore').addEventListener('input', updateEmailPreview);
         document.getElementById('finalAwayScore').addEventListener('input', updateEmailPreview);
         document.getElementById('gameSummary').addEventListener('input', updateEmailPreview);
+        document.getElementById('update-report-summary').addEventListener('input', () => visit?.guard?.dismiss('ai'));
 
         // AI Summary button
         if (aiSummaryEnabled) {

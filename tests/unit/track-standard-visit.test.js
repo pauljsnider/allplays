@@ -131,6 +131,43 @@ function boot(overrides = {}) {
 }
 
 describe('Classic Standard visit', () => {
+    it.each(['success', 'failure'])('keeps report opt-out during AI verification (%s)', async outcome => {
+        const read = deferred();
+        const generateContent = vi.fn().mockResolvedValue({ response: { text: () => 'Generated recap' } });
+        const h = boot({ isAISummaryEnabled: () => true, getApp: () => ({}) });
+        h.stubs.loadAI.mockResolvedValue({
+            getAI: () => ({}), GoogleAIBackend: class {}, getGenerativeModel: () => ({ generateContent })
+        });
+        await flush();
+        h.$('finish-btn').click();
+        const notes = h.$('gameSummary');
+        const choice = h.$('update-report-summary');
+        notes.value = 'Typed recap';
+        notes.dispatchEvent(new h.window.Event('input', { bubbles: true }));
+        await flush();
+        expect(choice.checked).toBe(true);
+        expect(h.$('emailPreview').textContent).toContain('Typed recap');
+        h.stubs.finishRead = read.promise;
+        h.$('generateAISummary').click();
+        await flush();
+        expect(h.stubs.finishRead).toBeUndefined();
+        expect(h.$('player-stat-status').textContent).toBe('Checking stats…');
+
+        h.$('sendEmailCheckbox').click();
+        choice.click();
+        expect(choice.checked).toBe(false);
+        if (outcome === 'success') read.resolve(h.game);
+        else read.reject(Error('Synthetic read failure'));
+        await flush();
+        expect(generateContent).not.toHaveBeenCalled();
+        expect(h.stubs.loadAI).not.toHaveBeenCalled();
+        expect(notes.value).toBe('Typed recap');
+        expect(choice.checked).toBe(false);
+        expect(h.$('sendEmailCheckbox').checked).toBe(true);
+        expect(h.$('emailPreview').textContent).toContain('Typed recap');
+        expect(h.$('player-stat-status').textContent).toBe('');
+    });
+
     it('keeps the focused draft and running clock on repeated profile delivery', async () => {
         const h = boot();
         await flush();
