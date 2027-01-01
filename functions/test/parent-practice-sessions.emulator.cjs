@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
 const { initializeApp, deleteApp } = require('firebase-admin/app');
-const { getFirestore, Timestamp, FieldPath } = require('firebase-admin/firestore');
+const { getFirestore, Timestamp, FieldPath, FieldValue } = require('firebase-admin/firestore');
 const { HttpsError } = require('firebase-functions/v1/https');
 const { makePracticeData } = require('./parent-practice-fixtures.cjs');
 const { readPracticeTimePage } = require('../parent-practice-time-page.cjs');
@@ -777,6 +777,50 @@ async function verifyHouseholdRemovals({ t, db, teamId, createDoc, seedProfile, 
     }
   }
 }
+
+
+test('Classic uses versioned masked snapshot anchors and splits one persisted tick past 366 days', async () => {
+  await withPracticeFixture(async ({ db, teamId, seed, sessions }) => {
+    const start = Date.parse('2024-01-01') / 1000;
+    const rows = [
+      ['invalid', { date: 'invalid' }],
+      ['upper', { date: at(start + WIDTH, 2000) }],
+      ['edge', { date: at(start, 2000) }],
+      ['overflow', { date: at(start, 1000) }],
+      [' z ', { date: null }],
+      [' a ', { date: null }],
+      ['undated', {}]
+    ];
+    const collection = sessions(teamId);
+    await seed(teamId, rows);
+    const oracle = (await collection.orderBy('date', 'desc').get()).docs.map(doc => doc.id);
+    const read = (limit, cursor) => readPracticePage({
+      firestore: db, FirestoreTimestamp: Timestamp, documentId: FieldPath.documentId, HttpsError
+    }, { teamId, projection: 'classic-v1', limit, ...(cursor && { cursor }) }, 'stored-v1');
+    const first = await read(6);
+    assert.deepEqual(ids(first), ['invalid', 'upper', 'edge']);
+    const second = await read(2, roundTrip(first.nextCursor));
+    assert.deepEqual(ids(second), ['overflow', ' z ']);
+    const anchor = await collection.doc(' z ').get();
+    assert.deepEqual(second.nextCursor, { kind: 'classicStored', teamId, afterId: ' z ',
+      seconds: anchor.updateTime.seconds, nanoseconds: anchor.updateTime.nanoseconds });
+    for (let retry = 0; retry < 2; retry++) {
+      const last = await read(1, roundTrip(second.nextCursor));
+      assert.deepEqual([...ids(first), ...ids(second), ...ids(last)], oracle);
+      assert.equal(last.nextCursor, null);
+    }
+    await anchor.ref.update({ title: 'changed' });
+    await assert.rejects(read(1, second.nextCursor), { code: 'invalid-argument' });
+    const afterTitle = (await read(2, first.nextCursor)).nextCursor;
+    await anchor.ref.update({ date: FieldValue.delete() });
+    await assert.rejects(read(1, afterTitle), { code: 'invalid-argument' });
+    await collection.doc('edge').delete();
+    await assert.rejects(read(1, first.nextCursor), { code: 'invalid-argument' });
+    const fresh = await read(6);
+    assert.deepEqual(ids(fresh), ['invalid', 'upper']);
+    assert.deepEqual(ids(await read(6, fresh.nextCursor)), ['overflow', ' a ']);
+  });
+});
 
 // Last: the real index holds the default Firestore instance from this fixture.
 test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', t =>
