@@ -275,6 +275,46 @@ test('a remaining independent grant is sufficient until removed', async t => {
   assert.equal((await f.audit.get()).size, 0);
 });
 
+for (const [label, phase, transaction, legacy] of [
+  ['before reservation', 'before', 2, false],
+  ['after reservation', 'after', 2, false],
+  ['before first dispatch', 'before', 3, false],
+  ['before migration', 'before', 2, true],
+  ['after migration', 'after', 2, true],
+  ['before legacy retrieval', 'before', 3, true],
+  ['before payer repair', 'before', 4, true]
+]) {
+  test('same payer resumes overlapping checkout ' + label, async t => {
+    const f = await fixture(t, { legacy });
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.hooks[phase] = async n => {
+      if (n !== transaction) return;
+      entered.resolve();
+      await release.promise;
+    };
+    const first = f.pay();
+    const settled = first.catch(() => {});
+    try {
+      await Promise.race([entered.promise, first]);
+      const second = await f.pay();
+      const saved = await f.attempt.get();
+      release.resolve();
+      assert.deepEqual(await first, second);
+      assert.deepEqual(second, { checkoutUrl: f.session.url, sessionId: f.session.id });
+      assert.equal(f.calls.filter(call => call === 'create').length, legacy ? 0 : 1);
+      assert.equal(f.calls.filter(call => call === 'retrieve').length, legacy ? 2 : 1);
+      assert.ok(!f.calls.includes('expire'));
+      assert.equal((await f.audit.get()).size, legacy ? 0 : 1);
+      assert.ok((await f.attempt.get()).isEqual(saved));
+      assert.ok((await f.b.get()).isEqual(f.unchangedB));
+    } finally {
+      release.resolve();
+      await settled;
+    }
+  });
+}
+
 for (const firstCompletes of [false, true]) {
   test('overlapping checkouts converge, first completes: ' + firstCompletes, async t => {
     const f = await fixture(t);
