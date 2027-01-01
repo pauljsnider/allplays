@@ -36,6 +36,6 @@ describe('notification token sweep helpers', () => {
         expect(functionsSource).toContain("firestore.collectionGroup('notificationDevices')");
         expect(functionsSource).toContain(".where('updatedAt', '<', cutoff)");
         expect(functionsSource).toContain('exports.sweepStaleNotificationDeviceTokens = functions.pubsub');
-        expect(functionsSource).toContain(".schedule('every 24 hours')");
+        expect(functionsSource).toContain(".schedule('7 3 * * *')\n  .timeZone('America/Chicago')");
     });
 });
