@@ -196,6 +196,14 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             contentType: 'application/javascript',
             body: `
                 export const firebaseAuth = { app: { options: { projectId: 'test-project' } }, currentUser: null };
+                export function assertPacketSession(session) {
+                    if (session.uid !== ${JSON.stringify(viewerId)}) throw Error('Unexpected fixture account');
+                }
+                export function capturePacketSession(uid) {
+                    const session = { uid };
+                    assertPacketSession(session);
+                    return session;
+                }
                 export function describeAuthError(error) { return error?.message || 'Authentication failed.'; }
                 export async function getNativeAuthIdToken() { return null; }
                 export function getNativeAuthUserId() { return 'user-1'; }
