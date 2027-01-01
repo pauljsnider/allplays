@@ -1274,8 +1274,9 @@ function setupNavigationWarning() {
   });
 
   try {
-    // Mark the first entry before adding the guard: length includes Forward games.
-    history.replaceState({ trackingPage: true, trackerStart: history.length === 1 }, '', window.location.href);
+    // Reload retains the entry marker, but length also counts the guard in Forward history.
+    const trackerStart = history.state?.trackerStart === true || history.length === 1;
+    history.replaceState({ trackingPage: true, trackerStart }, '', window.location.href);
     history.pushState({ trackingPage: true }, '', window.location.href);
   } catch {
     // ignore

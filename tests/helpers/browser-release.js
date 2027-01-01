@@ -23,7 +23,7 @@ export const current = Object.freeze({
     'js/db.js': '4433248', 'js/auth.js': '4433252', 'js/utils.js': '443423',
     'js/admin.js': '443394', 'js/badge-controller.js': '19', 'js/certificates/studio.js': '443418',
     'js/live-game.js': '443420', 'js/live-game-overlay.js': '126', 'js/live-tracker.js': '443375',
-    'js/team-fees-admin.js': '443413', 'js/team-media.js': '44576', 'js/track-basketball.js': '443376',
+    'js/team-fees-admin.js': '443413', 'js/team-media.js': '44576', 'js/track-basketball.js': '443377',
     'js/tracking-items-admin.js': '443411', 'js/team-staff-permissions.js': '443396', 'js/team-admin-banner.js': '443399',
     'js/global-search.js': '443404', 'js/live-game-state.js': '96', 'js/track-finish.js': '10',
     'js/stat-leaderboards.js': '5', 'js/stat-config-presets.js': '5', 'js/team-stat-config-migration.js': '5',
