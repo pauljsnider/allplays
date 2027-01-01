@@ -876,6 +876,103 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
         }
     }, 60_000);
 
+    it('keeps the confirmed opponent until a marked Clear or replacement commits', async () => {
+        const id = 'opponent-edit';
+        const thirdId = prefix + '-opponent-edit-third';
+        const source = db.doc(team + '/games/' + id);
+        const mirror = db.doc(peer + '/games/' + id);
+        const newMirrors = db.collection('teams/' + thirdId + '/games')
+            .where('sharedScheduleOpponentGameId', '==', id);
+        const sharedScheduleId = prefix + '-' + id;
+        const original = { ...raw(), statTrackerConfigId: id, opponent: 'Original Rival',
+            opponentTeamId: peerId, opponentTeamName: 'Original Rival', sharedScheduleId,
+            sharedScheduleOpponentTeamId: peerId, sharedScheduleOpponentGameId: id };
+        await create(source.path, original);
+        await create(mirror.path, { ...raw(), opponentTeamId: teamId, sharedScheduleId,
+            sharedScheduleOpponentTeamId: teamId, sharedScheduleOpponentGameId: id });
+        await create(cfg + id, { name: 'Edit Basketball', baseType: 'Basketball', columns: ['PTS'] });
+        await create('teams/' + thirdId, { name: 'Replacement Rival', ownerId: uid('owner'), sport: 'Basketball' });
+        await db.doc(peer).update({ ownerId: uid('owner'), name: 'Original Rival' });
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        try {
+            const { page, close } = await browser.open({ credentials: { email: email('owner'), password } });
+            try {
+                await page.goto(browser.origin + '/live-tracker.html#' + new URLSearchParams({ teamId, gameId: id, fromHub: '1' }));
+                await browserExpect(page.locator('#tracker-workspace')).toBeVisible({ timeout: 35000 });
+                await page.locator('#opponents-tab').click();
+                const link = page.locator('#opp-team-linked');
+                const clear = page.locator('#opp-team-clear');
+                const status = page.locator('#opp-team-save-status');
+                const search = page.locator('#opp-team-search');
+                // Stub unrelated public discovery; owned team queries still use Firestore.
+                await page.route("**/listPublicTeams", route => route.fulfill({ json: { result: { teams: [] } } }));
+                const replace = async () => {
+                    await search.fill('');
+                    await search.fill('Replacement Rival');
+                    await page.locator('[data-opp-team="' + thirdId + '"]').click();
+                };
+                const unchanged = async () => {
+                    expect((await source.get()).data()).toEqual(original);
+                    expect((await mirror.get()).exists).toBe(true);
+                    expect((await newMirrors.get()).size).toBe(0);
+                    await browserExpect(link).toBeVisible();
+                    await browserExpect(link).toContainText('Original Rival');
+                };
+                await unchanged();
+                await page.evaluate(() => {
+                    window.fixtureRejectedTransactions = 0;
+                    window.trackerFixtureTransaction = async run => {
+                        try { return await run(); }
+                        catch (error) { window.fixtureRejectedTransactions++; throw error; }
+                    };
+                });
+                await page.context().setOffline(true);
+                try {
+                    await clear.click();
+                    await page.waitForFunction(() => window.fixtureRejectedTransactions > 0, null, { timeout: 30000 });
+                } finally {
+                    await page.context().setOffline(false);
+                }
+                await unchanged();
+                await browserExpect(status).toHaveText(/could not clear/i);
+                await browserExpect(clear).toBeEnabled();
+
+                await db.doc(peer).update({ ownerId: uid('unrelated-coach') });
+                await clear.click();
+                await browserExpect(status).toHaveText(/could not clear/i);
+                await unchanged();
+                await replace();
+                await browserExpect(status).toHaveText(/could not link/i);
+                await unchanged();
+
+                // A new selection supersedes the failed Clear; reconnect never
+                // replays that older edit. Both linked schedules must agree.
+                await db.doc(peer).update({ ownerId: uid('owner') });
+                await replace();
+                await browserExpect(link).toContainText('Replacement Rival', { timeout: 15000 });
+                await browserExpect(status).toBeEmpty();
+                const saved = (await source.get()).data();
+                expect(saved.opponentTeamId).toBe(thirdId);
+                expect((await mirror.get()).exists).toBe(false);
+                const counterpart = (await newMirrors.get()).docs;
+                expect(counterpart.map(row => row.id)).toEqual([saved.sharedScheduleOpponentGameId]);
+                expect(counterpart[0].data().opponentTeamId).toBe(teamId);
+                await clear.click();
+                await browserExpect(link).toBeHidden();
+                expect((await source.get()).data().opponentTeamId).toBeNull();
+                expect((await newMirrors.get()).size).toBe(0);
+            } finally {
+                await close();
+            }
+        } finally {
+            await browser.close();
+            for (const row of (await newMirrors.get()).docs) madeDocs.add(row.ref.path);
+            await db.doc(peer).update({ ownerId: uid('unrelated-coach'), name: requireFunctions('firebase-admin/firestore').FieldValue.delete() });
+        }
+    }, 90_000);
+
     it('rechecks the source when scoped mirror writes overlap or an opponent is cleared', async () => {
         await signIn('owner');
         const id = 'mirror-overlap';
