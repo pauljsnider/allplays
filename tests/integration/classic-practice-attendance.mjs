@@ -419,23 +419,55 @@ try {
         console.log('Delayed', action, titles(final), final.homePacketContent.mapValue.fields.blocks.arrayValue.values[0].mapValue.fields.drillTitle);
         await delayed.close();
     }
-    const firstChat = await context.newPage();
-    await firstChat.goto(origin + '/drills.html#teamId=' + team.slice(6));
-    await expect.poll(() => firstChat.evaluate(() => Boolean(window.fixture?.state.attendance))).toBe(true);
-    await firstChat.evaluate(async () => {
-        const { state, persistAiTurn } = window.fixture;
-        if (state.sessionId) throw new Error('Expected a new standalone practice');
-        state.gameIntelligence = { title: 'First chat analysis' };
-        state.lastPracticeSeed = { sessionId: 'previous', date: null, duration: 45, notes: [] };
-        await persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
-    });
-    const firstChatTarget = team + '/practiceSessions/' + await expectSessionId(firstChat);
-    own.push(root + '/' + firstChatTarget);
-    const firstChatFields = await read(firstChatTarget);
-    assert.deepEqual(firstChatFields.aiContext.mapValue.fields.gameIntelligence, map({ title: str('First chat analysis') }));
-    assert.deepEqual(firstChatFields.aiContext.mapValue.fields.lastPractice.mapValue.fields.sessionId, str('previous'));
-    assert.equal(firstChatFields.aiChatHistory.arrayValue.values.length, 2);
-    await firstChat.close();
+    for (const action of ['chat', 'draft', 'practice', 'packet']) {
+        const page = await context.newPage();
+        await page.goto(origin + '/drills.html#teamId=' + team.slice(6));
+        await expect.poll(() => page.evaluate(() => Boolean(window.fixture?.state.attendance))).toBe(true);
+        await expect.poll(() => page.evaluate(() => Boolean(
+            window.fixture.state.contextRailEvidence && window.fixture.state.lastPracticeSeed
+        ))).toBe(true);
+        const save = action => page.evaluate(async action => {
+            if (action === 'chat') await window.fixture.persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
+            if (action === 'draft') await window.saveSession();
+            if (action === 'practice') window.setMode('practice');
+            if (action === 'packet') {
+                await window.generateHomePacket();
+                await window.saveHomePacket();
+            }
+        }, action);
+        await page.evaluate(() => {
+            const { state } = window.fixture;
+            if (state.sessionId) throw new Error('Expected a new standalone practice');
+            state.canvasBlocks = [{ drillTitle: 'Standalone drill', duration: 5 }];
+            state.gameIntelligence = { title: 'Loaded analysis' };
+            state.lastPracticeSeed = { sessionId: 'previous', date: null, duration: 45, notes: [] };
+        });
+        await save(action);
+        const target = team + '/practiceSessions/' + await expectSessionId(page);
+        own.push(root + '/' + target);
+        if (action === 'practice') await expect.poll(async () => (await read(target)).status).toEqual(str('active'));
+        const first = await read(target);
+        assert.deepEqual(first.aiContext, map({
+            gameIntelligence: map({ title: str('Loaded analysis') }),
+            lastPractice: map({
+                sessionId: str('previous'), date: { nullValue: null }, duration: int(45),
+                notes: { arrayValue: {} }
+            })
+        }), action + ' should save loaded context on creation');
+        await page.evaluate(() => {
+            window.fixture.state.gameIntelligence = { title: 'Stale analysis' };
+            window.fixture.state.lastPracticeSeed = { sessionId: 'stale', date: null, duration: 10, notes: [] };
+        });
+        if (action === 'practice') await page.evaluate(() => window.completePractice());
+        else if (action !== 'chat') await save(action);
+        await save('chat');
+        const afterChat = await read(target);
+        assert.deepEqual(afterChat.aiContext, first.aiContext, action + ' should leave stored context intact');
+        assert.equal(afterChat.aiChatHistory.arrayValue.values.length, action === 'chat' ? 4 : 2);
+        assert.equal(await page.evaluate(() => window.createCalls), 1);
+        console.log('Creation context preserved:', action);
+        await page.close();
+    }
 
     const originalDate = { timestampValue: '2026-02-04T00:00:00Z' };
     const movedDate = { timestampValue: '2026-02-09T00:00:00Z' };

@@ -3323,9 +3323,17 @@ ${text}
         }
 
         async function createClassicSession(seed) {
+            // The Classic event upsert strips this seed when it finds an existing session.
+            const aiContext = {};
+            if (state.lastPracticeSeed) {
+                const { sessionId, date, duration, notes } = state.lastPracticeSeed;
+                aiContext.lastPractice = { sessionId, date: date || null, duration, notes: notes || [] };
+            }
+            if (state.gameIntelligence) aiContext.gameIntelligence = state.gameIntelligence;
+            const creationData = Object.keys(aiContext).length ? { ...seed, aiContext } : seed;
             state.sessionId = state.eventId
-                ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, seed, { classic: true })
-                : await createPracticeSession(state.teamId, seed);
+                ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, creationData, { classic: true })
+                : await createPracticeSession(state.teamId, creationData);
             void refreshAttendance();
         }
 
@@ -4397,13 +4405,6 @@ ${userPrompt}
                     sourcePage: state.sourcePage || 'drills',
                     status: 'draft'
                 };
-                if (state.lastPracticeSeed) {
-                    const { sessionId, date, duration, notes } = state.lastPracticeSeed;
-                    seed.aiContext = { lastPractice: { sessionId, date: date || null, duration, notes: notes || [] } };
-                }
-                if (state.gameIntelligence) {
-                    (seed.aiContext ??= {}).gameIntelligence = state.gameIntelligence;
-                }
                 await createClassicSession(seed);
             }
             await updatePracticeSession(state.teamId, state.sessionId, {
