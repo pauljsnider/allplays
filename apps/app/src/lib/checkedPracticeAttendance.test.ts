@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { instant } from './adapters/checkedPracticeWire';
+import { decision, type Attempt, type Observation } from './checkedPracticeSave';
 import { occurrenceMatches } from './checkedPracticeAttendance';
 vi.mock('@legacy/firebase-images.js?v=18', () => ({ imageStorage: {}, ensureImageAuth: vi.fn(), requireImageAuth: vi.fn() }));
 
@@ -31,4 +33,45 @@ it('uses the UTC-day buckets of the display reader across the spring clock chang
   } finally {
     vi.useRealTimers();
   }
+});
+
+const tick = (fraction: string) => instant('2024-01-01T00:00:00' + fraction + 'Z');
+const v = tick(''), a = tick('.000000001'), after = tick('.000000002');
+const attempt: Attempt = { target: { project: 'demo', teamId: 't', eventId: 'e', sessionId: 's' },
+  keys: ['e', 's'], baseline: 'baseline', intent: 'intent', membership: 'members', link: 'link', version: v,
+  settlement: { kind: 'unknown' } };
+const found: Observation = { time: after, version: v, raw: 'baseline', link: 'link', membership: 'members' };
+
+it('normalizes bare seconds but distinguishes nanosecond-separated preconditions', () => {
+  expect(v).toBe(tick('.000'));
+  expect(v < a && a < after).toBe(true);
+  expect(() => tick('.0000000001')).toThrow();
+});
+
+it.each([
+  ['still executable with selection drift', { link: 'different' }, 'unresolved'],
+  ['still executable with membership drift', { membership: 'different' }, 'unresolved'],
+  ['contradictory at the dispatch version', { raw: 'intent' }, 'unresolved'],
+  ['packet-only update', { version: after }, 'unresolved'],
+  ['matching advanced version', { version: after, raw: 'intent' }, 'saved'],
+  ['newer independent edit', { version: after, raw: 'other' }, 'conflict'],
+  ['matching advanced version with link drift', { version: a, raw: 'intent', link: 'different' }, 'conflict'],
+  ['missing at the dispatch time', { version: undefined, time: v }, 'unresolved'],
+  ['timed exact missing after dispatch', { version: undefined }, 'conflict']
+] satisfies [string, Partial<Observation>, string][])('reconciles %s', (_label, changes, status) => {
+  const observation = { ...found, ...changes };
+  expect(decision(attempt, observation, observation)).toBe(status);
+});
+
+it('requires both read times and never attributes a matching edit to a rejected write', () => {
+  const ack: Attempt = { ...attempt, settlement: { kind: 'acknowledged', version: a } };
+  const rejected: Attempt = { ...attempt, settlement: { kind: 'rejected' } };
+  const matching = { ...found, version: a, raw: 'intent' };
+  expect(decision(ack, { ...matching, time: v }, matching)).toBe('unresolved');
+  expect(decision(ack, found, found)).toBe('unresolved');
+  expect(decision(ack, { ...found, version: a }, { ...found, version: a })).toBe('unresolved');
+  expect(decision(ack, { ...found, version: after }, { ...found, version: after })).toBe('conflict');
+  expect(decision(ack, matching, matching)).toBe('saved');
+  expect(decision(rejected, matching, matching)).toBe('conflict');
+  expect(decision(rejected, found, found)).toBe('retryable');
 });

@@ -86,6 +86,9 @@ function extractReportHarness({ getGame, document, getUrlParams, subscribeGame =
         const clearManagerGameReportOnAuthChange = () => {};
         const getTeam = async () => ({ name: 'Managed', sport: 'Basketball' });
         const getPlayers = async () => [];
+        const auth = { get currentUser() { return currentUser; } };
+        const onAuthStateChanged = () => () => {};
+        const isFreshReportSnapshot = snapshot => snapshot?.metadata?.fromCache === false && snapshot.metadata.hasPendingWrites === false;
         const getUserProfile = async () => null;
         const getTeamAccessInfo = () => ({ hasAccess: false });
         const getDelegatedTeamContext = async () => null;
@@ -98,12 +101,12 @@ function extractReportHarness({ getGame, document, getUrlParams, subscribeGame =
         const showToast = () => {};
         let currentUser = null, gameLoadGeneration = 0, gameLoaded = false;
         let gameLoadPromise = null, gameLoadedForAuthenticatedUser = false;
-        let canManageStatSheet, canEditSummary, canEditStats, canViewDiamondPrivateStats,
+        let canManageStatSheet, canEditSummary, canReadClassicTeamStats, canViewDiamondPrivateStats,
             canManageReplayVideo, canRemoveReplayVideoOutsideFinal;
         ${block('let stopReportObservation', 'let summaryExpanded')}
         ${block('function isCurrentGameLoad(', 'function renewAuthBoundActionLifecycle(')}
         ${block('function resolveGameReportScoreView(', 'function formatMMSS(')}
-        ${block('async function loadGame(', '// Render Summary', start)}
+        ${block('function hasClassicTeamManagerGrant(', '// Render Summary')}
                 const freshPeriodEvents = true;
                 const freshPeriodConfig = { id: 'basketball', columns: ['PTS'] };
                 const publicStatus = 'unavailable';
@@ -319,7 +322,7 @@ describe('scoreboard widget embed', () => {
             await reportHarness.loadGame();
             expect(getGame).toHaveBeenCalledWith(teamId, id, {
                 exactPublicDiamondReport: true, preferPublicProjection: game !== raw,
-                reportFreshness: true, exactReportScores: true, allowCachedReport: true, onReportEvidence: expect.any(Function),
+                reportFreshness: true, exactReportScores: true, allowCachedReport: true, onReportEvidence: expect.any(Function), onCanonicalRead: expect.any(Function),
                 reportIsCurrent: expect.any(Function)
             });
             assertReportLabel(report.window.document, expected);

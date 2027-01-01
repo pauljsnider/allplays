@@ -58,6 +58,7 @@
                 "beta/sub-tracker-prototype.html",
                 "beta/track-basketball-mobile-mock.html",
                 "beta/track-basketball-mock.html",
+                "js/analytics-frame.html",
                 "mockups/game-day-command-center.html",
                 "mockups/practice-command-center.html",
                 "test-family-sharing.html",
@@ -85,6 +86,7 @@
                 "tests/unit/admin-bootstrap.test.js",
                 "tests/unit/admin-dashboard-stats.test.js",
                 "tests/unit/admin-status-page.test.js",
+                "tests/unit/analytics.test.js",
                 "functions/test/admin-user-search-index.test.cjs",
                 "tests/unit/app-capability-page.test.jsx",
                 "tests/unit/app-help-article.test.jsx",
@@ -99,6 +101,7 @@
                 "tests/unit/edit-config-schema-workflow.test.js"
             ],
             "workflowTests": [
+                "tests/smoke/analytics-foundation.spec.js",
                 "tests/smoke/changelog.spec.js",
                 "tests/smoke/edit-config-platform-admin.spec.js",
                 "tests/smoke/footer-support-links.spec.js",

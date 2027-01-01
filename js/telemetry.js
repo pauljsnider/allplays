@@ -22,6 +22,8 @@ const SCROLL_MILESTONES = [25, 50, 75, 90, 100];
 const GLOBAL_KEY = '__allplaysTelemetry';
 const SESSION_KEY = 'allplays.telemetry.session';
 const OPT_OUT_KEY = 'allplays.telemetry.optOut';
+const STORAGE_TEST_KEY = '__allplays_storage_test__';
+const ANALYTICS_REVISION_KEY = 'allplays.analytics.revision';
 const ERROR_DEDUPE_WINDOW_MS = 60 * 1000;
 const LOW_VALUE_DEDUPE_WINDOW_MS = 5 * 1000;
 
@@ -40,6 +42,7 @@ let hasSentPageLeave = false;
 let historyTrackingInitialized = false;
 let globalListenersInitialized = false;
 let localStorageAvailable = null;
+let analyticsEvidence;
 let sessionStorageAvailable = null;
 let sessionCache = null;
 let lastSessionStorageWrite = 0;
@@ -52,15 +55,17 @@ function canUseStorage(storage, kind) {
 
     let available = false;
     try {
-        const key = '__allplays_storage_test__';
-        storage.setItem(key, '1');
-        storage.removeItem(key);
+        storage.setItem(STORAGE_TEST_KEY, '1');
+        storage.removeItem(STORAGE_TEST_KEY);
         available = true;
     } catch (error) {
         available = false;
     }
 
-    if (kind === 'local') localStorageAvailable = available;
+    if (kind === 'local') {
+        localStorageAvailable = available;
+        if (!available && analyticsEvidence) stopAnalytics(analyticsEvidence);
+    }
     if (kind === 'session') sessionStorageAvailable = available;
     return available;
 }
@@ -80,6 +85,7 @@ function getLocalStorageValue(key) {
 function setLocalStorageValue(key, value) {
     if (!canUseStorage(window.localStorage, 'local')) return;
     window.localStorage.setItem(key, value);
+    if (key === OPT_OUT_KEY && value === '0' && analyticsEvidence) analyticsEvidence.sawOptIn = true;
 }
 
 function getSessionStorageValue(key) {
@@ -668,11 +674,59 @@ function setupGlobalListeners() {
     });
 }
 
-function exposeApi() {
+function stopAnalytics(evidence) {
+    evidence.stopped = true;
+    try { window.dispatchEvent(new Event('allplays:analytics-stop')); } catch { /* first-party is independent */ }
+}
+
+function watchAnalyticsPreference(evidence) {
+    try {
+        const storage = window.localStorage;
+        evidence.revision = storage.getItem(ANALYTICS_REVISION_KEY);
+        const allowed = (value) => value === null || value === '0';
+        const value = storage.getItem(OPT_OUT_KEY);
+        evidence.sawOptIn = value === '0';
+        if (!allowed(value)) evidence.stopped = true;
+        window.addEventListener('storage', (event) => {
+            if (event.storageArea !== storage) return;
+            if (event.key === null || event.key === ANALYTICS_REVISION_KEY ||
+                (event.key === OPT_OUT_KEY && (event.newValue !== '0' || !allowed(event.oldValue)))) {
+                stopAnalytics(evidence);
+            } else if (event.key === OPT_OUT_KEY) {
+                evidence.sawOptIn = true;
+            }
+        });
+    } catch {
+        evidence.stopped = true;
+    }
+}
+
+function writeAnalyticsRevision(storage) {
+    const revision = window.crypto.randomUUID();
+    const growth = revision.length - (storage.getItem(ANALYTICS_REVISION_KEY)?.length ?? -ANALYTICS_REVISION_KEY.length);
+    if (growth > 0) {
+        const preferenceRoom = 1 - (storage.getItem(OPT_OUT_KEY)?.length ?? -OPT_OUT_KEY.length);
+        // Leave room for the preference and the next document's uncached probe.
+        const probeRoom = 1 - (storage.getItem(STORAGE_TEST_KEY)?.length ?? -STORAGE_TEST_KEY.length);
+        const required = growth + Math.max(0, preferenceRoom) + Math.max(0, probeRoom);
+        const reserve = 'allplays.analytics.reserve';
+        if (storage.getItem(reserve) !== null) return null;
+        storage.setItem(reserve, '0'.repeat(Math.max(0, required - reserve.length)));
+        storage.removeItem(reserve);
+    }
+    storage.setItem(ANALYTICS_REVISION_KEY, revision);
+    return revision;
+}
+
+function exposeApi(evidence) {
     window.AllPlaysTelemetry = {
         capture: captureTelemetryEvent,
         flush,
         optOut() {
+            stopAnalytics(evidence);
+            try {
+                writeAnalyticsRevision(window.localStorage);
+            } catch { /* preference revision is best effort */ }
             setLocalStorageValue(OPT_OUT_KEY, '1');
             enabled = false;
             queue = [];
@@ -688,25 +742,33 @@ function exposeApi() {
         getSessionId,
         getVisitorId
     };
+    evidence.api = window.AllPlaysTelemetry;
+    evidence.optOut = evidence.api.optOut;
 }
 
 function startTelemetry() {
     if (window[GLOBAL_KEY]?.started) return;
 
-    window[GLOBAL_KEY] = { started: true };
+    const analytics = analyticsEvidence = { stopped: false, ready: false, sawOptIn: false, revision: null, writeRevision: writeAnalyticsRevision };
+    window[GLOBAL_KEY] = { started: true, analytics };
+    watchAnalyticsPreference(analytics);
     endpoint = resolveEndpoint();
     enabled = isTelemetryEnabled();
-    exposeApi();
+    exposeApi(analytics);
 
     if (!enabled || !endpoint) return;
 
     setupHistoryTracking();
     setupGlobalListeners();
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', capturePageView, { once: true });
-    } else {
+    const captureInitialView = () => {
         capturePageView();
+        analytics.ready = true;
+    };
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', captureInitialView, { once: true });
+    } else {
+        captureInitialView();
     }
 
     window.addEventListener('load', () => {

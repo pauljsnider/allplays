@@ -27,40 +27,38 @@ async function withPracticeFixture(run) {
     const batch = db.batch();
     for (const [key, fields] of entries) {
       const ref = sessions(id).doc(key);
-      owned.add(ref);
-      batch.set(ref, fields);
+      batch.create(ref, fields);
     }
     await batch.commit();
+    for (const [key] of entries) owned.add(sessions(id).doc(key));
   };
-  const created = [];
   const create = async entries => {
     const batch = db.batch();
     for (const [ref, fields] of entries) batch.create(ref, fields);
     await batch.commit();
-    for (const [ref] of entries) {
-      owned.add(ref);
-      created.push(ref);
-    }
+    for (const [ref] of entries) owned.add(ref);
   };
-  const seedProfile = async (uid, data) => {
-    const ref = db.doc('users/' + uid);
-    owned.add(ref);
-    await ref.set(data);
+  const createDoc = async (path, data) => {
+    const ref = db.doc(path);
+    await create([[ref, data]]);
     return ref;
   };
+  const seedProfile = (uid, data) => createDoc('users/' + uid, data);
   const read = input => readPracticeTimePage({
     firestore: db, FirestoreTimestamp: Timestamp, documentId: FieldPath.documentId, HttpsError
   }, { teamId, ...input });
   try {
-    return await run({ db, teamId, sessions, seed, seedProfile, create, read, mixed: (input, firestore = db) =>
+    return await run({ db, teamId, sessions, seed, seedProfile, create, createDoc, read, mixed: (input, firestore = db) =>
       readPracticePage({ firestore, FirestoreTimestamp: Timestamp, documentId: FieldPath.documentId, HttpsError },
         { teamId, ...input }) });
   } finally {
     try {
       const cleanup = db.batch();
       for (const ref of owned) cleanup.delete(ref);
-      if (owned.size) await cleanup.commit();
-      if (created.length) assert((await db.getAll(...created)).every(doc => !doc.exists));
+      if (owned.size) {
+        await cleanup.commit();
+        assert((await db.getAll(...owned)).every(doc => !doc.exists), 'owned fixtures were not removed');
+      }
     } finally {
       try { await db.terminate(); } finally { await deleteApp(app); }
     }
@@ -549,8 +547,8 @@ async function verifyStoredOrder({ db, teamId, sessions, create, run, first, pro
 }
 
 // Last: the real index holds the default Firestore instance from this fixture.
-test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', () =>
-  withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile, create }) => {
+test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', t =>
+  withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile, create, createDoc }) => {
     const { listParentPracticeSessions } = require('../index.js');
     const other = teamId + '-other';
     const context = (uid, provider = 'password') =>
@@ -558,13 +556,21 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     const [first, second, unrelated, inconsistent] = Array.from({ length: 4 }, () => randomUUID());
     const link = { teamId, playerId: 'player-a' };
     const profile = { parentTeamIds: [teamId], parentOf: [link] };
-    const profiles = await Promise.all([
-      seedProfile(first, profile),
-      seedProfile(second, { role: 'coach', parentTeamIds: [teamId, other],
-        parentOf: [{ teamId, playerId: 'player-b' }, { teamId: other, playerId: 'player-c' }] }),
-      seedProfile(unrelated, { parentTeamIds: [other], parentOf: [{ teamId: other, playerId: 'player-d' }] }),
-      seedProfile(inconsistent, { ...profile, parentOf: [{ teamId, childId: 'player-e' }] })
-    ]);
+    const legacyPlayer = { teamId, childId: 'player-b' };
+    const extras = Array.from({ length: 10 }, (_, i) => ({ teamId, childId: 'stale-' + i }));
+    const legacy = { role: 'coach', parentTeamIds: [teamId, other],
+      parentOf: [...extras, legacyPlayer, legacyPlayer, { teamId: other, playerId: 'player-c' }],
+      parentPlayerKeys: [...extras, legacyPlayer].map(link => teamId + '::' + link.childId) };
+    const team = await createDoc('teams/' + teamId, { isPublic: false });
+    const player = await createDoc(team.path + '/players/player-b', { active: true });
+    const privateProfile = await createDoc(player.path + '/private/profile',
+      { parents: [{ uid: second, status: 'accepted' }] });
+    const profiles = [
+      await seedProfile(first, profile),
+      await seedProfile(second, legacy),
+      await seedProfile(unrelated, { parentTeamIds: [other], parentOf: [{ teamId: other, playerId: 'player-d' }] }),
+      await seedProfile(inconsistent, { ...profile, parentOf: [{ teamId, childId: 'player-e' }] })
+    ];
     const base = makePracticeData();
     const onePresent = { rosterSize: '09 seats', players: [{ status: 'present', note: '   ' }] };
     const rows = [
@@ -580,7 +586,7 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     ];
     await seed(teamId, rows);
     await seed(other, [['a', { eventId: 'duplicate', title: 'Other team' }]]);
-    const refs = [...profiles, ...rows.map(([id]) => sessions(teamId).doc(id)), sessions(other).doc('a')];
+    const refs = [team, player, privateProfile, ...profiles, ...rows.map(([id]) => sessions(teamId).doc(id)), sessions(other).doc('a')];
     const state = async () => (await db.getAll(...refs)).map(doc => [doc.data(), doc.updateTime]);
     const before = await state();
     const run = (input, uid = first) => listParentPracticeSessions.run(input, context(uid));
@@ -615,6 +621,22 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     } while (cursor !== null);
     assert.deepEqual(items, [draft, text, cancelled, millis]);
     assert(pages.some(page => !page.items.length && page.nextCursor !== null));
+    const ordered = { ...req, order: 'stored-v1' };
+    const orderedFirst = await run(ordered);
+    assert(orderedFirst.nextCursor);
+    const orderedResume = { ...ordered, cursor: roundTrip(orderedFirst.nextCursor) };
+    const orderedItems = [];
+    cursor = undefined;
+    let orderedPages = 0;
+    do {
+      const input = { ...ordered, ...(cursor && { cursor }) };
+      const page = await run(input);
+      assert.deepEqual(await run(input, second), page);
+      orderedItems.push(...page.items);
+      cursor = roundTrip(page.nextCursor);
+      assert(++orderedPages < 15);
+    } while (cursor !== null);
+    assert.deepEqual(orderedItems.map(item => item.id).sort(), items.map(item => item.id).sort());
     const startDate = '2024-02-29T23:30:00.000Z';
     const bounded = { ...req, startDate, endDate: startDate };
     assert.deepEqual((await run(bounded)).items, [draft]);
@@ -632,6 +654,114 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
       for (const uid of [unrelated, inconsistent]) await assert.rejects(run(input, uid), { code: 'permission-denied' });
     }
     assert.deepEqual(await state(), before);
+    await profiles[1].update({ parentOf: [...legacy.parentOf].reverse() });
+    assert.deepEqual(await run(req, second), pages[0]);
+    // Keep in sync with the indexed legacy proof table in docs/codebase/ARCHITECTURE.md.
+    const matching = { userId: second };
+    const unrelatedContact = { userId: unrelated, status: 'active' };
+    const fields = ['userId', 'uid', 'authUid', 'accountUserId', 'memberUserId', 'parentUserId', 'guardianUserId'];
+    const positiveFields = new Set(['userId', 'uid', 'accountUserId', 'parentUserId']);
+    const proofCases = [
+      ['no proof', {}, false],
+      ['current contact', matching, true],
+      ['active', { ...matching, status: 'active' }, true],
+      ['accepted', { ...matching, status: 'accepted' }, true],
+      ...['pending', 'Active', ' accepted ', '', null, 1].map(status =>
+        ['non-grant status ' + JSON.stringify(status), { ...matching, status }, false]),
+      ['matching aliases', Object.fromEntries(fields.map(field => [field, second])), true],
+      ...fields.flatMap(field => [
+        ['nested ' + field, { [field]: second }, positiveFields.has(field)],
+        ['padded ' + field, { [field]: ' ' + second + ' ' }, false],
+        ['other ' + field, { [field]: unrelated }, false],
+        ['matching revocation ' + field, { [field]: second, status: 'Revoked' }, false, true],
+        ['padded removal ' + field, { [field]: ' ' + second + ' ', status: ' removed ' }, false, true],
+        ['other revocation ' + field, { [field]: unrelated, status: ' REVOKED ' }, true, true]
+      ]),
+      ...fields.filter(field => field !== 'userId').map(field =>
+        ['contradictory ' + field, { ...matching, [field]: unrelated }, false]),
+      ['guardian contradicts accountUserId', { accountUserId: second, guardianUserId: unrelated }, false],
+      ['authUid takes precedence over accountUserId', { authUid: unrelated, accountUserId: second }, false],
+      ['shadowed account', { authUid: unrelated, accountUserId: second, status: 'revoked' }, true, true],
+      ['shadowed fallback', { parentUserId: unrelated, guardianUserId: second, status: 'removed' }, true, true],
+      ['roster subject before fallback', { uid: second, parentUserId: unrelated, status: 'revoked' }, false, true],
+      ['fallback subject before guardian', { parentUserId: second, guardianUserId: unrelated, revoked: true }, false, true],
+      ['roster subject before guardian', { memberUserId: second, guardianUserId: unrelated, revokedAt: at(1) }, false, true],
+      ['member removal timestamp', { memberUserId: second, removedAt: 0 }, false, true],
+      ['lowercase removal', { ...matching, status: 'removed' }, false, true],
+      ['lowercase revocation', { ...matching, status: 'revoked' }, false, true],
+      ['padded mixed case revocation', { ...matching, status: ' ReVoKeD ' }, false, true]
+    ];
+    const controls = [[ordered, orderedFirst], [exact, await run(exact)]];
+    const writeRoster = (publicFields, privateFields) => {
+      const batch = db.batch();
+      batch.set(player, publicFields);
+      batch.set(privateProfile, privateFields);
+      return batch.commit();
+    };
+    const resetRoster = () => writeRoster({ guardianUserId: second }, {});
+    const check = async (call, response, allowed, label) => {
+      if (allowed) assert.deepEqual(await call, response, label);
+      else await assert.rejects(call, { code: 'permission-denied' }, label);
+    };
+    let matrixChecks = 0;
+    for (const [label, contact, allowed, withPriorProof = false] of proofCases) {
+      for (const onPublic of [true, false]) {
+        for (const combined of [false, true]) {
+          const apply = () => {
+            const fields = { parents: [contact] };
+            const otherContact = withPriorProof ? matching : unrelatedContact;
+            const opposite = combined ? { parents: [otherContact] } : {};
+            const pub = onPublic ? fields : opposite;
+            const priv = onPublic ? opposite : fields;
+            return writeRoster(withPriorProof ? { ...pub, guardianUserId: second } : pub, priv);
+          };
+          const placement = label + (onPublic ? ', public' : ', private') + (combined ? ', combined' : ', alone');
+          await apply();
+          for (const [input, response] of controls) {
+            await check(run(input, second), response, allowed, placement + ', initial');
+            ++matrixChecks;
+          }
+          for (const [input, response] of controls) {
+            await resetRoster();
+            // Count proof snapshots, not the stored list pager's transaction.
+            // Change the fixture before the second proof's first real read.
+            let verifications = 0;
+            const transaction = db.runTransaction.bind(db);
+            const held = t.mock.method(db, 'runTransaction', (read, options) => transaction(tx => {
+              const getAll = tx.getAll.bind(tx);
+              let counted = false;
+              tx.getAll = async (...refs) => {
+                if (!counted && refs[0]?.path === profiles[1].path) {
+                  counted = true;
+                  if (++verifications === 2) await apply();
+                }
+                return getAll(...refs);
+              };
+              return read(tx);
+            }, options));
+            try {
+              await check(run(input, second), response, allowed, placement + ', final');
+              assert.equal(verifications, 2, placement);
+              ++matrixChecks;
+            } finally {
+              held.mock.restore();
+            }
+          }
+        }
+      }
+    }
+    assert.equal(matrixChecks, proofCases.length * 16);
+    t.diagnostic(`${matrixChecks} indexed proof checks (list/exact, initial/final, both sources, alone/combined)`);
+    await player.set({ active: true });
+    await privateProfile.update({ parents: [{ uid: second, status: 'revoked' }] });
+    await player.update({ parentUserId: second });
+    for (const input of [req, orderedResume, exact]) await assert.rejects(run(input, second), { code: 'permission-denied' });
+    await privateProfile.delete();
+    assert.deepEqual(await run(req, second), pages[0]);
+    await team.update({ archived: true });
+    await assert.rejects(run(exact, second), { code: 'permission-denied' });
+    await team.update({ archived: false });
+    assert.deepEqual(await run(exact, second), await run(exact));
     const resume = { ...req, cursor: pages[0].nextCursor };
     await profiles[0].update({ parentOf: [] });
     for (const input of [resume, exact]) await assert.rejects(run(input), { code: 'permission-denied' });

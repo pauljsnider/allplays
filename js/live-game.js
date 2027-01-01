@@ -1,3 +1,5 @@
+import { basketballPlayDisplay, basketballPlaySide } from './live-basketball-play.js?v=1';
+
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
 import { getTeamScorePair } from './season-record.js';
 import {
@@ -20,12 +22,12 @@ import {
   updateGame,
   uploadGameClip,
   deleteUploadedMediaObjects
-} from './db.js?v=4433244';
-import { getUrlParams, escapeHtml, renderHeader, renderFooter, formatShortDate, formatTime, shareOrCopy } from './utils.js?v=443419';
+} from './db.js?v=4433248';
+import { getUrlParams, escapeHtml, renderHeader, renderFooter, formatShortDate, formatTime, shareOrCopy } from './utils.js?v=443423';
 import { hasFullTeamAccess } from './team-access.js?v=44339';
 import { buildScoreLinkedClipRecord, isScoredPlayEvent, validateGameClipFile } from './game-clips.js?v=1';
 import { computePanelVisibility } from './live-stream-utils.js?v=2';
-import { checkAuth } from './auth.js?v=4433248';
+import { checkAuth } from './auth.js?v=4433252';
 import { isViewerChatEnabled } from './live-game-chat.js?v=4';
 import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import {
@@ -43,7 +45,7 @@ import { buildGameReportShareUrl, buildGameWatchShareUrl } from './game-share-li
 import { TEAM_PASS_FEATURES, canAccessPremiumFanFeature, getTeamEntitlementStatus, isRecordedReplayTeamPassGateEnabled, resolveTeamEntitlementSeasonId } from './team-entitlements.js?v=14';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
-import { resolveOpponentDisplayName, normalizeLiveStatColumns, resolveLiveStatColumns, renderViewerLineupSections, renderOpponentStatsCards, applyResetEventState, applyViewerEventToState, shouldResetViewerFromGameDoc, collectVisibleLiveEventsSequentially } from './live-game-state.js?v=92';
+import { resolveOpponentDisplayName, normalizeLiveStatColumns, resolveLiveStatColumns, renderViewerLineupSections, renderOpponentStatsCards, applyResetEventState, applyViewerEventToState, shouldResetViewerFromGameDoc, collectVisibleLiveEventsSequentially } from './live-game-state.js?v=96';
 import { getDefaultLivePeriod } from './live-sport-config.js?v=2';
 import { BROADCAST_STREAM_HEARTBEAT_MS, buildBroadcastRuntimeSession } from './game-day-broadcast.js?v=5';
 import { createSafeImageElement, resolveSafeProfilePhotoUrl, resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
@@ -1994,6 +1996,20 @@ function renderScoreboard(animate = false) {
   }
 }
 
+function getPlayScoreBadge(event, side, display) {
+  if (display?.isPoints) {
+    return display.pointsLabel
+      ? { text: display.pointsLabel, color: display.points === 3 ? 'text-gold' : `${side}-color` }
+      : null;
+  }
+  const statKey = String(event.statKey || '').toLowerCase();
+  if (event.type === 'goal' || statKey === 'goals') return { text: 'GOAL', color: 'text-teal' };
+  if (statKey === 'pts' && event.value) {
+    return { text: `+${event.value}`, color: event.value === 3 ? 'text-gold' : 'text-teal' };
+  }
+  return null;
+}
+
 function renderPlayByPlay(event, isNew = false) {
   if (!els.playsFeed) return;
   const placeholder = els.playsFeed.querySelector('[data-placeholder="plays"]');
@@ -2003,7 +2019,9 @@ function renderPlayByPlay(event, isNew = false) {
 
   // System events (clock, period changes) don't have a side
   const isSystemEvent = ['clock_pause', 'clock_start', 'period_change', 'undo', 'log_remove', 'clock_sync'].includes(event.type);
-  const sideClass = isSystemEvent ? 'border-slate' : (event.isOpponent ? 'event-away' : 'event-home');
+  const display = basketballPlayDisplay(state.game, state.team, event);
+  const side = display?.side ?? (event.isOpponent ? 'away' : 'home');
+  const sideClass = isSystemEvent ? 'border-slate' : `event-${side}`;
   card.className = `bg-slate/50 rounded-lg p-3 border-l-4 ${sideClass} ${isNew ? 'event-slide' : ''}`;
   if (event.id) card.dataset.eventId = event.id;
   const opponentLabel = [
@@ -2014,14 +2032,11 @@ function renderPlayByPlay(event, isNew = false) {
   // Only show side badge for stat/substitution events, not system events
   let sideBadge = '';
   if (!isSystemEvent) {
-    sideBadge = event.isOpponent
+    sideBadge = side === 'away'
       ? '<span class="event-side-tag away-color">AWAY</span>'
       : '<span class="event-side-tag home-color">HOME</span>';
   }
-  const statKey = String(event.statKey || '').toLowerCase();
-  const scoringBadge = event.type === 'goal' || statKey === 'goals'
-    ? '<span class="text-2xl font-bold text-teal">GOAL</span>'
-    : (statKey === 'pts' && event.value ? `<span class="text-2xl font-bold ${event.value === 3 ? 'text-gold' : 'text-teal'}">+${event.value}</span>` : '');
+  const badge = getPlayScoreBadge(event, side, display);
 
   card.innerHTML = `
     <div class="flex justify-between items-start">
@@ -2034,8 +2049,8 @@ function renderPlayByPlay(event, isNew = false) {
         ${event.playerName ? `<p class="text-sand/60 text-sm">#${escapeHtml(event.playerNumber || '')} ${escapeHtml(event.playerName)}</p>` : ''}
         ${event.isOpponent && (event.opponentPlayerName || event.opponentPlayerNumber) ? `<p class="text-sand/60 text-sm">${opponentLabel}</p>` : ''}
       </div>
-      <div class="flex flex-col items-end gap-2">
-        ${scoringBadge}
+      <div class="flex flex-col items-end gap-2" data-play-actions>
+        ${badge ? `<span data-play-score class="text-2xl font-bold ${badge.color}">${escapeHtml(badge.text)}</span>` : ''}
         ${canAttachScoreLinkedClips() && isScoredPlayEvent(event) ? `
           <button type="button" data-attach-clip-event-id="${escapeHtml(event.id || '')}" class="rounded-lg border border-teal/25 px-2 py-1 text-xs text-teal hover:bg-ink/80">Attach clip</button>
         ` : ''}
@@ -2052,6 +2067,39 @@ function renderPlayByPlay(event, isNew = false) {
   if (keepAtTop) els.playsFeed.scrollTop = 0;
   while (els.playsFeed.children.length > 60) {
     els.playsFeed.removeChild(els.playsFeed.lastChild);
+  }
+}
+
+function refreshPlayFeedPresentation() {
+  if (!els.playsFeed) return;
+  const byId = new Map(state.events.slice(-60).map(event => [String(event.id), event]));
+  for (const card of els.playsFeed.children) {
+    const event = byId.get(card.dataset.eventId);
+    if (event?.type !== 'stat') continue;
+    const display = basketballPlayDisplay(state.game, state.team, event);
+    const side = display?.side ?? (event.isOpponent ? 'away' : 'home');
+    card.classList.toggle('event-away', side === 'away');
+    card.classList.toggle('event-home', side === 'home');
+    const sideTag = card.querySelector('.event-side-tag');
+    if (sideTag.textContent !== side.toUpperCase()) {
+      sideTag.textContent = side.toUpperCase();
+      sideTag.classList.toggle('away-color', side === 'away');
+      sideTag.classList.toggle('home-color', side === 'home');
+    }
+    let score = card.querySelector('[data-play-score]');
+    const badge = getPlayScoreBadge(event, side, display);
+    if (!badge) {
+      score?.remove();
+      continue;
+    }
+    if (!score) {
+      score = document.createElement('span');
+      score.dataset.playScore = '';
+      card.querySelector('[data-play-actions]').prepend(score);
+    }
+    const scoreClass = `text-2xl font-bold ${badge.color}`;
+    if (score.className !== scoreClass) score.className = scoreClass;
+    if (score.textContent !== badge.text) score.textContent = badge.text;
   }
 }
 
@@ -3160,6 +3208,7 @@ function handleGameUpdate(gameDoc) {
     && state.game?.trackingEngine !== DIAMOND_ENGINE
     && gameDoc.trackingEngine !== DIAMOND_ENGINE
     && isManagedTeamInAwaySlot(state.game) !== isManagedTeamInAwaySlot(gameDoc);
+  const presentationChanged = basketballPlaySide(state.game, state.team) !== basketballPlaySide(gameDoc, state.team);
   state.game = isCancelled && gameDoc.liveStatus === 'live'
     ? { ...gameDoc, liveStatus: 'cancelled' }
     : gameDoc;
@@ -3174,6 +3223,7 @@ function handleGameUpdate(gameDoc) {
     // The retained scores belong to the teams, not the previous DOM slots.
     [state.homeScore, state.awayScore] = [state.awayScore, state.homeScore];
   }
+  if (presentationChanged) refreshPlayFeedPresentation();
   if (gameDoc.liveLineup) {
     state.onCourt = Array.isArray(gameDoc.liveLineup.onCourt) ? gameDoc.liveLineup.onCourt : state.onCourt;
     state.bench = Array.isArray(gameDoc.liveLineup.bench) ? gameDoc.liveLineup.bench : state.bench;
