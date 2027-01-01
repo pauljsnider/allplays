@@ -9,7 +9,7 @@ import { replayVideoKey, syncReplayTiming } from './replay-tap-timing.js?v=4';
 import { normalizeYouTubeReplayUrl } from './game-replay-video.js?v=3';
 import { parseOverlayParams, resolveOverlayClip, getOverlayReplayBounds, buildOverlayReplayUrl } from './live-game-overlay-clip.js?v=1';
 import { applyLiveAggregateTotals } from './live-aggregate-stats.js?v=2';
-import { createOverlayFeedController } from './live-game-overlay-feed.js?v=4';
+import { createOverlayFeedController } from './live-game-overlay-feed.js?v=5';
 import {
     applyOverlayEvents,
     applyOverlayGame,
@@ -49,7 +49,7 @@ import {
     resolveSafeProfilePhotoWriteUrl
 } from './safe-image-url.js?v=1';
 import { buildGameWatchShareUrl } from './game-share-links.js?v=2';
-import { shareOrCopy } from './utils.js?v=443428';
+import { shareOrCopy } from './utils.js?v=443429';
 import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import { DIAMOND_ENGINE, buildDiamondViewerUrl } from './diamond-scorebook-routing.js?v=2';
 import {
@@ -330,7 +330,7 @@ function usesCompactPanelLayout() {
 }
 
 function loadOverlayDatabase() {
-    return import('./db.js?v=4433253');
+    return import('./db.js?v=4433254');
 }
 
 function getTimestampMs(value) {
@@ -1503,7 +1503,7 @@ async function initializeChatComposer(database, teamId, gameId) {
 
     try {
         const [authTools, chatTools] = await Promise.all([
-            import('./auth.js?v=4433257'),
+            import('./auth.js?v=4433258'),
             import('./live-game-chat.js?v=4')
         ]);
         uiState.chatServices = {
@@ -2829,7 +2829,7 @@ async function startDemoReplayMode(params) {
         { controllableReplay: true }
     );
     uiState.videoDurationMs = 15_000;
-    const stateTools = await import('./live-game-state.js?v=100');
+    const stateTools = await import('./live-game-state.js?v=101');
     await loadReplaySnapshot({
         getLiveEvents: async () => replayEvents,
         getLiveChatHistory: async () => replayChat,
@@ -2998,8 +2998,8 @@ async function startRealMode(params) {
         const [database, videoTools, stateTools, historyTools] = await Promise.all([
             loadOverlayDatabase(),
             import('./live-game-video.js?v=443322'),
-            import('./live-game-state.js?v=100'),
-            import('./live-game-overlay-history.js?v=7')
+            import('./live-game-state.js?v=101'),
+            import('./live-game-overlay-history.js?v=8')
         ]);
         uiState.optionalTeamStatus = 'pending';
         const teamPromise = loadWithBoundedRetry(

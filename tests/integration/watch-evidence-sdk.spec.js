@@ -59,9 +59,11 @@ const fixtures = test.extend({
         try { await use({ team, owner, game, path, events, seed, event, admin }); }
         finally {
             await admin(async db => {
-                const batch = writeBatch(db);
-                for (const key of entries) batch.delete(doc(db, key));
-                await batch.commit();
+                for (let offset = 0; offset < entries.length; offset += 300) {
+                    const batch = writeBatch(db);
+                    for (const key of entries.slice(offset, offset + 300)) batch.delete(doc(db, key));
+                    await batch.commit();
+                }
             });
         }
     }
@@ -117,9 +119,9 @@ async function boot(page, fixture, uid = null) {
     });
     await page.goto(origin + '/harness');
     await page.evaluate(async ({ team, game, path, events }) => {
-        const db = await import('/js/db.js');
-        const history = await import('/js/live-game-overlay-history.js');
-        const { createOverlayFeedController } = await import('/js/live-game-overlay-feed.js');
+        const db = await import('/js/db.js?v=4433254');
+        const history = await import('/js/live-game-overlay-history.js?v=9');
+        const { createOverlayFeedController } = await import('/js/live-game-overlay-feed.js?v=6');
         const sdk = await import('/js/firebase.js?v=4433200');
         const { Timestamp, getDocFromServer, getDocsFromServer, setDoc, updateDoc, deleteDoc } =
             await import('/js/vendor/firebase-firestore.js');
@@ -134,7 +136,7 @@ async function boot(page, fixture, uid = null) {
                 if (!row.confirmed) continue;
                 if (row.exists) state.retained.set(row.id, {
                     id: row.id, path: row.path, version: batch.revision,
-                    ordered: batch.source !== 'point' || state.retained.get(row.id)?.ordered === true
+                    ordered: batch.source === 'window' || batch.source === 'scan'
                 });
                 else state.retained.delete(row.id);
             }
@@ -400,5 +402,37 @@ fixtures('raw metadata is sidecar-only and independent of track and report fresh
         await expect.poll(() => page.evaluate(() => h.rawEvidence.at(-1)?.confirmed)).toBe(true);
         expect(await page.evaluate(() => h.rawValues.length)).toBe(1);
         expect(await page.evaluate(() => h.reportValues.some(value => value === 'unverified'))).toBe(true);
+    } finally { await finish(page); }
+});
+
+fixtures('real scan uses 100 pages and a single probe for exactly 2000 and rejects 2001', async ({ page, fixture }) => {
+    test.setTimeout(90000);
+    const remaining = Array.from({ length: 1997 }, (_, i) => fixture.event('cap-' + String(i).padStart(4, '0'), 3000,
+        { id: 'shared-payload', score: i }));
+    for (let offset = 0; offset < remaining.length; offset += 150) await fixture.seed(remaining.slice(offset, offset + 150));
+    await boot(page, fixture);
+    try {
+        const scan = () => page.evaluate(async () => {
+            const pages = [];
+            transport.calls.length = 0;
+            let error;
+            let count;
+            try {
+                const result = await h.history.getOverlayLiveEventHistory(h.team, h.game, undefined, {
+                    readOnlyEvidence: true, onEvidence: b => pages.push(b)
+                });
+                count = result.length;
+            } catch (reason) { error = reason.message; }
+            return { count, error, last: pages.at(-1), pageSizes: pages.map(batch => batch.rows.length),
+                calls: transport.calls.length };
+        });
+        const capped = await scan();
+        expect(capped).toMatchObject({ count: 2000, calls: 101, last: { completeOrderedMembership: true, rows: [] } });
+        expect(capped.pageSizes).toEqual([...Array(100).fill(20), 0]);
+        await fixture.seed([fixture.event('overflow', 4000)]);
+        const overflow = await scan();
+        expect(overflow).toMatchObject({ error: 'overlay/history-limit', calls: 101,
+            last: { completeOrderedMembership: false, rows: [{ id: 'overflow', confirmed: true }] } });
+        expect(overflow.pageSizes).toEqual([...Array(100).fill(20), 1]);
     } finally { await finish(page); }
 });
