@@ -2343,3 +2343,43 @@ for (const late of [true, false]) for (const target of ['opp1', 'opp2']) for (co
         });
     });
 }
+
+for (const late of [false, true]) {
+    test(`Active classic Beta keeps a removed play retired through Undo and reopen: late=${late}`, async ({ page }) => {
+        await withStandardFixture({ privateStats: true }, async f => {
+            const url = f.url.replace('track.', 'track-basketball.');
+            const diagnostics = await boot(page, f.owner, { url, classicUsers: f.classicUsers });
+            const score = page.locator('#score-line');
+            const tap = n => page.locator(`[data-player="p1"][data-stat="pts"][data-delta="${n}"]`).click();
+            await page.locator('[data-bench="p1"]').click();
+            await page.locator('#start-stop').click();
+            await tap(2);
+            await expect(score).toHaveText('6 — 3');
+            if (late) await page.evaluate(path => {
+                window.__classicPrincipal.hold = { path };
+            }, f.teamPath + '/statTrackerConfigs/assigned');
+            await tap(3);
+            if (late) await expect.poll(() => page.evaluate(() => !!window.__classicPrincipal.settled)).toBe(true);
+            else await expect(score).toHaveText('9 — 3');
+            await page.locator('#log-mobile > div').filter({ hasText: 'PTS +2' }).locator('button').click();
+            await page.locator('#opponents-tab').click();
+            await page.locator('[data-opp="opp1"][data-stat="pts"][data-delta="1"]').click();
+            if (late) await page.evaluate(() => window.__classicPrincipal.settled.resolve());
+            await expect(score).toHaveText('7 — 4');
+            await page.locator('#undo-mini').click();
+            await expect(score).toHaveText('7 — 3');
+            await expect(page.locator('#log-mobile')).not.toContainText('PTS +2');
+            await page.locator('#finish-tab').click();
+            await page.locator('#finish-save').click();
+            await expect(page.getByText('Local tracker destination')).toBeVisible();
+            expect(await f.fresh(f.path)).toMatchObject({ homeScore: 7, awayScore: 3 });
+            expect((await f.fresh(f.path + '/aggregatedStats/p1')).stats.pts).toBe(7);
+            expect((await f.list(f.path + '/events')).filter(e => e.type === 'stat')).toEqual([
+                expect.objectContaining({ playerId: 'p1', statKey: 'pts', value: 3 })
+            ]);
+            await page.goto(url);
+            await expect(score).toHaveText('7 — 3');
+            expect(diagnostics.errors).toEqual([]);
+        });
+    });
+}

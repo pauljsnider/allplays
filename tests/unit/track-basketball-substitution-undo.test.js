@@ -178,3 +178,60 @@ it('reverses the score without restoring a removed opponent', async () => {
     expect(state.away).toBe(0);
     expect(state.opp).toEqual([]);
 });
+
+it.each([false, true])('does not replay a removed home play on Undo (pending=%s)', async pending => {
+    const { state, guard, addStat, addOppStat, removeLogEntry, undo } = await createHooks();
+    state.opp.push({ id: 'a', name: 'Red', stats: { pts: 0 } });
+    await addStat('p1', 'pts', 2);
+    const removed = state.log[0];
+    const second = addStat('p2', 'pts', 3);
+    if (!pending) await second;
+    removeLogEntry(state.log.indexOf(removed));
+    addOppStat('a', 'pts', 1);
+    await guard.drain();
+    expect(state.home).toBe(3);
+    await undo();
+    expect(state.away).toBe(0);
+    expect(state.home).toBe(3);
+    expect(state.log).not.toContain(removed);
+    await undo();
+    expect(state.home).toBe(0);
+    expect(state.stats.p1.pts).toBe(0);
+    expect(state.stats.p2.pts).toBe(0);
+    expect(state.history).toHaveLength(0);
+    expect(state.log.filter(e => e.undoData)).toEqual([]);
+});
+
+it('keeps a later independent substitution across two queued reversals', async () => {
+    const { state, saveHistory, applySub, addStat, undo, guard } = await createHooks();
+    saveHistory('First');
+    applySub('p1', 'p6');
+    addStat('p6', 'pts', 2);
+    undo();
+    undo();
+    saveHistory('Second');
+    applySub('p2', 'p7');
+    await guard.drain();
+    expect(state.home).toBe(0);
+    expect(state.onCourt).toEqual(['p1', 'p7', 'p3', 'p4', 'p5']);
+    expect(state.subs.map(s => s.in)).toEqual(['p7']);
+    await undo();
+    expect(state.onCourt).toEqual(['p1', 'p2', 'p3', 'p4', 'p5']);
+    expect(state.bench).toEqual(['p6', 'p7']);
+    expect(state.subs).toEqual([]);
+});
+
+it('keeps an explicit removal retired when undoing the rest of a grouped substitution', async () => {
+    const { state, saveHistory, applySub, removeLogEntry, undo } = await createHooks();
+    const group = saveHistory('Two changes');
+    applySub('p1', 'p6', group, true);
+    applySub('p2', 'p7', group, true);
+    await removeLogEntry(1);
+    expect(state.onCourt.slice(0, 2)).toEqual(['p1', 'p7']);
+    await undo();
+    expect(state.onCourt.slice(0, 2)).toEqual(['p1', 'p2']);
+    expect(state.bench).toEqual(['p6', 'p7']);
+    expect(state.subs).toEqual([]);
+    expect(state.log.filter(e => e.undoData)).toEqual([]);
+    expect(state.history).toEqual([]);
+});

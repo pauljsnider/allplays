@@ -359,7 +359,7 @@ function createSubEntry(outId, inId) {
   };
 }
 
-function revertLogEntry(logEntry) {
+function revertLogEntry(logEntry, target = state, bench) {
   if (!logEntry?.undoData) {
     return true;
   }
@@ -368,15 +368,15 @@ function revertLogEntry(logEntry) {
 
   if (type === 'stat') {
     if (isOpponent) {
-      const opp = state.opp.find(o => o.id === playerId);
+      const opp = target.opp.find(o => o.id === playerId);
       if (opp && opp.stats && opp.stats[statKey] !== undefined) {
         opp.stats[statKey] = safeDecrement(opp.stats[statKey], value);
       }
-      if (isPointsColumn(statKey)) state.away = safeDecrement(state.away, value);
-    } else if (state.stats[playerId] && state.stats[playerId][statKey] !== undefined) {
-      state.stats[playerId][statKey] = safeDecrement(state.stats[playerId][statKey], value);
+      if (isPointsColumn(statKey)) target.away = safeDecrement(target.away, value);
+    } else if (target.stats[playerId] && target.stats[playerId][statKey] !== undefined) {
+      target.stats[playerId][statKey] = safeDecrement(target.stats[playerId][statKey], value);
       if (isPointsColumn(statKey)) {
-        state.home = safeDecrement(state.home, value);
+        target.home = safeDecrement(target.home, value);
       }
     }
 
@@ -384,14 +384,14 @@ function revertLogEntry(logEntry) {
   }
 
   if (type === 'sub') {
-    const onCourtIndex = state.onCourt.indexOf(inId);
-    const benchPlayerIndex = state.bench.indexOf(outId);
-    if (onCourtIndex === -1 || benchPlayerIndex === -1 || state.onCourt.includes(outId)) {
+    const onCourtIndex = target.onCourt.indexOf(inId);
+    const benchPlayerIndex = target.bench.indexOf(outId);
+    if (onCourtIndex === -1 || benchPlayerIndex === -1 || target.onCourt.includes(outId)) {
       alert('This substitution can only be removed after newer lineup changes are undone.');
       return false;
     }
 
-    const nextOnCourt = [...state.onCourt];
+    const nextOnCourt = [...target.onCourt];
     nextOnCourt[onCourtIndex] = outId;
     const uniqueOnCourtCount = new Set(nextOnCourt).size;
     if (uniqueOnCourtCount !== nextOnCourt.length) {
@@ -399,15 +399,15 @@ function revertLogEntry(logEntry) {
       return false;
     }
 
-    const nextBench = state.bench.filter(id => id !== outId);
-    const normalizedBenchIndex = Number.isInteger(benchIndex)
-      ? Math.max(0, Math.min(benchIndex, nextBench.length))
-      : 0;
-    nextBench.splice(normalizedBenchIndex, 0, inId);
+    const nextBench = target.bench.filter(id => id !== outId);
+    // Return before the next remaining bench player, even after an independent swap.
+    const following = bench?.slice(bench.indexOf(inId) + 1);
+    const next = nextBench.findIndex(id => following?.includes(id));
+    nextBench.splice(bench ? (next < 0 ? nextBench.length : next) : benchIndex, 0, inId);
 
-    state.onCourt = nextOnCourt;
-    state.bench = nextBench;
-    state.subs = state.subs.filter(sub => sub.id !== subId);
+    target.onCourt = nextOnCourt;
+    target.bench = nextBench;
+    target.subs = target.subs.filter(sub => sub.id !== subId);
     return true;
   }
 
@@ -423,17 +423,18 @@ function removeLogEntry(index) {
   const logEntry = state.log[index];
   const apply = () => {
     const position = state.log.indexOf(logEntry);
-    if (position === -1 || !revertLogEntry(logEntry)) return;
+    const play = state.history.find(item => item.entries.includes(logEntry));
+    if (position === -1 || !revertLogEntry(logEntry, state, play?.bench)) return;
     state.log.splice(position, 1);
-    if (logEntry.undoData?.isOpponent) {
-      state.history = state.history.filter(item => item.opponentEntry !== logEntry);
-      for (const item of state.history) item.log = item.log.filter(entry => entry !== logEntry);
+    if (play && logEntry.undoData) {
+      play.entries = play.entries.filter(entry => entry !== logEntry);
+      if (!play.entries.length) state.history.splice(state.history.indexOf(play), 1);
     }
     renderAll();
   };
   const data = logEntry.undoData;
   if (data?.type === 'stat' && !data.isOpponent) return visit.guard.intent([data.statKey], apply);
-  apply();
+  return visit.guard.command(() => state.log.includes(logEntry) && { keys: [], apply });
 }
 
 function renderLog() {
@@ -460,25 +461,13 @@ function renderLog() {
   });
 }
 
-function saveHistory(action, at = visit.guard.mark(), kind = 'lineup') {
-  // A substitution or opponent play can already have happened during a scoring read.
+function saveHistory(action, at = visit.guard.mark(), entry) {
+  // History owns only the entries of this action, never a copy of another play.
+  const play = { action, at, entries: entry ? [entry] : [], bench: entry ? null : [...state.bench] };
   const index = state.history.findIndex(item => item.at > at);
-  const before = state.history[index] || state;
-  const snapshot = {
-    action, at, kind,
-    period: before.period,
-    clock: before.clock,
-    home: before.home,
-    onCourt: [...before.onCourt],
-    bench: [...before.bench],
-    stats: JSON.parse(JSON.stringify(before.stats)),
-    log: before.log.filter(item => visit.guard.order(item) < at),
-    subs: [...before.subs],
-    scoreLogIsComplete: before.scoreLogIsComplete
-  };
-  state.history.splice(index < 0 ? state.history.length : index, 0, snapshot);
+  state.history.splice(index < 0 ? state.history.length : index, 0, play);
   if (state.history.length > 50) state.history.shift();
-  return snapshot;
+  return play;
 }
 
 function undo() {
@@ -493,44 +482,33 @@ function prepareUndo(input) {
     addLog('Nothing to undo', null, input);
     return;
   }
-  const keys = new Set();
-  for (const id of new Set([...Object.keys(state.stats), ...Object.keys(prev.stats)])) {
-    const before = state.stats[id] || {}, after = prev.stats[id] || {};
-    for (const key of new Set([...Object.keys(before), ...Object.keys(after)]))
-      if (key !== 'time' && before[key] !== after[key]) keys.add(key);
-  }
-  for (const item of [...state.log, ...prev.log]) {
-    const data = item.undoData;
-    if (data?.type === 'stat' && !data.isOpponent && state.log.includes(item) !== prev.log.includes(item))
-      keys.add(data.statKey);
-  }
-  const apply = () => {
+  const data = prev.entries[0]?.undoData;
+  const keys = data?.type === 'stat' && !data.isOpponent ? [data.statKey] : [];
+  return { keys, apply() {
     const index = state.history.indexOf(prev);
     if (index < 0) return;
-    state.history.splice(index, 1);
-    const { action, at, kind, ...snapshot } = prev;
-    // Opponent plays are immediate. Reverse only the selected play, never the roster.
-    if (kind === 'opponent') revertLogEntry(snapshot.opponentEntry);
-    const later = state.history.slice(index);
-    // Preserve newer independent plays and carry the reversal into their undo snapshots.
-    for (const target of [...later, state]) {
-      const log = [...target.log.filter(item => visit.guard.order(item) > input.at), ...snapshot.log];
-      target.log = log;
-      target.home = snapshot.home;
-      target.scoreLogIsComplete = snapshot.scoreLogIsComplete;
-      for (const id of Object.keys(snapshot.stats)) {
-        target.stats[id] = { ...snapshot.stats[id], time: target.stats[id]?.time ?? snapshot.stats[id].time };
+    if (prev.swap) {
+      if (prev.swap.some((id, i) => state.bench[i] !== id || state.onCourt[i] !== prev.bench[i])) {
+        alert('This substitution can only be removed after newer lineup changes are undone.');
+        return;
       }
-      if (kind === 'lineup') {
-        target.onCourt = [...snapshot.onCourt];
-        target.bench = [...snapshot.bench];
-        target.subs = [...snapshot.subs];
+      state.onCourt.splice(0, prev.swap.length, ...prev.swap);
+      state.bench = [...prev.bench.slice(0, prev.swap.length), ...state.bench.slice(prev.swap.length)];
+    } else if (prev.bench) {
+      // Validate a group in reverse on local arrays; no partial lineup rollback.
+      const lineup = { onCourt: state.onCourt, bench: state.bench, subs: state.subs };
+      for (const entry of [...prev.entries].reverse()) {
+        if (!revertLogEntry(entry, lineup, prev.bench)) return;
       }
+      Object.assign(state, lineup);
+    } else {
+      revertLogEntry(prev.entries[0]);
     }
+    state.history.splice(index, 1);
+    state.log = state.log.filter(entry => !prev.entries.includes(entry));
     renderAll();
-    addLog(`Undid: ${action}`, null, input);
-  };
-  return { keys: [...keys], apply };
+    addLog(`Undid: ${prev.action}`, null, input);
+  } };
 }
 
 function renderAll() {
@@ -1056,15 +1034,12 @@ function addStat(id, key, delta) {
   const input = logInput();
   return visit.guard.intent([key], () => {
     const text = `#${getNum(id)} ${key.toUpperCase()} +${delta}`;
-    saveHistory(text, input.at, 'home');
     const entry = addLog(text, {
       type: 'stat', playerId: id, statKey: key, value: delta, isOpponent: false
     }, input);
-    for (const target of [state, ...state.history.filter(item => item.at > input.at)]) {
-      target.stats[id][key] += delta;
-      if (isPointsColumn(key)) target.home += delta;
-      if (target !== state) visit.guard.insert(target.log, entry, input.at);
-    }
+    saveHistory(text, input.at, entry);
+    state.stats[id][key] += delta;
+    if (isPointsColumn(key)) state.home += delta;
     renderHeader();
     renderLive();
   });
@@ -1078,16 +1053,17 @@ function addOppStat(id, key, delta) {
     alert('Please start the game timer before recording stats.');
     return;
   }
-  const play = saveHistory(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, visit.guard.mark(), 'opponent');
+  const input = logInput();
   opp.stats[key] += delta;
   if (isPointsColumn(key)) state.away += delta;
-  play.opponentEntry = addLog(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, {
+  const entry = addLog(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, {
     type: 'stat',
     playerId: id,
     statKey: key,
     value: delta,
     isOpponent: true
-  });
+  }, input);
+  saveHistory(entry.text, input.at, entry);
   renderHeader();
   renderOpponents();
 }
@@ -1238,13 +1214,14 @@ function attachEvents() {
 
   els.fullLineSwap.addEventListener('click', () => {
     if (state.bench.length < state.onCourt.length || !state.onCourt.length) return;
-    saveHistory('Full line swap');
+    const play = saveHistory('Full line swap');
     const starters = [...state.onCourt];
     const newOn = state.bench.slice(0, starters.length);
     const remainder = state.bench.slice(starters.length);
     state.onCourt = newOn;
     state.bench = [...starters, ...remainder];
-    addLog('Full line swap');
+    play.swap = starters;
+    play.entries.push(addLog('Full line swap'));
     renderLineup();
     renderLive();
   });
@@ -1272,10 +1249,8 @@ function attachEvents() {
       const entries = new Set(state.log.filter(item => guard.order(item) < at));
       const keys = [...entries].flatMap(({ undoData: d }) => d?.type === 'stat' && !d.isOpponent ? [d.statKey] : []);
       return { keys, apply() {
-        for (const target of [state, ...state.history.filter(item => item.at > at)]) {
-          target.log = target.log.filter(item => !entries.has(item));
-          target.scoreLogIsComplete = false;
-        }
+        state.log = state.log.filter(item => !entries.has(item));
+        state.scoreLogIsComplete = false;
         renderLog();
       } };
     });
@@ -1479,7 +1454,7 @@ function closeSubModal() {
   state.pendingIn = null;
 }
 
-function applySub(outId, inId) {
+function applySub(outId, inId, play = state.history.at(-1), batch = false) {
   const benchIndex = state.bench.indexOf(inId);
   const result = applySubstitution(state.onCourt, state.bench, outId, inId);
   if (!result.applied) return;
@@ -1487,15 +1462,18 @@ function applySub(outId, inId) {
   state.bench = result.bench;
   const subEntry = createSubEntry(outId, inId);
   state.subs.push(subEntry);
-  addLog(`Sub: #${getNum(outId)} ${playerName(outId)} → #${getNum(inId)} ${playerName(inId)}`, {
+  const entry = addLog(`Sub: #${getNum(outId)} ${playerName(outId)} → #${getNum(inId)} ${playerName(inId)}`, {
     type: 'sub',
     outId,
     inId,
     subId: subEntry.id,
     benchIndex
   });
-  renderLineup();
-  renderLive();
+  play?.entries.push(entry);
+  if (!batch) {
+    renderLineup();
+    renderLive();
+  }
 }
 
 function applyQueue(closeModal = true) {
@@ -1509,26 +1487,9 @@ function applyQueue(closeModal = true) {
     updateSubButton();
     return;
   }
-  saveHistory(`Applied ${state.subQueue.length} sub${state.subQueue.length > 1 ? 's' : ''}`);
+  const play = saveHistory(`Applied ${state.subQueue.length} sub${state.subQueue.length > 1 ? 's' : ''}`);
 
-  // Log each individual swap for clarity
-  state.subQueue.forEach(pair => {
-    const benchIndex = state.bench.indexOf(pair.in);
-    const result = applySubstitution(state.onCourt, state.bench, pair.out, pair.in);
-    if (result.applied) {
-      state.onCourt = result.onCourt;
-      state.bench = result.bench;
-      const subEntry = createSubEntry(pair.out, pair.in);
-      state.subs.push(subEntry);
-      addLog(`Sub: #${getNum(pair.out)} ${playerName(pair.out)} → #${getNum(pair.in)} ${playerName(pair.in)}`, {
-        type: 'sub',
-        outId: pair.out,
-        inId: pair.in,
-        subId: subEntry.id,
-        benchIndex
-      });
-    }
-  });
+  for (const pair of state.subQueue) applySub(pair.out, pair.in, play, true);
 
   state.subQueue = [];
   renderQueue();
