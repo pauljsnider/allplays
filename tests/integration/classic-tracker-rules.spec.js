@@ -88,7 +88,7 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
     const editor = url === editorUrl;
     const report = url.startsWith('/game.html');
     const day = url.startsWith('/game-day.html');
-    const classic = url.startsWith('/track.html');
+    const classic = url.startsWith('/track.html') || url.startsWith('/track-basketball.html');
     const users = { ...classicUsers, ...(user && { [uid]: user }) };
     if (!editor) await page.addInitScript(() => {
         const add = EventTarget.prototype.addEventListener;
@@ -156,6 +156,15 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
             if (url.hostname === 'cdn.tailwindcss.com') return route.fulfill({ contentType: 'text/javascript', body: 'window.tailwind = {};' });
             return route.abort();
         }
+        if (classic && url.pathname === '/js/vendor/firebase-firestore.js' && !url.search) {
+            return route.fulfill({ contentType: 'text/javascript', body: `
+                import * as sdk from '/js/vendor/firebase-firestore.js?real';
+                export * from '/js/vendor/firebase-firestore.js?real';
+                export const getDocFromServer = ref => window.__classicPrincipal.capture(ref.path, () => sdk.getDocFromServer(ref));
+                export const getDocsFromServer = ref => window.__classicPrincipal.capture(ref.path, () => sdk.getDocsFromServer(ref));
+                export const getCountFromServer = ref => window.__classicPrincipal.capture('count:' + ref.path, () => sdk.getCountFromServer(ref));
+            ` });
+        }
         if (classic && url.pathname === '/js/firebase.js') return route.fulfill({ contentType: 'text/javascript', body: `
             import { initializeApp } from '/js/vendor/firebase-app.js';
             import * as sdk from '/js/vendor/firebase-firestore.js';
@@ -204,6 +213,7 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
                 }
                 return result;
             }
+            harness.capture = capture;
             export const getDoc = ref => capture(identify(ref), () => sdk.getDoc(ref));
             export const getDocs = ref => capture(identify(ref), () => sdk.getDocs(ref));
             export const runTransaction = (database, callback, ...options) => sdk.runTransaction(database, tx => callback({
@@ -228,7 +238,7 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
         if (classic && ['/game.html', '/edit-schedule.html', '/team.html', '/dashboard.html'].includes(url.pathname)) {
             return route.fulfill({ body: 'Local tracker destination' });
         }
-        if (classic && url.pathname === '/js/firebase-ai.js') return route.abort();
+        if (classic && url.pathname === '/js/firebase-ai.js') return route.fulfill({ contentType: 'text/javascript', body: 'export const getAI = null, getGenerativeModel = null, GoogleAIBackend = null;' });
         if (url.pathname === '/js/firebase.js') return route.fulfill({ contentType: 'text/javascript', body: `
             import { initializeApp } from '/js/vendor/firebase-app.js';
             import { getFirestore, connectFirestoreEmulator, getDocs as sdkGetDocs } from '/js/vendor/firebase-firestore.js';
@@ -1623,7 +1633,11 @@ async function withStandardFixture(options, run) {
         trackingEngine: 'legacy', date: new Date('2026-10-01T12:00:00Z'),
         homeScore: 4, awayScore: 3, statTrackerConfigId: options.privateStats ? 'assigned' : 'unmatched',
         opponentStats: { opp1: { name: '', number: '3', pts: 3 } } };
+    if (options.emptyAssignment) game.statTrackerConfigId = '';
+    if (options.live) game.status = 'live';
+    if (options.restart) Object.assign(game, { homeScore: 0, awayScore: 0 });
     const rows = {
+        ...(options.restart && { [`${path}/events/old`]: { type: 'stat' } }),
         [`users/${owner}`]: { isAdmin: false },
         [`users/${helper}`]: { isAdmin: false, ...(options.confirmed && { parentTeamIds: [teamId] }) },
         [`users/${outsider}`]: { isAdmin: options.role === 'platform',
@@ -1632,14 +1646,15 @@ async function withStandardFixture(options, run) {
             active: true, isPublic: options.role !== 'private roster', adminEmails: ['classic-admin@example.test'],
             ...(['assistant', 'selected assistant'].includes(options.role) && { assistantCoachIds: [outsider] }),
             ...(options.role === 'legacy owner' && { ownerId: '', ownerEmail: 'classic-legacy@example.test' }),
-            teamPermissions: { scorekeeping: options.confirmed ?
+            teamPermissions: { ...(options.role === 'streamer' && { streaming: { mode: 'selected', memberIds: [outsider] } }),
+                scorekeeping: options.confirmed ?
                 { mode: 'all_confirmed' } : { mode: 'selected', memberIds: options.role === 'selected assistant' ? [outsider] : [helper] } } },
         [path]: game,
-        [second]: { ...game, opponent: 'Replacement opponent', statTrackerConfigId: '' },
+        [second]: { ...game, opponent: 'Replacement opponent', statTrackerConfigId: options.role === 'unverified alias' ? null : '' },
         [`${teamPath}/players/p1`]: { name: 'Synthetic player with a long display label', number: '1', active: true,
             ...(options.role === 'player' && { userId: outsider }) },
         ...(options.role === 'other coach' && { [`teams/other-${token}`]: { ownerId: outsider, name: 'Synthetic other team' } }),
-        [`${path}/aggregatedStats/p1`]: { playerName: 'Synthetic player', stats: { pts: 4, reb: 0, legacy: 8 } },
+        [`${path}/aggregatedStats/p1`]: { playerName: 'Synthetic player', stats: { pts: options.restart ? 0 : 4, reb: 0, legacy: 8 } },
         ...(options.confirmed ? { [`${path}/rsvps/${helper}`]: { userId: helper, response: 'yes' } } : {}),
         ...(options.unmatched && { [`${teamPath}/statTrackerConfigs/other`]: { name: 'Unmatched catalog row', columns: ['REB'] } }),
         ...(options.privateStats ? {
@@ -1921,7 +1936,7 @@ test('Standard track.html manager Reset then Finish uses the new epoch and keeps
 });
 
 for (const [mode, expected] of [
-    ...['parent', 'second parent', 'assistant', 'other coach', 'player', 'newcomer']
+    ...['parent', 'second parent', 'assistant', 'other coach', 'player', 'newcomer', 'streamer']
         .map(role => [role, 'You do not have scorekeeping access for this game.']),
     ['unverified alias', null],
     ['private roster', 'Error loading game data.'],
@@ -1936,13 +1951,24 @@ for (const [mode, expected] of [
             if (mode === 'signed out') await expect(page.getByText('Local authentication destination')).toBeVisible();
             else if (mode === 'private roster') await expect(page.locator('#standard-tracker')).toHaveAttribute('inert', '');
             else if (mode === 'unverified alias') {
-                // UI compatibility may allow setup on a public roster. Rules
-                // must still refuse that alias at the Finish write.
+                // The unmatched game needs a complete companion read. The public-only
+                // second game still reaches the ordinary server-side Finish denial.
                 const tracker = page.locator('#standard-tracker');
+                await expect(tracker).not.toHaveAttribute('inert');
+                await expect(page.locator('#player-stat-status')).toContainText('unavailable');
+                await expect(page.locator('#finish-btn')).toBeDisabled();
+                const client = env.authenticatedContext(uid, { email: 'classic-admin@example.test', email_verified: false }).firestore();
+                await assertFails(updateDoc(doc(client, f.path), { status: 'completed' }));
+                await assertFails(updateDoc(doc(client, f.path + '/aggregatedStats/p1'), { 'stats.pts': 5 }));
+                const second = await f.fresh(f.second);
+                await page.goto(f.url.replace('gameId=a', 'gameId=b').replace('ignored', 'second'));
+                await expect(page.locator('#game-title')).toHaveText('vs. Replacement opponent');
                 await expect(tracker).not.toHaveAttribute('inert');
                 await page.locator('#finish-btn').click();
                 await page.getByRole('button', { name: 'Save & Complete' }).click();
                 await expect.poll(() => diagnostics.alerts[0]).toMatch(/^Error finishing game:/);
+                expect(await f.fresh(f.second)).toEqual(second);
+                expect(await f.list(f.second + '/events')).toEqual([]);
             } else await expect(page.getByText('Local tracker destination')).toBeVisible();
             if (expected && mode !== 'unverified alias') await expect.poll(() => diagnostics.alerts[0]).toBe(expected);
             expect(await f.fresh(f.path)).toEqual(before);
@@ -2005,6 +2031,197 @@ test('Standard track.html selected helper Reset cannot publish an epoch or remov
         expect(await f.list(`${f.path}/aggregatedStats`)).toEqual(totals);
         expect(await f.list(`${f.path}/privatePlayerStats`)).toEqual(privateTotals);
         expect(await f.list(`${f.path}/events`)).toEqual([]);
+        expect(diagnostics.errors).toEqual([]);
+    });
+});
+
+for (const beta of [false, true]) {
+    test(`Active classic ${beta ? 'Beta' : 'Standard'} retains the last confirmed total on changed scoring, recovers on next tap`, async ({ page }) => {
+        await withStandardFixture({ privateStats: true }, async f => {
+            const url = beta ? f.url.replace('track.', 'track-basketball.') : f.url;
+            const diagnostics = await boot(page, f.owner, { url, classicUsers: f.classicUsers });
+            if (beta) await page.locator('[data-bench="p1"]').click();
+            const button = page.locator(beta ? '[data-player="p1"][data-stat="pts"][data-delta="1"]' :
+                "[onclick=\"incrementStat('p1', 'pts', 1, false)\"]");
+            const score = page.locator(beta ? '#score-line' : '#home-score');
+            await page.locator(beta ? '#start-stop' : '#startBtn').click();
+            await button.click();
+            await expect(score).toContainText('5');
+            const change = scoringColumn => privileged(db => updateDoc(doc(db, f.teamPath + '/statTrackerConfigs/assigned'), { scoringColumn }));
+            await change('REB');
+            await button.click();
+            await expect(score).not.toContainText('6', { timeout: 1500 });
+            await expect(page.locator('#player-stat-status')).not.toBeEmpty();
+            await expect(score).toContainText('5');
+            await change(null);
+            await button.evaluate(el => { el.click(); el.click(); });
+            await expect(score).toContainText('7');
+            expect(diagnostics.errors).toEqual([]);
+        });
+    });
+}
+
+for (const beta of [false, true]) {
+    const pageName = beta ? 'Beta' : 'Standard';
+    const route = f => beta ? f.url.replace('track.', 'track-basketball.') : f.url;
+    for (const mode of beta ? ['owner', 'selected', 'confirmed', 'empty', 'private'] : ['empty']) {
+        test(`Active classic ${pageName} ${mode} preserves binding and totals on save and reopen`, async ({ page }) => {
+            await page.setViewportSize({ width: mode === 'owner' ? 1280 : 390, height: 850 });
+            await withStandardFixture({ emptyAssignment: mode === 'empty', confirmed: mode === 'confirmed',
+                privateStats: mode === 'private' }, async f => {
+                const uid = ['selected', 'confirmed'].includes(mode) ? f.helper : f.owner;
+                const url = route(f);
+                const diagnostics = await boot(page, uid, { url, classicUsers: f.classicUsers });
+                for (const total of [5, 6]) {
+                    if (total === 6) {
+                        await page.goto(url);
+                        if (mode === 'confirmed') {
+                            await expect(page.getByText('Local tracker destination')).toBeVisible();
+                            expect(diagnostics.alerts).toEqual(['You do not have scorekeeping access for this game.']);
+                            break;
+                        }
+                    }
+                    if (beta) await page.locator('[data-bench="p1"]').click();
+                    const score = page.locator(beta ? '#score-line' : '#home-score');
+                    await expect(score).toContainText(String(total - 1));
+                    await page.locator(beta ? '#start-stop' : '#startBtn').click();
+                    const tap = page.locator(beta ? '[data-player="p1"][data-stat="pts"][data-delta="1"]' :
+                        "[onclick=\"incrementStat('p1', 'pts', 1, false)\"]");
+                    await tap.press('Enter');
+                    await expect(score).toContainText(String(total));
+                    await page.locator(beta ? '#undo-mini' : '#undoLastBtn').click();
+                    await expect(score).toContainText(String(total - 1));
+                    await tap.click();
+                    await expect(score).toContainText(String(total));
+                    const reads = await page.evaluate(() => window.__classicPrincipal.reads.map(row => row.path));
+                    for (const name of ['aggregatedStats', 'privatePlayerStats']) {
+                        expect(reads).toContain(f.path + '/' + name);
+                        expect(reads).toContain('count:' + f.path + '/' + name);
+                    }
+                    await page.locator(beta ? '#finish-tab' : '#finish-btn').click();
+                    await page.locator(beta ? '#finish-save' : '#finish-form button[type=submit]').click();
+                    await expect(page.getByText('Local tracker destination')).toBeVisible();
+                    expect(await f.fresh(f.path)).toMatchObject({ homeScore: total, completedBy: uid,
+                        statTrackerConfigId: mode === 'empty' ? '' : mode === 'private' ? 'assigned' : 'unmatched' });
+                    const row = await f.fresh(f.path + '/aggregatedStats/p1');
+                    expect(row.stats).toMatchObject({ pts: total, legacy: 8, reb: 0 });
+                    expect(row.stats).not.toHaveProperty('effort');
+                    const companion = await f.fresh(f.path + '/privatePlayerStats/p1');
+                    if (mode === 'private') expect(companion.stats).toEqual({ effort: 77 });
+                    else expect(companion).toBeNull();
+                    expect(diagnostics.errors).toEqual([]);
+                }
+            });
+        });
+    }
+    for (const manager of [true, false]) {
+        test(`Active classic ${pageName} cold restart after decline, manager=${manager}`, async ({ page }) => {
+            await withStandardFixture({ privateStats: true, restart: true }, async f => {
+                let yes = false;
+                const diagnostics = await boot(page, manager ? f.owner : f.helper,
+                    { url: route(f), classicUsers: f.classicUsers, confirmClassic: () => yes });
+                const start = page.locator(beta ? '#start-stop' : '#startBtn');
+                await expect(page.locator(beta ? '#game-subtitle' : '#game-title')).toContainText('Synthetic opponent');
+                await start.click();
+                await expect.poll(() => diagnostics.alerts[0]).toContain('Starting fresh');
+                expect(await f.fresh(f.path)).not.toHaveProperty('liveResetEventId');
+                yes = true;
+                await start.click();
+                if (manager) {
+                    if (beta) await expect(start).toHaveText('Pause');
+                    else await expect(page.locator('#stopBtn')).toBeEnabled();
+                    expect(await f.fresh(f.path)).toMatchObject({ liveResetEventId: expect.any(String), homeScore: 0, awayScore: 0 });
+                } else {
+                    await expect(page.locator('#player-stat-status')).toContainText('Check saved stats');
+                    expect(await f.fresh(f.path)).not.toHaveProperty('liveResetEventId');
+                }
+                for (const name of ['events', 'aggregatedStats', 'privatePlayerStats'])
+                    expect(await f.list(f.path + '/' + name)).toHaveLength(manager ? 0 : 1);
+                expect(diagnostics.errors).toEqual([]);
+            });
+        });
+    }
+}
+
+for (const live of [true, false]) for (const manager of [true, false]) test(`Active classic Standard Cancel live=${live}, manager=${manager}`, async ({ page }) => {
+    await withStandardFixture({ privateStats: true, restart: true, live }, async f => {
+        const before = await f.fresh(f.path);
+        const diagnostics = await boot(page, manager ? f.owner : f.helper,
+            { url: f.url, classicUsers: f.classicUsers, acceptConfirm: true });
+        await page.locator('#cancelBtn').click();
+        if (manager) await expect(page.getByText('Local tracker destination')).toBeVisible();
+        else await expect(page.locator('#player-stat-status')).toContainText('Check saved stats');
+        expect(await f.fresh(f.path)).toMatchObject({ ...before, status: live && manager ? 'scheduled' : before.status });
+        expect(await f.list(f.path + '/events')).toHaveLength(manager ? 0 : 1);
+        expect(await f.list(f.path + '/aggregatedStats')).toHaveLength(manager ? 0 : 1);
+        expect((await f.fresh(f.path + '/privatePlayerStats/p1')).stats).toEqual({ effort: 77 });
+        expect(diagnostics.errors).toEqual([]);
+    });
+});
+
+for (const [role, profile] of [
+    ['parent'], ['second parent'], ['assistant'], ['other coach'], ['player'], ['newcomer'], ['streamer'], ['signed out'],
+    ['verified listed staff', { email: 'classic-admin@example.test' }],
+    ['legacy owner', { email: 'classic-legacy@example.test' }],
+    ['platform', { isAdmin: true }], ['selected assistant', {}], ['selected unverified', { emailVerified: false }]
+]) {
+    test(`Active classic Beta role: ${role}`, async ({ page }) => {
+        await withStandardFixture({ role }, async f => {
+            const uid = role === 'signed out' ? null : role === 'selected unverified' ? f.helper : f.outsider;
+            const before = await f.fresh(f.path);
+            const diagnostics = await boot(page, uid, {
+                url: f.url.replace('track.', 'track-basketball.'), classicUsers: f.classicUsers, profile
+            });
+            if (profile) {
+                await page.locator('[data-bench="p1"]').click();
+                await page.locator('#start-stop').click();
+                await page.locator('[data-player="p1"][data-stat="pts"][data-delta="1"]').click();
+                await expect(page.locator('#score-line')).toHaveText('5 — 3');
+                await page.locator('#finish-tab').click();
+                await page.locator('#finish-save').click();
+                await expect(page.getByText('Local tracker destination')).toBeVisible();
+                expect(await f.fresh(f.path)).toMatchObject({ completedBy: uid, status: 'completed', homeScore: 5 });
+                expect((await f.fresh(f.path + '/aggregatedStats/p1')).stats).toMatchObject({ pts: 5, reb: 0, legacy: 8 });
+            } else {
+                await expect(page.getByText(uid ? 'Local tracker destination' : 'Local authentication destination')).toBeVisible();
+                const client = (uid ? env.authenticatedContext(uid) : env.unauthenticatedContext()).firestore();
+                await assertFails(updateDoc(doc(client, f.path + '/aggregatedStats/p1'), { 'stats.pts': 5 }));
+                await assertFails(deleteDoc(doc(client, f.path + '/aggregatedStats/p1')));
+                expect(await f.fresh(f.path)).toEqual(before);
+                expect((await f.fresh(f.path + '/aggregatedStats/p1')).stats.pts).toBe(4);
+            }
+            expect(diagnostics.errors).toEqual([]);
+        });
+    });
+}
+
+for (const beta of [false, true]) test(`Active classic held intent and replacement (beta=${beta})`, async ({ page }) => {
+    await withStandardFixture({ privateStats: true }, async f => {
+        const url = beta ? f.url.replace('track.', 'track-basketball.') : f.url;
+        const diagnostics = await boot(page, f.owner, { url, classicUsers: f.classicUsers });
+        if (beta) await page.locator('[data-bench="p1"]').click();
+        const score = page.locator(beta ? '#score-line' : '#home-score');
+        await page.locator(beta ? '#start-stop' : '#startBtn').click();
+        await page.evaluate(path => { window.__classicPrincipal.hold = { path }; }, f.teamPath + '/statTrackerConfigs/assigned');
+        await page.locator(beta ? '[data-player="p1"][data-stat="pts"][data-delta="1"]' :
+            "[onclick=\"incrementStat('p1', 'pts', 1, false)\"]").click();
+        await expect.poll(() => page.evaluate(() => window.__classicPrincipal.settled?.call.uid)).toBe(f.owner);
+        if (beta) {
+            await page.locator('#opponents-tab').click();
+            await page.locator('[data-opp-edit]').first().fill('Local edit');
+            await page.locator('[data-opp-stat][data-stat="pts"]').first().click();
+            await expect(score).toHaveText('4 — 5');
+        } else {
+            await page.locator('#notes-p1').fill('Local edit');
+            await expect(score).toHaveText('4');
+        }
+        await page.evaluate(uid => window.__classicSwitch(uid), f.helper);
+        await expect(page.locator(beta ? '#game-subtitle' : '#game-title')).toContainText('Synthetic opponent');
+        await page.evaluate(() => window.__classicPrincipal.settled.resolve());
+        await expect.poll(() => page.evaluate(() => window.__classicPrincipal.settled)).toBeNull();
+        await expect(score).toContainText('4');
+        await expect(page.locator(beta ? '#start-stop' : '#startBtn')).toBeEnabled();
+        expect((await f.fresh(f.path + '/aggregatedStats/p1')).stats.pts).toBe(4);
         expect(diagnostics.errors).toEqual([]);
     });
 });

@@ -39,9 +39,15 @@ function buildDbStub({ scorekeeping, gameStatus = 'scheduled', sport = 'Basketba
             statDefinitions: [{ id: 'effort', label: 'Effort', scope: 'player', visibility: 'private' }] }
         : { id: 'config-1', name: `${sport} standard`, baseType: sport, columns: ['PTS'] };
     return `
-const holdHydration = name => new Promise(resolve => {
+const holdHydration = name => {
+    const held = window.held ??= new Set();
+    if (held.has(name)) return;
+    held.add(name);
+    return window.holdQueue = (window.holdQueue || Promise.resolve()).then(() => new Promise(resolve => {
+
     window.pendingTrackerRead = { name, release: resolve };
-});
+    }));
+};
 const team = {
     id: 'team-1',
     name: 'Private Comets',
@@ -64,6 +70,7 @@ export async function getTeam() {
     throw Object.assign(new Error('Canonical team read denied'), { code: 'permission-denied' });
 }
 export async function getGame() {
+    if (window.resetGame) return window.resetGame;
     return {
         id: 'game-1',
         opponent: ${JSON.stringify(opponent)},
@@ -131,6 +138,10 @@ export function checkAuth(callback) {
 
 const FIREBASE_STUB = `
 export const db = {};
+export async function getCountFromServer(query) {
+    const count = query.path.endsWith('/events') && window.held && !window.resetGame ? 1 : 0;
+    return { query, data: () => ({ count }) };
+}
 export const auth = { currentUser: { uid: 'helper-1', email: 'helper@example.com' } };
 export function onAuthStateChanged(instance, callback) { callback(instance.currentUser); }
 export function query(ref) { return ref; }
@@ -177,7 +188,21 @@ test.beforeEach(async ({ page }) => {
     await page.route(/\/js\/vendor\/firebase-firestore\.js$/, (route) => route.fulfill({
         status: 200,
         contentType: 'application/javascript',
-        body: "export function serverTimestamp() { return 'server-timestamp'; } export async function getDocFromServer() { throw new Error('Unexpected server read'); }"
+        body: `
+            export function serverTimestamp() { return 'server-timestamp'; }
+            const metadata = { fromCache: false, hasPendingWrites: false };
+            function snap(ref, data) {
+                return { metadata, ref, id: ref.path.split('/').at(-1), data: () => data, exists: () => !!data };
+            }
+            export async function getDocFromServer(ref) {
+                const db = await import('/js/db.js');
+                return snap(ref, ref.path.includes('/statTrackerConfigs/') ? (await db.getConfigs())[0] : await db.getGame());
+            }
+            export async function getDocsFromServer(query) {
+                const { size } = await (await import('/js/db.js')).getDocs(query);
+                const docs = size && !window.resetGame ? [snap({ path: query.path + '/old' }, {})] : [];
+                return { query, metadata, docs, size: docs.length, empty: !docs.length };
+            }`
     }));
     await page.route(/\/js\/firebase-ai\.js(?:\?v=\d+)?$/, (route) => route.fulfill({
         status: 200,
@@ -201,9 +226,10 @@ for (const action of ['resetBtn', 'startBtn']) {
         await page.route(/\/js\/track-finish\.js(?:\?v=\d+)?$/, route => route.fulfill({
             contentType: 'application/javascript',
             body: `
-                export async function resetStandardTrackerData() {
+                export async function resetStandardTrackerData({ resetEventId, resetAt }) {
                     window.trackerResets = (window.trackerResets || 0) + 1;
-                    return { liveResetId: 'cleared', opponentStats: {} };
+                    return window.resetGame = { ...await (await import('/js/db.js')).getGame(), liveResetEventId: resetEventId,
+                        liveResetAt: resetAt, summary: '', status: 'scheduled', homeScore: 0, awayScore: 0, opponentStats: {} };
                 }
                 export async function commitStandardTrackerFinishData() {
                     throw new Error('Unexpected Finish');

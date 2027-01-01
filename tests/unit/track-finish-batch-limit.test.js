@@ -1,3 +1,4 @@
+import { loadedGuard } from '../helpers/classic-snapshots.js';
 import { releaseVersion } from '../helpers/browser-release.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -627,7 +628,8 @@ describe('standard tracker finish batch limits', () => {
 
         expect(source).toContain(`import { commitStandardTrackerFinishData, resetStandardTrackerData } from './js/track-finish.js?v=${releaseVersion('js/track-finish.js')}';`);
         expect(source).toContain('await commitStandardTrackerFinishData({');
-        expect(source).toContain('gameState.playerParticipationByPlayerId[doc.id]');
+        expect(source).toContain('gameState.playerParticipationByPlayerId = data.participation');
+        expect(readFileSync(new URL('../../js/classic-player-stat-guard.js', import.meta.url), 'utf8')).toContain('participation[row.id] = { participated, participationStatus, didNotPlay }');
 
         const helperAwaitIndex = source.indexOf('await commitStandardTrackerFinishData({');
         const participationParamIndex = source.indexOf('playerParticipationByPlayerId: draft.playerParticipationByPlayerId', helperAwaitIndex);
@@ -810,7 +812,7 @@ async function setupFinishDialog({ notificationEmail = 'team@example.test', summ
         let trackerBusy = false, trackerNeedsReload = false, trackerReady = true;
         ${source.slice(source.indexOf('        function isTrackerInputBlocked('), source.indexOf('        async function clearTrackedGame('))}
         let isFinishing = false, reportTimeout;
-        const visit = { teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
+        const visit = { guard, teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
         const owns = scope => visit === scope;
         const assertVisit = scope => { if (!owns(scope)) throw Error('Unexpected visit'); };
         ${source.slice(source.indexOf('        function visitTransaction('), source.indexOf('        function retireVisit('))}
@@ -829,7 +831,7 @@ async function setupFinishDialog({ notificationEmail = 'team@example.test', summ
         });
         return { manualEmail, isFinishing: () => isFinishing };
     `, {
-        alert,
+        alert, guard: await loadedGuard({ status: 'scheduled' }),
         applyAISummaryAvailability: vi.fn(),
         awayScore: 18,
         collection: vi.fn(),

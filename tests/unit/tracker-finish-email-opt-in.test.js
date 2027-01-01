@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { loadedGuard } from '../helpers/classic-snapshots.js';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getLiveStatsEpoch } from '../../js/live-aggregate-stats.js';
@@ -8,6 +9,7 @@ import { resolveFinalScoreForCompletion } from '../../js/live-tracker-integrity.
 import { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from '../../js/live-tracker-save-complete.js';
 import { createFinishSummaryDraft } from '../../js/track-finish-summary.js';
 
+const guard = await loadedGuard({ status: 'scheduled' });
 const gameUrl = 'game.html#teamId=team-test&gameId=game-test';
 const summary = 'Late rally & strong defense!';
 const teamName = 'Home Club (Blue & Gold)';
@@ -43,6 +45,7 @@ function makeHarness(page) {
     const liveState = {};
     const preview = get(modal ? 'emailPreview' : 'email-text');
     const bindings = {
+        visit: { ready: true, guard }, owns: scope => scope.guard === guard,
         document, window: { location: { set href(url) { navigate(url); } } }, setTimeout: schedule,
         alert, console: { log: noop, warn: noop, error: noop },
         currentTeamId: 'team-test', currentGameId: 'game-test',
@@ -90,7 +93,8 @@ function makeHarness(page) {
             + (live
                 ? section(script, 'async function syncPendingFinalizationNow(', 'async function retryPendingFinalizationNow(')
                 : section(script, 'function isCancelledGame(', 'function statDefaults('))
-            + script.match(/  els\.preTab\.addEventListener[\s\S]*?  els\.finTab\.addEventListener[^\n]*/)[0];
+            + (live ? script.match(/  els\.preTab\.addEventListener[\s\S]*?  els\.finTab\.addEventListener[^\n]*/)[0]
+                : section(script, '  els.preTab.addEventListener', '  els.startStop.addEventListener'));
 
     const submitButton = modal ? get('finish-form').querySelector('[type=submit]') : get('finish-save');
     const hooks = new Function(...Object.keys(bindings), `
