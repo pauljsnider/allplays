@@ -6166,6 +6166,7 @@ describe('ScheduleEventDetail practice timeline', () => {
     loader.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(packet); }));
     const view = render(packetHub(rows[1], rows));
     await view.findByText('Status unavailable');
+    expect(view.queryByText('Complete')).toBeNull();
     expect(view.getByText('a: Completed')).toBeTruthy();
     expect(view.getByText('c: Needs completion')).toBeTruthy();
     expect(view.getByText('Mark complete: b')).toBeEnabled();
@@ -6181,9 +6182,25 @@ describe('ScheduleEventDetail practice timeline', () => {
     expect(view.getByText('Packet completed')).toBeTruthy();
     expect(view.getByText('c: Needs completion')).toBeTruthy();
     expect(view.queryByText('Status unavailable')).toBeNull();
+    expect(view.getByText('2/3')).toBeTruthy();
   });
 
   for (const section of ['', 'game']) {
+    it('shows a completion total only after status recovers via ' + (section || 'More'), async () => {
+      const row = { ...packetRow('player-1'), isLinkedParentChild: true };
+      scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [row], children: [] });
+      const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+      loader.mockResolvedValue(buildPracticePacket({ unavailableChildIds: ['player-1'] }));
+      renderScheduleEventDetailWithLocation(getEventDetailPath(row, section));
+      if (!section) fireEvent.click((await screen.findAllByRole('button', { name: 'More, packet ready' }))[0]);
+      await screen.findByText('Status unavailable');
+      expect(screen.queryByText('Complete')).toBeNull();
+      expect(screen.queryByText('0/1')).toBeNull();
+      loader.mockResolvedValue(buildPracticePacket());
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText('0/1')).toBeTruthy();
+    });
+
     it('keeps standalone drills read-only during a calendar outage via ' + (section || 'More'), async () => {
       const row = { ...packetRow('player-1'), sourceType: 'practice-session', isDbGame: false, isImported: false };
       const detail = scheduleServiceMocks.loadParentScheduleEventDetail;
