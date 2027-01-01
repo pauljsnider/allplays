@@ -520,6 +520,8 @@ async function flushCalendarHydration() {
 describe('calendar day modal RSVP refresh', () => {
     it('bounds visible RSVP hydration to six FIFO event tasks', async () => {
         const eventDate = new Date();
+        // Keep the entire minute-spaced queue visible even at month end.
+        eventDate.setHours(12, 0, 0, 0);
         const games = Array.from({ length: 50 }, (_, index) => ({
             id: `game-${String(index + 1).padStart(2, '0')}`,
             type: 'game',
@@ -567,6 +569,7 @@ describe('calendar day modal RSVP refresh', () => {
 
     it('releases a hydration worker after failure and continues queued events', async () => {
         const eventDate = new Date();
+        eventDate.setHours(12, 0, 0, 0);
         const games = Array.from({ length: 8 }, (_, index) => ({
             id: `game-${index + 1}`,
             type: 'game',
