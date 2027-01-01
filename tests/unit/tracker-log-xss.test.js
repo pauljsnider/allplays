@@ -13,7 +13,7 @@ function buildRenderLog(sourcePath, nextFunctionName) {
     expect(match, `renderLog should exist in ${sourcePath}`).toBeTruthy();
 
     return new Function('deps', `
-        const { state, els, escapeHtml } = deps;
+        const { state, els, escapeHtml, visit } = deps;
         const removeLogEntry = () => {};
         const safeDecrement = () => 0;
         const isPointsColumn = () => false;

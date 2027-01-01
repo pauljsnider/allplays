@@ -33,15 +33,21 @@ const LEGACY_ENGINE_TRACKERS = [
 ];
 
 function buildDbStub({ scorekeeping, gameStatus = 'scheduled', sport = 'Basketball', trackingEngine = null,
-    opponent = 'Rockets', homeScore = 0, awayScore = 0, delayHydration = false }) {
+    opponent = 'Rockets', homeScore = 0, awayScore = 0, columns = ['PTS'], scoringColumn, delayHydration = false }) {
     const config = delayHydration
         ? { id: 'config-1', columns: ['SHOTS'],
             statDefinitions: [{ id: 'effort', label: 'Effort', scope: 'player', visibility: 'private' }] }
-        : { id: 'config-1', name: `${sport} standard`, baseType: sport, columns: ['PTS'] };
+        : { id: 'config-1', name: `${sport} standard`, baseType: sport, columns, scoringColumn };
     return `
-const holdHydration = name => new Promise(resolve => {
+const holdHydration = name => {
+    const held = window.held ??= new Set();
+    if (held.has(name)) return;
+    held.add(name);
+    return window.holdQueue = (window.holdQueue || Promise.resolve()).then(() => new Promise(resolve => {
+
     window.pendingTrackerRead = { name, release: resolve };
-});
+    }));
+};
 const team = {
     id: 'team-1',
     name: 'Private Comets',
@@ -64,6 +70,7 @@ export async function getTeam() {
     throw Object.assign(new Error('Canonical team read denied'), { code: 'permission-denied' });
 }
 export async function getGame() {
+    if (window.resetGame) return window.resetGame;
     return {
         id: 'game-1',
         opponent: ${JSON.stringify(opponent)},
@@ -131,6 +138,10 @@ export function checkAuth(callback) {
 
 const FIREBASE_STUB = `
 export const db = {};
+export async function getCountFromServer(query) {
+    const count = query.path.endsWith('/events') && window.held && !window.resetGame ? 1 : 0;
+    return { query, data: () => ({ count }) };
+}
 export const auth = { currentUser: { uid: 'helper-1', email: 'helper@example.com' } };
 export function onAuthStateChanged(instance, callback) { callback(instance.currentUser); }
 export function query(ref) { return ref; }
@@ -177,7 +188,25 @@ test.beforeEach(async ({ page }) => {
     await page.route(/\/js\/vendor\/firebase-firestore\.js$/, (route) => route.fulfill({
         status: 200,
         contentType: 'application/javascript',
-        body: "export function serverTimestamp() { return 'server-timestamp'; } export async function getDocFromServer() { throw new Error('Unexpected server read'); }"
+        body: `
+            export function serverTimestamp() { return 'server-timestamp'; }
+            const metadata = { fromCache: false, hasPendingWrites: false };
+            function snap(ref, data) {
+                return { metadata, ref, id: ref.path.split('/').at(-1), data: () => data, exists: () => !!data };
+            }
+            export async function getDocFromServer(ref) {
+                if (window.holdClassic) {
+                    window.holdClassic = false;
+                    await new Promise(resolve => { window.releaseClassic = resolve; });
+                }
+                const db = await import('/js/db.js');
+                return snap(ref, ref.path.includes('/statTrackerConfigs/') ? (await db.getConfigs())[0] : await db.getGame());
+            }
+            export async function getDocsFromServer(query) {
+                const { size } = await (await import('/js/db.js')).getDocs(query);
+                const docs = size && !window.resetGame ? [snap({ path: query.path + '/old' }, {})] : [];
+                return { query, metadata, docs, size: docs.length, empty: !docs.length };
+            }`
     }));
     await page.route(/\/js\/firebase-ai\.js(?:\?v=\d+)?$/, (route) => route.fulfill({
         status: 200,
@@ -201,9 +230,10 @@ for (const action of ['resetBtn', 'startBtn']) {
         await page.route(/\/js\/track-finish\.js(?:\?v=\d+)?$/, route => route.fulfill({
             contentType: 'application/javascript',
             body: `
-                export async function resetStandardTrackerData() {
+                export async function resetStandardTrackerData({ resetEventId, resetAt }) {
                     window.trackerResets = (window.trackerResets || 0) + 1;
-                    return { liveResetId: 'cleared', opponentStats: {} };
+                    return window.resetGame = { ...await (await import('/js/db.js')).getGame(), liveResetEventId: resetEventId,
+                        liveResetAt: resetAt, summary: '', status: 'scheduled', homeScore: 0, awayScore: 0, opponentStats: {} };
                 }
                 export async function commitStandardTrackerFinishData() {
                     throw new Error('Unexpected Finish');
@@ -779,5 +809,336 @@ for (const [width, choice, replay] of [[390, 'preserve'], [1280, 'replace'], [39
         expect(patch).not.toHaveProperty('updateReportSummary');
         if (choice === 'preserve') expect(patch).not.toHaveProperty('summary');
         expect(saved.summary).toBe(choice === 'preserve' ? newerReport : choice === 'clear' ? '' : replacement);
+    });
+}
+
+for (const boundary of ['game read', 'rejected game read', 'transaction read', 'commit response']) {
+    test(`Basketball Beta retires a pending Finish at the ${boundary}`, async ({ page }) => {
+        await page.route('https://www.googletagmanager.com/**', route => route.abort());
+        const dbStub = buildDbStub({ scorekeeping: true }).replace(
+            'export async function getGame() {',
+            `export async function getGame(_teamId, gameId = new URLSearchParams(location.hash.slice(1)).get('gameId')) {
+                await window.holdFinishBoundary('game read');
+                if (gameId === 'game-2') return {
+                    id: gameId, opponent: 'Bears', homeScore: 12, awayScore: 8,
+                    status: 'scheduled', liveStatus: 'scheduled', statTrackerConfigId: 'config-1'
+                };`
+        );
+        await page.addInitScript(boundary => {
+            window.holdFinishBoundary = name => {
+                if (!window.armFinishHold || boundary.replace('rejected ', '') !== name) return;
+                window.armFinishHold = false;
+                return new Promise((resolve, reject) => {
+                    window.releaseFinish = () => boundary.startsWith('rejected')
+                        ? reject(new Error('Held game read rejected')) : resolve();
+                });
+            };
+        }, boundary);
+        await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({
+            contentType: 'application/javascript', body: dbStub
+        }));
+        await page.route(/\/js\/firebase\.js\?v=\d+$/, route => route.fulfill({
+            contentType: 'application/javascript',
+            body: FIREBASE_STUB.replace('doc(_db, path) { return { path }; }',
+                "doc(_db, ...parts) { return { path: parts.join('/') }; }")
+                .replace(/export async function runTransaction[^\n]+/, `export async function runTransaction(_db, callback) {
+                    const writes = [];
+                    await callback({
+                        get: async () => {
+                            await window.holdFinishBoundary('transaction read');
+                            return { data: () => ({ status: 'scheduled' }) };
+                        },
+                        set: (ref, patch) => writes.push({ path: ref.path, patch }),
+                        delete: ref => writes.push({ path: ref.path, patch: {} }),
+                        update: (ref, patch) => writes.push({ path: ref.path, patch })
+                    });
+                    const saved = JSON.parse(sessionStorage.getItem('beta-finish-writes') || '[]');
+                    sessionStorage.setItem('beta-finish-writes', JSON.stringify([...saved, ...writes]));
+                    await window.holdFinishBoundary('commit response');
+                }`)
+        }));
+        await page.route(/\/js\/track-basketball\.js\?v=\d+$/, async route => {
+            const response = await route.fetch();
+            const body = (await response.text())
+                .replace('return saveAndComplete();', 'return window.fixtureFinish = saveAndComplete();')
+                .replaceAll(/window\.location\.href = (`game\.html#[^`]+`);/g,
+                    'if (window.allowFinishNavigation) window.location.href = $1; else window.retiredNavigation = $1;');
+            await route.fulfill({ response, body });
+        });
+        await page.route(/\/game\.html$/, route => route.fulfill({ body: 'Game report' }));
+        const dialogs = [];
+        page.on('dialog', async dialog => { dialogs.push(dialog.message()); await dialog.accept(); });
+        const writes = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('beta-finish-writes') || '[]'));
+        const openFinish = () => page.getByRole('button', { name: 'Finish', exact: true }).click();
+        const save = page.locator('#finish-save');
+
+        await page.goto('/track-basketball.html#teamId=team-1&gameId=game-1');
+        await openFinish();
+        await page.evaluate(() => { window.armFinishHold = true; });
+        await save.click();
+        await page.waitForFunction(() => !!window.releaseFinish);
+        try {
+            await page.evaluate(() => { location.hash = 'teamId=team-1&gameId=game-2'; });
+            await expect(page.locator('#game-subtitle')).toContainText('vs. Bears');
+            await openFinish();
+        } finally {
+            await page.evaluate(async () => { window.releaseFinish(); await window.fixtureFinish; });
+        }
+
+        const retiredWrites = await writes();
+        if (boundary === 'commit response') {
+            expect(retiredWrites.length).toBeGreaterThan(0);
+            expect(retiredWrites.every(row => /^teams\/team-1\/games\/game-1(?:\/|$)/.test(row.path))).toBe(true);
+            expect(retiredWrites.every(row => row.patch.status !== 'completed')).toBe(true);
+        } else {
+            expect(retiredWrites).toEqual([]);
+        }
+        expect(dialogs).toEqual([]);
+        await expect(page).toHaveURL(/\/track-basketball\.html#teamId=team-1&gameId=game-2$/);
+        expect(await page.evaluate(() => window.retiredNavigation)).toBeUndefined();
+        await expect(save).toBeEnabled();
+        await page.evaluate(() => { window.allowFinishNavigation = true; });
+        await save.click();
+        await expect(page).toHaveURL(/\/game\.html#teamId=team-1&gameId=game-2$/);
+        expect((await writes()).filter(row => row.patch.status === 'completed')).toEqual([
+            { path: 'teams/team-1/games/game-2', patch: expect.objectContaining({ homeScore: 12, awayScore: 8 }) }
+        ]);
+    });
+}
+
+for (const beta of [false, true]) {
+    for (const scenario of ['double Undo', 'immediate Undo', 'period', ...(beta ? ['Clear', 'swap'] : ['decrement'])]) {
+        test(`Classic command order: ${scenario} beta=${beta}`, async ({ page }) => {
+            await page.route('https://www.googletagmanager.com/**', route => route.abort());
+            await installScenario(page, { scorekeeping: true });
+            if (scenario === 'swap') {
+                await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({
+                    contentType: 'application/javascript',
+                    body: buildDbStub({ scorekeeping: true }).replace("number: '4' }]", "number: '4' }, { id: 'p2', name: 'Sam', number: '5' }]")
+                }));
+            }
+            await page.goto(`/track${beta ? '-basketball' : ''}.html#teamId=team-1&gameId=game-1`);
+            if (beta) await page.locator('[data-bench="player-1"]').click();
+            await page.locator(beta ? '#start-stop' : '#startBtn').click();
+            await expect(page.locator(beta ? '#start-stop' : '#stopBtn')).toBeEnabled();
+            const tap = page.locator(beta ? '[data-player="player-1"][data-stat="pts"][data-delta="1"]'
+                : "[onclick=\"incrementStat('player-1', 'pts', 1, false)\"]");
+            const undo = page.locator(beta ? '#undo-mini' : '#undoLastBtn');
+            const score = page.locator(beta ? '#score-line' : '#home-score');
+            const log = page.locator(beta ? '#log-mobile' : '#gameLog');
+            const total = n => expect(score).toHaveText(beta ? n + ' — 0' : String(n));
+            await tap.click();
+            await total(1);
+            await tap.click();
+            await total(2);
+            await page.evaluate(() => { window.holdClassic = true; });
+            const clock = page.locator(beta ? '#clock-mobile' : '#timer');
+            await clock.evaluate(node => {
+                window.tapClock = node.textContent;
+                document.addEventListener('click', () => { window.tapClock = node.textContent; }, { once: true, capture: true });
+            });
+            if (scenario === 'immediate Undo') await page.locator(beta
+                ? '[data-player="player-1"][data-stat="pts"][data-delta="2"]'
+                : "[onclick=\"incrementStat('player-1', 'pts', 2, false)\"]").click();
+            else if (scenario === 'decrement') await clock.evaluate(node => {
+                window.tapClock = node.textContent;
+                window.decrementStat('player-1', 'pts', false);
+            });
+            else await (scenario === 'double Undo' ? undo : tap).click();
+            await page.waitForFunction(() => !!window.releaseClassic);
+            const time = await page.evaluate(() => window.tapClock);
+            if (scenario.includes('Undo')) await undo.click();
+            else if (scenario === 'swap') await page.locator('#full-line-swap').click();
+            else {
+                if (scenario === 'Clear') await page.locator('#clear-log-mobile').evaluate(btn => btn.click());
+                await page.locator('[data-period="Q2"]').click();
+                await expect(clock).not.toHaveText(time);
+            }
+            await page.evaluate(() => window.releaseClassic());
+            if (scenario === 'double Undo') await total(0);
+            else if (scenario === 'immediate Undo') {
+                await tap.click();
+                await total(3);
+                await expect(log).toContainText(beta ? 'Undid:' : '+1 PTS');
+            } else if (scenario === 'swap') {
+                await total(3);
+                await expect(log.locator(':scope > div').first()).toContainText('Full line swap');
+                await undo.click();
+                await expect(tap).toBeVisible();
+                await total(3);
+                await undo.click();
+                await total(2);
+            } else {
+                await total(scenario === 'decrement' ? 1 : 3);
+                const rows = log.locator(':scope > div');
+                if (scenario === 'Clear') await expect(rows).toHaveCount(1);
+                else {
+                    await expect(rows.nth(1)).toContainText('Q1');
+                    await expect(rows.nth(1)).toContainText(beta ? time : time.slice(1));
+                }
+                await expect(rows.first()).toContainText('Period changed');
+            }
+        });
+    }
+}
+
+for (const { firstEntry, reload, direct, stay, reloads = 0, afterStay } of [
+    { firstEntry: true },
+    { firstEntry: false },
+    { firstEntry: true, reload: true },
+    { firstEntry: false, reload: true },
+    { firstEntry: true, reload: true, direct: true },
+    { firstEntry: false, reload: true, direct: true, stay: true },
+    { firstEntry: true, direct: true, reloads: 1 },
+    { firstEntry: true, direct: true, reloads: 3 },
+    { firstEntry: false, direct: true, reloads: 1 },
+    { firstEntry: false, direct: true, reloads: 1, afterStay: true }
+]) {
+    const outcome = reloads ? `keeps the draft after ${reloads} direct reload(s) - ${afterStay ? 'after Stay' : firstEntry ? 'first entry' : 'prior page'}`
+        : direct ? (stay ? 'keeps the draft on Stay' : 'keeps the draft without a prior page')
+        : firstEntry ? 'keeps the draft and Forward game' : 'exits to the prior page';
+    test(`Basketball Beta second Back ${reload ? 'after idle Back and reload ' : ''}${outcome}`, async ({ page, baseURL }) => {
+        await page.route('https://www.googletagmanager.com/**', route => route.abort());
+        await installScenario(page, { scorekeeping: true });
+        await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({
+            contentType: 'application/javascript',
+            body: buildDbStub({ scorekeeping: true, opponent: 'Lions' })
+                .replace("id: 'game-1',", "id: new URLSearchParams(location.hash.slice(1)).get('gameId'),")
+                .replace('opponent: "Lions"', 'opponent: location.hash.includes("game-2") ? "Bears" : "Lions"')
+        }));
+        const prompts = [];
+        page.on('dialog', async dialog => {
+            prompts.push(dialog.message());
+            if ((stay || (afterStay && prompts.length === 1)) && dialog.message().includes('Leaving now')) await dialog.dismiss();
+            else await dialog.accept();
+        });
+        const url = new URL('/track-basketball.html#teamId=team-1&gameId=game-1', baseURL).href;
+        if (firstEntry) {
+            await Promise.all([page.waitForURL(url), page.evaluate(href => location.replace(href), url)]);
+        } else {
+            await page.route('**/prior.html', route => route.fulfill({ contentType: 'text/html', body: '<h1>Prior page</h1>' }));
+            await page.goto('/prior.html');
+            await page.goto(url);
+        }
+        const title = page.locator('#game-subtitle');
+        await expect(title).toContainText('vs. Lions');
+        if (reload) {
+            await page.goBack();
+            await expect.poll(() => page.evaluate(() => navigation.currentEntry.index === 0)).toBe(firstEntry);
+            await page.reload();
+            await expect(title).toContainText('vs. Lions');
+        }
+        if (afterStay) {
+            await page.locator('#start-stop').click();
+            await expect(page.locator('#clock-mobile')).toHaveText(/:[0-5][1-9]/);
+            await page.goBack();
+            await expect.poll(() => prompts.length).toBe(1);
+        }
+        for (let n = 0; n < reloads; n++) {
+            await page.reload();
+            await expect(title).toContainText('vs. Lions');
+        }
+        if (!direct) {
+            await page.evaluate(() => { location.hash = 'teamId=team-1&gameId=game-2'; });
+            await expect(title).toContainText('vs. Bears');
+            await page.goBack();
+            await expect(title).toContainText('vs. Lions');
+        }
+        await page.locator('[data-bench="player-1"]').click();
+        await page.locator('#start-stop').click();
+        await page.locator('[data-player="player-1"][data-stat="pts"][data-delta="1"]').click();
+        const score = page.locator('#score-line');
+        await expect(score).toHaveText('1 — 0');
+        await expect(page.locator('#clock-mobile')).toHaveText(/:[0-5][1-9]/);
+        await page.goBack();
+        if (firstEntry || stay || reloads) {
+            const clock = page.locator('#clock-mobile');
+            await expect(clock).not.toHaveText(await clock.textContent());
+            await expect(title).toContainText('vs. Lions');
+            await expect(score).toHaveText('1 — 0');
+            await page.locator('#undo-mini').click();
+            await expect(score).toHaveText('0 — 0');
+            if (!direct) {
+                // Back stayed at the first entry. Forward traverses the same-game guard before B.
+                await page.goForward();
+                await expect(title).toContainText("vs. Lions");
+                await page.goForward();
+                await expect(title).toContainText('vs. Bears');
+            }
+        } else {
+            await expect(page.getByRole('heading', { name: 'Prior page' })).toBeVisible();
+        }
+        expect(prompts.filter(message => message.includes('Leaving now'))).toHaveLength((firstEntry && !direct) || afterStay ? 2 : 1);
+    });
+}
+
+for (const beta of [false, true]) {
+    for (const action of beta ? ['resume'] : ['resume', 'reset', 'cancel']) {
+        for (const held of [false, true]) {
+            test(`Classic pending play: ${action} beta=${beta} held=${held}`, async ({ page }) => {
+                await page.route('https://www.googletagmanager.com/**', route => route.abort());
+                await installScenario(page, { scorekeeping: true });
+                const prompts = [];
+                page.on('dialog', async dialog => {
+                    prompts.push(dialog.message());
+                    await dialog.dismiss();
+                });
+                await page.goto(`/track${beta ? '-basketball' : ''}.html#teamId=team-1&gameId=game-1`);
+                if (beta) await page.locator('[data-bench="player-1"]').click();
+                const start = page.locator(beta ? '#start-stop' : '#startBtn');
+                const clock = page.locator(beta ? '#clock-mobile' : '#timer');
+                const tap = page.locator(beta ? '[data-player="player-1"][data-stat="pts"][data-delta="1"]'
+                    : "[onclick=\"incrementStat('player-1', 'pts', 1, false)\"]");
+                const score = page.locator(beta ? '#score-line' : '#home-score');
+                const scored = () => expect(score).toHaveText(beta ? '1 — 0' : '1');
+                await start.click();
+                await expect(clock).toHaveText(/:[0-5][1-9]/);
+                if (action === 'resume') await page.locator(beta ? '#start-stop' : '#stopBtn').click();
+                await page.evaluate(value => { window.holdClassic = value; }, held);
+                await tap.click();
+                if (held) await page.waitForFunction(() => !!window.releaseClassic);
+                else await scored();
+                if (action === 'resume') {
+                    const before = await clock.textContent();
+                    await start.click();
+                    await expect(clock).not.toHaveText(before);
+                    if (beta) {
+                        const card = tap.locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]');
+                        await expect(card).toContainText(await clock.textContent());
+                    }
+                } else {
+                    await page.locator('#' + action + 'Btn').click();
+                }
+                if (held) {
+                    expect(prompts).toEqual([]);
+                    await page.evaluate(() => window.releaseClassic());
+                }
+                await scored();
+                if (action === 'reset' || action === 'cancel') {
+                    await expect.poll(() => prompts).toEqual([expect.stringMatching(action === 'reset' ? /Reset timer/ : /cancel this game/)]);
+                } else expect(prompts).toEqual([]);
+                await expect(clock).not.toHaveText(await clock.textContent());
+                await scored();
+                expect(await page.evaluate(() => window.resetGame)).toBeUndefined();
+            });
+        }
+    }
+}
+
+for (const width of [390, 1280]) {
+    test(`Beta public foul buttons share one count at ${width}px`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 800 });
+        await page.route('https://www.googletagmanager.com/**', route => route.abort());
+        await installScenario(page, { scorekeeping: true, columns: ['PTS', 'FOULS'], scoringColumn: 'PTS' });
+        await page.goto('/track-basketball.html#teamId=team-1&gameId=game-1');
+        await page.locator('[data-bench="player-1"]').click();
+        await page.locator('#start-stop').click();
+        const buttons = page.locator('[data-player="player-1"][data-stat="fouls"]');
+        await expect(buttons).toHaveCount(2);
+        await buttons.first().click();
+        await buttons.last().click();
+        await expect(page.getByText(/^FLS 2$/)).toBeVisible();
+        await page.getByRole('button', { name: 'Finish', exact: true }).click();
+        await expect(page.getByRole('button', { name: 'Save & Complete' })).toBeEnabled();
     });
 }
