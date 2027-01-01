@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { buildAnalyticsContext, sanitizeAnalyticsEvent } from '../../js/analytics.js';
 
@@ -96,16 +97,52 @@ describe('Analytics allowlists', () => {
 
 
 it('retains the fixed titles for all 31 unchanged legacy tag sites', () => {
-    const pages = [
-        ...readdirSync('.').filter((path) => path.endsWith('.html')),
-        ...readdirSync('beta', { recursive: true }).filter((path) => path.endsWith('.html')).map((path) => 'beta/' + path)
-    ];
-    const tagged = pages.map((path) => [path, readFileSync(path, 'utf8')])
-        .filter(([, html]) => html.includes('G-3J13LHWFT3'));
-    expect(tagged).toHaveLength(31);
-    for (const [path, html] of tagged) {
+    const pages = execFileSync('git', ['ls-files', '-z', '*.html'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+    const entry = '<script type="module" async src="/js/analytics-entry.js?v=1"></script>';
+    const tagged = [];
+    for (const path of pages) {
+        const html = readFileSync(path, 'utf8');
+        expect(/googletagmanager|G-3J13LHWFT3|gtag\s*\(/i.test(html), path).toBe(false);
+        if (path !== 'js/analytics-frame.html') expect(html.includes('dataLayer'), path).toBe(false);
+        if (!html.includes('analytics-entry')) continue;
+        tagged.push(path);
+        expect(html.split('analytics-entry')).toHaveLength(2);
+        expect(html).toContain(entry);
+        expect(html).toContain('/js/telemetry.js?v=9');
         const title = html.match(/<title>(.*?)<\/title>/i)[1].replaceAll('&amp;', '&');
-        expect(html.match(/G-3J13LHWFT3/g)).toHaveLength(2);
         expect(buildAnalyticsContext('https://allplays.ai/' + path, '').page_title).toBe(title);
     }
+    expect(tagged).toEqual([
+        'about.html',
+        'admin.html',
+        'app.html',
+        'beta/cheer/track-cheer-mobile.html',
+        'beta/sub-tracker-prototype.html',
+        'beta/track-basketball-mobile-mock.html',
+        'beta/track-basketball-mock.html',
+        'calendar.html',
+        'certificates.html',
+        'compare.html',
+        'dashboard.html',
+        'drills.html',
+        'edit-config.html',
+        'edit-roster.html',
+        'edit-schedule.html',
+        'edit-team.html',
+        'game-plan.html',
+        'game.html',
+        'index.html',
+        'live-game.html',
+        'live-tracker.html',
+        'parent-dashboard.html',
+        'player.html',
+        'profile.html',
+        'team-chat.html',
+        'team.html',
+        'teams.html',
+        'track-basketball.html',
+        'track-live.html',
+        'track-statsheet.html',
+        'track.html',
+    ]);
 });
