@@ -1145,6 +1145,138 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s appr
         }
     }, 120000);
 
+    it('T2/T3/T7 crosses scoped audiences, legacy games, path shapes and replay', async () => {
+        const reader = client('confirmed', alias('confirmed'), true);
+        const grants = [
+            { streamAccessMode: 'confirmed_members' },
+            { streamAccessMode: 'selected_volunteers', streamVolunteerEmails: [alias('confirmed')] },
+            ...['scorekeeping', 'videography', 'streaming'].map(key => ({
+                teamPermissions: { [key]: { mode: 'all_confirmed' } }
+            })),
+            { teamPermissions: { scorekeeping: selected('confirmed') } },
+            { ownerId: 'confirmed' },
+            { ownerId: '', ownerEmailLower: alias('legacy'), adminEmails: [alias('confirmed')],
+                streamAccessMode: 'selected_volunteers', streamVolunteerEmails: [] },
+            { ownerId: '', ownerEmail: alias('confirmed'), ownerEmailLower: alias('confirmed'),
+                streamAccessMode: 'selected_volunteers', streamVolunteerEmails: [] },
+            { adminEmails: [' ' + alias('confirmed') + ' '] },
+            { ownerId: '', ownerEmailLower: alias('legacy'), streamAccessMode: 'confirmed_members' },
+            { ownerId: '', ownerEmailLower: alias('legacy'), streamAccessMode: 'selected_volunteers',
+                streamVolunteerEmails: [alias('confirmed')], teamPermissions: { streaming: { mode: 'all_confirmed' } } }
+        ];
+        await seed({ 'users/confirmed': { isAdmin: false } });
+        for (const teamId of ['t1', 'team one']) {
+            for (const gameId of ['g1', 'game one']) {
+                const base = 'teams/' + teamId;
+                const path = base + '/games/' + gameId;
+                const rowsPath = kind => view(kind).replace(gamePath, path);
+                await seed({
+                    [path + '/events/e1']: events[0],
+                    [path + '/rsvps/confirmed']: { response: 'going' },
+                    [path + '/trackerView/current']: head,
+                    ...Object.fromEntries(kinds.map(kind => [rowsPath(kind) + '/one', { kind }]))
+                });
+                for (const configId of ['cfg', 'Game Stats', null]) {
+                    for (const typed of [true, false]) {
+                        const data = { ...approvedGame, statTrackerConfigId: configId };
+                        if (!typed) delete data.type;
+                        const docs = {
+                            [path]: data,
+                            [path + '/trackerPolicy/current']: configId ? { ...policy, configId } :
+                                { ...policy, configId, config: null, configRevision: null }
+                        };
+                        if (configId) docs[base + '/statTrackerConfigs/' + configId] = approvedConfig;
+                        const result = await resolveStandardStatPolicy({
+                            teamId, gameId, readDocument: key => snapshot(key, docs[key])
+                        });
+                        expect(result.status).toBe(configId ? 'configured' : 'unconfigured');
+                        await seed(docs);
+                        for (const grant of grants) {
+                            await seed({ [base]: { ...team, ...grant } });
+                            await check(get(reader, path + '/events/e1'), true, events[0]);
+                            await check(get(reader, path + '/trackerView/current'), true, head);
+                            await Promise.all(kinds.flatMap(kind => [
+                                check(get(reader, rowsPath(kind) + '/one'), true, { kind }),
+                                check(list(reader, rowsPath(kind), kind === 'live' ? 20 : undefined),
+                                    true, [['one', { kind }]])
+                            ]));
+                        }
+                        await seed({ [base]: { ...team, ...grants[0] } });
+                        for (const field of ['status', 'liveStatus']) {
+                            for (const terminal of ['completed', 'final']) {
+                                await seed({ [path]: { ...data, [field]: terminal } });
+                                await check(list(reader, rowsPath('live')), true, [['one', { kind: 'live' }]]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }, 120000);
+
+    it('compares scoped read combinations with existing events', async () => {
+        const db = client('scoped', alias('Scoped'), true);
+        const official = client('ref', alias('Ref'), true);
+        const permissions = [{}, selected('other'), selected('scoped'), { mode: 'all_confirmed' }];
+        const modes = ['admins', 'confirmed_members', 'all_confirmed', 'selected_volunteers', 'selected'];
+        for (let i = 0; i < 320; i++) {
+            const streamAccessMode = modes[i % modes.length];
+            const [scorekeeping, videography, streaming] = [5, 20, 80].map(n => permissions[Math.floor(i / n) % 4]);
+            await seed({
+                'teams/t1': { ...team, teamPermissions: { scorekeeping, videography, streaming },
+                    streamAccessMode, streamVolunteerEmails: i % 3 ? [alias('scoped')] : [] },
+                [gamePath + '/rsvps/scoped']: { response: i % 7 < 3 ? 'yes' : 'no' },
+                [gamePath]: { ...approvedGame, officiatingAuthorizedUserIds: i % 4 === 0 ? ['ref'] : [],
+                    officiatingAuthorizedEmails: [[alias('ref')], [alias('Ref')], [], [alias('other')], [alias('REF')]][i % 5] }
+            });
+            const isOfficial = i % 4 === 0 || i % 5 === 0;
+            await check(get(official, gamePath + '/events/e1'), isOfficial, events[0]);
+            await check(get(official, headPath), isOfficial, head);
+            const allowed = await get(db, gamePath + '/events/e1').then(event => {
+                expect(event).toEqual(events[0]);
+                return true;
+            }, error => {
+                expect(error.code).toBe('permission-denied');
+                expect(error.message).not.toMatch(/1000 expressions|Service call error/);
+                return false;
+            });
+            await check(list(db, view('live'), 20), allowed, [['one', { kind: 'live' }]]);
+        }
+    }, 120000);
+
+    it('crosses legacy resolver shapes with confirmed live reads', async () => {
+        const db = client('confirmed', alias('confirmed'), true);
+        await seed({
+            'users/confirmed': { isAdmin: false },
+            [gamePath + '/rsvps/confirmed']: { response: 'going' },
+            'teams/t1': { ...team, streamAccessMode: 'confirmed_members' }
+        });
+        let positives = 0;
+        for (const trackingEngine of [null, 'standard', 'classic', 'legacy-v1', 'legacy', 'diamond-v2']) {
+            for (const opponent of [' O ', 'T', ' ', 'Falcons', 'Home']) {
+                for (const isSeriesMaster of [0, false, '', true]) {
+                    for (const configId of ['cfg', 'Game Stats', 'Équipe']) {
+                        const data = { ...approvedGame, opponent, trackingEngine, isSeriesMaster,
+                            statTrackerConfigId: configId };
+                        delete data.type;
+                        const docs = { [gamePath]: data, [policyPath]: { ...policy, configId },
+                            ['teams/t1/statTrackerConfigs/' + configId]: approvedConfig };
+                        const result = await resolveStandardStatPolicy({
+                            teamId: 't1', gameId: 'g1', readDocument: key => snapshot(key, docs[key])
+                        });
+                        await seed(docs);
+                        const allowed = result.status === 'configured';
+                        if (allowed) positives++;
+                        await check(get(db, gamePath + '/events/e1'), trackingEngine !== 'diamond-v2', events[0]);
+                        await check(get(db, headPath), allowed, head);
+                        await check(list(db, view('live'), 20), allowed, [['one', { kind: 'live' }]]);
+                    }
+                }
+            }
+        }
+        expect(positives).toBe(180);
+    }, 120000);
+
     it('T3 matches the resolver on persisted Standard shapes and path segments', async () => {
         const db = client('owner');
         const compare = async (patch, gameId = 'g1') => {

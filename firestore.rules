@@ -4338,23 +4338,21 @@ service cloud.firestore {
           return '[\\x09-\\x0d\\x20\\xa0\\x{1680}\\x{2000}-\\x{200a}\\x{2028}\\x{2029}\\x{202f}\\x{205f}\\x{3000}\\x{feff}]';
         }
 
-        function standardSegment(v) {
-          // Short ASCII IDs already satisfy the byte and whitespace checks.
-          return v is string && (v.matches('[a-zA-Z0-9-][a-zA-Z0-9_-]{0,127}') ? true :
-                                 standardExtendedSegment(v));
+        // One invalid-shape check for all IDs, including Unicode and spaces.
+        // Dot-all applies to slash and trim checks, not the JS reserved-name rule.
+        function standardInvalidSegment() {
+          let ws = standardWhitespace();
+          return '(?s)([.]{0,2}|__[^\\n\\r\\x{2028}\\x{2029}]*__|.*[/].*|' + ws + '.*|.*' + ws + ')';
         }
 
-        function standardExtendedSegment(v) {
-          let ws = standardWhitespace();
-          return !(v in ['', '.', '..']) && v.toUtf8().size() <= 1500 &&
-                 !v.matches('(?s)(.*[/].*|' + ws + '.*|.*' + ws + ')') &&
-                 !v.matches('__[^\\n\\r\\x{2028}\\x{2029}]*__');
+        function standardSegment(v, invalid) {
+          return v is string && v.toUtf8().size() <= 1500 && !v.matches(invalid);
         }
 
         // Mirror resolveStandardStatPolicy and standardGame, including legacy
         // opponents and JavaScript falsey flag values on persisted documents.
-        function standardPhysicalGame(g) {
-          return standardSegment(teamId) && standardSegment(gameId) &&
+        function standardPhysicalGame(g, invalid) {
+          return standardSegment(teamId, invalid) && standardSegment(gameId, invalid) &&
                  !gameId.matches('(?s)(shared_|sharedh_|shared::).*') &&
                  g.get('trackingEngine', null) in [null, '', 'legacy', 'legacy-v1', 'classic', 'standard'] &&
                  ('type' in g ? g.type == 'game' :
@@ -4385,17 +4383,17 @@ service cloud.firestore {
           return c != null && standardSnapshot(p, c.data);
         }
 
-        function standardPolicy(g, p, id) {
+        function standardPolicy(g, p, id, invalid) {
           return p.keys().hasAll(['generation', 'instanceId', 'gameRevision', 'configRevision',
                                   'configId', 'config', 'resetId', 'resetAt']) &&
                  p.generation == id &&
                  p.instanceId is string && p.instanceId != '' &&
-                 p.instanceId == g.get('standardInstanceId', null) &&
-                 standardToken(p.gameRevision) && p.gameRevision == g.get('standardPolicyRevision', null) &&
-                 p.resetId == g.get('liveResetEventId', null) && p.resetAt == g.get('liveResetAt', null) &&
-                 p.configId == g.get('statTrackerConfigId', null) &&
+                 standardToken(p.gameRevision) &&
+                 [p.instanceId, p.gameRevision, p.resetId, p.resetAt, p.configId] ==
+                 [g.get('standardInstanceId', null), g.get('standardPolicyRevision', null),
+                  g.get('liveResetEventId', null), g.get('liveResetAt', null), g.get('statTrackerConfigId', null)] &&
                  (p.configId == null ? p.config == null && p.configRevision == null :
-                  standardSegment(p.configId) && standardConfig(p));
+                  standardSegment(p.configId, invalid) && standardConfig(p));
         }
 
         // Short-circuit independent canReadGameSubcollectionDocument grants
@@ -4405,12 +4403,38 @@ service cloud.firestore {
           return team == null ? canReadGameSubcollectionDocument(teamId, gameId) :
                  canReadPublicGameDocument(team.data, g) ? true :
                  !isSignedIn() ? false :
+                 standardSignedAudience(team.data, g, request.auth.token.get('email', null));
+        }
+
+        function standardSignedAudience(t, g, email) {
+          let verified = email is string && request.auth.token.get('email_verified', false) == true;
+          let lower = verified ? email.lower() : null;
+          let admins = t.get('adminEmails', []);
+          let officials = g.get('officiatingAuthorizedEmails', []);
+          return t.get('ownerId', null) == request.auth.uid ? true :
                  standardUserAccess() ? true :
-                 isAuthorizedOfficialForGame(g) ? true :
-                 team.data.get('ownerId', null) == request.auth.uid ? true :
-                 team.data.get('ownerId', '') == '' && currentAuthEmailMatchesTeamOwner(team.data) ? true :
-                 standardAdminEmail(team.data.get('adminEmails', [])) ? true :
-                 canReadScopedGameHelper(teamId, gameId);
+                 request.auth.uid in g.get('officiatingAuthorizedUserIds', []) ? true :
+                 verified && officials is list && lower in officials ? true :
+                 verified && admins is list && standardEmailVariants(admins, email, lower) ? true :
+                 t.get('ownerId', '') == '' && currentAuthEmailMatchesTeamOwner(t) ? true :
+                 standardScoped(t, t.get('teamPermissions', {}), lower);
+        }
+
+        // Same grants as canReadScopedGameHelper. The caller already requires
+        // sign-in and valid path segments. Evaluate a shared RSVP at most once.
+        function standardScoped(t, p, lower) {
+          let score = p.get('scorekeeping', {});
+          let video = p.get('videography', {});
+          let stream = p.get('streaming', {});
+          let legacy = t.get('streamAccessMode', 'admins');
+          let modes = [score.get('mode', ''), video.get('mode', ''), stream.get('mode', '')];
+          return legacy in ['selected_volunteers', 'selected'] &&
+                 lower != null && lower in t.get('streamVolunteerEmails', []) ? true :
+                 ('all_confirmed' in modes || legacy in ['confirmed_members', 'all_confirmed']) &&
+                 hasConfirmedGameRsvp(teamId, gameId) ? true :
+                 (modes[0] == 'selected' && request.auth.uid in score.get('memberIds', [])) ||
+                 (modes[1] == 'selected' && request.auth.uid in video.get('memberIds', [])) ||
+                 (modes[2] == 'selected' && request.auth.uid in stream.get('memberIds', []));
         }
 
         // Check both user-document grants with one lookup.
@@ -4421,18 +4445,13 @@ service cloud.firestore {
         }
 
         // Match currentAuthEmailMatchesAdminList in one list intersection.
-        function standardAdminEmail(emails) {
-          let email = request.auth.token.get('email', null);
-          return email is string && request.auth.token.get('email_verified', false) == true &&
-                 emails is list && standardEmailVariants(emails, email, email.lower());
-        }
-
         function standardEmailVariants(emails, e, lower) {
           return emails.hasAny([e, ' ' + e, e + ' ', ' ' + e + ' ',
                                 lower, ' ' + lower, lower + ' ', ' ' + lower + ' ']);
         }
 
         function standardCurrent(h, id) {
+          let invalid = standardInvalidSegment();
           let release = get(/databases/$(database)/documents/trackerReleases/standard);
           let game = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId));
           let policy = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/trackerPolicy/current);
@@ -4440,8 +4459,8 @@ service cloud.firestore {
                  standardToken(h.get('generation', null)) && (id == null || id == h.generation) &&
                  release != null && release.data.get('enabled', false) == true &&
                  game != null && (standardAudience(game.data) ?
-                  standardPhysicalGame(game.data) && policy != null &&
-                  standardPolicy(game.data, policy.data, h.generation) : false);
+                  standardPhysicalGame(game.data, invalid) && policy != null &&
+                  standardPolicy(game.data, policy.data, h.generation, invalid) : false);
         }
 
         function standardChild(id, kind) {
