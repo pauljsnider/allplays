@@ -11,8 +11,10 @@ export function supportsScheduleForecast(location) {
 const qualifiedArrivalInstruction = /^(?:(?:please|just|then)\s+)*(?:(?:don['’]t|do\s+not)\s+\p{L}|(?:walk|drive|follow|continue|head)\s+(?:(?:the|our|your|their|this|that)\s+\p{L}|(?:around|out)\s+back\b|(?:straight|upstairs|downstairs|inside|outside)(?=$|\s|[\p{P}\p{S}])))/iu;
 // After house/home/place, require an explicit path object rather than treating
 // the leading verb as an instruction (e.g. Take Five or Walk Through Time).
-const pathInstructionPrefix = /^(?:(?:please|just|then)\s+)*(?:take\s+|(?:walk|drive|head|continue|follow|go|come|turn|enter|pull)\s+(?:to|through|up|down|towards?|past|along|from|around|into|onto|across|over|under|out\s+of)\s+)/iu;
-const pathObject = /^(?:the|a|an|our|your|their|my|his|her|its|this|that)\s+(?:[\p{L}\p{M}-]+\s+)*?(?:driveway|drive|lane|road|path|walkway|sidewalk|stairs?|steps?|gate|entrance|door|mailbox|fence|corner|right|left)(?=$|\p{P}|\s+(?:and|then|until|to|at|on|by)\s)/iu;
+const pathInstructionPrefix = /^(?:(?:please|just|then)\s+)*(?:take\s+|(?:walk|drive|head|continue|follow|go|come|turn|enter|pull|step)\s+(?:to|through|up|down|towards?|past|along|from|around|into|onto|across|over|under|out\s+of)\s+)/iu;
+// A path can end at its object or continue with a recognizable instruction.
+// Unknown trailing words can be part of a name (e.g. Walk to the Door County Annex).
+const pathObject = /^(?:the|a|an|our|your|their|my|his|her|its|this|that)\s+(?:[\p{L}\p{M}-]+\s+)*?(?:driveway|drive|lane|road|path|walkway|sidewalk|stairs?|steps?|passage|ramp|curb|gate|entrance|door|mailbox|fence|corner|right|left)(?=$|[\p{P}\p{S}]|\s+(?:[\p{P}\p{S}]|(?:all\s+the\s+way|first|last|next|again|straight|slowly|quickly|carefully|quietly|gently|please)(?=$|\s|\p{P})|(?:and|then|until|to|at|on|by|before|after|once|when|without|with|for|so|up\s+to|down\s+to|as\s+soon\s+as|(?:only\s+)?if)\s+\p{L}))/iu;
 const householdClause = /^(?:where|when|once|before|after|until)\s+(?:we|you|they|i|he|she|everyone|everybody|someone|somebody|(?:the|our|your|their|my)\s+[\p{L}\p{M}]+)\s+(?:(?:is|are|am|was|were|will|can)\s+\p{L}|(?:get|arrive|live|meet|wait|leave|return)s?(?=$|\s|[\p{P}\p{S}]))/iu;
 
 // Read the suffix at each possessive boundary, not apostrophes inside names.

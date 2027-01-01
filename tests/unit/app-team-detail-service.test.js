@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 vi.mock('@capacitor/core', () => ({
     Capacitor: {
@@ -1221,6 +1221,10 @@ describe('React app team detail model', () => {
     });
 
     it('projects team.html parent features into the native team model', () => {
+        // The completed game belongs to the viewer's current season; the
+        // later fixtures must stay upcoming regardless of the runner's date.
+        vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+        onTestFinished(() => { vi.useRealTimers(); });
         const model = buildTeamDetailModel({
             teamId: 'team-1',
             team: {

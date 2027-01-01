@@ -618,7 +618,7 @@ test.describe('edit schedule imported calendar rows', () => {
 
             let previous = 'Legacy East';
             const arrivalNote = width === 390 ? 'Parents’ home walk around back' : 'Parents’ home once you get there knock';
-            const pathNote = width === 390 ? 'Coach Taylor’s house take the gravel driveway' : 'Parents’ home walk to the back door';
+            const pathNote = width === 390 ? 'Coach Taylor’s house take the gravel driveway all the way to the end' : 'Parents’ home walk to the back door first';
             const householdLabels = [household, arrivalNote, pathNote];
             const namedVenue = width === 390 ? 'Miller’s House Take Five' : 'Miller’s Place Walk of Fame';
             for (const location of [...householdLabels, namedVenue, 'Miller’s #7 North']) {

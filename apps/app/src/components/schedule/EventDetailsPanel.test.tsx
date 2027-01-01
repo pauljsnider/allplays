@@ -32,6 +32,11 @@ it('shows a practice location without game labels or links to a household', () =
     'Parents’ home once you get there knock',
     'Coach Taylor’s house take the gravel driveway',
     'Parents’ home walk to the back door',
+    'Coach Taylor’s house take the gravel driveway all the way to the end',
+    'Parents’ home walk to the back door first',
+    'Coach Taylor’s house turn into the driveway slowly',
+    'Grandparents’ place head towards the side gate without knocking',
+    'Grandparents’ place drive up the driveway (slowly)',
   ]) {
     rerender(<EventDetailsPanel event={{ ...event, location }} open />);
     expect(screen.getByText(location)).toBeTruthy();

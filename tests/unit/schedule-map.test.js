@@ -31,17 +31,34 @@ const householdNotes = [
     'please turn into our driveway', 'enter from their gravel lane', 'go around the corner',
     'come down our lane', 'pull onto the gravel driveway',
 ];
+// Cross the path grammar with independent continuation shapes. The matching
+// venue controls below deliberately share instruction and even object prefixes.
+const pathContinuations = [
+    'take the gravel driveway', 'walk to the back door', 'turn into the driveway',
+    'head towards the side gate', 'drive up the driveway', 'follow along our stone walkway',
+    'come down their lane', 'walk to the gate house driveway', 'go through the short passage', 'please pull onto the ramp',
+    'take the second right', 'walk past the oak fence', 'then step over the low curb'
+].flatMap(path => [
+    ' all the way to the end', ' first', ' slowly', ' without knocking', ' (slowly)',
+    ' and knock', ' until you see us', ' after the van leaves', ' before you ring',
+    ' straight to the end', ' — we will meet you there', ' as soon as you arrive',
+    ' so we can see you', ' once the light comes on', ' when everyone arrives',
+    ' only if the light is on', ' then ring twice', ' quietly', ' again',
+    ' please', ' for a minute', ' with your bags', ' up to the fence'
+].map(tail => path + tail));
 const namedContinuations = [
     'Walk of Fame', 'Follow River', 'Where Eagles Fly', 'Where the Wild Things Are',
     'Once Upon a Time', 'After Hours', 'Near North', 'at Riverbend', 'East', 'on Oak', 'Gym',
     'Take Five', 'Take the Lead', 'Walk to Remember', 'Walk Through Time', 'Drive Up North',
     'Head Toward Morning', 'Continue Past Midnight', 'Follow Along Alder Run',
     'Turn Into Gold', 'Enter From Ash Lane', 'Go Around Again', 'Come Down River',
-    'Pull onto Oak',
+    'Pull onto Oak', 'Drive Through History', 'Walk to the Door County Annex',
+    'Take the Road Less Traveled', 'Turn Into the Driveway Sessions',
+    'Head Towards the Gate City Annex', 'Step Over Time',
 ];
 const householdBoundary = ['Taylor', 'Coach Taylor', 'Parents', 'Grandparents'].flatMap(owner =>
     ["'", '’'].flatMap(mark => ['', '  '].flatMap(pad => ['house', 'home', 'place'].flatMap(descriptor =>
-        [...householdNotes.map(note => [note, false]), ...namedContinuations.map(name => [name, true])]
+        [...[...householdNotes, ...pathContinuations].map(note => [note, false]), ...namedContinuations.map(name => [name, true])]
             .map(([suffix, link]) => [
                 pad + owner + mark + (owner.endsWith('s') ? '' : 's') + ' ' +
                 (pad ? descriptor.toUpperCase() : descriptor) + ' ' + suffix + pad, link, suffix === 'Gym'
@@ -129,7 +146,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=9';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=10';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -146,8 +163,10 @@ describe.each([
             'Coach Taylor’s house don’t ring the bell', 'Parents’ home walk around back',
             'Coach Taylor’s house just follow the gravel drive', 'Grandparents’ place where everyone is meeting',
             'Parents’ home once you get there knock', 'Coach Taylor’s house take the gravel driveway',
-            'Parents’ home walk to the back door'];
-        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", "Miller’s Place Walk of Fame", "Miller’s House Take Five", '  Aster "A" & <Annex> #2  '];
+            'Parents’ home walk to the back door', 'Coach Taylor’s house take the gravel driveway all the way to the end',
+            'Parents’ home walk to the back door first', 'Coach Taylor’s house turn into the driveway slowly',
+            'Grandparents’ place head towards the side gate without knocking', 'Grandparents’ place drive up the driveway (slowly)'];
+        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", "Miller’s Place Walk of Fame", "Miller’s House Take Five", "Miller’s House Turn Into the Driveway Sessions", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;
             for (const location of [venues[0], household, ...personal, ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {
