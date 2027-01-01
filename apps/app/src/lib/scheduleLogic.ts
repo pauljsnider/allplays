@@ -1721,3 +1721,18 @@ export function getScheduleForecastHref(location: string | null | undefined, dat
   url.searchParams.set('q', query);
   return url.toString();
 }
+
+export function isSharedScheduleTarget(gameId: string, field: (key: string) => unknown) {
+  const hasShareMarker = (value: unknown) => value !== null && value !== undefined && value !== '';
+  return gameId.startsWith('shared_')
+    || gameId.startsWith('sharedh_')
+    || gameId.startsWith('shared::')
+    || field('isSharedGame') === true
+    || hasShareMarker(field('sharedGameId'))
+    || hasShareMarker(field('sharedGamePath'))
+    || hasShareMarker(field('_sharedGamePath'))
+    || hasShareMarker(field('sharedScheduleId'))
+    || hasShareMarker(field('sharedScheduleSourceTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentTeamId'))
+    || hasShareMarker(field('sharedScheduleOpponentGameId'));
+}

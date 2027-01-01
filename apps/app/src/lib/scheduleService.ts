@@ -1,3 +1,4 @@
+import { isSharedScheduleTarget } from './scheduleLogic';
 import { awaitScheduleRead, type ScheduleReadGuard } from './scheduleReadGuard';
 import { isLegacyTrackingEngine } from './trackingEngine';
 import { countUpcomingTeamScheduleEvents } from './teamUpcomingCount';
@@ -172,7 +173,7 @@ import {
   parseRecurringPracticeOccurrenceId,
 } from './scheduleLogic';
 import { getLiveScoreBlockReason, isFinalGame, LiveScorePublishingClosedError } from './liveScoreEligibility';
-export { parseRecurringPracticeOccurrenceId } from './scheduleLogic';
+export { isSharedScheduleTarget, parseRecurringPracticeOccurrenceId } from './scheduleLogic';
 import type { AutoFilledLineupPlayer, GamePlanPublishPayloadInput, LineupPlayerRsvpStatus } from './gameDayLineupPublish';
 import { DEFAULT_TEAM_CONVERSATION_ID } from './chatLogic';
 import { getAppDataCacheInvalidationToken, getCachedAppData, getParentHomeSecondaryCacheKey, getParentScheduleScopeCacheKey, getParentScheduleSummaryCacheKey, getTeamsSummaryBootstrapCacheKey, invalidateCachedAppData, loadCachedAppData, subscribeAppDataCacheClear } from './appDataCache';
@@ -2936,21 +2937,6 @@ function toReplayFingerprintValue(value: unknown, seen = new WeakSet<object>()):
 
 function getReplayArchiveFingerprint(value: unknown) {
   return JSON.stringify(toReplayFingerprintValue(value));
-}
-
-export function isSharedScheduleTarget(gameId: string, field: (key: string) => unknown) {
-  const hasShareMarker = (value: unknown) => value !== null && value !== undefined && value !== '';
-  return gameId.startsWith('shared_')
-    || gameId.startsWith('sharedh_')
-    || gameId.startsWith('shared::')
-    || field('isSharedGame') === true
-    || hasShareMarker(field('sharedGameId'))
-    || hasShareMarker(field('sharedGamePath'))
-    || hasShareMarker(field('_sharedGamePath'))
-    || hasShareMarker(field('sharedScheduleId'))
-    || hasShareMarker(field('sharedScheduleSourceTeamId'))
-    || hasShareMarker(field('sharedScheduleOpponentTeamId'))
-    || hasShareMarker(field('sharedScheduleOpponentGameId'));
 }
 
 async function persistGameReplayVideo(

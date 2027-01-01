@@ -450,7 +450,7 @@ async function mockScheduleModules(page, options = {}) {
                         {
                             id: 'tracker-config-1',
                             name: 'Basketball Standard',
-                            baseType: 'Basketball',
+                            baseType: ${JSON.stringify(options.trackerSport || 'Basketball')},
                             columns: ['GOALS', 'SHOTS'],
                             statDefinitions: [
                                 { id: 'goals', label: 'GOALS' },
@@ -3054,5 +3054,60 @@ for (const width of [390, 1280]) {
         await expect(final).toBeVisible();
         await select('upcoming-games', 'Upcoming Games');
         await expect(final).toBeHidden();
+    });
+}
+
+
+for (const width of [320, 1280]) {
+    test(`Standard baseball preview is one non-interactive status above both grids at ${width}px`, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 850 });
+        const url = appUrl(baseURL, '/schedule/team-1/game-1/track');
+        await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin
+            ? route.fallback() : route.abort());
+        await mockScheduleModules(page, { isCoach: true, linkedOpponent: true, trackerSport: 'Baseball' });
+        for (const [file, extra] of [
+            ['launchFeatures', 'export const STANDARD_BASEBALL_LIVE_ENABLED = true;'],
+            ['adapters/legacyStatTrackingDb', `
+                export async function countStatEvents() { return 0; }
+                export function observeStandardBaseballSituation(_scope, deliver) {
+                    deliver({ kind: 'checking' });
+                    window.pushSituation = deliver;
+                    return { stop() { window.pushSituation = null; }, retire() { deliver({ kind: 'unknown-epoch' }); } };
+                }
+            `]
+        ]) {
+            await page.route(url => url.pathname === '/src/lib/' + file + '.ts' && !url.searchParams.has('preview-smoke-original'), route => route.fulfill({
+                contentType: 'application/javascript',
+                body: `export * from '/src/lib/${file}.ts?preview-smoke-original';
+` + extra
+            }));
+        }
+        await page.goto(url);
+        const status = page.getByRole('status').filter({ hasText: /live situation|Top 8/i });
+        const team = page.getByTestId('standard-tracker-grid');
+        const opponent = page.getByTestId('standard-tracker-opponent-grid');
+        await expect(status).toHaveText('Checking live situation…');
+        const cell = team.getByRole('button', { name: /SHOTS/i }).first();
+        await cell.focus();
+        const push = (kind, state) => page.evaluate(value => window.pushSituation(value), { kind, state });
+        await push('confirmed', { inning: 8, half: 'top', balls: 2, strikes: 1, outs: 2,
+            bases: { first: true, second: false, third: true } });
+        await expect(status).toHaveText('Top 8 · 2 balls · 1 strike · 2 outs · Bases: 1, 3');
+        expect(await status.evaluate(node => node.scrollWidth <= node.clientWidth && !node.hasAttribute('tabindex'))).toBe(true);
+        for (const grid of [team, opponent]) {
+            expect((await status.boundingBox()).y).toBeLessThan((await grid.boundingBox()).y);
+        }
+        await expect(cell).toBeFocused();
+        await push('unavailable');
+        await expect(status).toHaveText('Live situation unavailable');
+        await expect(cell).toBeEnabled();
+        await push('confirmed', { inning: 8, half: 'top', balls: 0, strikes: 0, outs: 0,
+            bases: { first: false, second: false, third: false } });
+        await expect(status).toContainText('Bases empty');
+        await cell.press('Enter');
+        await expect(status).toHaveText('Live situation unavailable');
+        await expect(page.getByRole('button', { name: 'Undo last' })).toBeEnabled();
+        await push('refused');
+        await expect(status).toHaveCount(0);
     });
 }
