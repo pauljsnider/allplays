@@ -465,6 +465,78 @@ describe('independent Classic replay', () => {
     }
   );
 
+  it('withholds time for contradictory full partitions, then recovers from corrected or older On-only rows (288 combinations)', () => {
+    const shapes = [
+      ['lineup', 'Lineup updated'],
+      ['substitution', 'Full line swap'],
+      ['lineup', 'Lineup set']
+    ];
+    const faults = [
+      (first: string, second: string) => [first, second],
+      () => [],
+      (first: string) => [first, first],
+      (_first: string, second: string) => [second]
+    ];
+    const cases = shapes.flatMap(([type, description]) =>
+      faults.flatMap((badBench) =>
+        ['p', 'q'].flatMap((first) =>
+          [2000, 3000, 4000].flatMap((ms) =>
+            [false, true].flatMap((running) =>
+              [false, true].map((reverse) => ({ type, description, badBench, first, ms, running, reverse }))
+            )
+          )
+        )
+      )
+    );
+    expect(cases).toHaveLength(288);
+    for (const { type, description, badBench, first, ms, running, reverse } of cases) {
+      const second = first === 'p' ? 'q' : 'p';
+      const changed = event('3', type, ms, [second]);
+      const rows = [start[0], event('2', 'lineup', 0, [first]), changed, event('4', 'clock_pause', 10000)];
+      const game = {
+        ...live(running ? 0 : 10000, [second]),
+        liveClockRunning: running,
+        liveClockUpdatedAt: now - 10000,
+        liveLineup: { onCourt: [second], bench: [first] }
+      };
+      const read = (bench?: string[]) => {
+        changed.data = { ...changed.data, description, bench };
+        return confirmed(fixture(game, reverse ? rows.slice().reverse() : rows));
+      };
+      const expected = {
+        [first]: value(ms, '00:0' + ms / 1000),
+        [second]: value(10000 - ms, '00:0' + (10000 - ms) / 1000)
+      };
+
+      expect(read(badBench(first, second))).toMatchObject({ selection: game.liveLineup, time: unknown });
+      expect(read([first]).time).toEqual(expected);
+      expect(read().time).toEqual(expected);
+    }
+  });
+
+  it('validates full partitions even on the first and same-clock rows, without treating former players as active', () => {
+    const baseline = event('2', 'lineup', 0, ['p', 'archived']);
+    baseline.data = { ...baseline.data, bench: ['q', 'inactive'] };
+    const update = event('3', 'lineup', 0, ['p', 'archived']);
+    update.data = { ...update.data, bench: ['q', 'inactive'] };
+    const game = live(4000, ['p']);
+    const rows = [start[0], baseline, update];
+    expect(confirmed(fixture(game, rows)).time).toEqual({ p: value(4000, '00:04'), q: value(0, '00:00') });
+    for (const row of [baseline, update]) {
+      const original = row.data;
+      for (const data of [
+        { ...original, onCourt: ['p', 'p'] },
+        { ...original, bench: ['q', 'archived'] },
+        { ...original, bench: ['inactive'] },
+        { ...original, bench: null }
+      ]) {
+        row.data = data;
+        expect(confirmed(fixture(game, rows)).time).toEqual(unknown);
+      }
+      row.data = original;
+    }
+  });
+
   it.each(['document-first', 'event-first'])('withholds time on a %s split, then replays the complete read', (order) => {
     const bench = event('3', 'sub', 4000, ['q']);
     const rows = [...start, bench];

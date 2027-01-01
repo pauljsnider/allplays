@@ -296,21 +296,23 @@ function replayHistory(
     if (type === 'clock_start' && ms === 0) zeroStart = true;
     if (!isLineup(type)) continue;
 
-    if (!idList(data.onCourt) || (data.bench !== undefined && !idList(data.bench))) return null;
-    const { onCourt: on, bench } = restoreLineup({ liveLineup: { onCourt: data.onCourt }, roster: players });
+    const { onCourt, bench: reportedBench } = data;
+    if (!idList(onCourt)) return null;
+    if (reportedBench !== undefined) {
+      if (!idList(reportedBench)) return null;
+      // Full snapshots must agree before normalization can hide contradictions.
+      // Historical players may no longer be active, but every active player
+      // must be represented exactly once.
+      const listed = new Set([...onCourt, ...reportedBench]);
+      if (listed.size !== onCourt.length + reportedBench.length || players.some(({ id }) => !listed.has(id))) return null;
+    }
+    const { onCourt: on } = restoreLineup({ liveLineup: { onCourt }, roster: players });
 
-    // Fixed producer labels, not free-form play descriptions. Track Live
-    // publishes the full partition both on Start and on every On/Bench click.
-    const reportedBench = data.bench;
-    const completeUpdate =
-      description === 'Lineup updated' &&
-      idList(reportedBench) &&
-      new Set([...data.onCourt, ...reportedBench]).size === data.onCourt.length + reportedBench.length &&
-      bench.every((id) => reportedBench.includes(id));
+    // Only known producer broadcasts explain an unchanged set at a later clock.
     const broadcast =
       type === 'lineup' &&
       (description === 'Lineup set' ||
-        completeUpdate ||
+        (description === 'Lineup updated' && reportedBench !== undefined) ||
         (description === 'Lineup auto-filled' && on.length < 5 && on.length === players.length) ||
         (description === 'Lineup cleared' && on.length === 0));
     if (lastOn && lastLineupMs !== ms && sameSet(lastOn, on) && !broadcast) return null;
