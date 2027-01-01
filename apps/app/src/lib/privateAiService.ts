@@ -2183,7 +2183,7 @@ const privateAiToolDefinitions: PrivateAiToolDefinition[] = [
     mode: 'read',
     description: 'Parent practice/home packet details and completion status for a practice. Args: eventId, teamId, playerName, teamName.',
     resolve: async (user, args) => {
-      const { packet, session } = await loadPracticePacketForAi(user, args);
+      const { packet, session } = await loadPracticePacketForAi(user, args, 'read');
       assertPacketSession(session);
       return summarizePracticePacket(packet);
     }
@@ -2652,7 +2652,7 @@ const privateAiToolDefinitions: PrivateAiToolDefinition[] = [
     aliases: ['complete_practice_packet'],
     prepare: preparePracticePacketCompletionAction,
     resolve: async (user, args) => {
-      const { packet, session } = await loadPracticePacketForAi(user, args, true);
+      const { packet, session } = await loadPracticePacketForAi(user, args, 'confirm');
       const child = packet.children.find(item => item.id === args.childId);
       if (!child) throw Error(expiredPacketPreview);
       checkPacketReview(session);
@@ -3672,16 +3672,18 @@ async function prepareManagedTeamPlayerAction(
 }
 
 async function preparePracticePacketCompletionAction(user: AuthUser, args: Record<string, unknown>) {
-  const { event, packet, session } = await loadPracticePacketForAi(user, args);
+  const { rows, packet, session } = await loadPracticePacketForAi(user, args, 'prepare');
   assertPacketSession(session);
   const child = resolvePracticePacketChild(packet, args);
+  const event = rows.find(row => row.childId === child.id);
+  if (!event) throw Error('Unable to load the practice packet.');
   const target = { teamId: packet.teamId, eventId: packet.eventId, childId: child.id, sessionId: packet.sessionId };
   return {
     args: { ...target, eventType: 'practice', packetReview: packetReview(session, target) },
     summary: `Mark practice packet complete | ${event.teamName}: ${getScheduleTitle(event)} | Player: ${compactText(child.name) || child.id}`,
     previewSummary: {
       domain: 'schedule', action: 'Mark practice packet complete',
-      event: summarizeScheduleEvent({ ...event, childId: child.id, childName: child.name }),
+      event: summarizeScheduleEvent(event),
       childId: compactText(child.id),
       childName: compactText(child.name) || compactText(child.id)
     }
@@ -3848,7 +3850,8 @@ function checkPacketReview(session: PacketSession) {
   try { assertPacketSession(session); } catch { throw Error(expiredPacketPreview); }
 }
 
-async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unknown>, confirming = false) {
+async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unknown>, mode: 'read' | 'prepare' | 'confirm') {
+  const confirming = mode === 'confirm';
   try {
     const session = capturePacketSession(user.uid);
     if (confirming && (args.packetReview !== packetReview(session, args) ||
@@ -3866,15 +3869,17 @@ async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unkn
     }
     const detail = await loadParentScheduleEventDetail(user, { teamId: anchor.teamId, eventId: anchor.id });
     assertPacketSession(session);
-    const event = !detail.isPartial && detail.events.find(row => row.teamId === anchor.teamId && row.id === anchor.id &&
+    const published = detail.isPartial ? [] : detail.events.filter(row => row.teamId === anchor.teamId && row.id === anchor.id &&
       row.type === 'practice' && row.practiceHomePacketSummary && row.practiceHomePacket &&
-      (row.practiceSessionId ?? row.id) === sessionId &&
-      !row.isStaffTeamScope && row.isLinkedParentChild !== false && (!confirming || row.childId === args.childId));
+      (row.practiceSessionId ?? row.id) === sessionId);
+    const rows = published.filter(row => !row.isStaffTeamScope && row.isLinkedParentChild !== false);
+    const parent = rows.find(row => !confirming || row.childId === args.childId);
+    const event = parent ?? (mode === 'read' ? published.find(row => row.isStaffTeamScope && (row.isTeamStaff || row.isTeamAdmin)) : undefined);
     if (!event) throw Error('Unable to load the practice packet.');
     const packet = await loadScopedParentPracticePacket(event, detail.events, session.uid);
     assertPacketSession(session);
-    if (!packet?.children.length) throw Error('No practice packet was found for this practice.');
-    return { event, packet, session };
+    if (!packet || (parent && !packet.children.length)) throw Error('No practice packet was found for this practice.');
+    return { rows, packet, session };
   } catch (error) {
     if (confirming) throw Error(expiredPacketPreview);
     throw error;

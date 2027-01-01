@@ -10325,7 +10325,11 @@ export async function loadScopedParentPracticePacket(
   if (!publishedPractice(event)) return null;
   const { teamId, id: eventId, childId: selected, isStaffTeamScope: eventIsStaff } = event;
   const sessionId = event.practiceSessionId ?? eventId;
-  if (!Array.isArray(childEvents) || ![viewerUid, teamId, eventId, sessionId].every(validPacketId) ||
+  // Imported UIDs are opaque matching keys. Only the resolved session enters the document path.
+  const calendarKey = event.isImported && event.sourceType === 'calendar' &&
+    typeof eventId === 'string' && eventId.trim() !== '' && eventId === eventId.trim();
+  if (!Array.isArray(childEvents) || ![viewerUid, teamId, sessionId].every(validPacketId) ||
+      (!calendarKey && !validPacketId(eventId)) ||
       (selected != null && !validPacketId(selected))) throw Error('Invalid practice packet scope.');
   const s = capturePacketSession(viewerUid);
   assertPacketSession(s);
@@ -10347,11 +10351,12 @@ export async function loadScopedParentPracticePacket(
     location: getScheduleLocationLabel(event), homePacket: structuredClone(event.practiceHomePacket!),
     children: [], completions: [], unavailableChildIds: []
   };
+  if (eventIsStaff) return packet;
   try {
     const { api, allows } = await packetAccess(s, teamId);
     assertPacketSession(s);
     const children = candidates.filter(child => allows(child.id));
-    if (eventIsStaff || (selected != null && !children.some(child => child.id === selected))) return packet;
+    if (selected != null && !children.some(child => child.id === selected)) return packet;
     packet.children = children;
     const statuses = await Promise.allSettled(children.map(async ({ id: childId }) => {
       const target = { teamId, sessionId, childId }, key = markKey(s, target);

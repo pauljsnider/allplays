@@ -268,6 +268,69 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
         }
     }, 30000);
 
+    it('opens and reopens a parsed imported practice in Schedule and AI on both transports', async () => {
+        await link('parent');
+        await login('parent');
+        const user = { uid: uid('parent') };
+        const ai = await import('../../apps/app/src/lib/privateAiService');
+        const db = await import('../../apps/app/src/lib/adapters/legacyScheduleDb');
+        const helpers = await import('../../apps/app/src/lib/adapters/legacyScheduleHelpers');
+        const { parseICS } = await import('@legacy/utils.js');
+        const parsed = parseICS(['BEGIN:VCALENDAR','BEGIN:VEVENT','UID:' + eventId,
+            'DTSTART:20300506T180000Z','SUMMARY:Practice','END:VEVENT','END:VCALENDAR'].join('\r\n'));
+        const actual = await vi.importActual('../../apps/app/src/lib/scheduleService');
+        const spies = [
+            vi.spyOn(db, 'getTeam').mockResolvedValue({ name: 'Team', calendarUrls: ['https://example.invalid/team.ics'] }),
+            vi.spyOn(db, 'getGames').mockResolvedValue([]),
+            vi.spyOn(db, 'getPracticeSessions').mockResolvedValue([{ id: 'p3', eventId, homePacketGenerated: true, homePacketContent: { blocks } }]),
+            vi.spyOn(helpers, 'fetchAndParseCalendar').mockResolvedValue(parsed)
+        ];
+        try {
+            const { events } = await actual.loadParentSchedule(user, { hydrateDetails: false, parentScope: {
+                profile: {}, staffTeams: [], children: [{ teamId, playerId: 'a', playerName: 'A', isLinkedParentChild: true }]
+            } });
+            const event = events.find(row => row.id === eventId);
+            expect(event).toMatchObject({ isImported: true, sourceType: 'calendar', practiceSessionId: 'p3' });
+            binding.schedule.mockResolvedValue({ events });
+            binding.detail.mockResolvedValue({ events });
+            for (const native of [false,true]) {
+                await login('parent', native);
+                binding.forceRest = native;
+                const start = binding.paths.length;
+                for (const practiceSessionId of [null, undefined, '', 'bad/path']) {
+                    await expect(load({ ...event, practiceSessionId })).rejects.toThrow();
+                }
+                await expect(load({ ...event, sourceType: 'db', isImported: false })).rejects.toThrow();
+                for (let open = 0; open < 2; open++) {
+                    expect(await load(event)).toMatchObject({ eventId, sessionId: 'p3' });
+                    expect(await ai.runPrivateAiTool(user, { name: 'get_practice_packet', args: { teamId, eventId } }))
+                        .toMatchObject({ ok: true, data: { eventId, sessionId: 'p3' } });
+                }
+                expect(binding.paths.slice(start)).toEqual(Array(4).fill([native ? 'rest' : 'sdk',
+                    sessions + '/p3/packetCompletions/' + user.uid + '__a']));
+            }
+        } finally {
+            binding.forceRest = false;
+            spies.forEach(spy => spy.mockRestore());
+        }
+    }, 30000);
+
+    it('reads published drills as staff without parent status or preparation', async () => {
+        await login('owner');
+        const ai = await import('../../apps/app/src/lib/privateAiService');
+        const user = { uid: uid('owner') };
+        const roster = { ...published, teamName: 'Team', isTeamStaff: true, isLinkedParentChild: false };
+        binding.schedule.mockResolvedValue({ events: [roster] });
+        binding.detail.mockResolvedValue({ events: [{ ...roster, childId: 'staff-team-' + teamId, isStaffTeamScope: true }] });
+        const args = { eventId: roster.id, teamId };
+        const start = binding.paths.length;
+        expect(await ai.runPrivateAiTool(user, { name: 'get_practice_packet', args })).toMatchObject({
+            ok: true, data: { homePacket: { blocks }, children: [], completions: [], unavailableChildIds: [] }
+        });
+        expect(await ai.runPrivateAiTool(user, { name: 'complete_practice_packet', args })).toMatchObject({ ok: false });
+        expect(binding.paths.length).toBe(start);
+    });
+
     it('keeps list permission independent of exact ownership and denies unrelated principals', async () => {
         const allow = ['owner','listed','global','parent','unverified','second'];
         await link('parent');
@@ -530,7 +593,7 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
             date: new Date(), location: 'Gym', isDbGame: true, isCancelled: false, assignments: [], childId, childName: childId,
             practiceSessionId: sessionId, practiceHomePacketSummary: 'Drill', practiceHomePacket: { blocks }, isLinkedParentChild: true
         });
-        const a = row('a'), b = row('b');
+        const a = { ...row('a'), myRsvp: 'going' }, b = { ...row('b'), myRsvp: 'not_going' };
         const events = [a,b,a,row('other'),{ ...row('c'), teamId: otherTeamId },{ ...row('c'), practiceSessionId: 'p3' }];
         binding.schedule.mockResolvedValue({ events: [a,b] });
         binding.detail.mockResolvedValue({ events });
@@ -577,12 +640,26 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
             expect(binding.paths).toEqual([]);
             const review = { name: 'mark_practice_packet_complete', args };
             const expired = 'That AI preview expired. Prepare the change again before confirming.';
-            for (const reason of ['removed','session','partial','retired','older','runtime']) {
+            for (const order of [[a,b],[b,a]]) {
+                for (const { childId, childName, myRsvp } of order) {
+                    binding.detail.mockResolvedValueOnce({ events: order });
+                    const staged = await ai.runPrivateAiTool(user, { ...review, args: { ...args, childId } });
+                    counts();
+                    const pending = await ai.loadPrivateAiPendingAction(user, staged.confirmationId);
+                    expect(pending).toMatchObject({ args: { childId, sessionId },
+                        previewSummary: { childId, childName, event: { childId, childName, myRsvp } } });
+                }
+            }
+            binding.detail.mockResolvedValueOnce({ events: [a] });
+            expect(await ai.runPrivateAiTool(user, review)).toMatchObject({ ok: false });
+            counts(['a']);
+            for (const reason of ['staff','removed','session','partial','retired','older','runtime']) {
                 const staged = await ai.runPrivateAiTool(user, review);
                 counts();
                 expect(staged.requiresConfirmation).toBe(true);
                 ai.resetPrivateAiModel();
                 const ref = store.doc('users/' + user.uid + '/privateAiPendingActions/' + staged.confirmationId);
+                if (reason === 'staff') binding.detail.mockResolvedValueOnce({ events: [{ ...b, isStaffTeamScope: true, isTeamStaff: true }] });
                 if (reason === 'removed') binding.detail.mockResolvedValueOnce({ events: [a] });
                 if (reason === 'partial') binding.detail.mockResolvedValueOnce({ events, isPartial: true });
                 if (reason === 'session') binding.detail.mockResolvedValueOnce({ events: [{ ...b, practiceSessionId: 'other' }] });
