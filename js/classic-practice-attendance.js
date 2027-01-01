@@ -124,7 +124,7 @@ function canonical(value) {
     return value;
 }
 
-export async function classicAttendance({ auth, uid, teamId, sessionId, eventId, current, defaults, before, intent }) {
+export async function classicAttendance({ auth, uid, teamId, sessionId, eventId, current, defaults, getDefaults = () => defaults, before, intent }) {
     const user = auth.currentUser, app = auth.app, project = segment(app.options.projectId);
     requireValid(/^[a-z0-9-]+$/.test(project));
     if (eventId != null) requireValid(typeof eventId === 'string' && eventId.length > 0);
@@ -182,10 +182,11 @@ export async function classicAttendance({ auth, uid, teamId, sessionId, eventId,
         requireValid((data.eventId ?? null) === (eventId ?? null) && (!fields.teamId || data.teamId === teamId));
         const shape = !fields.attendance ? 'missing' : data.attendance === null ? 'null' : 'saved';
         const saved = shape === 'saved';
-        const rows = saved ? values(map(fields.attendance).players) : defaults.players.map(seed);
+        const fallback = saved ? null : getDefaults();
+        const rows = saved ? values(map(fields.attendance).players) : (fallback?.players ?? []).map(seed);
         const ids = rows.map(row => segment(map(row).playerId?.stringValue));
         requireValid(new Set(ids).size === rows.length);
-        const attendance = saved ? { ...data.attendance, players: data.attendance.players ?? [] } : defaults;
+        const attendance = saved ? { ...data.attendance, players: data.attendance.players ?? [] } : fallback ?? null;
         return { fields, version, updateTime, readTime: lastRead, name, rows, shape, attendance };
     }
 

@@ -57,8 +57,14 @@ const bootstrap = `
     import * as firestore from './vendor/firebase-firestore.js';
     export * from './vendor/firebase-firestore.js';
     export async function getDocs(query) {
+        for (const [suffix, gate] of [['/games', 'gamesGate'], ['/practiceSessions', 'previousGate']]) {
+            if ((query.path ?? query._query?.path?.canonicalString())?.endsWith(suffix) && window[gate]) {
+                window[gate + 'Started'] = true;
+                await window[gate];
+            }
+        }
         if (query.path?.endsWith('/players') && window.rosterGate) {
-            if (++window.rosterReads === 1) throw new Error('Fixture: transient roster failure');
+            if (++window.rosterReads === 1 && !window.delayOnlyRoster) throw new Error('Fixture: transient roster failure');
             await window.rosterGate;
         }
 
@@ -77,6 +83,13 @@ const bootstrap = `
         }
         return firestore.getDocs(query);
     }
+    export async function getDoc(ref) {
+        if (window.failExact && ref.path.includes('/practiceSessions/')) {
+            window.failExact = false;
+            throw new Error('Fixture: exact reopen rejected');
+        }
+        return firestore.getDoc(ref);
+    }
     export async function updateDoc(ref, data) {
         if (data.status === 'draft' && window.draftGate) {
             window.draftStarted = true;
@@ -91,7 +104,12 @@ const bootstrap = `
             window.failCreate = false;
             throw new Error('Fixture: transient creation failure');
         }
-        return firestore.addDoc(collection, data);
+        const ref = await firestore.addDoc(collection, data);
+        if (window.ackGate && collection.path.endsWith('/practiceSessions')) {
+            window.heldId = ref.id;
+            await window.ackGate;
+        }
+        return ref;
     }
     const options = { projectId: 'demo-allplays', apiKey: 'demo-key' };
     const app = initializeApp(options);
@@ -467,6 +485,104 @@ try {
         assert.equal(await page.evaluate(() => window.createCalls), 1);
         console.log('Creation context preserved:', action);
         await page.close();
+    }
+
+    await create(team + '/games/late-context', { date: timestamp, opponent: str('Fixture opponent'),
+        homeScore: int(2), awayScore: int(1) });
+    await create(team + '/practiceSessions/late-context', {
+        date: { timestampValue: '2099-01-01T00:00:00Z' }, duration: int(40),
+        blocks: { arrayValue: { values: [map({ drillTitle: str('Previous drill'), notes: str('Previous drill note') })] } }
+    });
+    for (const [action, newer] of [['practice', false], ['draft', false], ['chat', false], ['packet', false], ['draft', true]]) {
+        const late = await context.newPage();
+        await late.addInitScript(() => {
+            window.rosterReads = 0;
+            window.delayOnlyRoster = true;
+            for (const key of ['rosterGate', 'previousGate', 'gamesGate', 'ackGate']) {
+                window[key] = new Promise(resolve => { window['release' + key] = resolve; });
+            }
+        });
+        await late.goto(url.split('&eventId')[0]);
+        await expect.poll(() => late.evaluate(() => !!(window.rosterReads && window.previousGateStarted && window.gamesGateStarted))).toBe(true);
+        await late.evaluate(action => {
+            window.fixture.state.canvasBlocks = [{ drillTitle: 'Late context drill', duration: 5 }];
+            if (action === 'chat') document.getElementById('session-date').value = '2100-01-01';
+            window.firstSave = (async () => {
+                if (action === 'chat') await window.fixture.persistAiTurn('fixture', 'answer', { present: 0, absent: 0, late: 0 });
+                if (action === 'draft') await window.saveSession();
+                if (action === 'practice') window.setMode('practice');
+                if (action === 'packet') {
+                    await window.generateHomePacket();
+                    await window.saveHomePacket();
+                }
+            })();
+        }, action);
+        await expect.poll(() => late.evaluate(() => window.heldId)).toBeTruthy();
+        const target = team + '/practiceSessions/' + await late.evaluate(() => window.heldId);
+        own.push(root + '/' + target);
+        const initial = await read(target);
+        assert.equal(initial.aiContext, undefined);
+        if (newer) await raw(':commit', JSON.stringify({ writes: [{
+            update: { name: root + '/' + target, fields: { aiContext: map({ gameIntelligence: extra }) } },
+            updateMask: { fieldPaths: ['aiContext.gameIntelligence'] }
+        }] }).replaceAll('"doubleValue":"-0"', '"doubleValue":-1e-400'));
+        const winningBranch = (await read(target)).aiContext?.mapValue.fields.gameIntelligence;
+        await late.evaluate(() => { window.releasepreviousGate(); window.releasegamesGate(); });
+        await expect.poll(() => late.evaluate(() => (
+            window.fixture.state.gameIntelligence ? window.fixture.state.lastPracticeSeed?.sessionId : null
+        ))).toBe(action === 'chat' ? target.split('/').at(-1) : 'late-context');
+        assert.equal(await late.evaluate(() => window.fixture.state.sessionId), null);
+        await late.evaluate(() => { window.releaseackGate(); return window.firstSave; });
+        assert.equal(await expectSessionId(late), target.split('/').at(-1));
+        await expect.poll(async () => (await read(target)).aiContext?.mapValue.fields.lastPractice?.mapValue.fields.sessionId).
+            toEqual(str('late-context'));
+        const contextFields = (await read(target)).aiContext.mapValue.fields;
+        if (newer) assert.deepEqual(contextFields.gameIntelligence, winningBranch);
+        else assert.ok(contextFields.gameIntelligence.mapValue);
+        await late.evaluate(() => window.releaserosterGate());
+        if (action !== 'practice') await late.click('#btn-mode-practice');
+        await expect(button(late, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false');
+        await button(late, 'new', 'Absent').click();
+        await expect.poll(async () => (await read(target)).attendance.mapValue?.fields.players.arrayValue.values[0].mapValue.fields.status)
+            .toEqual(str('absent'));
+        assert.equal(await late.evaluate(() => window.createCalls), 1);
+        if (action === 'chat') await raw(':commit', JSON.stringify({ writes: [{ delete: root + '/' + target }] }));
+        console.log('Late roster and context preserved:', action, { newer });
+        await late.close();
+    }
+
+    for (const failure of ['roster', 'exact', 'save']) {
+        const recovery = await context.newPage();
+        await recovery.addInitScript(failure => {
+            window.failExact = failure === 'exact';
+            window.failCreate = failure === 'save';
+            if (failure === 'roster') {
+                window.rosterReads = 0;
+                window.rosterGate = Promise.resolve();
+            }
+        }, failure);
+        await recovery.goto(failure === 'save' ? url.split('&eventId')[0] : url.replace('eventId=event', 'eventId=new-' + failure));
+        if (failure === 'save') {
+            await expect.poll(() => recovery.evaluate(() => !!window.fixture?.state.attendance)).toBe(true);
+            await recovery.click('#btn-mode-practice');
+            await expect(recovery.locator('#attendance-status')).toContainText('leave and re-enter Practice');
+            await expect(recovery.locator('#attendance-refresh')).toBeHidden();
+            await recovery.click('#btn-mode-plan');
+            await recovery.click('#btn-mode-practice');
+        } else {
+            await expectSessionId(recovery);
+            await recovery.click('#btn-mode-practice');
+            await expect(recovery.locator('#attendance-status')).toContainText('Could not load');
+            await recovery.click('#attendance-refresh');
+        }
+        const target = team + '/practiceSessions/' + await expectSessionId(recovery);
+        own.push(root + '/' + target);
+        await expect(button(recovery, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false');
+        await button(recovery, 'new', 'Absent').click();
+        await expect.poll(async () => (await read(target)).attendance.mapValue?.fields.players.arrayValue.values[0].mapValue.fields.status)
+            .toEqual(str('absent'));
+        assert.equal(await recovery.evaluate(() => window.createCalls), failure === 'save' ? 2 : 1);
+        await recovery.close();
     }
 
     const originalDate = { timestampValue: '2026-02-04T00:00:00Z' };

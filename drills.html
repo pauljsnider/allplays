@@ -598,13 +598,13 @@
             getGameEvents, getAggregatedStatsForGames,
             getDrills, getPublishedDrills, getTeamDrills, getDrill, createDrill, updateDrill, deleteDrill, uploadDrillDiagram, deleteUploadedMediaObjects,
             getDrillFavorites, addDrillFavorite, removeDrillFavorite,
-            createPracticeSession, updatePracticeSession,
+            createPracticeSession, updatePracticeSession, fillClassicPracticeCreationContext,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, getPracticeSession, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433254';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443429';
-        import { requireAuth } from './js/auth.js?v=4433258';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443404';
+        } from './js/db.js?v=4433255';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443430';
+        import { requireAuth } from './js/auth.js?v=4433259';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443405';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';
@@ -613,7 +613,7 @@
         import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=6';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
         import { auth } from './js/firebase.js?v=4433200';
-        import { classicAttendance } from './js/classic-practice-attendance.js?v=1';
+        import { classicAttendance } from './js/classic-practice-attendance.js?v=2';
         import { getApp } from './js/vendor/firebase-app.js';
 
         // ==================== STATE ====================
@@ -846,11 +846,18 @@
                 document.getElementById('main-content').classList.remove('hidden');
 
                 // Background hydration: attendance/favorites/session/context load independently.
-                const attendancePromise = initializeAttendance().catch((err) => {
+                void initializeAttendance(currentPracticePage).then(() => {
+                    if (currentPracticePage() && confirmed && !confirmed.attendance && !saving) void refreshAttendance();
+                }).catch((err) => {
+                    if (!currentPracticePage()) return;
+                    rosterFailed = true;
                     console.warn('Attendance initialization failed:', err);
-                    showToast('Could not load attendance yet', 'error');
+                    if (!saving && !confirmed?.attendance && (confirmed || !state.eventId)) {
+                        showAttendanceError('Could not load attendance roster');
+                    }
                 });
                 const lastPracticeSeedPromise = loadLastPracticeSeed().then((seed) => {
+                    flushCreationContext();
                     // New ad-hoc planning: default duration from previous practice when not manually edited.
                     if (!state.eventId && seed?.duration && !state.durationManuallyEdited) {
                         const durationInput = document.getElementById('session-duration');
@@ -879,13 +886,16 @@
                 }
 
                 const sessionPromise = state.eventId
-                    ? Promise.all([attendancePromise, lastPracticeSeedPromise]).then(() => loadOrCreateEventSession())
+                    ? lastPracticeSeedPromise.then(() => loadOrCreateEventSession())
                     : Promise.resolve();
 
+                const startupGeneration = generation;
                 sessionPromise.then(() => {
                     if (state.eventId) void refreshAttendance();
                 }, () => {
-                    if (!retired && !state.sessionId) showAttendanceError('Could not load attendance');
+                    if (currentPracticePage() && generation === startupGeneration && !confirmed && !saving) {
+                        showAttendanceError('Could not load attendance');
+                    }
                 });
                 sessionPromise
                     .catch((err) => {
@@ -908,12 +918,18 @@
                     </div>`;
             }
         }
-        let defaults, attendanceId, confirmed, pageUser;
+        let defaults, attendanceId, confirmed, pageUser, creationContext;
+        let rosterFailed = false, pageRevision = 0, alternateLastPractice;
+        function currentPracticePage() {
+            const params = parseHashParams();
+            return !retired && pageUser && pageUser === auth.currentUser &&
+                params.teamId === state.teamId && params.eventId === state.eventId;
+        }
         let pendingStatus = 0, generation = 0, saving = false, ready = false, retired = false;
         const notice = document.getElementById('attendance-status');
         const refresh = document.getElementById('attendance-refresh');
         refresh.onclick = () => refreshAttendance(null, true);
-        window.addEventListener('pagehide', () => { retired = true; generation++; ready = false; });
+        window.addEventListener('pagehide', () => { retired = true; pageRevision++; generation++; ready = false; });
         window.addEventListener('pageshow', e => {
             if (!e.persisted) return;
             retired = false;
@@ -939,44 +955,50 @@
                     const bDate = b?.date?.toDate ? b.date.toDate() : new Date(b?.date || 0);
                     return bDate - aDate;
                 });
-                const previous = sorted.find(s => s?.id && (!state.eventId || s.eventId !== state.eventId));
-                if (!previous) {
-                    state.lastPracticeSeed = null;
-                    renderLastPracticeNotes();
-                    return null;
-                }
-
-                const blocks = Array.isArray(previous.blocks) ? previous.blocks : [];
-                const extractedNotes = blocks
-                    .flatMap((b, idx) => {
-                        const title = (b.drillTitle || b.title || `Block ${idx + 1}`).trim();
-                        const logs = Array.isArray(b.notesLog) ? b.notesLog.map(n => (n?.text || '').trim()).filter(Boolean) : [];
-                        const direct = (b.notes || '').trim();
-                        const all = [...logs, ...(direct ? [direct] : [])];
-                        return all.slice(0, 2).map(t => ({ title, text: t }));
-                    })
-                    .filter(n => n.text)
-                    .slice(0, 8);
-
-                const fallbackDuration = previous.duration
-                    || blocks.reduce((sum, b) => sum + (parseInt(b.duration, 10) || 0), 0)
-                    || 60;
-                const previousDate = previous?.date?.toDate ? previous.date.toDate() : (previous?.date ? new Date(previous.date) : null);
-
-                state.lastPracticeSeed = {
-                    sessionId: previous.id,
-                    eventId: previous.eventId || null,
-                    duration: Math.max(15, parseInt(fallbackDuration, 10) || 60),
-                    date: previousDate && !Number.isNaN(previousDate.getTime()) ? previousDate : null,
-                    notes: extractedNotes
-                };
-                renderLastPracticeNotes();
-                return state.lastPracticeSeed;
+                const [previous, alternate] = sorted.filter(s => s?.id && s.id !== state.sessionId &&
+                    (!state.eventId || s.eventId !== state.eventId));
+                // The query can see our own draft before its create acknowledgement returns.
+                alternateLastPractice = alternate;
+                return applyLastPracticeSeed(previous);
             } catch (err) {
                 console.warn('Failed loading previous practice seed:', err);
                 if (notesPanel) notesPanel.innerHTML = '<p class="text-xs text-gray-400 italic">Previous practice notes unavailable.</p>';
                 return null;
             }
+        }
+
+        function applyLastPracticeSeed(previous) {
+            if (!previous) {
+                state.lastPracticeSeed = null;
+                renderLastPracticeNotes();
+                return null;
+            }
+            const blocks = Array.isArray(previous.blocks) ? previous.blocks : [];
+            const extractedNotes = blocks
+                .flatMap((b, idx) => {
+                    const title = (b.drillTitle || b.title || `Block ${idx + 1}`).trim();
+                    const logs = Array.isArray(b.notesLog) ? b.notesLog.map(n => (n?.text || '').trim()).filter(Boolean) : [];
+                    const direct = (b.notes || '').trim();
+                    const all = [...logs, ...(direct ? [direct] : [])];
+                    return all.slice(0, 2).map(t => ({ title, text: t }));
+                })
+                .filter(n => n.text)
+                .slice(0, 8);
+
+            const fallbackDuration = previous.duration
+                || blocks.reduce((sum, b) => sum + (parseInt(b.duration, 10) || 0), 0)
+                || 60;
+            const previousDate = previous?.date?.toDate ? previous.date.toDate() : (previous?.date ? new Date(previous.date) : null);
+
+            state.lastPracticeSeed = {
+                sessionId: previous.id,
+                eventId: previous.eventId || null,
+                duration: Math.max(15, parseInt(fallbackDuration, 10) || 60),
+                date: previousDate && !Number.isNaN(previousDate.getTime()) ? previousDate : null,
+                notes: extractedNotes
+            };
+            renderLastPracticeNotes();
+            return state.lastPracticeSeed;
         }
 
         function renderLastPracticeNotes() {
@@ -996,8 +1018,9 @@
         }
 
         async function initializeAttendance(current = () => true) {
-            const roster = await getPlayers(state.teamId);
+            const roster = await getPlayers(state.teamId, { requireServer: state.accessLevel === 'full' });
             if (!current()) return;
+            rosterFailed = false;
             state.playerRoster = roster || [];
             defaults = {
                 rosterSize: state.playerRoster.length,
@@ -1030,24 +1053,14 @@
                 sessionDuration = state.lastPracticeSeed.duration;
                 if (durationInput) durationInput.value = String(sessionDuration);
             }
-            state.sessionId = await upsertPracticeSessionForEvent(state.teamId, state.eventId, {
+            const createdId = await createClassicSession({
                 sourcePage: state.sourcePage || 'edit-schedule',
                 date: sessionDate ? new Date(sessionDate) : new Date(),
                 duration: sessionDuration,
                 location: state.eventMeta?.location || null,
                 title: state.eventMeta?.title || 'Practice',
-                blocks: [],
-                attendance: defaults,
-                aiContext: {
-                    lastPractice: state.lastPracticeSeed ? {
-                        sessionId: state.lastPracticeSeed.sessionId,
-                        date: state.lastPracticeSeed.date || null,
-                        duration: state.lastPracticeSeed.duration,
-                        notes: state.lastPracticeSeed.notes || []
-                    } : null
-                }
-            }, { classic: true, reuseExisting: true });
-            const createdId = state.sessionId;
+                blocks: []
+            }, { reuseExisting: true });
             const created = await getPracticeSession(state.teamId, createdId);
             if (created && createdId === state.sessionId) applySessionData({ ...created, id: createdId });
         }
@@ -1196,6 +1209,7 @@
         }
 
         async function loadContextRail() {
+            const originalSession = state.sessionId;
             try {
                 const games = await getGames(state.teamId);
                 const nonPracticeGames = games.filter(g => g.type !== 'practice');
@@ -1297,7 +1311,11 @@
                 const playerTrend = extractPlayerTrendSnapshot(recent);
                 state.gameIntelligence = await evaluateGameIntelligence(recent, { record, avgGf, avgGa, signals: derivedSignals, playerTrend });
                 renderGameIntelligencePanels(state.gameIntelligence, trends);
-                await persistGameIntelligenceContext();
+                // A result from an unsaved page is only a seed for a document this page created.
+                // It must not be applied to an existing match returned by an overlapping upsert.
+                if ((originalSession && originalSession === state.sessionId) || creationContext?.id === state.sessionId) {
+                    await persistGameIntelligenceContext();
+                }
             } catch (e) {
                 console.warn('Context rail error:', e);
                 showToast('Could not load recent game context', 'error');
@@ -1470,7 +1488,11 @@ ${JSON.stringify({
         }
 
         async function persistGameIntelligenceContext() {
-            if (!state.sessionId || !state.gameIntelligence) return;
+            if (!currentPracticePage() || !state.sessionId || !state.gameIntelligence) return;
+            if (creationContext?.id === state.sessionId) {
+                flushCreationContext();
+                return;
+            }
             try {
                 await updatePracticeSession(state.teamId, state.sessionId, {
                     'aiContext.gameIntelligence': state.gameIntelligence
@@ -3268,7 +3290,7 @@ ${text}
             }
             try {
                 if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
-                else await createClassicSession({ ...data, attendance: state.attendance, attendancePlayers: getCheckedInCount() });
+                else await createClassicSession(data);
                 showToast('Session saved');
             } catch (err) {
                 showToast('Failed to save: ' + err.message, 'error');
@@ -3312,7 +3334,6 @@ ${text}
                 date: new Date(document.getElementById('session-date').value),
                 duration: parseInt(document.getElementById('session-duration').value, 10) || 60,
                 blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })),
-                attendance: state.attendance,
                 eventId: state.eventId || null,
                 eventType: state.eventId ? 'practice' : null,
                 sourcePage: state.sourcePage || 'drills',
@@ -3322,19 +3343,57 @@ ${text}
             return state.sessionId;
         }
 
-        async function createClassicSession(seed) {
-            // The Classic event upsert strips this seed when it finds an existing session.
+        function getCreationContext() {
             const aiContext = {};
             if (state.lastPracticeSeed) {
                 const { sessionId, date, duration, notes } = state.lastPracticeSeed;
                 aiContext.lastPractice = { sessionId, date: date || null, duration, notes: notes || [] };
             }
             if (state.gameIntelligence) aiContext.gameIntelligence = state.gameIntelligence;
-            const creationData = Object.keys(aiContext).length ? { ...seed, aiContext } : seed;
-            state.sessionId = state.eventId
-                ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, creationData, { classic: true })
-                : await createPracticeSession(state.teamId, creationData);
-            void refreshAttendance();
+            return aiContext;
+        }
+
+        function flushCreationContext() {
+            const target = creationContext;
+            if (!target) return;
+            const revision = pageRevision;
+            const current = () => revision === pageRevision && currentPracticePage() && state.accessLevel === 'full' &&
+                state.teamId === target.teamId && state.sessionId === target.id && creationContext === target;
+            if (!current()) return;
+            if (state.lastPracticeSeed?.sessionId === target.id) applyLastPracticeSeed(alternateLastPractice);
+            const available = getCreationContext();
+            const branches = {};
+            for (const key of target.missing) {
+                if (!Object.hasOwn(available, key)) continue;
+                branches[key] = available[key];
+                target.missing.delete(key);
+            }
+            if (Object.keys(branches).length) {
+                void fillClassicPracticeCreationContext(target.teamId, target.id, branches, current)
+                    .catch(err => console.warn('Could not save late practice context:', err));
+            }
+        }
+
+        async function createClassicSession(seed, { reuseExisting = false } = {}) {
+            const { teamId, eventId } = state;
+            const aiContext = getCreationContext();
+            const creationData = { ...seed, attendance: defaults ?? null };
+            if (Object.keys(aiContext).length) creationData.aiContext = aiContext;
+            let created = !eventId;
+            const id = eventId
+                ? await upsertPracticeSessionForEvent(teamId, eventId, creationData, {
+                    classic: true, reuseExisting, onCreated: () => { created = true; }
+                })
+                : await createPracticeSession(teamId, creationData, { classic: true });
+            state.sessionId = id;
+            if (created) {
+                creationContext = { id, teamId, missing: new Set(
+                    ['gameIntelligence', 'lastPractice'].filter(key => !Object.hasOwn(aiContext, key))
+                ) };
+                flushCreationContext();
+            }
+            if (!reuseExisting) void refreshAttendance();
+            return id;
         }
 
         async function markPracticeStatus(status) {
@@ -3348,6 +3407,11 @@ ${text}
                     status,
                     blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i }))
                 });
+            } catch (err) {
+                if (currentPracticePage() && !state.sessionId && !attendanceId) {
+                    showAttendanceError('Attendance unavailable. To retry saving, leave and re-enter Practice.', false);
+                }
+                throw err;
             } finally {
                 pendingStatus--;
                 if (!retired) renderAttendancePanel();
@@ -4399,7 +4463,6 @@ ${userPrompt}
                     date: new Date(document.getElementById('session-date').value),
                     duration: parseInt(document.getElementById('session-duration').value, 10) || 60,
                     blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })),
-                    attendance: state.attendance,
                     eventId: state.eventId || null,
                     eventType: state.eventId ? 'practice' : null,
                     sourcePage: state.sourcePage || 'drills',
@@ -4660,7 +4723,6 @@ ${userPrompt}
                         date: new Date(document.getElementById('session-date').value),
                         duration: parseInt(document.getElementById('session-duration').value, 10) || 60,
                         blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })),
-                        attendance: state.attendance,
                         eventId: state.eventId || null,
                         eventType: state.eventId ? 'practice' : null,
                         sourcePage: state.sourcePage || 'drills',
@@ -4692,7 +4754,13 @@ ${userPrompt}
             const summary = document.getElementById('attendance-count');
             const headerSummary = document.getElementById('practice-attendance-summary');
             const toggleBtn = document.getElementById('attendance-toggle-btn');
-            if (!list || !state.attendance) return;
+            if (!list) return;
+            if (!state.attendance) {
+                list.replaceChildren();
+                summary.textContent = 'Attendance unavailable';
+                headerSummary.textContent = 'Checked in: …';
+                return;
+            }
 
             const checkedIn = getCheckedInCount();
             const total = state.attendance.players.length;
@@ -4737,9 +4805,9 @@ ${userPrompt}
             renderNotesPanel();
         }
 
-        function showAttendanceError(message) {
+        function showAttendanceError(message, canRefresh = true) {
             notice.textContent = message;
-            refresh.hidden = false;
+            refresh.hidden = !canRefresh;
             ready = false;
         }
 
@@ -4768,16 +4836,28 @@ ${userPrompt}
                 if (!target) throw new Error('Practice unavailable');
                 if (target !== attendanceId) confirmed = null;
                 attendanceId = target;
-                if (!defaults && retry) await initializeAttendance(current);
+                const readAttendance = () => classicAttendance({
+                    auth, uid, teamId, sessionId: target, eventId, current, getDefaults: () => defaults,
+                    before: confirmed, intent
+                });
+                let result = await readAttendance();
                 if (!current()) return;
-                const result = await classicAttendance({ auth, uid, teamId, sessionId: target, eventId, current, defaults,
-                    before: confirmed, intent });
+                if (!intent && result.snapshot && !result.snapshot.attendance && (defaults || retry)) {
+                    if (!defaults) await initializeAttendance(current);
+                    if (!current()) return;
+                    result = await readAttendance();
+                }
                 if (!current()) return;
                 if (result.uncertain) return showAttendanceError('Save not confirmed. Refresh attendance.');
                 if (!result.snapshot) throw new Error('Unavailable');
                 confirmed = result.snapshot;
                 state.attendance = confirmed.attendance;
-                ready = true;
+                ready = Boolean(confirmed.attendance);
+                if (!ready) {
+                    if (rosterFailed) showAttendanceError('Could not load attendance');
+                    else notice.textContent = 'Loading attendance roster…';
+                    return;
+                }
                 notice.textContent = result.conflict ? 'Attendance changed. Review the marks and try again.' : '';
             } catch {
                 if (current()) showAttendanceError(intent ? 'Failed to save attendance' : 'Could not load attendance');

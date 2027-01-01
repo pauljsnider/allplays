@@ -853,7 +853,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443429'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443430'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -3175,6 +3175,7 @@ export async function getPlayers(teamId, options = {}) {
     // Read the complete roster first so name-only players remain visible, then
     // keep ordering stable and human-friendly on the client.
     const snapshot = await getDocs(collection(db, `teams/${teamId}/players`));
+    if (options.requireServer && snapshot.metadata?.fromCache) throw new Error('The roster could not be confirmed');
     const players = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
     const sorted = players.sort(compareRosterPlayers);
     return includeInactive ? sorted : sorted.filter(isActivePlayer);
@@ -10031,9 +10032,9 @@ export async function getPracticeSessionByEvent(teamId, eventId, { classic = fal
 /**
  * Create a new practice session
  */
-export async function createPracticeSession(teamId, data) {
+export async function createPracticeSession(teamId, data, { classic = false } = {}) {
     const user = auth.currentUser;
-    const attendance = data.attendance || {
+    const attendance = classic && data.attendance == null ? null : data.attendance || {
         rosterSize: 0,
         checkedInCount: 0,
         updatedAt: Timestamp.now(),
@@ -10046,7 +10047,7 @@ export async function createPracticeSession(teamId, data) {
         blocks: data.blocks || [],
         aiChatHistory: data.aiChatHistory || [],
         attendance,
-        attendancePlayers: data.attendancePlayers ?? attendance.checkedInCount ?? 0,
+        attendancePlayers: data.attendancePlayers ?? attendance?.checkedInCount ?? 0,
         homePacketGenerated: data.homePacketGenerated ?? false,
         homePacketContent: data.homePacketContent ?? null,
         createdAt: Timestamp.now(),
@@ -10067,7 +10068,7 @@ export async function updatePracticeSession(teamId, sessionId, data) {
 /**
  * Create or update a practice session linked to a schedule event
  */
-export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, reuseExisting = false } = {}) {
+export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, reuseExisting = false, onCreated } = {}) {
     // Only Classic distinguishes initial hydration from an explicit save on an upsert hit.
     const existing = await getPracticeSessionByEvent(teamId, eventId, { classic });
     if (existing && classic && reuseExisting) return existing.id;
@@ -10085,11 +10086,34 @@ export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, 
         });
         return existing.id;
     }
-    return await createPracticeSession(teamId, {
+    const sessionId = await createPracticeSession(teamId, {
         ...data,
         eventId,
         eventType: 'practice',
         sourcePage: data.sourcePage || 'edit-schedule'
+    }, { classic });
+    onCreated?.();
+    return sessionId;
+}
+
+// Only the caller that created this exact Classic document hands late context here.
+// Keep the decision and leaf-only write in the same version-checked transaction.
+export async function fillClassicPracticeCreationContext(teamId, sessionId, branches, current) {
+    const target = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+    await runTransaction(db, async transaction => {
+        if (!current()) return;
+        const snapshot = await transaction.get(target);
+        if (!current() || !snapshot.exists()) return;
+        const data = snapshot.data();
+        const context = data.aiContext;
+        if (context !== undefined && (!context || Object.getPrototypeOf(context) !== Object.prototype)) return;
+        const patch = {};
+        for (const key of ['gameIntelligence', 'lastPractice']) {
+            if (Object.hasOwn(branches, key) && !Object.hasOwn(context ?? {}, key)) {
+                patch['aiContext.' + key] = branches[key];
+            }
+        }
+        if (Object.keys(patch).length) transaction.update(target, patch);
     });
 }
 
