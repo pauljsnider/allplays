@@ -717,6 +717,8 @@
                 "syncGameReplayTiming"
             ],
             "unitTests": [
+                "apps/app/src/lib/adapters/legacyScheduleDb.test.ts",
+                "apps/app/src/lib/standardScoringRoster.test.ts",
                 "functions/test/delegated-team-context.test.cjs",
                 "functions/test/account-deletion-diamond-private-notes.test.cjs",
                 "functions/test/athlete-profile-projection-core.test.cjs",

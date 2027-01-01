@@ -33,6 +33,16 @@ exports.getGameScoringPlayers = registerGameScoringPlayers(functions.https, fire
 const { createDiscardTrackingAttempt } = require(${JSON.stringify(join(root, 'functions/tracking-attempt-discard.cjs'))});
 const { createVerifiedEmailSensitiveActionGuard } = require(${JSON.stringify(join(root, 'functions/verified-email-policy.cjs'))});
 const HttpsError = functions.https.HttpsError;
+const { createDelegatedTeamContextHandler } = require(${JSON.stringify(join(root, 'functions/delegated-team-context-core.cjs'))});
+const load = async path => (await firestore.doc(path).get()).data() || null;
+const gamePath = (team, game) => 'teams/' + team + '/games/' + game;
+exports.getDelegatedTeamContext = functions.https.onCall(createDelegatedTeamContextHandler({
+  loadTeam: team => load('teams/' + team),
+  loadUser: async uid => await load('users/' + uid) || {},
+  loadGame: (team, game) => load(gamePath(team, game)),
+  loadRsvp: (team, game, uid) => load(gamePath(team, game) + '/rsvps/' + uid),
+  makeError: (code, message) => new HttpsError(code, message)
+}));
 const preview = (enabled) => functions.https.onCall(createDiscardTrackingAttempt({
   enabled, firestore, documentId: () => FieldPath.documentId(), getAuth: () => admin.auth(),
   HttpsError, assertSensitiveEmailVerified: createVerifiedEmailSensitiveActionGuard({ firestore, HttpsError })
