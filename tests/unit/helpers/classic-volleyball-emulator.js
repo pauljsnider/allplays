@@ -253,10 +253,10 @@ export async function withClassicProducer({ db, teamId, gameId, uid, game }, run
     `)(...Object.values(bindings));
 
     await owned(() => run({
-        async prepare(action) {
+        async prepare(action, outcome = 'away_point') {
             expect(held).toBeUndefined();
             if (action === 'undo') localWindow.undoLogEntry(0);
-            else await record('away_point');
+            else await record(outcome);
             expect(held).toBeDefined();
             return {
                 async flushScore() {
