@@ -1,3 +1,5 @@
+import { snapshot, inventory } from '../helpers/classic-snapshots.js';
+import { createClassicGuard, pendingClassicWrites } from '../../js/classic-player-stat-guard.js';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -45,11 +47,11 @@ function boot(overrides = {}) {
     const page = new Proxy(window, {
         get(target, key) { return key === 'location' ? location : typeof target[key] === 'function' ? target[key].bind(target) : target[key]; }
     });
-    const game = { opponent: 'Synthetic opponent', homeScore: 4, awayScore: 3, statTrackerConfigId: 'missing' };
+    const game = { opponent: 'Synthetic opponent', homeScore: 4, awayScore: 3, status: 'scheduled' };
     const team = { name: 'Synthetic team', ownerId: 'scorer', sport: 'Basketball' };
     const empty = { size: 0, docs: [], forEach() {} };
     const stubs = {
-        ...summary, ...scores, ...access, ...aggregates, ...stats, ...periods, ...engines, ...diamond, ...ai, ...finish,
+        createClassicGuard, pendingClassicWrites, ...summary, ...scores, ...access, ...aggregates, ...stats, ...periods, ...engines, ...diamond, ...ai, ...finish,
         auth, onAuthStateChanged: (_, callback) => { raw = callback; callback(auth.currentUser); },
         checkAuth: callback => { enrich = callback; callback(auth.currentUser); },
         renderHeader: vi.fn(), renderFooter: vi.fn(),
@@ -72,7 +74,36 @@ function boot(overrides = {}) {
         console: { log() {}, error: vi.fn() },
         ...overrides
     };
-    Object.assign(window, stubs);
+    const games = new Map();
+    const original = stubs.getGame;
+    const getGame = async (teamId, id, ...args) => {
+        const result = await original(teamId, id, ...args);
+        games.set('teams/' + teamId + '/games/' + id, result);
+        return result;
+    };
+    const lengths = new Map();
+    Object.assign(window, stubs, {
+        getGame,
+        collection: (_, path) => ({ path }),
+        async getDocFromServer(ref) {
+            if (ref.path.includes('/rsvps/')) return stubs.getDocFromServer(ref);
+            if (ref.path.includes('/statTrackerConfigs/')) {
+                const catalog = await stubs.getConfigs('t');
+                return snapshot(ref, catalog.find(c => c.id === ref.path.split('/').at(-1)));
+            }
+            return snapshot(ref, games.get(ref.path));
+        },
+        getDocsFromServer(query) {
+            const result = Promise.resolve(stubs.getDocs(query.path)).then(group => inventory(query,
+                group.docs.map(item => snapshot(item.ref || { path: query.path + '/' + item.id }, item.data?.() || {}))));
+            lengths.set(query, result);
+            return result;
+        },
+        async getCountFromServer(query) {
+            const group = await lengths.get(query);
+            return { query, data: () => ({ count: group.size }) };
+        }
+    });
     new window.Function('window', urlFunctions + '\n' +
         body.replace("import('./js/firebase-ai.js?v=1')", 'loadAI()'))(page);
     return { $, window, stubs, game, team, auth, empty, navigations,
@@ -98,7 +129,7 @@ describe('Classic Standard visit', () => {
         const h = boot();
         await flush();
         h.$('startBtn').click();
-        h.window.incrementStat('p1', 'pts', 1, false);
+        await h.window.incrementStat('p1', 'pts', 1, false);
         const input = h.$('statsTableBody').querySelector('input');
         input.focus();
         input.value = 'Keep this draft';
@@ -115,7 +146,8 @@ describe('Classic Standard visit', () => {
 
     it('does not continue an old load after the route changes', async () => {
         const pending = deferred();
-        const h = boot({ getConfigs: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue([]) });
+        const h = boot({ getGame: vi.fn(async () => ({ statTrackerConfigId: 'assigned' })),
+            getConfigs: vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(publicCatalog) });
         await flush();
         h.route('b');
         await flush();
@@ -206,11 +238,20 @@ describe('authorization, fallback and history', () => {
                 getDocs: path => read(path.endsWith('/privatePlayerStats') ? 'private' : 'public', snap([]))
             });
             await flush();
-            expect(h.stubs.alert.mock.calls).toEqual([['Error loading game data.']]);
-            expect(h.$('standard-tracker').inert).toBe(true);
-            expect(h.$('game-title').textContent).toBe('Loading...');
-            expect(h.$('home-score').textContent).toBe('0');
-            expect(h.stubs.setInterval).not.toHaveBeenCalled();
+            if (['catalog', 'public', 'private'].includes(failed)) {
+                expect(h.$('player-stat-status').textContent).toBe('Player stats unavailable. Reload to retry.');
+                expect(h.$('standard-tracker').inert).toBe(false);
+                expect(h.$('finish-btn').disabled).toBe(true);
+                expect(h.$('resetBtn').disabled).toBe(true);
+                expect(h.$('cancelBtn').disabled).toBe(true);
+                expect(h.$('addOpponentBtn').disabled).toBe(false);
+            } else {
+                expect(h.stubs.alert.mock.calls).toEqual([['Error loading game data.']]);
+                expect(h.$('standard-tracker').inert).toBe(true);
+                expect(h.$('game-title').textContent).toBe('Loading...');
+                expect(h.$('home-score').textContent).toBe('0');
+                expect(h.stubs.setInterval).not.toHaveBeenCalled();
+            }
             h.$('startBtn').click();
             h.submit();
             expect(h.stubs.runTransaction).not.toHaveBeenCalled();
@@ -227,7 +268,7 @@ describe('authorization, fallback and history', () => {
         const h = boot({ getGame: async () => ({ opponent: 'Synthetic', statTrackerConfigId: assignment }),
             getConfigs: vi.fn(async () => catalog) });
         await flush();
-        expect(h.stubs.getConfigs).toHaveBeenCalledTimes(called ? 1 : 0);
+        expect(h.stubs.getConfigs).toHaveBeenCalledTimes(called ? 2 : 0);
         expect([...h.$('statsTableBody').querySelectorAll('[id^=stat-p1-]')].map(el => el.id.slice('stat-p1-'.length))).toEqual(keys);
         expect(h.$('standard-tracker').inert).toBe(false);
     });
@@ -366,7 +407,9 @@ describe.each(['route', 'UID', 'A→B→A'])('actions across %s replacement', ch
                         visited = true;
                         return stop.promise;
                     }
-                    return path.endsWith('/events') ? events : totals;
+                    if (!path.startsWith(firstPath + '/')) return snap([]);
+                    if (path.endsWith('/events')) return action === 'cancel game update' ? snap([]) : events;
+                    return action === 'cancel game update' && actionBegun ? snap([]) : totals;
                 }),
                 deleteDoc: vi.fn(async ref => {
                     if (ref.path.endsWith('/events/old') && action === 'cancel event delete' ||
@@ -397,7 +440,9 @@ describe.each(['route', 'UID', 'A→B→A'])('actions across %s replacement', ch
             expect(h.$('standard-tracker').inert).toBe(true);
             replace(h);
             await flush();
-            const next = armBusyFinish(h);
+            const overlapping = change !== 'route' && ['cancel event delete', 'cancel aggregate delete', 'cancel game update'].includes(action);
+            if (overlapping) expect(h.$('standard-tracker').inert).toBe(true);
+            let next = !overlapping && armBusyFinish(h);
             const calls = Object.fromEntries(['getGame', 'getDocs', 'deleteDoc', 'updateGame', 'confirm', 'setTimeout']
                 .map(key => [key, h.stubs[key].mock.calls.length]));
             const commits = commit.mock.calls.length;
@@ -406,7 +451,9 @@ describe.each(['route', 'UID', 'A→B→A'])('actions across %s replacement', ch
                 action === 'cancel aggregate query' ? totals : action === 'reset publication' ?
                     { homeScore: 0, liveResetEventId: 'late' } : { status: 'live' });
             await flush();
-            for (const [key, count] of Object.entries(calls)) expect(h.stubs[key]).toHaveBeenCalledTimes(count);
+            for (const [key, count] of Object.entries(calls))
+                expect(h.stubs[key]).toHaveBeenCalledTimes(count + Number(overlapping && ['getGame', 'getDocs'].includes(key)));
+            if (overlapping) next = armBusyFinish(h);
             expect(commit).toHaveBeenCalledTimes(commits);
             expect(h.stubs.alert).not.toHaveBeenCalled();
             expect(h.navigations).toEqual([]);
@@ -466,7 +513,7 @@ function transactionStore({ pauseRead, pauseCommit, gap } = {}) {
                 if (this !== tx) throw Error('Unexpected SDK receiver');
                 reads.push([number, ref.path]);
                 if (number === 1 && reads.length === 1 && pauseRead) await pauseRead.promise;
-                return { data: () => records.get(ref.path) };
+                return snapshot(ref, records.get(ref.path));
             },
             update(ref, value) {
                 if (this !== tx) throw Error('Unexpected SDK receiver');
@@ -506,12 +553,13 @@ describe.each(['Finish', 'Reset'])('real %s helper transaction ownership', actio
         h.stubs.confirm.mockReturnValue(true);
         if (action === 'Finish') {
             h.$('startBtn').click();
-            h.window.incrementStat('p1', 'pts', 1, false);
+            await h.window.incrementStat('p1', 'pts', 1, false);
             h.$('finish-btn').click();
             h.submit();
         } else h.$('resetBtn').click();
         await flush();
-        expect(store.reads).toEqual([[1, 'teams/t/games/a']]);
+        const readCount = action === 'Reset' && boundary !== 'read' ? 2 : 1;
+        expect(store.reads).toEqual(Array(readCount).fill([1, 'teams/t/games/a']));
         const count = store.mutations.length;
         const listCount = h.stubs.getDocs.mock.calls.length;
         h.route('b');
@@ -520,7 +568,7 @@ describe.each(['Finish', 'Reset'])('real %s helper transaction ownership', actio
         hold.resolve();
         await flush();
         expect(store.run).toHaveBeenCalledTimes(1);
-        expect(store.reads).toHaveLength(1);
+        expect(store.reads).toHaveLength(readCount);
         expect(store.mutations).toHaveLength(count);
         expect(store.commits).toHaveLength(boundary === 'read' ? 0 : 1);
         expect(h.stubs.getDocs.mock.calls.slice(listCount)).toEqual([['teams/t/games/b/aggregatedStats']]);
@@ -550,7 +598,7 @@ it('writes only the replacement public draft after an old private read settles o
     await flush();
     expect(h.$('stat-p1-effort')).toBeNull();
     h.$('startBtn').click();
-    h.window.incrementStat('p1', 'reb', 1, false);
+    await h.window.incrementStat('p1', 'reb', 1, false);
     h.$('finish-btn').click();
     h.submit();
     await flush();
@@ -563,10 +611,10 @@ it('blocks input before the auth listener and ignores out-of-order enrichment', 
     const h = boot({ getGameDayTeamContext: async () => eligible, getMyRsvp: async () => rsvp });
     await flush();
     h.$('startBtn').click();
-    h.window.incrementStat('p1', 'pts', 1, false);
+    await h.window.incrementStat('p1', 'pts', 1, false);
     const stale = h.auth.currentUser;
     h.auth.currentUser = { uid: 'next' };
-    h.window.incrementStat('p1', 'pts', 1, false);
+    await h.window.incrementStat('p1', 'pts', 1, false);
     h.submit();
     expect(h.$('home-score').textContent).toBe('5');
     expect(h.stubs.getGame).toHaveBeenCalledTimes(1);
@@ -595,8 +643,9 @@ it('keeps the clock, log, new opponent and Finish action across same-user checks
     const started = h.window.Date.now();
     h.window.Date.now = () => started + 5000;
     interval();
-    h.window.incrementStat('p1', 'pts', 1, false);
+    await h.window.incrementStat('p1', 'pts', 1, false);
     h.$('undoLastBtn').click();
+    await flush();
     const log = h.$('gameLog').textContent;
     const rows = [...h.$('opponentTableBody').rows];
     const finishRead = armBusyFinish(h);
@@ -617,4 +666,28 @@ it('keeps the clock, log, new opponent and Finish action across same-user checks
         currentUserUid: 'scorer', teamId: 't', gameId: 'a', expectedEpoch: '',
         finalHome: 4, finalAway: 3
     }));
+});
+
+it('keeps the established missing-assignment controls and reverses the original entry across a note edit', async () => {
+    const h = boot({
+        getGame: async () => ({ homeScore: 4, awayScore: 3, statTrackerConfigId: 'missing' }),
+        getDocs: async path => snap(path.endsWith('/aggregatedStats') ? [row('p1', { stats: { pts: 4, reb: 0, legacy: 8 } })] : [])
+    });
+    await flush();
+    h.$('startBtn').click();
+    await h.window.incrementStat('p1', 'pts', 1, false);
+    expect(h.$('home-score').textContent).toBe('5');
+    const undo = h.window.undoLogEntry(0);
+    h.$('notes-p1').value = 'Later observation';
+    h.window.updatePlayerNote('p1', 'Later observation');
+    h.window.logPlayerNote('p1');
+    await undo;
+    expect(h.$('gameLog').textContent).toContain('Later observation');
+    expect(h.$('home-score').textContent).toBe('4');
+    h.stubs.confirm.mockReturnValue(true);
+    await h.window.decrementStat('p1', 'pts', false);
+    expect(h.$('home-score').textContent).toBe('1');
+    await h.window.incrementStat('p1', 'ast', 1, false);
+    expect(h.$('stat-p1-ast').textContent).toBe('0');
+    expect(h.$('player-stat-status').textContent).toContain('Check the stat configuration');
 });

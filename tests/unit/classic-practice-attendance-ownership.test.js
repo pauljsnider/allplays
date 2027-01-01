@@ -74,6 +74,7 @@ it('attendance-only recovery converges after reordered, missing and rejected rep
                 practice.hydrate();
             }
             if (slot === 'before lookup') acknowledge();
+            expect(read).not.toHaveBeenCalled();
             finishLookup({ id: 'same ' });
             await firstRead;
             if (slot === 'before read settles') acknowledge();
@@ -81,8 +82,7 @@ it('attendance-only recovery converges after reordered, missing and rejected rep
             await recovery;
             let lastAttendance;
             for (let n = 0; n < 6; n++) {
-                // Acknowledgement can bootstrap the first read (when lookup was still
-                // pending) or the second read (when the first read failed).
+                // A late acknowledgement can bootstrap a second read after failure.
                 if (n === 1 && slot === 'after read settles' && (failures & 1)) {
                     acknowledge();
                 } else if (n > 0) {
@@ -119,4 +119,22 @@ it.each([false, true])('a late result from a different document cannot settle th
     const attendance = { players: [{ playerId: 'one', status: 'late' }] };
     settleNew({ snapshot: { attendance } });
     await vi.waitFor(() => expect(practice.result()).toEqual({ busy: false, ready: true, notice: '', attendance }));
+});
+
+it.each(['other', null, 'reject'])('an acknowledged session wins over a pending event result: %s', async id => {
+    let settle;
+    const lookup = new Promise((resolve, reject) => {
+        settle = () => id === 'reject' ? reject(new Error('Offline')) : resolve({ id });
+    });
+    const read = vi.fn(async () => ({ snapshot: { attendance: { players: [] } } }));
+    const practice = page(read, () => lookup);
+    const recovery = practice.refresh();
+    practice.state.sessionId = 'saved';
+    practice.hydrate();
+    practice.hydrate();
+    expect(read).not.toHaveBeenCalled();
+    settle();
+    await recovery;
+    expect(read.mock.calls.map(([options]) => options.sessionId)).toEqual(['saved']);
+    expect(practice.result()).toMatchObject({ busy: false, ready: true, notice: '' });
 });

@@ -84,6 +84,9 @@ const bootstrap = `
             }
             window.lookupStarted = true;
             await window.lookupGate;
+            const result = await firestore.getDocs(query);
+            window.lookupId = result.docs[0]?.id;
+            return result;
         }
         return firestore.getDocs(query);
     }
@@ -248,6 +251,50 @@ try {
         .toEqual(str('Retry passing'));
     assert.deepEqual((await read()).duration, int(42));
     await recovery.close();
+
+    for (const action of ['practice', 'draft']) {
+        const race = await context.newPage();
+        const event = 'lookup-' + action;
+        const target = team + '/practiceSessions/' + event;
+        await create(target, { ...initial, eventId: str(event) });
+        const readsBefore = reads, commitsBefore = commits;
+        try {
+            await race.addInitScript(() => {
+                window.failLookup = true;
+                window.upsertAckGate = new Promise(resolve => { window.releaseUpsert = resolve; });
+            });
+            await race.goto(url.replace('eventId=event', 'eventId=' + event));
+            const notice = race.locator('#attendance-status');
+            await expect(notice).toHaveText('Could not load attendance');
+            await race.evaluate(() => {
+                window.fixture.state.canvasBlocks = [{ drillTitle: 'Lookup drill', duration: 5 }];
+            });
+            await race.click(action === 'practice' ? '#btn-mode-practice' : '#btn-save-session');
+            await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
+            await race.evaluate(() => {
+                window.lookupGate = new Promise(resolve => { window.releaseLookup = resolve; });
+            });
+            await race.click('#attendance-refresh');
+            await expect.poll(() => race.evaluate(() => window.lookupStarted)).toBe(true);
+            interceptRead = () => race.evaluate(() => !!window.lookupId);
+            await race.evaluate(() => window.releaseUpsert());
+            assert.equal(await expectSessionId(race), event);
+            assert.equal(reads, readsBefore);
+            await race.evaluate(() => window.releaseLookup());
+            await expect.poll(() => race.evaluate(() => window.lookupId)).toBe(event);
+            await expect(notice).toHaveText('');
+            await expect(race.locator('#attendance-list')).toHaveAttribute('aria-busy', 'false');
+            await expect(race.locator('#attendance-count')).toHaveText('2 / 3 checked in');
+            await expect(race.locator('#practice-attendance-summary')).toHaveText('Checked in: 2/3');
+            await expect(button(race, 'two', 'Absent')).toHaveClass(/active-absent/);
+            assert.equal(reads, readsBefore + 1);
+            assert.equal(commits, commitsBefore);
+            assert.deepEqual((await read(target)).attendance, initial.attendance);
+        } finally {
+            interceptRead = null;
+            await race.close();
+        }
+    }
 
     for (const ackFirst of [false, true]) {
         for (const readSucceeds of [true, false]) {

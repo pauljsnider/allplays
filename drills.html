@@ -601,10 +601,10 @@
             createPracticeSession, updatePracticeSession, fillClassicPracticeCreationContext,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, getPracticeSession, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433255';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443430';
-        import { requireAuth } from './js/auth.js?v=4433259';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443405';
+        } from './js/db.js?v=4433256';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443431';
+        import { requireAuth } from './js/auth.js?v=4433260';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443406';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';
@@ -4816,6 +4816,8 @@ ${userPrompt}
         const attendanceTarget = () => state.sessionId || attendanceId;
         function hydrateAttendance() {
             // Startup, roster and save acknowledgements only bootstrap attendance.
+            // An event lookup already owns the first read, even before it has an ID.
+            if (saving && !attendanceId) return;
             if (!ownsAttendance(attendanceTarget())) void refreshAttendance();
         }
 
@@ -4827,7 +4829,7 @@ ${userPrompt}
             const op = ++generation;
             // Learning the same document through another caller is not a switch.
             const current = () => !retired && op === generation && pageUser === auth.currentUser && pageUser?.uid === uid &&
-                teamId === state.teamId && eventId === state.eventId && target === attendanceTarget() &&
+                teamId === state.teamId && eventId === state.eventId && (!target || target === attendanceTarget()) &&
                 accessLevel === state.accessLevel && parseHashParams().teamId === teamId && parseHashParams().eventId === eventId;
             if (!current()) return;
             saving = true;
@@ -4839,9 +4841,10 @@ ${userPrompt}
             try {
                 // A retry may locate an existing session, but never starts planning or creates one.
                 if (!target && retry && eventId) {
-                    const found = await getPracticeSessionByEvent(teamId, eventId, { classic: true });
+                    const found = await getPracticeSessionByEvent(teamId, eventId, { classic: true }).catch(() => null);
                     if (!current()) return;
-                    target = found?.id;
+                    // A save may have established the exact session while the event query was pending.
+                    target = attendanceTarget() || found?.id;
                 }
                 if (!target) throw new Error('Practice unavailable');
                 if (target !== attendanceId) confirmed = null;
