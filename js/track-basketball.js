@@ -371,10 +371,8 @@ function revertLogEntry(logEntry) {
       const opp = state.opp.find(o => o.id === playerId);
       if (opp && opp.stats && opp.stats[statKey] !== undefined) {
         opp.stats[statKey] = safeDecrement(opp.stats[statKey], value);
-        if (isPointsColumn(statKey)) {
-          state.away = safeDecrement(state.away, value);
-        }
       }
+      if (isPointsColumn(statKey)) state.away = safeDecrement(state.away, value);
     } else if (state.stats[playerId] && state.stats[playerId][statKey] !== undefined) {
       state.stats[playerId][statKey] = safeDecrement(state.stats[playerId][statKey], value);
       if (isPointsColumn(statKey)) {
@@ -427,6 +425,10 @@ function removeLogEntry(index) {
     const position = state.log.indexOf(logEntry);
     if (position === -1 || !revertLogEntry(logEntry)) return;
     state.log.splice(position, 1);
+    if (logEntry.undoData?.isOpponent) {
+      state.history = state.history.filter(item => item.opponentEntry !== logEntry);
+      for (const item of state.history) item.log = item.log.filter(entry => entry !== logEntry);
+    }
     renderAll();
   };
   const data = logEntry.undoData;
@@ -467,17 +469,16 @@ function saveHistory(action, at = visit.guard.mark(), kind = 'lineup') {
     period: before.period,
     clock: before.clock,
     home: before.home,
-    away: before.away,
     onCourt: [...before.onCourt],
     bench: [...before.bench],
     stats: JSON.parse(JSON.stringify(before.stats)),
     log: before.log.filter(item => visit.guard.order(item) < at),
     subs: [...before.subs],
-    opp: JSON.parse(JSON.stringify(before.opp)),
     scoreLogIsComplete: before.scoreLogIsComplete
   };
   state.history.splice(index < 0 ? state.history.length : index, 0, snapshot);
   if (state.history.length > 50) state.history.shift();
+  return snapshot;
 }
 
 function undo() {
@@ -508,6 +509,8 @@ function prepareUndo(input) {
     if (index < 0) return;
     state.history.splice(index, 1);
     const { action, at, kind, ...snapshot } = prev;
+    // Opponent plays are immediate. Reverse only the selected play, never the roster.
+    if (kind === 'opponent') revertLogEntry(snapshot.opponentEntry);
     const later = state.history.slice(index);
     // Preserve newer independent plays and carry the reversal into their undo snapshots.
     for (const target of [...later, state]) {
@@ -522,9 +525,6 @@ function prepareUndo(input) {
         target.onCourt = [...snapshot.onCourt];
         target.bench = [...snapshot.bench];
         target.subs = [...snapshot.subs];
-      } else if (kind === 'opponent') {
-        target.away = snapshot.away;
-        target.opp = JSON.parse(JSON.stringify(snapshot.opp));
       }
     }
     renderAll();
@@ -1078,10 +1078,10 @@ function addOppStat(id, key, delta) {
     alert('Please start the game timer before recording stats.');
     return;
   }
-  saveHistory(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, visit.guard.mark(), 'opponent');
+  const play = saveHistory(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, visit.guard.mark(), 'opponent');
   opp.stats[key] += delta;
   if (isPointsColumn(key)) state.away += delta;
-  addLog(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, {
+  play.opponentEntry = addLog(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, {
     type: 'stat',
     playerId: id,
     statKey: key,

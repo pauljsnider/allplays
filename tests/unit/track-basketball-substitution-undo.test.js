@@ -67,7 +67,9 @@ const renderAll = () => {};
 const renderLineup = () => {};
 const renderLive = () => {};
 const alert = () => {};
-const isPointsColumn = () => false;
+const isPointsColumn = key => key === 'pts';
+const renderOpponents = () => {};
+const renderHeader = () => {};
 const getNum = (id) => roster.find((player) => player.id === id)?.num || '';
 const playerName = (id) => roster.find((player) => player.id === id)?.name || '';
 ${extractFunction(source, 'formatClock')}
@@ -80,9 +82,11 @@ ${extractFunction(source, 'revertLogEntry')}
 ${extractFunction(source, 'removeLogEntry')}
 ${extractFunction(source, 'saveHistory')}
 ${extractFunction(source, 'undo')}
+${extractFunction(source, 'addOppStat')}
+${extractFunction(source, 'addStat')}
 ${extractFunction(source, 'applySub')}
 return {
-    state,
+    state, guard: visit.guard, addStat, addOppStat,
     applySub,
     removeLogEntry,
     saveHistory,
@@ -132,4 +136,45 @@ describe('track basketball substitution undo', () => {
         expect(hooks.state.subs).toEqual([]);
         expect(hooks.state.log[0].text).toBe('Undid: Sub: #1 → #6');
     });
+});
+
+it('matches serial opponent edits and repeated Undo across scoring read gaps', async () => {
+    async function run(seed, delayed) {
+        const { state, guard, addStat, addOppStat, undo, removeLogEntry } = await createHooks();
+        state.opp = ['a', 'b'].map(id => ({ id, name: id, stats: { pts: 0, reb: 0 } }));
+        addOppStat('a', 'pts', 1 + seed % 3);
+        addStat('p1', 'pts', 1);
+        if (!delayed || seed & 1) await guard.drain();
+        undo();
+        if (!delayed || seed & 2) await guard.drain();
+        undo();
+        if (!delayed) await guard.drain();
+        for (let i = 0; i <= seed % 3; i++) {
+            const variant = seed >> (i * 2);
+            addOppStat(variant & 4 ? 'a' : 'b', variant & 8 ? 'pts' : 'reb', 1 + (seed + i) % 3);
+        }
+        if (seed & 16) removeLogEntry(0);
+        await guard.drain();
+        const result = [];
+        for (let i = 0; i < 4; i++) {
+            result.push([state.home, state.away, structuredClone(state.opp),
+                state.log.filter(row => row.undoData).map(row => row.text)]);
+            await undo();
+        }
+        return result;
+    }
+    for (let seed = 0; seed < 320; seed++) {
+        expect(await run(seed, true), 'sequence ' + seed).toEqual(await run(seed, false));
+    }
+});
+
+it('reverses the score without restoring a removed opponent', async () => {
+    const { state, addOppStat, undo } = await createHooks();
+    state.opp.push({ id: 'a', name: 'Red', stats: { pts: 0 } });
+    addOppStat('a', 'pts', 2);
+    expect(state.away).toBe(2);
+    state.opp.pop();
+    await undo();
+    expect(state.away).toBe(0);
+    expect(state.opp).toEqual([]);
 });

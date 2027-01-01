@@ -2279,3 +2279,67 @@ for (const rejectRead of [false, true]) {
         });
     });
 }
+
+for (const late of [true, false]) for (const target of ['opp1', 'opp2']) for (const key of ['pts', 'reb']) {
+    test(`Active classic Beta opponent order: late=${late} ${target} ${key}`, async ({ page }) => {
+        await withStandardFixture({ privateStats: true }, async f => {
+            await privileged(db => updateDoc(doc(db, f.path), {
+                'opponentStats.opp1.name': 'Red', 'opponentStats.opp2': { name: 'Blue', pts: 0 }
+            }));
+            const url = f.url.replace('track.', 'track-basketball.');
+            const diagnostics = await boot(page, f.owner, { url, classicUsers: f.classicUsers });
+            const score = page.locator('#score-line');
+            const undo = page.locator('#undo-mini');
+            const amount = key === 'pts' ? 2 : 1;
+            const tap = (id, stat, delta) => page.locator(`[data-opp="${id}"][data-stat="${stat}"][data-delta="${delta}"]`).click();
+            const totals = async () => {
+                await expect(score).toHaveText(key === 'pts' ? '4 — 5' : '4 — 3');
+                for (const id of ['opp1', 'opp2']) {
+                    const pts = (id === 'opp1' ? 3 : 0) + (id === target && key === 'pts' ? 2 : 0);
+                    const reb = id === target && key === 'reb' ? 1 : 0;
+                    await expect(page.locator(`[data-opp-edit="${id}"] + div`)).toContainText(`PTS ${pts} · REB ${reb}`);
+                }
+            };
+            await page.locator('[data-bench="p1"]').click();
+            await page.locator('#start-stop').click();
+            await page.locator('#opponents-tab').click();
+            await tap('opp1', 'pts', 1);
+            await page.locator('#live-tab').click();
+            await page.evaluate(path => { window.__classicPrincipal.hold = { path }; }, f.teamPath + '/statTrackerConfigs/assigned');
+            await page.locator('[data-player="p1"][data-stat="pts"][data-delta="1"]').click();
+            await expect.poll(() => page.evaluate(() => !!window.__classicPrincipal.settled)).toBe(true);
+            const release = () => page.evaluate(() => window.__classicPrincipal.settled.resolve());
+            if (!late) {
+                await release();
+                await expect(score).toHaveText('5 — 4');
+            }
+            await undo.click();
+            await undo.click();
+            await page.locator('#opponents-tab').click();
+            if (!late) await expect(score).toHaveText('4 — 3');
+            await tap(target, key, amount);
+            await tap('opp1', 'pts', 3);
+            if (late) await release();
+            await expect(score).toHaveText(key === 'pts' ? '4 — 8' : '4 — 6');
+            await undo.click();
+            await totals();
+            const text = `Opp ${target === 'opp1' ? 'Red' : 'Blue'} ${key.toUpperCase()} +${amount}`;
+            await expect(page.locator('#log-mobile p:first-child').filter({ hasText: /^Opp / })).toHaveText([text]);
+            await page.locator('#finish-tab').click();
+            await page.locator('#finish-save').click();
+            await expect(page.getByText('Local tracker destination')).toBeVisible();
+            expect(await f.fresh(f.path)).toMatchObject({
+                homeScore: 4, awayScore: key === 'pts' ? 5 : 3,
+                opponentStats: { [target]: { [key]: amount + (target === 'opp1' && key === 'pts' ? 3 : 0) } }
+            });
+            expect((await f.list(f.path + '/events')).filter(row => row.type === 'stat')).toEqual([
+                expect.objectContaining({ text, playerId: target, statKey: key, value: amount, isOpponent: true })
+            ]);
+            await page.goto(url);
+            await page.locator('[data-bench="p1"]').click();
+            await page.locator('#opponents-tab').click();
+            await totals();
+            expect(diagnostics.errors).toEqual([]);
+        });
+    });
+}
