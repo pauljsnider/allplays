@@ -325,7 +325,7 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
         binding.detail.mockResolvedValue({ events: [row], isPartial: true });
         const start = binding.paths.length;
         const read = () => ai.runPrivateAiTool(user, { name: 'get_practice_packet', args });
-        expect(await read()).toMatchObject({ ok: true, data: { homePacket: { blocks }, children: [], completions: [] } });
+        expect(await read()).toMatchObject({ ok: true, data: { homePacket: { blocks }, children: [], completions: [], statusUnavailable: true } });
         expect(await ai.runPrivateAiTool(user, { name: 'complete_practice_packet', args })).toMatchObject({ ok: false });
         const other = { ...row, practiceSessionId: 'other' };
         for (const events of [[], [other], [row, other], [published]]) {
@@ -809,9 +809,34 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
             expect((await load(b)).children).toEqual([]);
             expect((await load(a)).children).toEqual([]);
             counts([]);
-            for (const field of ['playerId', 'childId']) {
-                await store.doc('users/' + user.uid).update({ parentOf: ['a','b'].map(id => ({ teamId, [field]: id })) });
-                const packet = await load(b);
+            const actual = await vi.importActual('../../apps/app/src/lib/scheduleService');
+            const player = store.doc(team + '/players/b');
+            if (!(await player.get()).exists) {
+                for (const name of ['a','b']) await make(team + '/players/' + name, {
+                    active: true, name, parents: ['parent','second'].map(role => ({ userId: uid(role) }))
+                });
+                await make(team + '/games/practice', { type: 'practice', date: Timestamp.now() });
+                await store.doc(session).update({ id: sessionId, eventId: 'practice', homePacketGenerated: true, homePacketContent: { blocks } });
+            }
+            user.parentOf = ['a','b'].map(playerId => ({ teamId, playerId }));
+            for (const shape of [
+                { playerId: 'b' }, { childId: 'b' }, { playerId: 'b', childId: 'b' }, { playerId: null, childId: 'b' },
+                undefined, null, { playerId: 'other' }, { playerId: '', childId: 'b' }, { playerId: 'b', childId: '' },
+                { teamId: ' ' + teamId, playerId: 'b' }, { playerId: ' b' }, { childId: 'b ' }
+            ]) {
+                const alias = shape && Object.keys(shape).length === 1 && (shape.playerId === 'b' || shape.childId === 'b');
+                const sibling = alias ? [{ teamId, [Object.keys(shape)[0]]: 'a' }] : [];
+                await profile.set({ parentTeamIds: [teamId], parentPlayerKeys: [teamId + '::a', teamId + '::b'],
+                    ...(shape !== undefined && { parentOf: shape ? [...sibling, { teamId, ...shape }] : [] }) });
+                binding.forceRest = false;
+                const detail = await actual.loadParentScheduleEventDetail(user, { ...args, hydrateDetails: false });
+                const linked = detail.events.find(event => event.childId === 'b');
+                binding.schedule.mockResolvedValue(detail);
+                binding.detail.mockResolvedValue(detail);
+                expect(linked).toMatchObject({ isLinkedParentChild: true, practiceSessionId: sessionId });
+                binding.forceRest = native;
+                const packet = await load(linked);
+                expect(packet.completions).toMatchObject([{ childId: 'b' }]);
                 expect(packet.children).toMatchObject([{ id: 'b' }]);
                 counts(['b']);
                 expect((await summary()).data.completions).toMatchObject([{ childId: 'a' },{ childId: 'b' }]);
@@ -819,6 +844,15 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
                 expect(await ai.runPrivateAiTool(user, review)).toMatchObject({ requiresConfirmation: true });
                 counts();
                 const previous = await store.doc(exact('b')).get();
+                if (!shape) {
+                    await profile.update({ parentPlayerKeys: [teamId + '::a'] });
+                    await expect(service.markScopedParentPracticePacketComplete(packet, user, packet.children[0])).rejects.toThrow();
+                    await profile.update({ parentPlayerKeys: [teamId + '::a', teamId + '::b'] });
+                    await player.update({ active: false });
+                    await expect(service.markScopedParentPracticePacketComplete(packet, user, packet.children[0])).rejects.toThrow();
+                    expect((await previous.ref.get()).updateTime.isEqual(previous.updateTime)).toBe(true);
+                    await player.update({ active: true });
+                }
                 await service.markScopedParentPracticePacketComplete(packet, user, packet.children[0]);
                 expect(binding.writes.splice(0)).toEqual([exact('b')]);
                 const fresh = await previous.ref.get();

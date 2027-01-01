@@ -6155,6 +6155,21 @@ describe('ScheduleEventDetail practice timeline', () => {
     }
   });
 
+  it('keeps a known completion without a total when sibling verification is unavailable', async () => {
+    const rows = ['a','b'].map(id => packetRow(id));
+    scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValueOnce({
+      ...buildPracticePacket({
+        children: [{ id: 'a', name: 'a' }],
+        completions: [{ parentUserId: auth.user!.uid, childId: 'a', status: 'completed' }]
+      }),
+      statusUnavailable: true
+    });
+    const view = render(packetHub(rows[0], rows));
+    await view.findByText('Packet completed');
+    expect(view.getByText('Retry')).toBeTruthy();
+    expect(view.queryByText('Complete')).toBeNull();
+  });
+
   it('keeps simultaneous sibling states distinct and applies only current confirmed updates during retry', async () => {
     const rows = ['a','b','c'].map(id => packetRow(id));
     const children = rows.map(row => ({ id: row.childId, name: row.childName }));

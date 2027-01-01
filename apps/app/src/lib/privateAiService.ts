@@ -3883,6 +3883,7 @@ async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unkn
       : await loadScopedParentPracticePacket(event, detail.events, session.uid);
     assertPacketSession(session);
     if (!packet || (!reading && !packet.children.length)) throw Error('No practice packet was found for this practice.');
+    if (reading && detail.isPartial && !event.isStaffTeamScope) packet.statusUnavailable = true;
     return { rows, packet, session };
   } catch (error) {
     if (confirming) throw Error(expiredPacketPreview);

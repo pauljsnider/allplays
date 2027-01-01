@@ -60,11 +60,13 @@ function mergeBody(data: Payload) {
   return { query: '?' + mask, body: JSON.stringify({ fields }) };
 }
 
-async function native(s: PacketSession, check: Check, target?: Target, data?: Payload, onDispatch?: Check) {
+async function native(s: PacketSession, check: Check, resource?: Target | Pick<Target, 'teamId' | 'childId'>, data?: Payload, onDispatch?: Check) {
   const project = firebaseAuth.app?.options?.projectId;
   if (!project) throw Error('Missing project');
+  const target = resource && 'sessionId' in resource ? resource : undefined;
   const id = target ? s.uid + '__' + target.childId : s.uid;
-  const parts = target ? ['teams', target.teamId, 'practiceSessions', target.sessionId, 'packetCompletions', id] : ['users', id];
+  const parts = target ? ['teams', target.teamId, 'practiceSessions', target.sessionId, 'packetCompletions', id] :
+    resource ? ['teams', resource.teamId, 'players', resource.childId] : ['users', id];
   const base = 'projects/' + encodeURIComponent(project) + '/databases/(default)/documents/';
   const name = base + parts.join('/');
   const { query, body } = data ? mergeBody(data) : { query: '', body: undefined };
@@ -144,6 +146,12 @@ function transport(sdk: boolean) {
   }
   return {
     profile: (s: PacketSession) => run(s, check => sdk ? db.getConfirmedPacketProfile(s.uid) : native(s, check)),
+    async player(s: PacketSession, teamId: string, childId: string) {
+      if (![s.uid, teamId, childId].every(db.validPacketId)) throw Error('Invalid packet scope');
+      return run(s, async check => sdk
+        ? (await db.readTrackerDocument('teams/' + teamId + '/players/' + childId)).data
+        : native(s, check, { teamId, childId }));
+    },
     async read(s: PacketSession, target: Target) {
       const t = scope(s, target);
       return run(s, check => sdk ? db.getParentPracticePacketCompletion(t.teamId, t.sessionId, s.uid, t.childId) : native(s, check, t));
