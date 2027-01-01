@@ -95,7 +95,10 @@ function makeFirestore(seed = {}, metrics = {}, options = {}) {
             metrics.transactionCalls += 1;
             const operations = [];
             const result = await handler({
-                get: async (ref) => snapshot(ref.path),
+                get: async (ref) => {
+                    if (options.rejectRead?.(ref.path, metrics.transactionCalls)) throw new Error('Read unavailable');
+                    return snapshot(ref.path);
+                },
                 set: (ref, value, writeOptions) => operations.push({ ref, value, options: writeOptions }),
                 update: (ref, value) => operations.push({ ref, value, options: { merge: true } }),
                 delete: (ref) => operations.push({ ref, delete: true })
@@ -247,7 +250,7 @@ function seedWithPrivateCheckoutAttempt(session, { recipient = {}, attempt = {} 
 
 function loadCallable({ seed, retrieve, create, expire, firestoreOptions, webhookEvent } = {}) {
     delete require.cache[repoIndexPath];
-    const metrics = { retrieveCalls: [], createCalls: [], expireCalls: [] };
+    const metrics = { clients: 0, retrieveCalls: [], createCalls: [], expireCalls: [] };
     const firestore = makeFirestore(seed || baseSeed(), metrics, firestoreOptions);
 
     adminStub = {
@@ -269,6 +272,7 @@ function loadCallable({ seed, retrieve, create, expire, firestoreOptions, webhoo
     functionsStub = makeFunctionsStub();
     StripeStub = class StripeMock {
         constructor() {
+            metrics.clients++;
             return {
                 checkout: {
                     sessions: {
@@ -1437,4 +1441,68 @@ test('expires and rejects an untrusted team-pass checkout destination', async ()
         (error) => error?.code === 'internal'
     );
     assert.deepEqual(loaded.metrics.expireCalls, ['cs_unsafe_team_pass']);
+});
+
+const feePath = 'teams/team-1/feeBatches/batch-1/feeRecipients/recipient-1';
+for (const path of ['securityPolicies/verifiedEmail', 'users/owner-1', 'teams/team-1', feePath, feePath + '/checkoutAttempts/current']) {
+    test('requires confirmed checkout reads: ' + path, async () => {
+        const { callable, metrics } = loadCallable({
+            firestoreOptions: { rejectRead: ref => path === ref }
+        });
+        const auth = { ...context.auth, token: { ...context.auth.token, email_verified: false } };
+        await assert.rejects(callable(input, { auth }), /Read unavailable/);
+        assert.equal(metrics.clients, 0);
+        assert.deepEqual(metrics.writes, []);
+    });
+}
+
+for (const role of ['coach', 'scorekeeper', 'volunteer', 'parent', 'player', 'manager', 'member', 'fan', 'unassigned']) {
+    test('a role alone does not grant checkout: ' + role, async () => {
+        const seed = baseSeed();
+        seed['users/actor'] = { role, parentTeamIds: [input.teamId], parentPlayerKeys: ['team-1::player-2'] };
+        const { callable, metrics } = loadCallable({ seed });
+        await assert.rejects(callable(input, { auth: { uid: 'actor', token: context.auth.token } }), {
+            code: 'permission-denied', message: 'You do not have access to pay this team fee.'
+        });
+        assert.equal(metrics.clients, 0);
+        assert.deepEqual(metrics.writes, []);
+    });
+}
+
+for (const [label, change] of [
+    ['target', (recipient) => { recipient.playerId = 'b'; }],
+    ['key', (recipient) => { recipient.playerKey = 'other'; }],
+    ['direct target', (recipient) => { recipient.accountUserId = 'another'; }],
+    ['balance', (recipient) => { recipient.balanceDueCents = 100; }],
+    ['paid', (recipient) => { recipient.status = 'paid'; }],
+    ['offline', (recipient) => { recipient.collectionMode = 'offline'; }],
+    ['batch', (recipient) => { recipient.batchId = 'other'; }],
+    ['recipient reservation', (recipient) => { recipient.checkoutCreationReservationId = 'next'; }],
+    ['private reservation', (_, attempt) => { attempt.reservationId = 'next'; }],
+    ['amount', (_, attempt) => { attempt.amountCents++; }],
+    ['payer', (_, attempt) => { attempt.payerUid = 'another'; }],
+    ['token', (_, attempt) => { attempt.checkoutAttemptToken = 'other'; }],
+    ['request', (_, attempt) => { attempt.checkoutCreationRequest.stripeParams.line_items[0].price_data.product_data.name += '!'; }]
+]) {
+    test('confirms checkout state before persistence: ' + label, async () => {
+        const { callable, firestore, metrics } = loadCallable({
+            create(params) {
+                change(firestore._state.get(feePath), firestore._state.get(feePath + '/checkoutAttempts/current'));
+                return makeSession({ metadata: params.metadata });
+            }
+        });
+        await assert.rejects(callable(input, context), error => ['aborted', 'failed-precondition'].includes(error.code));
+        assert.equal(metrics.createCalls.length, 1);
+        assert.deepEqual(metrics.expireCalls, []);
+        assert.equal(metrics.writes.length, 2);
+        assert.equal(firestore._state.get(feePath + '/checkoutAttempts/current').stripeCheckoutSessionId, undefined);
+    });
+}
+
+test('supports payable records with cleared checkout fields', async () => {
+    const { callable, metrics } = loadCallable({
+        seed: baseSeed({ stripeCheckoutSessionId: null, checkoutAttemptToken: null, checkoutUrl: '' })
+    });
+    assert.equal((await callable(input, context)).sessionId, 'cs_test_new');
+    assert.equal(metrics.createCalls.length, 1);
 });

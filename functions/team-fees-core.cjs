@@ -364,6 +364,23 @@ function getTeamFeeRecipientTargetUserIds(recipient = {}, player = {}, privatePr
     return [...new Set([...directUserIds, ...parentUserIds])];
 }
 
+// Timestamps and display fields can change without changing the payment.
+function sameTeamFeeCheckout(current, expected) {
+    const { isDeepStrictEqual } = require('node:util');
+    const identity = ({ recipient, attempt, amountCents }) => [
+        amountCents,
+        recipient.playerId, recipient.playerKey, recipient.parentUserId, recipient.accountUserId, recipient.userId,
+        recipient.checkoutCreationReservationId, recipient.checkoutStatus,
+        ...LEGACY_READABLE_TEAM_FEE_CHECKOUT_FIELDS.map(field => recipient[field]),
+        attempt && [
+            attempt.reservationId, attempt.payerUid, attempt.amountCents, attempt.checkoutCreationRequest,
+            attempt.stripeCheckoutSessionId, attempt.checkoutStatus, attempt.checkoutAttemptToken,
+            attempt.checkoutAmountCents, attempt.checkoutUrl
+        ]
+    ];
+    return isDeepStrictEqual(identity(current), identity(expected));
+}
+
 function isEligibleTeamFeePayer({ team = {}, user = {}, uid = '', email = '', recipient = {} } = {}) {
     if (!uid) return false;
     if (team.ownerId && team.ownerId === uid) return true;
@@ -774,6 +791,7 @@ module.exports = {
     isOnlineTeamFeeCollection,
     isTeamFeeCheckoutEligible,
     isEligibleTeamFeePayer,
+    sameTeamFeeCheckout,
     getTeamFeeRecipientTargetUserIds,
     buildTeamFeeCheckoutUrls,
     buildTeamFeeCheckoutMetadata,
