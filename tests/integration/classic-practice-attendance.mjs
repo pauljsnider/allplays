@@ -48,7 +48,7 @@ const rows = [
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Asia/Tokyo' });
 const origin = 'http://127.0.0.1:4177';
-let commits = 0, reads = 0, drop = false, intercept;
+let commits = 0, reads = 0, drop = false, intercept, interceptRead;
 const bootstrap = `
     import { initializeApp } from './vendor/firebase-app.js';
     import { getAuth, connectAuthEmulator, signInAnonymously } from './vendor/firebase-auth.js';
@@ -101,7 +101,7 @@ const bootstrap = `
         }
         if (ref.path.includes('/practiceSessions/')) window.updates = (window.updates || 0) + 1;
         await firestore.updateDoc(ref, data);
-        if (data.status === 'draft' && data.eventType === 'practice' && window.upsertAckGate) {
+        if ((data.status === 'draft' || data.status === 'active') && data.eventType === 'practice' && window.upsertAckGate) {
             window.upsertAckStarted = true;
             await window.upsertAckGate;
         }
@@ -154,6 +154,11 @@ try {
                 const first = intercept;
                 intercept = null;
                 await first();
+            }
+            if (!write && interceptRead) {
+                const first = interceptRead;
+                interceptRead = null;
+                if (!await first()) return route.abort();
             }
             const res = await fetch('http://' + store + url.pathname, {
                 method: 'POST', headers: { Authorization: req.headers().authorization, 'Content-Type': 'application/json' },
@@ -243,6 +248,68 @@ try {
         .toEqual(str('Retry passing'));
     assert.deepEqual((await read()).duration, int(42));
     await recovery.close();
+
+    for (const ackFirst of [false, true]) {
+        for (const readSucceeds of [true, false]) {
+            const race = await context.newPage();
+            const event = 'refresh-' + Number(ackFirst) + '-' + Number(readSucceeds);
+            const target = team + '/practiceSessions/' + event + ' ';
+            await create(target, { ...initial, eventId: str(event) });
+            const before = await read(target);
+            const commitsBefore = commits;
+            const readsBefore = reads;
+            let releaseRead, readStarted = false;
+            const heldRead = new Promise(resolve => { releaseRead = resolve; });
+            try {
+                await race.addInitScript(() => {
+                    window.failLookup = true;
+                    window.upsertAckGate = new Promise(resolve => { window.releaseUpsert = resolve; });
+                });
+                await race.goto(url.replace('eventId=event', 'eventId=' + event));
+                const notice = race.locator('#attendance-status');
+                const busy = race.locator('#attendance-list');
+                const refreshButton = race.locator('#attendance-refresh');
+                await expect(notice).toHaveText('Could not load attendance');
+                await race.click('#btn-mode-practice');
+                await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
+                assert.equal(await race.evaluate(() => window.fixture.state.sessionId), null);
+                interceptRead = async () => { readStarted = true; return heldRead; };
+                await refreshButton.click();
+                await expect.poll(() => readStarted).toBe(true);
+
+                const finishPractice = async () => {
+                    await race.evaluate(() => window.releaseUpsert());
+                    assert.equal(await expectSessionId(race), event + ' ');
+                    await expect.poll(() => race.evaluate(() => window.updates)).toBe(2);
+                };
+                if (ackFirst) await finishPractice();
+                releaseRead(readSucceeds);
+                await expect(busy, event).toHaveAttribute('aria-busy', 'false');
+                if (!readSucceeds) {
+                    await expect(notice).toHaveText('Could not load attendance');
+                    await expect(refreshButton).toBeVisible();
+                    await refreshButton.click();
+                    await expect(notice).toHaveText('');
+                }
+                if (!ackFirst) await finishPractice();
+                await expect(button(race, 'two', 'Absent')).toHaveAttribute('aria-disabled', 'false');
+                await expect(button(race, 'two', 'Absent')).toHaveClass(/active-absent/);
+                await expect(race.locator('#attendance-count')).toHaveText('2 / 3 checked in');
+                const saved = await read(target);
+                assert.deepEqual(saved.status, str('active'));
+                for (const key of ['attendance', 'aiContext', 'homePacketContent']) assert.deepEqual(saved[key], before[key]);
+                assert.equal(commits, commitsBefore);
+                assert.equal(reads, readsBefore + (readSucceeds ? 1 : 2));
+                assert.equal(await race.evaluate(() => window.createCalls || 0), 0);
+                console.log('Attendance-only recovery settled:', event);
+            } finally {
+                releaseRead(false);
+                interceptRead = null;
+                await race.evaluate(() => window.releaseUpsert?.());
+                await race.close();
+            }
+        }
+    }
 
     const createRecovery = await context.newPage();
     await createRecovery.addInitScript(() => { window.failCreate = true; });

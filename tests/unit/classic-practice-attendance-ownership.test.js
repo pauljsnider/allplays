@@ -23,3 +23,100 @@ it.each([
     hydrateAttendance();
     expect(read).toHaveBeenCalledTimes(owned ? 0 : 1);
 });
+
+const lifecycle = html.slice(html.indexOf('        function showAttendanceError('),
+    html.indexOf('        // ==================== PRACTICE MODE ===================='));
+const page = new Function('read', 'getPracticeSessionByEvent', `
+    const pageUser = { uid: 'coach' }, auth = { currentUser: pageUser };
+    const state = { teamId: 'team', eventId: 'event', user: pageUser, accessLevel: 'full', sessionId: null };
+    const notice = {}, refresh = {};
+    let busy, defaults, attendanceId, confirmed, retired = false, generation = 0, saving = false,
+        ready = false, rosterFailed = false, pendingStatus = 0;
+    const document = { getElementById: () => ({ setAttribute: (_, value) => { busy = value === 'true'; } }) };
+    const parseHashParams = () => state;
+    const renderAttendancePanel = () => {};
+    const classicAttendance = async options => {
+        if (!options.current()) throw new Error('Retired');
+        return read(options);
+    };
+    ${lifecycle}
+    return { state, refresh: () => refreshAttendance(null, true), hydrate: hydrateAttendance,
+        result: () => ({ busy, ready, notice: notice.textContent, attendance: state.attendance }) };
+`);
+
+it('attendance-only recovery converges after reordered, missing and rejected replies', async () => {
+    const expected = { players: [{ playerId: 'one', status: 'late' }] };
+    const result = { snapshot: { attendance: expected } };
+    const slots = ['before lookup', 'before read settles', 'after read settles', 'never'];
+    // Four first-save acknowledgement slots, and every success/rejection sequence across six reads.
+    for (const slot of slots) {
+        for (let failures = 0; failures < 64; failures++) {
+            let finishLookup, finishFirstRead, started;
+            const firstRead = new Promise(resolve => { started = resolve; });
+            const pending = new Promise(resolve => { finishFirstRead = resolve; });
+            const lookup = new Promise(resolve => { finishLookup = resolve; });
+            let attempt = 0;
+            const read = vi.fn(async ({ sessionId, intent }) => {
+                expect(sessionId).toBe('same ');
+                expect(intent).toBeFalsy();
+                const n = attempt++;
+                if (n === 0) {
+                    started();
+                    await pending;
+                }
+                if (failures & (1 << n)) throw new Error('Read rejected');
+                return result;
+            });
+            const practice = page(read, () => lookup);
+            const recovery = practice.refresh();
+            function acknowledge() {
+                practice.state.sessionId = 'same ';
+                practice.hydrate();
+            }
+            if (slot === 'before lookup') acknowledge();
+            finishLookup({ id: 'same ' });
+            await firstRead;
+            if (slot === 'before read settles') acknowledge();
+            finishFirstRead();
+            await recovery;
+            let lastAttendance;
+            for (let n = 0; n < 6; n++) {
+                // Acknowledgement can bootstrap the first read (when lookup was still
+                // pending) or the second read (when the first read failed).
+                if (n === 1 && slot === 'after read settles' && (failures & 1)) {
+                    acknowledge();
+                } else if (n > 0) {
+                    await practice.refresh();
+                }
+                await vi.waitFor(() => expect(practice.result().busy).toBe(false), { interval: 1 });
+                const failed = Boolean(failures & (1 << n));
+                if (!failed) lastAttendance = expected;
+                expect(practice.result(), slot + ', sequence ' + failures + ', read ' + n).toEqual({
+                    busy: false, ready: !failed, notice: failed ? 'Could not load attendance' : '',
+                    attendance: lastAttendance
+                });
+                expect(read).toHaveBeenCalledTimes(n + 1);
+                if (n === 0 && slot === 'after read settles' && !failed) acknowledge();
+            }
+        }
+    }
+});
+
+it.each([false, true])('a late result from a different document cannot settle the new read (reject=%s)', async reject => {
+    let settleOld, settleNew;
+    const old = new Promise((resolve, fail) => { settleOld = reject ? fail : resolve; });
+    const replacement = new Promise(resolve => { settleNew = resolve; });
+    const read = vi.fn().mockReturnValueOnce(old).mockReturnValueOnce(replacement);
+    const practice = page(read, async () => ({ id: 'original' }));
+    const recovery = practice.refresh();
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    practice.state.sessionId = 'replacement';
+    practice.hydrate();
+    expect(read.mock.calls.map(([options]) => options.sessionId)).toEqual(['original', 'replacement']);
+    settleOld({ snapshot: { attendance: { players: [] } } });
+    await recovery;
+    expect(practice.result()).toMatchObject({ busy: true, ready: false, notice: 'Loading attendance…' });
+    const attendance = { players: [{ playerId: 'one', status: 'late' }] };
+    settleNew({ snapshot: { attendance } });
+    await vi.waitFor(() => expect(practice.result()).toEqual({ busy: false, ready: true, notice: '', attendance }));
+});

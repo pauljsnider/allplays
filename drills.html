@@ -4825,9 +4825,13 @@ ${userPrompt}
             if (retired || !state.user || state.accessLevel !== 'full') return;
             const { teamId, sessionId, eventId, accessLevel } = state;
             const uid = state.user.uid;
+            let target = sessionId || attendanceId;
             const op = ++generation;
+            // A read-only recovery can keep its exact target when Practice learns the same ID.
+            // An intent or a different target must still match the original session.
             const current = () => !retired && op === generation && pageUser === auth.currentUser && pageUser?.uid === uid &&
-                teamId === state.teamId && sessionId === state.sessionId && eventId === state.eventId &&
+                teamId === state.teamId && eventId === state.eventId &&
+                (sessionId === state.sessionId || (!intent && !sessionId && target === state.sessionId)) &&
                 accessLevel === state.accessLevel && parseHashParams().teamId === teamId && parseHashParams().eventId === eventId;
             if (!current()) return;
             saving = true;
@@ -4838,7 +4842,6 @@ ${userPrompt}
             renderAttendancePanel();
             try {
                 // A retry may locate an existing session, but never starts planning or creates one.
-                let target = sessionId || attendanceId;
                 if (!target && retry && eventId) {
                     target = (await getPracticeSessionByEvent(teamId, eventId, { classic: true }))?.id;
                     if (!current()) return;
