@@ -116,6 +116,76 @@ function shortenFirestoreRuleFunctionNames(rulesSource, reserved) {
     return result + rulesSource.slice(cursor);
 }
 
+// Parameters and `let` names exist only inside their own function, so a shorter
+// spelling can't change a decision. A name stays as it is when it is also a path
+// segment or a type, or is read before its own `let` (then it means something from
+// outside). A new name is never one that the function already uses for anything.
+const typeNames = new Set(['bool', 'bytes', 'constraint', 'duration', 'float', 'int', 'latlng', 'list', 'map',
+    'null', 'number', 'path', 'rules', 'set', 'string', 'timestamp']);
+
+function functionEnd(source, bodyStart) {
+    const braces = new RegExp(quotedSpan.source + '|[{}]', 'g');
+    braces.lastIndex = bodyStart;
+    let depth = 1;
+    for (let token = braces.exec(source); token; token = braces.exec(source)) {
+        if (token[0] === '{') depth += 1;
+        if (token[0] === '}') depth -= 1;
+        if (depth === 0) return braces.lastIndex;
+    }
+    throw new Error('Unclosed function body in Firestore rules.');
+}
+
+function shortenLocalNamesInFunction(source) {
+    const tokens = scanIdentifiers(source).filter(({ start }) => source[start - 1] !== '.');
+    const [, parameters] = source.match(/^function [\w$]+\(([^)]*)\)/);
+    const locals = new Map(parameters.split(',').filter(Boolean).map((name) => [name, 0]));
+    const seen = new Set();
+    for (const { name, start } of tokens) {
+        const declared = /(?:^|[^\w$.])let $/.test(source.slice(Math.max(0, start - 5), start));
+        if (declared && !seen.has(name) && !locals.has(name)) locals.set(name, 0);
+        seen.add(name);
+    }
+    for (const { name, start, bare } of tokens) {
+        if (locals.has(name)) locals.set(name, locals.get(name) + 1);
+        if (bare || source[start - 1] === '/' || typeNames.has(name)) locals.delete(name);
+    }
+
+    const taken = new Set(tokens.map(({ name }) => name));
+    const replacements = new Map();
+    let slot = 0;
+    for (const [name] of [...locals].sort((a, b) => b[1] - a[1])) {
+        let alias;
+        do {
+            alias = (slot < 26 ? '' : 'v') + (10 + slot % 26).toString(36) + (slot < 52 ? '' : Math.floor(slot / 26));
+            slot += 1;
+        } while (taken.has(alias));
+        if (alias.length < name.length) replacements.set(name, alias);
+    }
+
+    let result = '';
+    let cursor = 0;
+    for (const { name, start, end } of tokens) {
+        if (!replacements.has(name)) continue;
+        result += source.slice(cursor, start) + replacements.get(name);
+        cursor = end;
+    }
+    return result + source.slice(cursor);
+}
+
+function shortenFirestoreRuleLocalNames(rulesSource) {
+    let result = '';
+    let cursor = 0;
+    for (const { start, end, declaration } of scanIdentifiers(rulesSource)) {
+        const functionStart = start - 'function '.length;
+        if (!declaration || functionStart < cursor) continue;
+        const functionStop = functionEnd(rulesSource, rulesSource.indexOf('{', end) + 1);
+        result += rulesSource.slice(cursor, functionStart)
+            + shortenLocalNamesInFunction(rulesSource.slice(functionStart, functionStop));
+        cursor = functionStop;
+    }
+    return result + rulesSource.slice(cursor);
+}
+
 // An `allow <methods>: if false;` statement can never grant access: a request is
 // allowed when any matching allow statement is true, and denied by default. Drop
 // these no-ops from the deployed artifact only; the source keeps explicit denies
@@ -147,7 +217,8 @@ export function prepareFirestoreRulesForRenaming(rulesSource) {
 export function compactFirestoreRules(rulesSource) {
     const minified = minifyFirestoreRulesSource(rulesSource);
     const reserved = new Set(scanIdentifiers(minified).map(({ name }) => name));
-    return `${shortenFirestoreRuleFunctionNames(dropNoOpDenyStatements(minified), reserved)}\n`;
+    const named = shortenFirestoreRuleFunctionNames(dropNoOpDenyStatements(minified), reserved);
+    return `${shortenFirestoreRuleLocalNames(named)}\n`;
 }
 
 function main() {
