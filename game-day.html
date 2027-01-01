@@ -53,7 +53,7 @@
         .basketball-court::before { background: rgba(255,255,255,0.2); }
         .basketball-court::after { border-color: rgba(255,255,255,0.2); }
     </style>
-  <script type="module" src="/js/telemetry.js?v=4"></script>
+  <script type="module" src="/js/telemetry.js?v=9"></script>
 </head>
 <body class="bg-gray-50 min-h-screen">
 
@@ -398,7 +398,7 @@
                     <div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4">
                         <div class="flex items-center justify-between mb-2">
                             <div class="text-xs font-semibold text-gray-400 uppercase tracking-wider">Recent Events</div>
-                            <button onclick="undoLastStat()"
+                            <button id="stats-undo" disabled
                                 class="text-xs text-red-500 hover:text-red-700 font-semibold border border-red-200 rounded px-2 py-0.5 hover:bg-red-50">Undo Last</button>
                         </div>
                         <div id="live-event-log" class="space-y-1 max-h-28 overflow-y-auto text-xs text-gray-600">
@@ -409,7 +409,8 @@
                     <!-- Player stat table -->
                     <div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
                         <div class="text-xs font-semibold text-gray-400 uppercase tracking-wider px-4 pt-4 pb-2">Tap to Record Stats</div>
-                        <div id="stats-player-table" class="divide-y divide-gray-100">
+                        <div id="stats-status" role="status" class="text-sm px-4">Loading player stats…</div>
+                        <div id="stats-player-table" class="divide-y divide-gray-100 overflow-x-auto">
                             <div class="px-4 py-3 text-sm text-gray-400 italic">Loading players…</div>
                         </div>
                     </div>
@@ -505,17 +506,19 @@
         import { getApp } from './js/vendor/firebase-app.js';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
         import * as firebase from './js/firebase.js?v=4433200';
+        import { createGameDayStats } from './js/game-day-stat-guard.js?v=1';
+        import * as sdk from './js/vendor/firebase-firestore.js';
         import { doc, getDocFromServer, serverTimestamp, setDoc } from './js/vendor/firebase-firestore.js';
         import {
             getGameDayTeamContext, getGame, subscribeGame, getPlayers,
             getRsvpBreakdownByPlayer, getMyRsvp, getGames,
-            getConfigs, updateGame, logStatEvent, updatePlayerStats,
+            getConfigs, updateGame, logStatEvent, getDelegatedTeamContext,
             broadcastLiveEvent, subscribeLiveEvents, getLiveEvents, subscribeAggregatedStats,
             setGameLiveStatus, submitRsvpForPlayer, postChatMessage
-        } from './js/db.js?v=4433244';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime } from './js/utils.js?v=443419';
-        import { checkAuth } from './js/auth.js?v=4433248';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443395';
+        } from './js/db.js?v=4433248';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatTime } from './js/utils.js?v=443423';
+        import { checkAuth } from './js/auth.js?v=4433252';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443399';
         import { buildRotationPlanFromGamePlan } from './js/game-plan-interop.js?v=2';
         import { getPeriodsForFormation, normalizeActivePeriod, sortSubstitutionPeriods } from './js/game-day-periods.js?v=2';
         import {
@@ -535,7 +538,7 @@
         } from './js/game-day-wrapup.js?v=4';
         import { buildGameDayUrl, pickBestGameId, normalizeGameDayUrl } from './js/game-day-entry.js?v=1';
         import {
-            isOrdinaryGameRequest, shouldRecoverGame, readRequestedGame, readSharedGames,
+            shouldRecoverGame, readRequestedGame, readSharedGames,
             eligibleAddition, needsSharedEvidence, ordinaryRow, remergeWithRecoveredGame
         } from './js/game-day-requested-game.js?v=1';
         import { buildGameDayBroadcastSetupUrl, resolveGameDayBroadcastStatus } from './js/game-day-broadcast.js?v=5';
@@ -710,7 +713,6 @@
             coachesOnlyNotePrincipalUid: '',
             aggregatedStats: [],
             liveEvents: [],
-            lastStatEvent: null,
             // AI model
             aiModel: null,
             broadcastStatusTimer: null,
@@ -730,7 +732,11 @@
                 ...payload,
                 skipAvailabilityCutoff: true
             }),
-            loadRsvps
+            loadRsvps: async (valid, options) => {
+                const result = await loadRsvps(() => pageCurrent() && valid(), options);
+                if (result && pageCurrent()) statsGrid?.render();
+                return result;
+            }
         });
         window.setCoachPlayerRsvp = gameDayRsvpController.setCoachPlayerRsvp;
         let pageInitialized = false;
@@ -838,7 +844,7 @@
             if (state.chatPersistTimer) clearTimeout(state.chatPersistTimer);
             state.chatPersistTimer = setTimeout(() => {
                 state.chatPersistTimer = null;
-                persistFirestoreChatStateNow();
+                if (pageCurrent()) persistFirestoreChatStateNow();
             }, delayMs);
         }
 
@@ -1013,7 +1019,15 @@
         // ==================== AUTH ====================
         let retireEntry;
         let activeAuthUid = null;
-        checkAuth(async (user) => {
+        let session = 0, pageCurrent = () => false, statsGrid, fullLegacy = false;
+        const stopAuth = onAuthStateChanged(auth, user => {
+            if (pageInitialized && user?.uid !== activeAuthUid) {
+                session++;
+                retireEntry?.();
+            }
+        });
+        const stopProfile = checkAuth(async (user) => {
+            if (user?.uid !== auth.currentUser?.uid) return;
             const nextAuthUid = user?.uid || '';
             const principalChanged = activeAuthUid !== null && activeAuthUid !== nextAuthUid;
             if (principalChanged) retireEntry?.();
@@ -1028,6 +1042,7 @@
             renderHeader(document.getElementById('header-container'), user);
             if (pageInitialized) {
                 if (principalChanged) window.location.reload();
+                else if (session) window.location.reload();
                 return;
             }
             pageInitialized = true;
@@ -1036,7 +1051,8 @@
 
         async function initPage() {
             retireEntry?.();
-            const { teamId, gameId } = getUrlParams();
+            const { teamId, gameId: requested } = getUrlParams();
+            const gameId = requested?.replace(/^shared::/, 'shared_');
             if (!teamId) {
                 showError('Missing teamId in URL.');
                 return;
@@ -1048,24 +1064,23 @@
                 gameId.startsWith('sharedh_')
             );
 
-            const ordinary = isOrdinaryGameRequest(teamId, gameId);
+            const owner = session;
             const uid = state.user.uid;
-            const href = window.location.href;
-            const matchesRoute = (id = gameId) => {
+            let href = window.location.href, selected = requested;
+            const matchesRoute = (id = selected) => {
                 const params = getUrlParams();
                 return params.teamId === teamId && params.gameId === id;
             };
             let retired = false;
-            let stopAuth;
+            let normalizing = false;
             const routeChanged = event => {
                 if (!matchesRoute() || (event.newURL && event.newURL !== href)) retire();
             };
             const navigating = event => {
-                if (event.destination.url !== href) retire();
+                if (!normalizing && event.destination.url !== href) retire();
             };
             function stopWatching() {
                 stopAuth?.();
-                stopAuth = undefined;
                 window.removeEventListener('hashchange', routeChanged);
                 window.removeEventListener('popstate', routeChanged);
                 window.removeEventListener('pagehide', retire);
@@ -1073,17 +1088,31 @@
                 if (retireEntry === retire) retireEntry = undefined;
             }
             function retire() {
+                if (retired) return;
                 retired = true;
                 stopWatching();
+                statsGrid?.dispose();
+                resetCoachesOnlyNotePanelForPrincipalChange();
+                window.clearInterval(state.broadcastStatusTimer);
+                clearTimeout(state.chatPersistTimer);
+                state.unsubscribers.splice(0).forEach(fn => { try { fn(); } catch {} });
             }
-            const current = () => !ordinary || (!retired && auth.currentUser?.uid === uid && state.user?.uid === uid && matchesRoute());
+            const current = pageCurrent = () => !retired && session === owner && auth.currentUser?.uid === uid &&
+                state.user?.uid === uid && window.location.href === href && matchesRoute();
+            function normalize(resolvedGameId) {
+                normalizing = true;
+                normalizeGameDayUrl(teamId, resolvedGameId);
+                if (!matchesRoute(resolvedGameId)) history.replaceState({}, '', buildGameDayUrl(teamId, resolvedGameId));
+                selected = resolvedGameId;
+                href = window.location.href;
+                normalizing = false;
+            }
             const commitContext = (team, players, configs) => {
                 state.team = team;
                 state.players = players;
                 state.configs = configs;
                 loadPlayerColors();
             };
-            let committedRoute = false;
             const commitGame = (id, game) => {
                 state.gameId = id;
                 state.game = game;
@@ -1091,16 +1120,13 @@
             };
 
             try {
-                if (ordinary) {
+                if (current()) {
                     retireEntry = retire;
-                    stopAuth = onAuthStateChanged(auth, user => { if (user?.uid !== uid) retire(); });
-                    if (retired) return;
                     window.addEventListener('hashchange', routeChanged);
                     window.addEventListener('popstate', routeChanged);
                     window.addEventListener('pagehide', retire);
                     window.navigation?.addEventListener('navigate', navigating);
-                    if (!current()) return;
-                }
+                } else return;
                 const [team, players, configs, games] = await Promise.all([
                     getGameDayTeamContext(teamId, isSharedGameRoute ? null : gameId),
                     getPlayers(teamId),
@@ -1148,15 +1174,13 @@
                     return;
                 }
                 if (!recovering) {
-                    stopWatching();
-                    committedRoute = true;
                     state.gameId = resolvedGameId;
-                    normalizeGameDayUrl(teamId, resolvedGameId);
+                    normalize(resolvedGameId);
                 }
 
                 const recoveredWinner = recovered?.id === resolvedGameId;
                 const game = recoveredWinner ? recovered : await getGame(teamId, resolvedGameId);
-                if (recovering && !current()) return;
+                if (!current()) return;
                 if (!game) {
                     showError('Could not load selected game.');
                     return;
@@ -1169,14 +1193,10 @@
                 const scopedRsvp = needsRsvpForScopedAccess
                     ? await getMyRsvp(teamId, resolvedGameId, recovering ? uid : state.user.uid).catch(() => null)
                     : null;
+                if (!current()) return;
                 if (recovering) {
+                    normalize(resolvedGameId);
                     if (!current()) return;
-                    stopWatching();
-                    normalizeGameDayUrl(teamId, resolvedGameId);
-                    // A conflicting hash can override an already normalized query.
-                    if (!matchesRoute(resolvedGameId)) history.replaceState({}, '', buildGameDayUrl(teamId, resolvedGameId));
-                    if (!matchesRoute(resolvedGameId)) return;
-                    committedRoute = true;
                     commitContext(team, players, configs);
                     commitGame(resolvedGameId, game);
                 }
@@ -1219,6 +1239,8 @@
                     return;
                 }
 
+                fullLegacy = !isSharedGameRoute || resolvedGameId === gameId;
+                if (!fullLegacy) document.getElementById('stats-status').textContent = 'Player stats unavailable. Reload to retry.';
                 initializeCoachesOnlyNotePanel();
                 void loadCoachesOnlyNote();
 
@@ -1277,21 +1299,21 @@
                 // Render the right view
                 renderCurrentMode();
                 renderChatHistory();
-                setChatMode(state.chatMode);
+                // Hydrating a blank chat must not put a local game write in front of the first stat.
+                setChatMode(state.chatMode, state.chatMode !== 'ask' || state.chatHistory.length > 0);
                 hideLoading();
 
 
             } catch (err) {
-                if (!committedRoute && !current()) return;
+                if (!current()) return;
                 console.error('initPage error', err);
                 showError('Failed to load game data: ' + err.message);
-            } finally {
-                stopWatching();
             }
         }
 
         function subscribeToGameUpdates({ fullAccess = false, recoveredIdentity } = {}) {
             const unsubGame = subscribeGame(state.teamId, state.gameId, (updatedGame) => {
+                if (!pageCurrent()) return;
                 if (recoveredIdentity && updatedGame) {
                     updatedGame = ordinaryRow(updatedGame, recoveredIdentity.gameId, recoveredIdentity.teamId);
                 }
@@ -1347,10 +1369,11 @@
 
         function subscribeGameDayData() {
             const { teamId, gameId } = state;
+            mountStats();
             const unsubStats = subscribeAggregatedStats(teamId, gameId, (stats) => {
+                if (!pageCurrent()) return;
                 state.aggregatedStats = stats;
                 markAiChatContextDirty();
-                if (state.mode === 'gameday' && state.gameViewTab === 'stats') renderStatsView();
             }, (err) => console.error('subscribeAggregatedStats error', err));
             state.unsubscribers.push(unsubStats);
 
@@ -1365,6 +1388,7 @@
             if (state.liveEventsSubscriptionActive) return;
             state.liveEventsSubscriptionActive = true;
             const unsubLive = subscribeLiveEvents(state.teamId, state.gameId, (events) => {
+                if (!pageCurrent()) return;
                 state.boundedLiveEvents = events;
                 if (state.mode !== 'gameday') return;
                 state.liveEvents = state.boundedLiveEvents;
@@ -1378,7 +1402,9 @@
             if (state.completedLiveEventsLoaded || state.completedLiveEventsLoadInFlight) return;
             state.completedLiveEventsLoadInFlight = true;
             try {
-                state.completedLiveEvents = await getLiveEvents(state.teamId, state.gameId);
+                const events = await getLiveEvents(state.teamId, state.gameId);
+                if (!pageCurrent()) return;
+                state.completedLiveEvents = events;
                 state.completedLiveEventsLoaded = true;
                 if (state.mode === 'wrapup') {
                     state.liveEvents = state.completedLiveEvents;
@@ -1387,7 +1413,7 @@
             } catch (err) {
                 console.error('getLiveEvents error', err);
             } finally {
-                state.completedLiveEventsLoadInFlight = false;
+                if (pageCurrent()) state.completedLiveEventsLoadInFlight = false;
             }
         }
 
@@ -1419,6 +1445,8 @@
         window.setMode = function(mode) {
             if (mode === 'wrapup' && isWrapupOpen()) return;
             state.mode = mode;
+            if (mode === 'gameday') mountStats();
+            else statsGrid?.render();
             if (mode === 'gameday' && state.liveEventsSubscriptionActive) {
                 state.liveEvents = state.boundedLiveEvents;
             } else if (mode === 'wrapup' && state.completedLiveEventsLoaded) {
@@ -1704,6 +1732,7 @@
             const el = document.getElementById('last-game-section');
             try {
                 const games = await getGames(state.teamId);
+                if (!pageCurrent()) return;
                 const completed = games.filter(g =>
                     g.id !== state.gameId &&
                     (g.status === 'completed' || g.liveStatus === 'completed')
@@ -1735,6 +1764,7 @@
                 }
                 el.innerHTML = html;
             } catch (err) {
+                if (!pageCurrent()) return;
                 console.error('loadLastGame error', err);
                 el.innerHTML = '<span class="text-xs text-red-400">Could not load last game</span>';
             }
@@ -1774,7 +1804,7 @@ Respond with ONLY the directive text, no markdown.`;
         };
 
         // ==================== AI CHAT ====================
-        window.setChatMode = function(mode) {
+        window.setChatMode = function(mode, persist = true) {
             state.chatMode = normalizeChatMode(mode);
             document.getElementById('chat-mode-ask').className =
                 state.chatMode === 'ask'
@@ -1788,7 +1818,7 @@ Respond with ONLY the directive text, no markdown.`;
             hint.textContent = state.chatMode === 'ask' ? 'Ask anything about your game' : 'Get AI lineup suggestions';
             renderChatStarters();
             persistLocalChatState();
-            schedulePersistFirestoreChatState();
+            if (persist) schedulePersistFirestoreChatState();
         };
 
         function renderChatStarters() {
@@ -2530,6 +2560,7 @@ Respond ONLY with valid JSON.`;
 
         window.setGameViewTab = function(tab) {
             state.gameViewTab = tab;
+            statsGrid?.render();
             const coachView = document.getElementById('gd-coach-view');
             const statsView = document.getElementById('gd-stats-view');
             const coachBtn = document.getElementById('gd-coach-btn');
@@ -2547,7 +2578,6 @@ Respond ONLY with valid JSON.`;
                 statsView.classList.remove('hidden');
                 coachBtn.className = 'px-3 py-1 rounded-full text-xs font-semibold transition text-gray-400';
                 statsBtn.className = 'px-3 py-1 rounded-full text-xs font-semibold transition bg-white text-gray-900';
-                renderStatsView();
                 renderLiveEventLog();
             }
         };
@@ -2789,68 +2819,11 @@ Respond ONLY with valid JSON.`;
         }
 
         // ==================== STATS VIEW ====================
-        function renderStatsView() {
-            const el = document.getElementById('stats-player-table');
-            const columns = state.statConfig?.columns || ['Goals', 'Assists'];
-            const going = state.rsvpBreakdown?.going?.map(r => r.playerId) || [];
-
-            const displayPlayers = state.players.filter(p =>
-                going.length === 0 || going.includes(p.id)
-            ).sort((a, b) => (parseInt(a.number) || 999) - (parseInt(b.number) || 999));
-
-            // Header
-            el.innerHTML = `
-                <div class="flex items-center px-4 py-2 bg-gray-50 text-xs text-gray-500 font-semibold gap-2">
-                    <div class="flex-1">Player</div>
-                    ${columns.map(col => `<div class="text-center" style="min-width:52px">${escapeHtml(col)}</div>`).join('')}
-                </div>
-            ` + displayPlayers.map(player => {
-                const playerStats = state.aggregatedStats.find(s => s.id === player.id)?.stats || {};
-                return `<div class="flex items-center px-4 py-3 gap-2 border-b border-gray-50 hover:bg-gray-50">
-                    <div class="flex-1 min-w-0">
-                        <div class="text-sm font-semibold text-gray-900 truncate">${player.number ? `#${player.number} ` : ''}${escapeHtml(player.name)}</div>
-                    </div>
-                    ${columns.map(col => {
-                        const statKey = col.toLowerCase().replace(/\s+/g, '_');
-                        const val = playerStats[statKey] || playerStats[col] || 0;
-                        return `<div class="text-center" style="min-width:52px">
-                            <button class="stat-btn w-12 h-11 rounded-xl bg-gray-100 text-gray-800 hover:bg-primary-100 hover:text-primary-700 active:scale-95 transition-all font-bold"
-                                onclick="recordStat('${player.id}','${escapeHtml(col)}','${escapeHtml(player.name)}','${player.number || ''}')">
-                                ${val}
-                            </button>
-                        </div>`;
-                    }).join('')}
-                </div>`;
-            }).join('');
+        function mountStats() {
+            if (fullLegacy && pageCurrent()) statsGrid ??= createGameDayStats({
+                state, current: pageCurrent, session: String(session), firebase, api: { getDelegatedTeamContext, broadcastLiveEvent }, sdk, document
+            });
         }
-
-        window.recordStat = async function(playerId, statCol, playerName, playerNumber) {
-            const statKey = statCol.toLowerCase().replace(/\s+/g, '_');
-            try {
-                await updatePlayerStats(state.teamId, state.gameId, playerId, statKey, 1, playerName, playerNumber, { statTrackerConfig: state.statConfig });
-                const event = {
-                    type: 'stat',
-                    playerId, playerName,
-                    stat: statCol, value: 1,
-                    period: state.activePeriodGD
-                };
-                state.lastStatEvent = { playerId, statKey, playerName, playerNumber };
-                await broadcastLiveEvent(state.teamId, state.gameId, event);
-            } catch (err) {
-                console.error('recordStat error', err);
-            }
-        };
-
-        window.undoLastStat = async function() {
-            if (!state.lastStatEvent) { alert('No recent stat to undo.'); return; }
-            const { playerId, statKey, playerName, playerNumber } = state.lastStatEvent;
-            try {
-                await updatePlayerStats(state.teamId, state.gameId, playerId, statKey, -1, playerName, playerNumber, { statTrackerConfig: state.statConfig });
-                state.lastStatEvent = null;
-            } catch (err) {
-                console.error('undoLastStat error', err);
-            }
-        };
 
         function renderLiveEventLog() {
             const el = document.getElementById('live-event-log');
@@ -3219,13 +3192,13 @@ Respond ONLY with valid JSON.`;
 
         // Reinitialize an open Wrap-Up restored from the browser back-forward cache.
         window.addEventListener('pageshow', (event) => {
-            if (event.persisted && isWrapupOpen()) window.location.reload();
+            if (event.persisted) window.location.reload();
         });
 
         // Cleanup on page unload
         window.addEventListener('beforeunload', () => {
-            if (state.broadcastStatusTimer !== null) window.clearInterval(state.broadcastStatusTimer);
-            state.unsubscribers.forEach(fn => { try { fn(); } catch (e) {} });
+            retireEntry?.();
+            stopProfile?.();
         });
     </script>
 </body>

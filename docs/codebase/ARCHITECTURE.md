@@ -158,13 +158,26 @@ Classic Final team totals have two read contracts: `getTeamStatsForGameSnapshot`
 
 In website Classic Finals, an assigned tracker is selected by the returned Firestore document ID. Display can use that row even when it disagrees with the older selector, which still governs opponent labels; the correction editors and assigned period totals also require fresh, compatible catalog evidence.
 
+Only the website Classic Final editors require a separate manager grant for the current report: fresh direct team/profile evidence or a game-scoped delegated response, plus a fresh canonical Final. The broader Match Report read and summary, replay, and upload access do not use that editor gate.
+
 The dormant Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle.
 
 The unused native fees bridge observes the live Capacitor transport rather than cached plugin proxies. If exact transport identity is lost, new bindings wait for restoration and old listener cleanup; this adapter does not interpret events or decide checkout policy.
 
 Legacy team creation publishes a per-owner, same-origin browser revision after the team write. The app fences Home and My Teams cache requests with that revision; the marker contains no team data and does not grant access.
 
-The read-only `listParentPracticeSessions` callable checks the original parent profile before session reads and again after projection. Its mixed-date pager has phase-specific cursors (an empty page can still advance); exact event lookups use the same parent-safe projection without a date cutoff.
+The read-only `listParentPracticeSessions` callable checks the original parent profile before session reads and again after projection. An indexed legacy link also needs exact active team and roster evidence read together with its live profile in a read-only snapshot; the final check must prove the same child, even if the link was normalized in the meantime. Its mixed-date pager has phase-specific cursors (an empty page can still advance); exact event lookups use the same parent-safe projection without a date cutoff.
+
+Indexed legacy proof applies the same contact decision before reading and before returning:
+
+| Evidence | Source and precedence | Practice proof |
+| --- | --- | --- |
+| Profile and indexes | Classic `js/auth.js`, React `parentAccessScope.ts`, and the roster and household removal writers | Preserve the canonical and absent-field paths. An explicit legacy `childId` needs current team and exact player indexes and active team/player records. An own `playerId` takes precedence, even if malformed. The callable does not restore indexes a writer removed. |
+| Public scalar IDs | Classic `js/db.js` and React `parentAccessScope.ts` use `parentUserId` and `guardianUserId` | Exact UID only, on the public player record; either may confirm, subject to revocation in either roster source. |
+| Nested positive IDs | React `parentAccessScope.ts` reads `userId → uid → parentUserId → accountUserId` | Keep exact matching and that allowlist. Status must be absent, exactly `active`, or exactly `accepted`. Every supplied identity must agree; nested `authUid`, `memberUserId` and `guardianUserId` can contradict, but cannot grant. |
+| Nested revocation subject | Classic `roster-profile-fields.js` and `parent-link-removal-core.cjs` prioritize `userId → uid → authUid → accountUserId → memberUserId`. React `parentHouseholdService.ts` and `account-deletion-core.cjs` also recognize `parentUserId` and `guardianUserId`. | Trim the selected roster ID, then fall back to the trimmed `parentUserId → guardianUserId` selection if no roster subject is present. A shadowed identity cannot revoke a different account. |
+| Nested revocation markers | `household-access-core.cjs` normalizes removal/revocation statuses | Trim and lowercase string status only for denial (`removed` or `revoked`); also honor `revoked: true` or a non-null `removedAt`/`revokedAt`. A matching revocation in either `parents` array beats positive evidence for that player. Display-only contact containers and email/phone are not practice proof. |
+
 
 Its dormant list mode accepts `{ teamId, order: "stored-v1", limit: 1 }` with optional existing ISO bounds. It delivers stored-date descending and ID-descending order for eligible rows (strings, Timestamps, then numbers). The response remains `{teamId, items, limit, nextCursor}`. Omit the cursor initially; then echo `order`, team and bounds with the opaque cursor verbatim, even after empty pages. Limits can change (1–150, default 100); only explicit null completes the chain. Append in delivery order without sorting, deduping or downgrading. Reject duplicate IDs, repeated cursors or incomplete chains; restart from page one on an invalidated position (pages are not a multi-request snapshot).
 The default list and its cursors remain unchanged. Exact reads use `{ teamId, eventId, limit: 1 }` without `order` and can legitimately select a different row. Before adopting this mode in either schedule, require the deployed continuation and exact-read receipt in [#6666](https://github.com/pauljsnider/allplays/issues/6666), including a pair of strings sharing the first 1,500 indexed bytes.

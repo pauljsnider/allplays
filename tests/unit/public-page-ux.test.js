@@ -350,7 +350,7 @@ describe('public pages banner and layout contracts', () => {
         expect(teamHtml).toContain('getTrackedCalendarEventUids(teamId, dbGames)');
 
         expect(gameHtml).toContain('const preferPublicProjection = !currentUser;');
-        expect(gameHtml).toContain('getTeam(teamId, { includeInactive: true, preferPublicProjection })');
+        expect(gameHtml).toMatch(/getTeam\(teamId, \{\s+includeInactive: true, preferPublicProjection, onCanonicalRead:/);
         expect(gameHtml).toContain('exactPublicDiamondReport: true, preferPublicProjection, reportFreshness: true, exactReportScores: true');
 
         expect(playerHtml).toContain('const preferPublicProjection = !currentUser;');

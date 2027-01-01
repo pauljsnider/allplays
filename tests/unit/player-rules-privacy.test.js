@@ -115,6 +115,26 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('player privacy rules engi
         await testEnv?.cleanup();
     });
 
+    it('keeps parent membership proof server-managed on initial profile creation and later edits', async () => {
+        const uid = 'fixture-profile-owner';
+        const db = testEnv.authenticatedContext(uid).firestore();
+        const ref = doc(db, 'users/' + uid);
+        const grants = {
+            parentOf: [{ teamId: 'team-1', childId: 'player-1' }],
+            parentTeamIds: ['team-1'],
+            parentPlayerKeys: ['team-1::player-1']
+        };
+        await assertFails(setDoc(ref, { ...grants, displayName: 'Fixture profile' }));
+        expect((await assertSucceeds(getDoc(ref))).exists()).toBe(false);
+        await assertSucceeds(setDoc(ref, { displayName: 'Fixture profile' }));
+        await assertFails(updateDoc(ref, grants));
+        await assertSucceeds(updateDoc(ref, { displayName: 'Updated fixture profile' }));
+        await testEnv.withSecurityRulesDisabled(async context => {
+            const stored = await getDoc(doc(context.firestore(), ref.path));
+            expect(stored.data()).toEqual({ displayName: 'Updated fixture profile' });
+        });
+    });
+
     it('denies anonymous legacy protected fields while allowing authorized private-profile reads', async () => {
         const anonymousDb = testEnv.unauthenticatedContext().firestore();
         const ownerDb = testEnv.authenticatedContext('owner-1', { email: 'owner@example.com' }).firestore();

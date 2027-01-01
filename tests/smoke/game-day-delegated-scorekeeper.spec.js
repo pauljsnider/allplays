@@ -68,6 +68,7 @@ async function installModuleMocks(page) {
             return JSON.parse(JSON.stringify(value));
         }
 
+        export async function getDelegatedTeamContext() { return clone(loadStore().team); }
         export async function getGameDayTeamContext() {
             window.__DELEGATED_TEAM_CONTEXT_COUNT__ = (window.__DELEGATED_TEAM_CONTEXT_COUNT__ || 0) + 1;
             if (loadStore().delegatedContextError) throw new Error('Delegated context unavailable');
