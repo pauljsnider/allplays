@@ -777,6 +777,52 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
         }
     }, 60000);
 
+    it('preserves ordinary admin edits after reset independently of scoring assignment', async () => {
+        await seed({ isAdmin: false }, 'users/manager');
+        await seed({ response: 'going' }, gamePath + '/rsvps/manager');
+        const meta = { homeScore: 17, scoreUpdatedAt: serverTimestamp(), scoreUpdatedBy: 'manager' };
+        const cases = [
+            [{}, { liveStatus: 'live' }],
+            [{ liveHasData: true, liveStartedAt: Timestamp.fromMillis(10) }, { liveStatus: 'live' }],
+            [{}, { liveStatus: 'live', liveHasData: true }],
+            [{}, { liveStatus: 'live', ...meta }],
+            [{ liveStatus: 'live' }, { liveStatus: 'scheduled' }],
+            [{ status: 'live' }, { status: 'scheduled' }],
+            [{ status: 'live', liveStatus: 'live' }, scheduled],
+            [{}, { status: 'cancelled' }],
+            [{}, { status: 'completed', homeScore: 17 }],
+            [{}, { status: 'completed', ...meta }],
+            [{}, { ...completed, homeScore: 17, awayScore: 1 }],
+            [{}, { ...completed, ...meta }],
+            [{}, { ...completed, ...meta, ...attribution('manager'), completedByName: 'Manager' }]
+        ];
+        const failures = [];
+        for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+            for (const permission of [selected('selected'), selected('manager'), { mode: 'all_confirmed' }]) {
+                for (const stored of [alias('manager'), ' ' + alias('manager') + ' ']) {
+                    const before = await resetFinishFixture(legacy, time, permission, [stored]);
+                    for (const [start, patch] of cases) {
+                        await seed({ ...before, ...start });
+                        const label = JSON.stringify({ legacy, time, permission, stored, start, patch: Object.keys(patch),
+                            status: patch.status, liveStatus: patch.liveStatus });
+                        try {
+                            await updateDoc(ref('manager'), patch);
+                        } catch (cause) {
+                            failures.push(label + ': ' + cause.code);
+                            continue;
+                        }
+                        const expected = { ...before, ...start, ...patch };
+                        for (const field of ['completedAt', 'scoreUpdatedAt']) {
+                            if (field in patch) expected[field] = expect.any(Timestamp);
+                        }
+                        expect(await read(), label).toEqual(expected);
+                    }
+                }
+            }
+        }
+        expect(failures).toEqual([]);
+    }, 180000);
+
     // The bounded first-Finish predicate specializes the delegated lifecycle.
     // Compare it with the deployed untagged path, including removal vs absence.
     it('matches legacy first-completion decisions across 225 lifecycle combinations', async () => {

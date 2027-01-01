@@ -949,9 +949,27 @@ service cloud.firestore {
              !isBadgeScoreMutationFor(changed) && isScoreMetadataAttributionValid();
     }
 
+    function isRetainedFinishLifecyclePatch(changed) {
+      return 'finishManifest' in resource.data &&
+             changed.hasAny(['status', 'liveStatus', 'completedAt', 'completedBy', 'completedByName']);
+    }
+
+    // Retained receipts use one manager decision. Keep the delegated and
+    // official patches scoped independently; video patches cannot touch these fields.
+    function isRetainedFinishLifecycleUpdate(teamId, gameId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(['finishManifest']) && isRetainedFinishLifecyclePatch(changed) &&
+             ((isTeamOwnerOrAdmin(teamId)
+               ? isManagedGamePatch(changed) && validFinishUpdate(changed, false)
+               : isScorekeeperGamePatch(teamId, gameId, changed) &&
+                 hasScorekeepingAssignment(teamId, gameId) && validFinishUpdate(changed, true)) ||
+              (isOfficialGameUpdate() && isOfficialForGame() &&
+               isManagedGamePatch(changed) && validFinishUpdate(changed, false)));
+    }
+
     function isScorekeepingGameUpdate(teamId, gameId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return !changed.hasAny(['finishManifest']) &&
+      return !changed.hasAny(['finishManifest']) && !isRetainedFinishLifecyclePatch(changed) &&
              isScorekeeperGamePatch(teamId, gameId, changed) &&
              (!('finishManifest' in request.resource.data) || !isGlobalAdmin()) &&
              canScorekeepGameUpdate(teamId, gameId) && validFinishUpdate(changed, true);
@@ -966,7 +984,7 @@ service cloud.firestore {
 
     function isManagedGameUpdate(teamId, gameId) {
       let changed = request.resource.data.diff(resource.data).affectedKeys();
-      return !changed.hasAny(['finishManifest']) &&
+      return !changed.hasAny(['finishManifest']) && !isRetainedFinishLifecyclePatch(changed) &&
              isManagedGamePatch(changed) &&
              ((isOfficialGameUpdate() && isOfficialForGame()) ||
               isTeamOwnerOrAdmin(teamId) || isVideographyGameUpdate(teamId, gameId)) &&
@@ -4278,6 +4296,7 @@ service cloud.firestore {
         // already rejects every Diamond-owned field and explicitly rejects v2
         // games; combining both paths exceeds Firestore's expression budget for
         // otherwise valid legacy delegated-scorekeeper writes.
+        allow update: if isRetainedFinishLifecycleUpdate(teamId, gameId);
         allow update: if isScorekeepingGameUpdate(teamId, gameId);
         allow update: if isManagedGameUpdate(teamId, gameId);
         allow update: if isFinishReceiptGameUpdate(teamId, gameId);
