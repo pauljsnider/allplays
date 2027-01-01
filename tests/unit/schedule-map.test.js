@@ -12,15 +12,34 @@ const negative = [
     "Dad's", 'Dad’s', 'Dad’s #7 North', "Mom's house", "Grandma's", 'Nana’s place', 'Dad',
     'Dad’s & <Annex>', 'Coach Example', 'Example, Fixture', 'Sam’s home', 'Park’s', "Park's",
     "Taylor's house", "Coach Taylor's house", "  Coach Taylor’s HOME  ", "Alex and Taylor's place",
+    'Miller’s house walk about ten feet down the driveway', 'Taylor’s place in the cul-de-sac',
     'Home', 'Away', 'TBA', 'Location TBD', 'TBD', '  tBd Gym ', 'tBd: Main Gym', '#42 &',
     '   ', '', null, undefined, 42
 ];
 const positive = [
     'Riverside Minerals #8 North', "Miller's #7 North", 'Miller’s #7 North', 'Legacy East',
     'Blue Valley Rec', 'Prairie Star', '  Oak & Étoile #12 East  ', 'Aster',
+    "Coach Taylor's house walk about ten feet down the driveway to the Gym", "123 Taylor’s home knock first",
     "Coach Taylor's Gym", 'Main Gym', 'Home Field', 'Dad’s Gym', '123 Main St', '12B École St', '  North & South Gym #2  '
 ];
+const travelNotes = [
+    'walk to the back door closest to the garage',
+    'walk about ten feet down the driveway',
+    'walk up the stairs one at a time',
+];
 const householdNotes = [
+    ...travelNotes, ...travelNotes.map(note => note.toUpperCase()),
+    'Where the Family Lives', 'When the Hosts Arrive', 'Take the Second Right First',
+    'Proceed Via the Patio in Pairs', 'Drop Bags Beside the Shed',
+    'Walk to the Back Door Closest to the Garage', 'Walk About Ten Feet Down the Driveway',
+    'Turn Into the Driveway Without Knocking', 'Walk to the Gate House Driveway First',
+    'Walk Up the Stairs One at a Time', 'Take the Gravel Driveway First', 'Turn Into the Driveway Slowly',
+    'walk to the back door. Please knock', 'drive up the driveway keeping to the left',
+    'Cross roughly 20 yards beyond the hedge', 'bear left until the porch light flashes',
+    'head diagonally across our lawn', 'proceed via the patio in pairs',
+    'drop bags beside the shed', 'the spare key is with the neighbors',
+    'at the gate', 'KNOCK FIRST', 'Walk to the Back Door', 'Knock First', 'Please Wait',
+    'Use Side Door', 'Ring Twice', 'Back Door', 'Walk To The Back Door Closest To The Garage',
     'don’t ring the bell', 'do not ring the bell', 'please don’t knock',
     'walk around back', 'follow the gravel drive', 'just follow the gravel drive',
     'where everyone is meeting', 'where the family lives', 'once you get there knock',
@@ -47,6 +66,7 @@ const pathContinuations = [
     ' please', ' for a minute', ' with your bags', ' up to the fence'
 ].map(tail => path + tail));
 const namedContinuations = [
+    'at riverbend', 'EAST', 'Enter From Ash Lane North', 'at #9 South', 'by Étoile & Sons', 'Walk Across Willow Bend', 'Beyond the Hedge',
     'Walk of Fame', 'Follow River', 'Where Eagles Fly', 'Where the Wild Things Are',
     'Once Upon a Time', 'After Hours', 'Near North', 'at Riverbend', 'East', 'on Oak', 'Gym',
     'Take Five', 'Take the Lead', 'Walk to Remember', 'Walk Through Time', 'Drive Up North',
@@ -146,7 +166,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=10';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=11';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -156,7 +176,9 @@ describe.each([
         const card = document.createElement('div');
         const event = { id: 'fixture', opponent: 'Fixture', date: new Date('2030-04-04T19:00:00Z') };
         const household = `Household's "${'A'.repeat(120)}" & <Annex>`;
-        const personal = ["Coach Taylor's house", "Coach Taylor's house.", "Coach Taylor's house (use side door)",
+        const personal = [
+            'Coach Taylor’s house ' + travelNotes[0], 'Parents’ home ' + travelNotes[1], 'Taylor’s house ' + travelNotes[2],
+            "Coach Taylor's house", "Coach Taylor's house.", "Coach Taylor's house (use side door)",
             'Taylor’s home, back door', 'Taylor’s place — knock first', "Coach Taylor's", "Parents' house", 'Grandparents’ place',
             "Coach Taylor's house / use side door", 'Taylor’s home • back door', 'Coach Taylor’s (use side door)',
             "Parents' — knock first", 'Grandparents’ / back door', 'Taylor’s house use side door', 'Taylor’s house at the end of the road', "Parents' place by the blue mailbox",
@@ -166,7 +188,7 @@ describe.each([
             'Parents’ home walk to the back door', 'Coach Taylor’s house take the gravel driveway all the way to the end',
             'Parents’ home walk to the back door first', 'Coach Taylor’s house turn into the driveway slowly',
             'Grandparents’ place head towards the side gate without knocking', 'Grandparents’ place drive up the driveway (slowly)'];
-        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", "Miller’s Place Walk of Fame", "Miller’s House Take Five", "Miller’s House Turn Into the Driveway Sessions", '  Aster "A" & <Annex> #2  '];
+        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", "Miller’s Place Walk of Fame", "Miller’s House Take Five", "Miller’s House Walk to the Door County Annex", "Miller’s House Turn Into the Driveway Sessions", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;
             for (const location of [venues[0], household, ...personal, ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {

@@ -1757,6 +1757,9 @@ for (const [width, householdLocation, variant, location = 'Oak & Étoile #12 Eas
     [390, 'Coach Taylor’s house don’t ring the bell', 'negative instruction'],
     [1280, 'Grandparents’ place where everyone is meeting', 'relative clause'],
     [390, 'Coach Taylor’s house take the gravel driveway all the way to the end', 'take instruction', 'Miller’s House Take Five'],
+    [390, 'Coach Taylor’s house walk to the back door closest to the garage', 'qualified path', 'Miller’s House Walk to the Door County Annex'],
+    [390, 'Parents’ home walk about ten feet down the driveway', 'distance', 'Miller’s House at Riverbend'],
+    [1280, 'Taylor’s house walk up the stairs one at a time', 'manner', 'Miller’s Place East'],
     [1280, 'Parents’ home walk to the back door first', 'travel path', 'Miller’s Place Walk of Fame'],
 ]) {
     test(`app restores directions for named schedule venues at ${width}px (${variant})`, async ({ page, context, baseURL }, testInfo) => {

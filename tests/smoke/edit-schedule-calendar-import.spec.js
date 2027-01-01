@@ -619,7 +619,12 @@ test.describe('edit schedule imported calendar rows', () => {
             let previous = 'Legacy East';
             const arrivalNote = width === 390 ? 'Parents’ home walk around back' : 'Parents’ home once you get there knock';
             const pathNote = width === 390 ? 'Coach Taylor’s house take the gravel driveway all the way to the end' : 'Parents’ home walk to the back door first';
-            const householdLabels = [household, arrivalNote, pathNote];
+            const householdLabels = [
+                household, arrivalNote, pathNote,
+                'Coach Taylor’s house walk to the back door closest to the garage',
+                'Parents’ home walk about ten feet down the driveway',
+                'Taylor’s house walk up the stairs one at a time'
+            ];
             const namedVenue = width === 390 ? 'Miller’s House Take Five' : 'Miller’s Place Walk of Fame';
             for (const location of [...householdLabels, namedVenue, 'Miller’s #7 North']) {
                 await row('Saved Practice').getByRole('button', { name: 'Edit', exact: true }).click();
