@@ -339,6 +339,10 @@ async function installMocks(
   await page.addInitScript((key) => {
     window.__GAME_RAW_AUTH_LISTENERS__ = new Set();
     window.__GAME_RAW_AUTH__ = (user) => {
+      if (user && window.watches) user.getIdTokenResult = async () => ({
+        claims: { sub: user.uid, email: user.email, email_verified: user.emailVerified },
+        signInProvider: window.provider || 'password',
+      });
       window.__GAME_LIVE_USER__ = user;
       window.__GAME_TEST_AUTH_UID__ = user?.uid || "";
       window.__GAME_RAW_AUTH_LISTENERS__.forEach(listener => listener(user));
@@ -746,6 +750,12 @@ async function installMocks(
 
         export function httpsCallable(_functions, name) {
             return async (payload) => {
+                if (name === 'beginFinalGameCorrection' && window.watches) {
+                    window.calls.push(payload);
+                    const data = structuredClone(window.reply);
+                    if (window.hold) await new Promise((resolve,reject) => window.release = fail => fail ? reject() : resolve());
+                    return {data};
+                }
                 if (name === 'getDelegatedTeamContext' && window.__CALL_DELEGATED_CONTEXT__) {
                     return { data: JSON.parse(await window.__CALL_DELEGATED_CONTEXT__(payload)) };
                 }
@@ -5028,4 +5038,303 @@ test("Classic blocked row and empty-key team retain warnings without disabling n
   const store = await readStore(page);
   expect(store.setCompletedGamePlayerStatsCalls).toHaveLength(2);
   expect(store.setCompletedGameTeamStatsCalls ?? []).toHaveLength(0);
+});
+
+async function reviewFixture(page, scenario = createScenario(), options = {}) {
+  await installMocks(page, scenario, { seedOnce: true, ...options });
+  await page.route(/\/js\/launch-features\.js\?v=\d+$/, route => route.fulfill({
+    contentType: "application/javascript", body: "export const FINAL_GAME_CORRECTIONS_ENABLED = true",
+  }));
+  await page.addInitScript(() => {
+    window.restores = 0;
+    window.addEventListener("pageshow", event => { if (event.persisted) window.restores++; });
+    window.calls = [];
+    window.watches = new Map();
+    window.reply = {
+      revision: "opaque", expiresAt: Date.now() + 600000, scoreEditable: true,
+      teamScoreField: "awayScore", opponentScoreField: "homeScore", scoreOrientation: null,
+      homeScore: 0, awayScore: Number.MAX_SAFE_INTEGER,
+      players: ["p1", "p2", "<new>"].map(playerId => ({
+        playerId, stats: { team_touch: 0, teamtouch: 1 }, didNotPlay: false, timeMs: 4321,
+      })),
+      teamStats: { "deflections!": 7 },
+    };
+  });
+  await page.route("**/js/vendor/firebase-auth.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: `export function onIdTokenChanged(auth, next) {
+      window.changeToken = () => next(auth.currentUser);
+      window.changeToken();
+      return () => { delete window.changeToken; };
+    }`,
+  }));
+  await page.route("**/js/vendor/firebase-firestore.js", route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+      function snapshot(ref, metadata = {fromCache:false,hasPendingWrites:false}) {
+        const store = JSON.parse(localStorage.getItem('${STORE_KEY}'));
+        return { ref, metadata, exists: () => true, data: () => ref.path.includes('/games/') ? store.game : store.team };
+      }
+      export function onSnapshot(ref, options, next, error) {
+        if (!options.includeMetadataChanges) throw Error();
+        const emit = metadata => metadata === 'error' ? error() : next(snapshot(ref,metadata));
+        window.watches.set(ref.path, emit);
+        emit({fromCache:true,hasPendingWrites:false});
+        if (!window.stall?.includes(ref.path)) emit();
+        return () => window.watches.delete(ref.path);
+      }
+      export async function getDocFromServer(ref) {
+        if (window.holdRead === ref.path) await new Promise(resolve => window.resumeRead = resolve);
+        return snapshot(ref);
+      }`,
+  }));
+  await page.goto("/game.html#teamId=team-1&gameId=game-1");
+  return {
+    trigger: page.getByText("Reopen for correction", { exact: true }),
+    dialog: page.locator("dialog[open]"),
+    confirm: page.getByRole("button", { name: "Reopen", exact: true }),
+  };
+}
+
+for (const width of [320, 360, 1280]) {
+  test("Private review keyboard, discard, expiry and errors at " + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 640 });
+    const scenario = createScenario();
+    for (const player of scenario.players) player.name = "Label".repeat(32);
+    const { trigger, dialog, confirm } = await reviewFixture(page, scenario);
+    await trigger.click();
+    const cancel = dialog.getByText("Cancel");
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(cancel).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    expect(await page.evaluate(() => window.calls)).toEqual([]);
+    await trigger.click();
+    await confirm.evaluate(button => { button.click(); button.click(); });
+    await expect(dialog.getByText("Discard")).toBeFocused();
+    await expect(dialog).toContainText("Team: 9007199254740991");
+    await expect(dialog).toContainText("Opponent: 0");
+    await expect(dialog).toContainText("· p1");
+    await expect(dialog).toContainText("· p2");
+    await expect(dialog).toContainText("<new>");
+    await expect(dialog.locator("input,textarea,select,new")).toHaveCount(0);
+    await expect(dialog).not.toContainText("4321");
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => window.calls)).toEqual([{teamId:"team-1",gameId:"game-1"}]);
+    await dialog.getByText("Discard").click();
+    await page.evaluate(() => Object.assign(window.reply, {
+      scoreEditable:false, teamScoreField:null, opponentScoreField:null, teamStats:{"count!":19},
+    }));
+    await trigger.click();
+    await confirm.press("Enter");
+    await expect(dialog).toContainText("Scores cannot be changed here.");
+    await expect(dialog).toContainText("count!: 19");
+    await expect(dialog).not.toContainText("9007199254740991");
+    await page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => window.reply.expiresAt;
+      document.dispatchEvent(new Event("visibilitychange"));
+      Date.now = now;
+    });
+    await expect(dialog).toContainText("Review expired");
+    await expect(dialog).not.toContainText("count!: 19");
+    await dialog.getByText("Discard").click();
+    await page.evaluate(() => { window.reply.players[2].stats = {time:2}; });
+    await trigger.click();
+    await confirm.click();
+    await expect(dialog).toContainText("Could not open");
+    await expect(dialog).not.toContainText("count!: 19");
+    await trigger.evaluate(node => node.remove());
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#report-freshness")).toBeFocused();
+  });
+}
+
+historyTest("Private review retires through Back twice without replacing Classic editors", async ({ page }) => {
+  await page.route("**/away", route => route.fulfill({contentType:"text/html",body:"<h1>Schedule</h1>"}));
+  const { trigger, dialog, confirm } = await reviewFixture(page);
+  for (let i = 1; i <= 2; i++) {
+    await trigger.click();
+    await confirm.click();
+    await expect(dialog).toContainText("team_touch: 0");
+    await page.evaluate(() => location.assign("/away"));
+    await expect(page.getByText("Schedule")).toBeVisible();
+    await page.evaluate(() => history.back());
+    await expect(trigger).toBeVisible();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator("#edit-stats-btn")).toBeVisible();
+    await expect(page.locator("#edit-team-stats-btn")).toBeVisible();
+    expect(await page.evaluate(() => [window.restores, window.watches.size, window.calls.length])).toEqual([i,2,i]);
+  }
+});
+
+for (const path of ["teams/team-1", "teams/team-1/games/game-1"]) {
+  test("Private review waits for fresh " + path + " independently of legacy saves", async ({ page }) => {
+    await page.addInitScript(path => { window.stall = [path]; }, path);
+    const { trigger, dialog, confirm } = await reviewFixture(page);
+    const points = page.locator('[data-stat-field="pts"]');
+    const turnovers = page.locator('[data-team-stat-field="turnovers"]');
+    await page.locator("#edit-stats-btn").click();
+    await points.fill("17");
+    await page.locator("#stats-save-btn").click();
+    await expect(page.locator("#stats-editor-panel")).toBeHidden();
+    await page.locator("#edit-team-stats-btn").click();
+    await turnovers.fill("9");
+    await page.locator("#team-stats-save-btn").click();
+    await expect(page.locator("#team-stats-editor-panel")).toBeHidden();
+    await expect(trigger).toHaveCount(0);
+    await page.reload();
+    await page.locator("#edit-stats-btn").click();
+    await expect(points).toHaveValue("17");
+    await page.locator("#stats-cancel-btn").click();
+    await page.locator("#edit-team-stats-btn").click();
+    await expect(turnovers).toHaveValue("9");
+    await page.locator("#team-stats-cancel-btn").click();
+    expect((await readStore(page)).privatePlayerStats.p1.stats.effort).toBe(7);
+    for (const loss of ["error", { fromCache:true, hasPendingWrites:false }, { fromCache:false, hasPendingWrites:true }]) {
+      await expect.poll(() => page.evaluate(() => window.watches.size)).toBe(2);
+      await expect(trigger).toHaveCount(0);
+      await page.evaluate(path => window.watches.get(path)(), path);
+      await trigger.click();
+      await confirm.click();
+      await expect(dialog).toContainText("teamtouch: 1");
+      await page.evaluate(({path,loss}) => window.watches.get(path)(loss), {path,loss});
+      await expect(trigger).toHaveCount(0);
+      await expect(dialog).toHaveCount(0);
+      await expect(page.locator("#edit-stats-btn")).toBeVisible();
+      await expect(page.locator("#edit-team-stats-btn")).toBeVisible();
+      expect(await page.evaluate(() => window.watches.size)).toBe(0);
+      if (loss.hasPendingWrites !== true) await page.reload();
+    }
+  });
+}
+
+for (const hold of ["begin", "teams/team-1", "teams/team-1/games/game-1"]) {
+  test("Private review cancels held " + hold + " and ignores late replies", async ({ page }) => {
+    const { trigger, dialog, confirm } = await reviewFixture(page);
+    for (const reject of [false,true]) {
+      await trigger.click();
+      await page.evaluate(hold => {
+        window.hold = hold === "begin";
+        window.holdRead = hold;
+        window.reply.teamStats = { stale: 1 };
+      }, hold);
+      await confirm.click();
+      await expect(dialog).toContainText("Checking result");
+      await expect.poll(() => page.evaluate(() => !!(window.release || window.resumeRead))).toBe(true);
+      await dialog.getByText("Cancel").click();
+      await page.evaluate(() => {
+        window.hold = window.holdRead = false;
+        window.reply.teamStats = { current: 2 };
+      });
+      await trigger.click();
+      await confirm.click();
+      await expect(dialog).toContainText("current: 2");
+      await page.evaluate(reject => {
+        (window.release || window.resumeRead)(reject);
+        delete window.release;
+        delete window.resumeRead;
+      }, reject);
+      await expect(dialog).toContainText("current: 2");
+      await expect(dialog).not.toContainText("stale: 1");
+      await dialog.getByText("Discard").click();
+    }
+    expect(await page.evaluate(() => window.calls.length)).toBe(hold === "begin" ? 4 : 2);
+    await trigger.click();
+    await confirm.click();
+    await expect(dialog).toContainText("current: 2");
+    await page.evaluate(() => window.changeToken());
+    await expect(dialog).toContainText("current: 2");
+    await page.evaluate(() => { window.provider = "phone"; window.changeToken(); });
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toHaveCount(0);
+  });
+}
+
+for (const [label, grant, allowed] of [
+  ["owner", {ownerId:"coach-1"}, true],
+  ["legacy", {ownerId:"",ownerEmail:"coach@example.com"}, true],
+  ["absent", {ownerEmail:"coach@example.com"}, true],
+  ["admin", {adminEmails:[" coach@example.com "]}, true],
+  ["null", {ownerId:null,ownerEmail:"coach@example.com"}, false],
+  ["padded", {ownerEmail:" coach@example.com "}, false],
+  ["conflicting", {ownerId:"other",ownerEmail:"coach@example.com"}, false],
+  ["title only", {coachId:"coach-1"}, false],
+  ["profile only", {}, false],
+]) {
+  test("Private review requires direct rule and callable grant: " + label, async ({page}) => {
+    const scenario = createScenario();
+    delete scenario.team.ownerId;
+    scenario.team.adminEmails = [];
+    Object.assign(scenario.team, grant);
+    scenario.profiles["coach-1"] = {isAdmin:true};
+    const { trigger } = await reviewFixture(page, scenario);
+    await expect(page.locator("#edit-stats-btn")).toBeVisible();
+    await expect(trigger).toHaveCount(allowed ? 1 : 0);
+    expect(await page.evaluate(() => window.calls)).toEqual([]);
+  });
+}
+
+for (const loss of ["session", "route", "grant", "timeout"]) {
+  test("Private review cannot disclose after " + loss + " during post-begin read", async ({ page }) => {
+    if (loss === "timeout") await page.clock.install();
+    const { trigger, dialog, confirm } = await reviewFixture(page);
+    await trigger.click();
+    await page.evaluate(() => { window.hold = true; });
+    await confirm.click();
+    await expect.poll(() => page.evaluate(() => !!window.release)).toBe(true);
+    await page.evaluate(() => {
+      window.holdRead = "teams/team-1";
+      window.release(false);
+    });
+    await expect.poll(() => page.evaluate(() => !!window.resumeRead)).toBe(true);
+    if (loss === "timeout") {
+      await page.clock.fastForward(16000);
+      await expect(dialog).toContainText("Could not open");
+    } else if (loss === "grant") {
+      await page.evaluate(key => {
+        const store = JSON.parse(localStorage.getItem(key));
+        store.team.adminEmails = [];
+        localStorage.setItem(key, JSON.stringify(store));
+      }, STORE_KEY);
+    } else if (loss === "session") {
+      await page.evaluate(() => {
+        const user = window.__GAME_LIVE_USER__;
+        window.__GAME_RAW_AUTH__(null);
+        window.__GAME_RAW_AUTH__({...user});
+      });
+    } else {
+      await page.evaluate(() => { location.hash = "teamId=team-1&gameId=game-2"; });
+    }
+    await page.evaluate(() => window.resumeRead());
+    if (loss !== "timeout") await expect(dialog).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText("team_touch: 0");
+    expect(await page.evaluate(() => window.calls.length)).toBe(1);
+  });
+}
+
+test("Private review ignores delayed module for a replaced session", async ({ page }) => {
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const requested = page.waitForRequest(/final-game-correction\.js/);
+  await page.route(/final-game-correction\.js/, async route => {
+    await hold;
+    await route.continue();
+  });
+  const { trigger } = await reviewFixture(page);
+  await requested;
+  await expect(page.locator("#edit-stats-btn")).toBeVisible();
+  await page.evaluate(() => {
+    const user = window.__GAME_LIVE_USER__;
+    window.__GAME_RAW_AUTH__(null);
+    window.__GAME_RAW_AUTH__({...user});
+  });
+  const loaded = page.waitForResponse(/final-game-correction\.js/);
+  release();
+  await loaded;
+  await expect(trigger).toHaveCount(0);
+  expect(await page.evaluate(() => [window.watches.size, window.calls.length])).toEqual([0,0]);
 });
