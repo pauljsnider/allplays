@@ -6,7 +6,7 @@ const rules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'u
 describe('stream and score Firestore rules', () => {
     it('allows scoped volunteers to update stream and score correlation metadata only through game update helpers', () => {
         expect(rules).toContain("'scoreUpdatedAt', 'scoreUpdatedBy', 'scoreStreamSessionId'");
-        expect(rules).toContain('isScorekeepingGameUpdate(teamId, gameId)');
+        expect(rules).toMatch(/function isManagedGameUpdate[^}]+isScorekeeperGamePatch\(teamId, gameId, changed\) &&\s+hasScorekeepingAssignment\(teamId, gameId\) && validFinishUpdate\(changed, true\)/);
         expect(rules).toContain('isStreamingGameUpdate(teamId, gameId)');
         expect(rules).toContain('isVideographyGameUpdate(teamId, gameId)');
         const videographyUpdate = rules.match(/function isVideographyGameUpdate[\s\S]*?\n    \}/)?.[0] || '';
@@ -20,7 +20,7 @@ describe('stream and score Firestore rules', () => {
         expect(rules).toContain('isSafeDocumentId(gameId) &&');
         expect(rules).toContain('function isScoreMetadataAttributionValid()');
         expect(rules).toContain('request.resource.data.scoreUpdatedBy == request.auth.uid');
-        expect(rules).toContain('isScoreMetadataAttributionValid() &&');
+        expect(rules).toMatch(/function isScorekeeperGamePatch[^}]+!isBadgeScoreMutationFor\(changed\) && isScoreMetadataAttributionValid\(\);/);
     });
 
     it('uses an explicit delegated scorekeeper lifecycle allow-list with authenticated completion attribution', () => {
