@@ -58,16 +58,24 @@ describe('scorekeeping access wiring', () => {
         const liveEventsRule = gameRules.match(/match \/liveEvents\/\{eventId\} \{[\s\S]*?\n        \}/)?.[0] || '';
 
         expect(rules).toContain('function canScorekeepGame(teamId, gameId)');
-        expect(rules).toContain('allow update: if isScorekeepingGameUpdate(teamId, gameId);');
         expect(gameRules).toContain('allow update: if isManagedGameUpdate(teamId, gameId);');
-        expect(gameRules).toContain('allow update: if isFinishReceiptGameUpdate(teamId, gameId);');
-        expect(gameRules).toContain('allow update: if isRetainedFinishLifecycleUpdate(teamId, gameId);');
-        expect(rules).toMatch(/function isRetainedFinishLifecycleUpdate[^}]+!changed.hasAny\(\['finishManifest'\]\) && isRetainedFinishLifecyclePatch\(changed\) &&\s+\(\(isTeamOwnerOrAdmin\(teamId\)\s+\? isManagedGamePatch\(changed\) && validFinishUpdate\(changed, false\)\s+: isScorekeeperGamePatch\(teamId, gameId, changed\) &&\s+hasScorekeepingAssignment\(teamId, gameId\) && validFinishUpdate\(changed, true\)\) \|\|\s+\(isOfficialGameUpdate\(\) && isOfficialForGame\(\) &&\s+isManagedGamePatch\(changed\) && validFinishUpdate\(changed, false\)\)\);/);
+        const dispatch = rules.match(/function isManagedGameUpdate[^}]+}/)?.[0].replace(/\s+/g, ' ');
+        expect(dispatch).toBe([
+            'function isManagedGameUpdate(teamId, gameId) {',
+            'let changed = request.resource.data.diff(resource.data).affectedKeys();',
+            'return ((isOfficialGameUpdate() && isOfficialForGame()) || isTeamOwnerOrAdmin(teamId))',
+            '? isManagedGamePatch(changed) && validFinishUpdate(changed, false)',
+            ': (isScorekeeperGamePatch(teamId, gameId, changed) &&',
+            'hasScorekeepingAssignment(teamId, gameId) && validFinishUpdate(changed, true)) ||',
+            '(isVideographyGameUpdate(teamId, gameId) && isManagedGamePatch(changed)); }'
+        ].join(' '));
         expect(rules).toMatch(/function isManagedGamePatch[^}]+!isDiamondProtectedGameMutationFor\(changed\) &&\s+!isBroadcastSessionOnlyUpdateFor\(changed\) &&\s+!changed.hasAny\(replayArchiveFields\(\)\) &&\s+!isBadgeScoreMutationFor\(changed\)/);
-        expect(rules).toMatch(/function isManagedGameUpdate[^}]+!changed.hasAny\(\['finishManifest'\]\) && !isRetainedFinishLifecyclePatch\(changed\) &&\s+isManagedGamePatch\(changed\) &&\s+\(\(isOfficialGameUpdate\(\) && isOfficialForGame\(\)\) \|\|\s+isTeamOwnerOrAdmin\(teamId\) \|\| isVideographyGameUpdate\(teamId, gameId\)\) &&\s+validFinishUpdate\(changed, false\)/);
         expect(rules).toMatch(/function isScorekeeperGamePatch[^}]+changed.hasOnly\(scoreProjectionGameFields\(\).concat\(\['updatedAt'\]\)\)[^}]+!isBadgeScoreMutationFor\(changed\) && isScoreMetadataAttributionValid\(\);/);
-        expect(rules).toMatch(/function isScorekeepingGameUpdate[^}]+!changed.hasAny\(\['finishManifest'\]\) && !isRetainedFinishLifecyclePatch\(changed\) &&\s+isScorekeeperGamePatch\(teamId, gameId, changed\)[^}]+canScorekeepGameUpdate\(teamId, gameId\) && validFinishUpdate\(changed, true\);/);
-        expect(rules).toMatch(/function isFinishReceiptGameUpdate[^}]+changed.hasAny\(\['finishManifest'\]\) &&\s+\(isTeamOwnerOrAdmin\(teamId\)\s+\? isManagedGamePatch\(changed\)\s+: isScorekeeperGamePatch\(teamId, gameId, changed\) &&\s+!isGlobalAdmin\(\) && hasScorekeepingAssignment\(teamId, gameId\)\) &&\s+validFinishUpdate\(changed, false\);/);
+        expect(rules).toMatch(/function hasTeamOwnerOrAdminAccess[^}]+\|\|\s+isGlobalAdmin\(\);/);
+        expect(rules).toMatch(/function validFinishUpdate[^}]+'finishManifest' in before \|\| 'finishManifest' in after\s+\? finishTransition\(before, after, changed, delegated\)\s+: validLegacyCompletion\(delegated\);/);
+        expect(rules).toMatch(/function finishTransition[^}]+!delegated && 'finishManifest' in before && validFinishReset[^}]+changed.hasAny\(\['finishManifest'\]\)\s+\? firstFinish[^}]+: validLegacyCompletion\(delegated\)/);
+        expect(rules).toMatch(/function isVideographyGameUpdate[^}]+hasOnly\(\[[^\]]*?\]\) && isScoreMetadataAttributionValid\(\) &&\s+hasVideographyAssignment\(teamId, gameId\);/);
+        expect(rules).toMatch(/function canVideographGame[^}]+!isTeamOwnerOrAdmin\(teamId\) && hasVideographyAssignment\(teamId, gameId\);/);
         expect(rules).toMatch(/function diamondServerOwnedGameFields[^}]+'standardInstanceId'/);
         expect(rules).toMatch(/function scoreProjectionGameFields[^}]+'finishManifest'/);
 

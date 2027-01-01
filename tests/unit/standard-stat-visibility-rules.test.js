@@ -722,6 +722,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
         return saved;
     }
 
+    it('preserves independent edits with and without a concurrent scoring assignment', async () => {
+        for (const uid of ['verified-video', 'verified-official', 'email-official']) {
+            await seed({ response: 'going' }, gamePath + '/rsvps/' + uid);
+            const meta = { scoreUpdatedBy: uid, scoreUpdatedAt: serverTimestamp() };
+            const scores = { homeScore: 13, awayScore: 7 };
+            const patches = uid === 'verified-video'
+                ? [{ highlightClips: [{ id: '1' }] }, { videoClips: [{ id: '2' }], ...meta }]
+                : [scores, { ...scores, ...meta }, { ...completed, ...scores }, { ...completed, ...scores, ...meta }];
+            for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+                for (const permission of [selected('other'), selected(uid), { mode: 'all_confirmed' }]) {
+                    const base = await resetFinishFixture(legacy, time, permission);
+                    for (const retained of [false, true]) {
+                        const before = { ...base, officiatingAuthorizedUserIds: ['verified-official'],
+                            officiatingAuthorizedEmails: [alias('email-official')] };
+                        if (!retained) delete before.finishManifest;
+                        for (const patch of patches) {
+                            await seed(before);
+                            const label = JSON.stringify({ uid, legacy, time, permission, retained, fields: Object.keys(patch) });
+                            await expect(updateDoc(ref(uid), patch), label).resolves.toBeUndefined();
+                            expect(await read(), label).toEqual({ ...before, ...patch,
+                                ...(patch.scoreUpdatedAt ? { scoreUpdatedAt: expect.any(Timestamp) } : {}) });
+                        }
+                    }
+                }
+            }
+        }
+    }, 180000);
+
     it('preserves the installed Live transaction across the Finish compatibility matrix', async () => {
         for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
             for (const actor of ['confirmed', 'selected']) {
