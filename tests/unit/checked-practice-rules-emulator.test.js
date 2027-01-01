@@ -315,6 +315,26 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
         }
     }, 30000);
 
+    it('reads only current standalone drills when another calendar fails', async () => {
+        await login('parent');
+        const ai = await import('../../apps/app/src/lib/privateAiService');
+        const user = { uid: uid('parent') };
+        const row = { ...published, teamName: 'Team', isDbGame: false, isImported: false, sourceType: 'practice-session' };
+        const args = { eventId: row.id, teamId, childId: 'a' };
+        binding.schedule.mockResolvedValue({ events: [row] });
+        binding.detail.mockResolvedValue({ events: [row], isPartial: true });
+        const start = binding.paths.length;
+        const read = () => ai.runPrivateAiTool(user, { name: 'get_practice_packet', args });
+        expect(await read()).toMatchObject({ ok: true, data: { homePacket: { blocks }, children: [], completions: [] } });
+        expect(await ai.runPrivateAiTool(user, { name: 'complete_practice_packet', args })).toMatchObject({ ok: false });
+        const other = { ...row, practiceSessionId: 'other' };
+        for (const events of [[], [other], [row, other], [published]]) {
+            binding.detail.mockResolvedValueOnce({ events, isPartial: true });
+            expect(await read()).toMatchObject({ ok: false });
+        }
+        expect(binding.paths.length).toBe(start);
+    });
+
     it('reads published drills as staff without parent status or preparation', async () => {
         await login('owner');
         const ai = await import('../../apps/app/src/lib/privateAiService');
@@ -734,6 +754,26 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
             counts();
             expect((await summary()).data.completions).toMatchObject([{ childId: 'a' },{ childId: 'b' }]);
             counts();
+            await store.doc('users/' + user.uid).update({ parentOf: [{ teamId, playerId: 'b', childId: 'a' }] });
+            expect((await load(b)).children).toEqual([]);
+            expect((await load(a)).children).toEqual([]);
+            counts([]);
+            for (const field of ['playerId', 'childId']) {
+                await store.doc('users/' + user.uid).update({ parentOf: ['a','b'].map(id => ({ teamId, [field]: id })) });
+                const packet = await load(b);
+                expect(packet.children).toMatchObject([{ id: 'b' }]);
+                counts(['b']);
+                expect((await summary()).data.completions).toMatchObject([{ childId: 'a' },{ childId: 'b' }]);
+                counts();
+                expect(await ai.runPrivateAiTool(user, review)).toMatchObject({ requiresConfirmation: true });
+                counts();
+                const previous = await store.doc(exact('b')).get();
+                await service.markScopedParentPracticePacketComplete(packet, user, packet.children[0]);
+                expect(binding.writes.splice(0)).toEqual([exact('b')]);
+                const fresh = await previous.ref.get();
+                expect(fresh.updateTime.isEqual(previous.updateTime)).toBe(false);
+                expect(fresh.data()).toMatchObject({ childId: 'b', parentUserId: user.uid, status: 'completed' });
+            }
             expect((await before.ref.get()).updateTime.isEqual(before.updateTime)).toBe(true);
             expect((await peer.ref.get()).updateTime.isEqual(peer.updateTime)).toBe(true);
         } finally {

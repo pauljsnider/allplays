@@ -1,3 +1,4 @@
+import { standalonePublication } from '../lib/standalonePractice';
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, ChevronDown, ChevronLeft, ClipboardCheck, Radio, Users } from 'lucide-react';
@@ -209,6 +210,7 @@ type ConfirmedGamePatch = Partial<Pick<ParentScheduleEvent,
 type ConfirmedGameField = keyof ConfirmedGamePatch;
 type DetailRows = {
   packetRows?: ParentScheduleEvent[];
+  partialRows?: ParentScheduleEvent[];
   events: ParentScheduleEvent[];
   confirmed: ReadonlyMap<string, ReadonlySet<ConfirmedGameField>>;
 };
@@ -437,7 +439,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         });
         return patchConfirmedGame(event, pickGameFields(source, retained), source.rawReplayLifecycle ?? {});
       });
-      return { events, confirmed: new Map(), packetRows: result.isPartial ? undefined : result.events };
+      return { events, confirmed: new Map(), ...(result.isPartial ? { partialRows: result.events } : { packetRows: result.events }) };
     });
     hasLoadedEventRef.current = result.events.length > 0;
     const firstChildId = result.events[0]?.childId;
@@ -987,6 +989,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
                 childEvents={events}
                 packetChildId={requestedChildId || selectedChildId}
                 packetRows={rows.packetRows ?? null}
+                standalone={rows.partialRows && standalonePublication(selectedEvent, rows.partialRows)}
                 shareRowsCurrent={shareRowsCurrent}
                 requestedPanel={requestedGameHubPanel}
                 onPanelChange={selectGameHubPanel}

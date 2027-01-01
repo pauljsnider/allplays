@@ -1,3 +1,4 @@
+import { standalonePublication } from './standalonePractice';
 import { assertPacketSession, capturePacketSession, type PacketSession } from './authService';
 import { buildResourcePacketAiTools } from './resourcePacketsAiTools';
 import {
@@ -3869,7 +3870,15 @@ async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unkn
     }
     const detail = await loadParentScheduleEventDetail(user, { teamId: anchor.teamId, eventId: anchor.id });
     assertPacketSession(session);
-    const published = detail.isPartial ? [] : detail.events.filter(row => row.teamId === anchor.teamId && row.id === anchor.id &&
+    if (detail.isPartial) {
+      const standalone = mode === 'read' && standalonePublication(anchor, detail.events);
+      if (!standalone) throw Error('Unable to load the practice packet.');
+      const packet = await loadScopedParentPracticePacket(standalone, [], session.uid);
+      assertPacketSession(session);
+      if (!packet) throw Error('No practice packet was found for this practice.');
+      return { rows: [], packet, session };
+    }
+    const published = detail.events.filter(row => row.teamId === anchor.teamId && row.id === anchor.id &&
       row.type === 'practice' && row.practiceHomePacketSummary && row.practiceHomePacket &&
       (row.practiceSessionId ?? row.id) === sessionId);
     const rows = published.filter(row => !row.isStaffTeamScope && row.isLinkedParentChild !== false);

@@ -6169,6 +6169,23 @@ describe('ScheduleEventDetail practice timeline', () => {
   });
 
   for (const section of ['', 'game']) {
+    it('keeps standalone drills read-only during a calendar outage via ' + (section || 'More'), async () => {
+      const row = { ...packetRow('player-1'), sourceType: 'practice-session', isDbGame: false, isImported: false };
+      const detail = scheduleServiceMocks.loadParentScheduleEventDetail;
+      detail.mockResolvedValue({ events: [row], children: [], isPartial: true });
+      const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+      loader.mockImplementation(async (_event, rows) => rows.length ? buildPracticePacket() : buildPracticePacket({ children: [] }));
+      renderScheduleEventDetailWithLocation(getEventDetailPath(row, section));
+      if (!section) fireEvent.click((await screen.findAllByRole('button', { name: 'More, packet ready' }))[0]);
+      await screen.findByText('Ball mastery');
+      expect(loader).toHaveBeenLastCalledWith(row, [], auth.user!.uid);
+      expect(screen.getByText('Status unavailable')).toBeTruthy();
+      expect(screen.queryByText(/Mark complete:|Needs completion|Completed/)).toBeNull();
+      detail.mockResolvedValue({ events: [row], children: [] });
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByText('Mark complete: Avery Smith')).toBeEnabled();
+    });
+
     it.each(['staff', 'dual', 'parent', 'matching'])(
       'opens profile practice drills via ' + (section || 'More') + ' for %s with one detail row',
       async role => {

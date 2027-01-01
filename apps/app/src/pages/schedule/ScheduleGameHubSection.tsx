@@ -1329,12 +1329,13 @@ function getDestinationShare(destination: ScheduleHubDestination) {
   };
 }
 
-export function ScheduleGameHubSection({ auth, event, childEvents, packetChildId, packetRows = childEvents, shareRowsCurrent, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh, onEventDeleted }: {
+export function ScheduleGameHubSection({ auth, event, childEvents, packetChildId, packetRows = childEvents, standalone, shareRowsCurrent, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh, onEventDeleted }: {
   auth: AuthState;
   event: ParentScheduleEvent;
   childEvents: ParentScheduleEvent[];
   packetChildId?: string;
   packetRows?: ParentScheduleEvent[] | null;
+  standalone?: ParentScheduleEvent;
   shareRowsCurrent: boolean;
   requestedPanel: GameHubPanelId | null;
   onPanelChange: (panel: GameHubPanelId | null) => void;
@@ -1546,7 +1547,7 @@ export function ScheduleGameHubSection({ auth, event, childEvents, packetChildId
 
   return (
     <section className={`space-y-3 ${canUseLegacyScoring && !isDesktopWeb ? 'mobile-live-score-tray-offset' : ''}`}>
-      {showNonAdminPracticePacketFirst ? <PracticePacketSection requested={packetChildId} auth={auth} event={event} childEvents={packetRows} refreshDetail={onEventRefresh} /> : null}
+      {showNonAdminPracticePacketFirst ? <PracticePacketSection standalone={standalone} requested={packetChildId} auth={auth} event={event} childEvents={packetRows} refreshDetail={onEventRefresh} /> : null}
       {showAdminPracticeTimeline ? <PracticeTimelineSection key={`${event.teamId}/${event.id}`} auth={auth} event={event} /> : null}
       {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? (
         <GameScheduleEditPanel key={`${event.teamId}/${event.id}`} auth={auth} event={event} onEventRefresh={onEventRefresh} onDeleted={onEventDeleted} />
@@ -1554,7 +1555,7 @@ export function ScheduleGameHubSection({ auth, event, childEvents, packetChildId
       {!isPractice ? <GameReplayEditor auth={auth} event={event} onReplayVideoUpdated={onReplayVideoUpdated} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <PracticeScheduleEditPanel auth={auth} event={event} onDeleted={onEventDeleted} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <StaffPracticePacketEditor auth={auth} event={event} childEvents={childEvents} /> : null}
-      {isPractice && !showNonAdminPracticePacketFirst ? <PracticePacketSection requested={packetChildId} auth={auth} event={event} childEvents={packetRows} refreshDetail={onEventRefresh} /> : null}
+      {isPractice && !showNonAdminPracticePacketFirst ? <PracticePacketSection standalone={standalone} requested={packetChildId} auth={auth} event={event} childEvents={packetRows} refreshDetail={onEventRefresh} /> : null}
       <div className="app-card overflow-hidden p-0">
         <div className="border-b border-gray-100 px-3 py-3 sm:px-4">
           <div className="flex items-start justify-between gap-3">
@@ -4464,6 +4465,7 @@ function StaffPracticePacketEditor({ auth, event, childEvents }: { auth: AuthSta
 }
 
 type PracticePanelProps = {
+  standalone?: ParentScheduleEvent;
   auth: AuthState;
   event: ParentScheduleEvent;
   childEvents: ParentScheduleEvent[] | null;
@@ -4471,7 +4473,7 @@ type PracticePanelProps = {
   refreshDetail: () => Promise<void> | void;
 };
 
-function PracticePacketSection({ auth, event, childEvents, requested, refreshDetail }: PracticePanelProps) {
+function PracticePacketSection({ standalone, auth, event, childEvents, requested, refreshDetail }: PracticePanelProps) {
   const [attendance, setAttendance] = useState<StaffPracticeAttendance | null>(null);
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceStatus, setAttendanceStatus] = useState<string | null>(null);
@@ -4547,7 +4549,7 @@ function PracticePacketSection({ auth, event, childEvents, requested, refreshDet
   const key = JSON.stringify([user?.uid, session?.epoch, session?.generation, requested, anchor.teamId, anchor.id,
     anchor.practiceSessionId, anchor.childId, childEvents?.map(row => row.childId)]);
   return (
-    <ParentPacketPanel key={key} auth={auth} event={anchor} childEvents={childEvents} requested={requested} refreshDetail={refreshDetail}>
+    <ParentPacketPanel standalone={standalone} key={key} auth={auth} event={anchor} childEvents={childEvents} requested={requested} refreshDetail={refreshDetail}>
         {attendanceStatus ? <Status tone="success" message={attendanceStatus} /> : null}
         {attendanceError ? <div className="mt-2"><Status tone="error" message={attendanceError} /></div> : null}
         {canManageAttendance ? (
@@ -4563,7 +4565,7 @@ function PracticePacketSection({ auth, event, childEvents, requested, refreshDet
   );
 }
 
-function ParentPacketPanel({ auth, event, childEvents, requested, children, refreshDetail }: PracticePanelProps & { children: ReactNode }) {
+function ParentPacketPanel({ standalone, auth, event, childEvents, requested, children, refreshDetail }: PracticePanelProps & { children: ReactNode }) {
   const [packet, setPacket] = useState<ScopedParentPracticePacket | null>(null);
   const [confirmed, setConfirmed] = useState<PracticePacketCompletion[]>([]);
   const [retry, setRetry] = useState(0);
@@ -4594,12 +4596,21 @@ function ParentPacketPanel({ auth, event, childEvents, requested, children, refr
     async function refreshPacket() {
       let live = () => active;
       try {
-        if (!uid || !matches) throw Error();
+        if (!uid) throw Error();
         const session = capturePacketSession(uid);
         live = () => {
           try { assertPacketSession(session); return active; } catch { return false; }
         };
         current.current = live;
+        if (!matches) {
+          if (!standalone) throw Error();
+          const published = await loadScopedParentPracticePacket(standalone, [], uid);
+          if (live()) {
+            setPacket(published);
+            setPacketError('Status unavailable');
+          }
+          return;
+        }
         const sessionId = event.practiceSessionId ?? event.id;
         const anchor = staffAnchor ? matches.find(row => row.isLinkedParentChild && !row.isStaffTeamScope &&
           row.practiceHomePacketSummary && row.practiceHomePacket && (!selectedId || row.childId === selectedId)) || event : event;
@@ -4625,7 +4636,7 @@ function ParentPacketPanel({ auth, event, childEvents, requested, children, refr
     }
     void refreshPacket();
     return () => { active = false; unsubscribe?.(); };
-  }, [event, matches, retry, selectedId, staffAnchor, uid]);
+  }, [event, matches, retry, selectedId, staffAnchor, standalone, uid]);
 
   const selectedChild = selectedId ? packet?.children.find(child => child.id === selectedId)
     : packet?.children.length === 1 ? packet.children[0] : null;

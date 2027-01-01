@@ -119,6 +119,7 @@ import {
 } from './tournamentScheduleStandings';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument, saveProfileDocument } from './profileService';
 import {
+  getParentLinkKey,
   handleParentPlayerReadError,
   mergeParentOfLinks,
   mergeParentScopeStrings,
@@ -9943,7 +9944,7 @@ export type ScopedParentPracticePacket = ParentPracticePacket & { unavailableChi
 type PacketTarget = Parameters<typeof sdkPackets.read>[1];
 type PacketBinding = Pick<ParentPracticePacket, 'teamId' | 'eventId' | 'sessionId'> & {
   session: PacketSession;
-  children: Map<ParentPracticePacketChild, ParentPracticePacketChild>;
+  children: Map<ParentPracticePacketChild, ParentPracticePacketChild & { linked: boolean }>;
 };
 
 // Public packets are display data, not authority to choose a write destination.
@@ -9985,9 +9986,10 @@ function packetLinks(profile: Record<string, unknown> | null, teamId: string) {
     return profile[key];
   };
   const links = array('parentOf'), teams = array('parentTeamIds'), keys = array('parentPlayerKeys');
-  const allows = (childId: string) => teams.includes(teamId) && keys.includes(teamId + '::' + childId) &&
-    links.some(link => !!link && typeof link === 'object' && !Array.isArray(link) &&
-      'teamId' in link && link.teamId === teamId && 'playerId' in link && link.playerId === childId);
+  const allows = (childId: string, linked: boolean) => teams.includes(teamId) && keys.includes(teamId + '::' + childId) &&
+    links.some(link => packetMap(link) && link.teamId === teamId &&
+      (link.playerId === childId || (linked && link.playerId == null)) && (link.childId == null || link.childId === childId) &&
+      getParentLinkKey(link) === teamId + '::' + childId);
   return { links, allows };
 }
 
@@ -10034,8 +10036,8 @@ function linkedPacketIds(profile: PacketFields, teamId: string) {
   const ids = new Set<string>();
   for (const link of links) {
     if (!packetMap(link) || link.teamId !== teamId) continue;
-    const id = link.playerId;
-    if (typeof id === 'string' && validPacketId(id) && !id.startsWith('staff-team-') && allows(id)) ids.add(id);
+    const id = link.playerId ?? link.childId;
+    if (typeof id === 'string' && validPacketId(id) && !id.startsWith('staff-team-') && allows(id, true)) ids.add(id);
   }
   return ids;
 }
@@ -10355,7 +10357,9 @@ export async function loadScopedParentPracticePacket(
   try {
     const { api, allows } = await packetAccess(s, teamId);
     assertPacketSession(s);
-    const children = candidates.filter(child => allows(child.id));
+    // Legacy childId links also require independent membership from current detail.
+    const linked = new Set(rows.filter(row => row.isLinkedParentChild === true).map(row => row.childId));
+    const children = candidates.filter(child => allows(child.id, linked.has(child.id)));
     if (selected != null && !children.some(child => child.id === selected)) return packet;
     packet.children = children;
     const statuses = await Promise.allSettled(children.map(async ({ id: childId }) => {
@@ -10376,7 +10380,7 @@ export async function loadScopedParentPracticePacket(
       if (result.status === 'rejected') packet.unavailableChildIds.push(children[index].id);
       else if (result.value) packet.completions.push(result.value);
     });
-    const bound = new Map(children.map(c => [c, { id: c.id, name: names.get(c.id)! }]));
+    const bound = new Map(children.map(c => [c, { id: c.id, name: names.get(c.id)!, linked: linked.has(c.id) }]));
     packetBindings.set(packet, { session: s, teamId, eventId, sessionId, children: bound });
     return packet;
   } catch {
@@ -10386,11 +10390,11 @@ export async function loadScopedParentPracticePacket(
   }
 }
 
-async function saveScopedMark(s: PacketSession, target: PacketTarget, key: string, payload: Parameters<typeof sdkPackets.write>[2]) {
+async function saveScopedMark(s: PacketSession, target: PacketTarget, key: string, linked: boolean, payload: Parameters<typeof sdkPackets.write>[2]) {
   async function granted(route?: typeof sdkPackets) {
     const { api, allows } = await packetAccess(s, target.teamId, route);
     assertPacketSession(s);
-    if (!allows(target.childId)) throw Error('Packet access unavailable');
+    if (!allows(target.childId, linked)) throw Error('Packet access unavailable');
     return api;
   }
   async function confirm(route?: typeof sdkPackets) {
@@ -10451,7 +10455,7 @@ export async function markScopedParentPracticePacketComplete(
       (childName !== null && typeof childName !== 'string')) throw Error('Invalid practice packet labels.');
   let work = pendingMarks.get(key);
   if (!work) {
-    work = Promise.resolve().then(() => saveScopedMark(s, target, key, { parentUserId, parentName, childId, childName }))
+    work = Promise.resolve().then(() => saveScopedMark(s, target, key, bound.linked, { parentUserId, parentName, childId, childName }))
       .then(completion => {
         assertPacketSession(s);
         for (const notify of packetListeners) notify(teamId, binding.eventId, sessionId, completion);
