@@ -1220,7 +1220,11 @@ describe('React app team detail model', () => {
         expect(buildPublicTeamGamesIcsUrl('team-1_blue')).toBe('https://us-central1-game-flow-c6311.cloudfunctions.net/publicTeamGamesIcs?teamId=team-1_blue');
     });
 
-    it('projects team.html parent features into the native team model', () => {
+    it('projects team.html parent features into the native team model', ({ onTestFinished }) => {
+        // Keep the completed game in the current season regardless of the runner date.
+        vi.setSystemTime(new Date('2026-05-15T12:00:00Z'));
+        onTestFinished(() => vi.useRealTimers());
+
         const model = buildTeamDetailModel({
             teamId: 'team-1',
             team: {
