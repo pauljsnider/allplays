@@ -288,32 +288,31 @@ function replayHistory(
   let lastLineupMs = 0;
   let lastMs = 0;
   let zeroStart = false;
-  let startSnapshotPending = false;
   for (const { data } of rows) {
     const { type, gameClockMs: ms, description } = data;
     if (!finite(ms) || ms < lastMs || ms > clockMs) return null;
     lastMs = ms;
 
-    if (type === 'clock_start') {
-      zeroStart ||= ms === 0;
-      startSnapshotPending = true;
-    } else if (type === 'clock_pause') {
-      startSnapshotPending = false;
-    }
+    if (type === 'clock_start' && ms === 0) zeroStart = true;
     if (!isLineup(type)) continue;
 
     if (!idList(data.onCourt) || (data.bench !== undefined && !idList(data.bench))) return null;
-    const on = restoreLineup({ liveLineup: { onCourt: data.onCourt }, roster: players }).onCourt;
+    const { onCourt: on, bench } = restoreLineup({ liveLineup: { onCourt: data.onCourt }, roster: players });
 
-    // Known broadcasts need not change the partition: Classic reopen, no-op
-    // Auto-fill/Clear, and the first Track Live snapshot after Start.
+    // Fixed producer labels, not free-form play descriptions. Track Live
+    // publishes the full partition both on Start and on every On/Bench click.
+    const reportedBench = data.bench;
+    const completeUpdate =
+      description === 'Lineup updated' &&
+      idList(reportedBench) &&
+      new Set([...data.onCourt, ...reportedBench]).size === data.onCourt.length + reportedBench.length &&
+      bench.every((id) => reportedBench.includes(id));
     const broadcast =
       type === 'lineup' &&
       (description === 'Lineup set' ||
-        (startSnapshotPending && description === 'Lineup updated') ||
+        completeUpdate ||
         (description === 'Lineup auto-filled' && on.length < 5 && on.length === players.length) ||
         (description === 'Lineup cleared' && on.length === 0));
-    startSnapshotPending = false;
     if (lastOn && lastLineupMs !== ms && sameSet(lastOn, on) && !broadcast) return null;
     firstMs ??= ms;
     lastOn = on;

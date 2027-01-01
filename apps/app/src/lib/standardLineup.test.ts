@@ -46,6 +46,12 @@ function confirmed(input: StandardLineupInput) {
 
 const live = (ms: number, onCourt: string[]) => ({ liveStatus: 'live', liveClockMs: ms, liveLineup: { onCourt } });
 const start = [event('1', 'clock_start', 0), event('2', 'lineup', 0, ['p', 'q'])];
+function* permutations<T>(items: T[]): Generator<T[]> {
+  if (!items.length) yield [];
+  for (const [index, item] of items.entries()) {
+    for (const rest of permutations(items.filter((_, i) => i !== index))) yield [item, ...rest];
+  }
+}
 const value = (ms: number, text: string, status = 'recorded') => ({ status, ms, text });
 
 describe('complete Classic lineup snapshots', () => {
@@ -152,30 +158,57 @@ describe('complete Classic lineup snapshots', () => {
   it.each([
     ['Lineup auto-filled', ['p']],
     ['Lineup cleared', ['p']],
-    ['Lineup updated', ['p', 'q']]
+    ['Other lineup note', ['p', 'q']]
   ] as const)('does not excuse unexplained repeated snapshots labeled %s', (description, on) => {
     const rows = [start[0], event('2', 'lineup', 0, on), event('4', 'lineup', 5000, on)];
     const selection = [...on];
     rows[2].data = { ...rows[2].data, description, bench: ['p', 'q'].filter((id) => !selection.some((active) => active === id)) };
-    // A pause cancels the pending Track Live Start broadcast exception.
     rows.splice(2, 0, event('3', 'clock_pause', 4000));
     expect(confirmed(fixture(live(7000, [...on]), rows)).time).toEqual({ p: { status: 'unknown' }, q: { status: 'unknown' } });
   });
 
-  it.each([5000, 5400])('accepts the unchanged Track Live timer-start snapshot at %s ms', (snapshotMs) => {
+  it.each(['On', 'Bench'])('accepts Track Live no-op %s snapshots after the Start broadcast', (button) => {
+    const on = button === 'On' ? ['p'] : ['q'];
+    const bench = button === 'On' ? ['q'] : ['p'];
+    const snapshot = (id: string, ms: number) => {
+      const row = event(id, 'lineup', ms, on);
+      row.data = { ...row.data, description: 'Lineup updated', bench };
+      return row;
+    };
+    const rows = [start[0], snapshot('2', 0), snapshot('3', 5000), snapshot('4', 6000), event('5', 'clock_pause', 7000)];
+    const game = live(7000, on);
+    const expected = { [on[0]]: value(7000, '00:07'), [bench[0]]: value(0, '00:00') };
+    expect(confirmed(fixture(game, rows)).time).toEqual(expected);
+    for (const ordered of permutations(rows)) {
+      const input = fixture(game, ordered);
+      input.history.complete = false;
+      expect(confirmed(input).time).toEqual({ p: { status: 'unknown' }, q: { status: 'unknown' } });
+      expect(confirmed(fixture(game, ordered)).time).toEqual(expected);
+    }
+  });
+
+  it.each([5000, 5400])('accepts a full Track Live snapshot at %s ms with or without a preceding resume', (snapshotMs) => {
     const snapshot = event('5', 'lineup', snapshotMs, ['p', 'q']);
     snapshot.data = { ...snapshot.data, description: 'Lineup updated', bench: [] };
-    const rows = [...start, event('3', 'clock_pause', 5000), event('4', 'clock_start', 5000), snapshot];
-    expect(confirmed(fixture(live(7000, ['p', 'q']), rows)).time?.p).toEqual(value(7000, '00:07'));
-    expect(
-      confirmed(
-        fixture(
-          live(7000, ['p', 'q']),
-          rows.filter((row) => row.id !== '4')
-        )
-      ).time?.p
-    ).toEqual({ status: 'unknown' });
+    const paused = [...start, event('3', 'clock_pause', 5000)];
+    for (const rows of [
+      [...paused, event('4', 'clock_start', 5000), snapshot],
+      [...paused, snapshot]
+    ]) {
+      expect(confirmed(fixture(live(7000, ['p', 'q']), rows)).time?.p).toEqual(value(7000, '00:07'));
+    }
+    expect(confirmed(fixture(live(7000, ['p', 'q']), [start[1], snapshot])).time?.p).toEqual(value(7000, '00:07', 'partial'));
   });
+
+  it.each([undefined, [], ['p', 'q'], ['q', 'q'], [null]].map((bench) => ({ bench })))(
+    'rejects a repeated update with invalid Bench list $bench',
+    ({ bench }) => {
+      const snapshot = event('3', 'lineup', 5000, ['p']);
+      snapshot.data = { ...snapshot.data, description: 'Lineup updated', bench };
+      const rows = [start[0], event('2', 'lineup', 0, ['p']), snapshot];
+      expect(confirmed(fixture(live(7000, ['p']), rows)).time).toEqual({ p: { status: 'unknown' }, q: { status: 'unknown' } });
+    }
+  );
 
   it('does not infer an unrecorded prefix, and withholds across broken history', () => {
     const observed = event('3', 'lineup', 5000, ['q']);
