@@ -395,7 +395,10 @@ try {
                 await window.saveSession();
                 await opening;
             }
-            if (action === 'chat') await window.fixture.persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
+            if (action === 'chat') {
+                window.fixture.state.gameIntelligence = { title: 'Stale analysis' };
+                await window.fixture.persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
+            }
             if (action === 'packet') {
                 await window.generateHomePacket();
                 if (!document.getElementById('home-packet-modal').classList.contains('hidden')) {
@@ -416,6 +419,24 @@ try {
         console.log('Delayed', action, titles(final), final.homePacketContent.mapValue.fields.blocks.arrayValue.values[0].mapValue.fields.drillTitle);
         await delayed.close();
     }
+    const firstChat = await context.newPage();
+    await firstChat.goto(origin + '/drills.html#teamId=' + team.slice(6));
+    await expect.poll(() => firstChat.evaluate(() => Boolean(window.fixture?.state.attendance))).toBe(true);
+    await firstChat.evaluate(async () => {
+        const { state, persistAiTurn } = window.fixture;
+        if (state.sessionId) throw new Error('Expected a new standalone practice');
+        state.gameIntelligence = { title: 'First chat analysis' };
+        state.lastPracticeSeed = { sessionId: 'previous', date: null, duration: 45, notes: [] };
+        await persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
+    });
+    const firstChatTarget = team + '/practiceSessions/' + await expectSessionId(firstChat);
+    own.push(root + '/' + firstChatTarget);
+    const firstChatFields = await read(firstChatTarget);
+    assert.deepEqual(firstChatFields.aiContext.mapValue.fields.gameIntelligence, map({ title: str('First chat analysis') }));
+    assert.deepEqual(firstChatFields.aiContext.mapValue.fields.lastPractice.mapValue.fields.sessionId, str('previous'));
+    assert.equal(firstChatFields.aiChatHistory.arrayValue.values.length, 2);
+    await firstChat.close();
+
     const originalDate = { timestampValue: '2026-02-04T00:00:00Z' };
     const movedDate = { timestampValue: '2026-02-09T00:00:00Z' };
     const standalone = await context.newPage();

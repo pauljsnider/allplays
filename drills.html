@@ -4401,6 +4401,9 @@ ${userPrompt}
                     const { sessionId, date, duration, notes } = state.lastPracticeSeed;
                     seed.aiContext = { lastPractice: { sessionId, date: date || null, duration, notes: notes || [] } };
                 }
+                if (state.gameIntelligence) {
+                    (seed.aiContext ??= {}).gameIntelligence = state.gameIntelligence;
+                }
                 await createClassicSession(seed);
             }
             await updatePracticeSession(state.teamId, state.sessionId, {
