@@ -113,7 +113,7 @@ export function normalizeStatKey(key) {
 }
 
 export function classicStatFields(columns, rows) {
-  const recorded = new Set(rows.flatMap(row => Object.keys(row || {})));
+  const recorded = new Set(rows.flatMap(row => Object.keys(row || {}).map(key => key.toLowerCase())));
   const fields = new Map();
   for (const { fieldName, label } of buildConfiguredStatFields(columns, rows)) {
     const key = recorded.has(fieldName) ? fieldName : normalizeStatKey(fieldName);
