@@ -10142,6 +10142,13 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
     expect(saveProfileDocument).not.toHaveBeenCalled();
   });
 
+  it('returns published drills without fetching parent data for an empty selection', async () => {
+    const packet = await load([]);
+    expect(packet).toMatchObject({ homePacket: event().practiceHomePacket, children: [], completions: [], unavailableChildIds: [] });
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('C1-9 preserves the scoped link intersection with duplicates and unrelated teams', async () => {
     const other = { teamId: 'other', playerId: 'a' };
     for (const parentOf of [[other], [other, grant.parentOf[1], grant.parentOf[1]], [grant.parentOf[0], other]]) {

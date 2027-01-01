@@ -10351,7 +10351,7 @@ export async function loadScopedParentPracticePacket(
     location: getScheduleLocationLabel(event), homePacket: structuredClone(event.practiceHomePacket!),
     children: [], completions: [], unavailableChildIds: []
   };
-  if (eventIsStaff) return packet;
+  if (eventIsStaff || childEvents.length === 0) return packet;
   try {
     const { api, allows } = await packetAccess(s, teamId);
     assertPacketSession(s);

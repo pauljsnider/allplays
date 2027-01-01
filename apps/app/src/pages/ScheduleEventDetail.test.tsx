@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { getEventDetailPath } from '../lib/homeLogic';
 import { useLayoutEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { LiveScorePublishingClosedError } from '../lib/liveScoreEligibility';
@@ -6167,6 +6168,30 @@ describe('ScheduleEventDetail practice timeline', () => {
     expect(view.queryByText('Status unavailable')).toBeNull();
   });
 
+  for (const section of ['', 'game']) {
+    it.each(['staff', 'dual', 'parent', 'matching'])(
+      'opens profile practice drills via ' + (section || 'More') + ' for %s with one detail row',
+      async role => {
+        const staff = role === 'staff';
+        const row = {
+          ...packetRow(staff ? 'staff-team-team-1' : 'player-1'),
+          isStaffTeamScope: staff, isTeamStaff: staff || role === 'dual', isLinkedParentChild: !staff
+        };
+        const matching = role === 'matching';
+        const link = getEventDetailPath({ ...row, childId: matching ? row.childId : 'roster-id' }, section);
+        scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [row], children: [] });
+        const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+        loader.mockImplementation(async (_event, rows) => rows.length ? buildPracticePacket() : buildPracticePacket({ children: [] }));
+        renderScheduleEventDetailWithLocation(link);
+        if (!section) fireEvent.click((await screen.findAllByRole('button', { name: 'More, packet ready' }))[0]);
+        await screen.findByText('Ball mastery');
+        expect(loader).toHaveBeenLastCalledWith(row, matching ? [row] : [], auth.user!.uid);
+        if (matching) expect(screen.getByText('Mark complete: Avery Smith')).toBeEnabled();
+        else expect(screen.queryByText(/Mark complete:|Needs completion|Completed|Status unavailable/)).toBeNull();
+      }
+    );
+  }
+
   it('uses the linked child beside a staff anchor but never substitutes a missing selection', async () => {
     const anchor = { ...packetRow('staff-team-team-1'), isStaffTeamScope: true, isLinkedParentChild: false };
     const a = packetRow('a'), b = packetRow('b');
@@ -6184,8 +6209,11 @@ describe('ScheduleEventDetail practice timeline', () => {
     const calls = scheduleServiceMocks.markScopedParentPracticePacketComplete.mock.calls;
     expect(calls[calls.length - 1][0]).toBe(packet);
     expect(calls[calls.length - 1][2]).toBe(children[1]);
+    loader.mockResolvedValue(buildPracticePacket({ children: [] }));
     view.rerender(packetHub(a, [a], 'b'));
-    await view.findByText('Unable to load the practice packet.');
+    await view.findByText('Ball mastery');
+    expect(loader).toHaveBeenLastCalledWith(a, [], auth.user!.uid);
+    expect(view.queryByText(/Needs completion|Status unavailable/)).toBeNull();
     expect(view.queryByText(/Mark complete:|marked complete\./)).toBeNull();
   });
 

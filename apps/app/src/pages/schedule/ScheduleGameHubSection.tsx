@@ -4603,7 +4603,13 @@ function ParentPacketPanel({ auth, event, childEvents, requested, children, refr
         const sessionId = event.practiceSessionId ?? event.id;
         const anchor = staffAnchor ? matches.find(row => row.isLinkedParentChild && !row.isStaffTeamScope &&
           row.practiceHomePacketSummary && row.practiceHomePacket && (!selectedId || row.childId === selectedId)) || event : event;
-        if (selectedId && anchor.childId !== selectedId) throw Error();
+        // A profile or shared link may identify a roster player outside this detail.
+        // Keep the authorized drills, but do not select a replacement child.
+        if (selectedId && anchor.childId !== selectedId) {
+          const published = await loadScopedParentPracticePacket(anchor, [], uid);
+          if (live()) setPacket(published);
+          return;
+        }
         unsubscribe = onPracticePacketConfirmed((team, id, practice, completion) => {
           if (live() && team === event.teamId && id === event.id && practice === sessionId && completion.parentUserId === uid) {
             setConfirmed(rows => upsertPacketCompletion(rows, completion));
