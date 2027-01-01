@@ -1,0 +1,490 @@
+import { describe, it, expect, vi } from 'vitest';
+import { Firestore, Timestamp } from 'firebase-admin/firestore';
+import { commitStandardTrackerFinishData, buildFinishEventDocumentId, resetStandardTrackerData } from '../../js/track-finish.js';
+import { buildFinishCompletionPlan } from '../../js/live-tracker-finish.js';
+import { buildTrackerEventDocument } from '../../apps/app/src/lib/statTrackingEvent.ts';
+import { standardFixtures } from '../../functions/test/standard-stat-fixtures.cjs';
+import { resolveStandardStatPolicy } from '../../functions/standard-stat-visibility.cjs';
+import { projectStandardEvent } from '../../functions/standard-stat-projector.cjs';
+import { runStandardHistory, projectHistory } from '../../_migration/standard-stat-views.mjs';
+
+const projectId = 'demo-allplays', databaseId = '(default)', runId = 'local1';
+const options = { projectId, databaseId, runId };
+const f = standardFixtures(), root = f.gamePath, secret = 'fixture-sentinel';
+const scope = { ...f.scope, instanceId: 'i1', resetEpoch: '', generation: 'g1' };
+const time = t => ({ seconds: t.seconds, nanoseconds: t.nanoseconds });
+const version = snap => ({ path: snap.ref.path, createTime: time(snap.createTime), updateTime: time(snap.updateTime) });
+const row = (kind, rowId, raw, v = version(f.snapshot(kind === 'game' ? root : root + '/' + kind + '/' + rowId, raw))) =>
+    ({ kind, rowId, raw, version: v });
+function binding(r, key = 'point', playerId = 'p1', side = 'team') {
+    const { kind, rowId, version } = r, metricId = 'm-' + key;
+    const identity = { ...f.scope, instanceId: 'i1', resetEpoch: '', playerId, side, kind, rowId, metricId };
+    return { key, metricId, status: 'historical-complete', identity, version,
+        history: [{ identity, aliases: [key], decision: 'public' }] };
+}
+function evidence(rows, configVersion = null, extra = {}) {
+    return { ...scope, complete: true, configVersion, ...extra,
+        sources: rows.map(r => ({ version: r.version, membership: 'current',
+            bindings: r.raw.statKey ? [binding(r, r.raw.statKey, r.raw.playerId, r.raw.isOpponent ? 'opponent' : 'team')] : [] })) };
+}
+async function input(list, game = f.game) {
+    const policy = await resolveStandardStatPolicy({ ...f.scope, readDocument: p => f.snapshot(p, p === root ? game : f.config) });
+    const rows = [row('game', 'g1', game), ...list];
+    return { policy, rows, manifest: evidence(rows, policy.configVersion) };
+}
+it('T1: rejects target mistakes before discovery, including a claimed local endpoint', async () => {
+    const db = new Firestore({ projectId, host: '127.0.0.1:18231', ssl: false });
+    const run = vi.spyOn(db, 'runTransaction').mockRejectedValue(new Error(secret));
+    for (const mode of ['inventory', 'shadow', 'cleanup']) {
+        for (const patch of [{ projectId: undefined }, { databaseId: 'else' }, { projectId: 'else' },
+            { db: { projectId, databaseId, runTransaction: run, host: '127.0.0.1:18231' } }, { mode: 'apply' }]) {
+            expect(await runStandardHistory({ db, ...options, mode, ...patch })).toMatchObject({ blocked: 1, code: 1 });
+        }
+    }
+    expect(run).not.toHaveBeenCalled();
+    await db.terminate();
+});
+
+it('T3: Classic, Live Finish and app retain real ordinals and typed corrections only', async () => {
+    const log = [0, null, undefined, -2, 2].map((value, i) => ({
+        text: 'REMOVE ' + secret, clock: '2:05', period: 'Q1', ts: 10, timestamp: 10,
+        undoData: { ...f.liveEvents[0], value, ...(i === 4 ? { playerId: 'p2', isOpponent: true } : {}) }
+    }));
+    const classic = [], uid = 'u1';
+    await commitStandardTrackerFinishData({
+        ...f.scope, currentUserUid: uid, gameLog: log, expectedEpoch: '', finalHome: 3, finalAway: 1,
+        doc: (_, path, id) => ({ path: path + '/' + id, id }), serverTimestamp: () => 12,
+        runTransaction: (_, run) => run({ get: () => f.documents[root], set: (_, data) => classic.push(data), update() {} })
+    });
+    const live = buildFinishCompletionPlan({ log, requestedHome: 3, requestedAway: 1, isHome: false });
+    for (const values of [classic, live.eventWrites.map(w => w.data), log.map(r => buildTrackerEventDocument(r, { uid }))]) {
+        const args = await input(values.map((raw, i) => row('events', buildFinishEventDocumentId(i), raw)).reverse());
+        const { views, ambiguous } = projectHistory(args);
+        expect(ambiguous).toBeGreaterThan(0);
+        expect([...views.keys()].filter(k => k.startsWith('plays/'))).toEqual(['plays/finish-log-000005', 'plays/finish-log-000004']);
+        const r = args.rows[2], b = args.manifest.sources[2].bindings[0];
+        const expected = projectStandardEvent({ ...r.raw, text: undefined }, { ...scope, complete: true,
+            kind: r.kind, rowId: r.rowId, version: r.version, membership: 'current', policy: args.policy,
+            bindings: new Map([['p1', new Map([['point', b]])]]) });
+        expect(views.get('plays/' + r.rowId)).toEqual(expected.data);
+        expect(JSON.stringify([...views])).not.toContain(secret);
+        args.manifest.sources[2].correctionKind = 'undo';
+        expect(projectHistory(args).views.get('plays/' + r.rowId).text).toBe('UNDO -2 pts');
+        b.version = { ...b.version, path: root };
+        expect(projectHistory(args).views.has('plays/' + r.rowId)).toBe(false);
+    }
+});
+
+it('T4: companions restrict aliases, not participation or the other player', async () => {
+    const args = await input([
+        row('aggregatedStats', 'p1', { pts: 0, stats: { WR: 2 }, participated: true }),
+        row('aggregatedStats', 'p2', { points: 4, stats: { PTS: 4 } }),
+        row('privatePlayerStats', 'p1', { stats: { point: 5 } }),
+        row('teamStats', 'team', { stats: { points: 41 } })
+    ]);
+    for (const [i, keys] of [[1, ['pts', 'WR']], [2, ['points', 'PTS']]]) {
+        args.manifest.sources[i].bindings = keys.map(k => binding(args.rows[i], k, 'p' + i));
+    }
+    expect([...projectHistory(args).views]).toEqual([
+        ['totals/p1', { stats: {}, participated: true, participationStatus: 'appeared' }],
+        ['totals/p2', { stats: { pts: 4 } }]
+    ]);
+    for (const v of [null, '4', 3, {}]) {
+        args.rows[2].raw.stats.PTS = v;
+        expect(projectHistory(args).ambiguous).toBeGreaterThan(0);
+    }
+});
+it('T3–4: checks epochs, nested and lone aliases, private values, notes and participation', async () => {
+    for (const key of ['points', 'point', 'pt', 'pts', 'PTS', 'timeMs']) {
+        for (const flat of [true, false]) {
+            const totals = { [key]: 0 }, raw = { ...(flat ? totals : { stats: totals }), didNotPlay: false };
+            const args = await input([row('aggregatedStats', 'p1', raw)]);
+            args.policy = await resolveStandardStatPolicy({ ...f.scope, readDocument: p =>
+                f.snapshot(p, p === root ? f.game : { columns: ['pts', 'timeMs'] }) });
+            args.manifest.sources[1].bindings.push(binding(args.rows[1], key));
+            const { views, ambiguous } = projectHistory(args);
+            expect(ambiguous).toBe(0);
+            expect(views.get('totals/p1')).toEqual({ participated: true, participationStatus: 'appeared', didNotPlay: false,
+                ...(key === 'timeMs' && flat ? { timeMs: 0, stats: {} } : { stats: { [key === 'timeMs' ? 'timems' : 'pts']: 0 } }) });
+            raw.liveStatsEpoch = 'other';
+            raw.liveStatsVersion = 1;
+            expect(() => projectHistory(args)).toThrow();
+        }
+    }
+    const args = await input(['note', 'undo', 'log_remove', 'void', 'game_log'].map((type, i) =>
+        row('events', 'e' + i, { type, text: secret, timestamp: 6 - i, undoData: { value: 2 } })));
+    expect(projectHistory(args)).toMatchObject({ skipped: 5, ambiguous: 1, views: new Map() });
+    args.manifest.sources.at(-1).membership = 'void';
+    expect(projectHistory(args)).toMatchObject({ skipped: 5, ambiguous: 0, views: new Map() });
+});
+
+it('T6: distinguishes complete, capped, missing and verified empty lists', async () => {
+    for (const n of [0, 199, 200, 201]) {
+        const args = await input(Array.from({ length: n }, (_, i) =>
+            row('events', 'e' + i, { type: 'clock_start', timestamp: 500 - i })));
+        const { views, ambiguous } = projectHistory(args);
+        expect(ambiguous > 0).toBe(n >= 200);
+        expect(views.has('replay/finalized')).toBe(n === 199);
+        if (n === 199) {
+            expect(views.get('replay/finalized').ids).toEqual(args.rows.slice(1).reverse().map(r => r.rowId));
+            args.rows.pop();
+            expect(() => projectHistory(args)).toThrow();
+        }
+    }
+});
+
+it('T2–4: Finish completeness precedes omission and no unbound zero is recovered', async () => {
+    const raw = { ...f.liveEvents[0], value: 0, timestamp: 1, finishId: 'f1' };
+    const args = await input([row('events', buildFinishEventDocumentId(0), raw)]);
+    const m = args.manifest, key = 'plays/finish-log-000001';
+    expect(() => projectHistory(args)).toThrow();
+    m.finish = { id: 'f1', count: 2, committed: true };
+    expect(() => projectHistory(args)).toThrow();
+    m.finish.count = 1;
+    expect(projectHistory(args).views.has(key)).toBe(false);
+    const b = m.sources[1].bindings[0];
+    b.zeroProof = { version: b.version, originalValue: 0, identity: b.identity };
+    expect(projectHistory(args).views.get(key).value).toBe(0);
+    for (const value of ['0', null, undefined]) {
+        raw.value = value;
+        expect(projectHistory(args).views.has(key)).toBe(false);
+    }
+    m.sources[1].membership = 'obsolete';
+    m.finish.count = 0;
+    expect(projectHistory(args).views.size).toBe(0);
+});
+
+it('T5: editable and generated copies require independent proof and oriented scores', async () => {
+    for (const key of ['summary', 'gameRecap', 'publicSummary', 'gameSummary', 'aiRecap', 'recap']) {
+        const game = { type: 'game', [key]: secret, homeScore: 1, awayScore: 2, isHome: false, scoreOrientation: 'venue' };
+        const args = await input([], game);
+        expect(projectHistory(args)).toMatchObject({ ambiguous: 1, patch: {} });
+        args.manifest.recaps = { [key]: 'personal' };
+        expect(projectHistory(args)).toMatchObject({ ambiguous: 0, patch: {} });
+        args.manifest.recaps[key] = 'generated';
+        expect(projectHistory(args).patch).toEqual({ [key]: '2-1' });
+        game.scoreOrientation = 'team-opponent';
+        expect(projectHistory(args).patch).toEqual({ [key]: '1-2' });
+    }
+});
+it('T6: preserves verified marks, live ties, clock and offsets; stale proof cannot rebind', async () => {
+    const { buildVerifiedFinalizedReplayAlignment } = await import('../../scripts/verified-finalized-replay-alignment.mjs');
+    const raw = { ...f.liveEvents[0], gameTime: '2:05', period: 'Q1', videoTimestampCaptureActive: true,
+        streamRelativeTimestampMs: 0, description: 'UNDO ' + secret };
+    const timestamp = Date.parse('2025-02-01T00:00:00+04:30');
+    const args = await input([row('events', 'e1', { ...raw, timestamp }),
+        ...['a', 'b'].map(k => row('liveEvents', k, { ...raw, createdAt: timestamp, gameClockMs: 4 }))]);
+    const { views } = projectHistory(args);
+    expect(views.get('live/a')).toMatchObject({ gameClockMs: 4, streamRelativeTimestampMs: 0, createdAt: timestamp });
+    expect(views.get('replay/live').ids).toEqual(['b', 'a']);
+    const videoId = '0123456789a', durationSec = 100;
+    const alignment = await buildVerifiedFinalizedReplayAlignment({ videoId, durationSec,
+        events: [{ id: 'e1', ...views.get('plays/e1') }],
+        marks: [{ id: 'e1', earliestSec: 1, latestSec: 2, verificationRef: secret }] });
+    const recording = { ...alignment.recording, recordingId: 'recording', sourceRevision: 'b'.repeat(64) };
+    const proof = { ...scope, ...recording, sourceKind: 'finalized', complete: true, alignment };
+    args.manifest.replay = { finalized: { recording, proof } };
+    expect(projectHistory(args).views.get('replay/finalized').alignment).toEqual(alignment);
+    for (const change of [{ recordingId: 'r2' }, { revision: 'c'.repeat(64) }, { sourceRevision: 'd'.repeat(64) }]) {
+        args.manifest.replay.finalized.recording = { ...recording, ...change };
+        expect(projectHistory(args).views.get('replay/finalized').alignment).toBeNull();
+    }
+    args.manifest.replay.finalized.recording = recording;
+    args.rows[1].raw.timestamp++;
+    expect(projectHistory(args).views.get('replay/finalized').alignment).toBeNull();
+});
+
+// Run only inside a disposable, initially empty demo emulator. No database wipe.
+describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', () => {
+    it('T1–11: committed snapshots, masked cleanup, interruptions and access parity', async () => {
+        const host = process.env.FIRESTORE_EMULATOR_HOST;
+        expect(host).toMatch(/^127\.0\.0\.1:\d+$/);
+        const db = new Firestore({ projectId });
+        const doc = path => db.doc(path);
+        const cp = root + '/trackerPolicy/d1-' + runId, manifest = root + '/trackerPolicy/d1-input';
+        const dest = root + '/trackerViews/d1-' + runId, event = root + '/events/e1';
+        const cleanup = { mode: 'cleanup', backupId: 'backup1', fenceId: 'fence1' };
+        const run = (params = {}) => runStandardHistory({ db, ...options, ...params });
+        const shadow = () => run({ mode: 'shadow' });
+        const read = async path => (await doc(path).get()).data();
+        const raw = async (path, body) => {
+            const url = 'http://' + host + '/v1/projects/demo-allplays/databases/(default)/documents/' + path;
+            const res = await fetch(url + (body ? '?currentDocument.exists=false' : ''), {
+                headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+                ...(body ? { method: 'PATCH', body: JSON.stringify({ fields: body }) } : {})
+            });
+            expect(res.ok).toBe(true);
+            return (await res.json()).fields;
+        };
+        const { initializeTestEnvironment, assertFails } = await import('@firebase/rules-unit-testing');
+        const client = await import('firebase/firestore');
+        const env = await initializeTestEnvironment({ projectId });
+        const transaction = db.runTransaction.bind(db);
+        const intercept = fn => vi.spyOn(db, 'runTransaction').mockImplementationOnce((cb, opts) => fn(() => transaction(cb, opts)));
+        const lose = async commit => { await commit(); throw new Error(secret); };
+        try {
+            const other = new Firestore({ projectId, databaseId: 'alternate' });
+            const never = vi.spyOn(other, 'runTransaction');
+            expect((await run({ db: other })).code).toBe(1);
+            expect(never).not.toHaveBeenCalled();
+            await other.terminate();
+            const calls = vi.spyOn(db, 'runTransaction');
+            expect((await run({ mode: 'cleanup' })).code).toBe(1);
+            expect(calls).not.toHaveBeenCalled();
+            expect(await run()).toMatchObject({ code: 0, scanned: 0, copied: 0 });
+            const roles = ['coach', 'assistant', 'parent', 'parent2', 'player', 'helper', 'other', 'new', 'admin',
+                'official', 'unconfirmed', 'visitor'];
+            const clients = roles.map(r => (r === 'visitor' ? env.unauthenticatedContext() :
+                env.authenticatedContext(r, { email_verified: r !== 'unconfirmed' })).firestore());
+            for (const uid of roles) await doc('users/' + uid).create({
+                isAdmin: uid === 'admin', parentTeamIds: uid.startsWith('parent') ? ['t1'] : []
+            });
+            await doc('teams/t1').create({ ownerId: 'coach', teamPermissions: {
+                scorekeeping: { mode: 'selected', memberIds: ['assistant'] },
+                videography: { mode: 'selected', memberIds: ['helper'] }
+            } });
+            await doc('teams/t1/players/p1').create({ userId: 'player' });
+            await doc('teams/t2').create({ ownerId: 'other' });
+            const wide = { integerValue: '9007199254740993' }, integral = { doubleValue: 2 };
+            await raw(root, { type: { stringValue: 'game' }, wide, integral, summary: { stringValue: secret },
+                recap: { stringValue: secret }, isHome: { booleanValue: false }, scoreOrientation: { stringValue: 'venue' },
+                homeScore: { integerValue: '2' }, awayScore: { integerValue: '3' },
+                officiatingAuthorizedUserIds: { arrayValue: { values: [{ stringValue: 'official' }] } } });
+            const before = await raw(root);
+            const legacy = async () => Promise.all(clients.map(c =>
+                client.getDocFromServer(client.doc(c, root)).then(s => s.exists(), e => e.code)));
+            const baseline = await legacy();
+            expect(baseline[0]).toBe(true);
+            expect(baseline.at(-1)).toBe('permission-denied');
+            const precise = new Timestamp(10, 345678000);
+            await doc(event).create({ type: 'clock_start', text: secret, timestamp: precise,
+                createdBy: 'u1', undoData: { nested: [{ empty: [], blank: {}, key: null }] } });
+            const initial = await doc(event).get();
+            const refresh = async (extra = {}) => {
+                const rows = [row('game', 'g1', {}, version(await doc(root).get()))];
+                for (const kind of ['events', 'liveEvents', 'aggregatedStats', 'privatePlayerStats', 'teamStats', 'trackerStaff']) {
+                    for (const d of (await db.collection(root + '/' + kind).get()).docs)
+                        rows.push(row(kind, d.id, d.data(), version(d)));
+                }
+                const proof = evidence(rows, null, { recaps: { summary: 'personal', recap: 'generated' }, ...extra });
+                if ((await doc(manifest).get()).exists) await doc(manifest).set(proof);
+                else await doc(manifest).create(proof);
+            };
+            await refresh();
+            for (let i = 0; i < 31; i++) await doc('teams/t1/games/skip' + i).create(
+                i % 2 ? { trackingEngine: 'diamond-v2' } : { isSharedGame: true });
+            const fault = transform => vi.spyOn(db, 'runTransaction').mockImplementationOnce(cb => transaction(tx => {
+                const get = tx.get.bind(tx);
+                vi.spyOn(tx, 'get').mockImplementationOnce(async ref => transform(await get(ref)));
+                return cb(tx);
+            }));
+            for (const transform of [() => { throw new Error(secret); }, s => ({ docs: [], size: 0 }),
+                s => ({ docs: s.docs.slice(1), size: 32 }), s => ({ docs: s.docs.reverse(), size: 32 })]) {
+                fault(transform);
+                expect((await run()).code).toBe(1);
+            }
+            const effects = [];
+            vi.spyOn(db, 'runTransaction').mockImplementation(cb => transaction(tx => {
+                for (const op of ['set', 'create', 'delete', 'update']) effects.push(vi.spyOn(tx, op));
+                return cb(tx);
+            }));
+            expect(await run()).toMatchObject({ code: 0, scanned: 1, copied: 0, unconfigured: 1,
+                events: 1, prose: 1, undoData: 1, recaps: 2 });
+            expect(effects).toHaveLength(8);
+            for (const op of effects) expect(op).not.toHaveBeenCalled();
+            vi.spyOn(db, 'runTransaction').mockImplementation(transaction);
+            expect(await read(cp)).toBeUndefined();
+            intercept(lose);
+            const error = await shadow();
+            expect(error.code).toBe(1);
+            expect(JSON.stringify(error)).not.toContain(secret);
+            expect((await read(cp)).phase).toBe('copied');
+            intercept(commit => commit()).mockImplementationOnce(cb => lose(() => transaction(cb)));
+            expect((await shadow()).code).toBe(1);
+            expect((await read(cp)).phase).toBe('verified');
+            expect(await shadow()).toMatchObject({ code: 0, copied: 0, drift: 0, verified: 1 });
+            expect(await legacy()).toEqual(baseline);
+            expect(await raw(root)).toEqual(before);
+            const archives = (await db.collection(cp + '/archives').get()).docs;
+            const archive = archives.find(d => d.data().version.path === event);
+            expect(archive.data().source).toEqual(initial.data());
+            expect((await raw(archive.ref.path)).source.mapValue.fields).toEqual(await raw(event));
+            expect(await read(dest + '/plays/e1')).toEqual({ type: 'clock_start', text: 'clock start', timestamp: 10345 });
+            // A read interruption cannot promote, prune or patch any of these records.
+            for (const path of [root, manifest, cp, event, archive.ref.path, dest + '/plays/e1']) {
+                const saved = version(await doc(cp).get());
+                let paused = false;
+                vi.spyOn(db, 'runTransaction').mockImplementationOnce(cb => transaction(tx => {
+                    const get = tx.get.bind(tx);
+                    vi.spyOn(tx, 'get').mockImplementation(async ref => {
+                        const snap = await get(ref);
+                        if (ref.path === path || snap.docs?.some(d => d.ref.path === path)) {
+                            paused = true;
+                            throw new Error(secret);
+                        }
+                        return snap;
+                    });
+                    return cb(tx);
+                }));
+                expect((await shadow()).code).toBe(1);
+                expect(paused).toBe(true);
+                expect(version(await doc(cp).get())).toEqual(saved);
+                expect(await raw(root)).toEqual(before);
+            }
+            const { original, outputs, readback, phase, targets, ...state } = await read(cp);
+            const receipt = cp + '/receipts/fence';
+            expect((await run(cleanup)).code).toBe(1);
+            for (const kind of ['backup', 'restore', 'release', 'authorization', 'fence']) {
+                await doc(cp + '/receipts/' + kind).create({ ...state, kind, phase: 'cleanup', verified: true,
+                    backupId: cleanup.backupId, fenceId: cleanup.fenceId, expires: Math.floor(Date.now() / 1000) + 600 });
+            }
+            const valid = await read(receipt);
+            for (const key of ['projectId', 'databaseId', 'gameId', 'instanceId', 'generation', 'revision', 'phase',
+                'backupId', 'fenceId', 'verified', 'expires']) {
+                await doc(receipt).update({ [key]: key === 'expires' ? 1 : 'other' });
+                expect(await run(cleanup)).toMatchObject({ code: 1, scrubbed: 0 });
+                expect(await raw(root)).toEqual(before);
+                await doc(receipt).set(valid);
+            }
+            for (const path of [cp, archive.ref.path, receipt, manifest, dest + '/plays/e1']) {
+                for (const c of clients) {
+                    const target = client.doc(c, path);
+                    await assertFails(client.getDocFromServer(target));
+                    await assertFails(client.getDocsFromServer(target.parent));
+                    await assertFails(client.setDoc(target, { changed: true }));
+                }
+            }
+            intercept(commit => commit()).mockImplementationOnce(transaction).mockImplementationOnce(cb => lose(() => transaction(cb)));
+            expect((await run(cleanup)).code).toBe(1);
+            expect(await raw(root)).toEqual({ ...before, recap: { stringValue: '3-2' } });
+            expect(await run(cleanup)).toMatchObject({ code: 0, scrubbed: 0, drift: 0 });
+            expect(await read(root + '/trackerView/current')).toBeUndefined();
+            expect(version(await doc(event).get())).toEqual(version(initial));
+
+            const foreign = root + '/trackerViews/other/plays/e1';
+            await doc(foreign).create({ unchanged: true });
+            await doc(root).update({ summary: 'edited' });
+            expect((await run(cleanup)).code).toBe(1);
+            expect((await read(root)).summary).toBe('edited');
+            await doc(event).delete();
+            await refresh();
+            expect((await shadow()).code).toBe(0);
+            expect(await read(dest + '/plays/e1')).toBeUndefined();
+            expect(await read(foreign)).toEqual({ unchanged: true });
+            for (const value of [integral, wide]) {
+                const target = root + '/events/bad';
+                await raw(target, { timestamp: { integerValue: '5' }, type: { stringValue: 'clock_sync' }, other: value });
+                await refresh();
+                const prior = version(await doc(cp).get());
+                expect((await shadow()).code).toBe(1);
+                expect(version(await doc(cp).get())).toEqual(prior);
+                expect((await raw(target)).other).toEqual(value);
+                await doc(target).delete();
+            }
+
+            // Physical instances, not local IDs. A delayed response must
+            // neither certify a changed set nor prune its replacement.
+            const second = 'teams/t2/games/g1';
+            await doc(second).create({ type: 'game' });
+            const secondVersion = version(await doc(second).get());
+            await doc(second + '/trackerPolicy/d1-input').create(evidence([
+                row('game', 'g1', {}, secondVersion)
+            ], null, { teamId: 't2' }));
+            await refresh();
+            expect(await run()).toMatchObject({ code: 0, scanned: 2 });
+            const swapped = 'teams/t2/games/g0';
+            intercept(async commit => {
+                const result = await commit();
+                await doc(second).delete();
+                await doc(swapped).create({ type: 'game' });
+                return result;
+            });
+            expect(await run()).toMatchObject({ code: 1, drift: 1 });
+            await doc(swapped).delete();
+            await doc(second).create({ type: 'game' });
+            expect((await run()).code).toBe(1);
+            await doc(second + '/trackerPolicy/d1-input').update({ sources: [{
+                version: version(await doc(second).get()), membership: 'current', bindings: []
+            }] });
+            expect(await shadow()).toMatchObject({ code: 0, verified: 2 });
+            // The real SDK should retry a transaction conflict without counting
+            // rolled-back work twice.
+            let abort = true;
+            vi.spyOn(db, 'runTransaction').mockImplementationOnce(cb => transaction(async tx => {
+                const result = await cb(tx);
+                if (abort) {
+                    abort = false;
+                    throw Object.assign(new Error(secret), { code: 10 });
+                }
+                return result;
+            }));
+            expect(await shadow()).toMatchObject({ code: 0, retry: 1, copied: 0 });
+            const control = version(await doc(second + '/trackerPolicy/d1-' + runId).get());
+            const config = doc('teams/t1/statTrackerConfigs/cfg');
+            await config.create(f.config);
+            await doc(root).update({ statTrackerConfigId: 'cfg' });
+            const teamStats = doc(root + '/teamStats/team');
+            await teamStats.create({ stats: { pts: 2 } });
+            const staffRef = doc(root + '/trackerStaff/opponents');
+            const approved = { o1: { pts: 2 } };
+            await doc(root).update({ opponentStats: { o1: { points: 4 } } });
+            await staffRef.create({ opponentStats: approved });
+            async function bindMaps(removed = false) {
+                await refresh({ configVersion: version(await config.get()), opponentSource: removed ? 'removed' : 'staff' });
+                const m = await read(manifest);
+                const game = m.sources[0];
+                game.bindings.push(binding(row('game', 'g1', {}, game.version), 'points', 'o1', 'opponent'));
+                if (!removed) {
+                    const staff = m.sources.find(s => s.version.path === staffRef.path);
+                    staff.bindings.push(binding(row('trackerStaff', 'opponents', {}, staff.version), 'pts', 'o1', 'opponent'));
+                }
+                await doc(manifest).set(m);
+            }
+            await bindMaps();
+            expect((await shadow()).code).toBe(0);
+            const map = dest + '/opponents/opponents';
+            expect(await read(map)).toEqual(approved);
+            expect((await read(root)).opponentStats).toEqual({ o1: { points: 4 } });
+            for (const mutate of [
+                () => teamStats.update({ stats: { pts: 3 } }),
+                () => doc(root).update({ homeScore: 3 }),
+                async () => { await config.update({ columns: [] }); await config.set(f.config); },
+                () => staffRef.delete()
+            ]) {
+                intercept(async commit => { const done = await commit(); await mutate(); return done; });
+                expect((await shadow()).code).toBe(1);
+                expect(await read(map)).toEqual(approved);
+                await bindMaps(!(await staffRef.get()).exists);
+                expect((await shadow()).code).toBe(0);
+            }
+            expect(await read(map)).toEqual({});
+            expect(version(await doc(second + '/trackerPolicy/d1-' + runId).get())).toEqual(control);
+            expect(await read(staffRef.path)).toBeUndefined();
+            await resetStandardTrackerData({ db, ...f.scope, expectedEpoch: '', resetEventId: 'reset-1',
+                doc: (_, path, id) => doc(path + '/' + id), collection: (_, path) => db.collection(path),
+                getDocs: ref => ref.get(), runTransaction: (_, cb) => transaction(cb) });
+            expect((await shadow()).code).toBe(1);
+            expect(await read(map)).toEqual({});
+            expect(await read(foreign)).toEqual({ unchanged: true });
+            const { discardProjection, discardMarker } = await import('../../functions/tracking-discard-proof.cjs');
+            const reset = { resetId: 'discard-1', first: 'Q1', uid: 'u1', stamp: precise, serve: null };
+            await doc(root).update(discardProjection(await read(root), reset).fields);
+            await doc(root + '/liveEvents/' + reset.resetId).create(discardMarker(reset));
+            await refresh({ configVersion: version(await config.get()), resetEpoch: 'id:discard-1', opponentSource: 'removed' });
+            expect(await shadow()).toMatchObject({ code: 0, verified: 2 });
+            expect(await read(dest + '/live/discard-1')).toMatchObject({ type: 'reset', createdAt: 10345 });
+            const target = doc(dest + '/live/discard-1'), value = await read(target.path);
+            await target.delete();
+            await target.create(value);
+            await doc(root).update({ summary: 'changed' });
+            await refresh({ configVersion: version(await config.get()), resetEpoch: 'id:discard-1', opponentSource: 'removed' });
+            const replacement = version(await target.get());
+            expect((await shadow()).code).toBe(1);
+            expect(version(await target.get())).toEqual(replacement);
+        } finally {
+            vi.restoreAllMocks();
+            await env.cleanup();
+            await db.terminate();
+        }
+    }, 120000);
+});
