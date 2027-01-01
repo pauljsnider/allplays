@@ -81,6 +81,15 @@
         ]
       },
       {
+        "source": "/js/analytics-frame.html",
+        "headers": [
+          {
+            "key": "Content-Security-Policy",
+            "value": "default-src 'none'; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'self'; script-src 'unsafe-inline' https://www.googletagmanager.com/gtag/js; style-src 'unsafe-inline'; img-src https://www.google-analytics.com/g/collect https://region1.google-analytics.com/g/collect https://analytics.google.com/g/collect https://region1.analytics.google.com/g/collect; connect-src https://www.google-analytics.com/g/collect https://region1.google-analytics.com/g/collect https://analytics.google.com/g/collect https://region1.analytics.google.com/g/collect; upgrade-insecure-requests"
+          }
+        ]
+      },
+      {
         "source": "/widget-scoreboard.html",
         "headers": [
           {

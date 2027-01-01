@@ -111,7 +111,8 @@ async function fixture(context, baseURL, options = {}) {
         assets.push({ path: url.pathname, query: url.search, type: response.headers.get('content-type'), body });
         return route.fulfill({ status: 200, contentType: response.headers.get('content-type') ||
             (url.pathname.endsWith('.js') ? 'application/javascript' : 'application/octet-stream'),
-            headers: Object.fromEntries(configuredHeadersFor(url.pathname)), body });
+            headers: url.pathname === framePath && options.pagesFrame ? {} :
+                Object.fromEntries(configuredHeadersFor(url.pathname)), body });
     });
     return { attempts, vendor, collects, assets, firstParty };
 }

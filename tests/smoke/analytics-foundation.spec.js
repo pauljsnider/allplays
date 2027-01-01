@@ -76,6 +76,36 @@ test('standalone staged frame and controller import have no vendor effects', asy
     expect(traffic.vendor).toEqual([]);
 });
 
+for (const pagesFrame of [false, true]) {
+    test(`analytics frame blocks sampled SDK diagnostics (Pages only=${pagesFrame})`, async ({ page, context, baseURL }) => {
+        // Exercise the checked-in Hosting header and the staged Pages meta independently.
+        const traffic = await fixture(context, baseURL, {
+            product: true, pagesFrame,
+            frameResponse: pagesFrame ? undefined : () => readFile(new URL('../../js/analytics-frame.html', import.meta.url)),
+        });
+        await page.goto(primary + '/about.html');
+        await ready(page);
+        const analytics = page.frame({ url: primary + framePath });
+        const result = await analytics.evaluate(async () => {
+            const vendor = 'https://www.googletagmanager.com';
+            const image = new Promise(resolve => {
+                const pixel = new Image();
+                pixel.onload = pixel.onerror = resolve;
+                pixel.src = vendor + '/td';
+            });
+            // Exercise both diagnostic transports without depending on vendor sampling.
+            await Promise.all([image, fetch(vendor + '/a', {
+                method: 'POST', keepalive: true, mode: 'no-cors', body: 'synthetic'
+            }).catch(() => {})]);
+            return (await fetch('https://www.google-analytics.com/g/collect?en=synthetic',
+                { mode: 'cors' })).status;
+        });
+        expect(result).toBe(204);
+        expect(traffic.vendor).toEqual([sdkUrl]);
+        expect(traffic.collects).toHaveLength(1);
+    });
+}
+
 for (const [origin, path, order] of [
     [primary, '/game.html?utm_source=newsletter&teamId=synthetic', 'direct'],
     ['https://www.allplays.ai', '/beta/track-basketball-mock.html', 'fallback']
