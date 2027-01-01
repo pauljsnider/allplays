@@ -231,6 +231,8 @@ The raw web module and React bundle can use different Firebase SDK copies. The o
 Private web team-detail recovery verifies the current Firebase session and exact team, then reads every roster page before building the model. Recovery reads and hydrated contacts bypass the shared team-detail caches.
 
 The React Standard tracker shows a server aggregate of the game’s typed `stat` event documents. The score-matched local session still owns undo history; the aggregate never restores undo or reconstructs events from score or tally totals. The Standard tracker’s visit log is separate in-memory state: player notes never enter the stat session, approved game drafts or backend, and a load or navigation retires the visit.
+The Classic lineup reader (`standardLineup.ts`) interprets the supplied server-current snapshot; it is not a Firebase source or an authorization boundary. Each read stands alone. The saved lineup supplies On/Bench. Playing time is unknown unless the current attempt history is complete, internally coherent, and ends at the saved partition. A matching tail cannot prove that an invisible legacy write occurred. A coherent history without a recorded Start reports only the recorded suffix.
+
 Legacy Standard, Standard Basketball and multi-sport Live treat finish summaries as partial updates. Omit the field unless the scorer authorizes the draft (an empty string is an explicit clear); never prefill from persisted report text or reuse consumed intent on retry.
 
 Game Day candidate inventory uses a read-only snapshot and returns only ordinary team-local games supported by both the delegated resolver and the scoped Firestore read policy. Inventory is not authority for subsequent actions; check the specific game separately. The Classic page and scoped manager reader keep their date-ordered inventories and check only a missing, explicitly linked ordinary game; Firestore omits documents without the ordered field. A recovered mirror requires fresh results from both shared-game perspectives before it can participate in selection.
@@ -248,6 +250,8 @@ automatic repair and Retry. Only the current attempt can hand off the composer
 draft or make the canonical thread ready for history and sends.
 
 Basketball Live stores explicit Match Report publication separately from the email recap. Replaying a queued finish without a strict publication marker and a string summary omits the summary field from the final write, even for legacy queues.
+
+The inactive scorer-bound Finish store checkpoints an exact local copy before detaching producer-owned drafts, and checkpoints cleanup before retiring it. These local records do not authorize a server write or fence older tabs; do not activate the store without the compatibility and authoritative checks in #6104.
 
 React/Capacitor game wrap-up includes summary and practice focus in its completion patch only when this run successfully generates both. The optional email recap uses only the generated summary from that successful save, not the open screen’s snapshot.
 

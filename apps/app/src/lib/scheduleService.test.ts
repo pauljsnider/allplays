@@ -10399,6 +10399,37 @@ describe('opt-in tracker inventory', () => {
   });
 });
 
+it('matches the Classic complete-snapshot clock on a Hub clock payload', async () => {
+  const { ConfigRevision, readStandardLineup } = await import('./standardLineup');
+  const { Timestamp } = await vi.importActual<typeof import('@legacy/vendor/firebase-firestore.js')>(
+    '@legacy/vendor/firebase-firestore.js'
+  );
+  const now = Date.parse('2026-06-12T04:00:15.000Z');
+  const clock = {
+    liveClockMs: 120000,
+    liveClockRunning: true,
+    liveClockPeriod: 'OT2',
+    liveClockUpdatedAt: Timestamp.fromMillis(now - 15000)
+  };
+  const identity = { uid: 'uid', email: null, emailVerified: false };
+  const doc = (id: string, path: string, data: Record<string, unknown>) => ({ id, path, data, current: true });
+  const empty = { current: true, complete: true, docs: [] };
+  const result = readStandardLineup({
+    now,
+    expected: { identity, teamId: 't', gameId: 'g', configId: 'c', revision: new ConfigRevision({}) },
+    auth: { current: true, identity },
+    team: doc('t', 'teams/t', { ownerId: 'uid' }),
+    game: doc('g', 'teams/t/games/g', { ...clock, date: now, statTrackerConfigId: 'c', liveLineup: { onCourt: [] } }),
+    role: doc('uid', 'users/uid', {}),
+    config: doc('c', 'statTrackerConfigs/c', {}),
+    roster: empty,
+    history: empty,
+    detail: { teamId: 't', id: 'g', type: 'game', isDbGame: true, canUpdateScore: true, complete: true, displayedPlayerIds: [] }
+  }).result;
+  const { persistedClockMs, effectiveClockMs, period, running } = resolveLiveGameClockSnapshot(clock, new Date(now));
+  expect(result).toMatchObject({ status: 'confirmed', clock: { persistedClockMs, effectiveClockMs, period, running } });
+});
+
 describe('tracker display options are not exact evidence', () => {
   const user = { uid: 'u', displayName: '', email: '', roles: [] };
   const event = { teamId: 't', type: 'game' as const, isDbGame: true, isCancelled: false, canUpdateScore: true };
