@@ -60,7 +60,7 @@ function mergeBody(data: Payload) {
   return { query: '?' + mask, body: JSON.stringify({ fields }) };
 }
 
-async function native(s: PacketSession, check: Check, target?: Target, data?: Payload) {
+async function native(s: PacketSession, check: Check, target?: Target, data?: Payload, onDispatch?: Check) {
   const project = firebaseAuth.app?.options?.projectId;
   if (!project) throw Error('Missing project');
   const id = target ? s.uid + '__' + target.childId : s.uid;
@@ -76,6 +76,7 @@ async function native(s: PacketSession, check: Check, target?: Target, data?: Pa
     if (!token) throw Error('Missing packet token');
     const headers = await getPrimaryAppCheckHeaders({ Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, requestUrl);
     check();
+    onDispatch?.();
     const response = await fetch(requestUrl, { method: data ? 'PATCH' : 'GET', body, headers, redirect: 'error', cache: 'no-store' });
     check();
     if (response.redirected || (response.url && response.url !== requestUrl)) throw Error('Invalid packet response');
@@ -90,6 +91,9 @@ async function native(s: PacketSession, check: Check, target?: Target, data?: Pa
   if (!record(doc)) throw Error('Invalid packet response');
   if (!response.ok) {
     const e = doc.error;
+    if (response.status === 403 && record(e) && e.code === 403 && e.status === 'PERMISSION_DENIED') {
+      throw Object.assign(Error('Packet request failed'), { code: 'permission-denied' });
+    }
     // Match the isolated Firestore document error, never a generic endpoint 404.
     if (!data && response.status === 404 && record(e) && e.code === 404 && e.status === 'NOT_FOUND' &&
       e.message === 'Document (' + name + ') not found.' && (e.resourceName === undefined || e.resourceName === name) &&
@@ -144,12 +148,16 @@ function transport(sdk: boolean) {
       const t = scope(s, target);
       return run(s, check => sdk ? db.getParentPracticePacketCompletion(t.teamId, t.sessionId, s.uid, t.childId) : native(s, check, t));
     },
-    async write(s: PacketSession, target: Target, payload: Payload) {
+    async write(s: PacketSession, target: Target, payload: Payload, onDispatch?: Check) {
       const t = scope(s, target);
       if (payload.parentUserId !== s.uid || payload.childId !== t.childId) throw Error('Invalid packet owner');
       const data = { parentUserId: s.uid, childId: t.childId, parentName: payload.parentName || 'Parent', childName: payload.childName || null };
       if (typeof data.parentName !== 'string' || (data.childName !== null && typeof data.childName !== 'string')) throw Error('Invalid packet names');
-      await run(s, check => sdk ? db.upsertPracticePacketCompletion(t.teamId, t.sessionId, data) : native(s, check, t, data));
+      await run(s, check => {
+        if (!sdk) return native(s, check, t, data, onDispatch);
+        onDispatch?.();
+        return db.upsertPracticePacketCompletion(t.teamId, t.sessionId, data);
+      });
     }
   };
 }

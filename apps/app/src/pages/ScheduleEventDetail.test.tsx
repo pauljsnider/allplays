@@ -6179,6 +6179,7 @@ describe('ScheduleEventDetail practice timeline', () => {
       if (!section) fireEvent.click((await screen.findAllByRole('button', { name: 'More, packet ready' }))[0]);
       await screen.findByText('Ball mastery');
       expect(loader).toHaveBeenLastCalledWith(row, [], auth.user!.uid);
+      expect(screen.queryByText('Complete')).toBeNull();
       expect(screen.getByText('Status unavailable')).toBeTruthy();
       expect(screen.queryByText(/Mark complete:|Needs completion|Completed/)).toBeNull();
       detail.mockResolvedValue({ events: [row], children: [] });
@@ -6203,6 +6204,8 @@ describe('ScheduleEventDetail practice timeline', () => {
         if (!section) fireEvent.click((await screen.findAllByRole('button', { name: 'More, packet ready' }))[0]);
         await screen.findByText('Ball mastery');
         expect(loader).toHaveBeenLastCalledWith(row, matching ? [row] : [], auth.user!.uid);
+        if (matching) expect(screen.getByText('0/1')).toBeTruthy();
+        else expect(screen.queryByText('Complete')).toBeNull();
         if (matching) expect(screen.getByText('Mark complete: Avery Smith')).toBeEnabled();
         else expect(screen.queryByText(/Mark complete:|Needs completion|Completed|Status unavailable/)).toBeNull();
       }

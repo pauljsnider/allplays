@@ -54,7 +54,7 @@ const mocks = vi.hoisted(() => {
 });
 
 const packetIO = vi.hoisted(() => ({
-  auth: { currentUser: { uid: 'u' } }, epoch: 0, native: false, get: vi.fn(), put: vi.fn()
+  auth: { currentUser: { uid: 'u' } }, epoch: 0, native: false, get: vi.fn(), put: vi.fn(), token: vi.fn(async () => 'test')
 }));
 vi.mock('@legacy/firebase.js?v=4433200', () => ({
   auth: packetIO.auth, db: {}, doc: (_: unknown, ...parts: string[]) => parts.join('/')
@@ -238,7 +238,7 @@ vi.mock('./authService', () => ({
   assertPacketSession: (s: { uid: string; epoch: number }) => {
     if (s.uid !== packetIO.auth.currentUser.uid || s.epoch !== packetIO.epoch) throw Error('Packet session changed');
   },
-  packetToken: async () => 'test',
+  packetToken: packetIO.token,
   firebaseAuth: { app: { options: { projectId: 'allplays-test' } } },
   getNativeAuthUserId: vi.fn(),
   getNativeAuthIdToken: vi.fn()
@@ -10271,6 +10271,18 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
     expect(other.completions[0].parentUserId).toBe('v');
     await markPacket(other, { ...user, uid: 'v' }, other.children[0]);
     expect(write.mock.calls[3][0]).toBe(path + 'v__a');
+  });
+
+  if (route === 'rest') it('allows a fresh explicit mark after native setup fails before PATCH', async () => {
+    const p = await load();
+    packetIO.token.mockResolvedValueOnce('test').mockRejectedValueOnce(offline);
+    await expect(mark(p)).rejects.toThrow(/packet/i);
+    expect(write).not.toHaveBeenCalled();
+    read.mockClear();
+    expect(await mark(p)).toMatchObject(done);
+    expect(read.mock.calls).toEqual([['users/u']]);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(docs.get(key)).toMatchObject(done);
   });
 
   it('rechecks uncertain merges without replaying or reporting pending absence', async () => {

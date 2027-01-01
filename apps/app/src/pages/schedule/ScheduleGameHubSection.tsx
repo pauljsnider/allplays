@@ -4715,7 +4715,7 @@ function ParentPacketPanel({ standalone, auth, event, childEvents, requested, ch
             <div className="grid grid-cols-3 gap-2">
               <DetailRow label="Drills" value={String(blocks.length)} />
               <DetailRow label="Minutes" value={String(totalMinutes)} />
-              <DetailRow label="Complete" value={`${completionChildIds.size}/${packet.children.length || 1}`} />
+              {packet.children.length > 0 && <DetailRow label="Complete" value={`${completionChildIds.size}/${packet.children.length}`} />}
             </div>
             {event.practiceAttendanceSummary ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">

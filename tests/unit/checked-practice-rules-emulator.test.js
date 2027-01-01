@@ -630,7 +630,7 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
         };
         const summary = () => ai.runPrivateAiTool(user, { name: 'get_practice_packet', args });
         try {
-            const view = render(tree(b));
+            let view = render(tree(b));
             await view.findByText('Status unavailable', {}, { timeout: 8000 });
             expect(view.getByText('a: Completed')).toBeTruthy();
             counts();
@@ -650,6 +650,33 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
             counts();
             expect(binding.writes.splice(0)).toEqual([exact('b')]);
             binding.dispatch = send => send();
+            const review = { name: 'mark_practice_packet_complete', args };
+            for (const caller of ['Schedule', 'AI']) {
+                view.unmount();
+                view = render(tree(b));
+                await view.findByText('Status unavailable');
+                counts();
+                if (caller === 'AI') {
+                    binding.dispatch = async () => { throw Error('Offline'); };
+                    const failed = await ai.runPrivateAiTool(user, review);
+                    expect((await ai.executeConfirmedPrivateAiAction(user, failed.confirmationId)).ok).toBe(false);
+                    expect(binding.writes.splice(0)).toEqual([exact('b')]);
+                    counts(['a','a','b','b','b']);
+                    binding.dispatch = send => send();
+                    const fresh = await ai.runPrivateAiTool(user, review);
+                    expect(fresh.confirmationId).not.toBe(failed.confirmationId);
+                    expect((await ai.executeConfirmedPrivateAiAction(user, fresh.confirmationId)).ok).toBe(true);
+                    counts(['a','a','b','b','b']);
+                } else {
+                    fireEvent.click(view.getByRole('button', { name: 'Mark complete: b' }));
+                    await view.findByText('Packet completed');
+                    counts(['b']);
+                }
+                expect(binding.writes.splice(0)).toEqual([exact('b')]);
+                const saved = await store.doc(exact('b')).get();
+                expect(saved.data()).toMatchObject({ parentUserId: user.uid, childId: 'b', status: 'completed' });
+                await saved.ref.delete();
+            }
             const detail = deferred(), started = deferred();
             binding.detail.mockImplementationOnce(() => { started.resolve(); return detail.promise; });
             const stale = summary();
@@ -658,7 +685,6 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
             detail.resolve({ events });
             expect((await stale).ok).toBe(false);
             expect(binding.paths).toEqual([]);
-            const review = { name: 'mark_practice_packet_complete', args };
             const expired = 'That AI preview expired. Prepare the change again before confirming.';
             for (const order of [[a,b],[b,a]]) {
                 for (const { childId, childName, myRsvp } of order) {

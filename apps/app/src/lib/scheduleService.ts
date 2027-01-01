@@ -10409,14 +10409,22 @@ async function saveScopedMark(s: PacketSession, target: PacketTarget, key: strin
   async function confirm(route?: typeof sdkPackets) {
     const api = await granted(route);
     assertPacketSession(s);
-    const row = await api.read(s, target);
+    let row;
+    try {
+      row = await api.read(s, target);
+    } catch (error) {
+      // A missing first completion can be unreadable. Only a new user action
+      // may proceed to a fresh grant and rules-checked merge in that case.
+      if (!route && (error as { code?: string })?.code === 'permission-denied') return undefined;
+      throw error;
+    }
     assertPacketSession(s);
     if (row === null) return null;
     const status = packetStatus(row);
     uncertainMarks.delete(key);
     return status;
   }
-  // Only a new explicit attempt may send after a confirmed absence.
+  // Reconcile before an explicit retry; never replay in the failure handler.
   if (uncertainMarks.has(key)) {
     const found = await confirm();
     assertPacketSession(s);
@@ -10424,11 +10432,12 @@ async function saveScopedMark(s: PacketSession, target: PacketTarget, key: strin
   }
   const api = await granted();
   assertPacketSession(s);
+  let dispatched = false;
   try {
-    await api.write(s, target, payload);
+    await api.write(s, target, payload, () => { dispatched = true; });
   } catch (error) {
     assertPacketSession(s);
-    if (api === sdkPackets && packetRefused(error)) throw error;
+    if (!dispatched || packetRefused(error)) throw error;
     uncertainMarks.add(key);
     const found = await confirm(api);
     assertPacketSession(s);
