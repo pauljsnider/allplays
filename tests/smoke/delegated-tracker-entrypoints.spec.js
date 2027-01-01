@@ -982,15 +982,20 @@ for (const beta of [false, true]) {
     }
 }
 
-for (const { firstEntry, reload, direct, stay } of [
+for (const { firstEntry, reload, direct, stay, reloads = 0, afterStay } of [
     { firstEntry: true },
     { firstEntry: false },
     { firstEntry: true, reload: true },
     { firstEntry: false, reload: true },
     { firstEntry: true, reload: true, direct: true },
-    { firstEntry: false, reload: true, direct: true, stay: true }
+    { firstEntry: false, reload: true, direct: true, stay: true },
+    { firstEntry: true, direct: true, reloads: 1 },
+    { firstEntry: true, direct: true, reloads: 3 },
+    { firstEntry: false, direct: true, reloads: 1 },
+    { firstEntry: false, direct: true, reloads: 1, afterStay: true }
 ]) {
-    const outcome = direct ? (stay ? 'keeps the draft on Stay' : 'keeps the draft without a prior page')
+    const outcome = reloads ? `keeps the draft after ${reloads} direct reload(s) - ${afterStay ? 'after Stay' : firstEntry ? 'first entry' : 'prior page'}`
+        : direct ? (stay ? 'keeps the draft on Stay' : 'keeps the draft without a prior page')
         : firstEntry ? 'keeps the draft and Forward game' : 'exits to the prior page';
     test(`Basketball Beta second Back ${reload ? 'after idle Back and reload ' : ''}${outcome}`, async ({ page, baseURL }) => {
         await page.route('https://www.googletagmanager.com/**', route => route.abort());
@@ -1004,7 +1009,7 @@ for (const { firstEntry, reload, direct, stay } of [
         const prompts = [];
         page.on('dialog', async dialog => {
             prompts.push(dialog.message());
-            if (stay && dialog.message().includes('Leaving now')) await dialog.dismiss();
+            if ((stay || (afterStay && prompts.length === 1)) && dialog.message().includes('Leaving now')) await dialog.dismiss();
             else await dialog.accept();
         });
         const url = new URL('/track-basketball.html#teamId=team-1&gameId=game-1', baseURL).href;
@@ -1019,7 +1024,17 @@ for (const { firstEntry, reload, direct, stay } of [
         await expect(title).toContainText('vs. Lions');
         if (reload) {
             await page.goBack();
-            await expect.poll(() => page.evaluate(() => history.state?.trackerStart)).toBe(firstEntry);
+            await expect.poll(() => page.evaluate(() => navigation.currentEntry.index === 0)).toBe(firstEntry);
+            await page.reload();
+            await expect(title).toContainText('vs. Lions');
+        }
+        if (afterStay) {
+            await page.locator('#start-stop').click();
+            await expect(page.locator('#clock-mobile')).toHaveText(/:[0-5][1-9]/);
+            await page.goBack();
+            await expect.poll(() => prompts.length).toBe(1);
+        }
+        for (let n = 0; n < reloads; n++) {
             await page.reload();
             await expect(title).toContainText('vs. Lions');
         }
@@ -1036,18 +1051,23 @@ for (const { firstEntry, reload, direct, stay } of [
         await expect(score).toHaveText('1 — 0');
         await expect(page.locator('#clock-mobile')).toHaveText(/:[0-5][1-9]/);
         await page.goBack();
-        if (firstEntry || stay) {
+        if (firstEntry || stay || reloads) {
+            const clock = page.locator('#clock-mobile');
+            await expect(clock).not.toHaveText(await clock.textContent());
             await expect(title).toContainText('vs. Lions');
             await expect(score).toHaveText('1 — 0');
             await page.locator('#undo-mini').click();
             await expect(score).toHaveText('0 — 0');
             if (!direct) {
+                // Back stayed at the first entry. Forward traverses the same-game guard before B.
+                await page.goForward();
+                await expect(title).toContainText("vs. Lions");
                 await page.goForward();
                 await expect(title).toContainText('vs. Bears');
             }
         } else {
             await expect(page.getByRole('heading', { name: 'Prior page' })).toBeVisible();
         }
-        expect(prompts.filter(message => message.includes('Leaving now'))).toHaveLength(firstEntry && !direct ? 2 : 1);
+        expect(prompts.filter(message => message.includes('Leaving now'))).toHaveLength((firstEntry && !direct) || afterStay ? 2 : 1);
     });
 }

@@ -1274,9 +1274,7 @@ function setupNavigationWarning() {
   });
 
   try {
-    // Reload retains the entry marker, but length also counts the guard in Forward history.
-    const trackerStart = history.state?.trackerStart === true || history.length === 1;
-    history.replaceState({ trackingPage: true, trackerStart }, '', window.location.href);
+    history.replaceState({ trackingPage: true }, '', window.location.href);
     history.pushState({ trackingPage: true }, '', window.location.href);
   } catch {
     // ignore
@@ -1290,12 +1288,6 @@ function setupNavigationWarning() {
 
     if (!hasUnsavedActivity()) return followRoute();
     const confirmLeave = confirm('Game in progress. Leaving now will lose unsaved changes. Leave this page?');
-    if (history.state?.trackerStart && owns(visit)) {
-      // Returning to our guard is not another request to leave.
-      allowNavigation = true;
-      history.forward();
-      return;
-    }
     if (!confirmLeave) {
       try {
         history.pushState({ trackingPage: true }, '', visit.url);
@@ -1306,7 +1298,7 @@ function setupNavigationWarning() {
     }
 
     if (!owns(visit)) return followRoute();
-    retire();
+    // Only pagehide or a changed route proves we left this game.
     allowNavigation = true;
     history.back();
   });
