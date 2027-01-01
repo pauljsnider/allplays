@@ -335,3 +335,37 @@ test('revocation refuses a membership owned by another organizer', () => {
     membership: { organizerUserId: 'organizer-2', status: 'active', teamId: 'team-1', playerId: 'player-1' }
   }), /Only the household organizer/);
 });
+
+test('delegated-team cleanup intersects exact stored grants without rewriting other teams', () => {
+  const target = { teamId: 'team', playerId: 'target' };
+  const canonical = { teamId: 'team', playerId: 'survivor', childId: 'shadow' };
+  const alias = { teamId: 'team', childId: 'legacy' };
+  const noKey = { teamId: 'team', playerId: 'never-indexed' };
+  const untouched = [{ teamId: 'other', childId: 'other-child' }, { teamId: 'other', childId: 'target' }];
+  const invalid = [null, { teamId: 'team', playerId: null, childId: 'target' },
+    { teamId: 'team', playerId: '', childId: 'shadow' },
+    ...[' legacy', 'bad:id', 'bad/id', 'a\x01b', 'é'.repeat(751)].map(childId => ({ teamId: 'team', childId }))];
+  const parentOf = [canonical, alias, noKey, ...untouched, ...invalid];
+  const user = {
+    parentOf: [{ ...target }, { teamId: 'team ', playerId: ' target ' },
+      { teamId: 'team', childId: 'target' }, { teamId: 'team', childId: 'target' }, ...parentOf],
+    parentTeamIds: ['other', 'team', 'index-only', 'team', 'other'],
+    parentPlayerKeys: ['team::target', 'other::other-child', 'team::legacy', 'team:: legacy',
+      'team::survivor', 'team::legacy', 'index-only::child', 'team::shadow', 'team::target',
+      'team::stale', ...invalid.slice(3).map(row => 'team::' + row.childId), 'other::other-child'],
+    roles: ['coach', 'parent']
+  };
+  const expected = {
+    parentOf, parentTeamIds: ['other', 'team', 'index-only', 'other'],
+    parentPlayerKeys: ['other::other-child', 'team::legacy', 'team::survivor', 'index-only::child', 'other::other-child'],
+    roles: user.roles
+  };
+  assert.deepEqual(buildRevokedParentAccess(user, target), expected);
+  assert.deepEqual(buildRevokedParentAccess(expected, target), expected);
+  for (const indexes of [{}, { parentTeamIds: [], parentPlayerKeys: [] }]) {
+    const actual = buildRevokedParentAccess({ parentOf: user.parentOf, ...indexes }, target);
+    assert.deepEqual(actual.parentOf, parentOf);
+    assert.deepEqual(actual.parentTeamIds, []);
+    assert.deepEqual(actual.parentPlayerKeys, []);
+  }
+});

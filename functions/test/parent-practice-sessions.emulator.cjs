@@ -546,10 +546,202 @@ async function verifyStoredOrder({ db, teamId, sessions, create, run, first, pro
   }
 }
 
+async function verifyHouseholdRemovals({ t, db, teamId, createDoc, seedProfile, seed, handlers, eventId }) {
+  const { listParentPracticeSessions, revokeHouseholdMemberAccess, removeParentFromPlayer } = handlers;
+  const secondTeam = teamId + '-unrelated';
+  const known = 'canonical', legacy = 'legacy';
+  const context = uid => ({ auth: { uid, token: { email_verified: true, firebase: { sign_in_provider: 'password' } } } });
+  const own = (ref, fields) => createDoc(ref.path, fields);
+  await seed(secondTeam, [['unrelated', { eventId }]]);
+  await createDoc('securityPolicies/verifiedEmail', { mode: 'enforce' });
+  const originalTransaction = db.runTransaction.bind(db);
+
+  for (const isPublic of [false, true]) {
+    for (const reverse of [false, true]) {
+      for (const first of [known, legacy]) {
+        for (const route of ['household', 'roster', ...(!isPublic && first === known ? ['both'] : [])]) {
+          const uid = randomUUID(), organizer = randomUUID(), stranger = randomUUID();
+          const id = teamId + '-' + uid;
+          const knownLink = { teamId: id, playerId: known };
+          const legacyLink = { teamId: id, childId: legacy };
+          const links = reverse ? [legacyLink, knownLink] : [knownLink, legacyLink];
+          const otherLink = { teamId: secondTeam, playerId: 'other' };
+          const otherKey = secondTeam + '::other';
+          const key = playerId => id + '::' + playerId;
+          const grant = { parentOf: [...links, legacyLink, otherLink],
+            parentTeamIds: [id, secondTeam], parentPlayerKeys: [key(known), otherKey, key(legacy)], roles: ['parent'] };
+          const teamRef = await createDoc('teams/' + id, { ownerId: organizer, isPublic });
+          const profile = await seedProfile(uid, grant);
+          const projection = await createDoc('publicUserProfiles/' + uid, { discoveryTeamIds: [id, secondTeam] });
+          const event = { ...makePracticeData(), eventId };
+          await seed(id, [['practice', event], ['older', { ...event, eventId: 'other', date: at(1) }]]);
+          const records = {};
+          for (const playerId of [known, legacy]) {
+            const player = await own(teamRef.collection('players').doc(playerId), { active: true });
+            const contact = await own(player.collection('private').doc('profile'), { parents: [{ userId: uid }, { uid: stranger }] });
+            const membership = await own(db.collection('users/' + organizer + '/familyMemberships').doc(),
+              { organizerUserId: organizer, userId: uid, teamId: id, playerId, status: 'active' });
+            const code = await own(db.collection('accessCodes').doc(), { organizerUserId: organizer, teamId: id,
+              playerId, familyMembershipId: membership.id, type: 'household_invite', status: 'accepted', used: true, usedBy: uid });
+            records[playerId] = { player, contact, membership, code };
+          }
+          const allRefs = [teamRef, profile, projection, ...Object.values(records).flatMap(Object.values)];
+          const state = async () => (await db.getAll(...allRefs)).map(doc => [doc.data(), doc.updateTime]);
+          const run = input => listParentPracticeSessions.run({ teamId: id, ...input }, context(uid));
+          const household = (playerId, caller = organizer) => revokeHouseholdMemberAccess.run(
+            { membershipId: records[playerId].membership.id }, context(caller));
+          const roster = (playerId, caller = organizer) => removeParentFromPlayer.run(
+            { teamId: id, playerId, parentUserId: uid }, context(caller));
+          const next = first === known ? legacy : known;
+          const expectedHit = await run({ eventId });
+          const expectedMiss = await run({ eventId: 'missing' });
+          const list = async () => {
+            const pages = [];
+            let cursor;
+            do {
+              const page = await run({ limit: 1, ...(cursor && { cursor }) });
+              pages.push(page);
+              assert(pages.length < 8);
+              cursor = page.nextCursor;
+            } while (cursor !== null);
+            assert.deepEqual(pages.flatMap(page => page.items.map(item => item.id)), ['practice', 'older']);
+            return pages;
+          };
+          const expectedPages = await list();
+          if (!isPublic && !reverse && first === known && route === 'household') {
+            const target = records[first];
+            const unverified = context(organizer);
+            Object.assign(unverified.auth.token, { email: 'fixture-email-claim', email_verified: false });
+            const beforeUnverified = await state();
+            await assert.rejects(revokeHouseholdMemberAccess.run({ membershipId: target.membership.id }, unverified),
+              { code: 'failed-precondition' });
+            assert.deepEqual(await state(), beforeUnverified);
+
+            const pending = await own(db.collection('users/' + organizer + '/familyMemberships').doc(),
+              { organizerUserId: organizer, teamId: id, playerId: first, status: 'pending' });
+            const pendingGrant = await own(db.collection('accessCodes').doc(), { organizerUserId: organizer,
+              familyMembershipId: pending.id, type: 'household_invite', status: 'pending', used: false });
+            const shellResult = await revokeHouseholdMemberAccess.run({ membershipId: pending.id }, context(organizer));
+            assert.equal(shellResult.revokedUserId, null);
+            assert.equal((await pending.get()).get('status'), 'removed');
+            assert.equal((await pendingGrant.get()).get('status'), 'revoked');
+            assert.deepEqual(await state(), beforeUnverified);
+
+            const grantRef = await own(db.collection('accessCodes').doc(), { type: 'parent_invite',
+              teamId: id, playerId: first, status: 'accepted', used: true, usedBy: uid });
+            const readBack = async refs => (await db.getAll(...refs)).map(doc => [doc.data(), doc.updateTime]);
+            const untouched = [profile, projection, target.player, target.contact, grantRef];
+            const beforeIndependent = await readBack(untouched);
+            const previousAudit = (await db.getAll(target.membership, target.code)).map(doc => doc.data());
+            assert.equal((await household(first)).preservedPlayerAccess, true);
+            assert.equal((await target.membership.get()).get('status'), 'removed');
+            assert.equal((await target.code.get()).get('status'), 'revoked');
+            assert.deepEqual(await readBack(untouched), beforeIndependent);
+            const reset = db.batch();
+            reset.set(target.membership, previousAudit[0]);
+            reset.set(target.code, previousAudit[1]);
+            reset.delete(grantRef);
+            await reset.commit();
+          }
+          const before = await state();
+          await assert.rejects(household(first, stranger), { code: 'not-found' });
+          await assert.rejects(roster(first, stranger), { code: 'permission-denied' });
+          assert.deepEqual(await state(), before);
+
+          const checkRemoval = async (playerId, revocation) => {
+            const { contact, membership, code } = records[playerId];
+            const [p, m, c] = await db.getAll(contact, membership, code);
+            assert.deepEqual(p.get('parents'), [{ uid: stranger }]);
+            assert.equal(m.get('status'), revocation ? 'removed' : 'active');
+            assert.equal(c.get('status'), revocation ? 'revoked' : 'accepted');
+          };
+          const checkGrants = async expectedPlayer => {
+            const updated = (await profile.get()).data();
+            assert.deepEqual(updated.parentTeamIds, expectedPlayer ? [id, secondTeam] : [secondTeam]);
+            assert.deepEqual(updated.parentPlayerKeys, grant.parentPlayerKeys.filter(k => k === otherKey ||
+              (expectedPlayer && k === key(expectedPlayer))));
+            assert.deepEqual(updated.parentOf, grant.parentOf.filter(link => link.teamId === secondTeam ||
+              (expectedPlayer && (link.playerId ?? link.childId) === expectedPlayer)));
+            assert.deepEqual(updated.roles, grant.roles);
+          };
+
+          if (route === 'both') {
+            // Force a terminal callback rejection after real transaction writes are staged.
+            // Neither the projection nor any grant/audit write may reach the emulator.
+            const stop = new Error('fixture aborted before commit');
+            const failed = t.mock.method(db, 'runTransaction', work => originalTransaction(async tx => {
+              await work(tx);
+              throw stop;
+            }));
+            try { await assert.rejects(household(first), stop); }
+            finally { failed.mock.restore(); }
+            assert.deepEqual(await state(), before);
+
+            // Hold the first transaction before commit and start the other real writer.
+            // Alternate which writer starts first for both child orders.
+            const [writeFirst, writeSecond] = reverse ? [roster, household] : [household, roster];
+            const staged = Promise.withResolvers(), release = Promise.withResolvers(), competing = Promise.withResolvers();
+            let begun = 0;
+            const barrier = t.mock.method(db, 'runTransaction', (work, options) => {
+              const rank = ++begun;
+              if (rank === 2) competing.resolve();
+              return originalTransaction(async tx => {
+                const result = await work(tx);
+                if (rank === 1) { staged.resolve(); await release.promise; }
+                return result;
+              }, options);
+            });
+            const a = writeFirst(first);
+            let b;
+            try {
+              await Promise.race([staged.promise, a.then(() => assert.fail('writer committed without staging'))]);
+              b = writeSecond(next);
+              await Promise.race([competing.promise, b.then(() => assert.fail('competing writer did not start'))]);
+            } finally {
+              release.resolve();
+              try { await Promise.allSettled([a, b]); }
+              finally { barrier.mock.restore(); }
+            }
+            await Promise.all([a, b]);
+            await checkRemoval(first, !reverse);
+            await checkRemoval(next, reverse);
+          } else {
+            const write = route === 'household' ? household : roster;
+            await write(first);
+            await checkRemoval(first, route === 'household');
+            await checkGrants(next);
+            assert.deepEqual((await records[next].contact.get()).get('parents'), [{ userId: uid }, { uid: stranger }]);
+            assert.deepEqual((await projection.get()).get('discoveryTeamIds'), [id, secondTeam]);
+            assert.deepEqual(await run({ eventId }), expectedHit);
+            assert.deepEqual(await run({ eventId: 'missing' }), expectedMiss);
+            assert.deepEqual(await list(), expectedPages);
+            await write(first); // old removal can be retried without restoring or losing keys.
+            await checkGrants(next);
+            await write(next);
+            await checkRemoval(next, route === 'household');
+            if (route === 'household') assert.deepEqual((await projection.get()).get('discoveryTeamIds'), [secondTeam]);
+          }
+          const after = await state();
+          for (const unchanged of [teamRef, ...Object.values(records).map(record => record.player)]) {
+            assert.deepEqual(after[allRefs.indexOf(unchanged)], before[allRefs.indexOf(unchanged)]);
+          }
+          await checkGrants(null);
+          for (const input of [{}, { eventId }, { limit: 1, cursor: expectedPages[0].nextCursor }]) {
+            await assert.rejects(run(input), { code: 'permission-denied' });
+          }
+          assert.equal((await listParentPracticeSessions.run({ teamId: secondTeam, eventId },
+            context(uid))).items[0].id, 'unrelated');
+        }
+      }
+    }
+  }
+}
+
 // Last: the real index holds the default Firestore instance from this fixture.
 test('T1–T7/T11: registered callable preserves mixed pages, exact parity and current household access', t =>
   withPracticeFixture(async ({ db, teamId, sessions, seed, seedProfile, create, createDoc }) => {
-    const { listParentPracticeSessions } = require('../index.js');
+    const handlers = require('../index.js');
+    const { listParentPracticeSessions } = handlers;
     const other = teamId + '-other';
     const context = (uid, provider = 'password') =>
       ({ auth: { uid, token: { firebase: { sign_in_provider: provider }, email_verified: false } } });
@@ -768,5 +960,7 @@ test('T1–T7/T11: registered callable preserves mixed pages, exact parity and c
     await profiles[0].set(profile);
     assert.deepEqual(await run(resume), pages[1]);
     assert.deepEqual((await run(exact)).items, [blank('f-undated', { eventId: 'duplicate' })]);
+    await verifyHouseholdRemovals({ t, db, teamId, createDoc, seedProfile, seed, handlers,
+      eventId: exact.eventId });
     await verifyStoredOrder({ db, teamId, sessions, create, run, first, profiles, other, unrelated });
   }));

@@ -168,6 +168,8 @@ Legacy team creation publishes a per-owner, same-origin browser revision after t
 
 The read-only `listParentPracticeSessions` callable checks the original parent profile before session reads and again after projection. An indexed legacy link also needs exact active team and roster evidence read together with its live profile in a read-only snapshot; the final check must prove the same child, even if the link was normalized in the meantime. Its mixed-date pager has phase-specific cursors (an empty page can still advance); exact event lookups use the same parent-safe projection without a date cutoff.
 
+Household revocation only subtracts existing grants for the delegated team: it retains exact indexed keys for surviving canonical or legacy links and leaves other teams' stored grants alone. It cannot recover a key missing before revocation.
+
 Indexed legacy proof applies the same contact decision before reading and before returning:
 
 | Evidence | Source and precedence | Practice proof |

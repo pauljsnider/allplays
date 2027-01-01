@@ -1,7 +1,8 @@
 // Opt-in: use a new isolated factory testcopy (never a shared/long-lived run).
 // TESTCOPY_FEATURES=packets node <factory-qa-dir>/testcopy.mjs start "$PWD" --run practice-households
 // node tests/smoke/parent-practice-households-emulator.mjs <factory-qa-dir> practice-households candidate
-// To replay the baseline, start testcopy with the unchanged callable and pass "baseline".
+// Pass "prevention" for the future-removal regression, or "candidate" for the original #6657 candidate.
+// Pass "baseline" only for the pre-#6657 callable.
 // Stop that run in all cases: node <factory-qa-dir>/testcopy.mjs stop practice-households
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -9,10 +10,12 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect } from '@playwright/test';
+import { expect as playwrightExpect } from '@playwright/test';
+
+const expect = playwrightExpect.configure({ timeout: 15000 });
 
 const [qaDir, id, version] = process.argv.slice(2);
-assert(id && ['baseline', 'candidate'].includes(version), 'Specify the isolated testcopy run and version');
+assert(id && ['baseline', 'candidate', 'prevention'].includes(version), 'Specify the isolated testcopy run and version');
 const qa = file => import(pathToFileURL(resolve(qaDir, file)));
 const { findRun } = await qa('testcopy.mjs');
 const { launch, lockPages, signIn, SIZES } = await qa('browser.mjs');
@@ -38,7 +41,6 @@ const require = createRequire(resolve('functions/package.json'));
 const { initializeApp, deleteApp } = require('firebase-admin/app');
 const { getFirestore, Timestamp } = require('firebase-admin/firestore');
 const { buildUpdatedUserParentGrants } = require('./parent-link-removal-core.cjs');
-const { buildRevokedParentAccess } = require('./household-access-core.cjs');
 const app = initializeApp({ projectId: PROJECT });
 const db = getFirestore(app);
 const accounts = JSON.parse(readFileSync(run.accounts, 'utf8'));
@@ -59,8 +61,8 @@ const authFixture = async role => {
   return (await r.json()).localId;
 };
 
-async function sdk(page, role, playerId, input) {
-  return page.evaluate(async ({ account, playerId, input, first, teamId, eventId, projectId }) => {
+async function sdk(page, role, playerId, input, mutation) {
+  return page.evaluate(async ({ account, playerId, input, first, teamId, eventId, projectId, mutation }) => {
     const [{ initializeApp, deleteApp }, auth, fs, fn] = await Promise.all(
       ['app', 'auth', 'firestore', 'functions'].map(name => import('/js/vendor/firebase-' + name + '.js')));
     const app = initializeApp({ projectId, apiKey: 'local-only', appId: '1:0:web:practice-test' }, crypto.randomUUID());
@@ -71,6 +73,9 @@ async function sdk(page, role, playerId, input) {
     };
     try {
       if (account) await auth.signInWithEmailAndPassword(auth.getAuth(app), account.email, account.password);
+      if (mutation) {
+        return await attempt(async () => (await fn.httpsCallable(fn.getFunctions(app), mutation.name)(mutation.data)).data);
+      }
       const fromServer = async ref => {
         const snap = await fs.getDocFromServer(fs.doc(store, ref));
         if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) throw Error('not a server read');
@@ -78,6 +83,7 @@ async function sdk(page, role, playerId, input) {
       };
       const root = 'teams/' + teamId;
       const player = await attempt(() => fromServer(root + '/players/' + playerId));
+      const privatePlayer = await attempt(() => fromServer(root + '/players/' + playerId + '/private/profile'));
       const exact = await attempt(() => fromServer(root + '/practiceSessions/' + first));
       const list = await attempt(async () => {
         const snap = await fs.getDocsFromServer(fs.collection(store, root + '/practiceSessions'));
@@ -96,12 +102,12 @@ async function sdk(page, role, playerId, input) {
         cursor = page.result?.nextCursor;
         if (pages.length > 12) throw Error('cursor never exhausted');
       } while (cursor);
-      return { player, exact, list, hit, miss, pages };
+      return { player, privatePlayer, exact, list, hit, miss, pages };
     } finally {
       await fs.terminate(store);
       await deleteApp(app);
     }
-  }, { account: role ? accounts[role] : null, playerId, input, first, teamId, eventId, projectId: PROJECT });
+  }, { account: role ? accounts[role] : null, playerId, input, first, teamId, eventId, projectId: PROJECT, mutation });
 }
 
 const safeShape = data => ({
@@ -145,11 +151,98 @@ try {
   const mixed = { ...original, parentOf: [canonical, alias] };
   const mixedForRemoval = { ...original, parentOf: [{ teamId, playerId: siblingId }, alias],
     parentPlayerKeys: [key, teamId + '::' + siblingId] };
-  const rosterSurvivor = { ...original, ...buildUpdatedUserParentGrants(mixedForRemoval, teamId, siblingId) };
-  const householdSurvivor = { ...original, ...buildRevokedParentAccess(mixedForRemoval, { teamId, playerId: siblingId }) };
+  browser = await launch(run);
+  const prevention = version === 'prevention';
+  const rosterSurvivor = prevention
+    ? await removeViaRegisteredExports('roster')
+    : { ...original, ...buildUpdatedUserParentGrants(mixedForRemoval, teamId, siblingId) };
+  // Historical state must not be derived from the repaired writer.
+  const historical = { ...mixedForRemoval, parentOf: [alias], parentPlayerKeys: [] };
+  const householdSurvivor = prevention ? await removeViaRegisteredExports('classic') : historical;
+  if (prevention) await removeViaRegisteredExports('react');
+
+  async function removeViaRegisteredExports(writer) {
+    await profile.set(mixedForRemoval);
+    const siblingContact = team.collection('players').doc(siblingId).collection('private').doc('profile');
+    const organizerRole = writer === 'react' ? 'second-parent' : 'coach';
+    const organizerUserId = accounts[organizerRole].uid;
+    const membership = db.collection('users/' + organizerUserId + '/familyMemberships').doc();
+    const code = db.collection('accessCodes').doc();
+    const grant = { organizerUserId, teamId, playerId: siblingId };
+    if (writer !== 'roster') {
+      await create(membership, { ...grant, status: 'active', userId: uid });
+      await create(code, { ...grant, familyMembershipId: membership.id,
+        status: 'accepted', type: 'household_invite', used: true, usedBy: uid });
+    }
+    if (!(await siblingContact.get()).exists) {
+      await create(siblingContact, { parents: [] });
+    }
+    await siblingContact.update({ parents: [{ userId: uid }, { userId: accounts['second-parent'].uid }] });
+    const context = await browser.newContext({ serviceWorkers: 'block' });
+    const survivorBefore = await contacts.get();
+    try {
+      await lockPages(context);
+      const page = await context.newPage();
+      await page.goto(new URL('/robots.txt', run.site).href);
+      const mutation = writer !== 'roster' ? {
+        name: 'revokeHouseholdMemberAccess', data: { membershipId: membership.id }
+      } : { name: 'removeParentFromPlayer', data: { teamId, playerId: siblingId, parentUserId: uid } };
+      const refused = await sdk(page, 'other-coach', playerId, null, mutation);
+      assert.deepEqual(refused, { code: writer !== 'roster' ? 'functions/not-found' : 'functions/permission-denied' });
+      assert.deepEqual((await profile.get()).get('parentPlayerKeys'), mixedForRemoval.parentPlayerKeys);
+      await signIn(page, run, organizerRole);
+      const writerUrl = origin('web') + '/' + PROJECT + '/us-central1/' + mutation.name;
+      const waitForCommit = () => page.waitForResponse(response =>
+        response.url() === writerUrl && response.request().method() === 'POST' && response.ok());
+      if (writer === 'roster') {
+        await page.goto(new URL('/edit-roster.html?teamId=' + teamId, run.site).href);
+        const button = page.locator('.remove-parent-btn[data-player-id="' + siblingId + '"][data-parent-id="' + uid + '"]');
+        page.once('dialog', dialog => dialog.accept());
+        const commit = waitForCommit();
+        await button.click();
+        await commit;
+        await expect(button).toHaveCount(0);
+      } else if (writer === 'classic') {
+        await page.goto(new URL('/parent-dashboard.html', run.site).href);
+        const button = page.locator('[data-family-plan-remove="' + membership.id + '"]');
+        const commit = waitForCommit();
+        await button.click();
+        await commit;
+        await expect(button).toHaveCount(0);
+      } else {
+        await page.goto(run.app + '#/parent-tools/household');
+        await page.getByRole('button', { name: /^Revoke .+ access to / }).click();
+        // Only this loopback callable is unreachable. Retry from the existing UI
+        // and prove a new authenticated request reaches the actual transaction.
+        const offline = route => route.abort('internetdisconnected');
+        await page.route(writerUrl, offline);
+        await page.getByRole('dialog').getByRole('button', { name: 'Revoke access' }).click();
+        await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+        assert.equal((await membership.get()).get('status'), 'active');
+        assert.deepEqual((await profile.get()).get('parentPlayerKeys'), mixedForRemoval.parentPlayerKeys);
+        await page.unroute(writerUrl, offline);
+        await page.getByRole('button', { name: 'Try again' }).click();
+        const commit = waitForCommit();
+        await page.getByRole('dialog').getByRole('button', { name: 'Revoke access' }).click();
+        await commit;
+        await expect(page.getByText('Household access revoked.', { exact: true })).toBeVisible();
+      }
+      if (writer !== 'roster') {
+        const [member, audit] = await db.getAll(membership, code);
+        assert.equal(member.get('accessStatus'), 'revoked');
+        assert.equal(audit.get('revoked'), true);
+        assert((await db.doc('publicUserProfiles/' + uid).get()).get('discoveryTeamIds').includes(teamId));
+      }
+      assert.deepEqual((await siblingContact.get()).get('parents'), [{ userId: accounts['second-parent'].uid }]);
+      assert.deepEqual((await contacts.get()).data(), survivorBefore.data());
+      return (await profile.get()).data();
+    } finally {
+      await context.close();
+    }
+  }
   const rosterLast = { ...original, ...buildUpdatedUserParentGrants(rosterSurvivor, teamId, playerId) };
   assert.deepEqual(rosterSurvivor.parentPlayerKeys, [key]);
-  assert.deepEqual(householdSurvivor.parentPlayerKeys, []);
+  assert.deepEqual(householdSurvivor.parentPlayerKeys, prevention ? [key] : []);
   assert.deepEqual(rosterLast.parentTeamIds, []);
   const rows = [
     ['canonical', original, true, true, true],
@@ -170,12 +263,12 @@ try {
       parentPlayerKeys: [teamId + '::missing'] }, false],
     ['keyless-alias', { ...mixed, parentOf: [alias], parentPlayerKeys: [] }, false],
     ['roster-removal-survivor', rosterSurvivor, true, false, true],
-    ['household-removal-survivor', householdSurvivor, false],
+    ['household-removal-survivor', householdSurvivor, prevention, ...(prevention ? [false, true] : [])],
+    ...(prevention ? [['historical-household-survivor', historical, false]] : []),
     ['last-link-removed', rosterLast, false],
     ['revoked-contact', { ...mixed, parentOf: [alias] }, false, undefined, undefined, 'revoked']
   ];
   const input = { startDate: new Date(date.toMillis() - 86400000).toISOString(), endDate: date.toDate().toISOString() };
-  browser = await launch(run);
   let reference;
   const summarize = value => value.code ?? value.result;
   for (const publicTeam of [false, true]) {
@@ -192,7 +285,7 @@ try {
         await page.goto(new URL('/favicon.ico', run.site).href).catch(() => {});
         if (new URL(page.url()).origin !== new URL(run.site).origin) await page.goto(run.site);
         const result = await sdk(page, 'parent', playerId, input);
-        const allowed = eligible && (version === 'candidate' || ['canonical', 'absent', 'team-only-absent'].includes(label));
+        const allowed = eligible && (version !== 'baseline' || ['canonical', 'absent', 'team-only-absent'].includes(label));
         if (allowed) {
           const hit = result.hit.result;
           assert(hit, JSON.stringify({ publicTeam, label, error: result.hit.code }));
@@ -201,6 +294,8 @@ try {
             type: 'drill', drillTitle: marker, title: marker, description, duration: 7
           }] });
           assert.equal(hit.items[0].attendance.lateCount, 1);
+          assert.equal(hit.items[0].attendance.presentCount, 1);
+          assert.equal(hit.items[0].attendance.rosterSize, 3);
           assert(!JSON.stringify(hit).includes('Private test note'));
           assert.deepEqual(result.miss.result, { teamId, items: [], limit: 1, nextCursor: null });
           const pages = result.pages.map(({ result, code }) => { assert(!code, code); return result; });
@@ -216,7 +311,10 @@ try {
           }
         }
         if (classic !== undefined) {
-          assert.deepEqual([result.player.result, result.exact.result, result.list.result], [true, true, true]);
+          assert.deepEqual([result.player.result, result.privatePlayer.result, result.exact.result, result.list.result], [true, true, true, true]);
+        }
+        if (label === 'historical-household-survivor') {
+          assert.deepEqual(result.privatePlayer, { code: 'permission-denied' });
         }
         assert.deepEqual(safeShape((await profile.get()).data()), before, 'read-only callable changed profile');
         console.log(JSON.stringify({ label, publicTeam, before, player: summarize(result.player),
@@ -225,13 +323,16 @@ try {
         await ctx.close();
       }
 
-      if (classic === undefined && label !== 'household-removal-survivor') continue;
-      const surfaces = classic === undefined ? [['React', run.app + '#/schedule', publicTeam]] : [
+      if (classic === undefined && !['household-removal-survivor', 'historical-household-survivor'].includes(label)) continue;
+      const surfaces = classic === undefined ? [
+        ['Classic', run.site + 'parent-dashboard.html', false],
+        ['React', run.app + '#/schedule', publicTeam]
+      ] : [
         ['Classic', run.site + 'parent-dashboard.html', classic],
         ['React', run.app + '#/schedule', react]
       ];
       for (const [surface, route, visible] of surfaces) {
-        for (const size of (publicTeam ? ['desktop'] : ['phone'])) {
+        for (const size of (prevention ? ['desktop', 'phone'] : publicTeam ? ['desktop'] : ['phone'])) {
           await profile.set(state);
           const context = await browser.newContext({ viewport: SIZES[size], isMobile: size === 'phone',
             hasTouch: size === 'phone', timezoneId: 'America/Chicago', locale: 'en-US', serviceWorkers: 'block' });
@@ -244,6 +345,9 @@ try {
           try {
             await signIn(page, run, 'parent');
             const afterSignIn = safeShape((await profile.get()).data());
+            const completion = sessionRef(first).collection('packetCompletions').doc(uid + '__' + playerId);
+            const verifyCompletion = prevention && label === 'household-removal-survivor' &&
+              surface === 'React' && !publicTeam && size === 'desktop';
             for (const warm of [false, true]) {
               if (warm) { await page.goto(route); await page.reload(); }
               else await page.goto(route);
@@ -260,6 +364,15 @@ try {
                 await expect(page.getByText(/1 drill.*7 min/i).filter({ visible: true }).first()).toBeVisible();
                 await expect(page.getByText('1/3 present, 1 late', { exact: true }).filter({ visible: true }).first()).toBeVisible();
                 await expect(page.getByText(description, { exact: true }).filter({ visible: true }).first()).toBeVisible();
+                if (verifyCompletion) {
+                  if (!warm) {
+                    assert.equal((await completion.get()).exists, false);
+                    owned.push(completion);
+                    await page.getByRole('button', { name: /Mark complete:/ }).click();
+                  }
+                  await expect(page.getByRole('heading', { name: 'Packet completed' })).toBeVisible();
+                  assert.equal((await completion.get()).get('status'), 'completed');
+                }
               } else if (visible) {
                 await expect(page.getByText('Attendance: 1/1 present', { exact: true }).first()).toBeVisible();
                 await page.getByRole('button', { name: 'Open Packet', exact: true }).filter({ visible: true }).first().click();
