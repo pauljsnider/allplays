@@ -62,6 +62,15 @@ export const exactReportCatalogCases = [
       refused: missing
     };
   }),
+  {
+    name: 'assigned snapshot overrides conflicting embedded ID',
+    rows: [['exact', { ...alpha, id: 'elsewhere', columns: ['PTS'] }]],
+    game: { statTrackerConfigId: 'exact' },
+    playerFields: [['points', 'PTS']],
+    opponentFields: [['points', 'PTS']],
+    teamCells: [['Team losses', '0']],
+    refused: false
+  },
   ...['a-peer', 'z-peer', null].map(peerId => ({
     name: peerId ? 'tied embedded ID ' + peerId : 'only the embedded ID is returned',
     rows: [
@@ -76,6 +85,6 @@ export const exactReportCatalogCases = [
     teamCells: peerId ? [['Lost', '0']] : [
       ['TURNOVERS', '0'], ['QA__TOUCH', '0'], ['QA_TOUCH', '19'], ['QATOUCH', '2']
     ],
-    refused: peerId !== 'z-peer'
+    refused: peerId === null
   }))
 ];
