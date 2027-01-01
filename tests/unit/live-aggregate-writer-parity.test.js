@@ -1,5 +1,7 @@
+import { buildCompletedGamePlayerStatsPayload, buildCompletedGameTeamStatsPayload, resolvePostGameStatFields, resolvePostGameTeamStatFields } from "../../js/post-game-stat-editor.js";
+import { getDefaultStatConfigForSport } from "../../js/stat-config-presets.js";
 import { buildTrackStatsheetApplyPlan } from '../../js/track-statsheet-apply.js';
-import { commitStandardTrackerFinishData } from '../../js/track-finish.js';
+import { buildAggregatedStatsWrites, commitStandardTrackerFinishData } from '../../js/track-finish.js';
 import { it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createLiveStatsReplacementBatch, persistLiveAggregateSnapshot } from '../../js/live-aggregate-persistence.js';
@@ -188,3 +190,34 @@ it('completed team writes distinguish absence, merge counts and preserve metadat
     expect(snapshot().data()).toEqual({ stats: {}, updatedAt: 4, source: 'fixture' });
     expect(f.committed.map(({ path }) => path)).toEqual(Array(4).fill('teams/t/games/g/teamStats/team'));
 });
+
+it('reopens Soccer Standard Finish counts without flattening shots on target', async () => {
+    const resolvedConfig = getDefaultStatConfigForSport('Soccer');
+    const [{ publicData }] = buildAggregatedStatsWrites({ players: [{ id: 'p' }], columns: resolvedConfig.columns,
+        statTrackerConfig: resolvedConfig, playerStatsByPlayerId: { p: { SHOTS_ON_TARGET: 4, GOALS: 2 } } });
+    const statFields = resolvePostGameStatFields({ resolvedConfig, statsMap: { p: publicData.stats } });
+    const payload = buildCompletedGamePlayerStatsPayload({ statFields, savedStats: publicData.stats, values: { ...publicData.stats, goals: 3 } });
+    const f = storeFixture({});
+    f.rows.set(f.publicRef.path, publicData);
+    await dbWriter('setCompletedGamePlayerStats', f)('t', 'g', 'p', { ...payload, statTrackerConfig: resolvedConfig, expectedEpoch: '' });
+    expect(f.snapshot(f.publicRef).data().stats).toEqual({ goals: 3, shots: 0, shots_on_target: 4, assists: 0, saves: 0, fouls: 0 });
+});
+
+for (const peer of [undefined, null, 7]) {
+    it.each(['', '0'])('persists blank or zero (%j) alongside ' + peer, async value => {
+        const f = storeFixture({});
+        const savedStats = { x: 3, ...(peer === undefined ? {} : { x_: peer }), x__: 4 };
+        const values = { ...savedStats, x: value };
+        const resolvedConfig = { columns: ['X', 'X_', 'X__'], statDefinitions: [{ id: 'x_', scope: 'team' }] };
+        const player = buildCompletedGamePlayerStatsPayload({ values, savedStats,
+            statFields: resolvePostGameStatFields({ resolvedConfig, statsMap: { p: savedStats } }) });
+        const team = buildCompletedGameTeamStatsPayload({ values,
+            statFields: resolvePostGameTeamStatFields({ resolvedConfig, teamStats: savedStats }) });
+        await dbWriter('setCompletedGamePlayerStats', f)('t', 'g', 'p', { ...player, expectedEpoch: '' });
+        await dbWriter('setCompletedGameTeamStats', f)('t', 'g', team);
+        const expected = { x: 0, x_: peer ?? 0, x__: 4 };
+        expect(f.snapshot(f.publicRef).data().stats).toEqual({ ...expected, fouls: 0 });
+        expect(f.snapshot(f.teamRef).data().stats).toEqual(expected);
+        expect(f.snapshot(f.privateRef).exists()).toBe(false);
+    });
+}

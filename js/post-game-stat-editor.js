@@ -1,5 +1,5 @@
-import { buildConfiguredStatFields } from './game-report-stats.js?v=18';
-import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=10';
+import { classicStatFields, normalizeStatKey } from './game-report-stats.js?v=19';
+import { normalizeStatTrackerConfig, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=11';
 
 const DEFAULT_POST_GAME_STAT_FIELDS = [
     { fieldName: 'pts', label: 'PTS' },
@@ -8,8 +8,54 @@ const DEFAULT_POST_GAME_STAT_FIELDS = [
     { fieldName: 'fouls', label: 'FOULS' }
 ];
 
-export function normalizeStatKey(key) {
-    return String(key || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+export { normalizeStatKey };
+
+function validKey(key) {
+    return !!key && key === normalizeStatKey(key) && key.length <= 1500 && !/^__.*__$/.test(key);
+}
+
+function validCounts(stats) {
+    return stats && Object.getPrototypeOf(stats) === Object.prototype
+        && Object.entries(stats).every(([key, value]) => validKey(key)
+            && (value === null || (Number.isSafeInteger(value) && value >= 0)));
+}
+
+export function canEditTeamCounts(teamStats, fields) {
+    const keys = new Set(fields.map(field => field.fieldName));
+    return keys.size > 0 && keys.size === fields.length && [...keys].every(validKey)
+        && validCounts(teamStats) && Object.keys(teamStats).every(key => keys.has(key));
+}
+
+// Verify source identity before joining rows, and prove the writer's actual split
+// preserves both sides (including values of fields not offered for correction).
+export function verifiedPlayerSplit({
+    publicRow, privateRow, resolvedConfig, rawDefinitions, statFields, proposed
+}, splitStats = splitPlayerStatsByVisibility) {
+    if (!validCounts(publicRow) || !validCounts(privateRow)) return null;
+    const keys = new Set(statFields.map(field => field.fieldName));
+    if (keys.size !== statFields.length || ![...keys].every(validKey)) return null;
+    const definitions = rawDefinitions.flatMap(definition =>
+        normalizeStatTrackerConfig({ statDefinitions: [definition] }).statDefinitions);
+    const privateIds = new Set();
+    for (const def of definitions) {
+        if (def.visibility !== 'private' || def.scope !== 'player') continue;
+        if (definitions.filter(other => other.id === def.id).length !== 1) return null;
+        if (def.type === 'base') privateIds.add(def.id);
+        else if (keys.has(def.id)) return null;
+    }
+    if (Object.keys(privateRow).some(key => !privateIds.has(key) || Object.hasOwn(publicRow, key))
+        || [...privateIds].some(key => !keys.has(key) || Object.hasOwn(publicRow, key))) return null;
+
+    const stats = proposed ?? { ...publicRow, ...privateRow };
+    if (!validCounts(stats)) return null;
+    const split = splitStats(resolvedConfig || {}, stats);
+    for (const key of new Set([...Object.keys(publicRow), ...Object.keys(privateRow), ...Object.keys(stats), ...keys])) {
+        const target = privateIds.has(key) ? split.privateStats : split.publicStats;
+        if (!proposed && !Object.hasOwn(stats, key)) continue;
+        if (!Object.hasOwn(target, key) || target[key] !== stats[key]
+            || (!keys.has(key) && target[key] !== publicRow[key])) return null;
+    }
+    return split;
 }
 
 export function resolvePostGameStatFields({ resolvedConfig = null, statsMap = {} } = {}) {
@@ -17,12 +63,7 @@ export function resolvePostGameStatFields({ resolvedConfig = null, statsMap = {}
     let fields = [];
 
     if (Array.isArray(resolvedConfig?.columns) && resolvedConfig.columns.length > 0) {
-        fields = buildConfiguredStatFields(resolvedConfig.columns, statsObjects)
-            .map((field) => ({
-                ...field,
-                fieldName: normalizeStatKey(field?.fieldName)
-            }))
-            .filter((field) => field.fieldName);
+        fields = classicStatFields(resolvedConfig.columns, statsObjects);
     }
 
     if (fields.length === 0) {
@@ -78,7 +119,9 @@ export function resolvePostGameTeamStatFields({ resolvedConfig = null, teamStats
         .filter((field) => field.fieldName);
 
     const byKey = new Map();
-    configuredFields.forEach((field) => byKey.set(field.fieldName, field));
+    configuredFields.forEach((field) => {
+        if (!byKey.has(field.fieldName)) byKey.set(field.fieldName, field);
+    });
 
     Object.keys(teamStats || {}).forEach((key) => {
         const fieldName = normalizeStatKey(key);
@@ -117,12 +160,13 @@ export function resolvePostGameEditorDidNotPlay({
 
 export function buildCompletedGamePlayerStatsPayload({
     player = {},
+    savedStats = {},
     statFields = [],
     values = {},
     didNotPlay = false,
     existingTimeMs = 0
 } = {}) {
-    const stats = {};
+    const stats = { ...savedStats };
     statFields.forEach((field) => {
         const key = normalizeStatKey(field?.fieldName);
         if (!key) return;

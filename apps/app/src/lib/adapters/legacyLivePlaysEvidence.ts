@@ -1,8 +1,7 @@
+import { canManageLegacyLivePlays, isLegacyLivePlaysGame } from './livePlaysEligibility';
 import { _getProvider, getApps } from '@legacy/vendor/firebase-app.js';
 import { onAuthStateChanged } from '@legacy/vendor/firebase-auth.js';
 import * as sdk from '@legacy/vendor/firebase-firestore.js';
-import { hasScorekeepingTeamAccess } from '@legacy/team-access.js';
-import { isLegacyTrackingEngine } from '@legacy/tracking-engine.js';
 import { getSportPeriodLabels, resolveLiveSport } from '@legacy/live-sport-config.js';
 import { isVolleyballSport } from '@legacy/live-scorekeeping-volleyball.js';
 import { getLiveStatsEpoch } from '@legacy/live-aggregate-stats.js';
@@ -161,27 +160,6 @@ function equalAuthority(a: Authority, b: Authority) {
   return fields.every((key) => sdk.snapshotEqual(a[key], b[key]));
 }
 
-// The scoring helper also permits delegated roles and normalizes more whitespace
-// than the rules. Both checks are required; only token facts may grant email access.
-function canManage({ uid, email, emailVerified }: Session, user: Data, team: Data, game: Data) {
-  const tokenEmail = emailVerified && email ? email : '';
-  const isAdmin = user.isAdmin === true;
-  if (!hasScorekeepingTeamAccess({ uid, email: tokenEmail, isAdmin }, team, game, null)) return false;
-  if (team.ownerId === uid || isAdmin) return true;
-  if (!tokenEmail) return false;
-  const lower = tokenEmail.toLowerCase();
-  const aliases = ['ownerEmail', 'ownerEmailLower'].map((key) => (own(team, key) ? team[key] : ''));
-  return (
-    ((!own(team, 'ownerId') || team.ownerId === '') &&
-      aliases.some((alias) => alias !== '') &&
-      aliases.every((alias) => typeof alias === 'string' && (!alias || alias.toLowerCase() === lower))) ||
-    (Array.isArray(team.adminEmails) &&
-      [tokenEmail, lower].some((e) =>
-        ['', ' '].some((left) => ['', ' '].some((right) => (team.adminEmails as unknown[]).includes(left + e + right)))
-      ))
-  );
-}
-
 function timestamp(value: unknown): Timestamp | undefined {
   if (!(value instanceof sdk.Timestamp)) return;
   const t = value as Timestamp;
@@ -215,17 +193,6 @@ function epochMs(value: unknown): number | undefined {
   if (typeof ms === 'number' && Number.isFinite(new Date(ms).getTime())) return ms;
 }
 
-const shares = [
-  'sharedGameId',
-  'sharedGamePath',
-  '_sharedGamePath',
-  'sharedScheduleId',
-  'sharedScheduleSourceTeamId',
-  'sharedScheduleOpponentTeamId',
-  'sharedScheduleOpponentGameId'
-];
-const closed = ['cancelled', 'canceled', 'deleted', 'final', 'completed'];
-
 function authorityPaths({ uid, teamId, gameId, configId }: Scope) {
   const team = `teams/${teamId}`;
   return { user: `users/${uid}`, team, game: `${team}/games/${gameId}`, config: `${team}/statTrackerConfigs/${configId}` };
@@ -239,20 +206,8 @@ function validateAuthority(attempt: Attempt, original: Authority, now: number) {
   const team = readDoc(original.team, sdk.doc(db, paths.team), false, { id: teamId, teamId });
   const game = readDoc(original.game, sdk.doc(db, paths.game), false, { id: gameId, gameId, teamId });
   const config = readDoc(original.config, sdk.doc(db, paths.config), false, { id: configId, configId, teamId });
-  requireEvidence(game.statTrackerConfigId === configId && canManage(session, user, team, game));
-  requireEvidence(
-    (!own(game, 'type') || game.type === 'game') &&
-      !/^(ics-|shared_|sharedh_|shared::)|__\d{4}-\d\d-\d\d$/.test(gameId) &&
-      game.isDbGame !== false &&
-      game.sourceType !== 'calendar' &&
-      game.sourceType !== 'practice-session' &&
-      !['isPublicProjection', 'isSharedGame', 'hasReplayShareMarker', 'badgeScoreControl', 'isCancelled', 'deleted', 'isDeleted'].some(
-        (flag) => game[flag] === true
-      ) &&
-      shares.every((key) => game[key] == null || game[key] === '') &&
-      isLegacyTrackingEngine(game.trackingEngine) &&
-      ![game.status, game.liveStatus].some((s) => typeof s === 'string' && closed.includes(s.trim().toLowerCase()))
-  );
+  requireEvidence(game.statTrackerConfigId === configId && canManageLegacyLivePlays(session, user, team, game));
+  requireEvidence(isLegacyLivePlaysGame(game, gameId));
   const start = epochMs(game.date);
   requireEvidence(
     start !== undefined &&
@@ -495,4 +450,20 @@ export function sameLegacyLivePlaysBaseline(first: object | null | undefined, se
   } catch {
     return false;
   }
+}
+
+export function getLivePlaysDisplayContext(baseline: object) {
+  const attempt = baselines.get(baseline);
+  if (!attempt) return null;
+  const { game, team, config } = Object.fromEntries(
+    ['game', 'team', 'config'].map((key) => [key, (attempt.originals[key as keyof Authority] as Snapshot).data() as Data])
+  );
+  const periods = config.periods || game.periods;
+  if (periods != null && (!Array.isArray(periods) || periods.some((row) => {
+    const label = map(row) ? row.label : row;
+    return typeof label !== 'string' || !label.trim();
+  }))) return null;
+  const labels = (getSportPeriodLabels({ game, team, config }) as string[]).slice(0, 5);
+  if (!labels.length || new Set(labels).size !== labels.length) return null;
+  return { labels };
 }

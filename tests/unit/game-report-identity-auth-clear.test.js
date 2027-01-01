@@ -89,7 +89,7 @@ describe('legacy game report identity and auth-change contracts', () => {
 
     it('checks the active UID and generation immediately after the legacy private stat read', () => {
         const readStart = gameSource.indexOf('const privateStatsSnapshot = await getDocs(');
-        const processingStart = gameSource.indexOf('privateStatsSnapshot.forEach', readStart);
+        const processingStart = gameSource.indexOf('privateRows: privateStatsSnapshot', readStart);
         const guardStart = gameSource.indexOf('if (!canEditClassicStats() || !isFreshReportSnapshot(privateStatsSnapshot)) return;', readStart);
         expect(gameSource).toContain('const isActiveReport = () => !reportSignal.aborted && !reportFailed && isCurrentGameLoad(generation, expectedUid);');
 

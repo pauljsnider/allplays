@@ -1,3 +1,5 @@
+import { buildCompletedGamePlayerStatsPayload, verifiedPlayerSplit, resolvePostGameStatFields } from "../../js/post-game-stat-editor.js";
+import { projectVolleyballView } from '../../apps/app/src/lib/adapters/liveVolleyballView';
 import { browserSpecifier } from '../helpers/browser-release.js';
 import { readFileSync } from 'node:fs';
 import {
@@ -312,6 +314,24 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             .rejects.toThrow('Tracking reset changed');
         expect(await read(publicPath)).toMatchObject({ stats: { pts: 12 } });
         expect(await read(privatePath)).toBeUndefined();
+        const resolvedConfig = { ...payload.statTrackerConfig, columns: ['PTS'] };
+        const statFields = resolvePostGameStatFields({ resolvedConfig });
+        for (const retired_count of [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1]) {
+            await testEnv.withSecurityRulesDisabled(async context => {
+                await updateDoc(doc(context.firestore(), publicPath), { 'stats.retired_count': retired_count });
+            });
+            const savedStats = (await read(publicPath)).stats;
+            const edit = buildCompletedGamePlayerStatsPayload({ savedStats, statFields, values: { pts: 13 } });
+            const split = verifiedPlayerSplit({ publicRow: savedStats, privateRow: {}, resolvedConfig,
+                rawDefinitions: config.statDefinitions, statFields, proposed: edit.stats });
+            if (Number.isSafeInteger(retired_count)) {
+                expect(split.publicStats).toEqual({ pts: 13, retired_count, fouls: 0 });
+                await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, ...edit, statTrackerConfig: resolvedConfig });
+            } else {
+                expect(split).toBeNull();
+            }
+            expect((await read(publicPath)).stats).toEqual({ pts: 13, retired_count, fouls: 0 });
+        }
         await testEnv.withSecurityRulesDisabled(async (context) => {
             await updateDoc(doc(context.firestore(), gamePath), { badgeScoreControl: true });
         });
@@ -447,6 +467,68 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             try { await withClassicEmulator(testEnv, {}, run); }
             finally { vi.unstubAllGlobals(); }
         }
+
+        it.each([true, false])('projects saved Classic rallies into Standard venue order (isHome=%s)', async isHome => {
+            const gameId = isHome ? 'classic-venue-home' : 'classic-venue-away';
+            const { db, ref, paths } = await seed(gameId, false);
+            const started = { ...game, isHome, homeScore: 0, awayScore: 0, liveStartedAt: Timestamp.now() };
+            await setDoc(ref, started);
+            const publish = classicBroadcast(db);
+            await webEmulator(scope => scope.withClient(owner, async client => {
+                await withClassicProducer({ db, teamId, gameId, uid, game: started }, async producer => {
+                    for (const outcome of ['home_point', 'away_point', 'home_point']) {
+                        const rally = await producer.prepare('rally', outcome);
+                        await rally.flushScore();
+                        await rally.release(publish);
+                    }
+                });
+
+                const wire = watchClassicGame(client, paths);
+                try {
+                    const saved = await wire.sample();
+                    expect(saved.game.data()).toMatchObject({
+                        homeScore: 2, awayScore: 1, scoreOrientation: 'team-opponent', liveStartedAt: expect.anything()
+                    });
+                    const rallies = saved.page.docs;
+                    expect(rallies).toHaveLength(3);
+                    for (const rally of rallies) expect(rally.data()).not.toHaveProperty('scoreOrientation');
+                    const projected = reader => projectVolleyballView(reader.state().evidence, () => ({ effectiveClockMs: 0 }));
+                    await withReader(client, owner, gameId, async reader => {
+                        await reader.check({ kind: 'evidence', evidence: { complete: true, rows: Array(3).fill(expect.anything()) } });
+                        const managed = isHome ? 'Home' : 'Away';
+                        const opponent = isHome ? 'Away' : 'Home';
+                        expect(projected(reader)).toMatchObject({
+                            home: isHome ? 2 : 1, away: isHome ? 1 : 2, yourTeam: managed, set: 'Set 1', serve: managed,
+                            plays: [...rallies].reverse().map(({ id }, i) => ({
+                                id, label: `${i === 1 ? opponent : managed} point`
+                            }))
+                        });
+
+                        const count = reader.states.length;
+                        await updateDoc(ref, { homeScore: 3 });
+                        await reader.check({ kind: 'evidence', evidence: { game: { homeScore: { value: 3 } } } }, count);
+                        expect(projected(reader)).toBeNull();
+
+                        const beforeReset = reader.states.length;
+                        await resetClassicGame(ref, started, payload => publish(teamId, gameId, payload), {
+                            ...marker, homeScore: 0, awayScore: 0, gameClockMs: 0, period: 'Set 1'
+                        });
+                        await reader.check({ kind: 'evidence', evidence: {
+                            complete: true, game: { liveResetEventId: { value: marker.eventId } },
+                            rows: [...Array(3).fill(expect.anything()), expect.objectContaining({ id: marker.eventId })]
+                        } }, beforeReset);
+                        expect(projected(reader)).toBe('empty');
+
+                        const resetActivity = reader.states.length;
+                        await updateDoc(ref, { opponentStats: { o1: { dig: 1 } }, liveStartedAt: serverTimestamp() });
+                        await reader.check({ kind: 'evidence', evidence: { game: { opponentStatsPresent: true } } }, resetActivity);
+                        expect(projected(reader)).toBe('empty');
+                    });
+                } finally {
+                    wire.dispose();
+                }
+            }));
+        }, 30_000);
 
         it('separates Classic manager admission from exact Firestore access and recovers after a terminal denial', async () => {
             const gameId = 'reader-role-table', gamePath = gamePathFor(gameId);
@@ -775,6 +857,9 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                                 expect(data).toEqual(expectedData);
                                 expect(data.rows.map(row => row.id)).toEqual(ids(watched.page).reverse());
                                 expect(data.rows.every(row => row.origin === 'unproven' && !('description' in row))).toBe(true);
+                                if (data.rows.some(row => row.type.value === 'reset') && exact.game.data().liveHasData === true) {
+                                    expect(projectVolleyballView(reader.state().evidence, () => ({ effectiveClockMs: 0 }))).toBe('empty');
+                                }
                                 return data.rows;
                             }
 

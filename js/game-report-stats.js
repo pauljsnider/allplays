@@ -3,8 +3,8 @@ import {
   getPublicDiamondStatCatalog
 } from './diamond-stat-presentation.js?v=7';
 
-import { resolveLiveStatConfig } from './live-game-state.js?v=99';
-import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=10';
+import { resolveLiveStatConfig } from './live-game-state.js?v=100';
+import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=11';
 
 export function selectClassicReportCatalog(docs, game, team) {
   const rows = docs.map(doc => ({ id: doc.id, data: doc.data() }));
@@ -108,6 +108,20 @@ function resolveDiamondColumns(statsMap, resolvedConfig) {
   };
 }
 
+export function normalizeStatKey(key) {
+  return String(key ?? '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+}
+
+export function classicStatFields(columns, rows) {
+  const recorded = new Set(rows.flatMap(row => Object.keys(row || {}).map(key => key.toLowerCase())));
+  const fields = new Map();
+  for (const { fieldName, label } of buildConfiguredStatFields(columns, rows)) {
+    const key = recorded.has(fieldName) ? fieldName : normalizeStatKey(fieldName);
+    if (key && !fields.has(key)) fields.set(key, { fieldName: key, label });
+  }
+  return [...fields.values()];
+}
+
 export function resolveReportStatColumns({ statsMap = {}, resolvedConfig = null, trackingEngine = '' } = {}) {
   if (trackingEngine === DIAMOND_TRACKING_ENGINE) {
     return resolveDiamondColumns(statsMap, resolvedConfig);
@@ -116,7 +130,7 @@ export function resolveReportStatColumns({ statsMap = {}, resolvedConfig = null,
   const statLabels = {};
 
   if (resolvedConfig?.columns) {
-    buildConfiguredStatFields(resolvedConfig.columns, Object.values(statsMap)).forEach(({ fieldName, label }) => {
+    classicStatFields(resolvedConfig.columns, Object.values(statsMap)).forEach(({ fieldName, label }) => {
       statKeys.push(fieldName);
       statLabels[fieldName] = label;
     });

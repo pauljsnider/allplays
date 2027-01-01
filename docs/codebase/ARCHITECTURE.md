@@ -160,13 +160,15 @@ In website Classic Finals, an assigned tracker is selected by the returned Fires
 
 Only the website Classic Final editors require a separate manager grant for the current report: fresh direct team/profile evidence or a game-scoped delegated response, plus a fresh canonical Final. The broader Match Report read and summary, replay, and upload access do not use that editor gate.
 
-The dormant Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle.
+The Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle. Standard can consume it only in the flag-on synthetic preview, which never enables stats writes; only confirmed pages with a validated rally can establish a live situation. Reset games and confirmed complete pages without rallies show no score, set, serve, clock, or plays.
 
 The unused native fees bridge observes the live Capacitor transport rather than cached plugin proxies. If exact transport identity is lost, new bindings wait for restoration and old listener cleanup; this adapter does not interpret events or decide checkout policy.
 
 Legacy team creation publishes a per-owner, same-origin browser revision after the team write. The app fences Home and My Teams cache requests with that revision; the marker contains no team data and does not grant access.
 
 The read-only `listParentPracticeSessions` callable checks the original parent profile before session reads and again after projection. An indexed legacy link also needs exact active team and roster evidence read together with its live profile in a read-only snapshot; the final check must prove the same child, even if the link was normalized in the meantime. Its mixed-date pager has phase-specific cursors (an empty page can still advance); exact event lookups use the same parent-safe projection without a date cutoff.
+
+Household revocation only subtracts existing grants for the delegated team: it retains exact indexed keys for surviving canonical or legacy links and leaves other teams' stored grants alone. It cannot recover a key missing before revocation.
 
 Indexed legacy proof applies the same contact decision before reading and before returning:
 
@@ -192,10 +194,12 @@ notification handling use exact Firestore versions, not a client-set reset ID al
 
 ## 4) Reused Patterns
 
-Legacy Team and Edit Schedule lists share `js/schedule-map.js` for deciding when to offer directions. Keep its venue heuristic in parity with React’s `scheduleLogic.ts`; it affects link rendering, not which locations can be saved.
+Classic and React schedules share `js/schedule-map.js` for Google Maps eligibility and URL construction. Forecast still requires the original venue or address test. Maps preserves those destinations; for other labels, a possessive stays plain unless followed by a field number marked with `#`. Neither decision restricts what can be saved.
 
 The dormant Schedule read lifetime is local to one attempt: retire it at invalidation and pass the same guard through the Schedule slot and calendar importer. Provider cleanup belongs to the retiring attempt and must not hold up the next one.
+
 Dormant practice readers return physical IDs and separate a complete display list from an exact owned completion query. On the SDK, a same-query server count checks snapshot cardinality without a global write barrier; it cannot substitute for row evidence or imply grant, publication, or write authority.
+
 The React Game hub scopes detail rows to the signed-in user, route game, and explicit shared backing game. During a primary read, only fields confirmed after it began may overlay returned rows; the response still owns membership, permissions, and unrelated data.
 
 Bracket slots are venue-based: resolve completed away games from team-first scores only when explicitly marked as such. Edit Schedule previews without saving; React and installed clients display the persisted slot labels.

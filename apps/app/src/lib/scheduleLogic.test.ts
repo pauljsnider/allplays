@@ -388,12 +388,30 @@ describe('practice titles and locations (#5317)', () => {
     expect(buildScheduleIcs([later])).toContain('SUMMARY:Bears - Practice · Wed\\, Jul 1\\, 7:00 PM');
   });
 
-  it.each(["Dad's", 'Coach Lee', 'Sam’s house', 'Smith, Alex', 'TBD 2', '123', "Hall’s", 'Prairie Star'])(
+  it.each(["Dad's", 'Coach Lee', 'Sam’s house', 'Smith, Alex', 'TBD 2', '123', "Hall’s"])(
     'withholds directions and forecast for ambiguous text: %s', (location) => {
       expect(getScheduleMapHref(location)).toBe('');
       expect(getScheduleForecastHref(location)).toBe('');
     }
   );
+
+  it.each(['Prairie Star', 'Legacy East', 'Oak & Étoile #12 East'])(
+    'offers only Maps for a venue without an address or venue type: %s', (location) => {
+      expect(new URL(getScheduleMapHref(location)).searchParams.get('query')).toBe(location);
+      expect(getScheduleForecastHref(location)).toBe('');
+    }
+  );
+
+  it('preserves exact dated and undated Forecast queries, including legacy coercion', () => {
+    const location = ' 12B École St & Annex #2 ';
+    const date = new Date(2030, 3, 5, 0, 5);
+    const base = 'weather in 12B École St & Annex #2';
+    expect(new URL(getScheduleForecastHref(location)).searchParams.get('q')).toBe(base);
+    expect(new URL(getScheduleForecastHref(location, date)).searchParams.get('q')).toBe(base + " on Friday, April 5, 2030");
+    const legacyLocation = ['Main Gym'] as unknown as string;
+    expect(new URL(getScheduleForecastHref(legacyLocation)).searchParams.get('q')).toBe('weather in Main Gym');
+    expect(getScheduleMapHref(legacyLocation)).toBe('');
+  });
 
   it('never links a bare personal name to a map, but links real venues', () => {
     expect(looksLikeVenueLocation("Dad's")).toBe(false);
