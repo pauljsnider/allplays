@@ -2768,6 +2768,32 @@ describe('updateScheduledGameForApp', () => {
     expect(updateGame).toHaveBeenCalledWith('team-1', 'game-1', expect.objectContaining({ location: 'Aux Gym', statTrackerConfigId: expected }));
   });
 
+  it('patches only game form fields when assigning then clearing on native fallback', async () => {
+    vi.stubGlobal('window', { location: { protocol: 'capacitor:' }, setTimeout, clearTimeout });
+    const request = vi.fn().mockResolvedValue(Response.json({}));
+    vi.stubGlobal('fetch', request);
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('native-token');
+    try {
+      for (const statTrackerConfigId of ['B', '']) {
+        vi.mocked(updateGame).mockRejectedValueOnce(Error('offline'));
+        await updateScheduledGameForApp('team-1', 'game-1', {
+          opponent: 'Tigers', startDate: new Date(2026, 5, 24), isHome: true, location: 'Gym', statTrackerConfigId
+        }, coachUser);
+        const [url, init] = request.mock.calls[request.mock.calls.length - 1];
+        expect(new URL(url).pathname).toMatch(/documents\/teams\/team-1\/games\/game-1$/);
+        expect(init.method).toBe('PATCH');
+        const mask = new URL(url).searchParams.getAll('updateMask.fieldPaths');
+        expect(mask).toContain('statTrackerConfigId');
+        expect(mask).not.toContain('homeScore');
+        expect(JSON.parse(init.body).fields.statTrackerConfigId).toEqual(statTrackerConfigId ? { stringValue: 'B' } : { nullValue: 'NULL_VALUE' });
+        expect(invalidateCachedAppData).toHaveBeenCalledWith('event-details:team-1:game-1');
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps cached schedule data when the game update write fails', async () => {
     const previousWindow = globalThis.window;
     globalThis.window = { location: { protocol: 'https:' }, setTimeout, clearTimeout } as unknown as Window & typeof globalThis;

@@ -5,27 +5,30 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { GameReportSectionContent } from './GameReportSectionContent';
 import { loadGameReportPlays, loadGameReportSections } from '../../lib/gameReportService';
-import { catalogEntries } from '../../../../../tests/fixtures/report-stat-catalog.js';
+import { catalogEntries, exactReportCatalogCases } from '../../../../../tests/fixtures/report-stat-catalog.js';
 import { buildConfiguredStatFields } from '@legacy/game-report-stats.js';
 import { mapGameReportAggregatedStatsRecord } from '../../lib/firestore/mappers';
 import { getTeamScorePair } from '@legacy/season-record.js';
 
 const db = vi.hoisted(() => ({
   getGame: vi.fn(),
-  getTeam: async () => ({}),
-  getPlayers: async () => [],
+  getTeam: vi.fn(async () => ({})),
+  getPlayers: vi.fn().mockResolvedValue([]),
   getConfigs: async () => [],
-  getTeamStatsForGame: async () => ({}),
+  getTeamStatsForGame: vi.fn(async () => ({})),
   getGameEvents: async () => [{ id: 'opening', text: 'Opening play', timestamp: 1000 }]
 }));
 
 vi.mock('@legacy/db.js', () => db);
+const read = vi.hoisted(() => vi.fn());
 vi.mock('@legacy/firebase.js', () => ({
   db: {},
   functions: {},
   httpsCallable: vi.fn(),
-  collection: vi.fn(),
-  getDocs: async () => ({ forEach: () => undefined })
+  collection: (_db: unknown, path: string) => path,
+  query: (path: string, order: string) => ({ path, order }),
+  orderBy: (field: string) => field,
+  getDocs: async (ref: { path?: string }) => read(ref) ?? (ref.path?.endsWith('/statTrackerConfigs') ? { docs: [] } : { forEach: () => undefined })
 }));
 vi.mock('../../lib/diamondScorebookService', () => ({}));
 vi.mock('../../lib/diamondManagerStatsService', () => ({}));
@@ -143,4 +146,55 @@ it.each([
     expect(screen.getByText(`${teamScore}-${opponentScore}`)).toBeTruthy();
     unmount();
   }
+});
+
+async function readFinal(game: object, rows: typeof exactReportCatalogCases[number]['rows'] | null, totals: object | null) {
+  db.getGame.mockResolvedValueOnce({ id: 'game-1', status: 'completed', ...game, opponentStats: { o: { points: 17, reb: 6 } } });
+  db.getPlayers.mockResolvedValueOnce([{ id: 'p', name: 'Synthetic' }]);
+  db.getTeam.mockResolvedValueOnce({ sport: 'Basketball' });
+  if (totals) db.getTeamStatsForGame.mockResolvedValueOnce(totals);
+  else db.getTeamStatsForGame.mockRejectedValueOnce(Error('denied'));
+  read.mockReset().mockImplementation(ref => {
+    if (ref.path) {
+      if (!rows) throw Error('offline');
+      return { docs: catalogEntries(rows, [{ field: ref.order, direction: 'asc' }]).map(([id, data]) => ({ id, data: () => data })) };
+    }
+    return { forEach: (visit: (doc: unknown) => void) => visit({ id: 'p', data: () => ({ playerName: 'Synthetic', stats: { points: 23, reb: 4 } }) }) };
+  });
+  const report = await loadGameReportSections('team-1', 'game-1');
+  expect(read.mock.calls.map(([ref]) => ref).sort()).toEqual([
+    { path: 'teams/team-1/statTrackerConfigs', order: 'name' }, 'teams/team-1/games/game-1/aggregatedStats'
+  ]);
+  expect(JSON.stringify(report)).not.toMatch(/Internal effort|rawDefinitions/);
+  return report;
+}
+
+it.each(exactReportCatalogCases)('renders classic Final cells: $name', async fixture => {
+  const totals = fixture.teamCells.length > 1 ? { turnovers: 0, qa__touch: 0, qa_touch: 19, qatouch: 2 } : { turnovers: 0 };
+  const report = await readFinal(fixture.game, fixture.rows, totals);
+  const view = render(<GameReportSectionContent report={report} activeSection="players" />);
+  for (const [key, label] of fixture.playerFields) {
+    expect(screen.getByText(label).parentElement?.textContent).toContain(String(report.playerRows[0].stats[key] ?? 0));
+  }
+  view.rerender(<GameReportSectionContent report={report} activeSection="media" />);
+  for (const [label, value] of fixture.teamCells) expect(screen.getByText(label).parentElement?.textContent).toContain(value);
+});
+
+it('keeps literal team keys on a failed catalog read, but never invents denied totals', async () => {
+  const report = await readFinal({}, null, { qa__touch: 0, qa_touch: 19, ' qa ': 3, empty: '', absent: null });
+  expect(report.teamStatLabels).toEqual({ qa__touch: 'QA__TOUCH', qa_touch: 'QA_TOUCH', ' qa ': ' QA ' });
+  render(<GameReportSectionContent report={report} activeSection="media" />);
+  expect(screen.getByText('QA').parentElement?.textContent).toContain('3');
+  expect((await readFinal({ statTrackerConfigId: 'missing' }, [], null)).teamStatKeys).toEqual([]);
+});
+
+it.each([undefined, 'target', null, ' target ', 'different'])('uses document identity with embedded id %s', async id => {
+  const target = { name: 'T', columns: [], ...(id === undefined ? {} : { id }),
+    statDefinitions: [{ scope: 'team', visibility: 'public', id: 'turnovers', label: 'Lost' }] };
+  const game = { statTrackerConfigId: ' target ' };
+  const report = await readFinal(game, [['target', target]], { turnovers: 0 });
+  expect(report.statKeys).toEqual(['points', 'reb']);
+  expect(report.teamStatLabels.turnovers).toBe('Lost');
+  const missing = await readFinal(game, [[' target ', target]], { turnovers: 0 });
+  expect(missing.teamStatLabels.turnovers).toBe('TURNOVERS');
 });

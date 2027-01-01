@@ -13,6 +13,8 @@ const firebaseMocks = vi.hoisted(() => ({
     db: {},
     functions: {},
     collection: vi.fn((db, path) => ({ db, path })),
+    query: (ref, order) => ({ ...ref, order }),
+    orderBy: field => field,
     getDocs: vi.fn(),
     httpsCallable: vi.fn()
 }));
@@ -45,10 +47,9 @@ beforeEach(() => {
         null,
         { id: 'p2', name: '  Sam  ', number: ' 9 ', photoUrl: ' https://example.test/sam.png ' }
     ]);
-    dbMocks.getConfigs.mockResolvedValue([]);
     dbMocks.getGameEvents.mockResolvedValue([]);
     dbMocks.getTeamStatsForGame.mockResolvedValue({});
-    firebaseMocks.getDocs.mockResolvedValue(snapshot([
+    firebaseMocks.getDocs.mockImplementation(async ref => ref.path.endsWith('/statTrackerConfigs') ? { docs: [] } : snapshot([
         { id: 'p1', data: { stats: { pts: 3 }, timeMs: 0 } },
         { id: 'p2', data: { stats: {}, timeMs: 0, didNotPlay: true } }
     ]));

@@ -3492,6 +3492,37 @@ describe('ScheduleEventDetail assignments', () => {
     expect(screen.queryByText('Game schedule was updated.')).not.toBeInTheDocument();
   });
 
+  it('hands a changed and cleared tracker from Edit to the open Final report', async () => {
+    let saved: string | null = 'A';
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockImplementation(async () => ({
+      events: [buildEvent({ isTeamAdmin: true, liveStatus: 'completed', status: 'completed', statTrackerConfigId: saved })],
+      children: []
+    }));
+    scheduleServiceMocks.loadScheduleStatTrackerConfigsForApp.mockResolvedValue([{ id: 'B', name: 'Setup B' }]);
+    const save = async (_team: string, _game: string, form: ScheduleGameFormInput) => {
+      saved = form.statTrackerConfigId || null;
+      return { updated: true, eventId: 'game-1' };
+    };
+    scheduleServiceMocks.updateScheduledGameForApp.mockImplementationOnce(save).mockImplementationOnce(save);
+    gameReportServiceMocks.loadGameReportSections.mockImplementation(async () => ({
+      game: { id: 'game-1', status: 'completed' }, team: { id: 'team-1' }, summary: 'Report: ' + saved,
+      plays: [], opponentRows: [], opponentStatKeys: [], teamInsights: [], playerInsightRows: [], highlightClips: [],
+      teamStatKeys: [], teamStats: {}, statKeys: [], statLabels: {}, playerRows: [], hasPlayingTime: false
+    }));
+    renderScheduleEventDetailWithRouteControls();
+    fireEvent.click(await screen.findByRole('button', { name: 'Report sections' }));
+    await screen.findByText('Report: A');
+    fireEvent.click(screen.getByRole('button', { name: 'Edit game' }));
+    await screen.findByRole('option', { name: 'Setup B' });
+    for (const value of ['B', '']) {
+      fireEvent.change(screen.getByLabelText('Tracker config'), { target: { value } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save game' }));
+      await screen.findByText('Report: ' + (value || 'null'));
+      expect(saved).toBe(value || null);
+    }
+    expect(scheduleServiceMocks.updateScheduledGameForApp).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the saved tracker outside the first 100 options and saves it until explicitly cleared', async () => {
     const inventory = Array.from({ length: 101 }, (_, index) => ({
       id: `cfg-${index}`, name: `Setup ${String(index).padStart(3, '0')}`
