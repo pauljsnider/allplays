@@ -47,6 +47,7 @@ function makeHarness(page) {
     const bindings = {
         visit: { ready: true, guard, teamId: 'team-test', gameId: 'game-test', uid: 'fixture' }, owns: scope => scope.guard === guard,
         document, window: { location: { set href(url) { navigate(url); } } }, setTimeout: schedule,
+        arrivalBoot: undefined, markedSnapshotRetry: null, markedPlayable: () => true, runTrackerTransaction: noop,
         alert, console: { log: noop, warn: noop, error: noop },
         currentTeamId: 'team-test', currentGameId: 'game-test',
         currentTeam: { name: teamName, notificationEmail: teamAddress },
@@ -73,7 +74,7 @@ function makeHarness(page) {
             write('teams/' + teamId + '/games/' + gameId, { homeScore: finalHome, awayScore: finalAway, summary, status: 'completed' }),
         runSaveAndCompleteWorkflow: options => runSaveAndCompleteWorkflow({
             ...options, alertFn: alert,
-            executeFinishNavigationPlan: steps => executeFinishNavigationPlan(steps, { navigate, schedule })
+            executeFinishNavigationPlan: (steps, options) => executeFinishNavigationPlan(steps, { ...options, navigate, schedule })
         }),
         commitFinishPlan, isTransientFinalizationFailure,
         queuePendingFinalization: finishPlan => { liveState.pendingFinish = { finishPlan }; },

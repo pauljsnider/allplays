@@ -30,7 +30,7 @@ describe('compact Firestore rules', () => {
         `;
 
         expect(compactFirestoreRules(source)).toBe(
-            'function A(data){return data.isVeryLongHelperName=="isVeryLongHelperName(";}match /teams/{teamId}{allow read:if A(resource.data);}\n'
+            'function A(a){return a.isVeryLongHelperName=="isVeryLongHelperName(";}match /teams/{teamId}{allow read:if A(resource.data);}\n'
         );
     });
 
@@ -66,7 +66,7 @@ describe('compact Firestore rules', () => {
         const source = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
         const compact = compactFirestoreRules(source);
 
-        expect(Buffer.byteLength(compact, 'utf8')).toBeLessThanOrEqual(132 * 1024);
+        expect(Buffer.byteLength(compact, 'utf8')).toBeLessThanOrEqual(124 * 1024);
         expect(compact).toContain('function A(');
         expect(compact).toContain('match /chatConversations/{conversationId}');
         expect(compact).not.toContain('function isTeamOwnerOrAdmin(teamId)');
@@ -108,34 +108,103 @@ it('reserves all source identifiers, even in pruned paths and existing short hel
     const filled = Array.from({ length: 37 }, (_, i) => 'f' + i.toString(36));
     const source = 'match /' + [...letters, ...filled].join('/') + '{allow read:if false;}' +
         'function f11(f12){return f12;}function cold(){return f11(true);}';
-    expect(compactFirestoreRules(source)).toBe('function f13(f12){return f12;}function f14(){return f13(true);}\n');
+    expect(compactFirestoreRules(source)).toBe('function f13(a){return a;}function f14(){return f13(true);}\n');
 });
 
-// Independent comparison: split out quoted text, pair declarations by position,
-// then expand only bare calls and declarations in code chunks.
-const codeChunks = (text) => text.split(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')/s);
-const declarations = (text) => codeChunks(text).filter((_, i) => i % 2 === 0)
-    .flatMap((code) => [...code.matchAll(/\bfunction (\w+)\(/g)].map((match) => match[1]));
-const restore = (text, names) => codeChunks(text).map((chunk, i) => i % 2 === 1 ? chunk :
-    chunk.replace(/(?<![\w.$])([A-Za-z_]\w*)(?=\()/g, (word) => names.get(word) ?? word)).join('');
+// Independent comparison, without the compactor's own scanner: cut both texts into
+// tokens and walk them side by side. Everything must be the same, except names of
+// functions (one for one in the whole file) and of parameters and `let`s (one for
+// one inside their function). Every other name counts too, so a short name that
+// already means something else in that function is found.
+const tokenize = (text) => text.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[\w$]+|\s+|[^\w\s]/gs);
+const isName = (token) => /^[A-Za-z_]/.test(token ?? '');
+
+function differenceInMeaning(original, compact) {
+    const [before, after] = [tokenize(original), tokenize(compact)];
+    if (before.length !== after.length) return 'another number of tokens';
+    const pair = () => ({ there: new Map(), back: new Map() });
+    const same = ({ there, back }, a, b) => {
+        if (!there.has(a) && !back.has(b)) { there.set(a, b); back.set(b, a); }
+        return there.get(a) === b && back.get(b) === a;
+    };
+    const functions = pair();
+    const declared = new Set(before.filter((_, i) => before[i - 2] === 'function'));
+    let local = null;
+    for (let i = 0, depth = 0; i < before.length; i += 1) {
+        const [a, b] = [before[i], after[i]];
+        if (a === 'function' && b === 'function') local = { ...pair(), names: new Set(), open: null };
+        if (isName(a) && isName(b) && before[i - 1] !== '.') {
+            const called = before[i + 1] === '(' && before[i - 1] !== '$' && declared.has(a);
+            if (called) {
+                if (!same(functions, a, b)) return `function ${a} became ${b}`;
+            } else if (!local) {
+                if (a !== b) return `${a} became ${b} outside a function`;
+            } else {
+                if (local.open === null || (before[i - 2] === 'let' && before[i + 1] === '=')) local.names.add(a);
+                if (a !== b && !local.names.has(a)) return `${a} became ${b} and is not local`;
+                if (!same(local, a, b)) return `${a} became ${b}, which mixes two names`;
+            }
+        } else if (a !== b) {
+            return `${a} became ${b}`;
+        }
+        if (a === '{') { depth += 1; if (local && local.open === null) local.open = depth; }
+        if (a === '}') { if (local && local.open === depth) local = null; depth -= 1; }
+    }
+    return null;
+}
 
 const rawRules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
-it.each([
+describe.each([
     ['final', rawRules],
     ['compatibility', buildCertificateDefaultsCompatibilityRules(rawRules)]
-])('recovers exactly the prepared %s source after reversing aliases', (_, source) => {
+])('the %s rules', (_, source) => {
     const prepared = prepareFirestoreRulesForRenaming(source) + '\n';
     const compact = compactFirestoreRules(source);
-    const original = declarations(prepared);
-    const aliases = declarations(compact);
-    expect(aliases).toHaveLength(original.length);
-    const expand = new Map(aliases.map((alias, i) => [alias, original[i]]));
-    expect(expand.size).toBe(new Set(original).size);
-    expect(new Set(expand.values())).toEqual(new Set(original));
-    const sourceIdentifiers = new Set(codeChunks(source.replace(/^\s*\/\/.*$/gm, ''))
-        .filter((_, i) => i % 2 === 0).join(' ').match(/[A-Za-z_]\w*/g));
-    expect([...expand.keys()].filter((alias) => sourceIdentifiers.has(alias))).toEqual([]);
-    expect(restore(compact, expand)).toBe(prepared);
-    expect(restore(compact.replace('service cloud.firestore', 'service cloud.storage'), expand))
-        .not.toBe(prepared);
+
+    it('differ from the source in the names of functions, parameters and lets only', () => {
+        expect(differenceInMeaning(prepared, compact)).toBeNull();
+        expect(Buffer.byteLength(compact)).toBeLessThan(Buffer.byteLength(prepared));
+    });
+
+    it('would be caught with one swapped name, field, role, number or operator', () => {
+        const changed = [
+            compact.replace('service cloud.firestore', 'service cloud.storage'),
+            compact.replace('&&', '||'),
+            compact.replace('request.auth!=null', 'request.auth==null'),
+            compact.replace(/function (\w+)\((\w),(\w)\)/, 'function $1($3,$2)'),
+            compact.replace(/<=\d/, '<=9'),
+            compact.replace(/\.uid\b/, '.sub'),
+            compact.replace('{teamId}', '{t}')
+        ];
+        for (const text of changed) {
+            expect(text).not.toBe(compact);
+            expect(differenceInMeaning(prepared, text)).not.toBeNull();
+        }
+    });
+});
+
+describe('short names for parameters and lets', () => {
+    const compact = (source) => compactFirestoreRules(source).trim();
+
+    it('stay inside their own function', () => {
+        expect(compact(`match /teams/{teamId} {
+            function owns(teamData) { let owner = teamData.ownerId; return owner == request.auth.uid; }
+            function named(teamData) { return teamData.teamData == 'teamData'; }
+            allow read: if owns(resource.data) && named(resource.data);
+        }`)).toBe("match /teams/{teamId}{function A(a){let b=a.ownerId;return b==request.auth.uid;}"
+            + "function B(a){return a.teamData=='teamData';}allow read:if A(resource.data)&&B(resource.data);}");
+    });
+
+    it('never take a name that already means something in the function', () => {
+        expect(compact('match /x/{a}/{b}{function check(value){return value==a||value==b;}allow read:if check(1);}'))
+            .toBe('match /x/{a}/{b}{function A(c){return c==a||c==b;}allow read:if A(1);}');
+    });
+
+    it('leave path segments, types and names read before their let alone', () => {
+        expect(compact('function f(teams){return exists(/x/teams/$(teams));}')).toBe('function A(teams){return exists(/x/teams/$(teams));}');
+        expect(compact('function f(string){return string is string;}')).toBe('function A(string){return string is string;}');
+        expect(compact('match /x/{teamId}{function f(){let copy=teamId;let teamId=copy;return teamId;}allow read:if f();}'))
+            .toContain('{let a=teamId;let teamId=a;return teamId;}');
+        expect(compact('function f(teamId){return exists(/x/$(teamId));}')).toBe('function A(a){return exists(/x/$(a));}');
+    });
 });

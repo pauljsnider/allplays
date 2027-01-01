@@ -1,3 +1,5 @@
+import { dbWriter, storeFixture } from "../fixtures/completed-game-writer.js";
+import { buildCompletedGamePlayerStatsPayload, buildCompletedGameTeamStatsPayload, resolvePostGameStatFields, resolvePostGameTeamStatFields, verifiedPlayerSplit } from "../../js/post-game-stat-editor.js";
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const dbMocks = vi.hoisted(() => ({
@@ -13,6 +15,8 @@ const firebaseMocks = vi.hoisted(() => ({
     db: {},
     functions: {},
     collection: vi.fn((db, path) => ({ db, path })),
+    query: (ref, order) => ({ ...ref, order }),
+    orderBy: field => field,
     getDocs: vi.fn(),
     httpsCallable: vi.fn()
 }));
@@ -56,15 +60,12 @@ beforeEach(() => {
         { id: 'player-3', name: 'Drew', number: '11' },
         { id: 'player-4', name: 'Casey', number: '15' }
     ]);
-    dbMocks.getConfigs.mockResolvedValue([
-        { id: 'cfg-1', baseType: 'basketball', columns: ['PTS', 'REB'] }
-    ]);
     dbMocks.getGameEvents.mockResolvedValue([
         { id: 'play-2', playerId: 'player-2', text: 'Sam grabbed a rebound', period: 'Q2', gameTime: '4:30', timestamp: { seconds: 1779393900 } },
         { id: 'play-1', playerId: 'player-1', statKey: 'pts', value: 2, text: 'Pat scored in transition', period: 'Q1', gameTime: '8:12', timestamp: { seconds: 1779393000 } }
     ]);
     dbMocks.getTeamStatsForGame.mockResolvedValue({ turnovers: 6, assists: 11 });
-    firebaseMocks.getDocs.mockResolvedValue(snapshot([
+    firebaseMocks.getDocs.mockImplementation(async ref => ref.path.endsWith('/statTrackerConfigs') ? { docs: [{ id: 'cfg-1', data: () => ({ name: 'Standard', baseType: 'basketball', columns: ['PTS', 'REB'] }) }] } : snapshot([
         { id: 'player-1', data: { stats: { pts: 12, reb: 5, fouls: 1 }, timeMs: 1200000 } },
         { id: 'player-2', data: { stats: {}, timeMs: 0, didNotPlay: false } },
         { id: 'player-3', data: { stats: {}, timeMs: 0, didNotPlay: true, participationStatus: 'did-not-appear' } }
@@ -138,4 +139,47 @@ describe('React app game report service', () => {
 
         await expect(loadGameReportSections('team-1', 'missing-game')).rejects.toThrow('Game not found');
     });
+});
+
+it.each([true, false])('reads exact classic corrections from persisted writer snapshots (reverse=%s)', async reverse => {
+    const f = storeFixture({});
+    const savePlayer = dbWriter('setCompletedGamePlayerStats', f);
+    const saveTeam = dbWriter('setCompletedGameTeamStats', f);
+    const [touch, hidden] = reverse ? ['qa__touch', 'qa_touch'] : ['qa_touch', 'qa__touch'];
+    const rawDefinitions = [{ id: hidden, visibility: 'private', scope: 'player' }];
+    const resolvedConfig = { baseType: 'basketball', columns: ['PTS', 'Points', touch, '3-Pt'], statDefinitions: rawDefinitions };
+    const stats = { pts: 12, [touch]: 4, retired_count: 17, '3pt': 5, fouls: 0 };
+    const team = { turnovers: 3, team_touch: 8, team__touch: 7, teamtouch: 0 };
+    f.rows.set(f.publicRef.path, { stats: { ...stats } });
+    f.rows.set(f.teamRef.path, { stats: { ...team }, marker: 1 });
+    for (const step of reverse ? [1, 0] : [0, 1]) {
+        const publicRow = f.snapshot(f.publicRef).data().stats;
+        const privateRow = f.snapshot(f.privateRef).data()?.stats ?? {};
+        const statFields = resolvePostGameStatFields({ resolvedConfig, statsMap: { p: publicRow } });
+        const key = step ? touch : 'pts';
+        stats[key] = step ? 6 : 13;
+        const payload = buildCompletedGamePlayerStatsPayload({ statFields, savedStats: publicRow, existingTimeMs: 42,
+            values: { ...publicRow, [key]: stats[key], [hidden]: privateRow[hidden] ?? 77 } });
+        expect(verifiedPlayerSplit({ publicRow, privateRow, statFields, resolvedConfig, rawDefinitions, proposed: payload.stats }))
+            .toEqual({ publicStats: stats, privateStats: { [hidden]: 77 } });
+        await savePlayer('t', 'g', 'p', { ...payload, expectedEpoch: '', statTrackerConfig: resolvedConfig });
+        const teamStats = f.snapshot(f.teamRef).data().stats;
+        const teamKey = step ? 'team_touch' : 'turnovers';
+        team[teamKey] = step ? 10 : 5;
+        await saveTeam('t', 'g', buildCompletedGameTeamStatsPayload({
+            statFields: resolvePostGameTeamStatFields({ teamStats }), values: { ...teamStats, [teamKey]: team[teamKey] }
+        }));
+        expect(f.snapshot(f.publicRef).data().stats).toEqual(stats);
+        expect(f.snapshot(f.privateRef).data().stats).toEqual({ [hidden]: 77 });
+        expect(f.snapshot(f.teamRef).data()).toMatchObject({ stats: team, marker: 1 });
+        firebaseMocks.getDocs.mockImplementation(async ref => ref.path === 'teams/t/statTrackerConfigs'
+            ? { docs: [{ id: 'cfg-1', data: () => ({ name: 'Standard', ...resolvedConfig }) }] }
+            : snapshot([{ id: 'player-1', data: f.snapshot(f.publicRef).data() }]));
+        dbMocks.getTeamStatsForGame.mockResolvedValue(f.snapshot(f.teamRef).data().stats);
+        const report = await loadGameReportSections('t', 'g');
+        expect(report.statKeys).toEqual(['pts', touch, '3pt', 'fouls']);
+        expect(report.visiblePlayerRows[0].stats).toEqual(stats);
+        expect(report.teamStats).toEqual(team);
+        expect(report.teamStatKeys).toEqual(Object.keys(team));
+    }
 });

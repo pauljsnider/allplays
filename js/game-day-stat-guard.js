@@ -1,4 +1,4 @@
-import { buildPlayerStatPolicy, canUsePlayerStatRoute, checkPlayerStatFreshness } from './player-stat-visibility.js?v=1';
+import { buildPlayerStatPolicy, canUsePlayerStatRoute, checkPlayerStatFreshness } from './player-stat-visibility.js?v=3';
 import { getLiveStatsEpoch, liveStatsMatchEpoch, liveStatsMetadata, readLiveStats, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { decodeSharedGameSyntheticId } from './shared-games.js?v=2';
 import { readRecord, queryRows, reserved, segment } from './game-day-requested-game.js?v=1';

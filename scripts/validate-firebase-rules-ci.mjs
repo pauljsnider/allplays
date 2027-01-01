@@ -27,7 +27,7 @@ function assertEquals(actual, expected, label) {
     }
 }
 
-export const FIRESTORE_RULES_DEPLOY_BUDGET_BYTES = 132 * 1024;
+export const FIRESTORE_RULES_DEPLOY_BUDGET_BYTES = 124 * 1024;
 
 export function validateFirestoreRulesDeployBudget(rulesSource, label = 'firestore.rules') {
     const sourceBytes = Buffer.byteLength(rulesSource, 'utf8');

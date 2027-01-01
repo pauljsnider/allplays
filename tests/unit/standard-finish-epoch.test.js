@@ -412,7 +412,7 @@ async function trackerFixture(beta, { existing = true, confirmClear = true, befo
         function setFinishSubmissionActive(active) { finishSubmissionActive = active; setTrackerBusy(active); }
         ${code}
     `)(...Object.values(context));
-    return { ...f, ...handlers, game, standard, basketball, alerts, io, node, draft: context.finishSummaryDraft };
+    return { ...f, ...handlers, guard, game, standard, basketball, alerts, io, node, draft: context.finishSummaryDraft };
 }
 
 describe('tracker clear and same-tab completion', () => {
@@ -445,6 +445,20 @@ describe.each(['standard', 'beta'])('%s tracker operations', mode => {
     const create = options => trackerFixture(beta, options);
     const running = f => beta ? f.basketball.running : f.standard.isRunning;
     const controls = f => f.node(beta ? 'main' : 'standard-tracker');
+
+    it.each([true, false])('rechecks activity after queued play before cold Start (activity=%s)', async activity => {
+        const f = await create({});
+        const log = beta ? f.basketball.log : f.standard.gameLog;
+        const pending = f.guard.intent(['shots'], () => {
+            if (activity) log.push({ text: 'Play' });
+        });
+        const starting = f.start();
+        await pending;
+        await starting;
+        expect(running(f)).toBe(true);
+        expect(Boolean(f.game.liveResetEventId)).toBe(!activity);
+        expect(f.alerts).toEqual([]);
+    });
 
     it.each(['ordinary', 'declined', 'reopened'])('preserves saved totals on %s completion', async scenario => {
         const f = await create({ existing: scenario !== 'ordinary', confirmClear: false });

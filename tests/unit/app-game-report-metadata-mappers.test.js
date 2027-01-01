@@ -13,6 +13,8 @@ const firebaseMocks = vi.hoisted(() => ({
     db: {},
     functions: {},
     collection: vi.fn((db, path) => ({ db, path })),
+    query: (ref, order) => ({ ...ref, order }),
+    orderBy: field => field,
     getDocs: vi.fn(),
     httpsCallable: vi.fn()
 }));
@@ -33,10 +35,9 @@ beforeEach(() => {
     dbMocks.getTeam.mockResolvedValue({});
     dbMocks.getGame.mockResolvedValue({});
     dbMocks.getPlayers.mockResolvedValue([]);
-    dbMocks.getConfigs.mockResolvedValue([]);
     dbMocks.getGameEvents.mockResolvedValue([]);
     dbMocks.getTeamStatsForGame.mockResolvedValue({});
-    firebaseMocks.getDocs.mockResolvedValue(emptySnapshot());
+    firebaseMocks.getDocs.mockImplementation(async ref => ref.path.endsWith('/statTrackerConfigs') ? { docs: [] } : emptySnapshot());
 });
 
 describe('React app game report metadata mapping', () => {

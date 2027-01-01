@@ -1,5 +1,5 @@
 import { buildPlayerStatPolicy, canUsePlayerStatRoute, checkPlayerStatFreshness } from './player-stat-visibility.js?v=1';
-import { normalizeStatTrackerConfig, getPrivatePlayerStatIds, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=5';
+import { normalizeStatTrackerConfig, getPrivatePlayerStatIds, splitPlayerStatsByVisibility } from './stat-leaderboards.js?v=11';
 import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { getTeamScorePair } from './season-record.js';
 import { shouldMirrorSharedGame } from './shared-schedule-sync.js?v=7';
@@ -368,6 +368,10 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
     return {
         load, intent, command, mark, order, insert, events, reset, cancel, fail, allowed,
         drain: () => tail,
+        async settleForCleanup() {
+            await tail;
+            return this.ready && !pending && !refreshFailed;
+        },
         get pending() { return pending; },
         get ready() { return active() && !!baseline && !uncertain; },
         get uncertain() { return uncertain; },

@@ -1085,3 +1085,59 @@ describe('GameReportSections', () => {
     expect(gameReportServiceMocks.loadGameReportSections).toHaveBeenCalledTimes(2);
   });
 });
+
+it('retires old plays and full requests across a trimmed assignment round trip', async () => {
+  const full = gameReportServiceMocks.loadGameReportSections;
+  const event = (statTrackerConfigId: string) => <GameReportSections event={buildEvent({ statTrackerConfigId })} />;
+  let finishB!: (value: unknown) => void;
+  let finishPlays!: (value: unknown) => void;
+  full.mockResolvedValueOnce(buildReport('First A'))
+    .mockReturnValueOnce(new Promise(resolve => { finishB = resolve; }))
+    .mockResolvedValueOnce(buildReport('Fresh A'));
+  gameReportServiceMocks.loadGameReportPlays.mockReturnValueOnce(new Promise(resolve => { finishPlays = resolve; }));
+  const view = render(event('A'));
+  await screen.findByText('First A');
+  view.rerender(event(' A '));
+  expect(full).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Plays' }));
+  fireEvent.focus(window);
+  expect(gameReportServiceMocks.loadGameReportPlays).toHaveBeenCalledTimes(1);
+  view.rerender(event('B'));
+  expect(full).toHaveBeenCalledTimes(2);
+  view.rerender(event('A'));
+  await screen.findByText('Fresh A');
+  await act(async () => {
+    finishB(buildReport('Late B'));
+    finishPlays({ game: { id: 'game-1', status: 'final' }, plays: [] });
+  });
+  expect(screen.getByText('Fresh A')).toBeTruthy();
+  expect(full).toHaveBeenCalledTimes(3);
+});
+
+it('ignores a failed retry after returning to A and blocks live refresh during full replacement', async () => {
+  const full = gameReportServiceMocks.loadGameReportSections;
+  const event = (statTrackerConfigId: string) => <GameReportSections event={buildEvent({ statTrackerConfigId })} />;
+  let failRetry!: (reason: Error) => void;
+  let finish!: (value: unknown) => void;
+  full.mockResolvedValueOnce(buildReport('Original'))
+    .mockRejectedValueOnce(Error('B unavailable'))
+    .mockReturnValueOnce(new Promise((_, reject) => { failRetry = reject; }))
+    .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  const view = render(event('A'));
+  await screen.findByText('Original');
+  view.rerender(event('B'));
+  await screen.findByText('B unavailable');
+  expect(screen.queryByText('Original')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry report' }));
+  view.rerender(event('A'));
+  await act(async () => failRetry(Error('Late failure')));
+  expect(screen.queryByText('Late failure')).toBeNull();
+  expect(screen.getByText('Loading report sections...')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Plays' }));
+  fireEvent.focus(window);
+  expect(gameReportServiceMocks.loadGameReportPlays).not.toHaveBeenCalled();
+  await act(async () => finish(buildReport('Replacement')));
+  fireEvent.click(screen.getByRole('button', { name: 'Summary' }));
+  expect(screen.getByText('Replacement')).toBeTruthy();
+  expect(full).toHaveBeenCalledTimes(4);
+});

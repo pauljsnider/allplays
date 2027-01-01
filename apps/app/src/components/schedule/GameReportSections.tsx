@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Download, RefreshCw } from 'lucide-react';
 import { loadGameReportPlays, loadGameReportSections, type GameReportData } from '../../lib/gameReportService';
 import { exportDiamondGameReportStatsCsv } from '../../lib/diamondStatExport';
@@ -18,7 +18,22 @@ const liveReportStatuses = new Set(['live', 'in_progress', 'in-progress', 'halft
 const terminalReportStatuses = new Set(['final', 'completed', 'complete', 'cancelled', 'canceled', 'deleted']);
 const liveReportPollIntervalMs = 15000;
 
-export function GameReportSections({ event, onRefreshEvent }: { event: ParentScheduleEvent; onRefreshEvent?: () => Promise<void> | void }) {
+type ReportProps = { event: ParentScheduleEvent; onRefreshEvent?: () => Promise<void> | void };
+
+export function GameReportSections(props: ReportProps) {
+  const { event } = props;
+  const diamond = Boolean(String(event.diamondScorebookInstanceId || '').trim()) || isDiamondTrackingEngine(event.trackingEngine);
+  const assignment = diamond ? '' : String(event.statTrackerConfigId ?? '').trim();
+  // Retire the entire request owner before a different assignment can paint, even on A → B → A.
+  return <ReportRequests key={assignment} {...props} assignment={assignment} eventExpectsDiamond={diamond} />;
+}
+
+function ReportRequests({
+  event,
+  onRefreshEvent,
+  assignment,
+  eventExpectsDiamond
+}: ReportProps & { assignment: string; eventExpectsDiamond: boolean }) {
   const [activeReportSection, setActiveReportSection] = useState<GameReportSectionId>('summary');
   const [report, setReport] = useState<GameReportData | null>(null);
   const [loadingReport, setLoadingReport] = useState(true);
@@ -29,11 +44,18 @@ export function GameReportSections({ event, onRefreshEvent }: { event: ParentSch
   const [reportNeedsEventRefresh, setReportNeedsEventRefresh] = useState(false);
   const reportRequestGeneration = useRef(0);
   const livePlaysRequestGeneration = useRef(0);
+  const fullPending = useRef(false);
+  useLayoutEffect(
+    () => () => {
+      reportRequestGeneration.current += 1;
+      livePlaysRequestGeneration.current += 1;
+    },
+    []
+  );
   const requestedStatVisibility = event.isTeamAdmin || event.isTeamStaff || event.canUpdateScore ? 'manager-internal' : 'public';
   const eventDiamondInstanceId = String(event.diamondScorebookInstanceId || '').trim();
-  const eventExpectsDiamond = eventDiamondInstanceId !== '' || isDiamondTrackingEngine(event.trackingEngine);
   const eventReportLoadStatus = normalizeGameReportLoadStatus(event.liveStatus, event.status);
-  const reportScopeKey = `${event.teamId}\u0000${event.id}\u0000${eventExpectsDiamond ? 'diamond' : 'legacy'}\u0000${eventDiamondInstanceId}\u0000${requestedStatVisibility}\u0000${eventReportLoadStatus}`;
+  const reportScopeKey = `${event.teamId}\u0000${event.id}\u0000${eventExpectsDiamond ? 'diamond' : 'legacy'}\u0000${eventDiamondInstanceId}\u0000${requestedStatVisibility}\u0000${eventReportLoadStatus}\u0000${assignment}`;
   const latestReportScope = useRef(reportScopeKey);
   latestReportScope.current = reportScopeKey;
   const displayedReport =
@@ -63,6 +85,8 @@ export function GameReportSections({ event, onRefreshEvent }: { event: ParentSch
 
   const refreshReport = useCallback(
     async (showLoading = true) => {
+      fullPending.current = true;
+      livePlaysRequestGeneration.current += 1;
       const requestGeneration = ++reportRequestGeneration.current;
       const requestScope = reportScopeKey;
       setReportNeedsEventRefresh(false);
@@ -88,14 +112,17 @@ export function GameReportSections({ event, onRefreshEvent }: { event: ParentSch
         if (requestGeneration !== reportRequestGeneration.current || requestScope !== latestReportScope.current) return;
         setReportError(error?.message || 'Unable to load game report.');
       } finally {
-        if (showLoading && requestGeneration === reportRequestGeneration.current && requestScope === latestReportScope.current)
-          setLoadingReport(false);
+        if (requestGeneration === reportRequestGeneration.current && requestScope === latestReportScope.current) {
+          fullPending.current = false;
+          if (showLoading) setLoadingReport(false);
+        }
       }
     },
     [event.id, event.teamId, eventDiamondInstanceId, eventExpectsDiamond, reportScopeKey, requestedStatVisibility]
   );
 
   const refreshLivePlays = useCallback(async () => {
+    if (fullPending.current) return;
     const requestGeneration = ++livePlaysRequestGeneration.current;
     const requestScope = reportScopeKey;
     try {
@@ -224,15 +251,18 @@ export function GameReportSections({ event, onRefreshEvent }: { event: ParentSch
     }
   }, [displayedReport, exportingReport]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isLivePlaysRefreshEnabled) return undefined;
     const intervalId = window.setInterval(() => {
       void refreshLivePlays();
     }, liveReportPollIntervalMs);
-    return () => window.clearInterval(intervalId);
+    return () => {
+      livePlaysRequestGeneration.current += 1;
+      window.clearInterval(intervalId);
+    };
   }, [isLivePlaysRefreshEnabled, refreshLivePlays]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!isLivePlaysRefreshEnabled) return undefined;
     const handleFocus = () => {
       void refreshLivePlays();

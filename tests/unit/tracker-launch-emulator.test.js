@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { expect as browserExpect } from '@playwright/test';
+import { startTrackerEntryBrowser } from '../helpers/tracker-launch-entry.js';
 import { JSDOM } from 'jsdom';
 import * as apps from '../../js/vendor/firebase-app.js';
 import * as authSdk from '../../js/vendor/firebase-auth.js';
@@ -9,7 +11,7 @@ import * as functionsSdk from '../../js/vendor/firebase-functions.js';
 import * as store from '../../js/vendor/firebase-firestore.js';
 import { createBaseballLiveState, parseBaseballPeriodLabel } from '../../js/live-scorekeeping-baseball.js';
 import { resolveTrackLiveClockResume } from '../../js/track-live-state.js';
-import { buildLiveTrackerQueueStorageKey } from '../../js/live-tracker-queue.js';
+import { buildLiveTrackerQueueStorageKey, buildLiveTrackerStateStorageKey, buildLiveTrackerPendingFinishStorageKey } from '../../js/live-tracker-queue.js';
 
 const transport = vi.hoisted(() => ({
     db: null, auth: null, functions: null, calls: [], hook: null, noGameGrant: false,
@@ -24,7 +26,7 @@ const transport = vi.hoisted(() => ({
 
 // Replace SDK bootstrap only. Both wrappers use the real legacy/app callable adapters.
 vi.mock('../../js/firebase.js?v=4433200', async () => {
-    const sdk = await vi.importActual('../../js/vendor/firebase-firestore.js');
+    const sdk = await import('../../js/vendor/firebase-firestore.js');
     const authSdk = await vi.importActual('../../js/vendor/firebase-auth.js');
     return {
         ...sdk, ...authSdk,
@@ -45,6 +47,13 @@ vi.mock('../../js/vendor/firebase-firestore.js', async importOriginal => {
     const sdk = await importOriginal();
     return {
         ...sdk,
+        runTransaction: (db, callback, options) => sdk.runTransaction(db, tx => callback({
+            get: ref => transport.dispatch('transactionGet', ref, () => tx.get(ref)),
+            update: (...args) => tx.update(...args),
+            set: (...args) => tx.set(...args),
+            delete: (...args) => tx.delete(...args)
+        }), options),
+        getDoc: ref => transport.dispatch('doc', ref, () => sdk.getDoc(ref)),
         getDocFromServer: ref => transport.dispatch('game', ref, () => sdk.getDocFromServer(ref)),
         getDocsFromServer: ref => transport.dispatch('query', ref, () => sdk.getDocsFromServer(ref)),
         getCountFromServer: ref => transport.dispatch('count', ref, () => sdk.getCountFromServer(ref)),
@@ -183,6 +192,425 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
     const control = () => ({
         status: 'verified', ...currentGame, recommended: 'simple', modes: ['simple', 'full']
     });
+
+    it('boots the marked web document using server evidence, without starting play', async () => {
+        const game = 'live-entry + &';
+        const gamePath = team + '/games/' + game;
+        const configPath = cfg + 'live-entry';
+        await create(gamePath, { ...raw(), statTrackerConfigId: 'live-entry', sport: 'Soccer', isHome: false,
+            opponentTeamId: peerId, opponentTeamName: 'Checked opponent', periods: [{ label: ' Tip ' }, 'Next'] });
+        await create(configPath, { name: 'Fixture Basketball', baseType: 'Basketball', columns: ['Court-Score', 'REB'],
+            scoringColumn: 'court-SCORE', periods: [] });
+        for (let i = 0; i < 6; i++) await create(team + '/players/entry-' + i, {
+            name: 'Fixture player ' + i, ...(i === 5 ? { num: 1 } : { number: i === 0 ? 0 : i + 1 })
+        });
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        const address = browser.origin + '/live-tracker.html#' + new URLSearchParams({ teamId, gameId: game, fromHub: '1' });
+        const credentials = role => ({ email: email(role), password });
+        const before = (await db.doc(gamePath).get()).data();
+        const adjacentBefore = (await db.doc(team + '/games/' + adjacent).get()).data();
+        const generated = ['events', 'liveEvents', 'aggregatedStats', 'privatePlayerStats'];
+        try {
+            for (const width of [390, 1280]) {
+                const { page, close } = await browser.open({ width, credentials: credentials('owner'), init: () => {
+                    window.SpeechRecognition = class {
+                        start() {
+                            window.fixtureSpeech = { recognition: this, result: this.onresult, end: this.onend, error: this.onerror };
+                        }
+                        stop() { window.fixtureSpeech.stopped = true; }
+                    };
+                } });
+                try {
+                    page.on('dialog', dialog => dialog.dismiss());
+                    page.on('console', message => { if (message.type() === 'warning' && /^Failed to sync player stats/.test(message.text())) console.warn(message.text()); });
+                    await page.goto(address);
+                    const workspace = page.locator('#tracker-workspace');
+                    await browserExpect(workspace).toBeVisible({ timeout: 35000 });
+                    await browserExpect(page.locator('#game-subtitle')).toBeFocused();
+                    await browserExpect(page.locator('#game-subtitle')).toContainText('Checked opponent');
+                    await browserExpect(page.locator('#score-line')).toHaveText('0 — 0');
+                    await browserExpect(page.locator('#period-chip')).toHaveText('Tip · 00:00');
+                    await browserExpect(page.getByText('Add starters to begin', { exact: false }).first()).toBeVisible();
+                    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+                    expect((await db.doc(gamePath).get()).data()).toEqual(before);
+                    for (const name of generated) expect((await db.collection(gamePath + '/' + name).get()).size).toBe(0);
+                    if (width === 1280) {
+                        const mismatches = await page.evaluate(`(async () => {
+                            const tracker = performance.getEntriesByType('resource').find(entry =>
+                                new URL(entry.name).pathname === '/js/live-tracker.js');
+                            const { resolveMarkedSetup } = await import(tracker.name);
+                            const { splitPlayerStatsByVisibility } = await import('/js/stat-leaderboards.js');
+                            const variants = ['A', 'z', 'ı', 'İ', 'ß', 'ẞ', 'ﬃ', 'ς', 'Σ', 'ſ', 'Å', 'K', '-', ' '];
+                            const keyFor = (config, input) => {
+                                const split = splitPlayerStatsByVisibility(config, { [input]: 2 });
+                                return Object.keys({ ...split.publicStats, ...split.privateStats })[0];
+                            };
+                            const mismatches = [];
+                            for (const prefix of ['a', 'in', 'point', 'court']) for (const a of variants) for (const b of variants) {
+                                const column = prefix + a + b + 'z';
+                                for (const second of ['REB', column.toUpperCase()]) {
+                                    const config = { id: 'config', baseType: 'Basketball', columns: [column, second], scoringColumn: column };
+                                    const source = column.toLowerCase();
+                                    const button = column.toUpperCase().toLowerCase();
+                                    const otherKeys = [second.toLowerCase(), second.toUpperCase().toLowerCase()];
+                                    const key = keyFor(config, source);
+                                    const scores = value => value.toUpperCase() === column.toUpperCase();
+                                    const valid = Boolean(key) && source === button && key === keyFor(config, button)
+                                        && scores(button) && !scores(second) && !scores(otherKeys[1])
+                                        && !otherKeys.some(other => keyFor(config, other) === key);
+                                    const accepted = Boolean(resolveMarkedSetup({ game: { statTrackerConfigId: 'config' }, configs: [config] }));
+                                    if (valid !== accepted) mismatches.push({ column, second, valid, accepted });
+                                }
+                            }
+                            return mismatches;
+                        })()`);
+                        expect(mismatches).toEqual([]);
+                        const reservedMismatches = await page.evaluate(`(async () => {
+                            const moduleUrl = path => performance.getEntriesByType('resource').find(entry =>
+                                new URL(entry.name).pathname === path).name;
+                            const { resolveMarkedSetup } = await import(moduleUrl('/js/live-tracker.js'));
+                            const { db, doc, writeBatch } = await import(moduleUrl('/js/firebase.js'));
+                            const { splitPlayerStatsByVisibility } = await import('/js/stat-leaderboards.js');
+                            const ref = doc(db, 'fixtures/parse-only');
+                            const mismatches = [];
+                            for (const prefix of ['__', '_-', 'x__', '']) for (const suffix of ['__', '_-', 'x__', '']) {
+                                for (const join of ['', '-', ' ', '.', '/']) for (const core of ['reb', 'count', 'pts', 'made', 'total']) {
+                                    const field = (prefix + join + core + join + suffix).trim();
+                                    for (const scoring of [true, false]) for (const privateStat of [true, false]) {
+                                        const columns = scoring ? [field, 'AST'] : ['Court-Score', field];
+                                        const config = { id: 'config', baseType: 'Basketball', columns, scoringColumn: columns[0],
+                                            statDefinitions: columns.map(label => ({ label, id: label,
+                                                visibility: privateStat && label === field ? 'private' : 'public' })) };
+                                        const { publicStats, privateStats } = splitPlayerStatsByVisibility(config,
+                                            Object.fromEntries([...columns, 'fouls'].map(label => [label.toLowerCase(), 0])));
+                                        let acceptedBySdk = true;
+                                        try {
+                                            // set() synchronously parses both maps with the shipping SDK; never commit.
+                                            const batch = writeBatch(db);
+                                            batch.set(ref, { stats: publicStats });
+                                            batch.set(ref, { stats: privateStats });
+                                        } catch (error) {
+                                            if (error.code !== 'invalid-argument') throw error;
+                                            acceptedBySdk = false;
+                                        }
+                                        const accepted = Boolean(resolveMarkedSetup({ game: { statTrackerConfigId: 'config' }, configs: [config] }));
+                                        if (accepted !== acceptedBySdk) mismatches.push({ field, scoring, privateStat });
+                                    }
+                                }
+                            }
+                            return mismatches;
+                        })()`);
+                        expect(reservedMismatches).toEqual([]);
+                        await page.getByRole('button', { name: /auto.fill/i }).click();
+                        const scores = page.locator('#live-players button[data-stat="court-score"][data-delta="2"]');
+                        await browserExpect(scores).toHaveCount(5);
+                        expect(await scores.evaluateAll(nodes => nodes.map(node => node.dataset.player)))
+                            .toEqual(Array.from({ length: 5 }, (_, i) => 'entry-' + i));
+                        await page.locator('#opponents-tab').click();
+                        await browserExpect(page.locator('[data-opp-stat][data-stat="court-score"][data-delta="2"]')).toHaveCount(3);
+                        await page.locator('#live-tab').click();
+                        for (const button of await scores.all()) await browserExpect(button).toBeDisabled();
+                        await page.getByRole('button', { name: 'Start', exact: true }).click();
+                        await browserExpect(scores.first()).toBeEnabled();
+                        await scores.first().click();
+                        await browserExpect(page.locator('#score-line')).toHaveText('2 — 0');
+                        await expect.poll(async () => (await db.doc(gamePath).get()).data().awayScore, { timeout: 15000 }).toBe(2);
+                        await expect.poll(async () => (await db.doc(gamePath + '/aggregatedStats/entry-0').get()).data()?.stats.courtscore, { timeout: 15000 }).toBe(2);
+                        const scoredEvents = async () => (await db.collection(gamePath + '/liveEvents').get()).docs
+                            .map(doc => doc.data()).filter(row => row.statKey === 'court-score');
+                        await expect.poll(scoredEvents, { timeout: 15000 }).toHaveLength(1);
+                        expect((await db.doc(gamePath).get()).data().statTrackerConfigId).toBe('live-entry');
+                        expect((await db.doc(team + '/games/' + adjacent).get()).data()).toEqual(adjacentBefore);
+
+                        const voice = page.locator('#voice-note-btn');
+                        await voice.click();
+                        await page.evaluate(() => {
+                            window.fixtureSpeech.result({ results: [[{ transcript: 'Current voice note' }]] });
+                            window.fixtureSpeech.end();
+                        });
+                        await browserExpect(voice).toHaveText('Start voice note');
+                        const notes = async () => (await db.collection(gamePath + '/liveEvents').get()).docs
+                            .map(row => row.data()).filter(row => row.type === 'note').map(row => row.note);
+                        await expect.poll(notes).toEqual(['Current voice note']);
+                        await voice.click();
+                        await page.evaluate(() => { location.hash = '#retired'; });
+                        await browserExpect(page.getByRole('alert')).toHaveText('Could not verify this game.');
+                        const detached = await page.evaluate(() => {
+                            const speech = window.fixtureSpeech;
+                            speech.result({ results: [[{ transcript: 'Late voice note' }]] });
+                            speech.error({ error: 'network' });
+                            speech.end();
+                            return speech.stopped && [speech.recognition.onresult, speech.recognition.onerror,
+                                speech.recognition.onend].every(handler => handler === null);
+                        });
+                        expect(detached).toBe(true);
+                        await browserExpect(workspace).toBeHidden();
+                        expect(await notes()).toEqual(['Current voice note']);
+                    }
+                } finally { await close(); }
+            }
+            for (const role of ['parent', 'signed-out']) {
+                const { page, close } = await browser.open({ credentials: role === 'signed-out' ? null : credentials(role) });
+                try {
+                    await page.goto(address);
+                    const alert = page.getByRole('alert');
+                    await browserExpect(alert).toHaveText(role === 'parent' ? 'Tracking unavailable.' : 'Sign in to continue');
+                    await browserExpect(alert).toBeFocused();
+                    await browserExpect(page.locator('#tracker-workspace')).toBeHidden();
+                } finally { await close(); }
+            }
+        } finally {
+            await browser.close();
+            for (const name of generated) {
+                const rows = await db.collection(gamePath + '/' + name).get();
+                await Promise.all(rows.docs.map(row => row.ref.delete()));
+            }
+            await db.doc(configPath).delete();
+            await Promise.all(Array.from({ length: 6 }, (_, i) => db.doc(team + '/players/entry-' + i).delete()));
+        }
+    }, 150_000);
+
+    it('keeps staged controls inert through unsafe inputs, changed records, and retired attempts', async () => {
+        const game = 'entry-refusals';
+        const gamePath = team + '/games/' + game;
+        const configPath = cfg + game;
+        const baseConfig = { name: 'Fixture config', baseType: 'Basketball', columns: ['PTS', 'REB'], scoringColumn: 'PTS' };
+        const original = { ...raw(), date: new Date().toISOString().replace('Z', '+00:00'), statTrackerConfigId: game };
+        await create(gamePath, original);
+        await create(configPath, baseConfig);
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        const mark = new URLSearchParams({ teamId, gameId: game, fromHub: '1' });
+        const address = browser.origin + '/live-tracker.html#' + mark;
+        const credentials = { email: email('owner'), password };
+        async function withPage(run, init) {
+            const { page, close } = await browser.open({ credentials, init });
+            try { await run(page); } finally { await close(); }
+        }
+        async function refused(page, message, exit = 'Return to Game') {
+            await browserExpect(page.getByRole('alert')).toHaveText(message, { timeout: 20000 });
+            await browserExpect(page.getByRole('alert')).toBeFocused();
+            await browserExpect(page.getByRole('link', { name: exit })).toBeVisible();
+            expect((await page.getByRole('link', { name: exit }).boundingBox()).height).toBeGreaterThanOrEqual(44);
+            await browserExpect(page.locator('#tracker-workspace')).toBeHidden();
+            await browserExpect(page.locator('#tracker-workspace')).toHaveAttribute('inert', '');
+        }
+        try {
+            await withPage(async page => {
+                for (const suffix of ['?fromHub=0#' + mark, '#' + mark + '&teamId=another',
+                    '#' + mark + '&trackerMode=full', '#' + mark.toString().replace('fromHub=1', '%66romHub=1'),
+                    '#' + mark.toString().replace(game, 'sharedh_not-local'), '#' + mark.toString().replace(game, 'a%3Ab')]) {
+                    await page.goto(browser.origin + '/blank');
+                    await page.goto(browser.origin + '/live-tracker.html' + suffix);
+                    await refused(page, 'Could not verify this game.', 'Return to Schedule');
+                    expect(await page.evaluate(() => window.trackerFixtureReads)).toBeUndefined();
+                }
+                await page.route('**/js/tracker-arrival.js?v=*', route => route.abort());
+                await page.goto(browser.origin + '/blank');
+                await page.goto(address);
+                await refused(page, 'Could not verify this game.', 'Return to Schedule');
+            });
+            for (const [columns, scoringColumn, periods] of [
+                [['REB'], null], [['REB'], 'PTS'], [['Court-Score','Court Score'], 'Court-Score'],
+                [['Court Score','Court-Score'], 'Court-Score'], [['PTS','pTs'], null], [['---'], '---'],
+                [['time'], 'time'], [['fouls'], 'fouls'], [['PTS'], ['PTS']], [['PTS'], null, [{}]], [['Sayı', 'REB'], 'Sayı'], [['Straße', 'REB'], 'Straße'],
+                [['PTS', 'P-T-S'], 'PTS'], [['SS', 'ß'], 'SS'], [['__score__', 'REB'], '__score__'], [['PTS', '__reb__'], 'PTS']
+            ]) {
+                await db.doc(configPath).set({ ...baseConfig, columns, scoringColumn, ...(periods ? { periods } : {}) });
+                await withPage(async page => {
+                    await page.goto(address);
+                    await refused(page, 'Game changed.');
+                    expect(await page.evaluate(() => window.trackerFixtureReads.some(({path}) => path?.endsWith('/players')))).toBe(false);
+                });
+            }
+            await db.doc(configPath).set(baseConfig);
+            const keys = [buildLiveTrackerQueueStorageKey, buildLiveTrackerStateStorageKey, buildLiveTrackerPendingFinishStorageKey]
+                .map(key => key(teamId, game));
+            await withPage(async page => {
+                await page.goto(browser.origin + '/blank');
+                for (const [i, key] of keys.entries()) {
+                    const bytes = ['', 'not-json', '[]'][i];
+                    await page.evaluate(([key, bytes]) => {
+                        localStorage.clear();
+                        localStorage.setItem(key, bytes);
+                    }, [key, bytes]);
+                    await page.goto(address);
+                    await refused(page, 'Game changed.');
+                    expect(await page.evaluate(key => localStorage.getItem(key), key)).toBe(bytes);
+                    await page.goto(browser.origin + '/blank');
+                }
+            });
+            const holdRoster = () => {
+                window.trackerFixtureRead = async (kind, path, result) => {
+                    if (kind === 'getDocsFromServer' && path?.endsWith('/players') && !window.releaseRoster) {
+                        await new Promise(resolve => { window.releaseRoster = resolve; });
+                    }
+                    return result;
+                };
+            };
+            await withPage(async page => {
+                for (const change of ['final', 'draft', 'retire']) {
+                    await page.goto(browser.origin + '/blank');
+                    await page.goto(address);
+                    await page.waitForFunction(() => typeof window.releaseRoster === 'function');
+                    await browserExpect(page.getByRole('status')).toHaveText('Checking game…');
+                    await browserExpect(page.locator('#tracker-workspace')).toHaveAttribute('inert', '');
+                    await page.keyboard.press('Tab');
+                    expect(await page.evaluate(() => document.activeElement.closest('#tracker-workspace'))).toBeNull();
+                    if (change === 'final') await db.doc(gamePath).update({ status: 'completed' });
+                    if (change === 'draft') await page.evaluate(key => localStorage.setItem(key, 'late-bytes'), keys[0]);
+                    if (change === 'retire') await page.evaluate(() => {
+                        const href = location.href;
+                        history.pushState({}, '', '#changed');
+                        history.replaceState({}, '', href);
+                    });
+                    await page.evaluate(() => window.releaseRoster());
+                    await refused(page, change === 'retire' ? 'Could not verify this game.' : 'Game changed.',
+                        change === 'retire' ? 'Return to Schedule' : 'Return to Game');
+                    if (change === 'draft') {
+                        expect(await page.evaluate(key => localStorage.getItem(key), keys[0])).toBe('late-bytes');
+                        await page.evaluate(key => localStorage.removeItem(key), keys[0]);
+                    }
+                    if (change === 'final') await db.doc(gamePath).set(original);
+                }
+            }, holdRoster);
+            const originalTeam = (await db.doc(team).get()).data();
+            const { page: coachPage, close: closeCoach } = await browser.open({ credentials: {
+                email: email('coach'), password
+            }, init: holdRoster });
+            try {
+                await coachPage.goto(address);
+                await coachPage.waitForFunction(() => typeof window.releaseRoster === 'function');
+                await db.doc(team).update({ adminEmails: originalTeam.adminEmails.filter(address => address !== email('coach')) });
+                await coachPage.evaluate(() => window.releaseRoster());
+                await refused(coachPage, 'Tracking unavailable.');
+            } finally {
+                await closeCoach();
+                await db.doc(team).set(originalTeam);
+            }
+            for (const offline of [true, false]) {
+                await withPage(async page => {
+                    await page.goto(address);
+                    await page.waitForFunction(() => typeof window.releaseRoster === 'function');
+                    if (offline) {
+                        await page.evaluate(() => {
+                            Object.defineProperty(navigator, 'onLine', { value: false });
+                            dispatchEvent(new Event('offline'));
+                        });
+                    }
+                    await refused(page, 'Could not verify this game.');
+                    await page.evaluate(() => window.releaseRoster());
+                }, holdRoster);
+            }
+
+            // No reused promise: a new document sees the updated saved setup.
+            await db.doc(configPath).set({ ...baseConfig, columns: ['POINTS'], scoringColumn: null, periods: ['First'] });
+            await withPage(async page => {
+                await page.goto(address);
+                await browserExpect(page.locator('#tracker-workspace')).toBeVisible({ timeout: 30000 });
+                await browserExpect(page.locator('#period-chip')).toHaveText('First · 00:00');
+                await browserExpect(page.getByText('No bench', { exact: true }).first()).toBeVisible();
+            });
+            expect((await db.doc(gamePath).get()).data()).toEqual(original);
+        } finally {
+            await browser.close();
+            await db.doc(configPath).delete();
+        }
+    }, 240_000);
+
+    it('keeps a retired Finish from dispatching more writes, touching newer storage or navigating', async () => {
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        const configPath = cfg + 'finish-config';
+        await create(configPath, { name: 'Finish Basketball', baseType: 'Basketball', columns: ['PTS', 'REB'] });
+        try {
+            for (const scenario of ['success', 'rejection', 'current']) {
+                const game = 'finish + & ' + scenario;
+                const gamePath = team + '/games/' + game;
+                const linked = scenario === 'current' ? { opponentTeamId: peerId, sharedScheduleId: prefix + '-finish',
+                    sharedScheduleOpponentTeamId: peerId, sharedScheduleOpponentGameId: 'finish-peer' } : {};
+                const before = { ...raw(), sport: 'Basketball', statTrackerConfigId: 'finish-config', ...linked };
+                const peerPath = peer + '/games/finish-peer';
+                const peerBefore = { ...raw(), opponentTeamId: teamId, sharedScheduleId: linked.sharedScheduleId,
+                    sharedScheduleOpponentTeamId: teamId, sharedScheduleOpponentGameId: game };
+                if (scenario === 'current') await create(peerPath, peerBefore);
+                await create(gamePath, before);
+                const playerPath = team + '/players/finish-player';
+                if (scenario === 'success') await create(playerPath, { name: 'Finish fixture', number: 1 });
+                const { page, close } = await browser.open({ credentials: { email: email('owner'), password }, init: () => {
+                    let calls = 0;
+                    window.trackerFixtureTransactions = () => calls;
+                    window.trackerFixtureTransaction = async run => {
+                        calls++;
+                        if (!window.fixtureHoldFinish || calls !== 1) return run();
+                        const { reject, gate } = window.fixtureHoldFinish;
+                        const result = reject ? undefined : await run();
+                        window.fixtureFinishStarted = true;
+                        try {
+                            await gate;
+                            if (reject) throw Object.assign(new Error('Fixture transport rejection'), { code: 'unavailable' });
+                            return result;
+                        } finally {
+                            setTimeout(() => { window.fixtureFinishSettled = true; }, 0);
+                        }
+                    };
+                } });
+                const address = browser.origin + '/live-tracker.html#' + new URLSearchParams({ teamId, gameId: game, fromHub: '1' });
+                const keys = [buildLiveTrackerStateStorageKey, buildLiveTrackerQueueStorageKey, buildLiveTrackerPendingFinishStorageKey]
+                    .map(key => key(teamId, game));
+                const unexpectedDialogs = [];
+                page.on('dialog', async dialog => { unexpectedDialogs.push(dialog.message()); await dialog.dismiss(); });
+                try {
+                    await page.goto(address);
+                    await browserExpect(page.locator('#tracker-workspace'), 'Finish ' + scenario).toBeVisible({ timeout: 35000 });
+                    if (scenario !== 'current') await page.evaluate(reject => {
+                        const gate = new Promise(resolve => { window.releaseFinish = resolve; });
+                        window.fixtureHoldFinish = { reject, gate };
+                    }, scenario === 'rejection');
+                    await page.locator('#finish-tab').click();
+                    await page.locator('#finish-save').click();
+                    if (scenario === 'current') {
+                        await page.waitForURL(url => url.pathname === '/game.html');
+                        const params = await page.evaluate(`(async () => {
+                            const { getUrlParams } = await import('/js/utils.js');
+                            return getUrlParams();
+                        })()`);
+                        expect(params).toMatchObject({ teamId, gameId: game });
+                        expect((await db.doc(gamePath).get()).data()).toMatchObject({ ...linked, status: 'completed' });
+                        expect((await db.doc(peerPath).get()).data()).toEqual(peerBefore);
+                    } else {
+                        await page.waitForFunction(() => window.fixtureFinishStarted);
+                        await page.evaluate(() => { location.hash = '#retired'; });
+                        await browserExpect(page.getByRole('alert')).toHaveText('Could not verify this game.');
+                        await page.evaluate(keys => {
+                            keys.forEach((key, i) => localStorage.setItem(key, 'newer-' + i));
+                            window.releaseFinish();
+                        }, keys);
+                        await page.waitForFunction(() => window.fixtureFinishSettled);
+                        expect(page.url()).toBe(address.split('#')[0] + '#retired');
+                        expect(await page.evaluate(keys => keys.map(key => localStorage.getItem(key)), keys)).toEqual(['newer-0', 'newer-1', 'newer-2']);
+                        expect(await page.evaluate(() => window.trackerFixtureTransactions())).toBe(1);
+                        expect((await db.doc(gamePath).get()).data()).toEqual(before);
+                    }
+                    expect(unexpectedDialogs).toEqual([]);
+                } finally {
+                    await close();
+                    for (const name of ['events', 'aggregatedStats', 'privatePlayerStats']) {
+                        const rows = await db.collection(gamePath + '/' + name).get();
+                        await Promise.all(rows.docs.map(row => row.ref.delete()));
+                    }
+                }
+            }
+        } finally {
+            await browser.close();
+            await db.doc(team + '/players/finish-player').delete();
+            await db.doc(configPath).delete();
+        }
+    }, 150_000);
 
     it('matches exact-game grants and real rules across the role matrix', async () => {
         for (const role of ['owner', 'admin', 'coach', 'assistant-granted']) {
@@ -349,6 +777,249 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('tracker launc
         };
         return { waiting, release };
     }
+
+    it('keeps marked Start, scoring and reconnect on the source game without creating a counterpart', async () => {
+        const id = 'start-linked';
+        const source = db.doc(team + '/games/' + id);
+        const peers = db.collection(peer + '/games');
+        const scheduleBefore = (await peers.get()).docs.map(row => [row.id, row.data()]);
+        const mirrors = () => peers.where('sharedScheduleOpponentGameId', '==', id).get();
+        const data = { ...raw(), opponentTeamId: peerId, statTrackerConfigId: id, youtubeVideoId: "fixture" };
+        await create(source.path, data);
+        await create(cfg + id, { name: 'Start Basketball', baseType: 'Basketball', columns: ['PTS'] });
+        const playerPath = team + '/players/start-player';
+        await create(playerPath, { name: 'Start fixture', number: 1 });
+        await db.doc(peer).update({ ownerId: uid('owner') });
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        try {
+            const { page, close } = await browser.open({ credentials: { email: email('owner'), password } });
+            try {
+                page.on('dialog', dialog => dialog.dismiss());
+                await page.goto(browser.origin + '/live-tracker.html#' + new URLSearchParams({ teamId, gameId: id, fromHub: '1' }));
+                await browserExpect(page.locator('#tracker-workspace')).toBeVisible({ timeout: 35000 });
+                expect((await source.get()).data()).toEqual(data);
+                expect((await mirrors()).size).toBe(0);
+                const starts = () => source.collection('liveEvents').where('type', '==', 'clock_start').get();
+                expect((await starts()).size).toBe(0);
+                await page.getByRole('button', { name: 'Start', exact: true }).click();
+                await expect.poll(async () => (await starts()).size, { timeout: 15000 }).toBe(1);
+                await expect.poll(async () => {
+                    const saved = (await source.get()).data();
+                    return !!saved.liveClockRunning && !!saved.liveLineup && saved.videoTimestampCaptureEnabled === true &&
+                        Number.isFinite(saved.liveStreamStartedAtMs);
+                }, { timeout: 15000 }).toBe(true);
+                const linked = (await source.get()).data();
+                expect((await mirrors()).size).toBe(0);
+                expect(linked.sharedScheduleOpponentTeamId).toBeUndefined();
+                await page.getByRole('button', { name: 'Pause', exact: true }).click();
+                await expect.poll(async () => (await source.get()).data().liveClockRunning).toBe(false);
+                await page.getByRole('button', { name: /auto.fill/i }).click();
+                await expect.poll(async () => (await source.get()).data().liveLineup?.onCourt).toEqual(['start-player']);
+                await page.locator('#live-tab').click();
+                const score = page.locator('#live-players [data-stat="pts"][data-delta="2"]');
+                await browserExpect(score).toBeEnabled();
+                await page.evaluate(sourcePath => {
+                    let release;
+                    const held = new Promise(resolve => { release = resolve; });
+                    window.fixtureReleaseScore = release;
+                    window.fixtureActiveTransactions = 0;
+                    window.trackerFixtureTransaction = async run => {
+                        window.fixtureActiveTransactions++;
+                        try { return await run(); }
+                        finally { window.fixtureActiveTransactions--; }
+                    };
+                    window.trackerFixtureRead = async (method, path, value) => {
+                        if (method === 'transactionGet' && path === sourcePath && !window.fixtureScoreWaiting) {
+                            window.fixtureScoreWaiting = true;
+                            await held;
+                        }
+                        return value;
+                    };
+                }, source.path);
+                try {
+                    await score.click();
+                    await page.waitForFunction(() => window.fixtureScoreWaiting);
+                    await score.click();
+                    await browserExpect(page.locator('#score-line')).toHaveText('4 — 0');
+                    await expect.poll(async () => (await source.collection('aggregatedStats').doc('start-player').get()).data()?.stats.pts,
+                        { timeout: 15000 }).toBe(4);
+                } finally {
+                    await page.evaluate(() => window.fixtureReleaseScore());
+                }
+                await expect.poll(async () => (await source.get()).data().homeScore,
+                    { timeout: 15000 }).toBe(4);
+                await page.waitForFunction(() => window.fixtureActiveTransactions === 0);
+                expect((await source.get()).data().homeScore).toBe(4);
+                await expect.poll(async () => (await source.collection('liveEvents').where('statKey', '==', 'pts').get()).size)
+                    .toBe(2);
+
+                // Drop the browser connection, not the emulator or the test reader.
+                await page.context().setOffline(true);
+                try {
+                    const offlineSave = page.waitForEvent('console', {
+                        predicate: message => message.text().includes('Failed to sync live scores:'),
+                        timeout: 30000
+                    });
+                    await score.click();
+                    await browserExpect(page.locator('#score-line')).toHaveText('6 — 0');
+                    await score.click();
+                    await browserExpect(page.locator('#score-line')).toHaveText('8 — 0');
+                    await offlineSave;
+                    expect((await source.get()).data().homeScore).toBe(4);
+                } finally {
+                    await page.context().setOffline(false);
+                }
+                // No more scoring actions: reconnect must persist the latest snapshot.
+                await expect.poll(async () => (await source.get()).data().homeScore,
+                    { timeout: 15000 }).toBe(8);
+                await expect.poll(async () => (await source.collection('aggregatedStats').doc('start-player').get()).data()?.stats.pts,
+                    { timeout: 15000 }).toBe(8);
+                await page.locator('#opponents-tab').click();
+                await page.locator('[data-opp-stat][data-stat="pts"][data-delta="2"]').first().click();
+                await expect.poll(async () => {
+                    const saved = (await source.get()).data();
+                    return [saved.awayScore, saved.liveHasData, Object.keys(saved.opponentStats ?? {}).length > 0];
+                }, { timeout: 15000 }).toEqual([2, true, true]);
+                await page.locator('#finish-tab').click();
+                await page.locator('#finish-save').click();
+                await page.waitForURL(url => url.pathname === '/game.html');
+                const completed = (await source.get()).data();
+                expect(completed).toMatchObject({ status: 'completed', homeScore: 8, awayScore: 2,
+                    opponentTeamId: peerId });
+                for (const field of ['sharedScheduleId', 'sharedScheduleOpponentTeamId', 'sharedScheduleOpponentGameId']) {
+                    expect(completed).not.toHaveProperty(field);
+                }
+                expect((await peers.get()).docs.map(row => [row.id, row.data()])).toEqual(scheduleBefore);
+
+
+            } finally {
+                await close();
+            }
+        } finally {
+            await browser.close();
+            for (const row of (await mirrors()).docs) madeDocs.add(row.ref.path);
+            for (const name of history) {
+                for (const row of (await source.collection(name).get()).docs) madeDocs.add(row.ref.path);
+            }
+            await db.doc(peer).update({ ownerId: uid('unrelated-coach') });
+        }
+    }, 60_000);
+
+    it('shows the checked opponent on a marked arrival and keeps ordinary opponent editing', async () => {
+        const id = 'opponent-controls';
+        const source = db.doc(team + '/games/' + id);
+        const peerGame = db.doc(peer + '/games/' + id);
+        const sharedScheduleId = prefix + '-' + id;
+        const original = { ...raw(), statTrackerConfigId: id, opponent: 'Original Rival',
+            opponentTeamId: peerId, opponentTeamName: 'Original Rival', sharedScheduleId,
+            sharedScheduleOpponentTeamId: peerId, sharedScheduleOpponentGameId: id };
+        const peerData = { ...raw(), opponentTeamId: teamId, sharedScheduleId,
+            sharedScheduleOpponentTeamId: teamId, sharedScheduleOpponentGameId: id };
+        await create(source.path, original);
+        await create(peerGame.path, peerData);
+        await create(cfg + id, { name: 'Controls Basketball', baseType: 'Basketball', columns: ['PTS'] });
+        await create(peer + '/players/fixture-rival', { name: 'Roster Rival', number: '12' });
+        await db.doc(peer).update({ ownerId: uid('owner'), name: 'Original Rival' });
+        const browser = await startTrackerEntryBrowser({
+            project, authHost, firestoreHost, functionsPort, root: process.env.TRACKER_ENTRY_STAGED_DIR
+        });
+        const address = marked => browser.origin + '/live-tracker.html#' +
+            new URLSearchParams({ teamId, gameId: id, ...(marked ? { fromHub: '1' } : {}) });
+        try {
+            for (const marked of [true, false]) {
+                const { page, close } = await browser.open({ credentials: { email: email('owner'), password } });
+                try {
+                    await page.goto(address(marked));
+                    if (marked) await browserExpect(page.locator('#tracker-workspace')).toBeVisible({ timeout: 35000 });
+                    else await expect.poll(async () => !!(await source.get()).data().liveLineup, { timeout: 15000 }).toBe(true);
+                    await page.locator('#opponents-tab').click();
+                    await browserExpect(page.locator('#opp-team-linked')).toContainText('Original Rival');
+                    if (marked) {
+                        await browserExpect(page.locator('[data-opp-edit]').first()).toHaveValue('Roster Rival');
+                        await browserExpect(page.locator('#opp-team-search, #opp-team-clear')).toHaveCount(0);
+                        await browserExpect(page.getByRole('link', { name: 'Change opponent in Edit Schedule' }))
+                            .toHaveAttribute('href', 'edit-schedule.html#' + new URLSearchParams({ teamId }));
+                        expect((await source.get()).data()).toEqual(original);
+                        expect((await peerGame.get()).data()).toEqual(peerData);
+                    } else {
+                        await browserExpect(page.locator('#opp-team-search')).toBeVisible();
+                        await page.locator('#opp-team-clear').click();
+                        await expect.poll(async () => (await source.get()).data().sharedScheduleOpponentGameId).toBeNull();
+                        expect((await peerGame.get()).exists).toBe(false);
+                    }
+                } finally { await close(); }
+            }
+        } finally {
+            await browser.close();
+            await db.doc(peer + '/players/fixture-rival').delete();
+            await db.doc(peer).update({ ownerId: uid('unrelated-coach'), name: requireFunctions('firebase-admin/firestore').FieldValue.delete() });
+        }
+    }, 90_000);
+
+    it.each([
+        ['scores', { homeScore: 2, awayScore: 0 }, { homeScore: 4, awayScore: 0 }],
+        ['clock', { liveClockRunning: true, liveClockMs: 100 }, { liveClockRunning: false, liveClockUpdatedAt: 200 }],
+        ['lineup', { liveLineup: { onCourt: ['a'] } }, { liveLineup: { onCourt: ['a', 'b'] } }],
+        ['opponent stats', { opponentStats: { pts: 0 } }, { opponentStats: { pts: 2 } }],
+        ['stream timestamp', { liveStreamStartedAtMs: 100 }, { liveStreamStartedAtMs: 200, videoTimestampCaptureEnabled: true }],
+        ['failed preparation', { homeScore: 2 }, { homeScore: 4 }],
+        ['retired preparation', { homeScore: 2 }, { homeScore: 4 }],
+        ['retired rejection', { homeScore: 2 }, { homeScore: 4 }]
+    ])('keeps source-only %s ordered through a held save', async (kind, first, latest) => {
+        await signIn('owner');
+        const id = 'ordered-' + kind.replaceAll(' ', '-');
+        const source = db.doc(team + '/games/' + id);
+        const peers = db.collection(peer + '/games');
+        const peerGame = peers.doc(id);
+        const sharedScheduleId = prefix + '-' + id;
+        const data = { ...raw(), opponentTeamId: peerId, sharedScheduleId,
+            sharedScheduleOpponentTeamId: peerId, sharedScheduleOpponentGameId: id };
+        const peerData = { ...raw(), opponentTeamId: teamId, sharedScheduleId,
+            sharedScheduleOpponentTeamId: teamId, sharedScheduleOpponentGameId: id };
+        await create(source.path, data);
+        await create(peerGame.path, peerData);
+        const { updateGame } = await import('../../js/db.js');
+        const current = generation;
+        const isCurrent = () => generation === current;
+        const save = patch => updateGame(teamId, id, patch, { isCurrent });
+        const retires = kind.startsWith('retired');
+        const rejects = kind === 'failed preparation' || kind === 'retired rejection';
+        const hold = holdNext('transactionGet', ref => ref.path === source.path, rejects);
+        const older = save(first).then(() => null, error => error);
+        const idsBefore = (await peers.get()).docs.map(row => row.id);
+        let newer, peerAfter;
+        try {
+            await Promise.race([hold.waiting, older.then(error => { throw error || Error('Expected older save preparation'); })]);
+            await peerGame.update({ location: 'Updated independently while scoring' });
+            peerAfter = (await peerGame.get()).data();
+            if (retires) generation++;
+            else newer = save(latest).then(() => null, error => error);
+            // An independent field group can save before the held write releases.
+            const freshGeneration = generation;
+            await updateGame(teamId, id, { liveHasData: true }, { isCurrent: () => generation === freshGeneration });
+            expect((await source.get()).data()).toEqual({ ...data, liveHasData: true });
+        } finally {
+            hold.release();
+            await Promise.all([older, newer]);
+        }
+        if (rejects && !retires) expect(await older).toMatchObject({ code: 'unavailable' });
+        else expect(await older).toBeNull();
+        if (!retires) expect(await newer).toBeNull();
+        else {
+            expect((await source.get()).data()).toEqual({ ...data, liveHasData: true });
+            await updateGame(teamId, id, latest, { isCurrent: () => true });
+        }
+        const extra = kind === 'clock' ? { liveClockMs: 100 } : {};
+        expect((await source.get()).data()).toEqual({ ...data, liveHasData: true, ...extra, ...latest });
+        expect((await peerGame.get()).data()).toEqual(peerAfter);
+        expect((await peers.get()).docs.map(row => row.id)).toEqual(idsBefore);
+        await expect(updateGame(teamId, id, { opponentTeamId: null }, { isCurrent: () => true })).rejects
+            .toThrow('only change live fields');
+        expect((await source.get()).data()).toEqual({ ...data, liveHasData: true, ...extra, ...latest });
+        expect((await peerGame.get()).data()).toEqual(peerAfter);
+    }, 30_000);
 
     it('fences held real snapshots, stale errors, role changes and offline reconnect', async () => {
         await signIn('owner');

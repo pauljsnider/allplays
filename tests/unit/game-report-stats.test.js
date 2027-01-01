@@ -261,3 +261,11 @@ describe('classic Final snapshot selection', () => {
     expect(discoverRecordedReportTeamFields(stats)).toEqual(fields.slice(0, 2));
   });
 });
+
+it('resolves classic punctuation and aliases before deduplication', () => {
+  const resolvedConfig = { columns: ['3-Pt', 'PTS', 'Points', 'QA_TOUCH', 'QA__TOUCH'] };
+  const report = stats => resolveReportStatColumns({ resolvedConfig, statsMap: { p: stats } });
+  expect(report({ pts: 2, '3pt': 5 }).statKeys).toEqual(['3pt', 'pts', 'qa_touch', 'qa__touch']);
+  expect(report({ pts: 2 }).statLabels.pts).toBe('PTS');
+  expect(report({ pts: 2, points: 3 }).statKeys).toContain('points');
+});

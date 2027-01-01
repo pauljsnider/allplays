@@ -1,18 +1,18 @@
 import { createFinishSummaryDraft } from './track-finish-summary.js?v=1';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getGameDayTeamContext, getGame, getPlayers, getMyRsvp, collection } from './db.js?v=4433248';
+import { getGameDayTeamContext, getGame, getPlayers, getMyRsvp, collection } from './db.js?v=4433253';
 import { db, auth, onAuthStateChanged, getCountFromServer } from './firebase.js?v=4433200';
-import { getUrlParams, escapeHtml } from './utils.js?v=443423';
-import { checkAuth } from './auth.js?v=4433252';
+import { getUrlParams, escapeHtml } from './utils.js?v=443428';
+import { checkAuth } from './auth.js?v=4433257';
 import { writeBatch, runTransaction, serverTimestamp, doc, setDoc, addDoc } from './firebase.js?v=4433200';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
 import { canApplySubstitution, applySubstitution, canApplySubstitutionQueue, canApplyQueuedSubstitution, resolveFinalScoreForCompletion } from './live-tracker-integrity.js?v=5';
 import { resolveFinalScore, resolveSummaryRecipient } from './live-tracker-email.js?v=2';
-import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=10';
+import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=16';
 import { getLiveStatsEpoch } from './live-aggregate-stats.js?v=2';
-import { createClassicGuard, pendingClassicWrites } from './classic-player-stat-guard.js?v=2';
+import { createClassicGuard, pendingClassicWrites } from './classic-player-stat-guard.js?v=3';
 import { getDocFromServer, getDocsFromServer } from './vendor/firebase-firestore.js';
 import { hasScorekeepingTeamAccess } from './team-access.js?v=44339';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
@@ -947,12 +947,14 @@ async function startStop() {
     pauseTimer();
     return;
   }
-  if (trackerNeedsReload || scope.guard.pending) return;
+  if (trackerNeedsReload) return;
   setTrackerBusy(true);
   try {
     // If no local activity yet, check for existing tracked data and offer to clear
-    const hasLocalActivity = state.clock > 0 || state.home > 0 || state.away > 0 || state.log.length > 0;
-    if (!hasLocalActivity && currentTeamId && currentGameId) {
+    const hasLocalActivity = () => state.clock > 0 || state.home > 0 || state.away > 0 || state.log.length > 0;
+    if (!hasLocalActivity() && scope.guard.pending && !await scope.guard.settleForCleanup()) return;
+    if (!owns(scope) || trackerNeedsReload) return;
+    if (!hasLocalActivity() && currentTeamId && currentGameId) {
       const eventsSnap = await scope.guard.events();
       if (!owns(scope)) return;
       if (eventsSnap.size > 0) {

@@ -267,16 +267,16 @@
     <script type="module">
         import { createFinishSummaryDraft } from './js/track-finish-summary.js?v=1';
         import { getTeamScorePair } from './js/season-record.js';
-        import { getGameDayTeamContext, getGame, getPlayers, logStatEvent, updatePlayerStats, updateGame, getMyRsvp, collection, deleteDoc, query } from './js/db.js?v=4433248';
+        import { getGameDayTeamContext, getGame, getPlayers, logStatEvent, updatePlayerStats, updateGame, getMyRsvp, collection, deleteDoc, query } from './js/db.js?v=4433253';
         import { db, auth, onAuthStateChanged, getCountFromServer } from './js/firebase.js?v=4433200';
         import { writeBatch, runTransaction, serverTimestamp, doc, setDoc, addDoc } from './js/firebase.js?v=4433200';
-        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443423';
-        import { checkAuth } from './js/auth.js?v=4433252';
+        import { renderHeader, renderFooter, getUrlParams, escapeHtml } from './js/utils.js?v=443428';
+        import { checkAuth } from './js/auth.js?v=4433257';
         import { isAISummaryEnabled, applyAISummaryAvailability } from './js/track-ai-summary.js';
         import { resolveSummaryRecipient } from './js/live-tracker-email.js?v=1';
         import { hasScorekeepingTeamAccess } from './js/team-access.js?v=44339';
-        import { commitStandardTrackerFinishData, resetStandardTrackerData } from './js/track-finish.js?v=10';
-        import { createClassicGuard, pendingClassicWrites } from './js/classic-player-stat-guard.js?v=2';
+        import { commitStandardTrackerFinishData, resetStandardTrackerData } from './js/track-finish.js?v=16';
+        import { createClassicGuard, pendingClassicWrites } from './js/classic-player-stat-guard.js?v=3';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
         import { getDocFromServer, getDocsFromServer } from './js/vendor/firebase-firestore.js';
         import { getApp } from './js/vendor/firebase-app.js';
@@ -916,7 +916,8 @@
                 if (!isOpponent) await refresh();
             }
 
-            if (!owns(scope) || isTrackerInputBlocked() || Number(statEl.textContent) !== currentVal) return;
+            // The input fence stops new taps, not a decrement already being drained.
+            if (!owns(scope) || !trackerReady || Number(statEl.textContent) !== currentVal) return;
             const newVal = Math.max(0, currentVal - value);
             statEl.textContent = newVal;
 
@@ -1029,15 +1030,18 @@
             alert('Error resetting game: ' + error.message + ' Reload before trying again.');
         }
 
+        function hasLocalActivity() {
+            return gameState.elapsed > 0 || homeScore > 0 || awayScore > 0 || gameState.gameLog.length > 0;
+        }
+
         async function startTimer() {
-            if (isTrackerInputBlocked() || trackerNeedsReload || visit.guard.pending || gameState.isRunning) return;
+            if (isTrackerInputBlocked() || trackerNeedsReload || gameState.isRunning) return;
             const scope = visit;
             setTrackerBusy(true);
             try {
-                const hasLocalActivity = gameState.elapsed > 0 || homeScore > 0 ||
-                    awayScore > 0 || gameState.gameLog.length > 0;
-
-                if (!hasLocalActivity) {
+                if (!hasLocalActivity() && scope.guard.pending && !await scope.guard.settleForCleanup()) return;
+                if (!owns(scope) || trackerNeedsReload) return;
+                if (!hasLocalActivity()) {
                     const eventsSnap = await scope.guard.events();
                     if (!owns(scope)) return;
                     if (eventsSnap.size > 0) {
@@ -1073,11 +1077,13 @@
         }
 
         async function resetTimer() {
-            if (isTrackerInputBlocked() || trackerNeedsReload || visit.guard.pending || !visit.guard.ready) return;
+            if (isTrackerInputBlocked() || trackerNeedsReload || !visit.guard.ready) return;
             const scope = visit;
-            if (!confirm('Reset timer and clear all stats? This will also clear saved stats in the database.') || !owns(scope)) return;
             setTrackerBusy(true);
             try {
+                if (scope.guard.pending && !await scope.guard.settleForCleanup()) return;
+                if (!owns(scope) || trackerNeedsReload || !scope.guard.ready) return;
+                if (!confirm('Reset timer and clear all stats? This will also clear saved stats in the database.') || !owns(scope)) return;
                 await clearTrackedGame(scope);
             } catch (error) {
                 if (owns(scope)) showResetError(error);
@@ -1087,11 +1093,13 @@
         }
 
         async function cancelGame() {
-            if (isTrackerInputBlocked() || trackerNeedsReload || visit.guard.pending || !visit.guard.ready) return;
+            if (isTrackerInputBlocked() || trackerNeedsReload || !visit.guard.ready) return;
             const scope = visit;
             const confirmMsg = 'Are you sure you want to cancel this game? All tracked data will be permanently deleted.';
             setTrackerBusy(true);
             try {
+                if (scope.guard.pending && !await scope.guard.settleForCleanup()) return;
+                if (!owns(scope) || trackerNeedsReload || !scope.guard.ready) return;
                 const done = await scope.guard.cancel(() => confirm(confirmMsg), deleteDoc, updateGame);
                 if (!done || !owns(scope)) return;
                 // Navigate back to schedule

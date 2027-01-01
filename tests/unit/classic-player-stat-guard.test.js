@@ -33,6 +33,30 @@ function fixture(beta) {
 }
 
 describe.each([true, false])('classic verified baseline (beta %s)', beta => {
+    it.each(['success', 'failure'])('abandons pending cleanup after replacement and late %s', async outcome => {
+        const { game, create, sdk } = fixture(beta);
+        let active = true, held = false;
+        const gate = Promise.withResolvers();
+        const guard = create({ active: () => active, getDocFromServer: async ref => {
+            if (held) await gate.promise;
+            return sdk.getDocFromServer(ref);
+        } });
+        await guard.load(game, defaults);
+        held = true;
+        const apply = vi.fn();
+        guard.intent(['pts'], apply);
+        const cleanup = guard.settleForCleanup();
+        await later();
+        active = false;
+        const replacement = create();
+        await replacement.load(game, defaults);
+        if (outcome === 'success') gate.resolve();
+        else gate.reject(Error('Unavailable'));
+        expect(await cleanup).toBe(false);
+        expect(apply).not.toHaveBeenCalled();
+        expect(replacement.ready).toBe(true);
+    });
+
     it('retains public extras, participation and private zero', async () => {
         const { game, create } = fixture(beta);
         const guard = create();
@@ -276,6 +300,7 @@ it('matches serial input across 320 mixes of queued edits, immediate logs, Undo,
             }
             if (seed & (1 << i)) await guard.drain();
         }
+        expect(await guard.settleForCleanup()).toBe(true);
         await guard.drain();
         expect(actual.map(item => item.at), String(seed)).toEqual(expected);
     }

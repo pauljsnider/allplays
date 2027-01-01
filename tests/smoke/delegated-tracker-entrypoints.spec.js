@@ -1071,3 +1071,56 @@ for (const { firstEntry, reload, direct, stay, reloads = 0, afterStay } of [
         expect(prompts.filter(message => message.includes('Leaving now'))).toHaveLength((firstEntry && !direct) || afterStay ? 2 : 1);
     });
 }
+
+for (const beta of [false, true]) {
+    for (const action of beta ? ['resume'] : ['resume', 'reset', 'cancel']) {
+        for (const held of [false, true]) {
+            test(`Classic pending play: ${action} beta=${beta} held=${held}`, async ({ page }) => {
+                await page.route('https://www.googletagmanager.com/**', route => route.abort());
+                await installScenario(page, { scorekeeping: true });
+                const prompts = [];
+                page.on('dialog', async dialog => {
+                    prompts.push(dialog.message());
+                    await dialog.dismiss();
+                });
+                await page.goto(`/track${beta ? '-basketball' : ''}.html#teamId=team-1&gameId=game-1`);
+                if (beta) await page.locator('[data-bench="player-1"]').click();
+                const start = page.locator(beta ? '#start-stop' : '#startBtn');
+                const clock = page.locator(beta ? '#clock-mobile' : '#timer');
+                const tap = page.locator(beta ? '[data-player="player-1"][data-stat="pts"][data-delta="1"]'
+                    : "[onclick=\"incrementStat('player-1', 'pts', 1, false)\"]");
+                const score = page.locator(beta ? '#score-line' : '#home-score');
+                const scored = () => expect(score).toHaveText(beta ? '1 — 0' : '1');
+                await start.click();
+                await expect(clock).toHaveText(/:[0-5][1-9]/);
+                if (action === 'resume') await page.locator(beta ? '#start-stop' : '#stopBtn').click();
+                await page.evaluate(value => { window.holdClassic = value; }, held);
+                await tap.click();
+                if (held) await page.waitForFunction(() => !!window.releaseClassic);
+                else await scored();
+                if (action === 'resume') {
+                    const before = await clock.textContent();
+                    await start.click();
+                    await expect(clock).not.toHaveText(before);
+                    if (beta) {
+                        const card = tap.locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]');
+                        await expect(card).toContainText(await clock.textContent());
+                    }
+                } else {
+                    await page.locator('#' + action + 'Btn').click();
+                }
+                if (held) {
+                    expect(prompts).toEqual([]);
+                    await page.evaluate(() => window.releaseClassic());
+                }
+                await scored();
+                if (action === 'reset' || action === 'cancel') {
+                    await expect.poll(() => prompts).toEqual([expect.stringMatching(action === 'reset' ? /Reset timer/ : /cancel this game/)]);
+                } else expect(prompts).toEqual([]);
+                await expect(clock).not.toHaveText(await clock.textContent());
+                await scored();
+                expect(await page.evaluate(() => window.resetGame)).toBeUndefined();
+            });
+        }
+    }
+}

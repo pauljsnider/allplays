@@ -3,7 +3,6 @@ import React, { act } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { getScheduleMapHref } from '../../apps/app/src/lib/scheduleLogic.ts';
 
 const scheduleMocks = vi.hoisted(() => ({
     addTeamCalendarUrl: vi.fn(),
@@ -643,27 +642,27 @@ describe('React app desktop Schedule controls', () => {
                 { playerId: 'player-1', playerName: 'Pat', teamId: 'team-1', teamName: 'Bears' }
             ],
             events: [
-                event(),
+                event({ location: 'Oak & Étoile #12 East' }),
                 event({
                     eventKey: 'team-1::game-2::player-1',
                     id: 'game-2',
                     opponent: 'Hawks',
-                    location: 'River Field'
+                    location: 'Legacy East'
                 }),
                 event({
                     eventKey: 'team-1::game-3::player-1',
                     id: 'game-3',
                     opponent: 'Owls',
-                    location: 'TBD'
+                    location: 'Dad’s house Go Around Back'
                 })
             ]
         });
 
         const { container } = await renderSchedule(['/schedule?filter=upcoming-games']);
-        await waitForText(container, 'River Field');
+        await waitForText(container, 'Legacy East');
 
-        const falconsDirections = container.querySelector('button[aria-label="Directions to vs. Falcons at Main Gym"]');
-        const hawksDirections = container.querySelector('button[aria-label="Directions to vs. Hawks at River Field"]');
+        const falconsDirections = container.querySelector('button[aria-label="Directions to vs. Falcons at Oak & Étoile #12 East"]');
+        const hawksDirections = container.querySelector('button[aria-label="Directions to vs. Hawks at Legacy East"]');
         const tbdRow = Array.from(container.querySelectorAll('.schedule-event-row-mobile'))
             .find((row) => row.textContent.includes('Owls'));
         expect(falconsDirections).toBeTruthy();
@@ -674,11 +673,16 @@ describe('React app desktop Schedule controls', () => {
         expect(hawksDirections.textContent.trim()).toBe('Directions');
         expect(falconsDirections.className).toContain('min-h-11');
 
+        expect(publicActionMocks.openPublicUrl).not.toHaveBeenCalled();
         await act(async () => {
             falconsDirections.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         });
 
-        expect(publicActionMocks.openPublicUrl).toHaveBeenCalledWith(getScheduleMapHref('Main Gym'));
+        await act(async () => {
+            hawksDirections.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        });
+        expect(publicActionMocks.openPublicUrl.mock.calls.map(([href]) => new URL(href).searchParams.get('query')))
+            .toEqual(['Oak & Étoile #12 East', 'Legacy East']);
         expect(container.querySelector('[data-testid="route-probe"]').textContent)
             .toBe('/schedule?filter=upcoming-games');
 
@@ -693,7 +697,7 @@ describe('React app desktop Schedule controls', () => {
 
         expect(container.querySelector('[data-testid="route-probe"]').textContent)
             .toBe('/schedule/team-1/game-1?childId=player-1&section=availability');
-        expect(publicActionMocks.openPublicUrl).toHaveBeenCalledTimes(1);
+        expect(publicActionMocks.openPublicUrl).toHaveBeenCalledTimes(2);
     });
 
     it('loads fresh schedule data when the route remounts despite a recent cache entry', async () => {

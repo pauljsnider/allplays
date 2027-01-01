@@ -264,7 +264,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [diamond, unit, rules]
+        suite: [diamond, unit, rules-1, rules-2, rules-3]
 
     steps:
       - name: Checkout
@@ -300,9 +300,24 @@ jobs:
         if: matrix.suite == 'unit'
         run: npm run test:unit -- --reporter=dot
 
-      - name: Run Firestore and Storage rules tests
-        if: matrix.suite == 'rules'
+      # The slowest suite, in three parts. Vitest gives each test file to exactly one of them.
+      - name: Run Firestore and Storage rules tests, part 1
+        if: matrix.suite == 'rules-1'
         run: npm run test:storage-rules:ci
+        env:
+          RULES_SHARD: 1/3
+
+      - name: Run Firestore and Storage rules tests, part 2
+        if: matrix.suite == 'rules-2'
+        run: npm run test:storage-rules:ci
+        env:
+          RULES_SHARD: 2/3
+
+      - name: Run Firestore and Storage rules tests, part 3
+        if: matrix.suite == 'rules-3'
+        run: npm run test:storage-rules:ci
+        env:
+          RULES_SHARD: 3/3
 
       - name: Run authentication email functions coverage
         if: matrix.suite == 'unit'

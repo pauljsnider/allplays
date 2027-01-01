@@ -7,7 +7,7 @@ function slugifyStatId(value) {
     .replace(/[^a-z0-9_]+/g, '');
 }
 
-function normalizeStoredStatKey(value) {
+export function normalizeStoredStatKey(value) {
   return slugifyStatId(value);
 }
 

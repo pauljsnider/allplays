@@ -5,6 +5,10 @@ import {
   generateGameInsights,
   getConfigs,
   getDocs,
+  query,
+  orderBy,
+  selectClassicReportCatalog,
+  discoverRecordedReportTeamFields,
   getGame,
   getGameEvents,
   getPlayers,
@@ -235,18 +239,25 @@ function asRecord(value: unknown): Record<string, any> {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, any>) : {};
 }
 
+async function loadReportCatalog(teamId: string, game: GameReportGameFirestoreRecord, team: GameReportTeamFirestoreRecord) {
+  if (isDiamondV2Game(game)) {
+    const config = await loadReportStatConfig(teamId, game, team);
+    return { config, opponentConfig: config, unresolved: false };
+  }
+  try {
+    const snapshot = await getDocs(query(collection(db, `teams/${teamId}/statTrackerConfigs`), orderBy('name')));
+    const { config, opponentConfig } = selectClassicReportCatalog(snapshot.docs, game, team);
+    return { config, opponentConfig, unresolved: !config && Boolean(String(game.statTrackerConfigId ?? '').trim()) };
+  } catch {
+    return { config: null, opponentConfig: null, unresolved: true };
+  }
+}
+
 async function loadReportStatConfig(
   teamId: string,
   game: GameReportGameFirestoreRecord,
   team: GameReportTeamFirestoreRecord
 ): Promise<Record<string, any> | null> {
-  if (!isDiamondV2Game(game)) {
-    const configs = await getConfigs(teamId).catch(() => []);
-    const safeConfigs = Array.isArray(configs) ? configs : [];
-    const resolvedConfig = resolveLiveStatConfig({ configs: safeConfigs, game, team });
-    return resolvedConfig && typeof resolvedConfig === 'object' && !Array.isArray(resolvedConfig) ? resolvedConfig : null;
-  }
-
   const requiredConfigId = String(game.statTrackerConfigId || '').trim();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -1132,8 +1143,8 @@ export async function loadGameReportSections(teamId: string, gameId: string, opt
 
   const diamondGame = isDiamondV2Game(game);
   const requestedStatVisibility = options.statVisibility === 'manager-internal' ? 'manager-internal' : 'public';
-  const [resolvedConfig, publicAggregateResult, eventLoad] = await Promise.all([
-    loadReportStatConfig(teamId, game, team),
+  const [{ config: resolvedConfig, opponentConfig, unresolved }, publicAggregateResult, eventLoad] = await Promise.all([
+    loadReportCatalog(teamId, game, team),
     diamondGame ? loadAggregatedStats(teamId, gameId, game) : loadAggregatedStats(teamId, gameId, game).catch(emptyAggregatedStatsResult),
     diamondGame
       ? loadCompleteDiamondReportEvents(teamId, gameId, game, requestedStatVisibility)
@@ -1195,7 +1206,7 @@ export async function loadGameReportSections(teamId: string, gameId: string, opt
     oppDefinitions = {}
   } = resolveOpponentReportStatColumns({
     opponentStats: normalizeOpponentStatsForColumns(opponentStats, game),
-    resolvedConfig,
+    resolvedConfig: opponentConfig,
     trackingEngine: game.trackingEngine
   });
   const visibleDiamondTeamStatCatalog = diamondGame
@@ -1205,10 +1216,13 @@ export async function loadGameReportSections(teamId: string, gameId: string, opt
     : DIAMOND_TEAM_STAT_CATALOG;
   const teamStatFields = diamondGame
     ? visibleDiamondTeamStatCatalog.map((definition) => ({ fieldName: definition.id, label: definition.label }))
-    : resolvePostGameTeamStatFields({ resolvedConfig, teamStats });
-  const teamStatKeys = teamStatFields.map((field: any) => String(field.fieldName || '').trim()).filter(Boolean);
+    : unresolved
+      ? discoverRecordedReportTeamFields(teamStats)
+      : resolvePostGameTeamStatFields({ resolvedConfig, teamStats });
+  const fieldText = (value: string) => unresolved ? value : String(value || '').trim();
+  const teamStatKeys = teamStatFields.map((field: any) => fieldText(field.fieldName)).filter(Boolean);
   const teamStatLabels = Object.fromEntries(
-    teamStatFields.map((field: any) => [String(field.fieldName || '').trim(), String(field.label || field.fieldName || '').trim()])
+    teamStatFields.map((field: any) => [fieldText(field.fieldName), fieldText(field.label || field.fieldName)])
   );
   const insightEvents = [...eventLoad.events].sort(
     diamondGame

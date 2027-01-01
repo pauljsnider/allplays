@@ -6,9 +6,23 @@ import {
   getTeam as legacyGetTeam,
   getTeamStatsForGame as legacyGetTeamStatsForGame
 } from '@legacy/db.js';
-import { collection as legacyCollection, db as legacyDb, getDocs as legacyGetDocs } from '@legacy/firebase.js';
-import { resolveReportStatColumns as legacyResolveReportStatColumns, resolveOpponentReportStatColumns as legacyResolveOpponentReportStatColumns } from '@legacy/game-report-stats.js';
-import { buildHighlightShareUrl as legacyBuildHighlightShareUrl, normalizeGameRecapHighlightClips as legacyNormalizeGameRecapHighlightClips } from '@legacy/live-game-video.js';
+import {
+  query as legacyQuery,
+  orderBy as legacyOrderBy,
+  collection as legacyCollection,
+  db as legacyDb,
+  getDocs as legacyGetDocs
+} from '@legacy/firebase.js';
+import {
+  selectClassicReportCatalog as legacySelectClassicReportCatalog,
+  discoverRecordedReportTeamFields as legacyDiscoverRecordedReportTeamFields,
+  resolveReportStatColumns as legacyResolveReportStatColumns,
+  resolveOpponentReportStatColumns as legacyResolveOpponentReportStatColumns
+} from '@legacy/game-report-stats.js';
+import {
+  buildHighlightShareUrl as legacyBuildHighlightShareUrl,
+  normalizeGameRecapHighlightClips as legacyNormalizeGameRecapHighlightClips
+} from '@legacy/live-game-video.js';
 import { resolveLiveStatConfig as legacyResolveLiveStatConfig } from '@legacy/live-game-state.js';
 import { generateGameInsights as legacyGenerateGameInsights } from '@legacy/post-game-insights.js';
 import { hasPlayerProfileParticipation as legacyHasPlayerProfileParticipation } from '@legacy/player-profile-stats.js';
@@ -36,3 +50,14 @@ export const resolveLiveStatConfig = legacyResolveLiveStatConfig as (...args: an
 export const generateGameInsights = legacyGenerateGameInsights as (...args: any[]) => any;
 export const hasPlayerProfileParticipation = legacyHasPlayerProfileParticipation as (...args: any[]) => boolean;
 export const resolvePostGameTeamStatFields = legacyResolvePostGameTeamStatFields as (...args: any[]) => any;
+
+export const query = legacyQuery as (collection: unknown, order: unknown) => unknown;
+export const orderBy = legacyOrderBy as (field: string) => unknown;
+export const selectClassicReportCatalog = legacySelectClassicReportCatalog as (
+  docs: { id: string; data(): unknown }[],
+  game: object,
+  team: object
+) => { config: Record<string, any> | null; opponentConfig: Record<string, any> | null };
+export const discoverRecordedReportTeamFields = legacyDiscoverRecordedReportTeamFields as (
+  stats: object
+) => { fieldName: string; label: string }[];

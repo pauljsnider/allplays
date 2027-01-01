@@ -1,3 +1,4 @@
+import * as trackerWriteOrder from '../../js/tracker-write-order.js';
 import * as statVisibility from '../../js/stat-leaderboards.js';
 import { createFinishSummaryDraft } from '../../js/track-finish-summary.js';
 import * as liveAggregateStats from '../../js/live-aggregate-stats.js';
@@ -116,10 +117,11 @@ function replaceNamedImportByModulePath(source, modulePath, replacement) {
 function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.js', import.meta.url), 'utf8')) {
     const authHook = `checkAuth(async (user) => {\n  if (!user) {\n    window.location.href = 'login.html';\n    return;\n  }\n  currentUser = user;\n  await init();\n});`;
 
-    source = source.replace(/import[^;]+from '\.\/stat-leaderboards\.js[^']*';/, 'const { splitPlayerStatsByVisibility, getPrivatePlayerStatIds } = deps.statVisibility;');
+    source = source.replace(/import[^;]+from '\.\/stat-leaderboards\.js[^']*';/, 'const { splitPlayerStatsByVisibility, getPrivatePlayerStatIds, normalizeStoredStatKey } = deps.statVisibility;');
   source = source.replace(/import[^;]+from '\.\/live-aggregate-stats\.js[^']*';/, 'const { getLiveStatsEpoch, readLiveStatsForWrite } = deps.liveAggregateStats;')
     .replace(/import[^;]+from '\.\/live-aggregate-persistence\.js[^']*';/, 'const { persistLiveAggregateSnapshot, persistLiveEpochWrites, clearResetPrivateStats, resetLiveTrackerData } = deps.liveAggregatePersistence;');
   let rewritten = source.replace("import { getTeamScorePair } from './season-record.js';", `const getTeamScorePair = ${getTeamScorePair.toString()};`);
+  rewritten = replaceNamedImportByModulePath(rewritten, './tracker-write-order.js', 'const { orderTrackerWrite, waitForTrackerWrites } = deps.trackerWriteOrder;');
   rewritten = replaceNamedImportByModulePath(rewritten, './track-finish-summary.js', 'const { createFinishSummaryDraft } = deps;');
     rewritten = replaceNamedImportByModulePath(
         rewritten,
@@ -158,7 +160,7 @@ function buildModuleSource(source = readFileSync(new URL('../../js/live-tracker.
     rewritten = replaceNamedImportByModulePath(rewritten, './playing-time-visibility.js', 'const { appendExcludePlayingTimeAiInstruction = (p) => p, filterPlayingTimeStatColumns = (c) => c, isPlayingTimeExcluded = () => false } = deps.playingTimeVisibility || {};');
 
     return rewritten
-        .replace(authHook, '')
+        .replace(authHook, '').replace(/^export (?=function )/gm, '')
         .concat(`
 return {
   state,
@@ -194,7 +196,7 @@ async function bootHarness({ broadcastImpl, commitImpl = async () => {}, setGame
     const { document } = createEnvironment();
     const scheduledTimeouts = new Map();
     let nextTimeoutId = 1;
-    const deps = { liveAggregateStats, liveAggregatePersistence: {
+    const deps = { trackerWriteOrder, liveAggregateStats, liveAggregatePersistence: {
             ...liveAggregatePersistence,
             persistLiveEpochWrites: async ({ writes }) => broadcastImpl('team-1', 'game-9', writes[0].data)
         }, statVisibility,
