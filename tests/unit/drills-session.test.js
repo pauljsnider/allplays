@@ -77,3 +77,36 @@ it.each(['shadow', '', undefined])('opts into the real lookup ID without changin
     expect(await lookup('team', 'event')).toEqual({ id: 'real', ...data });
     expect(await lookup('team', 'event', { useDocumentId: true })).toEqual({ ...data, id: 'real' });
 });
+
+it.each(['pending', 'zero', 'wrong-id', 'wrong-event', 'matching'])(
+    'requires matching hydrated data after the startup create acknowledgement (%s)', async mode => {
+        const source = page.slice(page.indexOf('        async function loadOrCreateEventSession('),
+            page.indexOf('        function applySessionData('));
+        const scope = { teamId: 'team', eventId: 'event', appliedId: null };
+        const state = {};
+        const reread = Promise.withResolvers();
+        const lookup = vi.fn().mockResolvedValueOnce(null).mockReturnValueOnce(reread.promise);
+        const upsert = vi.fn().mockResolvedValue('real');
+        const apply = vi.fn(session => { state.sessionId = session.id; });
+        const load = new Function('state', 'document', 'isCurrentDraft', 'getPracticeSessionByEvent',
+            'upsertPracticeSessionForEvent', 'applySessionData', 'setDraftStatus', source + '\nreturn loadOrCreateEventSession;')(
+            state, { getElementById: () => ({ value: '' }) }, () => mode !== 'pending' || !scope.retired,
+            lookup, upsert, apply, vi.fn()
+        );
+        const completion = load(scope);
+        await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+        expect(state.sessionId).toBe('real');
+        expect(scope.appliedId).toBeNull();
+        expect(apply).not.toHaveBeenCalled();
+        expect(lookup.mock.calls).toEqual(Array(2).fill(['team', 'event', { useDocumentId: true }]));
+        scope.retired = mode === 'pending';
+        reread.resolve(mode === 'zero' ? null : {
+            id: mode === 'wrong-id' ? 'another' : 'real', eventId: mode === 'wrong-event' ? 'another' : 'event'
+        });
+        if (['zero', 'wrong-id', 'wrong-event'].includes(mode)) await expect(completion).rejects.toThrow();
+        else await completion;
+        expect(scope.appliedId).toBe(mode === 'matching' ? 'real' : null);
+        expect(apply).toHaveBeenCalledTimes(mode === 'matching' ? 1 : 0);
+        expect(upsert).toHaveBeenCalledOnce();
+    }
+);
