@@ -315,6 +315,105 @@ for (const [label, phase, transaction, legacy] of [
   });
 }
 
+test('a reservation read by a second tab can complete before it reserves', async t => {
+  const f = await fixture(t, { team: () => ({}), target: uid => ({ parentUserId: uid }) });
+  const held = [Promise.withResolvers(), Promise.withResolvers()];
+  const release = [Promise.withResolvers(), Promise.withResolvers()];
+  f.hooks.before = async n => {
+    if (n !== 3 && n !== 5) return;
+    const i = n === 3 ? 0 : 1;
+    held[i].resolve();
+    await release[i].promise;
+  };
+  const first = f.pay();
+  let second;
+  try {
+    await Promise.race([held[0].promise, first]);
+    second = f.pay();
+    await Promise.race([held[1].promise, second]);
+    release[0].resolve();
+    const checkout = await first;
+    const saved = await f.attempt.get();
+    release[1].resolve();
+    assert.deepEqual(checkout, { checkoutUrl: f.session.url, sessionId: f.session.id });
+    assert.deepEqual(await second, checkout);
+    assert.deepEqual(await f.pay(), checkout);
+    assert.deepEqual(f.calls.filter(call => call !== 'client'), ['create', 'retrieve', 'retrieve']);
+    assert.equal((await f.audit.get()).size, 1);
+    assert.ok((await f.attempt.get()).isEqual(saved));
+    assert.ok((await f.b.get()).isEqual(f.unchangedB));
+  } finally {
+    release.forEach(gate => gate.resolve());
+    await Promise.allSettled([first, second]);
+  }
+});
+
+test('overlapping Pay orders match sequential checkout for the same fee', async t => {
+  const gates = [
+    ['before', 2, false], ['after', 2, false], ['before', 3, false],
+    ['before', 2, true], ['after', 2, true], ['before', 3, true], ['before', 4, true]
+  ];
+  for (const [phase, boundary, legacy] of gates) {
+    for (const order of ['first', 'second', 'together']) {
+      for (const tabs of [2, 3, 4]) {
+        for (const delay of [0, 7, 23, 53]) {
+          await t.test(`${legacy ? 'legacy' : 'new'} ${phase} ${boundary} / ${order} / ${tabs} tabs / ${delay}ms`,
+            { timeout: 20000 }, async sub => {
+              const f = await fixture(sub, { legacy });
+              const held = [Promise.withResolvers(), Promise.withResolvers()];
+              const release = [Promise.withResolvers(), Promise.withResolvers()];
+              const pause = async i => {
+                held[i].resolve();
+                await release[i].promise;
+              };
+              if (phase === 'after') f.hooks.after = n => n === boundary ? pause(0) : undefined;
+              f.hooks.before = n => {
+                if (phase === 'before' && n === boundary) return pause(0);
+                if (n === boundary + 1) return pause(1);
+              };
+              const work = [];
+              const pay = () => {
+                const result = f.pay();
+                work.push(result);
+                result.catch(() => {}); // Keep early rejection observable through the original promise.
+                return result;
+              };
+              try {
+                const first = pay();
+                await Promise.race([held[0].promise, first]);
+                const second = pay();
+                await Promise.race([held[1].promise, second]);
+                if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+                if (order === 'first') {
+                  release[0].resolve();
+                  await first;
+                }
+                if (order === 'second') {
+                  release[1].resolve();
+                  await second;
+                }
+                release.forEach(gate => gate.resolve());
+                for (let i = 2; i < tabs; i++) pay();
+                const results = await Promise.all(work);
+                const saved = await f.attempt.get();
+                const sequential = await f.pay();
+                assert.deepEqual(sequential, { checkoutUrl: f.session.url, sessionId: f.session.id });
+                for (const result of results) assert.deepEqual(result, sequential);
+                assert.equal((await f.audit.get()).size, legacy ? 0 : 1);
+                assert.ok(!f.calls.includes('expire'));
+                assert.ok((await f.attempt.get()).isEqual(saved));
+                assert.ok((await f.b.get()).isEqual(f.unchangedB));
+              } finally {
+                release.forEach(gate => gate.resolve());
+                await Promise.allSettled(work);
+              }
+            });
+        }
+      }
+    }
+  }
+});
+
 for (const firstCompletes of [false, true]) {
   test('overlapping checkouts converge, first completes: ' + firstCompletes, async t => {
     const f = await fixture(t);

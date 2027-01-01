@@ -1656,7 +1656,8 @@ function completedTeamFeeCheckout(reserved, session, checkoutAttemptToken) {
 // final authorized read, not to creation or cleanup.
 function isCompletedTeamFeeCheckout(current, reserved) {
   const attempt = current.attempt;
-  return Boolean(attempt?.stripeCheckoutSessionId &&
+  return Boolean(!reserved.attempt?.stripeCheckoutSessionId && reserved.attempt?.checkoutCreationRequest &&
+    attempt?.stripeCheckoutSessionId &&
     sameTeamFeeCheckout(current, completedTeamFeeCheckout(reserved, {
       id: attempt.stripeCheckoutSessionId, url: attempt.checkoutUrl
     }, reserved.attempt.checkoutCreationRequest.checkoutAttemptToken)));
@@ -1679,6 +1680,7 @@ async function reserveTeamFeeCheckoutCreation({
   return firestore.runTransaction(async (transaction) => {
     // A simultaneous first reservation may win. Validate its exact request below.
     const state = await read(transaction, expected, current => {
+      if (isCompletedTeamFeeCheckout(current, expected)) return true;
       const id = current.recipient.checkoutCreationReservationId;
       if (!allowConcurrentReservation || expected.attempt || expected.recipient.checkoutCreationReservationId || typeof id !== 'string' || !id) {
         return false;
@@ -7655,7 +7657,7 @@ exports.createStripeTeamFeeCheckout = functions.https.onCall(async (data, reques
   };
   let session;
   const beforeDispatch = await read(null, reserved, state =>
-    !reserved.attempt.stripeCheckoutSessionId && isCompletedTeamFeeCheckout(state, reserved));
+    isCompletedTeamFeeCheckout(state, reserved));
   if (beforeDispatch.attempt.stripeCheckoutSessionId) {
     const existing = await retrieveCheckout(beforeDispatch.attempt.stripeCheckoutSessionId);
     if (!existing) {
