@@ -88,6 +88,7 @@ function extractReportHarness({ getGame, document, getUrlParams, subscribeGame =
         const getPlayers = async () => [];
         const auth = { get currentUser() { return currentUser; } };
         const onAuthStateChanged = () => () => {};
+        const FINAL_GAME_CORRECTIONS_ENABLED = false;
         const isFreshReportSnapshot = snapshot => snapshot?.metadata?.fromCache === false && snapshot.metadata.hasPendingWrites === false;
         const getUserProfile = async () => null;
         const getTeamAccessInfo = () => ({ hasAccess: false });

@@ -1,3 +1,4 @@
+import { compareRosterPlayers } from '../../js/player-roster-order.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
@@ -13,7 +14,7 @@ function buildGetPlayers({ collection, getDocs }) {
         .slice(start, end)
         .replace('export async function getPlayers', 'return async function getPlayers');
 
-    return new Function('collection', 'db', 'getDocs', functionSource)(collection, {}, getDocs);
+    return new Function('collection', 'db', 'getDocs', 'compareRosterPlayers', functionSource)(collection, {}, getDocs, compareRosterPlayers);
 }
 
 describe('getPlayers', () => {

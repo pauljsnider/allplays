@@ -403,7 +403,7 @@ function extractEditTeamModule() {
             'const { listDiamondRulesProfilesForSport } = deps.diamondRulesProfiles;'
         )
         .replace(
-            "import { isDiamondScorebookUiEnabled } from './js/launch-features.js?v=3';",
+            "import { isDiamondScorebookUiEnabled } from './js/launch-features.js?v=5';",
             'const { isDiamondScorebookUiEnabled } = deps.launchFeatures;'
         )
         .replace(

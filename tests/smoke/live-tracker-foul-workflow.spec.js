@@ -617,6 +617,7 @@ async function loadTracker(page, baseURL) {
     await page.goto(buildUrl(baseURL, TRACKER_PATH), {
         waitUntil: 'domcontentloaded'
     });
+    await expect(page.locator('#start-stop')).toBeEnabled();
     await expect(page.locator('#score-line')).toContainText('0 — 0');
 }
 
@@ -674,12 +675,14 @@ test('a warm session and delayed role change initialize the live tracker once', 
     });
     expect(errors).toEqual([]);
     await page.waitForFunction(() => typeof window.__finishProfile === 'function');
+    await expect(page.locator('#start-stop')).toBeDisabled();
     const prematureStarts = await page.evaluate(() => window.__trackerStarts || 0);
     await page.evaluate(() => window.__finishProfile({
         roles: ['coach', 'parent'], coachOf: ['team-1'], parentOf: [{ teamId: 'team-2', playerId: 'p2' }]
     }));
     await expect(page.locator('#score-line')).toHaveText('0 — 0');
     expect(prematureStarts).toBe(0);
+    await expect(page.locator('#start-stop')).toBeEnabled();
     await page.locator('#start-stop').click();
     await page.locator('#live-players button[data-stat="pts"][data-delta="2"]').click();
     await expect(page.locator('#score-line')).toHaveText('2 — 0');

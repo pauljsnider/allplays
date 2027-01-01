@@ -1,7 +1,7 @@
 import { getLiveStatsEpoch } from './live-aggregate-stats.js?v=2';
 import { acquireSingleFlightLock, releaseSingleFlightLock } from './live-tracker-integrity.js?v=5';
 import { resolveSummaryRecipient } from './live-tracker-email.js?v=2';
-import { buildFinishCompletionPlan, executeFinishNavigationPlan } from './live-tracker-finish.js?v=10';
+import { buildFinishCompletionPlan, executeFinishNavigationPlan } from './live-tracker-finish.js?v=17';
 import { normalizeLiveTrackerFinishPlan } from './live-tracker-queue.js?v=2';
 
 
@@ -155,8 +155,13 @@ export async function commitFinishPlan({
   maxPrimaryBatchWrites = LIVE_TRACKER_MAX_PRIMARY_BATCH_WRITES,
   maxEventBatchWrites = LIVE_TRACKER_MAX_EVENT_BATCH_WRITES,
   maxAggregatedStatsBatchWrites = LIVE_TRACKER_MAX_AGGREGATED_STATS_BATCH_WRITES,
-  beforePrimaryCommit = null
+  beforePrimaryCommit = null,
+  isCurrent = () => true
 } = {}) {
+  const requireCurrent = () => {
+    if (!isCurrent()) throw new Error('Tracker scope retired.');
+  };
+  requireCurrent();
   if (persistStats && !persistFinishWrites) throw new Error('Missing epoch-checked finish writer.');
   finishPlan = normalizeLiveTrackerFinishPlan(finishPlan);
   const eventWrites = finishPlan.eventWrites || [];
@@ -169,6 +174,7 @@ export async function commitFinishPlan({
 
   const eventBatchSizes = [];
   for (let i = 0; i < eventWrites.length; i += maxEventBatchWrites) {
+    requireCurrent();
     const eventBatch = createBatch(db);
     const eventChunk = eventWrites.slice(i, i + maxEventBatchWrites);
     addEventWritesToBatch({
@@ -193,6 +199,7 @@ export async function commitFinishPlan({
 
   const aggregatedStatsBatchSizes = [];
   for (let i = 0; i < aggregatedStatsWrites.length;) {
+    requireCurrent();
     const statsBatch = createBatch(db);
     const statsChunk = [];
     let statsBatchWriteCount = 0;
@@ -206,7 +213,10 @@ export async function commitFinishPlan({
       i += 1;
     }
     if (persistStats) {
-      for (const write of statsChunk) await persistStats(write, finishPlan.statsEpoch);
+      for (const write of statsChunk) {
+        requireCurrent();
+        await persistStats(write, finishPlan.statsEpoch);
+      }
       aggregatedStatsBatchSizes.push(statsBatchWriteCount);
       continue;
     }
@@ -222,6 +232,7 @@ export async function commitFinishPlan({
     await statsBatch.commit();
   }
 
+  requireCurrent();
   const gameUpdateBatch = createBatch(db);
   const gameRef = createDocRef(db, `teams/${currentTeamId}/games`, currentGameId);
   gameUpdateBatch.update(gameRef, finishPlan.gameUpdate);
@@ -271,6 +282,8 @@ export async function runSaveAndCompleteWorkflow({
   onFinishStateChange = () => {},
   beforeFinalizationCommit = null,
   onCommitFailure = null,
+  isCurrent = () => true,
+  encodeRedirectIds = false,
   alertFn = (message) => {
     if (typeof alert === 'function') {
       alert(message);
@@ -278,6 +291,8 @@ export async function runSaveAndCompleteWorkflow({
   },
   now = () => Date.now()
 } = {}) {
+  const retired = { skipped: true, reason: 'retired' };
+  if (!isCurrent()) return retired;
   if (!acquireLock(finishSubmissionLock)) {
     return { skipped: true, reason: 'locked' };
   }
@@ -309,6 +324,7 @@ export async function runSaveAndCompleteWorkflow({
     summary,
     reportSummary: submitted?.summary,
     sendEmail,
+    encodeRedirectIds,
     teamId: currentTeamId,
     gameId: currentGameId,
     isHome: currentGame?.isHome !== false,
@@ -363,13 +379,16 @@ export async function runSaveAndCompleteWorkflow({
       createDocRef,
       persistStats,
       persistFinishWrites,
-      beforePrimaryCommit: beforeFinalizationCommit
+      beforePrimaryCommit: beforeFinalizationCommit,
+      isCurrent
     });
+    if (!isCurrent()) return retired;
     if (submitted) finishSummaryDraft.consume(submitted);
     await endLiveBroadcast();
+    if (!isCurrent()) return retired;
     onFinishStateChange(true);
 
-    executeNavigationPlan(finishPlan.navigation);
+    executeNavigationPlan(finishPlan.navigation, { isCurrent });
 
     return {
       skipped: false,
@@ -378,9 +397,11 @@ export async function runSaveAndCompleteWorkflow({
       finishPlan
     };
   } catch (error) {
+    if (!isCurrent()) return retired;
     if (typeof onCommitFailure === 'function') {
       try {
         const failureResult = await onCommitFailure({ error, finishPlan, submitted });
+        if (!isCurrent()) return retired;
         if (failureResult?.pending) {
           releaseLock(finishSubmissionLock);
           onFinishStateChange(false);
@@ -397,6 +418,7 @@ export async function runSaveAndCompleteWorkflow({
           };
         }
       } catch (handlerError) {
+        if (!isCurrent()) return retired;
         console.error('Error queuing pending game finalization:', handlerError);
       }
     }

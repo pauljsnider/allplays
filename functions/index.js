@@ -4548,7 +4548,8 @@ exports.cleanupPublicUserProfileOnAuthDelete = functions.auth
 exports.sweepIneligiblePublicUserProfiles = functions
   .runWith({ timeoutSeconds: 540, memory: '512MB', failurePolicy: true })
   .pubsub
-  .schedule('every 24 hours')
+  .schedule('27 3 * * *')
+  .timeZone('America/Chicago')
   .onRun(async () => {
     const publicProfileEligibilitySweepHandler = createPublicProfileEligibilitySweepHandler({
       firestore,
@@ -11693,7 +11694,8 @@ exports.syncLegacyTeamOwnershipOnAuthCreate = functions
 exports.reconcileLegacyTeamOwnership = functions
   .runWith({ timeoutSeconds: 540, memory: '512MB', failurePolicy: true })
   .pubsub
-  .schedule('every 24 hours')
+  .schedule('47 3 * * *')
+  .timeZone('America/Chicago')
   .onRun(createLegacyTeamOwnerReconciliationHandler({
     firestore,
     auth: admin.auth(),
@@ -14954,7 +14956,8 @@ exports._internal = {
 };
 
 exports.sweepStaleNotificationDeviceTokens = functions.pubsub
-  .schedule('every 24 hours')
+  .schedule('7 3 * * *')
+  .timeZone('America/Chicago')
   .onRun(() => sweepStaleNotificationDeviceTokens());
 
 exports.notifyOfficiatingNotificationCreated = retryableNotificationFunctions.firestore

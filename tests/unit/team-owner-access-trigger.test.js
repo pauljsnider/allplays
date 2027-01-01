@@ -365,7 +365,7 @@ describe('team owner access trigger', () => {
     expect(functionsSource).toContain('const legacyTeamOwnerAuthSyncHandler = createLegacyTeamOwnerAuthSyncHandler({');
     expect(functionsSource).toContain('.auth\n  .user()\n  .onCreate(legacyTeamOwnerAuthSyncHandler);');
     expect(functionsSource).toContain('exports.reconcileLegacyTeamOwnership = functions');
-    expect(functionsSource).toContain(".schedule('every 24 hours')");
+    expect(functionsSource).toContain(".schedule('47 3 * * *')\n  .timeZone('America/Chicago')");
     expect(functionsSource).toContain('.onRun(createLegacyTeamOwnerReconciliationHandler({');
     expect(functionsSource).toContain("checkpointRef: firestore.doc('systemJobs/legacyTeamOwnerReconciliation')");
   });

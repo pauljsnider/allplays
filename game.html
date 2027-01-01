@@ -462,18 +462,19 @@
         import { buildSharedGameSyntheticId, decodeSharedGameSyntheticId } from './js/shared-games.js?v=2';
         import { getTeamScorePair } from './js/season-record.js';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
-        import { getTeam, getDelegatedTeamContext, getGame, subscribeGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGameSnapshot, setCompletedGameTeamStats } from './js/db.js?v=4433249';
+        import { getTeam, getDelegatedTeamContext, getGame, subscribeGame, getPlayers, getUnreadChatCounts, getUserProfile, updateGame, uploadStatSheetPhoto, deleteUploadedMediaObjects, setCompletedGamePlayerStats, getTeamStatsForGameSnapshot, setCompletedGameTeamStats } from './js/db.js?v=4433254';
         import { generateGameInsights } from './js/post-game-insights.js?v=3';
         import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './js/playing-time-visibility.js?v=1';
         import { resolveGameOpponentLabel } from './js/game-opponent-label.js?v=1';
-        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443424';
-        import { checkAuth } from './js/auth.js?v=4433253';
+        import { renderHeader, renderFooter, getUrlParams, formatDate, formatShortDate, escapeHtml, shareOrCopy } from './js/utils.js?v=443429';
+        import { checkAuth } from './js/auth.js?v=4433258';
         import { auth, collection, deleteField, doc, functions, getDocs, httpsCallable, onAuthStateChanged, query, orderBy, runTransaction } from "./js/firebase.js?v=4433200";
+        import { FINAL_GAME_CORRECTIONS_ENABLED } from './js/launch-features.js?v=5';
         import { db } from './js/firebase.js?v=4433200';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443400';
-        import { splitPlayerStatsByVisibility } from './js/stat-leaderboards.js?v=5';
-        import { formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns, selectClassicReportCatalog, discoverRecordedReportTeamFields } from './js/game-report-stats.js?v=18';
-        import { verifiedPlayerSplit, canEditTeamCounts, normalizeStatKey, resolvePostGameStatFields, resolvePostGameTeamStatFields, resolvePostGameEditorDidNotPlay, buildCompletedGamePlayerStatsPayload, buildCompletedGameTeamStatsPayload, getPostGameEditorNextIndex } from './js/post-game-stat-editor.js?v=22';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443404';
+        import { splitPlayerStatsByVisibility } from './js/stat-leaderboards.js?v=11';
+        import { formatGameReportEventTimestamp, resolveReportStatColumns, resolveOpponentReportStatColumns, selectClassicReportCatalog, discoverRecordedReportTeamFields } from './js/game-report-stats.js?v=20';
+        import { verifiedPlayerSplit, canEditTeamCounts, normalizeStatKey, resolvePostGameStatFields, resolvePostGameTeamStatFields, resolvePostGameEditorDidNotPlay, buildCompletedGamePlayerStatsPayload, buildCompletedGameTeamStatsPayload, getPostGameEditorNextIndex } from './js/post-game-stat-editor.js?v=24';
         import { getActivationPinnedDiamondStatCatalog, getCoverageAwareStatValue, getDiamondProjectionIdentity, getDiamondPublicPlayerStatsCollectionPath, isDiamondV2Game, readCoverageAwareOpponentStats, readCoverageAwareStatDocument, resolveDiamondManagerStatDocuments, resolveDiamondManagerTeamStatDocument, resolveDiamondProjectionState, resolveDiamondPublicStatDocuments, resolveDiamondPublicTeamStatDocument, resolveDiamondStatConfigsForGames } from './js/diamond-stat-presentation.js?v=7';
         import { buildDiamondReportPlayers, loadCompleteDiamondManagerStats } from './js/diamond-manager-stats.js?v=5';
         import { buildDiamondStatsCsv, downloadDiamondStatsCsv, getDiamondStatsExportFilename } from './js/diamond-stat-export.js?v=7';
@@ -483,7 +484,7 @@
         import { normalizePublishedDiamondAiArtifact } from './js/diamond-ai-presentation.js?v=1';
         import { GAME_REPLAY_ARCHIVE_FIELDS, GAME_REPLAY_CLEAR_FIELDS, buildYouTubeReplayVideo, fingerprintGameReplayArchiveState, getGameReplayArchiveState, getGameReplayLifecycle, hasGameReplayArchiveEvidence, normalizeYouTubeReplayUrl } from './js/game-replay-video.js?v=3';
         import { loadCompleteDiamondReportEvents } from './js/diamond-report-events.js?v=1';
-        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=36';
+        import { cleanPlayByPlayText, filterMeaningfulOpponentPlayers, formatStatColumnHeader, renderAvatarMarkup, renderGameVisualsMarkup } from './js/public-page-ux.js?v=41';
         import { prependTeamBanner } from './js/team-banner.js?v=1';
 
         let currentUser = null;
@@ -2963,6 +2964,7 @@ Write the match report now:`, excludePlayingTime);
                         </div>
                     </div>
                     <div class="flex flex-wrap justify-center gap-3 mb-4">
+                    ${FINAL_GAME_CORRECTIONS_ENABLED ? '<span id="correction-entry" class="contents"></span>' : ''}
                     <span id="replay-report-action">${replayReportAction}</span>
                     <span id="report-live-actions" class="contents"></span>
                     ${openedLive ? `<template id="report-live-template">
@@ -3603,6 +3605,50 @@ Write the match report now:`, excludePlayingTime);
                 const canEditClassicStats = () => classicScope.current() && isActiveReport()
                     && canReadClassicTeamStats && editableClassicFinal
                     && (delegatedManager || freshProfileAdmin || hasClassicTeamManagerGrant(canonicalTeam, auth.currentUser));
+                if (FINAL_GAME_CORRECTIONS_ENABLED && expectedUid && canonicalTeam && canReadClassicTeamStats
+                    && !lastKnownReport && hasFreshCanonicalReportRead(gameReceipt, `teams/${teamId}/games/${gameId}`)) {
+                    const host = document.getElementById('correction-entry');
+                    const user = auth.currentUser;
+                    async function startReview(scope) {
+                        const lifetime = new AbortController();
+                        const { signal } = lifetime;
+                        const retire = () => lifetime.abort();
+                        const current = () => !signal.aborted && isActiveReport() && scope() && host?.isConnected
+                            && auth.currentUser === user && getUrlParams().teamId === teamId && getUrlParams().gameId === gameId;
+                        if (!user || !current()) return;
+                        reportSignal.addEventListener('abort', retire, { signal });
+                        const observer = new MutationObserver(() => { if (!current()) retire(); });
+                        observer.observe(document.body, { subtree: true, childList: true });
+                        signal.addEventListener('abort', () => observer.disconnect());
+                        window.addEventListener('pagehide', retire, { signal });
+                        for (const event of ['hashchange', 'popstate']) {
+                            window.addEventListener(event, () => { if (!current()) retire(); }, { signal });
+                        }
+                        const timeout = setTimeout(retire, 15000);
+                        signal.addEventListener('abort', () => clearTimeout(timeout));
+                        try {
+                            const unsubscribe = onAuthStateChanged(auth, next => { if (next !== user) retire(); });
+                            signal.addEventListener('abort', unsubscribe);
+                            const [initialToken, { mountReview }, { onIdTokenChanged }, { onSnapshot, getDocFromServer }] = await Promise.all([
+                                user.getIdTokenResult(),
+                                import('./js/final-game-correction.js?v=1'),
+                                import('./js/vendor/firebase-auth.js'),
+                                import('./js/vendor/firebase-firestore.js')
+                            ]);
+                            if (!current()) return retire();
+                            clearTimeout(timeout);
+                            mountReview({
+                                host, current, lifetime, initialToken, user, auth, teamId, gameId, db, doc, onSnapshot, getDocFromServer, onIdTokenChanged,
+                                classicGrant: hasClassicTeamManagerGrant, names: new Map((players || []).map(p => [p.id, p.name])),
+                                begin: httpsCallable(functions, 'beginFinalGameCorrection')
+                            });
+                        } catch { retire(); }
+                    }
+                    startReview(classicScope.current);
+                    window.addEventListener('pageshow', event => {
+                        if (event.persisted && !reportPageRetired) startReview(() => !reportPageRetired);
+                    }, { signal: reportSignal });
+                }
                 let playerEditorStarted = false;
                 function repaintCorrection(config, reportGame) {
                     reportColumns = resolveClassicColumns(config, reportGame);

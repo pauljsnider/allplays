@@ -1,8 +1,8 @@
 import { isTeamActive } from './team-visibility.js?v=2';
 import { isLegacyTrackingEngine } from './tracking-engine.js';
-import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=5';
+import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=11';
 import { validatePlayerStatConfig } from './player-stat-config-validation.js';
-import { resolveLiveStatConfig, resolveLiveStatColumns, resolveGoalSportTrackerProfile } from './live-game-state.js?v=97';
+import { resolveLiveStatConfig, resolveLiveStatColumns, resolveGoalSportTrackerProfile } from './live-game-state.js?v=101';
 import { getGoalSportProfile } from './live-sport-config.js';
 import {
     buildLiveTrackerQueueStorageKey, buildLiveTrackerPendingFinishStorageKey, buildLiveTrackerStateStorageKey
@@ -28,7 +28,11 @@ const plain = value => value != null && typeof value === 'object' && [Object.pro
 const textOrNull = value => value === null || typeof value === 'string';
 const has = (object, key) => Object.hasOwn(object, key);
 
-function documentId(value) {
+export function isTrackerAccessDenied(error) {
+    return /^(?:(?:functions|firestore)\/)?(?:permission-denied|unauthenticated)$/.test(error?.code);
+}
+
+export function documentId(value) {
     return typeof value === 'string' && value.length > 0 && value === value.trim()
         && !/^(?:\.{1,2}|__[\s\S]*__)$|[/\u0000-\u001f\u007f-\u009f]|[\ud800-\udfff]/u.test(value)
         && new TextEncoder().encode(value).length <= 1500;
@@ -50,6 +54,25 @@ function link(teamId, gameId, mode, safeNext) {
     const roundTrip = new URLSearchParams(hash.toString());
     if (roundTrip.get('teamId') !== teamId || roundTrip.get('gameId') !== gameId) refuse('ineligible');
     return `${destinations.get(mode)}#${hash}`;
+}
+
+export function trackerArrivalTarget(teamId, gameId, mode) {
+    if (!routeId(teamId) || !routeId(gameId) || /^(shared_|shared::|sharedh_)/.test(gameId)
+        || !destinations.has(mode) || (mode === 'basketball' && [teamId, gameId].some(id => id.includes(':')))) refuse('ineligible');
+    return link(teamId, gameId, mode);
+}
+
+export function requireNoBasketballWork(storage, teamId, gameId) {
+    if (storageKeys.some(key => storage.getItem(key(teamId, gameId)) !== null)) refuse('ineligible');
+}
+
+function copyInput(value, Timestamp) {
+    if (value instanceof Timestamp) return new Timestamp(value.seconds, value.nanoseconds);
+    if (value instanceof Date) return new Date(value.getTime());
+    if (Array.isArray(value)) return value.map(item => copyInput(item, Timestamp));
+    if (plain(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyInput(item, Timestamp)]));
+    if (value != null && typeof value === 'object') refuse();
+    return value;
 }
 
 function gameTime(date, Timestamp) {
@@ -117,7 +140,7 @@ function fresh(snapshot) {
     if (snapshot?.metadata?.fromCache !== false || snapshot.metadata.hasPendingWrites !== false) refuse();
 }
 
-function record(snapshot, path, id) {
+export function record(snapshot, path, id) {
     fresh(snapshot);
     if (snapshot.id !== id || snapshot.ref?.path !== path) refuse();
     const exists = snapshot.exists();
@@ -127,7 +150,7 @@ function record(snapshot, path, id) {
     return data;
 }
 
-function queryRows(snapshot) {
+export function queryRows(snapshot) {
     fresh(snapshot);
     const rows = snapshot.docs;
     if (!Array.isArray(rows) || rows.length !== snapshot.size || snapshot.empty !== (rows.length === 0)) refuse();
@@ -135,7 +158,7 @@ function queryRows(snapshot) {
 }
 
 // Compare the original read evidence, not normalized/collapsed values or just the resulting modes.
-function same(a, b, Timestamp) {
+export function same(a, b, Timestamp) {
     if (Object.is(a, b)) return true;
     if (a instanceof Timestamp) return b instanceof Timestamp && a.isEqual(b);
     if (a instanceof Date) return b instanceof Date && Object.is(a.getTime(), b.getTime());
@@ -171,7 +194,7 @@ function choices(team, game, configs) {
  * setup or lifecycle changes, including auth round trips. A new call retires the
  * previous in-flight attempt. Only this verifier can recheck its prior choices.
  */
-export function createTrackerLaunchVerifier(sdk, getGeneration) {
+export function createTrackerLaunchVerifier(sdk, getGeneration, receiveInputs) {
     const { db, Timestamp, doc, collection, query, limit, orderBy, getDocFromServer, getDocsFromServer,
         getCountFromServer, waitForPendingWrites, getContext, currentUid, safeNext,
         isOnline = () => globalThis.navigator?.onLine === true,
@@ -243,8 +266,7 @@ export function createTrackerLaunchVerifier(sdk, getGeneration) {
             function noBasketballDraft(selection) {
                 if (selection?.recommended !== 'basketball') return;
                 if (teamId.includes(':') || gameId.includes(':')) refuse('ineligible');
-                const storage = getStorage();
-                if (storageKeys.some(key => storage.getItem(key(teamId, gameId)) !== null)) refuse('ineligible');
+                requireNoBasketballWork(getStorage(), teamId, gameId);
             }
             function unchanged(first, later) {
                 if (!same(first, later, Timestamp)) refuse('changed');
@@ -278,6 +300,10 @@ export function createTrackerLaunchVerifier(sdk, getGeneration) {
                 status: 'verified', teamId, gameId, recommended: selection.recommended, modes: Object.freeze(selection.modes),
                 ...(mode === undefined ? {} : { destination: link(teamId, gameId, mode, safeNext) })
             });
+            if (receiveInputs) receiveInputs(result, copyInput({
+                team, game: { ...game, id: gameId },
+                configs: configs.map(({ id, raw }) => normalizeStatTrackerConfig({ id, ...raw }))
+            }, Timestamp), { generation, uid, deadline, attempt, currentAttempt: () => sequence });
             evidence.set(result, { uid, generation, teamId, gameId, team, game, configs });
             return result;
         }
@@ -292,7 +318,7 @@ export function createTrackerLaunchVerifier(sdk, getGeneration) {
             try { check(); } catch (state) { error = state; }
             const code = error?.code;
             const reason = error instanceof Refusal ? error.message
-                : /^(?:(?:functions|firestore)\/)?(?:permission-denied|unauthenticated)$/.test(code) ? 'denied'
+                : isTrackerAccessDenied(error) ? 'denied'
                 : /^(?:(?:functions|firestore)\/)?not-found$/.test(code) ? 'ineligible' : 'unverifiable';
             return { status: 'refused', reason };
         } finally {

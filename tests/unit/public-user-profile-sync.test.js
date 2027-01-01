@@ -206,7 +206,7 @@ describe('public user profile sync', () => {
         expect(functionsSource).toContain('createPublicProfileAuthDeleteHandler({');
         expect(functionsSource).toContain('syncAffectedTeam: (teamId, userId) => (');
         expect(functionsSource).toContain('exports.sweepIneligiblePublicUserProfiles = functions');
-        expect(functionsSource).toContain("schedule('every 24 hours')");
+        expect(functionsSource).toContain("schedule('27 3 * * *')\n  .timeZone('America/Chicago')");
         expect(functionsSource).toContain('reconcileAuthIdentity: async (userId, authIdentity) => {');
         expect(functionsSource).toContain('if (!isIneligible && indexedEmail === currentEmail) return null;');
         expect(functionsSource).toContain('const [previousStaffTeamIds, cleanupScope] = await Promise.all([');
