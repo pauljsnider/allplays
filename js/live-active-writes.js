@@ -102,7 +102,8 @@ function validateDetails(p) {
         for (const [id, row] of Object.entries(p.opponentStats)) {
             requireLive(segment(id) && !id.includes('.') && map(row) && string(row.name) && has(row, 'number'));
             for (const [key, value] of Object.entries(row)) {
-                requireLive(label(key) && !key.includes('.') && (key === 'name' || count(value)
+                // Nested stat labels are literal map keys; shape checks the top-level update paths.
+                requireLive(label(key) && (key === 'name' || count(value)
                     || (['number', 'playerNumber', 'jerseyNumber'].includes(key) && string(value))));
             }
         }

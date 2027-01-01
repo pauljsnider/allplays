@@ -69,6 +69,24 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('active Live SDK transacti
         return { ...api, games, db, context };
     }
 
+    it('keeps literal dotted opponent stats from Legacy Live but refuses dotted update paths', async () => {
+        const row = { name:'Guest', number:'7', 't.o.':3, reb:1 };
+        const s = await fixture('owner', { opponentStats:{ row } });
+        const gameState = await read(s.db, 'a');
+        expect(gameState.opponentStats.row).toEqual(row);
+        gameState.opponentStats.row.reb++;
+        const page = readFileSync('track-live.html', 'utf8');
+        const [producer] = page.match(/function buildOpponentStatsSnapshot\(\) \{[\s\S]*?\n        \}/);
+        const opponentStats = Function('gameState', 'opponentPlayers', 'currentConfig',
+            producer + '\nreturn buildOpponentStatsSnapshot();')(gameState, [{ id:'row' }], { columns:['T.O.', 'REB'] });
+        const patch = { opponentStats };
+        expect(patch).toEqual({ opponentStats:{ row:{ ...row, reb:2 } } });
+        await expect(s.savePatch(s.context(), { ...patch, 'opponentStats.row.T.O.':0 })).rejects.toThrow();
+        expect(await read(s.db, 'a')).toEqual({ opponentStats:{ row } });
+        await s.savePatch(s.context(), patch);
+        expect(await read(s.db, 'a')).toEqual(patch);
+    });
+
     it.each([...managers,...delegates])('enforces per-family grants for %s', async role => {
         const s = await fixture(role);
         const c = s.context();

@@ -108,6 +108,7 @@ it('runs page timers through the adapter with away ordering and captures nested 
 it.each([{}, { ...score, summary:'' }, { ...score, status:'completed' }, { ...score, completedBy:'u' },
     { ...score, 'a.b':1 }, { ...score, servingTeam:'team' }, { homeScore:1 }, { ...score, awayScore:NaN },
     { ...score, homeScore:-1 }, { ...score, homeScore:2**53 }, { ...score, scoreOrientation:'venue' },
+    { opponentStats:{ a:{ name:'', number:'', 't.o.':-1 } } },
     { opponentStats:{ a:{ name:'', number:'', pts:Infinity } } }, { liveLineup:{ ...lineup, bench:[{}] } },
     { liveHasData:false }, { liveClockMs:0 }, { liveBaseballState:null, period:'T1' },
     { liveBaseballState:{ ...createBaseballLiveState(), balls:4 }, period:'T1' },
