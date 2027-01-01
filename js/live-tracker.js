@@ -32,8 +32,8 @@ import {
   writePersistedLiveTrackerPendingFinish,
   readPersistedLiveTrackerState,
   writePersistedLiveTrackerState
-} from './live-tracker-queue.js?v=2';
-import { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from './live-tracker-save-complete.js?v=17';
+} from './live-tracker-queue.js?v=3';
+import { commitFinishPlan, isTransientFinalizationFailure, runSaveAndCompleteWorkflow } from './live-tracker-save-complete.js?v=18';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
 
 const arrivalBoot = window.trackerArrivalBoot;

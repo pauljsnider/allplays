@@ -1,0 +1,906 @@
+import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
+import * as sdk from 'firebase/firestore';
+import {
+    collection, deleteDoc, deleteField, disableNetwork, doc, enableNetwork, getDocFromServer,
+    getDocsFromServer, limit, query, runTransaction, serverTimestamp, setDoc, Timestamp, updateDoc, writeBatch
+} from 'firebase/firestore';
+import { browserSpecifier } from '../helpers/browser-release.js';
+import { serializePublicGame } from '../../functions/public-team-api-core.cjs';
+import { standardFixtures } from '../../functions/test/standard-stat-fixtures.cjs';
+import { compactFirestoreRules } from '../../scripts/compact-firestore-rules.mjs';
+import { buildCertificateDefaultsCompatibilityRules } from '../../scripts/build-certificate-defaults-compat-rules.mjs';
+import { commitStandardTrackerFinishData, resetStandardTrackerData } from '../../js/track-finish.js';
+import { buildTrackLiveResetUpdate } from '../../js/track-live-state.js';
+import { buildTrackStatsheetApplyPlan, validateTrackStatsheetApplyRows } from '../../js/track-statsheet-apply.js';
+import { buildFinishCompletionPlan } from '../../js/live-tracker-finish.js';
+import { commitFinishPlan } from '../../js/live-tracker-save-complete.js';
+import { getLiveStatsEpoch, readLiveStats } from '../../js/live-aggregate-stats.js';
+import {
+    createLiveStatsReplacementBatch, persistLiveAggregateSnapshot, persistLiveEpochWrites, resetLiveTrackerData
+} from '../../js/live-aggregate-persistence.js';
+
+vi.mock('../../js/vendor/firebase-firestore.js', () => import('firebase/firestore'));
+vi.mock('../../apps/app/src/lib/profilePhotoService', () => ({}));
+vi.mock('../../js/firebase-ai.js', () => ({ getAI: null, getGenerativeModel: null, GoogleAIBackend: null, Schema: null }));
+
+const source = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
+const variants = {
+    source,
+    final: compactFirestoreRules(source),
+    compatibility: compactFirestoreRules(buildCertificateDefaultsCompatibilityRules(source))
+};
+const { game, gamePath, score, events, scope, configPath } = standardFixtures();
+const paths = [gamePath, 'teams/t1/games/g2', 'teams/t2/games/g1'];
+const child = gamePath + '/trackerStaff/opponents';
+const receipt = { id: 'run-1', count: 0, instanceId: 'i1', resetId: null, resetAt: null };
+const scheduled = { status: 'scheduled', liveStatus: 'scheduled' };
+const completed = { status: 'completed', liveStatus: 'completed' };
+const initial = { ...game, ...scheduled, ...score, standardInstanceId: 'i1' };
+const prior = { completedAt: Timestamp.fromMillis(10), completedBy: 'prior', completedByName: 'P' };
+const tagged = { ...initial, ...completed, ...prior, finishManifest: receipt };
+const reset = { ...scheduled, liveResetEventId: 'r2', liveResetAt: 5 };
+const attribution = uid => ({ completedAt: serverTimestamp(), completedBy: uid });
+const finish = (uid, patch = {}) => ({
+    status: 'completed', ...attribution(uid), finishManifest: receipt, ...patch
+});
+const denied = promise => expect(promise).rejects.toMatchObject({ code: 'permission-denied' });
+const roster = [{ id: 'p1', name: 'P1', number: '1', num: '1' }];
+const config = { name: 'cfg', columns: ['PTS'], scoringColumn: 'PTS',
+    statDefinitions: [{ id: 'fouls', label: 'Fouls', scope: 'player', visibility: 'private' }] };
+const log = [{ text: '2', period: 'Q1', clock: '1:00', ts: 50 }];
+const selected = uid => ({ mode: 'selected', memberIds: [uid] });
+const alias = uid => uid + '@example.invalid';
+const team = {
+    active: true, isPublic: true, ownerId: 'owner', ownerEmail: alias('legacy'), adminEmails: [alias('manager')],
+    teamPermissions: { scorekeeping: selected('selected'), streaming: selected('stream'), videography: { mode: 'selected', memberIds: ['video', 'verified-video'] } }
+};
+
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(variants))('%s Standard writes', (_, rules) => {
+    let env;
+    const clients = new Map();
+    function db(uid) {
+        if (!clients.has(uid)) {
+            const email = ['manager', 'legacy', 'verified-video', 'email-official', 'verified-official'].includes(uid) ? alias(uid) : uid === 'unverified' ? alias('manager') : null;
+            clients.set(uid, (uid ? env.authenticatedContext(uid, { email, email_verified: !!email && uid !== 'unverified' })
+                : env.unauthenticatedContext()).firestore());
+        }
+        return clients.get(uid);
+    }
+    const ref = (uid, path = gamePath) => doc(db(uid), path);
+    const read = async (path = gamePath, uid = 'global') => (await getDocFromServer(ref(uid, path))).data();
+    const rows = async (name, uid = 'owner') => Object.fromEntries(
+        (await getDocsFromServer(collection(ref(uid), name))).docs.map(row => [row.id, row.data()]));
+    const state = () => Promise.all(paths.flatMap(path => [read(path), read(path + '/events/e1')]));
+    const seed = (data, path = gamePath) => env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), path), data));
+    async function reject(uid, patch) {
+        const before = await state();
+        const batch = writeBatch(db(uid));
+        batch.update(ref(uid), { ...patch, homeScore: 21 });
+        batch.set(ref(uid, gamePath + '/events/e1'), events[1]);
+        await denied(batch.commit());
+        expect(await state()).toEqual(before);
+    }
+    beforeAll(async () => {
+        expect(process.env.FIRESTORE_EMULATOR_HOST).toMatch(/^(localhost|127\.0\.0\.1):\d+$/);
+        env = await initializeTestEnvironment({ projectId: 'demo-allplays', firestore: { rules } });
+    }, 60000);
+    afterAll(async () => { await env?.cleanup(); });
+    beforeEach(async () => {
+        await env.clearFirestore();
+        await env.withSecurityRulesDisabled(async ctx => {
+            const store = ctx.firestore();
+            const batch = writeBatch(store);
+            const put = (path, data) => batch.set(doc(store, path), data);
+            for (const uid of ['selected', 'confirmed', 'global', 'video', 'official', 'verified-video', 'email-official', 'verified-official', 'stream', 'unverified', 'other',
+                'new', 'parent', 'second', 'player', 'helper', 'assistant', 'volunteer']) {
+                put('users/' + uid, { isAdmin: uid === 'global', role: uid, parentTeamIds: ['parent', 'second'].includes(uid) ? ['t1'] : [], premium: uid === 'new' });
+            }
+            put('teams/t1', team);
+            put('teams/t2', { ownerId: 'other', isPublic: true, active: true });
+            put('teams/t1/players/p1', { parentUserIds: ['parent', 'second'], userId: 'player' });
+            put(configPath, config);
+            paths.forEach((path, i) => {
+                put(path, { ...initial, awayScore: i });
+                put(path + '/events/e1', events[i]);
+            });
+            await batch.commit();
+        });
+    }, 30000);
+
+    it('keeps creates untagged and preserves server identity across merges, replacement and recreation', async () => {
+        const target = ref('owner');
+        await seed({ instanceId: 'i1' }, child);
+        for (const patch of [{ standardInstanceId: 'i2' }, { standardInstanceId: deleteField() },
+            { 'standardInstanceId.id': 'i1' }, { standardInstanceId: null }]) await denied(updateDoc(target, patch));
+        await denied(setDoc(target, { ...game, ...score }));
+        await setDoc(target, { ...initial, summary: 'edit' });
+        expect(await read()).toEqual({ ...initial, summary: 'edit' });
+        await deleteDoc(target);
+        for (const patch of [{ standardInstanceId: 'i1' }, { standardInstanceId: null },
+            { finishManifest: receipt }, { finishManifest: null }]) await denied(setDoc(target, patch));
+        for (const flags of [{}, scheduled, completed]) {
+            await setDoc(target, { ...score, ...flags });
+            await updateDoc(target, { summary: 'edit' });
+            expect(await read()).toEqual({ ...score, ...flags, summary: 'edit' });
+            await denied(setDoc(target, { standardInstanceId: 'i2' }, { merge: true }));
+            await denied(updateDoc(target, { standardInstanceId: 'i1' }));
+            await denied(getDocFromServer(ref('owner', child)));
+            await deleteDoc(target);
+        }
+        await setDoc(target, score);
+        await seed({ ...initial, standardInstanceId: 'i2' });
+        await denied(getDocFromServer(ref('owner', child)));
+        await reject('owner', finish('owner'));
+    }, 30000);
+
+    it('keeps staff singleton closed, private totals scoped, and signed-out game links readable', async () => {
+        const privatePath = gamePath + '/privatePlayerStats/p1';
+        await seed({ stats: { fouls: 1 } }, privatePath);
+        await seed({ ...game, isPublic: true }, paths[1]);
+        await denied(read(paths[1], null));
+        expect(await read(paths[1] + '/events/e1', null)).toEqual(events[1]);
+        for (const epoch of [{}, reset]) {
+            await seed({ ...initial, ...epoch });
+            await denied(read(gamePath, null));
+            expect(await read(gamePath + '/events/e1', null)).toEqual(events[0]);
+            const publicGame = serializePublicGame({ date: new Date(1000), ...tagged, ...epoch, trackerStaff: { opponents: ['private'] } });
+            expect(publicGame).toEqual(serializePublicGame({ date: new Date(1000), ...game, ...score, ...completed, ...prior, ...epoch }));
+            expect(publicGame.teamScore).toBe(score.homeScore);
+            for (const data of [null, {}, { instanceId: 'retired' }, { instanceId: 'i1', resetEpoch: getLiveStatsEpoch(epoch) }]) {
+                if (data) await seed(data, child);
+                else await env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(), child)));
+                for (const uid of ['owner', 'global', 'selected', 'parent', 'new', null]) {
+                    const target = ref(uid, child);
+                    await denied(getDocFromServer(target));
+                    await denied(getDocsFromServer(target.parent));
+                    await denied(setDoc(target, { instanceId: 'i1' }));
+                    await denied(updateDoc(target, { entries: [] }));
+                    await denied(deleteDoc(target));
+                }
+                await env.withSecurityRulesDisabled(async ctx =>
+                    expect((await getDocFromServer(doc(ctx.firestore(), child))).data()).toEqual(data ?? undefined));
+            }
+        }
+        for (const uid of ['owner', 'global', 'selected']) expect((await read(privatePath, uid)).stats.fouls).toBe(1);
+        for (const uid of ['parent', 'new', null]) await denied(read(privatePath, uid));
+    }, 60000);
+
+    it.each(['owner', 'selected', 'manager', 'legacy', 'global', 'confirmed'])(
+        'supports %s first Finish, either repair order and exact retry', async uid => {
+            if (uid === 'legacy') await seed({ ...team, ownerId: '' }, 'teams/t1');
+            if (uid === 'confirmed') {
+                await seed({ ...team, teamPermissions: { scorekeeping: { mode: 'all_confirmed' } } }, 'teams/t1');
+                await seed({ status: 'attending' }, gamePath + '/rsvps/confirmed');
+                await denied(updateDoc(ref(uid, paths[1]), finish(uid)));
+            }
+            for (const [flags, next] of [[{}, { status: 'completed' }], [scheduled, { liveStatus: 'completed' }],
+                [{ status: 'live', liveStatus: 'live' }, completed]]) {
+                for (const manifest of [{}, { finishManifest: receipt }]) {
+                    const start = { ...game, standardInstanceId: 'i1', ...prior, ...flags };
+                    await seed(start);
+                    await updateDoc(ref(uid), { ...next, ...attribution(uid), ...manifest });
+                    const saved = await read();
+                    expect(saved).toEqual({ ...start, ...next, ...manifest, completedBy: uid, completedAt: expect.any(Timestamp) });
+                    expect(saved.completedAt.toMillis()).toBeGreaterThan(10);
+                    await updateDoc(ref(uid), { ...next, ...manifest });
+                    expect(await read()).toEqual(saved);
+                    await updateDoc(ref(uid), completed);
+                    expect(await read()).toEqual({ ...saved, ...completed });
+                    await reject(uid, finish(uid, { finishManifest: { ...receipt, id: 'next' } }));
+                }
+            }
+        }, 60000);
+
+    it.each(['owner', 'selected'])('requires exact fields, types, attribution and raw epoch for %s', async uid => {
+        const invalid = [{ id: '' }, { id: 'x'.repeat(65) }, { id: 'a/b' }, { extra: 1 }, { count: 1.5 },
+            { count: -1 }, { count: 1000000 }, { count: '0' }, { instanceId: '' }, { instanceId: 'i2' },
+            { resetId: '' }, { resetId: 0 }, { resetAt: '1' }, { resetAt: 0 }];
+        for (const change of invalid) await reject(uid, finish(uid, { finishManifest: { ...receipt, ...change } }));
+        for (const key of Object.keys(receipt)) {
+            const incomplete = { ...receipt };
+            delete incomplete[key];
+            await reject(uid, finish(uid, { finishManifest: incomplete }));
+        }
+        await reject(uid, { finishManifest: receipt });
+        for (const patch of [{ status: 'scheduled' }, { liveStatus: deleteField() },
+            { liveStatus: 'deleted' }, { completedBy: 'other' }, { completedAt: Timestamp.fromMillis(9) },
+            { completedByName: '' }, { completedByName: 'X'.repeat(121) }, { completedByName: 1 }, { finishManifest: null },
+            { liveResetAt: serverTimestamp() }]) await reject(uid, finish(uid, patch));
+        for (const [resetId, resetAt] of [[null, null], ['   ', 1234], [' old ', Timestamp.fromMillis(1234)], ['id', null]]) {
+            const manifest = { ...receipt, resetId, resetAt, id: resetId ? 'X'.repeat(64) : '_', count: resetId ? 999999 : 0 };
+            const start = { ...initial, liveResetEventId: resetId, liveResetAt: resetAt };
+            await seed(start);
+            if (resetAt) await reject(uid, finish(uid, { finishManifest: { ...manifest,
+                resetAt: typeof resetAt === 'number' ? Timestamp.fromMillis(resetAt) : 1234 } }));
+            const name = 'X'.repeat(resetId ? 120 : 1);
+            await updateDoc(ref(uid), finish(uid, { finishManifest: manifest, completedByName: name }));
+            expect(await read()).toEqual({ ...start, status: 'completed', completedBy: uid, completedByName: name,
+                completedAt: expect.any(Timestamp), finishManifest: manifest });
+        }
+        for (const patch of [{ finishManifest: null }, { 'finishManifest.count': 1 }, { status: 'scheduled' },
+            { status: deleteField() }, { liveStatus: 'completed', status: 'live' }, { finishManifest: deleteField() },
+            { completedAt: serverTimestamp() }, { completedBy: 'other' }, { completedByName: deleteField() }]) await reject(uid, patch);
+        const before = await state();
+        const batch = writeBatch(db(uid));
+        batch.update(ref(uid), { homeScore: 21 });
+        batch.set(ref(uid, gamePath + '/events/e1'), events[1]);
+        await batch.commit();
+        expect(await state()).toEqual([{ ...before[0], homeScore: 21 }, events[1], ...before.slice(2)]);
+    }, 60000);
+
+    it('checks current scoring permission independently from duty, profile and team membership', async () => {
+        await seed({ ...initial, officiatingAuthorizedUserIds: ['official'] });
+        const before = await state();
+        for (const uid of ['parent', 'second', 'player', 'new', 'other', 'helper', 'assistant', 'volunteer',
+            'official', 'video', 'stream', 'unverified', null]) {
+            await denied(updateDoc(ref(uid), finish(uid || 'new')));
+        }
+        expect(await state()).toEqual(before);
+        await seed({ ...team, teamPermissions: { scorekeeping: { mode: 'all_confirmed' } } }, 'teams/t1');
+        await denied(updateDoc(ref('selected'), finish('selected')));
+        for (const response of ['invited', 'declined', 'maybe', 'going']) {
+            await seed({ response }, gamePath + '/rsvps/confirmed');
+            const request = updateDoc(ref('confirmed'), finish('confirmed'));
+            if (response !== 'going') await denied(request);
+            else await request;
+        }
+        expect(await read()).toMatchObject({ completedBy: 'confirmed', finishManifest: receipt });
+        await seed({ response: 'declined' }, gamePath + '/rsvps/confirmed');
+        await denied(updateDoc(ref('confirmed'), completed));
+    }, 30000);
+
+    it('permits only a fresh manager reset to remove or retire a receipt', async () => {
+        const clear = { ...reset, finishManifest: deleteField() };
+        const old = { ...tagged, liveResetAt: 10, liveResetEventId: ' old ',
+            finishManifest: { ...receipt, resetId: ' old ', resetAt: 10 } };
+        for (const start of [old, { ...old, liveResetEventId: 'current' }]) {
+            await seed(start);
+            await denied(updateDoc(ref('selected'), clear));
+            for (const id of [null, '', 'x'.repeat(129), ' old ', 'old', ' new ', 'a/b', start.liveResetEventId]) {
+                await reject('owner', { ...clear, liveResetEventId: id });
+            }
+            for (const patch of [{ liveResetAt: Timestamp.fromMillis(10) }, { ...clear, liveResetAt: 10 },
+                { ...clear, liveResetAt: 0 }, { ...clear, liveResetAt: '1' }, { ...clear, liveResetAt: Timestamp.fromMillis(11) },
+                { ...clear, liveStatus: null }, { ...clear, liveStatus: deleteField() }, { ...clear, status: deleteField() },
+                { ...clear, completedBy: 'owner' }, { ...clear, finishManifest: null }, { ...reset, 'finishManifest.count': 1 },
+                { ...reset, finishManifest: receipt }]) await reject('owner', patch);
+            for (const flags of [scheduled, { status: 'completed', liveStatus: 'scheduled' }]) {
+                for (const peer of [deleteField(), null, 'completed']) {
+                    await seed(start);
+                    await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), gamePath), { liveStatus: peer }));
+                    const id = flags === scheduled ? 'r' : 'x'.repeat(128);
+                    await updateDoc(ref('owner'), { ...clear, ...flags, liveResetEventId: id });
+                    expect(await read()).toEqual({ ...initial, ...prior, ...reset, ...flags, liveResetEventId: id });
+                }
+            }
+        }
+    }, 60000);
+
+    it('distinguishes stale receipts, equivalent epochs and subsequent Finish', async () => {
+        const next = { ...receipt, id: 'run-2', resetId: 'r2', resetAt: 5 };
+        for (const old of [{ ...receipt, resetId: ' r2 ' }, { ...receipt, instanceId: 'different' },
+            { ...receipt, count: -1 }, { ...receipt, extra: true }, null]) {
+            await seed({ ...tagged, ...reset, finishManifest: old });
+            await reject('owner', finish('owner', { finishManifest: next }));
+        }
+        const timeOnly = { ...initial, liveResetAt: 5, finishManifest: { ...receipt, resetAt: Timestamp.fromMillis(5) } };
+        expect(getLiveStatsEpoch(timeOnly)).toBe(getLiveStatsEpoch({ liveResetAt: timeOnly.finishManifest.resetAt }));
+        await seed(timeOnly);
+        await reject('owner', finish('owner', { finishManifest: { ...next, resetId: null } }));
+        for (const uid of ['owner', 'selected']) {
+            await seed(tagged);
+            await updateDoc(ref('owner'), reset);
+            await updateDoc(ref('owner'), { ...reset, liveResetAt: serverTimestamp() });
+            const saved = await read();
+            expect(saved).toEqual({ ...tagged, ...reset, liveResetAt: expect.any(Timestamp) });
+            const manifest = { ...next, resetAt: saved.liveResetAt };
+            await reject(uid, finish(uid, { finishManifest: { ...manifest, id: receipt.id } }));
+            await updateDoc(ref(uid), finish(uid, { finishManifest: manifest }));
+            expect(await read()).toEqual({ ...saved, status: 'completed', completedAt: expect.any(Timestamp),
+                completedBy: uid, finishManifest: manifest });
+            await reject('owner', { ...reset, liveResetAt: serverTimestamp() });
+            await seed({ ...tagged, ...reset, status: 'completed' });
+            await reject(uid, finish(uid, { ...completed, finishManifest: next }));
+            await updateDoc(ref(uid), completed);
+            expect(await read()).toEqual({ ...tagged, ...reset, ...completed });
+        }
+    }, 60000);
+
+    const standard = (uid, expectedEpoch, extra = {}) => ({
+        db: db(uid), doc, collection, runTransaction, getDocs: getDocsFromServer, serverTimestamp, ...scope, expectedEpoch,
+        currentUserUid: uid, players: roster, playerStatsByPlayerId: { p1: { pts: 7 } }, columns: config.columns,
+        finalHome: 7, finalAway: 1, summary: '', gameLog: log, ...extra
+    });
+    it.each([false, true])('preserves Standard and Beta reset, event, totals and Finish (time: %s)', async includeTimeMs => {
+        for (const start of [initial, { ...tagged, liveStatus: 'scheduled' }]) {
+            await seed(start);
+            const resetEventId = includeTimeMs ? 'beta' : 'standard';
+            const id = start === initial ? 'r2' : resetEventId;
+            await resetStandardTrackerData(standard('owner', '', { resetEventId: id, resetAt: 5 }));
+            expect(await read()).toMatchObject({ ...reset, liveResetEventId: id, homeScore: 0 });
+            expect(await rows('events')).toEqual({});
+            await commitStandardTrackerFinishData(standard('selected', 'id:' + id, { includeTimeMs }));
+            const saved = await read();
+            expect(saved).toMatchObject({ status: 'completed', liveStatus: 'scheduled', homeScore: 7,
+                completedBy: 'selected', completedAt: expect.any(Timestamp) });
+            expect(saved.finishManifest).toEqual(start.finishManifest);
+            expect(Object.keys(await rows('events'))).toEqual(['finish-log-000001']);
+            expect((await rows('events'))['finish-log-000001']).toMatchObject({ liveStatsEpoch: 'id:' + id, text: '2' });
+            expect(readLiveStats((await rows('aggregatedStats')).p1, saved)).toMatchObject({ pts: 7 });
+        }
+    }, 30000);
+
+    const live = (uid, expectedEpoch) => ({ db: db(uid), runTransaction, gameRef: ref(uid), expectedEpoch });
+    it('preserves track-live football and normal reset plus separate epoch writes', async () => {
+        for (const sport of ['basketball', 'football']) {
+            const currentGame = { ...tagged, sport };
+            await seed(currentGame);
+            const patch = id => buildTrackLiveResetUpdate({ currentGame, currentConfig: { sport }, liveResetEventId: id,
+                liveResetAt: serverTimestamp() });
+            await denied(updateDoc(ref('owner'), patch('')));
+            await updateDoc(ref('owner'), patch('r2'));
+            const saved = await read();
+            expect(saved).toMatchObject({ ...prior, finishManifest: receipt, status: 'completed', liveStatus: 'scheduled' });
+            const options = live('owner', 'id:r2');
+            await persistLiveEpochWrites({ ...options, writes: [{ kind: 'set', ref: ref('owner', gamePath + '/events/e1'), data: events[1] }] });
+            const gameUpdate = { ...score, scoreOrientation: 'team-opponent', status: 'completed', opponentStats: {},
+                ...(sport === 'football' ? { liveFootballState: saved.liveFootballState } : {}) };
+            await persistLiveEpochWrites({ ...options, writes: [{ kind: 'update', ref: ref('owner'), data: gameUpdate }] });
+            expect(await read()).toEqual({ ...saved, ...gameUpdate });
+            expect((await rows('events')).e1).toMatchObject({ ...events[1], liveStatsEpoch: 'id:r2' });
+            await seed(initial);
+            await updateDoc(ref('owner'), patch(''));
+            expect((await read()).liveResetAt).toBeInstanceOf(Timestamp);
+        }
+    }, 30000);
+
+    function startOver(extra = {}) {
+        return resetLiveTrackerData({ ...live('owner', ''), resetEventId: 'r2', resetAt: serverTimestamp(),
+            gamePatch: { ...scheduled, homeScore: 0, awayScore: 0, summary: '', opponentStats: {}, liveHasData: false },
+            collectionRefs: [collection(ref('owner'), 'events')], getDocs: getDocsFromServer, ...extra });
+    }
+    function saveLive(plan) {
+        const options = live('owner', 'id:r2');
+        return commitFinishPlan({ db: options.db, currentTeamId: scope.teamId, currentGameId: scope.gameId,
+            createBatch: writeBatch, createCollectionRef: collection, createDocRef: doc, finishPlan: plan,
+            persistFinishWrites: (writes, expectedEpoch) => persistLiveEpochWrites({ ...options, expectedEpoch, writes }),
+            persistStats: (write, expectedEpoch) => persistLiveAggregateSnapshot({ ...options, expectedEpoch,
+                statsRef: doc(options.gameRef, 'aggregatedStats', write.playerId), payload: write.data,
+                privateRef: doc(options.gameRef, 'privatePlayerStats', write.playerId), privatePayload: write.privateData }) });
+    }
+    it('keeps Live start-over, Finish and pending finalization replay compatible', async () => {
+        for (const start of [initial, tagged]) {
+            await seed(start);
+            await startOver({ resetEventId: start === initial ? 'r2' : 'r3' });
+            const plan = buildFinishCompletionPlan({ ...scope, requestedHome: 7, requestedAway: 0, log,
+                statsEpoch: getLiveStatsEpoch(await read()), currentUserUid: 'owner', columns: config.columns, roster, statsByPlayerId: { p1: { pts: 7 } } });
+            await saveLive(plan);
+            const saved = await read();
+            expect(saved).toMatchObject({ ...completed, homeScore: 7 });
+            expect(saved.finishManifest).toEqual(start.finishManifest);
+            await saveLive(JSON.parse(JSON.stringify(plan)));
+            expect(await read()).toEqual(saved);
+            expect(Object.keys(await rows('events'))).toEqual(['finish-log-000001']);
+            expect(readLiveStats((await rows('aggregatedStats')).p1, saved)).toMatchObject({ pts: 7 });
+        }
+    }, 30000);
+
+    // Only replace bootstrap. Both adapter layers use the same emulator client.
+    async function bind(uid, load) {
+        const firebase = () => ({ ...sdk, db: db(uid), auth: { currentUser: { uid } }, storage: {}, functions: {},
+            httpsCallable: () => { throw new Error('Unexpected callable'); },
+            ref: () => {}, uploadBytes: () => {}, getDownloadURL: () => {}, deleteObject: () => {} });
+        vi.resetModules();
+        vi.doMock('../../js/firebase.js?v=4433200', firebase);
+        vi.doMock('../../js/firebase.js', firebase);
+        vi.doMock('../../js/firebase-images.js?v=18', () => ({
+            imageStorage: {}, ensureImageAuth: () => {}, requireImageAuth: () => {}
+        }));
+        try {
+            return await load();
+        } finally {
+            vi.doUnmock('../../js/firebase.js?v=4433200');
+            vi.doUnmock('../../js/firebase.js');
+            vi.doUnmock('../../js/firebase-images.js?v=18');
+            vi.resetModules();
+        }
+    }
+
+    async function replaceStats(surface) {
+        const homeRows = [{ mappedPlayerId: 'p1', include: true, totalPoints: 7, fouls: 2 }];
+        if (surface === 'app') {
+            const { applyTrackStatsheetImportForApp } = await bind('owner', () =>
+                import('../../apps/app/src/lib/statsheetImportService'));
+            return applyTrackStatsheetImportForApp({ ...scope, homeRows, visitorRows: [], roster, columns: config.columns,
+                homeScore: 7, awayScore: 1, replaceExisting: true, file: null });
+        }
+        // Exercise the page's actual order (delete first, then set, unlike the app).
+        const html = readFileSync(new URL('../../track-statsheet.html', import.meta.url), 'utf8');
+        const block = html.slice(html.indexOf('const applyPlan = buildTrackStatsheetApplyPlan('),
+            html.indexOf('const commitTimeout ='));
+        const [eventsSnap, statsSnap, privateStatsSnap] = await Promise.all(['events', 'aggregatedStats', 'privatePlayerStats']
+            .map(name => getDocsFromServer(collection(ref('owner'), name))));
+        const inputs = { db: db('owner'), doc, runTransaction, buildTrackStatsheetApplyPlan, createLiveStatsReplacementBatch,
+            validation: validateTrackStatsheetApplyRows(homeRows), includedVisitor: [], roster, currentConfig: config,
+            homeScore: 7, visitorScore: 1, statSheetUrl: null, replacementCleanupWriteCount: eventsSnap.size + statsSnap.size + privateStatsSnap.size,
+            FIRESTORE_BATCH_WRITE_LIMIT: 500, currentTeamId: scope.teamId, currentGameId: scope.gameId, currentGame: await read(),
+            getLiveStatsEpoch, hasExistingTrackedData: true, applyStatus: {}, eventsSnap, statsSnap, privateStatsSnap };
+        return Function(...Object.keys(inputs), block + '\nreturn commitPromise;')(...Object.values(inputs));
+    }
+
+    it.each(['web', 'app', 'same epoch'])('guards held Live cleanup against %s replacement', async surface => {
+        await seed(tagged);
+        const siblings = (await state()).slice(2);
+        const captured = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const cleanup = startOver({ getDocs: async target => {
+            const snapshot = await getDocsFromServer(target);
+            captured.resolve();
+            await release.promise;
+            return snapshot;
+        } });
+        const outcome = surface === 'same epoch' ? denied(cleanup) : expect(cleanup).rejects.toThrow(/reset changed/);
+        await Promise.race([captured.promise, outcome]);
+        const afterReset = await read();
+        expect(afterReset).toMatchObject({ ...scheduled, liveResetEventId: 'r2', finishManifest: receipt, ...prior });
+        try {
+            if (surface === 'same epoch') {
+                const target = ref('selected', gamePath + '/events/e1');
+                await persistLiveEpochWrites({ ...live('selected', 'id:r2'), writes: [{ kind: 'set', ref: target, data: events[1] }] });
+                await updateDoc(ref('selected'), finish('selected', { ...completed, finishManifest: {
+                    ...receipt, id: 'new', resetId: 'r2', resetAt: afterReset.liveResetAt, count: 1
+                } }));
+            } else {
+                await replaceStats(surface);
+            }
+        } finally {
+            release.resolve();
+        }
+        await outcome;
+        const winner = await read();
+        if (surface === 'same epoch') {
+            expect(winner).toMatchObject({ ...completed, completedBy: 'selected', finishManifest: { id: 'new' } });
+            expect(await rows('events')).toEqual({ e1: { ...events[1], liveStatsVersion: 1, liveStatsEpoch: 'id:r2' } });
+        } else {
+            expect(winner).toMatchObject({ ...prior, finishManifest: receipt, status: 'completed', liveStatus: 'scheduled', homeScore: 7 });
+            expect(getLiveStatsEpoch(winner)).not.toBe('id:r2');
+            expect(await rows('events')).toEqual({});
+            for (const [name, stats] of [['aggregatedStats', { pts: 7 }], ['privatePlayerStats', { fouls: 2 }]]) {
+                const totals = await rows(name);
+                expect(Object.keys(totals)).toEqual(['p1']);
+                expect(totals.p1.liveStatsEpoch).toBe(getLiveStatsEpoch(winner));
+                expect(readLiveStats(totals.p1, winner)).toEqual(stats);
+            }
+        }
+        await expect(commitStandardTrackerFinishData(standard('selected', ''))).rejects.toThrow(/reset changed/);
+        expect(await read()).toEqual(winner);
+        expect((await state()).slice(2)).toEqual(siblings);
+    }, 60000);
+
+    it.each(['details', 'final'])('re-evaluates held %s transactions across newer commits and revocation', async phase => {
+        const uid = 'selected';
+        for (const action of ['compete', 'reset', 'revoke']) {
+            await seed(initial);
+            const captured = Promise.withResolvers();
+            const release = Promise.withResolvers();
+            const hold = (store, fn) => runTransaction(store, async tx => {
+                const result = await fn(tx);
+                captured.resolve();
+                await release.promise;
+                return result;
+            });
+            const pending = persistLiveEpochWrites({ ...live(uid, ''), runTransaction: hold,
+                finishContext: { phase, uid, gamePath, getCurrentUid: () => uid, getActiveGamePath: () => gamePath,
+                    resultPatch: { ...score, homeScore: 17 }, Timestamp, serverTimestamp, replay: false },
+                writes: phase === 'final' ? [{ kind: 'update', ref: ref(uid) }] :
+                    [{ kind: 'set', ref: ref(uid, gamePath + '/events/e1'), data: events[1] }] });
+            await Promise.race([captured.promise, pending]);
+            let winner;
+            try {
+                if (action === 'revoke') await seed({ ...team, teamPermissions: {} }, 'teams/t1');
+                else if (action === 'reset') await updateDoc(ref('owner'), reset);
+                else await updateDoc(ref('owner'), finish('owner'));
+                winner = await state();
+            } finally {
+                release.resolve();
+            }
+            // A competing final changes the game itself; the server checks
+            // that update against the protected winner before attempting a retry.
+            if (action === 'revoke' || (action === 'compete' && phase === 'final')) await denied(pending);
+            else expect(await pending).toMatchObject(action === 'reset' ? { outcome: 'refused', cause: 'reset-changed' } : { outcome: 'conflict' });
+            expect(await state()).toEqual(winner);
+        }
+    }, 60000);
+
+    it('keeps the newer result on reconnect and late delivery of both outcomes', async () => {
+        const client = db('selected');
+        const target = ref('selected');
+        const delivered = Promise.withResolvers();
+        const first = updateDoc(target, finish('selected')).then(() => delivered.promise);
+        await sdk.waitForPendingWrites(client);
+        expect(await read()).toMatchObject({ finishManifest: receipt, completedBy: 'selected' });
+        await disableNetwork(client);
+        const older = denied(updateDoc(target, finish('selected')));
+        try {
+            await updateDoc(ref('owner'), reset);
+            await updateDoc(ref('owner'), finish('owner', { finishManifest: { ...receipt, resetId: 'r2', resetAt: 5, id: 'new' } }));
+        } finally {
+            delivered.resolve();
+            await enableNetwork(client);
+        }
+        await Promise.all([older, first]);
+        expect(await read()).toMatchObject({ completedBy: 'owner', finishManifest: { id: 'new' } });
+    }, 30000);
+
+    const editEpochs = [
+        ['no previous reset', null],
+        ['previous millisecond reset', 51],
+        ['previous Timestamp reset', Timestamp.fromMillis(51)]
+    ];
+
+    async function seedExistingEdits(previousTime, taggedFinish) {
+        const previous = previousTime == null ? {} : { liveResetEventId: 'previous', liveResetAt: previousTime };
+        await seed({ ...initial, ...previous, officiatingAuthorizedUserIds: ['verified-official'],
+            officiatingAuthorizedEmails: [alias('email-official')] });
+        await updateDoc(ref('owner'), {
+            ...completed, ...attribution('owner'), completedByName: 'Owner',
+            ...(taggedFinish ? { finishManifest: { ...receipt, resetId: previous.liveResetEventId ?? null, resetAt: previousTime } } : {})
+        });
+        if (previousTime != null) await updateDoc(ref('owner'), reset);
+        return read();
+    }
+
+    it.each(editEpochs)('preserves verified videographer edits with %s', async (_, previousTime) => {
+        const uid = 'verified-video';
+        for (const taggedFinish of [false, true]) {
+            let before = await seedExistingEdits(previousTime, taggedFinish);
+            for (const patch of [
+                { highlightClips: [{ id: 'highlight-1' }] },
+                { videoClips: [{ id: 'video-1' }] },
+                { highlightClips: [], scoreUpdatedBy: uid, scoreUpdatedAt: serverTimestamp() }
+            ]) {
+                await updateDoc(ref(uid), patch);
+                const saved = await read();
+                expect(saved).toEqual({ ...before, ...patch,
+                    ...(patch.scoreUpdatedAt ? { scoreUpdatedAt: expect.any(Timestamp) } : {}) });
+                before = saved;
+            }
+        }
+    }, 30000);
+
+    it.each(editEpochs.slice(1))('preserves verified officials’ score and lifecycle edits with %s', async (_, previousTime) => {
+        for (const uid of ['email-official', 'verified-official']) {
+            for (const taggedFinish of [false, true]) {
+                const before = await seedExistingEdits(previousTime, taggedFinish);
+                await updateDoc(ref(uid), { homeScore: 9, awayScore: 3 });
+                const scored = { ...before, homeScore: 9, awayScore: 3 };
+                expect(await read()).toEqual(scored);
+                await updateDoc(ref(uid), { ...completed, homeScore: 10, scoreUpdatedBy: uid, scoreUpdatedAt: serverTimestamp() });
+                expect(await read()).toEqual({ ...scored, ...completed, homeScore: 10,
+                    scoreUpdatedBy: uid, scoreUpdatedAt: expect.any(Timestamp) });
+            }
+        }
+    }, 30000);
+
+    it('keeps official results, stale first Finish and tagged second flag on the original grant', async () => {
+        const { submitOfficiatingAssignmentResult } = await bind('official', () => import(browserSpecifier('js/db.js', '../../')));
+        for (const start of [initial, { ...tagged, ...reset }, { ...tagged, liveStatus: 'scheduled' }]) {
+            await seed({ ...start, officiatingAuthorizedUserIds: ['official'],
+                officiatingSlots: [{ id: 'slot', position: 'ref', status: 'accepted', officialUserId: 'official' }] });
+            for (const patch of [finish('official'), { ...reset, liveResetEventId: 'next' }, { ...completed, completedBy: 'official' }]) {
+                await denied(updateDoc(ref('official'), patch));
+            }
+            await submitOfficiatingAssignmentResult('t1', 'g1', 'slot', { homeScore: 9, awayScore: 3 }, { uid: 'official' });
+            const result = await read();
+            expect(result).toMatchObject({ ...completed, homeScore: 9, awayScore: 3, scoreUpdatedBy: 'official',
+                officiatingSlots: [{ submittedResult: { homeScore: 9 } }] });
+            for (const key of ['finishManifest', 'completedBy', 'completedAt', 'completedByName', 'standardInstanceId']) {
+                expect(result[key]).toEqual(start[key]);
+            }
+        }
+    }, 30000);
+
+    it('keeps shared React/native record, score and Undo transactions on their existing adapter', async () => {
+        const { createDefaultStatTrackingService } = await bind('owner', () => import('../../apps/app/src/lib/statTrackingService'));
+        const { stripTypeScriptTypes } = await import('node:module');
+        const service = readFileSync(new URL('../../apps/app/src/lib/scheduleService.ts', import.meta.url), 'utf8');
+        const methods = ['compactString', 'normalizeGameScoreValue', 'adjustGameScore'].map(name => {
+            const start = service.indexOf((name === 'adjustGameScore' ? 'async ' : '') + 'function ' + name + '(');
+            return service.slice(start, service.indexOf('\n}', start) + 2);
+        });
+        const adjustGameScore = Function('db', 'doc', 'runTransaction', 'invalidateParentScheduleCaches', 'isNativeRuntime',
+            stripTypeScriptTypes(methods.join('\n')) + '\nreturn adjustGameScore;')(db('owner'), doc, runTransaction, () => {}, () => false);
+        const user = { uid: 'owner' };
+        for (const start of [initial, { ...tagged, ...reset }]) {
+            await seed(start);
+            const tracker = createDefaultStatTrackingService({ statConfig: config, initialScore: score, adjustGameScore });
+            await tracker.recordEvent('t1', 'g1', { text: '2', undoData: { type: 'stat', playerId: 'p1', statKey: 'pts', value: 2 } }, user);
+            const saved = await read();
+            expect(saved).toMatchObject({ ...start, homeScore: 4 });
+            expect(readLiveStats((await rows('aggregatedStats')).p1, saved)).toEqual({ pts: 2 });
+            expect(Object.keys(await rows('events'))).toHaveLength(2);
+            await tracker.undoLastEvent('t1', 'g1', user);
+            expect(await read()).toMatchObject(start);
+            expect(await rows('events')).toEqual({ e1: events[0] });
+            expect(readLiveStats((await rows('aggregatedStats')).p1, start)).toEqual({ pts: 0 });
+        }
+    }, 30000);
+
+    it('preserves scoped child permissions and independent video, stream, broadcast and replay paths', async () => {
+        for (const name of ['teamStats', 'events', 'aggregatedStats', 'privatePlayerStats', 'liveEvents']) {
+            const target = ref('selected', gamePath + '/' + name + '/row');
+            await setDoc(target, { createdBy: 'selected' });
+            if (name === 'liveEvents') {
+                await denied(updateDoc(target, { value: 2 }));
+                await denied(deleteDoc(ref('owner', target.path)));
+                await denied(getDocsFromServer(query(target.parent, limit(21))));
+                expect((await getDocsFromServer(query(target.parent, limit(20)))).size).toBe(1);
+            } else if (name === 'privatePlayerStats') await deleteDoc(target);
+            else {
+                await denied(deleteDoc(target));
+                await deleteDoc(ref('owner', target.path));
+            }
+        }
+        for (const uid of ['stream', 'owner']) {
+            const now = serverTimestamp();
+            const patch = { broadcastSession: { id: 's1', name: 's1', status: 'checking_permissions',
+                provider: { type: 'managed_setup', name: 'managed' }, permissions: { camera: false, microphone: false },
+                updatedAt: now, createdAt: now, updatedBy: uid }, updatedAt: now };
+            await denied(updateDoc(ref(uid), { ...patch, finishManifest: receipt }));
+            await updateDoc(ref(uid), patch);
+        }
+        await updateDoc(ref('video'), { videoClips: [] });
+        await updateDoc(ref('owner'), finish('owner'));
+        await updateDoc(ref('video'), { replayVideoFallbackDisabled: true });
+        expect(await read()).toMatchObject({ finishManifest: receipt, videoClips: [], replayVideoFallbackDisabled: true });
+        for (const fence of [{ trackingEngine: 'diamond-v2' }, { badgeScoreControl: true }]) {
+            await seed({ ...initial, ...fence });
+            for (const uid of ['selected', 'owner']) {
+                await denied(updateDoc(ref(uid), finish(uid)));
+                await denied(setDoc(ref(uid, gamePath + '/events/e2'), events[1]));
+            }
+            await updateDoc(ref('owner'), { location: 'court' });
+        }
+    }, 30000);
+
+    it('pairs marker, nested merge and full replacement controls with unchanged siblings', async () => {
+        const target = ref('owner');
+        const before = await state();
+        for (const standardInstanceId of [null, '', 4, deleteField()]) {
+            await env.withSecurityRulesDisabled(ctx => updateDoc(doc(ctx.firestore(), gamePath), { standardInstanceId }));
+            await reject('owner', finish('owner'));
+            await reject('selected', finish('selected'));
+        }
+        await seed(tagged);
+        const { finishManifest, ...withoutReceipt } = tagged;
+        await denied(setDoc(target, withoutReceipt));
+        await denied(setDoc(target, { finishManifest: { count: 2 } }, { merge: true }));
+        await denied(setDoc(target, { ...tagged, standardInstanceId: 'new' }));
+        await denied(setDoc(target, { ...tagged, finishManifest: { ...finishManifest, id: 'new' } }));
+        await denied(updateDoc(target, { 'finishManifest.resetId': deleteField() }));
+        expect(await read()).toEqual(tagged);
+        await setDoc(target, { ...tagged, location: 'court' });
+        await setDoc(target, { finishManifest, summary: 'summary' }, { merge: true });
+        expect(await state()).toEqual([{ ...tagged, location: 'court', summary: 'summary' }, ...before.slice(1)]);
+    }, 30000);
+
+    it.each(['confirmed', 'manager', 'global', 'selected', 'dual', 'padded'])('checks both epochs with verified email for %s', async actor => {
+        const client = env.authenticatedContext(actor, { email: alias(actor), email_verified: true }).firestore();
+        if (actor === 'dual') await seed({ isAdmin: true }, 'users/dual');
+        if (actor === 'dual' || actor === 'padded') {
+            await seed({ ...team, adminEmails: [' ' + alias('padded') + ' '],
+                teamPermissions: { scorekeeping: selected(actor) } }, 'teams/t1');
+        }
+        if (actor === 'confirmed') {
+            await seed({ ...team, teamPermissions: { scorekeeping: { mode: 'all_confirmed' } } }, 'teams/t1');
+            await seed({ response: 'going' }, gamePath + '/rsvps/confirmed');
+        }
+        const target = doc(client, gamePath);
+        const time = Timestamp.fromMillis(1234);
+        const manifest = { ...receipt, resetId: 'old', resetAt: time };
+        await seed({ ...initial, liveResetAt: time, liveResetEventId: 'old' });
+        await updateDoc(target, finish(actor, { ...completed, finishManifest: manifest, completedByName: 'A' }));
+        expect((await read()).completedByName).toBe('A');
+        await updateDoc(ref('owner'), reset);
+        const next = { ...manifest, id: 'next', resetAt: 5, resetId: 'r2' };
+        await updateDoc(target, finish(actor, { ...completed, completedByName: 'B', scoreUpdatedBy: actor, finishManifest: next }));
+        expect(await read()).toMatchObject({ ...completed, completedBy: actor, completedByName: 'B', finishManifest: next });
+    }, 30000);
+
+    async function resetFinishFixture(legacy, time, permissions, adminEmails = team.adminEmails) {
+        const owner = legacy ? 'legacy' : 'owner';
+        await seed({ ...team, ...(legacy ? { ownerId: '', ownerEmailLower: alias(owner) } : {}),
+            adminEmails, teamPermissions: { ...team.teamPermissions, scorekeeping: permissions } }, 'teams/t1');
+        await seed({ ...initial, liveResetAt: time, liveResetEventId: 'r1' });
+        await updateDoc(ref(owner), finish(owner, { ...completed,
+            finishManifest: { ...receipt, resetAt: time, resetId: 'r1' } }));
+        await updateDoc(ref(owner), reset);
+        const saved = await read();
+        expect(saved).toMatchObject(reset);
+        return saved;
+    }
+
+    it('preserves independent edits with and without a concurrent scoring assignment', async () => {
+        for (const uid of ['verified-video', 'verified-official', 'email-official']) {
+            await seed({ response: 'going' }, gamePath + '/rsvps/' + uid);
+            const meta = { scoreUpdatedBy: uid, scoreUpdatedAt: serverTimestamp() };
+            const scores = { homeScore: 13, awayScore: 7 };
+            const patches = uid === 'verified-video'
+                ? [{ highlightClips: [{ id: '1' }] }, { videoClips: [{ id: '2' }], ...meta }]
+                : [scores, { ...scores, ...meta }, { ...completed, ...scores }, { ...completed, ...scores, ...meta }];
+            for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+                for (const permission of [selected('other'), selected(uid), { mode: 'all_confirmed' }]) {
+                    const base = await resetFinishFixture(legacy, time, permission);
+                    for (const retained of [false, true]) {
+                        const before = { ...base, officiatingAuthorizedUserIds: ['verified-official'],
+                            officiatingAuthorizedEmails: [alias('email-official')] };
+                        if (!retained) delete before.finishManifest;
+                        for (const patch of patches) {
+                            await seed(before);
+                            const label = JSON.stringify({ uid, legacy, time, permission, retained, fields: Object.keys(patch) });
+                            await expect(updateDoc(ref(uid), patch), label).resolves.toBeUndefined();
+                            expect(await read(), label).toEqual({ ...before, ...patch,
+                                ...(patch.scoreUpdatedAt ? { scoreUpdatedAt: expect.any(Timestamp) } : {}) });
+                        }
+                    }
+                }
+            }
+        }
+    }, 180000);
+
+    it('preserves the installed Live transaction across the Finish compatibility matrix', async () => {
+        for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+            for (const actor of ['confirmed', 'selected']) {
+                const client = env.authenticatedContext(actor, { email: alias(actor), email_verified: true }).firestore();
+                const gameRef = doc(client, gamePath);
+                const permission = actor === 'confirmed' ? { mode: 'all_confirmed' } : selected(actor);
+                await seed({ response: 'going' }, gamePath + '/rsvps/confirmed');
+                for (const mode of ['both', 'live-only', 'from-live', 'status-only']) {
+                    const before = await resetFinishFixture(legacy, time, permission);
+                    if (mode === 'from-live') await updateDoc(gameRef, { liveStatus: 'live' });
+                    const plan = buildFinishCompletionPlan({ ...scope, requestedHome: 7, requestedAway: 1,
+                        reportSummary: 'Final', log, statsEpoch: 'id:r2', currentUserUid: actor, columns: config.columns,
+                        roster, statsByPlayerId: { p1: { pts: 7 } } });
+                    const data = { ...plan.gameUpdate, ...attribution(actor) };
+                    if (mode === 'live-only') delete data.status;
+                    if (mode === 'status-only') delete data.liveStatus;
+                    const submit = payload => persistLiveEpochWrites({ db: client, gameRef, runTransaction,
+                        expectedEpoch: 'id:r2', writes: [{ kind: 'update', ref: gameRef, data: payload }] });
+                    const label = JSON.stringify({ legacy, time, actor, mode });
+                    await expect(submit(data), label).resolves.toBeUndefined();
+                    const saved = await read();
+                    expect(saved, label).toMatchObject({ ...scheduled, ...data, completedAt: expect.any(Timestamp),
+                        finishManifest: before.finishManifest, liveResetAt: 5, liveResetEventId: 'r2' });
+                    await submit({ ...data, completedAt: saved.completedAt });
+                    expect(await read(), label).toEqual(saved);
+                    const owner = legacy ? 'legacy' : 'owner';
+                    await updateDoc(ref(owner), { ...reset, liveResetEventId: 'r3', liveResetAt: 6 });
+                    const resetAgain = await read();
+                    await expect(submit(data), label).rejects.toThrow('Tracking reset changed');
+                    expect(await read(), label).toEqual(resetAgain);
+                }
+            }
+        }
+    }, 60000);
+
+    it('preserves verified admin saves across the Finish compatibility matrix', async () => {
+        for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+            for (const [email, stored] of [[alias('manager'), alias('manager')],
+                [alias('manager'), ' ' + alias('manager') + ' '],
+                [alias('Manager'), ' ' + alias('Manager') + ' ']]) {
+                const client = env.authenticatedContext('manager', { email, email_verified: true }).firestore();
+                await seed({ isAdmin: false }, 'users/manager');
+                for (const flags of [{ status: 'completed' }, { liveStatus: 'completed' }, completed,
+                    { ...completed, completedByName: 'Manager', scoreUpdatedBy: 'manager' }]) {
+                    const before = await resetFinishFixture(legacy, time, selected('manager'), [stored]);
+                    const manifest = { ...before.finishManifest, id: 'run-2', resetId: 'r2', resetAt: 5 };
+                    const patch = { ...flags, ...attribution('manager'), homeScore: 7, awayScore: 1, finishManifest: manifest };
+                    const label = JSON.stringify({ legacy, time, email, stored, flags });
+                    await updateDoc(doc(client, gamePath), patch).catch(cause => { throw new Error(label, { cause }); });
+                    expect(await read(), label).toMatchObject({ ...reset, ...patch, completedAt: expect.any(Timestamp) });
+                }
+            }
+        }
+    }, 60000);
+
+    it('preserves ordinary admin edits after reset independently of scoring assignment', async () => {
+        await seed({ isAdmin: false }, 'users/manager');
+        await seed({ response: 'going' }, gamePath + '/rsvps/manager');
+        const meta = { homeScore: 17, scoreUpdatedAt: serverTimestamp(), scoreUpdatedBy: 'manager' };
+        const cases = [
+            [{}, { liveStatus: 'live' }],
+            [{ liveHasData: true, liveStartedAt: Timestamp.fromMillis(10) }, { liveStatus: 'live' }],
+            [{}, { liveStatus: 'live', liveHasData: true }],
+            [{}, { liveStatus: 'live', ...meta }],
+            [{ liveStatus: 'live' }, { liveStatus: 'scheduled' }],
+            [{ status: 'live' }, { status: 'scheduled' }],
+            [{ status: 'live', liveStatus: 'live' }, scheduled],
+            [{}, { status: 'cancelled' }],
+            [{}, { status: 'completed', homeScore: 17 }],
+            [{}, { status: 'completed', ...meta }],
+            [{}, { ...completed, homeScore: 17, awayScore: 1 }],
+            [{}, { ...completed, ...meta }],
+            [{}, { ...completed, ...meta, ...attribution('manager'), completedByName: 'Manager' }]
+        ];
+        const failures = [];
+        for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+            for (const permission of [selected('selected'), selected('manager'), { mode: 'all_confirmed' }]) {
+                for (const stored of [alias('manager'), ' ' + alias('manager') + ' ']) {
+                    const before = await resetFinishFixture(legacy, time, permission, [stored]);
+                    for (const [start, patch] of cases) {
+                        await seed({ ...before, ...start });
+                        const label = JSON.stringify({ legacy, time, permission, stored, start, patch: Object.keys(patch),
+                            status: patch.status, liveStatus: patch.liveStatus });
+                        try {
+                            await updateDoc(ref('manager'), patch);
+                        } catch (cause) {
+                            failures.push(label + ': ' + cause.code);
+                            continue;
+                        }
+                        const expected = { ...before, ...start, ...patch };
+                        for (const field of ['completedAt', 'scoreUpdatedAt']) {
+                            if (field in patch) expected[field] = expect.any(Timestamp);
+                        }
+                        expect(await read(), label).toEqual(expected);
+                    }
+                }
+            }
+        }
+        expect(failures).toEqual([]);
+    }, 180000);
+
+    // The bounded first-Finish predicate specializes the delegated lifecycle.
+    // Compare it with the deployed untagged path, including removal vs absence.
+    it('matches legacy first-completion decisions across 225 lifecycle combinations', async () => {
+        const flags = [undefined, null, 'scheduled', 'live', 'cancelled'];
+        const fields = (status, liveStatus) => Object.fromEntries(Object.entries({ status, liveStatus })
+            .filter(([, value]) => value !== undefined));
+        const transitions = [];
+        for (const status of flags) for (const liveStatus of flags) {
+            for (const peer of [undefined, null, 'scheduled', 'live']) {
+                transitions.push([fields(status, liveStatus), fields('completed', peer)]);
+                transitions.push([fields(status, liveStatus), fields(peer, 'completed')]);
+            }
+            transitions.push([fields(status, liveStatus), completed]);
+        }
+        const root = 'teams/t1/games/';
+        const marker = { standardInstanceId: 'i1' };
+        await env.withSecurityRulesDisabled(async ctx => {
+            const store = ctx.firestore();
+            const batch = writeBatch(store);
+            transitions.forEach(([start], index) => {
+                for (const prefix of ['old', 'new']) batch.set(doc(store, root + prefix + index), { ...marker, ...start });
+            });
+            await batch.commit();
+        });
+        async function commit(id, data) {
+            try {
+                await setDoc(ref('selected', root + id), { ...marker, ...data, ...attribution('selected') });
+                return true;
+            } catch (error) {
+                expect(error.code).toBe('permission-denied');
+                return false;
+            }
+        }
+        const decisions = [];
+        for (const [index, [start, next]] of transitions.entries()) {
+            const legacy = await commit('old' + index, next);
+            expect(await commit('new' + index, { ...next, finishManifest: receipt }),
+                JSON.stringify({ start, next })).toBe(legacy);
+            decisions.push(legacy);
+        }
+        expect(new Set(decisions).size).toBe(2);
+        const saved = await getDocsFromServer(collection(db('owner'), 'teams/t1/games'));
+        const docs = new Map(saved.docs.map(row => [row.id, row.data()]));
+        transitions.forEach(([start, next], index) => {
+            const expected = decisions[index]
+                ? { ...marker, ...next, completedBy: 'selected', completedAt: expect.any(Timestamp) }
+                : { ...marker, ...start };
+            expect(docs.get('old' + index)).toEqual(expected);
+            expect(docs.get('new' + index)).toEqual(decisions[index] ? { ...expected, finishManifest: receipt } : expected);
+        });
+    }, 120000);
+
+});

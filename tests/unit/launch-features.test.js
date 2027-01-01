@@ -122,7 +122,7 @@ describe('legacy launch features', () => {
     it('keeps every legacy consumer on the staged-config-aware module key', () => {
         for (const page of ['edit-team.html', 'edit-schedule.html']) {
             const source = readFileSync(new URL(`../../${page}`, import.meta.url), 'utf8');
-            expect(source).toContain("from './js/launch-features.js?v=3'");
+            expect(source).toContain("from './js/launch-features.js?v=5'");
             expect(source).not.toContain('launch-features.js?v=2');
         }
     });

@@ -50,3 +50,5 @@ function isLaunchFeatureEnabled(feature) {
 export function isDiamondScorebookUiEnabled() {
     return isLaunchFeatureEnabled(DIAMOND_SCOREBOOK_UI_FEATURE);
 }
+
+export const FINAL_GAME_CORRECTIONS_ENABLED = false;

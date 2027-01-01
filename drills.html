@@ -1313,7 +1313,9 @@
                 renderGameIntelligencePanels(state.gameIntelligence, trends);
                 // A result from an unsaved page is only a seed for a document this page created.
                 // It must not be applied to an existing match returned by an overlapping upsert.
-                if ((originalSession && originalSession === state.sessionId) || creationContext?.id === state.sessionId) {
+                if (creationContext?.id === state.sessionId) {
+                    flushCreationContext();
+                } else if (originalSession && originalSession === state.sessionId) {
                     await persistGameIntelligenceContext();
                 }
             } catch (e) {
@@ -1489,10 +1491,6 @@ ${JSON.stringify({
 
         async function persistGameIntelligenceContext() {
             if (!currentPracticePage() || !state.sessionId || !state.gameIntelligence) return;
-            if (creationContext?.id === state.sessionId) {
-                flushCreationContext();
-                return;
-            }
             try {
                 await updatePracticeSession(state.teamId, state.sessionId, {
                     'aiContext.gameIntelligence': state.gameIntelligence

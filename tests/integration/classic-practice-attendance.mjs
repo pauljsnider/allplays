@@ -170,7 +170,7 @@ try {
         }
         if (url.origin !== origin) return route.abort();
         if (url.pathname === '/drills.html') return route.fulfill({ contentType: 'text/html',
-            body: html.replace('        init();', '        init(); window.fixture = { state, persistActiveBlockNotes, persistGameIntelligenceContext, persistAiTurn };') });
+            body: html.replace('        init();', '        init(); window.fixture = { state, persistActiveBlockNotes, persistGameIntelligenceContext, persistAiTurn, ensureRawGameContext };') });
         if (url.pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html></html>' });
         if (!/^\/js\/[\w./-]+\.js$/.test(url.pathname)) return route.abort();
         const body = stubs[url.pathname.slice(4)] ?? readFileSync('.' + url.pathname, 'utf8');
@@ -561,6 +561,48 @@ try {
         console.log('Creation context preserved:', action);
         await page.close();
     }
+
+    // Stub the public Diamond projection only; use actual game reads, the mounted
+    // analysis path and a separate client for both saved-state reads.
+    const validated = await context.newPage();
+    const validatedGame = team + '/games/validated-context';
+    await validated.route('**/diamond-legacy-game-context.js?*', route => route.fulfill({
+        contentType: 'text/javascript',
+        body: 'export { loadCompleteAthleteProfileSeasonStats, loadCompleteCertificateNarrativeStats } ' +
+            'from "./diamond-legacy-game-context.js";' +
+            'export async function loadCompleteAiGameContext({ eventGames }) {' +
+            'if (!eventGames.some(g => g.id === "validated-context")) throw Error("Missing Diamond fixture");' +
+            'return { recentGameIds: eventGames.map(g => g.id), evidence: { stats: { absenceConfirmed: true } } }; }'
+    }));
+    await validated.goto(origin + '/drills.html#teamId=' + team.slice(6));
+    await expect.poll(() => validated.evaluate(() => Boolean(window.fixture?.state.contextRailEvidence))).toBe(true);
+    await validated.evaluate(async () => {
+        const { state, persistAiTurn } = window.fixture;
+        state.gameIntelligence = { title: 'Creation seed' };
+        await persistAiTurn('fixture', 'initial answer', { present: 1, absent: 1, late: 1 });
+    });
+    const validatedTarget = team + '/practiceSessions/' + await expectSessionId(validated);
+    own.push(root + '/' + validatedTarget);
+    const beforeValidation = await read(validatedTarget);
+    assert.deepEqual(beforeValidation.aiContext.mapValue.fields.gameIntelligence, map({ title: str('Creation seed') }));
+    await create(validatedGame, {
+        date: timestamp, opponent: str('Validated opponent'), type: str('game'), status: str('completed'),
+        trackingEngine: str('diamond-v2'), homeScore: int(3), awayScore: int(1)
+    });
+    const analysis = await validated.evaluate(() => window.fixture.ensureRawGameContext());
+    assert.match(analysis.gameIntelligence.improved, /Record trend: 1-0-0/);
+    const afterValidation = await read(validatedTarget);
+    assert.deepEqual(afterValidation.aiContext.mapValue.fields.gameIntelligence.mapValue.fields.improved,
+        str(analysis.gameIntelligence.improved), 'Validated intelligence must survive an independent reopen');
+    const { gameIntelligence: _seed, ...otherContext } = beforeValidation.aiContext.mapValue.fields;
+    const { gameIntelligence: _analysis, ...savedContext } = afterValidation.aiContext.mapValue.fields;
+    assert.deepEqual(savedContext, otherContext);
+    assert.deepEqual(afterValidation.attendance, beforeValidation.attendance);
+    assert.deepEqual(afterValidation.aiChatHistory, beforeValidation.aiChatHistory);
+    await validated.close();
+    await raw(':commit', JSON.stringify({
+        writes: [validatedGame, validatedTarget].map(path => ({ delete: root + '/' + path }))
+    }));
 
     await create(team + '/games/late-context', { date: timestamp, opponent: str('Fixture opponent'),
         homeScore: int(2), awayScore: int(1) });
