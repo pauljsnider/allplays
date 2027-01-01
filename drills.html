@@ -612,7 +612,7 @@
         import { createSafeImageElement, resolveSafeDrillDiagramUrl } from './js/safe-image-url.js?v=1';
         import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=6';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
-        import { auth } from './js/firebase.js?v=4433200';
+        import { auth, db, doc, runTransaction, Timestamp } from './js/firebase.js?v=4433200';
         import { classicAttendance } from './js/classic-practice-attendance.js?v=1';
         import { getApp } from './js/vendor/firebase-app.js';
 
@@ -3310,6 +3310,27 @@ ${text}
             }
         }
 
+        async function saveClassicPracticeDraft(teamId, sessionId, data, current) {
+            const sessionRef = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+            await runTransaction(db, async transaction => {
+                if (!current()) throw new Error('Practice unavailable');
+                // A Schedule save may have published an explicit deadline since Classic opened.
+                const snapshot = await transaction.get(sessionRef);
+                if (!current() || !snapshot.exists()) throw new Error('Practice unavailable');
+                const session = snapshot.data();
+                const packet = session.homePacketContent;
+                // Keep these legacy deadline aliases aligned with getPracticePacketReminderDueDate.
+                const deadline = packet && (packet.dueAt || packet.dueDate || packet.deadline ||
+                    packet.deadlineAt || packet.completeBy || packet.completeByAt);
+                const patch = { ...data, updatedAt: Timestamp.now() };
+                if (session.homePacketGenerated === true && Array.isArray(packet?.blocks) && packet.blocks.length && !deadline) {
+                    patch.homePacketReminderDueAt = data.date;
+                }
+                transaction.update(sessionRef, patch);
+                if (!current()) throw new Error('Practice unavailable');
+            });
+        }
+
         async function saveSession() {
             if (!requireFullPlanningAccess('Saving practice plans')) return;
             const current = capturePracticeScope();
@@ -3338,8 +3359,10 @@ ${text}
                 };
                 const packetDraft = state.homePacketDraft;
                 if (packetDraft && state.homePacketBlocks.length) Object.assign(data, buildHomePacketPayload(data.date));
-                if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
-                else await createClassicSession(data, current);
+                if (state.sessionId) {
+                    if (data.homePacketContent) await updatePracticeSession(state.teamId, state.sessionId, data);
+                    else await saveClassicPracticeDraft(state.teamId, state.sessionId, data, current);
+                } else await createClassicSession(data, current);
                 if (current()) {
                     if (data.homePacketContent) confirmHomePacketSave(packetDraft);
                     showToast('Session saved');

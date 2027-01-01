@@ -77,6 +77,21 @@ const bootstrap = `
         }
         return firestore.getDocs(query);
     }
+    export function runTransaction(db, callback) {
+        return firestore.runTransaction(db, transaction => callback({
+            async get(ref) {
+                const snapshot = await transaction.get(ref);
+                if (window.draftReadGate) {
+                    const gate = window.draftReadGate;
+                    window.draftReadGate = null;
+                    window.draftReadStarted = true;
+                    await gate;
+                }
+                return snapshot;
+            },
+            update: (...args) => transaction.update(...args)
+        }));
+    }
     export async function addDoc(collection, data) {
         if (collection.path.endsWith('/practiceSessions')) window.createCalls = (window.createCalls || 0) + 1;
         if (window.failCreate && collection.path.endsWith('/practiceSessions')) {
@@ -164,7 +179,7 @@ try {
         await expect.poll(async () => (await read()).status.stringValue).toBe('active');
     }
     async function expectSessionId(p) {
-        const currentId = () => p.evaluate(() => window.fixture.state.sessionId);
+        const currentId = () => p.evaluate(() => window.fixture?.state.sessionId);
         await expect.poll(currentId).toBeTruthy();
         return currentId();
     }
@@ -312,7 +327,7 @@ try {
         await expect(fresh.locator('#main-content')).not.toHaveClass(/hidden/);
         await fresh.click('#btn-mode-practice');
         await expect(button(fresh, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false', { timeout: 15000 });
-        const newId = await fresh.evaluate(() => window.fixture.state.sessionId);
+        const newId = await fresh.evaluate(() => window.fixture?.state.sessionId);
         const target = team + '/practiceSessions/' + newId;
         assert.ok(newId && !own.includes(root + '/' + target));
         own.push(root + '/' + target);
@@ -369,9 +384,108 @@ try {
         } else {
             await expect.poll(async () => titles(await read(target))).toEqual(['Saved drill', 'Local drill']);
             assert.deepEqual((await read(target)).homePacketContent, before.homePacketContent);
+            assert.equal((await read(target)).homePacketReminderDueAt, undefined);
         }
         await delayed.close();
     }
+    const originalDate = { timestampValue: '2026-02-04T00:00:00Z' };
+    const movedDate = { timestampValue: '2026-02-09T00:00:00Z' };
+    const standalone = await context.newPage();
+    await standalone.goto(origin + '/drills.html#teamId=' + team.slice(6));
+    await expect.poll(() => standalone.evaluate(() => Boolean(window.fixture?.state.attendance))).toBe(true);
+    await standalone.evaluate(async () => {
+        window.fixture.state.canvasBlocks = [{ drillTitle: 'Standalone drill', duration: 5 }];
+        document.getElementById('session-date').value = '2026-02-04';
+        await window.generateHomePacket();
+        await window.saveHomePacket();
+    });
+    const standaloneTarget = team + '/practiceSessions/' + await expectSessionId(standalone);
+    own.push(root + '/' + standaloneTarget);
+    const published = await read(standaloneTarget);
+    assert.deepEqual(published.homePacketReminderDueAt, originalDate);
+    await standalone.locator('#session-date').fill('2026-02-09');
+    await standalone.evaluate(() => window.saveSession());
+    const moved = await read(standaloneTarget);
+    assert.deepEqual(moved.date, movedDate);
+    assert.deepEqual(moved.homePacketReminderDueAt, movedDate);
+    assert.deepEqual(moved.homePacketContent, published.homePacketContent);
+    await standalone.close();
+
+    // A rescheduled link uses its new date, but never overrides a custom packet deadline.
+    const explicitDeadline = { timestampValue: '2026-02-14T00:00:00.123456Z' };
+    const reminderFunction = readFileSync('functions/index.js', 'utf8')
+        .match(/function getPracticePacketReminderDueDate\([^]*?\n}/)[0];
+    const deadlineFields = [...reminderFunction.matchAll(/packet\.(\w+)/g)].map(([, field]) => field);
+    assert.ok(deadlineFields.includes('dueAt'));
+    for (const deadlineField of [null, ...deadlineFields]) {
+        const event = 'rescheduled-' + (deadlineField || 'default');
+        const target = team + '/practiceSessions/' + event;
+        const content = deadlineField ? map({ ...savedPacket.mapValue.fields, [deadlineField]: explicitDeadline }) : savedPacket;
+        await create(target, {
+            eventId: str(event), status: str('draft'), blocks: savedBlocks, date: originalDate,
+            homePacketGenerated: { booleanValue: true }, homePacketContent: content,
+            homePacketReminderDueAt: deadlineField ? explicitDeadline : originalDate
+        });
+        const before = await read(target);
+        const reopened = await context.newPage();
+        await reopened.goto(url.replace('eventId=event', 'eventId=' + event) + '&eventDate=2026-02-09');
+        await expectSessionId(reopened);
+        await reopened.evaluate(() => window.saveSession());
+        const saved = await read(target);
+        assert.deepEqual(saved.date, movedDate);
+        assert.deepEqual(saved.homePacketReminderDueAt, deadlineField ? explicitDeadline : movedDate);
+        assert.deepEqual(saved.homePacketContent, before.homePacketContent);
+        await reopened.close();
+    }
+    for (const scenario of ['new-deadline', 'retired', 'retired-error']) {
+        const event = 'draft-race-' + scenario;
+        const target = team + '/practiceSessions/' + event;
+        await create(target, {
+            eventId: str(event), status: str('draft'), blocks: savedBlocks, date: originalDate,
+            homePacketGenerated: { booleanValue: true }, homePacketContent: savedPacket,
+            homePacketReminderDueAt: originalDate
+        });
+        const racing = await context.newPage();
+        await racing.goto(url.replace('eventId=event', 'eventId=' + event) + '&eventDate=2026-02-09');
+        await expectSessionId(racing);
+        await racing.evaluate(() => {
+            window.draftReadGate = new Promise((resolve, reject) => {
+                window.releaseDraftRead = resolve;
+                window.rejectDraftRead = reject;
+            });
+        });
+        const saving = racing.evaluate(() => window.saveSession());
+        let expectedPacket = (await read(target)).homePacketContent;
+        try {
+            await Promise.race([
+                expect.poll(() => racing.evaluate(() => window.draftReadStarted)).toBe(true),
+                saving.then(() => { throw new Error('Draft finished before the guarded transaction read'); })
+            ]);
+            if (scenario === 'new-deadline') {
+                await raw(':commit', JSON.stringify({ writes: [{
+                    update: { name: root + '/' + target, fields: {
+                        homePacketContent: map({ dueAt: explicitDeadline }), homePacketReminderDueAt: explicitDeadline
+                    } },
+                    updateMask: { fieldPaths: ['homePacketContent.dueAt', 'homePacketReminderDueAt'] }
+                }] }));
+                expectedPacket = (await read(target)).homePacketContent;
+            } else {
+                await racing.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+            }
+        } finally {
+            await racing.evaluate(reject => {
+                if (reject) window.rejectDraftRead(new Error('Fixture: draft read rejected'));
+                else window.releaseDraftRead();
+            }, scenario === 'retired-error');
+            await saving;
+        }
+        const saved = await read(target);
+        assert.deepEqual(saved.date, scenario === 'new-deadline' ? movedDate : originalDate);
+        assert.deepEqual(saved.homePacketReminderDueAt, scenario === 'new-deadline' ? explicitDeadline : originalDate);
+        assert.deepEqual(saved.homePacketContent, expectedPacket);
+        await racing.close();
+    }
+    console.log('Passed: practice reschedules move only session-date-based packet reminders');
     for (const scenario of ['draft', 'overlap', 'retired', 'retired-error']) {
         const recovery = await context.newPage();
         await recovery.addInitScript(() => {
