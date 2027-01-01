@@ -2225,3 +2225,57 @@ for (const beta of [false, true]) test(`Active classic held intent and replaceme
         expect(diagnostics.errors).toEqual([]);
     });
 });
+
+for (const rejectRead of [false, true]) {
+    test(`Active classic Beta keeps a substitution during a ${rejectRead ? 'rejected' : 'successful'} scoring read`, async ({ page }) => {
+        await withStandardFixture({ privateStats: true }, async f => {
+            await privileged(db => setDoc(doc(db, f.teamPath + '/players/p2'), {
+                name: 'Synthetic substitute', number: '2', active: true
+            }));
+            const diagnostics = await boot(page, f.owner, {
+                url: f.url.replace('track.', 'track-basketball.'), classicUsers: f.classicUsers
+            });
+            const points = id => page.locator(`[data-player="${id}"][data-stat="pts"][data-delta="2"]`);
+            const score = page.locator('#score-line');
+            await page.locator('[data-bench="p1"]').click();
+            await page.locator('#start-stop').click();
+            await expect(page.locator('#start-stop')).toHaveText('Pause');
+            await page.evaluate(path => { window.__classicPrincipal.hold = { path }; }, f.teamPath + '/statTrackerConfigs/assigned');
+            await points('p1').click();
+            await expect.poll(() => page.evaluate(() => !!window.__classicPrincipal.settled)).toBe(true);
+            try {
+                await page.locator('#full-line-swap').click();
+                await expect(points('p1')).toHaveCount(0);
+                await expect(points('p2')).toBeVisible();
+                await expect(score).toHaveText('4 — 3');
+            } finally {
+                await page.evaluate(reject => {
+                    const gate = window.__classicPrincipal.settled;
+                    if (reject) gate.reject(new Error('Synthetic freshness read failure'));
+                    else gate.resolve();
+                }, rejectRead);
+            }
+
+            if (rejectRead) {
+                await expect(page.locator('#player-stat-status')).toContainText('Player stats unavailable');
+                await expect(score).toHaveText('4 — 3');
+            } else {
+                await expect(score).toHaveText('6 — 3');
+            }
+            // The new lineup still accepts a fresh tap after either outcome.
+            await points('p2').click();
+            const expectedScore = rejectRead ? 6 : 8;
+            await expect(score).toHaveText(`${expectedScore} — 3`);
+            await page.locator('#finish-tab').click();
+            await page.locator('#finish-save').click();
+            await expect(page.getByText('Local tracker destination')).toBeVisible();
+            expect(await f.fresh(f.path)).toMatchObject({ status: 'completed', homeScore: expectedScore, awayScore: 3 });
+            expect((await f.fresh(f.path + '/aggregatedStats/p1')).stats).toMatchObject({
+                pts: rejectRead ? 4 : 6, legacy: 8
+            });
+            expect((await f.fresh(f.path + '/aggregatedStats/p2')).stats.pts).toBe(2);
+            expect((await f.fresh(f.path + '/privatePlayerStats/p1')).stats.effort).toBe(77);
+            expect(diagnostics.errors).toEqual([]);
+        });
+    });
+}

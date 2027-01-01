@@ -1027,9 +1027,9 @@ function addStat(id, key, delta) {
     alert('Please start the game timer before recording stats.');
     return;
   }
+  // Lineup eligibility belongs to the tap, not to when the freshness read finishes.
   if (!state.onCourt.includes(id)) return;
   return visit.guard.intent([key], () => {
-    if (!state.onCourt.includes(id)) return;
     saveHistory(`#${getNum(id)} ${key.toUpperCase()} +${delta}`);
     state.stats[id][key] += delta;
     if (isPointsColumn(key)) state.home += delta;
