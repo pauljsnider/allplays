@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { test, after } = require('node:test');
 const { randomUUID } = require('node:crypto');
 const admin = require('firebase-admin');
+const { buildLegacyReadableTeamFeeCheckoutAttempt } = require('../team-fees-core.cjs');
 
 const projectId = 'demo-checkout';
 assert.equal(process.env.GCLOUD_PROJECT, projectId);
@@ -286,32 +287,109 @@ for (const [label, phase, transaction, legacy] of [
 ]) {
   test('same payer resumes overlapping checkout ' + label, async t => {
     const f = await fixture(t, { legacy });
-    const entered = Promise.withResolvers();
-    const release = Promise.withResolvers();
+    let second, saved;
     f.hooks[phase] = async n => {
       if (n !== transaction) return;
-      entered.resolve();
-      await release.promise;
+      second = await f.pay();
+      saved = await f.attempt.get();
     };
-    const first = f.pay();
-    const settled = first.catch(() => {});
-    try {
-      await Promise.race([entered.promise, first]);
-      const second = await f.pay();
-      const saved = await f.attempt.get();
-      release.resolve();
-      assert.deepEqual(await first, second);
-      assert.deepEqual(second, { checkoutUrl: f.session.url, sessionId: f.session.id });
-      assert.equal(f.calls.filter(call => call === 'create').length, legacy ? 0 : 1);
-      assert.equal(f.calls.filter(call => call === 'retrieve').length, legacy ? 2 : 1);
-      assert.ok(!f.calls.includes('expire'));
-      assert.equal((await f.audit.get()).size, legacy ? 0 : 1);
-      assert.ok((await f.attempt.get()).isEqual(saved));
-      assert.ok((await f.b.get()).isEqual(f.unchangedB));
-    } finally {
-      release.resolve();
-      await settled;
+    assert.deepEqual(await f.pay(), second);
+    assert.deepEqual(second, { checkoutUrl: f.session.url, sessionId: f.session.id });
+    assert.equal(f.calls.filter(call => call === 'create').length, legacy ? 0 : 1);
+    assert.equal(f.calls.filter(call => call === 'retrieve').length, legacy ? 2 : 1);
+    assert.ok(!f.calls.includes('expire'));
+    assert.equal((await f.audit.get()).size, legacy ? 0 : 1);
+    assert.ok((await f.attempt.get()).isEqual(saved));
+    assert.ok((await f.b.get()).isEqual(f.unchangedB));
+  });
+}
+
+async function seedOlderFee(f, field, inline) {
+  let fields = { [field]: field.endsWith('Cents') ? 7500 : f.session.url };
+  if (field === 'pending' || field === 'pending-string') {
+    // Use the real writer's request, including the original idempotency key.
+    f.hooks.create = () => { throw Object.assign(Error('uncertain'), { code: 'ETIMEDOUT' }); };
+    await assert.rejects(f.pay(), /uncertain/);
+    const pending = (await f.attempt.get()).data();
+    fields = {
+      checkoutCreationReservationId: pending.reservationId, checkoutCreationPayerUid: pending.payerUid,
+      checkoutCreationAmountCents: field === 'pending-string' ? String(pending.amountCents) : pending.amountCents,
+      checkoutCreationRequest: pending.checkoutCreationRequest
+    };
+    await f.attempt.delete();
+    f.calls.length = 0;
+  }
+  if (inline) await f.a.update(fields);
+  else await f.attempt.create(buildLegacyReadableTeamFeeCheckoutAttempt({ recipient: fields }));
+  return fields.checkoutCreationRequest;
+}
+
+for (const field of ['checkoutUrl', 'checkoutURL', 'paymentLink', 'paymentLinkUrl', 'paymentUrl',
+  'checkoutAmountCents', 'checkoutCreationAmountCents', 'pending', 'pending-string']) {
+  for (const step of ['private', 'migration', 'reservation', 'dispatch']) {
+    for (const completed of [false, true]) {
+      test(`older fee: ${field} before ${step}, completed: ${completed}`, { timeout: 20000 }, async t => {
+        const f = await fixture(t);
+        const request = await seedOlderFee(f, field, step !== 'private');
+        const held = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const boundary = { private: 2, migration: 2, reservation: 3, dispatch: 4 }[step];
+        let reads = 0;
+        let second;
+        let creates = 0;
+        f.hooks.create = () => {
+          if (++creates !== 1 || completed) return;
+          held.resolve();
+          return release.promise;
+        };
+        f.hooks.before = async () => {
+          if (++reads !== boundary) return;
+          second = f.pay();
+          await Promise.race([second, held.promise]);
+        };
+        let first;
+        try {
+          first = await f.pay();
+        } finally {
+          release.resolve();
+          if (second) await second;
+        }
+        assert.deepEqual(first, { checkoutUrl: f.session.url, sessionId: f.session.id });
+        assert.deepEqual(await second, first);
+        assert.equal(creates, completed ? 1 : 2);
+        const saved = await f.attempt.get();
+        if (request) assert.deepEqual(saved.get('checkoutCreationRequest'), request);
+        assert.equal(saved.get('stripeCheckoutSessionId'), first.sessionId);
+        assert.deepEqual(await f.pay(), first);
+        assert.ok((await f.attempt.get()).isEqual(saved));
+        assert.equal((await f.audit.get()).size, 1);
+        assert.ok(!f.calls.includes('expire'));
+        assert.ok((await f.b.get()).isEqual(f.unchangedB));
+      });
     }
+  }
+}
+
+for (const change of ['request', 'payer', 'expired']) {
+  test('older fee: preserve concurrent checkout on incompatible ' + change, async t => {
+    const f = await fixture(t);
+    await seedOlderFee(f, 'pending', true);
+    let reads = 0;
+    let saved;
+    f.hooks.create = undefined;
+    f.hooks.before = async () => {
+      if (++reads !== 2) return;
+      await f.pay();
+      if (change === 'expired') f.session.status = 'expired';
+      else await f.attempt.update(change === 'payer' ? { payerUid: 'other' } :
+        { 'checkoutCreationRequest.stripeParams.cancel_url': 'https://changed.invalid' });
+      saved = await other.getAll(f.a, f.attempt);
+    };
+    await assert.rejects(f.pay(), { code: change === 'expired' ? 'failed-precondition' : 'aborted' });
+    assert.deepEqual(f.calls, ['client', 'client', 'create', ...(change === 'expired' ? ['retrieve'] : [])]);
+    assert.ok((await other.getAll(f.a, f.attempt)).every((doc, i) => doc.isEqual(saved[i])));
+    assert.equal((await f.audit.get()).size, 1);
+    assert.ok((await f.b.get()).isEqual(f.unchangedB));
   });
 }
 

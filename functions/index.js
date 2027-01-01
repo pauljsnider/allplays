@@ -1440,19 +1440,14 @@ function createTeamFeeCheckoutReader(context, input, recipientRef, attemptRef) {
   };
 }
 
-const checkoutRecipientFields = [
-  'checkoutUrl', 'paymentLink', 'stripeCheckoutSessionId', 'checkoutAttemptToken',
-  'checkoutAmountCents', 'checkoutCreationPayerUid', 'checkoutCreationAmountCents', 'checkoutCreationRequest'
-];
-
 function teamFeeCheckoutDeletes() {
-  return Object.fromEntries(checkoutRecipientFields.map(field => [field, admin.firestore.FieldValue.delete()]));
+  return Object.fromEntries(LEGACY_READABLE_TEAM_FEE_CHECKOUT_FIELDS.map(field => [field, admin.firestore.FieldValue.delete()]));
 }
 
 // Mirror deletions even when a previous payment left explicit nulls.
 function privateCheckoutRecipient(recipient) {
   const result = { ...recipient };
-  for (const field of checkoutRecipientFields) delete result[field];
+  for (const field of LEGACY_READABLE_TEAM_FEE_CHECKOUT_FIELDS) delete result[field];
   return result;
 }
 
@@ -1463,7 +1458,7 @@ function sameTeamFeeCheckoutAfterPayerRepair(current, expected, uid) {
     }));
 }
 
-async function migrateLegacyReadableTeamFeeCheckoutState(recipientRef, read, expected, uid) {
+async function migrateLegacyReadableTeamFeeCheckoutState(recipientRef, read, expected, input, uid) {
   const checkoutAttemptRef = buildTeamFeeCheckoutAttemptRef(recipientRef);
   const now = admin.firestore.FieldValue.serverTimestamp();
   const migrated = {
@@ -1476,9 +1471,10 @@ async function migrateLegacyReadableTeamFeeCheckoutState(recipientRef, read, exp
       })
     }
   };
-  return firestore.runTransaction(async (transaction) => {
+  const result = await firestore.runTransaction(async (transaction) => {
     const state = await read(transaction, expected, current =>
-      sameTeamFeeCheckout(current, migrated) || sameTeamFeeCheckoutAfterPayerRepair(current, migrated, uid));
+      sameTeamFeeCheckout(current, migrated) || sameTeamFeeCheckoutAfterPayerRepair(current, migrated, uid) ||
+      matchesTeamFeeReservation(current, migrated, input, uid));
     if (sameTeamFeeCheckout(state, migrated) || !sameTeamFeeCheckout(state, expected)) return state;
     transaction.set(checkoutAttemptRef, migrated.attempt, { merge: true });
     transaction.set(recipientRef, {
@@ -1487,6 +1483,9 @@ async function migrateLegacyReadableTeamFeeCheckoutState(recipientRef, read, exp
     }, { merge: true });
     return migrated;
   });
+  // A session first observed during migration is a concurrent completion:
+  // validate it through the reservation path, never clear it as stale.
+  return { state: result, initialAttempt: migrated.attempt };
 }
 
 function buildTeamFeeCheckoutIdempotencyKey(input, checkoutCreationReservationId) {
@@ -1652,15 +1651,31 @@ function completedTeamFeeCheckout(reserved, session, checkoutAttemptToken) {
   };
 }
 
-// A completed reservation can proceed only to provider validation and a
-// final authorized read, not to creation or cleanup.
-function isCompletedTeamFeeCheckout(current, reserved) {
-  const attempt = current.attempt;
-  return Boolean(!reserved.attempt?.stripeCheckoutSessionId && reserved.attempt?.checkoutCreationRequest &&
-    attempt?.stripeCheckoutSessionId &&
-    sameTeamFeeCheckout(current, completedTeamFeeCheckout(reserved, {
-      id: attempt.stripeCheckoutSessionId, url: attempt.checkoutUrl
-    }, reserved.attempt.checkoutCreationRequest.checkoutAttemptToken)));
+function reservedTeamFeeCheckout({ recipient, amountCents }, reservationId, payerUid, checkoutCreationRequest) {
+  return {
+    amountCents,
+    recipient: { ...privateCheckoutRecipient(recipient), checkoutCreationReservationId: reservationId },
+    attempt: { reservationId, payerUid, amountCents, checkoutCreationRequest }
+  };
+}
+
+// Compare with the writer's snapshots, not the presence of a private document.
+// Before the first reservation, metadata alone pins no request. After that,
+// only the exact saved request can advance to its completed form.
+function matchesTeamFeeReservation(current, expected, input, uid) {
+  const { recipient, attempt, amountCents } = expected;
+  const id = current.recipient.checkoutCreationReservationId;
+  const request = current.attempt?.checkoutCreationRequest;
+  if (attempt?.stripeCheckoutSessionId || typeof id !== 'string' || !id ||
+      !isReusableTeamFeeCheckoutCreationRequest(request, { input, uid, amountCents, reservationId: id })) return false;
+  const pinned = recipient.checkoutCreationReservationId || attempt?.reservationId || attempt?.checkoutCreationRequest;
+  const reserved = pinned ? expected : reservedTeamFeeCheckout(expected, id, uid, request);
+  if (reserved.recipient.checkoutCreationReservationId !== id || reserved.attempt?.reservationId !== id ||
+      reserved.attempt.payerUid !== uid || Number(reserved.attempt.amountCents) !== amountCents) return false;
+  const { stripeCheckoutSessionId, checkoutUrl } = current.attempt;
+  return sameTeamFeeCheckout(current, stripeCheckoutSessionId
+    ? completedTeamFeeCheckout(reserved, { id: stripeCheckoutSessionId, url: checkoutUrl }, request.checkoutAttemptToken)
+    : reserved);
 }
 
 async function reserveTeamFeeCheckoutCreation({
@@ -1678,23 +1693,8 @@ async function reserveTeamFeeCheckoutCreation({
   const now = admin.firestore.FieldValue.serverTimestamp();
   const attemptRef = buildTeamFeeCheckoutAttemptRef(recipientRef);
   return firestore.runTransaction(async (transaction) => {
-    // A simultaneous first reservation may win. Validate its exact request below.
-    const state = await read(transaction, expected, current => {
-      if (isCompletedTeamFeeCheckout(current, expected)) return true;
-      const id = current.recipient.checkoutCreationReservationId;
-      if (!allowConcurrentReservation || expected.attempt || expected.recipient.checkoutCreationReservationId || typeof id !== 'string' || !id) {
-        return false;
-      }
-      const checkoutCreationRequest = current.attempt?.checkoutCreationRequest;
-      const concurrent = {
-        ...expected,
-        recipient: { ...privateCheckoutRecipient(expected.recipient), checkoutCreationReservationId: id },
-        attempt: { reservationId: id, payerUid: uid, amountCents, checkoutCreationRequest }
-      };
-      return sameTeamFeeCheckout(current, concurrent) ||
-        (isReusableTeamFeeCheckoutCreationRequest(checkoutCreationRequest, { input, uid, amountCents, reservationId: id }) &&
-          isCompletedTeamFeeCheckout(current, concurrent));
-    });
+    const state = await read(transaction, expected, current =>
+      allowConcurrentReservation && matchesTeamFeeReservation(current, expected, input, uid));
     const latestRecipient = state.recipient;
     const latestAttempt = state.attempt || {};
     const existingReservationId = String(latestRecipient.checkoutCreationReservationId || '').trim();
@@ -1749,23 +1749,9 @@ async function reserveTeamFeeCheckoutCreation({
       ...teamFeeCheckoutDeletes(),
       updatedAt: now
     }, { merge: true });
-    const attempt = {
-      reservationId: proposedReservationId,
-      payerUid: uid,
-      amountCents,
-      checkoutCreationRequest,
-      createdAt: now,
-      updatedAt: now
-    };
-    transaction.set(attemptRef, attempt);
-    return {
-      state: {
-        amountCents, attempt,
-        recipient: { ...privateCheckoutRecipient(latestRecipient), checkoutCreationReservationId: proposedReservationId }
-      },
-      reservationId: proposedReservationId,
-      checkoutCreationRequest
-    };
+    const reserved = reservedTeamFeeCheckout(state, proposedReservationId, uid, checkoutCreationRequest);
+    transaction.set(attemptRef, { ...reserved.attempt, createdAt: now, updatedAt: now });
+    return { state: reserved, reservationId: proposedReservationId, checkoutCreationRequest };
   });
 }
 
@@ -7552,11 +7538,14 @@ exports.createStripeTeamFeeCheckout = functions.https.onCall(async (data, reques
       throw new functions.https.HttpsError('unavailable', 'Stripe could not validate the existing team fee checkout. Try again later.');
     }
   }
+  let initialAttempt = expected.attempt;
   if (hasLegacyReadableTeamFeeCheckoutState(expected.recipient)) {
-    expected = await migrateLegacyReadableTeamFeeCheckoutState(recipientRef, read, expected, context.auth.uid);
+    ({ state: expected, initialAttempt } = await migrateLegacyReadableTeamFeeCheckoutState(
+      recipientRef, read, expected, input, context.auth.uid
+    ));
   }
   let checkoutAttempt = expected.attempt || {};
-  const persistedSessionId = String(checkoutAttempt.stripeCheckoutSessionId || '').trim();
+  const persistedSessionId = String(initialAttempt?.stripeCheckoutSessionId || '').trim();
   if (persistedSessionId) {
     let storedPayerUid = String(checkoutAttempt.payerUid || '').trim();
     if (storedPayerUid && storedPayerUid !== context.auth.uid) {
@@ -7657,7 +7646,7 @@ exports.createStripeTeamFeeCheckout = functions.https.onCall(async (data, reques
   };
   let session;
   const beforeDispatch = await read(null, reserved, state =>
-    isCompletedTeamFeeCheckout(state, reserved));
+    matchesTeamFeeReservation(state, reserved, input, context.auth.uid));
   if (beforeDispatch.attempt.stripeCheckoutSessionId) {
     const existing = await retrieveCheckout(beforeDispatch.attempt.stripeCheckoutSessionId);
     if (!existing) {
