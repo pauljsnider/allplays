@@ -103,7 +103,7 @@
                     <button id="btn-mode-practice" onclick="setMode('practice')" class="px-4 py-2 text-sm font-medium rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200">Practice</button>
                     <button id="btn-mode-library" onclick="setMode('library')" class="px-4 py-2 text-sm font-medium rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200">Drill Library</button>
                 </div>
-                <div class="flex items-center gap-2" id="session-meta-bar">
+                <div class="flex flex-wrap min-w-0 items-center gap-2" id="session-meta-bar">
                     <input type="date" id="session-date" class="text-sm border border-gray-200 rounded-lg px-2 py-1.5 focus:ring-2 focus:ring-primary-500">
                     <div class="flex items-center gap-1">
                         <input type="number" id="session-duration" value="60" min="15" max="180" step="5" class="w-14 text-sm text-center border border-gray-200 rounded-lg px-1 py-1.5 focus:ring-2 focus:ring-primary-500">
@@ -115,11 +115,11 @@
                         Share
                     </button>
                     <button id="btn-save-session" aria-describedby="draft-status" onclick="saveSession()" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary-50 text-primary-700 border border-primary-200 hover:bg-primary-100">Save Draft</button>
-                    <span id="draft-status" role="status" aria-live="polite"></span>
                     <button onclick="setMode('practice')" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary-600 text-white hover:bg-primary-700 flex items-center gap-1">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                         Start Practice
                     </button>
+                    <span id="draft-status" class="basis-full text-sm text-gray-700 empty:hidden" role="status" aria-live="polite"></span>
                 </div>
             </div>
 
@@ -600,10 +600,10 @@
             createPracticeSession, updatePracticeSession,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, updatePracticeAttendance, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433254';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443429';
-        import { requireAuth } from './js/auth.js?v=4433258';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443404';
+        } from './js/db.js?v=4433255';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443430';
+        import { requireAuth } from './js/auth.js?v=4433259';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443405';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';
@@ -613,7 +613,7 @@
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
         import { getApp } from './js/vendor/firebase-app.js';
         import { auth, onAuthStateChanged } from './js/firebase.js?v=4433200';
-        import { createLinkedDraftScope, snapshotLinkedDraft } from './js/drills-session.js?v=1';
+        import { createLinkedDraftScope, snapshotLinkedDraft } from './js/drills-session.js?v=2';
 
         // ==================== STATE ====================
         const state = {

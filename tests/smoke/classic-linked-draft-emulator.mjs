@@ -77,6 +77,53 @@ const press=p=>p.locator('#btn-save-session').press('Enter');
 const draftMask=['blocks','date','duration','eventId','eventType','sourcePage','status','updatedAt'];
 function draftWrites(pieces){return pieces.flatMap(x=>x.writes||[]).filter(w=>w.update?.fields?.status?.stringValue==='draft' && w.update?.fields?.blocks);}
 const findDraft=parts=>draftWrites(parts).length>0;
+function numericFixture() {
+  const initial=structuredClone(fields);
+  const unknown=initial.blocks.arrayValue.values[0].mapValue.fields.unknown.mapValue.fields;
+  unknown.wideInteger=num('9007199254740993');
+  unknown.integralDouble={doubleValue:12};
+  unknown.array=arr(num('-9223372036854775808'),{doubleValue:0});
+  return initial;
+}
+
+async function touchAndNumbers() {
+  const initial=numericFixture();
+  await req(real,'PATCH',initial);
+  const p=await fresh('phone');
+  await p.setViewportSize({width:390,height:844});
+  const read=await gate(p,'Listen',(_parts,raw)=>raw.includes(event)&&raw.includes('"eventId"'));
+  await p.goto(new URL(url,run.site).href);
+  await read.hit();
+  const draft=p.locator('#btn-save-session');
+  const start=p.getByRole('button',{name:'Start Practice',exact:true});
+  async function visible(control) {
+    const box=await control.boundingBox();
+    assert.ok(box && box.x>=0 && box.x+box.width<=p.viewportSize().width, JSON.stringify(box));
+    assert.equal(await p.evaluate(()=>window.scrollX),0);
+  }
+  await visible(draft);
+  await draft.tap();
+  await wait(p,'Wait for the practice to load, then save again.');
+  await visible(p.locator('#draft-status'));
+  read.release();
+  await wait(p,'Practice loaded.');
+  for(const width of [390,550]) {
+    await p.setViewportSize({width,height:844});
+    await visible(start);
+    await start.tap({trial:true});
+    await visible(draft);
+    await visible(p.locator('#draft-status'));
+  }
+  await p.locator('#session-duration').fill('');
+  await draft.tap();
+  await wait(p,'Session saved');
+  const after=await req(real);
+  assert.equal(after.duration.integerValue,'60');
+  assert.deepEqual(after.blocks,initial.blocks);
+  await clients.pop().close();
+  console.log('touch controls and exact raw Firestore integers and doubles');
+}
+
 async function journey(size,packet) {
   const initial={...fields,...packet};
   await req(real,'PATCH',initial);
@@ -127,8 +174,8 @@ async function journey(size,packet) {
   await clients.pop().close();
 }
 
-async function denialAndRetry() {
-  await req(real,'PATCH',fields);
+async function denialAndRetry(initial=fields) {
+  await req(real,'PATCH',initial);
   const p=await fresh('desktop');
   const writes=await gate(p,'Write',findDraft);
   await p.goto(new URL(url,run.site).href);
@@ -142,11 +189,13 @@ async function denialAndRetry() {
   await wait(p,'Draft not saved. Your edits are still here.');
   assert.equal(await p.locator('#session-duration').inputValue(),'77');
   assert.equal(draftWrites(writes.requests).length,1);
-  await create(real,fields);
+  await create(real,initial);
   await p.locator('#session-duration').fill('86');
   await save(p);
   await wait(p,'Session saved');
-  assert.equal((await req(real)).duration.integerValue,'86');
+  const after=await req(real);
+  assert.equal(after.duration.integerValue,'86');
+  assert.deepEqual(after.blocks,initial.blocks);
   assert.equal(draftWrites(writes.requests).length,2);
   await clients.pop().close();
   console.log('SDK rejection preserved edits; fresh press saved the new snapshot');
@@ -245,10 +294,12 @@ async function standalone() {
 try {
  await create(real,fields);
  await create(shadow,{sentinel:str('untouched')});
+ await touchAndNumbers();
  await journey('phone',{homePacketGenerated:nil,homePacketContent:nil,homePacketReminderDueAt:stamp('2027-01-15T17:35:12.123456Z')});
  await journey('desktop',{homePacketGenerated:{booleanValue:true},homePacketContent:map({blocks:arr(map({title:str('Published title-only')}))}), attendance:nil});
  await journey('desktop',{});
  await denialAndRetry();
+ await denialAndRetry(numericFixture());
  await retired();
  await failedApplyThenEmpty();
  await publicationAndFamily();

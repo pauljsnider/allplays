@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
-import { createLinkedDraftScope, snapshotLinkedDraft } from '../../js/drills-session.js';
+import { createLinkedDraftScope, snapshotLinkedDraft, rememberDraftNumbers, draftNumberPatch } from '../../js/drills-session.js';
 const page = readFileSync('drills.html', 'utf8');
 const saveSource = page.slice(page.indexOf('        async function saveSession()'), page.indexOf('        async function sharePracticePlan()'));
 
@@ -139,4 +139,25 @@ it.each(['target', 'session', 'page-flight'])('does not announce a settled write
     await result;
     expect(status.mock.calls).toEqual([['Saving draft…', true]]);
     if (replacement === 'page-flight') expect(scope.flight).toBe(flight);
+});
+
+it('keeps the original numeric encoding with the moved block, not with its position or a later edit', () => {
+    const wide = '9007199254740993';
+    const blocks = [{ extra: Number(wide), duration: 12 }, { extra: 1 }];
+    const map = fields => ({ mapValue: { fields } });
+    const document = (...values) => ({ data: { value: map({ blocks: { arrayValue: { values } } }) } });
+    rememberDraftNumbers(blocks, { _document: document(
+        map({ extra: { integerValue: wide }, duration: { doubleValue: 12 } }),
+        map({ extra: { integerValue: '1' } })
+    ) });
+    blocks.reverse();
+    blocks[1].duration = 17;
+    const saved = snapshotLinkedDraft({ blocks, date: '2027-02-20' });
+    blocks[1].extra = 42;
+    const first = { extra: { integerValue: '1' } };
+    const second = { extra: { doubleValue: Number(wide) }, duration: { integerValue: '17' } };
+    draftNumberPatch(saved.blocks)({ _mutations: [document(map(first), map(second))] });
+    expect(first.extra).toEqual({ integerValue: '1' });
+    expect(second).toEqual({ extra: { integerValue: wide }, duration: { integerValue: '17' } });
+    expect(draftNumberPatch(snapshotLinkedDraft({ blocks, date: '2027-02-20' }).blocks)).toBeUndefined();
 });
