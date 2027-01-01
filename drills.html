@@ -847,7 +847,7 @@
 
                 // Background hydration: attendance/favorites/session/context load independently.
                 void initializeAttendance(currentPracticePage).then(() => {
-                    if (currentPracticePage() && confirmed && !confirmed.attendance && !saving) void refreshAttendance();
+                    if (currentPracticePage() && confirmed && !confirmed.attendance && !saving) hydrateAttendance();
                 }).catch((err) => {
                     if (!currentPracticePage()) return;
                     rosterFailed = true;
@@ -891,7 +891,7 @@
 
                 const startupGeneration = generation;
                 sessionPromise.then(() => {
-                    if (state.eventId) void refreshAttendance();
+                    if (state.eventId) hydrateAttendance();
                 }, () => {
                     if (currentPracticePage() && generation === startupGeneration && !confirmed && !saving) {
                         showAttendanceError('Could not load attendance');
@@ -1082,7 +1082,7 @@
             } else if (state.eventId && state.eventMeta?.duration && Number.isFinite(state.eventMeta.duration)) {
                 document.getElementById('session-duration').value = String(Math.max(15, state.eventMeta.duration));
             }
-            if (session.attendance && Array.isArray(session.attendance.players ?? []) &&
+            if (!ownsAttendance(session.id) && session.attendance && Array.isArray(session.attendance.players ?? []) &&
                 (session.attendance.players ?? []).every(p => typeof p?.playerId === 'string')) {
                 state.attendance = { ...session.attendance, players: session.attendance.players ?? [] };
             }
@@ -3392,7 +3392,7 @@ ${text}
                 ) };
                 flushCreationContext();
             }
-            if (!reuseExisting) void refreshAttendance();
+            if (!reuseExisting) hydrateAttendance();
             return id;
         }
 
@@ -4809,6 +4809,16 @@ ${userPrompt}
             notice.textContent = message;
             refresh.hidden = !canRefresh;
             ready = false;
+        }
+
+        function ownsAttendance(target) {
+            return Boolean(target && target === attendanceId && (saving || confirmed?.attendance));
+        }
+
+        function hydrateAttendance() {
+            // Startup, roster and save acknowledgements only bootstrap attendance.
+            // A same-document typed read or mark owns the UI, including its final notice.
+            if (!ownsAttendance(state.sessionId || attendanceId)) void refreshAttendance();
         }
 
         async function refreshAttendance(intent, retry = false) {

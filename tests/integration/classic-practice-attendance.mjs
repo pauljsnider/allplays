@@ -58,7 +58,11 @@ const bootstrap = `
     export * from './vendor/firebase-firestore.js';
     export async function getDocs(query) {
         for (const [suffix, gate] of [['/games', 'gamesGate'], ['/practiceSessions', 'previousGate']]) {
-            if ((query.path ?? query._query?.path?.canonicalString())?.endsWith(suffix) && window[gate]) {
+            const params = new URLSearchParams(location.hash.slice(1));
+            if (window[gate] && (query.path ?? query._query?.path?.canonicalString())?.endsWith(suffix) &&
+                (gate !== 'previousGate' || firestore.queryEqual(query, firestore.query(
+                    firestore.collection(db, 'teams/' + params.get('teamId') + '/practiceSessions'), firestore.orderBy('date', 'desc')
+                )))) {
                 window[gate + 'Started'] = true;
                 await window[gate];
             }
@@ -96,7 +100,11 @@ const bootstrap = `
             await window.draftGate;
         }
         if (ref.path.includes('/practiceSessions/')) window.updates = (window.updates || 0) + 1;
-        return firestore.updateDoc(ref, data);
+        await firestore.updateDoc(ref, data);
+        if (data.status === 'draft' && data.eventType === 'practice' && window.upsertAckGate) {
+            window.upsertAckStarted = true;
+            await window.upsertAckGate;
+        }
     }
     export async function addDoc(collection, data) {
         if (collection.path.endsWith('/practiceSessions')) window.createCalls = (window.createCalls || 0) + 1;
@@ -696,6 +704,104 @@ try {
         assert.deepEqual(titles(final), ['Saved drill']);
         assert.ok(final.homePacketContent);
         await recovery.close();
+    }
+    // A mark owns the same document even if startup or a first-save acknowledgement arrives late.
+    for (const [order, actions] of [['startup-last', ['practice', 'draft', 'chat', 'packet']],
+        ['ack-last', ['draft', 'chat', 'packet']]]) {
+        for (const action of actions) {
+            const race = await context.newPage();
+            if (order === 'ack-last') await race.setViewportSize({ width: 1280, height: 900 });
+            const event = order + '-' + action;
+            const target = team + '/practiceSessions/' + event;
+            await create(target, { eventId: str(event), status: str('draft'), blocks: savedBlocks, ...protectedFields });
+            await race.addInitScript(order => {
+                const gates = order === 'startup-last' ? ['previousGate'] : ['previousGate', 'upsertAckGate'];
+                for (const name of gates) {
+                    window[name] = new Promise(resolve => { window['release' + name] = () => {
+                        window[name] = null;
+                        resolve();
+                    }; });
+                }
+            }, order);
+            let releaseCommit;
+            const heldCommit = new Promise(resolve => { releaseCommit = resolve; });
+            let commitStarted = false;
+            try {
+                await race.goto(url.replace('eventId=event', 'eventId=' + event));
+                await expect(race.locator('#main-content')).toBeVisible();
+                await expect.poll(() => race.evaluate(() => window.previousGateStarted)).toBe(true);
+                await race.evaluate(action => {
+                    window.fixture.state.canvasBlocks = [{ drillTitle: 'Race drill', duration: 5 }];
+                    window.firstRaceSave = (async () => {
+                        if (action === 'draft') await window.saveSession();
+                        if (action === 'chat') await window.fixture.persistAiTurn('fixture', 'answer', { present: 1, absent: 1, late: 1 });
+                        if (action === 'packet') {
+                            window.fixture.state.homePacketBlocks = [{ drillTitle: 'Race packet', duration: 5 }];
+                            await window.saveHomePacket();
+                        }
+                        if (action === 'practice') window.setMode('practice');
+                    })();
+                }, action);
+                if (order === 'ack-last') {
+                    await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
+                    await race.evaluate(() => window.releasepreviousGate());
+                } else {
+                    await race.evaluate(() => window.firstRaceSave);
+                }
+                if (action !== 'practice') {
+                    await expectSessionId(race);
+                    await race.click('#btn-mode-practice');
+                }
+                const late = button(race, 'two', 'Late');
+                await expect(late).toHaveAttribute('aria-disabled', 'false');
+                await expect.poll(async () => (await read(target)).status).toEqual(str('active'));
+                const before = commits;
+                intercept = async () => { commitStarted = true; await heldCommit; };
+                await late.click();
+                await expect.poll(() => commitStarted).toBe(true);
+                await race.evaluate(order => {
+                    if (order === 'startup-last') window.releasepreviousGate();
+                    else window.releaseupsertAckGate();
+                }, order);
+                if (order === 'startup-last') {
+                    // The context rail runs only after the startup session hydration and refresh dispatch.
+                    await expect.poll(() => race.evaluate(() => !!window.fixture.state.contextRailEvidence)).toBe(true);
+                } else {
+                    await race.evaluate(() => window.firstRaceSave);
+                }
+                const notice = race.locator('#attendance-status');
+                // Read durable state before testing settlement; the outgoing mark is still held.
+                assert.deepEqual((await read(target)).attendance, initial.attendance);
+                assert.equal(await notice.textContent(), 'Saving attendance…', event);
+                await expect(race.locator('#attendance-list')).toHaveAttribute('aria-busy', 'true');
+                await expect(late).toHaveAttribute('aria-disabled', 'true');
+                releaseCommit();
+                const conflict = order === 'ack-last' && action === 'chat';
+                await expect(notice).toHaveText(conflict ? /Review/ : '');
+                const count = conflict ? 2 : 3;
+                const mark = conflict ? 'absent' : 'late';
+                await expect(button(race, 'two', conflict ? 'Absent' : 'Late')).toHaveClass(new RegExp('active-' + mark));
+                await expect(race.locator('#attendance-count')).toHaveText(count + ' / 3 checked in');
+                await expect(race.locator('#practice-attendance-summary')).toHaveText('Checked in: ' + count + '/3');
+                await expect(late).toHaveAttribute('aria-disabled', 'false');
+                const final = await read(target);
+                const savedRows = final.attendance.mapValue.fields.players.arrayValue.values;
+                assert.deepEqual(savedRows[1].mapValue.fields.status, str(mark));
+                assert.deepEqual([savedRows[0], savedRows[2]], [original[0], original[2]]);
+                assert.deepEqual(final.attendancePlayers, int(count));
+                assert.equal(commits, before + 1, event);
+                assert.equal(await race.evaluate(() => window.createCalls || 0), 0);
+                console.log('Attendance settlement preserved:', event, mark, count);
+            } finally {
+                releaseCommit();
+                intercept = null;
+                await race.evaluate(() => {
+                    window.releasepreviousGate?.();
+                    window.releaseupsertAckGate?.();
+                });
+                await race.close();
+            }
+        }
     }
     await verifyRoles();
     console.log('Passed: phone, desktop, stale mark, reload, lost acknowledgement, typed raw reads', { reads, commits });

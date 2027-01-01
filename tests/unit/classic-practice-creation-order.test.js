@@ -12,7 +12,7 @@ const setup = new Function(`
         stored = structuredClone(data);
         return new Promise(resolve => { finish = () => resolve('created'); });
     }
-    function refreshAttendance() {}
+    function hydrateAttendance() {}
     async function fillClassicPracticeCreationContext(_team, _id, branches, current) {
         if (!current()) return;
         for (const [key, value] of Object.entries(branches)) {
