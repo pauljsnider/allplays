@@ -709,6 +709,74 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
         expect(await read()).toMatchObject({ ...completed, completedBy: actor, completedByName: 'B', finishManifest: next });
     }, 30000);
 
+    async function resetFinishFixture(legacy, time, permissions, adminEmails = team.adminEmails) {
+        const owner = legacy ? 'legacy' : 'owner';
+        await seed({ ...team, ...(legacy ? { ownerId: '', ownerEmailLower: alias(owner) } : {}),
+            adminEmails, teamPermissions: { ...team.teamPermissions, scorekeeping: permissions } }, 'teams/t1');
+        await seed({ ...initial, liveResetAt: time, liveResetEventId: 'r1' });
+        await updateDoc(ref(owner), finish(owner, { ...completed,
+            finishManifest: { ...receipt, resetAt: time, resetId: 'r1' } }));
+        await updateDoc(ref(owner), reset);
+        const saved = await read();
+        expect(saved).toMatchObject(reset);
+        return saved;
+    }
+
+    it('preserves the installed Live transaction across the Finish compatibility matrix', async () => {
+        for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+            for (const actor of ['confirmed', 'selected']) {
+                const client = env.authenticatedContext(actor, { email: alias(actor), email_verified: true }).firestore();
+                const gameRef = doc(client, gamePath);
+                const permission = actor === 'confirmed' ? { mode: 'all_confirmed' } : selected(actor);
+                await seed({ response: 'going' }, gamePath + '/rsvps/confirmed');
+                for (const mode of ['both', 'live-only', 'from-live', 'status-only']) {
+                    const before = await resetFinishFixture(legacy, time, permission);
+                    if (mode === 'from-live') await updateDoc(gameRef, { liveStatus: 'live' });
+                    const plan = buildFinishCompletionPlan({ ...scope, requestedHome: 7, requestedAway: 1,
+                        reportSummary: 'Final', log, statsEpoch: 'id:r2', currentUserUid: actor, columns: config.columns,
+                        roster, statsByPlayerId: { p1: { pts: 7 } } });
+                    const data = { ...plan.gameUpdate, ...attribution(actor) };
+                    if (mode === 'live-only') delete data.status;
+                    if (mode === 'status-only') delete data.liveStatus;
+                    const submit = payload => persistLiveEpochWrites({ db: client, gameRef, runTransaction,
+                        expectedEpoch: 'id:r2', writes: [{ kind: 'update', ref: gameRef, data: payload }] });
+                    const label = JSON.stringify({ legacy, time, actor, mode });
+                    await expect(submit(data), label).resolves.toBeUndefined();
+                    const saved = await read();
+                    expect(saved, label).toMatchObject({ ...scheduled, ...data, completedAt: expect.any(Timestamp),
+                        finishManifest: before.finishManifest, liveResetAt: 5, liveResetEventId: 'r2' });
+                    await submit({ ...data, completedAt: saved.completedAt });
+                    expect(await read(), label).toEqual(saved);
+                    const owner = legacy ? 'legacy' : 'owner';
+                    await updateDoc(ref(owner), { ...reset, liveResetEventId: 'r3', liveResetAt: 6 });
+                    const resetAgain = await read();
+                    await expect(submit(data), label).rejects.toThrow('Tracking reset changed');
+                    expect(await read(), label).toEqual(resetAgain);
+                }
+            }
+        }
+    }, 60000);
+
+    it('preserves verified admin saves across the Finish compatibility matrix', async () => {
+        for (const legacy of [true, false]) for (const time of [51, Timestamp.fromMillis(51)]) {
+            for (const [email, stored] of [[alias('manager'), alias('manager')],
+                [alias('manager'), ' ' + alias('manager') + ' '],
+                [alias('Manager'), ' ' + alias('Manager') + ' ']]) {
+                const client = env.authenticatedContext('manager', { email, email_verified: true }).firestore();
+                await seed({ isAdmin: false }, 'users/manager');
+                for (const flags of [{ status: 'completed' }, { liveStatus: 'completed' }, completed,
+                    { ...completed, completedByName: 'Manager', scoreUpdatedBy: 'manager' }]) {
+                    const before = await resetFinishFixture(legacy, time, selected('manager'), [stored]);
+                    const manifest = { ...before.finishManifest, id: 'run-2', resetId: 'r2', resetAt: 5 };
+                    const patch = { ...flags, ...attribution('manager'), homeScore: 7, awayScore: 1, finishManifest: manifest };
+                    const label = JSON.stringify({ legacy, time, email, stored, flags });
+                    await updateDoc(doc(client, gamePath), patch).catch(cause => { throw new Error(label, { cause }); });
+                    expect(await read(), label).toMatchObject({ ...reset, ...patch, completedAt: expect.any(Timestamp) });
+                }
+            }
+        }
+    }, 60000);
+
     // The bounded first-Finish predicate specializes the delegated lifecycle.
     // Compare it with the deployed untagged path, including removal vs absence.
     it('matches legacy first-completion decisions across 225 lifecycle combinations', async () => {

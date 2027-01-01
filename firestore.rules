@@ -527,8 +527,12 @@ service cloud.firestore {
     }
 
     function scorekeeperVisibleGameExists(teamId, gameId) {
-      return get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data.get('status', 'scheduled') != 'cancelled' &&
-             get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data.get('liveStatus', '') != 'deleted';
+      return isVisibleScorekeepingGame(get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data);
+    }
+
+    function isVisibleScorekeepingGame(game) {
+      return game.get('status', 'scheduled') != 'cancelled' &&
+             game.get('liveStatus', '') != 'deleted';
     }
 
     function hasConfirmedGameRsvp(teamId, gameId) {
@@ -538,7 +542,10 @@ service cloud.firestore {
     }
 
     function hasScorekeepingAssignment(teamId, gameId) {
-      let permission = teamPermission(teamId, 'scorekeeping');
+      return meetsScorekeepingAssignment(teamId, gameId, teamPermission(teamId, 'scorekeeping'));
+    }
+
+    function meetsScorekeepingAssignment(teamId, gameId, permission) {
       let mode = permission.get('mode', '');
       return (mode == 'all_confirmed' && hasConfirmedGameRsvp(teamId, gameId)) ||
              (mode == 'selected' && request.auth.uid in permission.get('memberIds', []));
@@ -590,8 +597,7 @@ service cloud.firestore {
       ].concat(scoreProjectionGameFields());
     }
 
-    function isDiamondProtectedGameMutation() {
-      let affected = request.resource.data.diff(resource.data).affectedKeys();
+    function isDiamondProtectedGameMutationFor(affected) {
       return affected.hasAny(diamondServerOwnedGameFields()) ||
              (resource.data.get('trackingEngine', '') == 'diamond-v2' &&
                affected.hasAny(diamondProtectedGameFields()));
@@ -817,8 +823,7 @@ service cloud.firestore {
     }
 
     // Server-created badge ownership blocks stale tracker writes across all clients.
-    function isBadgeScoreMutation() {
-      let affected = request.resource.data.diff(resource.data).affectedKeys();
+    function isBadgeScoreMutationFor(affected) {
       return affected.hasAny(['badgeScoreControl']) ||
              (resource.data.get('badgeScoreControl', false) == true &&
               affected.hasAny(diamondProtectedGameFields()));
@@ -906,8 +911,7 @@ service cloud.firestore {
                             isDelegatedScorekeeperCompletionAttributionValid());
     }
 
-    function finishTransition(before, after, delegated) {
-      let changed = after.diff(before).affectedKeys();
+    function finishTransition(before, after, changed, delegated) {
       let prior = before.get('finishManifest', null);
       return changed.hasAny(['liveResetAt', 'liveResetEventId'])
         ? !delegated && 'finishManifest' in before && validFinishReset(before, after, prior, changed)
@@ -922,24 +926,63 @@ service cloud.firestore {
                : staleFinish(prior, before)));
     }
 
-    function validFinishUpdate(delegated) {
+    function validFinishUpdate(changed, delegated) {
       let before = resource.data;
       let after = request.resource.data;
       return 'finishManifest' in before || 'finishManifest' in after
-        ? finishTransition(before, after, delegated)
+        ? finishTransition(before, after, changed, delegated)
         : validLegacyCompletion(delegated);
     }
 
+    function canScorekeepGameUpdate(teamId, gameId) {
+      let team = teamDocumentData(teamId);
+      let permission = team.get('teamPermissions', {}).get('scorekeeping', {});
+      return meetsScorekeepingAssignment(teamId, gameId, permission) &&
+             !hasTeamOwnerOrAdminAccess(team);
+    }
+
+    function isScorekeeperGamePatch(teamId, gameId, changed) {
+      return changed.hasOnly(scoreProjectionGameFields().concat(['updatedAt'])) &&
+             isSignedIn() && isSafeDocumentId(teamId) && isSafeDocumentId(gameId) &&
+             isVisibleScorekeepingGame(resource.data) &&
+             resource.data.get('trackingEngine', '') != 'diamond-v2' &&
+             !isBadgeScoreMutationFor(changed) && isScoreMetadataAttributionValid();
+    }
+
     function isScorekeepingGameUpdate(teamId, gameId) {
-      return request.resource.data.diff(resource.data).affectedKeys()
-               .hasOnly(scoreProjectionGameFields().concat(['updatedAt'])) &&
-             // A global admin uses the manager grant even when selected.
-             // Avoid a second full email-list evaluation for that case.
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(['finishManifest']) &&
+             isScorekeeperGamePatch(teamId, gameId, changed) &&
              (!('finishManifest' in request.resource.data) || !isGlobalAdmin()) &&
-             canScorekeepGame(teamId, gameId) &&
-             !gameUsesDiamondScorebook(teamId, gameId) &&
-             isScoreMetadataAttributionValid() &&
-             !isBadgeScoreMutation() && validFinishUpdate(true);
+             canScorekeepGameUpdate(teamId, gameId) && validFinishUpdate(changed, true);
+    }
+
+    function isManagedGamePatch(changed) {
+      return !isDiamondProtectedGameMutationFor(changed) &&
+             !isBroadcastSessionOnlyUpdateFor(changed) &&
+             !changed.hasAny(replayArchiveFields()) &&
+             !isBadgeScoreMutationFor(changed);
+    }
+
+    function isManagedGameUpdate(teamId, gameId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(['finishManifest']) &&
+             isManagedGamePatch(changed) &&
+             ((isOfficialGameUpdate() && isOfficialForGame()) ||
+              isTeamOwnerOrAdmin(teamId) || isVideographyGameUpdate(teamId, gameId)) &&
+             validFinishUpdate(changed, false);
+    }
+
+    // Receipt changes have the same first-Finish checks for both roles.
+    // Choose the role once; the narrow scorer patch excludes reset fields.
+    function isFinishReceiptGameUpdate(teamId, gameId) {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return changed.hasAny(['finishManifest']) &&
+             (isTeamOwnerOrAdmin(teamId)
+               ? isManagedGamePatch(changed)
+               : isScorekeeperGamePatch(teamId, gameId, changed) &&
+                 !isGlobalAdmin() && hasScorekeepingAssignment(teamId, gameId)) &&
+             validFinishUpdate(changed, false);
     }
 
     function isVideographyGameUpdate(teamId, gameId) {
@@ -966,10 +1009,6 @@ service cloud.firestore {
       return legacyReplayArchiveFields().concat([
         'replayVideo', 'replayVideoFallbackDisabled'
       ]);
-    }
-
-    function isReplayArchiveMutation() {
-      return changesAny(replayArchiveFields());
     }
 
     function isReplayArchiveOnlyUpdate() {
@@ -1066,7 +1105,10 @@ service cloud.firestore {
     }
 
     function isBroadcastSessionOnlyUpdate() {
-      let affectedKeys = request.resource.data.diff(resource.data).affectedKeys();
+      return isBroadcastSessionOnlyUpdateFor(request.resource.data.diff(resource.data).affectedKeys());
+    }
+
+    function isBroadcastSessionOnlyUpdateFor(affectedKeys) {
       return affectedKeys.hasAny(['broadcastSession']) &&
              affectedKeys.hasOnly(['broadcastSession', 'updatedAt']);
     }
@@ -4237,13 +4279,8 @@ service cloud.firestore {
         // games; combining both paths exceeds Firestore's expression budget for
         // otherwise valid legacy delegated-scorekeeper writes.
         allow update: if isScorekeepingGameUpdate(teamId, gameId);
-        allow update: if !isDiamondProtectedGameMutation() &&
-                        !isBroadcastSessionOnlyUpdate() &&
-                        !isReplayArchiveMutation() &&
-                        ((isOfficialGameUpdate() && isOfficialForGame()) ||
-                         isTeamOwnerOrAdmin(teamId) ||
-                         isVideographyGameUpdate(teamId, gameId)) && !isBadgeScoreMutation() &&
-                        validFinishUpdate(false);
+        allow update: if isManagedGameUpdate(teamId, gameId);
+        allow update: if isFinishReceiptGameUpdate(teamId, gameId);
         // Replay links use a separate, bounded schema path so their provider
         // validation does not consume the expression budget of other roles.
         allow update: if isReplayArchiveOnlyUpdate() &&
