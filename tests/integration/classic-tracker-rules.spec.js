@@ -2383,3 +2383,52 @@ for (const late of [false, true]) {
         });
     });
 }
+
+for (const beta of [false, true]) for (const remove of [false, true]) {
+    test(`Active classic ${beta ? 'Beta' : 'Standard'} signed counters survive ${remove ? 'Remove' : 'Undo'} and reopen`, async ({ page }) => {
+        await page.setViewportSize({ width: remove ? 1280 : 390, height: 850 });
+        await withStandardFixture({ privateStats: true }, async f => {
+            const row = f.path + '/aggregatedStats/p1';
+            await privileged(async db => {
+                await updateDoc(doc(db, f.teamPath + '/statTrackerConfigs/assigned'), {
+                    columns: ['PTS', 'DIFF', 'EFFORT'], scoringColumn: 'PTS'
+                });
+                await updateDoc(doc(db, row), { 'stats.diff': -1.25 });
+                await updateDoc(doc(db, f.path), { 'opponentStats.opp1.diff': -0.5 });
+            });
+            const url = beta ? f.url.replace('track.', 'track-basketball.') : f.url;
+            const diagnostics = await boot(page, f.owner, { url, classicUsers: f.classicUsers });
+            const home = page.locator(beta ? '#live-players' : '#stat-p1-diff');
+            const away = page.locator(beta ? '[data-opp-edit="opp1"] + div' : '#stat-opp1-diff');
+            const reverse = async () => {
+                if (beta) await page.locator('#live-tab').click();
+                if (remove) await page.locator(beta ? '#log-mobile > div' : '#gameLog > div')
+                    .filter({ hasText: 'DIFF' }).first().locator('button').click();
+                else await page.locator(beta ? '#undo-mini' : '#undoLastBtn').click();
+            };
+            if (beta) await page.locator('[data-bench="p1"]').click();
+            await page.locator(beta ? '#start-stop' : '#startBtn').click();
+            await page.locator(beta ? '[data-player="p1"][data-stat="diff"]' :
+                "[onclick=\"incrementStat('p1', 'diff', 1, false)\"]").click();
+            await expect(home).toContainText('-0.25');
+            await reverse();
+            await expect(home).toContainText('-1.25');
+            if (beta) await page.locator('#opponents-tab').click();
+            await page.locator(beta ? '[data-opp="opp1"][data-stat="diff"]' :
+                "[onclick=\"incrementStat('opp1', 'diff', 1, true)\"]").click();
+            await expect(away).toContainText('0.5');
+            await reverse();
+            await expect(away).toContainText('-0.5');
+            await page.locator(beta ? '#finish-tab' : '#finish-btn').click();
+            await page.locator(beta ? '#finish-save' : '#finish-form button[type=submit]').click();
+            await expect(page.getByText('Local tracker destination')).toBeVisible();
+            expect((await f.fresh(row)).stats).toMatchObject({ pts: 4, diff: -1.25, legacy: 8 });
+            expect(await f.fresh(f.path)).toMatchObject({ homeScore: 4, awayScore: 3, opponentStats: { opp1: { diff: -0.5 } } });
+            await page.goto(url);
+            if (beta) await page.locator('[data-bench="p1"]').click();
+            await expect(home).toContainText('-1.25');
+            await expect(away).toContainText('-0.5');
+            expect(diagnostics.errors).toEqual([]);
+        });
+    });
+}

@@ -235,3 +235,19 @@ it('keeps an explicit removal retired when undoing the rest of a grouped substit
     expect(state.log.filter(e => e.undoData)).toEqual([]);
     expect(state.history).toEqual([]);
 });
+
+it.each(['Undo', 'Remove'])('%s preserves signed player and opponent totals while flooring team scores', async action => {
+    const { state, guard, addStat, addOppStat, undo, removeLogEntry } = await createHooks();
+    state.stats.p1.pts = -0.25;
+    state.opp = [{ id: 'a', name: 'Red', stats: { pts: -1.25 } }];
+    addStat('p1', 'pts', 2);
+    await guard.drain();
+    addOppStat('a', 'pts', 1);
+    state.home = state.away = 0;
+    for (let i = 0; i < 2; i++) {
+        if (action === 'Undo') await undo();
+        else await removeLogEntry(0);
+    }
+    expect([state.stats.p1.pts, state.opp[0].stats.pts]).toEqual([-0.25, -1.25]);
+    expect([state.home, state.away]).toEqual([0, 0]);
+});

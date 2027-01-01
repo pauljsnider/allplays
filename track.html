@@ -749,7 +749,7 @@
                     const isPoints = col.toUpperCase() === 'PTS' || col.toUpperCase() === 'POINTS';
                     const statKey = col.toLowerCase();
                     const savedCount = gameState.opponentStats[opp.id]?.[statKey];
-                    const count = Number.isSafeInteger(savedCount) && savedCount >= 0 ? savedCount : 0;
+                    const count = Number.isFinite(savedCount) ? savedCount : 0;
 
                     if (isPoints) {
                         rowHTML += `<td class="stat-cell-wide p-1">
@@ -1188,7 +1188,7 @@
                 const { playerId, statKey, value, isOpponent } = entry.undoData;
                 const statEl = document.getElementById(`stat-${playerId}-${statKey}`);
                 const currentVal = Number(statEl.textContent);
-                const newVal = Math.max(0, currentVal - value);
+                const newVal = currentVal - value;
                 statEl.textContent = newVal;
 
                 const isPoints = isScoringStatKey(statKey);

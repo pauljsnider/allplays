@@ -370,11 +370,11 @@ function revertLogEntry(logEntry, target = state, bench) {
     if (isOpponent) {
       const opp = target.opp.find(o => o.id === playerId);
       if (opp && opp.stats && opp.stats[statKey] !== undefined) {
-        opp.stats[statKey] = safeDecrement(opp.stats[statKey], value);
+        opp.stats[statKey] -= value;
       }
       if (isPointsColumn(statKey)) target.away = safeDecrement(target.away, value);
     } else if (target.stats[playerId] && target.stats[playerId][statKey] !== undefined) {
-      target.stats[playerId][statKey] = safeDecrement(target.stats[playerId][statKey], value);
+      target.stats[playerId][statKey] -= value;
       if (isPointsColumn(statKey)) {
         target.home = safeDecrement(target.home, value);
       }
