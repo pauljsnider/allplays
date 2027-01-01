@@ -334,7 +334,7 @@ try {
         await create(target, { eventId: str(event), status: str('completed'), blocks: savedBlocks, homePacketContent: savedPacket });
         const before = await read(target);
         await delayed.addInitScript(() => { window.lookupGate = new Promise(resolve => { window.releaseLookup = resolve; }); });
-        await delayed.goto(url.replace('eventId=event', 'eventId=' + event));
+        await delayed.goto(url.replace('eventId=event', 'eventId=' + event) + '&eventDate=2026-09-01');
         await expect.poll(() => delayed.evaluate(() => window.lookupStarted)).toBe(true);
         await delayed.evaluate(() => {
             window.fixture.state.canvasBlocks = [{ drillTitle: 'Local drill', type: 'Technical', duration: 5 }];
@@ -365,6 +365,7 @@ try {
         if (action === 'packet') {
             await expect.poll(async () => (await read(target)).homePacketContent.mapValue.fields.blocks.arrayValue.values
                 .map(b => b.mapValue.fields.drillTitle.stringValue)).toEqual(['Saved drill', 'Local drill']);
+            assert.deepEqual((await read(target)).homePacketReminderDueAt, { timestampValue: '2026-09-01T00:00:00Z' });
         } else {
             await expect.poll(async () => titles(await read(target))).toEqual(['Saved drill', 'Local drill']);
             assert.deepEqual((await read(target)).homePacketContent, before.homePacketContent);

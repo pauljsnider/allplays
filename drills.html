@@ -3337,7 +3337,7 @@ ${text}
                     status: 'draft'
                 };
                 const packetDraft = state.homePacketDraft;
-                if (packetDraft && state.homePacketBlocks.length) Object.assign(data, buildHomePacketPayload());
+                if (packetDraft && state.homePacketBlocks.length) Object.assign(data, buildHomePacketPayload(data.date));
                 if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
                 else await createClassicSession(data, current);
                 if (current()) {
@@ -4755,11 +4755,11 @@ ${userPrompt}
             renderHomePacketEditor();
         }
 
-        function buildHomePacketPayload() {
+        function buildHomePacketPayload(homePacketReminderDueAt = new Date(document.getElementById('session-date').value)) {
             const blocks = normalizeHomePacketBlocks(state.homePacketBlocks);
             return {
                 homePacketGenerated: true,
-                homePacketReminderDueAt: new Date(document.getElementById('session-date').value),
+                homePacketReminderDueAt,
                 homePacketContent: {
                     blocks,
                     totalMinutes: blocks.reduce((sum, b) => sum + b.duration, 0),

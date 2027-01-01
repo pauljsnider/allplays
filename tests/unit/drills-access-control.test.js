@@ -17,9 +17,19 @@ describe('drills planning access control', () => {
     });
 
     it('persists the session-date reminder timestamp when saving legacy home packets', () => {
-        expect(drillsHtml).toContain('data.homePacketReminderDueAt = data.date;');
-        expect(drillsHtml).toContain("const homePacketReminderDueAt = new Date(document.getElementById('session-date').value);");
-        expect(drillsHtml).toContain('homePacketReminderDueAt,\n                homePacketContent: {');
+        const start = drillsHtml.indexOf('function buildHomePacketPayload(');
+        const end = drillsHtml.indexOf('function confirmHomePacketSave(', start);
+        const buildPayload = new Function('document', 'state', 'normalizeHomePacketBlocks',
+            `${drillsHtml.slice(start, end)} return buildHomePacketPayload;`)(
+            { getElementById: () => ({ value: '2026-09-01' }) },
+            { homePacketBlocks: [{ duration: 5 }] },
+            blocks => blocks
+        );
+        const draftDate = new Date('2026-09-02');
+        expect(buildPayload(draftDate).homePacketReminderDueAt).toBe(draftDate);
+        expect(buildPayload().homePacketReminderDueAt).toEqual(new Date('2026-09-01'));
+        expect(drillsHtml).toContain('Object.assign(data, buildHomePacketPayload(data.date));');
+        expect(drillsHtml).toContain('const payload = buildHomePacketPayload();');
     });
 
     it('hides admin-only controls for read-only users', () => {
