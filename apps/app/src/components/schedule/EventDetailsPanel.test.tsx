@@ -25,6 +25,9 @@ it('shows a practice location without game labels or links to a household', () =
   expect(query('Forecast', 'q')).toBe('weather in Main Gym');
 
   for (const location of [
+    'Coach Taylor’s house Go Around Back',
+    'Parents’ home Through Back Gate',
+    'Miller’s House at Riverbend',
     'Taylor’s place next to a red barn',
     'Coach Taylor’s house don’t ring the bell',
     'Parents’ home walk around back',
@@ -45,7 +48,7 @@ it('shows a practice location without game labels or links to a household', () =
     expect(screen.getByText(location)).toBeTruthy();
     expect(screen.queryByRole('link')).toBeNull();
   }
-  const namedVenue = 'Miller’s House at Riverbend';
+  const namedVenue = 'Miller’s #7 North';
   rerender(<EventDetailsPanel event={{ ...event, location: namedVenue }} open />);
   expect(query('Directions', 'query')).toBe(namedVenue);
   expect(screen.queryByRole('link', { name: 'Forecast' })).toBeNull();

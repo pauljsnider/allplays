@@ -9,7 +9,7 @@ import { getGameReplayLifecycle } from '../../js/game-replay-video.js';
 import { teamScheduleHelpers } from './team-schedule-extract.js';
 
 const negative = [
-    "Dad's", 'Dad’s', 'Dad’s #7 North', "Mom's house", "Grandma's", 'Nana’s place', 'Dad',
+    "Dad's", 'Dad’s', "Mom's house", "Grandma's", 'Nana’s place', 'Dad',
     'Dad’s & <Annex>', 'Coach Example', 'Example, Fixture', 'Sam’s home', 'Park’s', "Park's",
     "Taylor's house", "Coach Taylor's house", "  Coach Taylor’s HOME  ", "Alex and Taylor's place",
     'Miller’s house walk about ten feet down the driveway', 'Taylor’s place in the cul-de-sac',
@@ -18,7 +18,7 @@ const negative = [
 ];
 const positive = [
     'Riverside Minerals #8 North', "Miller's #7 North", 'Miller’s #7 North', 'Legacy East',
-    'Blue Valley Rec', 'Prairie Star', '  Oak & Étoile #12 East  ', 'Aster',
+    'Blue Valley Rec', 'Prairie Star', 'Dad’s #7 North', 'O’Shea East', 'St. Mary’s #12 East', '  Oak & Étoile #12 East  ', 'Aster',
     "Coach Taylor's house walk about ten feet down the driveway to the Gym", "123 Taylor’s home knock first",
     "Coach Taylor's Gym", 'Main Gym', 'Home Field', 'Dad’s Gym', '123 Main St', '12B École St', '  North & South Gym #2  '
 ];
@@ -27,7 +27,13 @@ const travelNotes = [
     'walk about ten feet down the driveway',
     'walk up the stairs one at a time',
 ];
+const titleCaseNotes = [
+    'Go Around Back', 'Turn Left Here', 'Take Shoes Off', 'Drive Slowly', 'Come In Quietly',
+    'Go Back Inside', 'Enter From Behind', 'Upstairs Only', 'Parking Around Back', 'On Arrival',
+    'Through Back Gate', 'Come Back Later',
+];
 const householdNotes = [
+    ...titleCaseNotes.flatMap(note => [note, note.toLowerCase()]),
     ...travelNotes, ...travelNotes.map(note => note.toUpperCase()),
     'Where the Family Lives', 'When the Hosts Arrive', 'Take the Second Right First',
     'Proceed Via the Patio in Pairs', 'Drop Bags Beside the Shed',
@@ -50,8 +56,7 @@ const householdNotes = [
     'please turn into our driveway', 'enter from their gravel lane', 'go around the corner',
     'come down our lane', 'pull onto the gravel driveway',
 ];
-// Cross the path grammar with independent continuation shapes. The matching
-// venue controls below deliberately share instruction and even object prefixes.
+// Replay past path-note regressions alongside formerly ambiguous venue names.
 const pathContinuations = [
     'take the gravel driveway', 'walk to the back door', 'turn into the driveway',
     'head towards the side gate', 'drive up the driveway', 'follow along our stone walkway',
@@ -78,7 +83,7 @@ const namedContinuations = [
 ];
 const householdBoundary = ['Taylor', 'Coach Taylor', 'Parents', 'Grandparents'].flatMap(owner =>
     ["'", '’'].flatMap(mark => ['', '  '].flatMap(pad => ['house', 'home', 'place'].flatMap(descriptor =>
-        [...[...householdNotes, ...pathContinuations].map(note => [note, false]), ...namedContinuations.map(name => [name, true])]
+        [...[...householdNotes, ...pathContinuations].map(note => [note, false]), ...namedContinuations.map(name => [name, name === 'Gym' || /#\d/.test(name)])]
             .map(([suffix, link]) => [
                 pad + owner + mark + (owner.endsWith('s') ? '' : 's') + ' ' +
                 (pad ? descriptor.toUpperCase() : descriptor) + ' ' + suffix + pad, link, suffix === 'Gym'
@@ -87,7 +92,7 @@ const householdBoundary = ['Taylor', 'Coach Taylor', 'Parents', 'Grandparents'].
 );
 const possessiveCases = [
     [' house', false], [' HOME', false], [' place', false],
-    [' Gym', true], [' #7 North', true], [' Place East', true],
+    [' Gym', true], [' note #7 North', true], ['#7 North', true], [' 7 North', false], [' #7A North', false], [' #7 North', true], [' Place East', false],
     [' house.', false], [' house (use side door)', false],
     [' home, back door', false], [' place — knock first', false], ['', false],
     [' house / use side door', false], [' home • back door', false],
@@ -101,16 +106,16 @@ const possessiveCases = [
             'where we met last week', 'we are meeting there', 'where they live', 'just beyond our driveway'
         ].map(note => [' ' + descriptor + ' ' + note, false]),
         ...['East', 'at Riverbend', 'on Oak', 'Gym', 'Where Eagles Fly', 'Down River', 'of the Arts'
-        ].map(name => [' ' + descriptor + ' ' + name, true])
+        ].map(name => [' ' + descriptor + ' ' + name, name === 'Gym'])
     ]),
     [' house at the end of the road', false], [' HOME AT THE END OF THE ROAD', false],
     [' place by the blue mailbox', false], [' house across from the fountain', false],
     [' home behind our building', false], [' place next to a red barn', false],
     [' home near their driveway', false], [' house around the corner', false],
-    [' House at Riverbend', true], [' Place by Oak & Étoile', true],
-    [' House at #7 North', true], [' House at 42 North', true],
-    [' house back door', false], [' Home call on arrival', false], [' Place-East', true],
-    [' & Sons', true], [' Houseboat', true], [' Home-Court Annex', true], [' Place2', true]
+    [' House at Riverbend', false], [' Place by Oak & Étoile', false],
+    [' House at #7 North', true], [' House at 42 North', false],
+    [' house back door', false], [' Home call on arrival', false], [' Place-East', false],
+    [' & Sons', false], [' Houseboat', false], [' Home-Court Annex', true], [' Place2', false]
 ];
 const possessiveLabels = [
     'Taylor', 'Coach Taylor', 'Assistant Coach Taylor', 'Avery Taylor',
@@ -166,7 +171,7 @@ describe.each([
 
     it.each(renderers)('%s renders the current location as escaped text or a protected link', (name) => {
         const definition = source.match(new RegExp(`^        function ${name}\\([\\s\\S]*?^        }`, 'm'))[0];
-        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=11';");
+        expect(source).toContain("import { mapLink } from './js/schedule-map.js?v=12';");
         const bindings = { ...deps, mapLink };
         const render = new Function(...Object.keys(bindings), `
             ${isTeam ? teamScheduleHelpers(source) : ''}
@@ -177,6 +182,10 @@ describe.each([
         const event = { id: 'fixture', opponent: 'Fixture', date: new Date('2030-04-04T19:00:00Z') };
         const household = `Household's "${'A'.repeat(120)}" & <Annex>`;
         const personal = [
+            'Coach Taylor’s house Go Around Back', 'Parents’ home Turn Left Here',
+            'Grandparents’ place Through Back Gate', 'Miller’s House at Riverbend', 'Miller’s Place East',
+            'Miller’s Place Walk of Fame', 'Miller’s House Take Five', 'Miller’s House Walk to the Door County Annex',
+            'Miller’s House Turn Into the Driveway Sessions',
             'Coach Taylor’s house ' + travelNotes[0], 'Parents’ home ' + travelNotes[1], 'Taylor’s house ' + travelNotes[2],
             "Coach Taylor's house", "Coach Taylor's house.", "Coach Taylor's house (use side door)",
             'Taylor’s home, back door', 'Taylor’s place — knock first', "Coach Taylor's", "Parents' house", 'Grandparents’ place',
@@ -188,7 +197,7 @@ describe.each([
             'Parents’ home walk to the back door', 'Coach Taylor’s house take the gravel driveway all the way to the end',
             'Parents’ home walk to the back door first', 'Coach Taylor’s house turn into the driveway slowly',
             'Grandparents’ place head towards the side gate without knocking', 'Grandparents’ place drive up the driveway (slowly)'];
-        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", "Miller’s House at Riverbend", "Miller’s Place East", "Miller’s Place Walk of Fame", "Miller’s House Take Five", "Miller’s House Walk to the Door County Annex", "Miller’s House Turn Into the Driveway Sessions", '  Aster "A" & <Annex> #2  '];
+        const venues = [...positive.slice(0, 6), "Coach Taylor's Gym", '  Aster "A" & <Annex> #2  '];
         for (const isPractice of name === 'renderPractice' ? [true] : [true, false]) {
             event.isPractice = isPractice;
             for (const location of [venues[0], household, ...personal, ...venues.slice(1), ...negative.slice(0, 4), null, '', '  ']) {

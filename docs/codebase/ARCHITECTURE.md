@@ -192,7 +192,7 @@ notification handling use exact Firestore versions, not a client-set reset ID al
 
 ## 4) Reused Patterns
 
-Classic and React schedules share `js/schedule-map.js` for Google Maps eligibility and URL construction. Forecast still requires the original venue or address test; neither decision restricts what can be saved.
+Classic and React schedules share `js/schedule-map.js` for Google Maps eligibility and URL construction. Forecast still requires the original venue or address test. Maps preserves those destinations; for other labels, a possessive stays plain unless followed by a field number marked with `#`. Neither decision restricts what can be saved.
 
 The dormant Schedule read lifetime is local to one attempt: retire it at invalidation and pass the same guard through the Schedule slot and calendar importer. Provider cleanup belongs to the retiring attempt and must not hold up the next one.
 

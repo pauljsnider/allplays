@@ -653,7 +653,7 @@ describe('React app desktop Schedule controls', () => {
                     eventKey: 'team-1::game-3::player-1',
                     id: 'game-3',
                     opponent: 'Owls',
-                    location: 'Dad’s #7 North'
+                    location: 'Dad’s house Go Around Back'
                 })
             ]
         });
