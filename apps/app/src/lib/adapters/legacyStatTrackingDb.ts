@@ -130,6 +130,7 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
   let last: Extract<Preview, { kind: 'confirmed' }> | undefined;
   let retired: { epoch: string; row: BaseballEvidenceRow } | undefined;
   let retireUnseen = false;
+  let verifiedNoCandidate: { head: Page; members: Page } | undefined;
   function refresh() {
     if (stopped) return;
     const version = ++generation;
@@ -232,6 +233,10 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
       // Grants may change without modifying any document in the live feed.
       const stillGranted = await step(() => exactCount(authority));
       if (stillGranted !== 0 && stillGranted !== 1) return refuse();
+      // Only a complete, reconciled page can prove there was no play to retire.
+      verifiedNoCandidate = preview.kind === 'unavailable' && rows.length < CAP && !findBaseballEvidenceCandidate(rows)
+        ? { head: headWatch, members: memberWatch } : undefined;
+      if (verifiedNoCandidate) retireUnseen = false;
       presented = true;
       deliver(preview);
     } catch (error) {
@@ -270,7 +275,9 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
         }
       } catch { /* A dirty local snapshot is not an admissible baseline. */ }
     }
-    retireUnseen = !retired;
+    const noCandidate = verifiedNoCandidate && verifiedNoCandidate.head === headWatch &&
+      verifiedNoCandidate.members === memberWatch;
+    retireUnseen = !retired && !noCandidate;
     refresh();
   } };
 }

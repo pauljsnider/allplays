@@ -256,6 +256,35 @@ describe.skipIf(process.env.STANDARD_BASEBALL_EMULATOR !== '1')('mounted Standar
         await find(confirmed);
     }, 45_000);
 
+    it.each([false, true])('shows the first confirmed play after saving on an empty feed (native=%s)', async native => {
+        const first = db.doc(feed + '/first');
+        const play = (await first.get()).data();
+        await first.delete();
+        try {
+            await mount({ native });
+            await find(unavailable);
+            const section = await grid(native ? 'opponent-grid' : 'grid');
+            fireEvent.click(await within(section).findByRole('button', { name: /1B/i }));
+            await counts(1, 0);
+            const undo = screen.getByRole('button', { name: 'Undo last' });
+            await waitFor(() => expect(undo.disabled).toBe(false));
+            if (native) {
+                fireEvent.click(undo);
+                await counts(0, 0);
+            }
+            await first.set(play);
+            await find(confirmed);
+            if (!native) {
+                fireEvent.click(undo);
+                await counts(0, 1);
+                await find(unavailable);
+            }
+        } finally {
+            cleanup();
+            await first.set(play);
+        }
+    }, 45_000);
+
     it('does not expose a status to public viewers or mismatched bridge identities', async () => {
         const guestView = await mount({ id: guest });
         await find(/Tracker access is limited to staff scorekeepers|You do not have permission to load this team schedule/);
@@ -383,7 +412,7 @@ describe.skipIf(process.env.STANDARD_BASEBALL_EMULATOR !== '1')('mounted Standar
         }
     }, 45_000);
 
-    it('does not restore a delayed pre-reset delivery after matching acknowledgment', async () => {
+    it.each([false, true])('ignores a delayed pre-reset delivery after matching acknowledgment (reject=%s)', async rejectRead => {
         await mount();
         await find(confirmed);
         const feedRef = store.collection(binding.db, feed);
@@ -398,6 +427,7 @@ describe.skipIf(process.env.STANDARD_BASEBALL_EMULATOR !== '1')('mounted Standar
             capture();
             await hold;
             completed();
+            if (rejectRead) throw Object.assign(Error('Retired read'), { code: 'permission-denied' });
         };
         act(() => document.dispatchEvent(new Event('visibilitychange')));
         let timeout;
