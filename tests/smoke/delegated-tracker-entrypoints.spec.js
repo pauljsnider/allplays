@@ -147,7 +147,14 @@ export function onAuthStateChanged(instance, callback) { callback(instance.curre
 export function query(ref) { return ref; }
 export function limit(count) { return count; }
 export function writeBatch() { return { set() {}, update() {}, delete() {}, commit: async () => {} }; }
-export function doc(_db, path) { return { path }; }
+export function doc(_db, ...parts) { return { path: parts.join('/') }; }
+async function classicRead(ref) {
+    if (/\\/(aggregatedStats|privatePlayerStats)\\//.test(ref.path)) {
+        return { ref, id: ref.path.split('/').at(-1), exists: () => false, data: () => undefined,
+            metadata: { fromCache: false, hasPendingWrites: false } };
+    }
+    return (await import('/js/vendor/firebase-firestore.js')).getDocFromServer(ref);
+}
 export async function setDoc() {}
 export async function runTransaction() { throw new Error('Unexpected transaction in boot-only fixture'); }
 export async function addDoc() { return { id: 'event-1' }; }
@@ -446,7 +453,7 @@ for (const [tracker, finish, save, email] of [
             // Use a full-access synthetic team, not a delegated Live completion.
             const initial = { summary: 'Earlier recap', status: 'scheduled' };
             await page.addInitScript(({ game, action }) => {
-                window.fixtureGame = game;
+                window.fixtureGame = JSON.parse(sessionStorage.getItem('review-game')) || game;
                 window.finishAttempts = [];
                 window.finishCase = action;
                 window.ALLPLAYS_ENABLE_AI_SUMMARY = true;
@@ -459,7 +466,7 @@ export const getGenerativeModel = () => ({
     generateContent: async () => ({ response: { text: () => '  New recap\\nAnother line  ' } })
 });`
             }));
-            if (action === 'clear') await page.addInitScript(() => { window.failFinishOnce = true; });
+            if (action === 'clear') await page.addInitScript(() => { window.failFinishOnce = !sessionStorage.getItem('review-game'); });
             await page.route(/\/js\/db\.js(?:\?v=\d+)?$/, route => route.fulfill({
                 contentType: 'application/javascript',
                 body: buildDbStub({ scorekeeping: true, homeScore: 7, awayScore: 4 })
@@ -478,14 +485,14 @@ async function runTransaction(_db, callback) {
     for (let attempt = 0; attempt < 2; attempt++) {
         let patch;
         await callback({
-            get: async () => ({ data: () => window.fixtureGame }),
+            get: ${tracker === 'track-live' ? 'async () => ({ data: () => window.fixtureGame })' : 'classicRead'},
             set() {}, delete() {},
             update(_ref, data) { patch = data; }
         });
         if (patch?.status !== 'completed') continue;
         if (window.failFinishOnce) {
             window.failFinishOnce = false;
-            throw new Error('Fixture save failed');
+            throw Object.assign(new Error('Fixture save failed'), { code: 'permission-denied' });
         }
         window.finishAttempts.push(patch);
         if (attempt === 0) {
@@ -559,6 +566,13 @@ async function runTransaction(_db, callback) {
                 await page.locator(save).click();
                 await failure;
                 await expect(choice).toBeChecked();
+                if (tracker !== 'track-live') {
+                    await expect(page.locator('#player-stat-status')).toContainText('Check saved stats');
+                    await page.evaluate(() => sessionStorage.setItem('review-game', JSON.stringify(window.fixtureGame)));
+                    await page.reload();
+                    await page.locator(finish).click();
+                    await choice.check();
+                }
             }
             if (action === 'retry after follow-up') {
                 const failure = page.waitForEvent('dialog').then(async dialog => {
@@ -572,6 +586,27 @@ async function runTransaction(_db, callback) {
                 await failure;
                 await expect(choice).not.toBeChecked();
                 await page.evaluate(() => { window.fixtureGame.summary = '  Latest recap\nSecond line  '; });
+            }
+            if (tracker !== 'track-live') {
+                // A concurrent report change must be reviewed before completing, even on an SDK retry.
+                const refusal = page.waitForEvent('dialog').then(async dialog => {
+                    expect(dialog.message()).toContain('Check saved stats');
+                    await dialog.accept();
+                });
+                await page.locator(save).click();
+                await refusal;
+                await expect(page.locator('#player-stat-status')).toContainText('Check saved stats');
+                expect(await page.evaluate(() => window.finishAttempts)).toHaveLength(1);
+                await expect(choice).toBeChecked({ checked: action === 'clear' || action === 'replace' });
+                await page.evaluate(() => sessionStorage.setItem('review-game', JSON.stringify(window.fixtureGame)));
+                await page.reload();
+                await page.locator(finish).click();
+                if (action === 'clear') await choice.check();
+                if (action === 'replace') await draft.fill('  New recap\nAnother line  ');
+                if (action === 'withdraw') {
+                    await draft.fill('  New recap\nAnother line  ');
+                    await choice.uncheck();
+                }
             }
             await page.locator(save).click();
             await expect(page).toHaveURL(/\/game\.html#teamId=team-1&gameId=game-1/);
@@ -624,7 +659,7 @@ for (const [file, sport, title, sendEmail = false] of [
                             throw Object.assign(new Error('Fixture write denied'), { code: 'permission-denied' });
                         }
                         return callback({
-                            get: async () => ({ exists: () => true, data: () => ({ status: 'scheduled' }) }),
+                            get: ${file === 'track-basketball' ? 'classicRead' : "async () => ({ exists: () => true, data: () => ({ status: 'scheduled' }) })"},
                             set() {}, delete() {},
                             update: (_ref, patch) => window.finishWrites.push(patch)
                         });
@@ -839,14 +874,13 @@ for (const boundary of ['game read', 'rejected game read', 'transaction read', '
         }));
         await page.route(/\/js\/firebase\.js\?v=\d+$/, route => route.fulfill({
             contentType: 'application/javascript',
-            body: FIREBASE_STUB.replace('doc(_db, path) { return { path }; }',
-                "doc(_db, ...parts) { return { path: parts.join('/') }; }")
+            body: FIREBASE_STUB
                 .replace(/export async function runTransaction[^\n]+/, `export async function runTransaction(_db, callback) {
                     const writes = [];
                     await callback({
-                        get: async () => {
+                        get: async ref => {
                             await window.holdFinishBoundary('transaction read');
-                            return { data: () => ({ status: 'scheduled' }) };
+                            return classicRead(ref);
                         },
                         set: (ref, patch) => writes.push({ path: ref.path, patch }),
                         delete: ref => writes.push({ path: ref.path, patch: {} }),
@@ -860,7 +894,8 @@ for (const boundary of ['game read', 'rejected game read', 'transaction read', '
         await page.route(/\/js\/track-basketball\.js\?v=\d+$/, async route => {
             const response = await route.fetch();
             const body = (await response.text())
-                .replace('return saveAndComplete();', 'return window.fixtureFinish = saveAndComplete();')
+                .replace("els.finishSave.addEventListener('click', saveAndComplete);",
+                    "els.finishSave.addEventListener('click', () => window.fixtureFinish = saveAndComplete());")
                 .replaceAll(/window\.location\.href = (`game\.html#[^`]+`);/g,
                     'if (window.allowFinishNavigation) window.location.href = $1; else window.retiredNavigation = $1;');
             await route.fulfill({ response, body });
@@ -874,6 +909,7 @@ for (const boundary of ['game read', 'rejected game read', 'transaction read', '
 
         await page.goto('/track-basketball.html#teamId=team-1&gameId=game-1');
         await openFinish();
+        await expect(save).toBeVisible();
         await page.evaluate(() => { window.armFinishHold = true; });
         await save.click();
         await page.waitForFunction(() => !!window.releaseFinish);
@@ -1142,3 +1178,47 @@ for (const width of [390, 1280]) {
         await expect(page.getByRole('button', { name: 'Save & Complete' })).toBeEnabled();
     });
 }
+
+test('Basketball Beta keeps a reviewed recap and clipboard feedback tied to current notes', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installScenario(page, { scorekeeping: true, sport: 'Basketball' });
+    await page.addInitScript(() => {
+        window.copied = [];
+        Object.defineProperty(navigator, 'clipboard', { value: {
+            writeText(text) {
+                window.copied.push({ text, active: navigator.userActivation.isActive });
+                return new Promise(resolve => { window.completeCopy = resolve; });
+            }
+        } });
+    });
+    await page.goto('/track-basketball.html#teamId=team-1&gameId=game-1');
+    await page.locator('#finish-tab').click();
+    const notes = page.locator('#notes-final');
+    await notes.fill('First revision');
+    await page.evaluate(() => { window.holdClassic = true; });
+    await page.locator('#finish-email').click();
+    await page.waitForFunction(() => !!window.releaseClassic);
+    await notes.fill('Second revision');
+    await page.evaluate(() => window.releaseClassic());
+    await expect(page.locator('#email-output')).toBeHidden();
+    await page.locator('#copy-email').evaluate(node => node.click());
+    await expect(page.locator('#email-text')).toContainText('Second revision');
+    expect(await page.evaluate(() => window.copied)).toEqual([]);
+    await page.locator('#copy-email').click();
+    await expect.poll(() => page.evaluate(() => window.copied)).toEqual([
+        { text: expect.stringContaining('Second revision'), active: true }
+    ]);
+    await page.locator('#close-email').click();
+    await page.evaluate(() => window.completeCopy());
+    await expect(page.locator('#copy-status')).toHaveClass(/hidden/);
+    await expect(page.locator('#log-mobile')).not.toContainText('Email copied');
+    await expect(notes).toHaveValue('Second revision');
+    await page.locator('#finish-email').click();
+    await page.locator('#copy-email').click();
+    await page.evaluate(() => window.completeCopy());
+    await expect(page.locator('#copy-status')).toBeVisible();
+    await expect(page.locator('#log-mobile')).toContainText('Email copied');
+    await notes.fill('Final revision');
+    await expect(page.locator('#email-output')).toBeHidden();
+    await expect(page.locator('#email-text')).toHaveText('');
+});

@@ -89,7 +89,7 @@ function makeHarness(page) {
             + section(script, 'function setTab(', 'function renderHeader(')
             + (live ? section(script, 'function renderFinishSummaryControls(', 'function resetFinishSummary(') : '')
             + section(script, 'function renderFinish(', 'async function generateAISummary(')
-            + section(script, 'function generateEmailBody(', 'async function saveAndComplete(')
+            + section(script, live ? 'function generateEmailBody(' : 'const currentDraft =', 'async function saveAndComplete(')
             + section(script, 'async function saveAndComplete(', 'function copyEmailToClipboard(')
             + (live
                 ? section(script, 'async function syncPendingFinalizationNow(', 'async function retryPendingFinalizationNow(')
@@ -112,7 +112,11 @@ function makeHarness(page) {
 
     return {
         email, notes, score, preview, write, advance, navigate, schedule, alert, liveState, firstNavigation: firstNavigation.promise, ...hooks,
-        open: () => get(modal ? 'finish-btn' : 'finish-tab').click(),
+        async open() {
+            get(modal ? 'finish-btn' : 'finish-tab').click();
+            if (!modal && !live) await vi.waitFor(() => expect(get('panel-finish').classList.contains('hidden')).toBe(false));
+            if (!modal && !live && !submitButton.disabled) await vi.waitFor(() => expect(email.checked).toBe(false));
+        },
         leave: () => get(modal ? 'cancel-finish' : 'live-tab').click(),
         submit: modal ? () => get('finish-form').dispatchEvent(new Event('submit', { cancelable: true })) : hooks.submit,
         busy: () => submitButton.disabled,
@@ -148,11 +152,11 @@ describe.each(['track-live', 'track-basketball', 'live-tracker'])('%s Finish ema
     const modal = page === 'track-live';
     const live = page === 'live-tracker';
 
-    it('T1–T2: resets stale consent on entry, not during edits or recap rendering', () => {
+    it('T1–T2: resets stale consent on entry, not during edits or recap rendering', async () => {
         const h = makeHarness(page);
         const defaultChecked = h.email.defaultChecked;
         h.email.checked = true;
-        h.open();
+        await h.open();
         expect(h.email.checked).toBe(false);
         expect(defaultChecked).toBe(false);
         for (const checked of [true, false]) {
@@ -160,16 +164,16 @@ describe.each(['track-live', 'track-basketball', 'live-tracker'])('%s Finish ema
             h.edit(summary);
             h.score.value = '4';
             h.redraw();
-            h.recap?.();
+            await h.recap?.();
             expect(h.preview.textContent).toContain(summary);
             expect(h.email.checked).toBe(checked);
         }
         h.email.checked = true;
         h.leave();
-        h.open();
+        await h.open();
         expect(h.email.checked).toBe(false);
         h.email.checked = true;
-        h.open();
+        await h.open();
         expect(h.email.checked).toBe(false);
         expect(h.write).not.toHaveBeenCalled();
         expect(h.navigate).not.toHaveBeenCalled();
@@ -178,7 +182,7 @@ describe.each(['track-live', 'track-basketball', 'live-tracker'])('%s Finish ema
 
     it('T3: an untouched Finish opens the game directly', async () => {
         const h = makeHarness(page);
-        h.open();
+        await h.open();
         await h.submit();
         await vi.waitFor(() => expect(h.navigate.mock.calls).toEqual([[gameUrl]]));
         expect(h.schedule).not.toHaveBeenCalled();
@@ -189,7 +193,7 @@ describe.each(['track-live', 'track-basketball', 'live-tracker'])('%s Finish ema
         const h = makeHarness(page);
         const gate = Promise.withResolvers();
         h.write.mockReturnValueOnce(gate.promise);
-        h.open();
+        await h.open();
         if (choice !== 'untouched') {
             h.email.checked = false;
             h.email.click();
@@ -202,8 +206,8 @@ describe.each(['track-live', 'track-basketball', 'live-tracker'])('%s Finish ema
         await vi.waitFor(() => expect(h.write).toHaveBeenCalledOnce());
         expect(h.navigate).not.toHaveBeenCalled();
         expect(h.schedule).not.toHaveBeenCalled();
-        h.open();
-        expect(h.email.checked).toBe(modal && choice === 'selected');
+        await h.open();
+        expect(h.email.checked).toBe(!live && choice === 'selected');
         h.email.checked = choice !== 'selected';
         gate.resolve();
         await submitted;
@@ -227,7 +231,7 @@ describe.each(['track-live', 'track-basketball', 'live-tracker'])('%s Finish ema
         const h = makeHarness(page);
         const gate = Promise.withResolvers();
         h[stage].mockReturnValueOnce(gate.promise);
-        h.open();
+        await h.open();
         h.email.checked = true;
         const submitted = h.submit();
         await h.submit();
@@ -243,7 +247,7 @@ describe.each(['track-live', 'track-basketball', 'live-tracker'])('%s Finish ema
         expect(h.email.checked).toBe(true);
         if (retry === 'after reopening') {
             h.leave();
-            h.open();
+            await h.open();
             expect(h.email.checked).toBe(false);
         }
         h.score.value = '4';

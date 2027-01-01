@@ -51,7 +51,7 @@ function boot(overrides = {}) {
     const team = { name: 'Synthetic team', ownerId: 'scorer', sport: 'Basketball' };
     const empty = { size: 0, docs: [], forEach() {} };
     const stubs = {
-        createClassicGuard, pendingClassicWrites, ...summary, ...scores, ...access, ...aggregates, ...stats, ...periods, ...engines, ...diamond, ...ai, ...finish,
+        structuredClone, createClassicGuard, pendingClassicWrites, ...summary, ...scores, ...access, ...aggregates, ...stats, ...periods, ...engines, ...diamond, ...ai, ...finish,
         auth, onAuthStateChanged: (_, callback) => { raw = callback; callback(auth.currentUser); },
         checkAuth: callback => { enrich = callback; callback(auth.currentUser); },
         renderHeader: vi.fn(), renderFooter: vi.fn(),
@@ -90,6 +90,12 @@ function boot(overrides = {}) {
             if (ref.path.includes('/statTrackerConfigs/')) {
                 const catalog = await stubs.getConfigs('t');
                 return snapshot(ref, catalog.find(c => c.id === ref.path.split('/').at(-1)));
+            }
+            if (stubs.finishRead) {
+                const read = stubs.finishRead;
+                delete stubs.finishRead;
+                const result = await read;
+                if (result.status === 'cancelled') return snapshot(ref, result);
             }
             return snapshot(ref, games.get(ref.path));
         },
@@ -368,8 +374,8 @@ describe('authorization, fallback and history', () => {
 
 function armBusyFinish(h) {
     const pending = deferred();
-    h.stubs.getGame.mockReturnValueOnce(pending.promise);
     h.$('finish-btn').click();
+    h.stubs.finishRead = pending.promise;
     h.submit();
     expect(h.$('finish-form').querySelector('button[type=submit]').disabled).toBe(true);
     return pending;
@@ -407,6 +413,7 @@ describe.each(['route', 'UID', 'A→B→A'])('actions across %s replacement', ch
                         visited = true;
                         return stop.promise;
                     }
+                    if (path.endsWith('/privatePlayerStats')) return snap([]);
                     if (!path.startsWith(firstPath + '/')) return snap([]);
                     if (path.endsWith('/events')) return action === 'cancel game update' ? snap([]) : events;
                     return action === 'cancel game update' && actionBegun ? snap([]) : totals;
@@ -429,10 +436,10 @@ describe.each(['route', 'UID', 'A→B→A'])('actions across %s replacement', ch
                 if (action === 'cancel game update') h.stubs.updateGame.mockReturnValueOnce(stop.promise);
                 h.$('cancelBtn').click();
             }
-            if (action === 'finish game') h.stubs.getGame.mockReturnValueOnce(stop.promise);
             if (action === 'finish helper') commit.mockReturnValueOnce(stop.promise);
             if (action.startsWith('finish ')) {
                 h.$('finish-btn').click();
+                if (action === 'finish game') h.stubs.finishRead = stop.promise;
                 h.$('sendEmailCheckbox').checked = true;
                 h.submit();
             }
@@ -502,7 +509,7 @@ describe.each(['route', 'UID', 'A→B→A'])('actions across %s replacement', ch
 });
 
 function transactionStore({ pauseRead, pauseCommit, gap } = {}) {
-    const records = new Map(['a', 'b'].map(id => ['teams/t/games/' + id, { status: 'scheduled', homeScore: 4, awayScore: 3 }]));
+    const records = new Map(['a', 'b'].map(id => ['teams/t/games/' + id, { opponent: 'Synthetic opponent ' + id, status: 'scheduled', homeScore: 4, awayScore: 3 }]));
     const mutations = [], reads = [], commits = [], attempts = [];
     let counter = 0;
     return { records, mutations, reads, commits, attempts, run: vi.fn(async (_db, callback) => {
@@ -558,7 +565,7 @@ describe.each(['Finish', 'Reset'])('real %s helper transaction ownership', actio
             h.submit();
         } else h.$('resetBtn').click();
         await flush();
-        const readCount = action === 'Reset' && boundary !== 'read' ? 2 : 1;
+        const readCount = boundary !== 'read' ? 2 : 1;
         expect(store.reads).toEqual(Array(readCount).fill([1, 'teams/t/games/a']));
         const count = store.mutations.length;
         const listCount = h.stubs.getDocs.mock.calls.length;
@@ -582,16 +589,21 @@ describe.each(['Finish', 'Reset'])('real %s helper transaction ownership', actio
 
 it('writes only the replacement public draft after an old private read settles on the same game', async () => {
     const prior = deferred();
+    let switched = false;
     const store = transactionStore();
+    store.records.set('teams/t/games/a', { opponent: 'Synthetic', homeScore: 4, awayScore: 3, statTrackerConfigId: 'assigned' });
+    store.records.set('teams/t/statTrackerConfigs/assigned', publicCatalog[0]);
+    store.records.set('teams/t/games/a/aggregatedStats/p1', { stats: { pts: 4, reb: 0 } });
     const h = boot({
         getGame: vi.fn(async () => ({ opponent: 'Synthetic', homeScore: 4, awayScore: 3, statTrackerConfigId: 'assigned' })),
         getGameDayTeamContext: async () => eligible, getMyRsvp: async () => rsvp,
         getConfigs: vi.fn().mockResolvedValueOnce(privateCatalog).mockResolvedValue(publicCatalog),
-        getDocs: vi.fn(async path => path.endsWith('/privatePlayerStats') ? prior.promise :
+        getDocs: vi.fn(async path => path.endsWith('/privatePlayerStats') ? (!switched ? prior.promise : snap([])) :
             snap([row('p1', { stats: { pts: 4, reb: 0 } })])),
         runTransaction: store.run
     });
     await flush();
+    switched = true;
     h.switchTo('next');
     await flush();
     prior.resolve(snap([row('p1', { stats: { effort: 77 } })]));
@@ -690,4 +702,22 @@ it('keeps the established missing-assignment controls and reverses the original 
     await h.window.incrementStat('p1', 'ast', 1, false);
     expect(h.$('stat-p1-ast').textContent).toBe('0');
     expect(h.$('player-stat-status').textContent).toContain('Check the stat configuration');
+});
+
+it('keeps completion latched when the optional mail handoff fails', async () => {
+    const commit = vi.fn().mockResolvedValue(undefined);
+    const recipient = vi.fn(() => { throw Error('Mail unavailable'); });
+    const h = boot({ commitStandardTrackerFinishData: commit, resolveSummaryRecipient: recipient });
+    await flush();
+    h.$('finish-btn').click();
+    h.$('sendEmailCheckbox').checked = true;
+    h.submit();
+    h.submit();
+    await flush();
+    h.submit();
+    await flush();
+    expect(commit).toHaveBeenCalledOnce();
+    expect(recipient).toHaveBeenCalledOnce();
+    expect(h.navigations).toEqual(['game.html#teamId=t&gameId=a']);
+    expect(h.stubs.alert).not.toHaveBeenCalled();
 });

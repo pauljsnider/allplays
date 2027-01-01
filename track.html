@@ -276,7 +276,7 @@
         import { resolveSummaryRecipient } from './js/live-tracker-email.js?v=1';
         import { hasScorekeepingTeamAccess } from './js/team-access.js?v=44339';
         import { commitStandardTrackerFinishData, resetStandardTrackerData } from './js/track-finish.js?v=16';
-        import { createClassicGuard, pendingClassicWrites } from './js/classic-player-stat-guard.js?v=5';
+        import { createClassicGuard, pendingClassicWrites } from './js/classic-player-stat-guard.js?v=6';
         import { getLiveStatsEpoch } from './js/live-aggregate-stats.js?v=2';
         import { getDocFromServer, getDocsFromServer } from './js/vendor/firebase-firestore.js';
         import { getApp } from './js/vendor/firebase-app.js';
@@ -365,6 +365,8 @@
             homeScore = awayScore = 0;
             trackerNeedsReload = isFinishing = false;
             setFinishSubmissionActive(false);
+            visit?.guard?.dismiss();
+            anchor.prepend(status);
             modal.classList.add('hidden');
             finishForm.reset();
             finishSummaryDraft.reset();
@@ -532,7 +534,11 @@
                     teamId, gameId, uid: scope.uid, active: () => owns(scope),
                     status: document.getElementById('player-stat-status'), db, doc, collection,
                     getDocFromServer, getDocsFromServer, getCountFromServer,
-                    runTransaction: visitTransaction(scope), resetStandardTrackerData
+                    runTransaction: visitTransaction(scope), resetStandardTrackerData, isCancelledGame,
+                    onCancelled() {
+                        alert('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
+                        if (owns(scope)) window.location.href = `edit-schedule.html#teamId=${teamId}`;
+                    }
                 });
                 const data = await scope.guard.load(game, {
                     name: 'Default', baseType: team?.sport || 'Basketball', columns: ['PTS', 'REB', 'AST', 'STL', 'TO']
@@ -1218,11 +1224,11 @@
         };
 
         // Email Summary Function
-        function generateEmailBody(finalHomeScore, finalAwayScore, summary = '') {
+        function generateEmailBody(finalHomeScore, finalAwayScore, summary = '', clock = getGameTime()) {
             const gameData = {
                 opponent: currentGame.opponent || 'Unknown Opponent',
                 date: currentGame.date ? new Date(currentGame.date.seconds * 1000).toLocaleDateString() : new Date().toLocaleDateString(),
-                gameTime: getGameTime(),
+                gameTime: clock,
                 homeScore: finalHomeScore,
                 awayScore: finalAwayScore
             };
@@ -1312,7 +1318,9 @@
         // AI Summary Generation
         async function generateAIMatchReport() {
             if (isTrackerInputBlocked()) return;
-            const scope = visit;
+            if (!aiSummaryEnabled || modal.classList.contains('hidden')) return;
+            const op = visit.guard.finish('ai');
+            if (!await op?.check() || !op.current()) return;
             const loadingDiv = document.getElementById('aiSummaryLoading');
             const summaryTextarea = document.getElementById('gameSummary');
             const generateBtn = document.getElementById('generateAISummary');
@@ -1322,6 +1330,8 @@
                 generateBtn.classList.remove('opacity-50');
             });
 
+            op.loading = true;
+            op.cleanup = () => request.finish(true);
             try {
                 // Show loading state
                 loadingDiv.classList.remove('hidden');
@@ -1330,11 +1340,11 @@
 
                 // Lazy-load Firebase AI module
                 const { getAI, getGenerativeModel, GoogleAIBackend } = await import('./js/firebase-ai.js?v=1');
-                if (!owns(scope) || !request.isCurrent()) return;
+                if (!op.current() || !request.isCurrent()) return;
 
                 // Collect game data
-                const finalHomeScore = parseInt(document.getElementById('finalHomeScore').value) || homeScore;
-                const finalAwayScore = parseInt(document.getElementById('finalAwayScore').value) || awayScore;
+                const finalHomeScore = Number(document.getElementById('finalHomeScore').value);
+                const finalAwayScore = Number(document.getElementById('finalAwayScore').value);
 
                 // Build comprehensive game context
                 let context = `Game: ${currentTeam.name} vs ${currentGame.opponent}\n`;
@@ -1413,7 +1423,7 @@ Write the match report now:`;
                 const model = getGenerativeModel(ai, { model: "gemini-2.5-flash" });
 
                 const result = await model.generateContent(prompt);
-                if (!owns(scope)) return;
+                if (!op.current()) return;
                 const text = result.response.text();
 
                 if (!request.accept(text)) return;
@@ -1422,11 +1432,12 @@ Write the match report now:`;
                 updateEmailPreview();
 
             } catch (error) {
-                if (!owns(scope) || !request.isCurrent()) return;
+                if (!op.current() || !request.isCurrent()) return;
                 console.error('Error generating AI summary:', error);
                 alert('Error generating AI summary. Please check console for details.\n\nError: ' + error.message);
             } finally {
-                if (owns(scope)) request.finish();
+                op.loading = false;
+                if (op.current()) request.finish();
             }
         }
 
@@ -1456,19 +1467,18 @@ Write the match report now:`;
 
         finishBtn.addEventListener('click', async () => {
             const scope = visit;
-            if (!scope?.guard) return;
+            if (!scope?.guard || isTrackerInputBlocked() || !modal.classList.contains('hidden')) return;
+            const opening = scope.guard.finish('open');
             if (scope.guard.pending) await scope.guard.drain();
-            if (!owns(scope) || scope.guard.pending || !scope.guard.canFinish) return;
+            if (!opening?.current() || !scope.guard.canFinish) return;
+            scope.guard.dismiss('open');
             if (isTrackerInputBlocked() || trackerNeedsReload || finishSubmissionActive) return;
             document.getElementById('sendEmailCheckbox').checked = false;
             document.getElementById('finalHomeScore').value = homeScore;
             document.getElementById('finalAwayScore').value = awayScore;
 
-            // Generate and display email preview
-            const emailBody = generateEmailBody(homeScore, awayScore, document.getElementById('gameSummary').value);
-            document.getElementById('emailPreview').textContent = emailBody;
-
             modal.classList.remove('hidden');
+            updateEmailPreview();
         });
 
         // Update email preview when scores or summary change
@@ -1481,8 +1491,23 @@ Write the match report now:`;
             document.getElementById('generateAISummary').addEventListener('click', generateAIMatchReport);
         }
 
-        function updateEmailPreview() {
-            if (!trackerReady || !owns(visit)) return;
+        const tracker = document.getElementById('standard-tracker');
+        const status = document.getElementById('player-stat-status');
+        const anchor = status.parentNode;
+        tracker.addEventListener('input', e => {
+            if (e.target.type !== 'checkbox' || trackerBusy) visit?.guard?.dismiss();
+        }, true);
+        tracker.addEventListener('click', e => {
+            if (!trackerBusy && !modal.contains(e.target) && e.target !== finishBtn) visit?.guard?.dismiss();
+        }, true);
+        async function updateEmailPreview() {
+            if (isTrackerInputBlocked() || modal.classList.contains('hidden')) return;
+            finishForm.append(status);
+            visit.guard.dismiss('email');
+            const op = visit.guard.finish('email');
+            if (!op) return;
+            op.cleanup = () => { document.getElementById('emailPreview').textContent = ''; };
+            if (!await op.check() || !op.current()) return;
             const finalHome = parseInt(document.getElementById('finalHomeScore').value) || 0;
             const finalAway = parseInt(document.getElementById('finalAwayScore').value) || 0;
             const summary = document.getElementById('gameSummary').value;
@@ -1492,41 +1517,41 @@ Write the match report now:`;
 
         cancelBtn.addEventListener('click', () => {
             if (isTrackerInputBlocked() || finishSubmissionActive) return;
+            visit?.guard?.dismiss();
+            anchor.prepend(status);
             modal.classList.add('hidden');
         });
 
         finishForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            if (!visit?.guard?.canFinish || visit.guard.pending) return;
+            if (!visit?.guard || modal.classList.contains('hidden')) return;
             if (isTrackerInputBlocked() || trackerNeedsReload || finishSubmissionActive) return;
             const scope = visit;
             const { teamId, gameId, uid } = scope;
+            setFinishSubmissionActive(true);
+            if (scope.guard.pending) await scope.guard.drain();
+            if (!owns(scope)) return;
+            const op = scope.guard.canFinish && scope.guard.finish('save');
+            if (!op) return setFinishSubmissionActive(false);
             const game = currentGame;
-            const draft = gameState;
+            const draft = structuredClone(gameState);
+            const clock = getGameTime();
             const config = currentConfig;
-            const roster = players;
+            const roster = players.map(({ id, name, number }) => ({ id, name, number }));
             const epoch = getLiveStatsEpoch(game);
             const finalHome = parseInt(document.getElementById('finalHomeScore').value);
             const finalAway = parseInt(document.getElementById('finalAwayScore').value);
             const summary = document.getElementById('gameSummary').value;
-            const submittedSummary = finishSummaryDraft.submit();
             const sendEmail = document.getElementById('sendEmailCheckbox').checked;
-            setFinishSubmissionActive(true);
-
             try {
-                const latestGame = await getGame(teamId, gameId);
-                if (!owns(scope)) return;
-                if (isCancelledGame(latestGame || game)) {
-                    alert('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
-                    // The unsaved-activity prompt may keep the scorer here.
-                    setFinishSubmissionActive(false);
-                    window.location.href = `edit-schedule.html#teamId=${teamId}`;
+                if (!await op.check() || !op.current()) {
+                    if (op.owns() && op.unavailable) alert('Error finishing game: ' + op.unavailable);
                     return;
                 }
-
+                const submittedSummary = finishSummaryDraft.submit();
                 await commitStandardTrackerFinishData({
                     db,
-                    runTransaction: visitTransaction(scope),
+                    runTransaction: op.transaction,
                     expectedEpoch: epoch,
                     doc,
                     collection,
@@ -1546,27 +1571,23 @@ Write the match report now:`;
                     opponentStats: draft.opponentStats
                 });
 
-                if (!owns(scope)) return;
+                if (!op.current()) return;
+                isFinishing = true;
                 finishSummaryDraft.consume(submittedSummary);
                 console.log('Game data saved successfully');
-
-                // Disable beforeunload warning since we're finishing successfully
-                isFinishing = true;
-
-                // Send email if checkbox is checked
                 if (sendEmail) {
                     const subject = `${currentTeam.name} vs ${currentGame.opponent || 'Unknown Opponent'} - Game Summary`;
-                    const body = generateEmailBody(finalHome, finalAway, summary);
+                    const body = generateEmailBody(finalHome, finalAway, summary, clock);
                     const recipientEmail = resolveSummaryRecipient({
                         teamNotificationEmail: currentTeam?.notificationEmail,
                         userEmail: currentUser?.email
                     });
                     const mailto = `mailto:${recipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-                    window.location.href = mailto;
+                    if (op.current()) window.location.href = mailto;
 
                     // Small delay to allow mailto to open before redirecting
                     reportTimeout = setTimeout(() => {
-                        if (!owns(scope)) return;
+                        if (!op.current()) return;
                         window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
                     }, 500);
                 } else {
@@ -1574,9 +1595,14 @@ Write the match report now:`;
                 }
             } catch (error) {
                 if (!owns(scope)) return;
-                console.error('Error finishing game:', error);
-                alert('Error finishing game: ' + error.message);
-                if (!isFinishing) setFinishSubmissionActive(false);
+                if (isFinishing) {
+                    if (op.current()) window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
+                } else if (op.owns()) {
+                    op.report(error);
+                    alert('Error finishing game: ' + error.message);
+                }
+            } finally {
+                if (owns(scope) && !isFinishing) setFinishSubmissionActive(false);
             }
         });
 

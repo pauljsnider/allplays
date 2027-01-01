@@ -162,14 +162,16 @@ describe('standard and Basketball Beta epoch-safe finish', () => {
             const submit = source.slice(source.indexOf("finishForm.addEventListener('submit'"));
             expect(submit.indexOf('const game = currentGame;')).toBeLessThan(submit.indexOf('const epoch = getLiveStatsEpoch(game);'));
             expect(submit.indexOf('const epoch = getLiveStatsEpoch(game);')).toBeGreaterThan(-1);
-            expect(submit.indexOf('const epoch = getLiveStatsEpoch(game);')).toBeLessThan(submit.indexOf('const latestGame = await getGame(teamId, gameId);'));
+            expect(submit.indexOf('const epoch = getLiveStatsEpoch(game);')).toBeLessThan(submit.indexOf('await op.check()'));
             expect(submit).toContain('expectedEpoch: epoch');
-            expect(submit).toContain('runTransaction: visitTransaction(scope)');
+            expect(source).toContain('runTransaction: visitTransaction(scope)');
+            expect(submit).toContain('runTransaction: op.transaction');
         } else {
             const submit = source.slice(source.indexOf('async function saveAndComplete()'), source.indexOf('function copyEmailToClipboard()'));
             expect(submit).toContain('const game = currentGame;');
             expect(submit).toContain('expectedEpoch: getLiveStatsEpoch(game)');
-            expect(submit).toContain('return runTransaction(database, async tx => {');
+            expect(submit).toContain('runTransaction: op.transaction');
+            expect(guardSource).toContain('await write(() => runTransaction(database, async tx => {');
         }
         expect(source).toContain('guard.load(game,');
         expect(guardSource).toContain('readLiveStatsForWrite(data, game)');
@@ -358,7 +360,7 @@ async function trackerFixture(beta, { existing = true, confirmClear = true, befo
     const nodes = {};
     const node = (key) => nodes[key] ??= {
         textContent: '0', value: '0', disabled: false, inert: false,
-        classList: { add() {}, remove() {}, contains: () => true },
+        classList: { add() {}, remove() {}, contains: () => !['finish-modal', 'panelFin'].includes(key) },
         addEventListener(event, fn) { this[event] = fn; }
     };
     const playerStats = { p: { shots: 5, time: 72000 } };
@@ -372,6 +374,7 @@ async function trackerFixture(beta, { existing = true, confirmClear = true, befo
     const sdk = storeReader(f.documents);
     const io = { getDocs: sdk.getDocsFromServer, getGame: async () => f.documents.get(gamePath) };
     const guard = await loadedGuard(game, { ...sdk, beta, runTransaction: f.payload.runTransaction,
+        getDocFromServer: async ref => ref.path === gamePath ? snapshot(ref, await io.getGame()) : sdk.getDocFromServer(ref),
         getDocsFromServer: ref => io.getDocs(ref), resetStandardTrackerData });
     const context = {
         ...f.payload, guard, renderStatsTable() {}, renderLive() {}, isPointsColumn: () => false, currentTeamId: 't', currentGameId: 'g', currentUser: { uid: 'coach' },
@@ -404,7 +407,7 @@ async function trackerFixture(beta, { existing = true, confirmClear = true, befo
           'trackerReady = true; return { start: startTimer, pause: stopTimer, reset: resetTimer, cancel: cancelGame, edit: window.updateOpponentName, shot: window.incrementStat, undo: window.undoLogEntry, finish: () => finishForm.submit({ preventDefault() {} }) };';
     const handlers = new Function(...Object.keys(context), `
         let homeScore = 0, awayScore = 0, isFinishing = false, finishSubmissionActive = false, reportTimeout;
-        const visit = { guard, teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
+        const visit = { ready: true, guard, teamId: currentTeamId, gameId: currentGameId, uid: currentUser.uid };
         const owns = scope => visit === scope;
         const assertVisit = scope => { if (!owns(scope)) throw Error('Unexpected visit'); };
         ${beta ? '' : slice('function visitTransaction(', 'function retireVisit(')}
@@ -523,7 +526,8 @@ describe.each(['standard', 'beta'])('%s tracker operations', mode => {
     it('blocks Start, Reset and Cancel while Finish reads the game', async () => {
         const f = await create();
         let release;
-        f.io.getGame = () => new Promise(resolve => { release = resolve; });
+        const fresh = f.io.getGame;
+        f.io.getGame = () => new Promise(resolve => { f.io.getGame = fresh; release = resolve; });
         const finish = f.finish();
         expect(controls(f).inert).toBe(true);
         await f.start();

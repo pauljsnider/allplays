@@ -1,4 +1,4 @@
-import { loadedGuard } from '../helpers/classic-snapshots.js';
+import { loadedGuard, snapshot } from '../helpers/classic-snapshots.js';
 import { releaseVersion } from '../helpers/browser-release.js';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -187,6 +187,7 @@ function extractBlockBody(source, marker) {
 
 async function runBodyWithContext(body, context) {
     const runtime = {
+        structuredClone,
         Array,
         Boolean,
         Date,
@@ -681,7 +682,7 @@ describe('standard tracker finish batch limits', () => {
                 awayFinal: { value: '39' },
                 notesFinal: { value: 'Closed strong.' },
                 finishSendEmail: { checked: sendEmail },
-                finishSave: { disabled: false }
+                panelFin: { classList: { contains: () => false } }, finishSave: { disabled: false }
             },
             finishSummaryDraft: createFinishSummaryDraft(
                 { addEventListener() {} }, { addEventListener() {} }),
@@ -715,7 +716,7 @@ describe('standard tracker finish batch limits', () => {
             serverTimestamp: vi.fn(),
             getLiveStatsEpoch: () => '',
             writeBatch: vi.fn(),
-            visit: { teamId: 'team-1', gameId: 'game-1', uid: 'coach-1' },
+            visit: { ready: true, guard: await loadedGuard({ status: 'scheduled' }, { beta: true }), teamId: 'team-1', gameId: 'game-1', uid: 'coach-1' },
             owns: scope => scope?.gameId === 'game-1'
         };
 
@@ -741,7 +742,7 @@ describe('standard tracker finish batch limits', () => {
         const duplicate = runBodyWithContext(body, context);
         expect(context.els.finishSave.disabled).toBe(true);
         await duplicate;
-        expect(commitStandardTrackerFinishDataMock).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => expect(commitStandardTrackerFinishDataMock).toHaveBeenCalledTimes(2));
         expect(navigate).not.toHaveBeenCalled();
         resolveSave();
         await pending;
@@ -785,11 +786,12 @@ async function setupFinishDialog({ notificationEmail = 'team@example.test', summ
     const saveButton = element();
     const cancelButton = element();
     const elements = {
-        'finish-modal': { classList: { add: classes.add.bind(classes), remove: classes.delete.bind(classes) } },
+        'player-stat-status': { parentNode: { prepend() {} } },
+        'finish-modal': { classList: { contains: classes.has.bind(classes), add: classes.add.bind(classes), remove: classes.delete.bind(classes) } },
         'finish-btn': element(),
         'cancel-finish': cancelButton,
         'standard-tracker': element(),
-        'finish-form': element({ querySelector: () => saveButton }),
+        'finish-form': element({ append() {}, querySelector: () => saveButton }),
         finalHomeScore: element(),
         finalAwayScore: element(),
         gameSummary: element({ value: summary, addEventListener(event, callback) {
@@ -821,8 +823,8 @@ async function setupFinishDialog({ notificationEmail = 'team@example.test', summ
         ${source.slice(source.indexOf('        function checkGameActivity('), source.indexOf("        window.addEventListener('beforeunload'"))}
         const finishSummaryDraft = createFinishSummaryDraft(
             document.getElementById('gameSummary'), document.getElementById('update-report-summary'));
-        function generateEmailBody(finalHomeScore, finalAwayScore, summary = '') {
-            ${extractBlockBody(source, 'function generateEmailBody(finalHomeScore, finalAwayScore, summary = \'\')')}
+        function generateEmailBody(finalHomeScore, finalAwayScore, summary = '', clock = getGameTime()) {
+            ${extractBlockBody(source, 'function generateEmailBody(finalHomeScore, finalAwayScore, summary = \'\', clock = getGameTime())')}
         }
         function manualEmail() {
             ${extractBlockBody(source, 'function emailSummary()')}
@@ -833,7 +835,13 @@ async function setupFinishDialog({ notificationEmail = 'team@example.test', summ
         });
         return { manualEmail, isFinishing: () => isFinishing };
     `, {
-        alert, guard: await loadedGuard({ status: 'scheduled' }),
+        alert, guard: await loadedGuard({ status: 'scheduled' }, {
+            getDocFromServer: async ref => snapshot(ref, await getGame()),
+            isCancelledGame: game => game.status === 'cancelled',
+            onCancelled: new Function('alert', 'window', 'owns', 'scope', 'teamId',
+                'return () => {' + extractBlockBody(source, 'onCancelled()') + '}')(
+                alert, { location: { set href(url) { navigate(url); } } }, () => true, {}, 'team-1')
+        }),
         applyAISummaryAvailability: vi.fn(),
         awayScore: 18,
         collection: vi.fn(),
@@ -910,7 +918,7 @@ describe('standard tracker Finish Game email opt-in', () => {
             }
             expect(email.checked).toBe(false);
             expect(h.elements.gameSummary.value).toBe('Synthetic draft');
-            expect(h.elements.emailPreview.textContent).toContain('Synthetic draft');
+            await vi.waitFor(() => expect(h.elements.emailPreview.textContent).toContain('Synthetic draft'));
             await h.submit();
             expect(h.commit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
                 finalHome: 21, finalAway: 18, summary: undefined
@@ -936,9 +944,9 @@ describe('standard tracker Finish Game email opt-in', () => {
             expect(h.elements.sendEmailCheckbox.checked).toBe(true);
             expect(h.saveButton.disabled).toBe(true);
             expect(h.cancelButton.disabled).toBe(true);
-            expect(h.getGame).toHaveBeenCalledTimes(1);
+            expect(h.getGame).toHaveBeenCalledTimes(4);
             await duplicate;
-            expect(h.commit).toHaveBeenCalledTimes(1);
+            await vi.waitFor(() => expect(h.commit).toHaveBeenCalledTimes(1));
             expect(h.navigate).not.toHaveBeenCalled();
             // The choice is captured at submit, not after the awaited save.
             h.elements.sendEmailCheckbox.checked = false;
@@ -1003,7 +1011,7 @@ describe('standard tracker Finish Game email opt-in', () => {
         h.open();
         h.elements.gameSummary.value = 'Edited preview & notes';
         h.elements.gameSummary.input();
-        expect(h.elements.emailPreview.textContent).toContain('Edited preview & notes');
+        await vi.waitFor(() => expect(h.elements.emailPreview.textContent).toContain('Edited preview & notes'));
         expect(h.navigate).not.toHaveBeenCalled();
         h.manualEmail();
         expect(h.navigate).toHaveBeenCalledTimes(1);
