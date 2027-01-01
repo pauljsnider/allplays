@@ -150,6 +150,8 @@ The disabled Final score correction service checks local eligibility separately 
 
 Only the Classic Match Report opts into exact Final score evidence on the public game callable. The page verifies live actions independently of its report and editor snapshots; a finish retires those actions without replacing the report or its drafts.
 
+Standard view reads stay behind a literal closed rules gate, independent of publication or release state. Opening it requires verified atomic, non-reused game and config revisions on every writer (including reset and recreation), combined publication checks and deployment receipts; emulator-seeded revisions alone are not activation evidence.
+
 The Classic Standard tracker keeps its draft in a page-local visit bound to the signed-in UID and parsed game route. Repeat profile deliveries recheck access without replacing the draft; a retired visit cannot start a new write or resume a transaction callback, though an already dispatched commit may settle.
 
 The legacy basketball Match Report derives quarter scores from the existing authorized event snapshot; it does not store separate period totals. It omits the table when the snapshot is not current, a required scoring configuration may have changed since the recorded plays, or the quarters cannot independently reconcile with both final scores.

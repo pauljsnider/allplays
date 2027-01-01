@@ -9,6 +9,7 @@ import {
 import { browserSpecifier } from '../helpers/browser-release.js';
 import { serializePublicGame } from '../../functions/public-team-api-core.cjs';
 import { standardFixtures } from '../../functions/test/standard-stat-fixtures.cjs';
+import { resolveStandardStatPolicy } from '../../functions/standard-stat-visibility.cjs';
 import { compactFirestoreRules } from '../../scripts/compact-firestore-rules.mjs';
 import { buildCertificateDefaultsCompatibilityRules } from '../../scripts/build-certificate-defaults-compat-rules.mjs';
 import { commitStandardTrackerFinishData, resetStandardTrackerData } from '../../js/track-finish.js';
@@ -903,4 +904,421 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
         });
     }, 120000);
 
+});
+
+// The exercise variant exists only in memory and only for the local rules emulator.
+// Locate the single literal gate even after compaction renames its function.
+const releasePath = 'trackerReleases/standard';
+const headPath = gamePath + '/trackerView/current';
+const policyPath = gamePath + '/trackerPolicy/current';
+const generation = 'a'.repeat(32);
+const next = 'b'.repeat(32);
+const kinds = ['plays', 'live', 'totals', 'opponents'];
+const view = (kind, id = generation) => gamePath + '/trackerViews/' + id + '/' + kind;
+const head = { ready: true, generation };
+const { snapshot, config: published } = standardFixtures();
+const approvedGame = { ...initial, isPractice: false, isPrivate: true, standardPolicyRevision: '1'.repeat(32),
+    officiatingAuthorizedUserIds: ['official'], officiatingAuthorizedEmails: [alias('email-official')] };
+const approvedConfig = { ...published, standardPolicyRevision: '2'.repeat(32) };
+const policy = { generation, gameRevision: approvedGame.standardPolicyRevision, instanceId: 'i1',
+    configRevision: approvedConfig.standardPolicyRevision, configId: 'cfg', resetId: null, resetAt: null,
+    config: { columns: published.columns, statDefinitions: published.statDefinitions } };
+const fixture = {
+    'teams/t1': team, 'users/global': { isAdmin: true }, [releasePath]: { enabled: true },
+    [gamePath]: approvedGame, [configPath]: approvedConfig, [policyPath]: policy, [headPath]: head,
+    [gamePath + '/events/e1']: events[0],
+    ...Object.fromEntries(kinds.map(kind => [view(kind) + '/one', { kind }]))
+};
+
+const matrices = Object.entries(variants).flatMap(([name, rules]) =>
+    [['exercise', name, rules], ['shipped', name, rules]]);
+describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s approved reads', (mode, name, rules) => {
+    const exercise = mode === 'exercise';
+    let env;
+    const clients = new Map();
+    function client(uid, email = null, verified = false) {
+        if (!clients.has(uid)) clients.set(uid, (uid ? env.authenticatedContext(uid, {
+            email, email_verified: verified
+        }) : env.unauthenticatedContext()).firestore());
+        return clients.get(uid);
+    }
+    function seed(changes) {
+        return env.withSecurityRulesDisabled(async ctx => {
+            const db = ctx.firestore();
+            const batch = writeBatch(db);
+            for (const [path, value] of Object.entries(changes)) {
+                if (value === null) batch.delete(doc(db, path));
+                else batch.set(doc(db, path), value);
+            }
+            await batch.commit();
+        });
+    }
+    const get = async (db, path) => (await getDocFromServer(doc(db, path))).data();
+    const rows = snap => snap.docs.map(row => [row.id, row.data()]);
+    const target = (db, path, n) => query(collection(db, path), ...(n ? [limit(n)] : []));
+    const list = async (...args) => rows(await getDocsFromServer(target(...args)));
+    const check = async (promise, allowed, value) => {
+        if (allowed) return expect(promise).resolves.toEqual(value);
+        await expect(promise).rejects.toMatchObject({
+            code: 'permission-denied', message: expect.not.stringMatching(/1000 expressions|Service call error/)
+        });
+    };
+    async function verify(db, allowed, id = generation) {
+        await Promise.all(kinds.flatMap(kind => [
+            check(get(db, view(kind, id) + '/one'), allowed, { kind }),
+            check(list(db, view(kind, id), kind === 'live' ? 20 : undefined), allowed, [['one', { kind }]])
+        ]));
+        await check(get(db, headPath), allowed, { ...head, generation: id });
+    }
+
+    beforeAll(async () => {
+        expect(process.env.FIRESTORE_EMULATOR_HOST).toMatch(/^(localhost|127\.0\.0\.1):\d+$/);
+        const projectId = 'demo-allplays';
+        expect(process.env.GCLOUD_PROJECT ?? projectId).toBe(projectId);
+        const gate = /function (\w+)\(\)\s*\{\s*return false;\s*\}/g;
+        const matches = [...rules.matchAll(gate)];
+        expect(matches).toHaveLength(1);
+        const [definition, fn] = matches[0];
+        if (name === 'source') expect(fn).toBe('standardViewsReady');
+        expect(rules.match(new RegExp('allow (get|list):\\s*if ' + fn + '\\(\\)\\s*&&', 'g'))).toHaveLength(3);
+        const local = exercise ? rules.replace(definition, definition.replace('false', 'true')) : rules;
+        env = await initializeTestEnvironment({ projectId, firestore: { rules: local } });
+    }, 60000);
+    afterAll(async () => {
+        await env?.cleanup();
+        expect(readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8')).toBe(source);
+        expect(compactFirestoreRules(source)).toBe(variants.final);
+        expect(compactFirestoreRules(buildCertificateDefaultsCompatibilityRules(source))).toBe(variants.compatibility);
+    });
+    beforeEach(async () => {
+        await env.clearFirestore();
+        await seed(fixture);
+        await verify(client('owner'), exercise);
+    }, 30000);
+
+    it('T2 checks configured audiences and public legacy readers independently', async () => {
+        const audience = async (db, allowed) => {
+            await verify(db, exercise && allowed);
+            await check(get(db, gamePath + '/events/e1'), allowed, events[0]);
+        };
+        await seed({
+            'users/parent': { parentTeamIds: ['t1'] }, 'users/second': { parentTeamIds: ['t1'] },
+            'users/cross': { parentTeamIds: ['t2'] }, 'teams/t2': { ownerId: 'other' },
+            'users/coach': { role: 'coach' }, 'users/assistant': { role: 'assistant' },
+            'users/paid': { premium: true }, 'users/volunteer': { role: 'volunteer' },
+            'teams/t1/players/p1': { userId: 'player', parentUserIds: ['parent', 'second'] },
+            [gamePath + '/rsvps/confirmed']: { response: 'going' },
+            [gamePath + '/rsvps/helper']: { response: 'no' },
+            'users/confirmed': { isAdmin: false }, 'users/helper': { isAdmin: false },
+            'users/selected': { isAdmin: false }, 'users/legacy-streamtrue': { isAdmin: false }
+        });
+        for (const perm of ['scorekeeping', 'videography', 'streaming', 'legacy']) {
+            await seed({ 'teams/t1': { ...team, teamPermissions: { [perm]: { mode: 'all_confirmed' } },
+                streamAccessMode: perm === 'legacy' ? 'confirmed_members' : 'admins' } });
+            await audience(client('confirmed', alias('confirmed'), true), true);
+            await audience(client('helper'), false);
+        }
+        await seed({ 'teams/t1': { ...team, streamAccessMode: 'selected_volunteers',
+            streamVolunteerEmails: [alias('legacy-stream')] } });
+        const yes = ['owner', 'global', 'selected', 'video', 'stream', 'parent', 'second', 'official'];
+        const no = ['coach', 'assistant', 'player', 'volunteer', 'paid', 'other', 'cross', 'new', null];
+        for (const uid of [...yes, ...no]) await audience(client(uid), yes.includes(uid));
+        for (const role of ['manager', 'legacy-stream', 'email-official']) {
+            for (const verified of [true, false]) {
+                await audience(client(role + verified, alias(role), verified), verified);
+            }
+        }
+        await seed({ 'teams/t1': { ...team, ownerId: '', adminEmails: [' ' + alias('manager') + ' '] } });
+        await audience(client('managertrue'), true);
+        await audience(client('legacy', alias('legacy'), true), true);
+        await seed({ 'teams/t1': team });
+        for (const uid of ['video', 'parent', 'official', 'stream']) await denied(get(client(uid), child));
+        const legacy = { ...approvedGame, isPrivate: false };
+        delete legacy.type;
+        delete legacy.trackingEngine;
+        await seed({ [gamePath]: legacy });
+        for (const uid of [...yes, ...no]) await audience(client(uid), true);
+        await seed({ [view('plays') + '/one']: null });
+        await check(list(client(null), view('plays')), exercise, []);
+    }, 120000);
+
+    it('T1 keeps publication server-only and reads precisely scoped', async () => {
+        const hidden = [releasePath, policyPath, policyPath + '/history/old', gamePath + '/trackerViews/' + generation,
+            gamePath + '/trackerView/other', view('unknown') + '/one', view('plays') + '/one/nested/test',
+            'organizations/o/sharedGames/g/trackerView/current'];
+        const records = { ...Object.fromEntries(hidden.map(path => [path, { value: 1 }])), ...fixture };
+        await seed(records);
+        for (const db of [client('global'), client('new'), client(null)]) {
+            for (const path of hidden) await denied(get(db, path));
+            await denied(list(db, 'trackerReleases'));
+            for (const path of ['trackerViews', 'trackerView', 'trackerPolicy', 'trackerPolicy/current/history']) {
+                await denied(list(db, gamePath + '/' + path));
+            }
+            for (const name of [...kinds, 'trackerView', 'trackerViews']) {
+                await denied(getDocsFromServer(sdk.collectionGroup(db, name)));
+            }
+            for (const path of [...hidden, headPath, ...kinds.map(kind => view(kind) + '/one')]) {
+                const ref = doc(db, path);
+                await denied(setDoc(doc(ref.parent, 'missing'), { value: 2 }));
+                await denied(updateDoc(ref, { value: 3 }));
+                await denied(deleteDoc(ref));
+            }
+        }
+        const db = client('owner');
+        const batch = writeBatch(db);
+        const event = doc(db, gamePath + '/events/e1');
+        await setDoc(event, events[1]);
+        expect(await get(db, event.path)).toEqual(events[1]);
+        await setDoc(event, events[0]);
+        batch.set(event, events[1]);
+        batch.update(doc(db, headPath), { generation: next });
+        await denied(batch.commit());
+        await env.withSecurityRulesDisabled(async ctx => {
+            const store = ctx.firestore();
+            for (const [path, value] of Object.entries(records)) {
+                expect(await get(store, path)).toEqual(value);
+                expect(await get(store, doc(store, path).parent.path + '/missing')).toBeUndefined();
+            }
+        });
+    }, 120000);
+
+    it('T7 preserves live limits through terminal transitions', async () => {
+        const paths = [gamePath + '/liveEvents', ...(exercise ? [view('live')] : [])];
+        const entries = Array.from({ length: 22 }, (_, i) => ['r' + (10 + i), { value: i }]);
+        await seed(Object.fromEntries(paths.flatMap(path => [[path + '/one', null],
+            ...entries.map(([id, data]) => [path + '/' + id, data])])));
+        const db = client('owner');
+        for (const flags of [{}, { status: null, liveStatus: null }, { status: 'completed' },
+            { status: 'final' }, { liveStatus: 'completed' }, { liveStatus: 'final' }, scheduled]) {
+            const data = { ...approvedGame };
+            delete data.status;
+            delete data.liveStatus;
+            await seed({ [gamePath]: { ...data, ...flags } });
+            const replay = ['completed', 'final'].includes(flags.status ?? flags.liveStatus);
+            for (const path of paths) {
+                expect(await get(db, path + '/r31')).toEqual(entries.at(-1)[1]);
+                await denied(list(client(null), path, 20));
+                for (const n of [undefined, 1, 20, 21]) {
+                    await check(list(db, path, n), replay || n <= 20, entries.slice(0, n));
+                }
+            }
+        }
+    }, 90000);
+
+    if (!exercise) return;
+
+    it('compares admin aliases with existing event access across generated spellings', async () => {
+        await seed({ 'users/mixed': { isAdmin: false } });
+        const email = alias('Mixed');
+        const db = client('mixed', email, true);
+        const values = [email, email.toLowerCase(), email.toUpperCase(), '', alias('other')];
+        const padding = ['', ' ', '  ', '\t'];
+        const cases = values.flatMap(value => padding.flatMap(left => padding.flatMap(right => {
+            const entry = left + value + right;
+            return [[entry], [alias('other'), entry], [entry, entry]];
+        })));
+        for (const adminEmails of cases) {
+            await seed({ 'teams/t1': { ...team, adminEmails } });
+            const allowed = adminEmails.some(entry => [email, email.toLowerCase()].some(value =>
+                [value, ' ' + value, value + ' ', ' ' + value + ' '].includes(entry)));
+            await Promise.all([
+                check(get(db, gamePath + '/events/e1'), allowed, events[0]),
+                check(get(db, headPath), allowed, head)
+            ]);
+        }
+    }, 120000);
+
+    it('T3 matches the resolver on persisted Standard shapes and path segments', async () => {
+        const db = client('owner');
+        const compare = async (patch, gameId = 'g1') => {
+            const path = 'teams/t1/games/' + gameId;
+            const data = { ...approvedGame, ...patch };
+            for (const key of Object.keys(data)) if (data[key] === undefined) delete data[key];
+            const id = data.statTrackerConfigId;
+            const docs = { [path]: data, [path + '/trackerPolicy/current']: { ...policy, configId: id },
+                [path + '/trackerView/current']: head };
+            if (typeof id === 'string' && id && Buffer.byteLength(id) <= 1500 && !id.includes('/') && !['.', '..', '__x__'].includes(id)) {
+                docs['teams/t1/statTrackerConfigs/' + id] = approvedConfig;
+            }
+            const result = await resolveStandardStatPolicy({ teamId: 't1', gameId,
+                readDocument: key => snapshot(key, docs[key]) });
+            await seed(docs);
+            const allowed = result.status === 'configured';
+            await check(get(db, path + '/trackerView/current'), allowed, head);
+            const plays = path + '/trackerViews/' + generation + '/plays';
+            await check(list(db, plays), allowed, [['one', { kind: 'plays' }]]);
+        };
+        for (const trackingEngine of [undefined, null, '', 'legacy', 'legacy-v1', 'classic', 'standard',
+            'diamond', 'other', true]) await compare({ trackingEngine });
+        for (const opponent of [null, undefined, '', ' ', '\ufeff\xa0', ' o ', 3]) await compare({ type: undefined, opponent });
+        for (const key of ['isPractice', 'isCalendarEvent', 'isSharedGame', 'isPublicProjection', 'isVirtual',
+            'isMirror', 'isSeriesMaster', 'sharedGameId', 'sharedGamePath', '_sharedGamePath']) {
+            for (const value of [false, true, null, 0, '', 'false', [], {}]) await compare({ [key]: value });
+        }
+        for (const patch of [{ type: null }, { type: 'practice' }, { sourceType: 'calendar' },
+            { sourceType: 'practice-session' }, { isDbGame: false }, { isDbGame: 0 },
+            { sharedScheduleSourceTeamId: 't1' }, { sharedScheduleSourceTeamId: 't2' }]) await compare(patch);
+        for (const id of ['shared_g', 'sharedh_g', 'shared::g', 'g\ufeff', '\u00a0g']) await compare({}, id);
+        const boundary = 'é'.repeat(750);
+        for (const id of ['', '.', '..', 'a/b', '__x__', ' cfg', 'cfg\u2028', '\ufeffcfg', 'c f', boundary, boundary + 'a']) {
+            await compare({ statTrackerConfigId: id });
+        }
+    }, 180000);
+
+    const publish = (values = policy) => ({
+        [policyPath]: { ...values, generation: next }, [headPath]: { ...head, generation: next },
+        ...Object.fromEntries(kinds.map(kind => [view(kind, next) + '/one', { kind }]))
+    });
+
+    it('T4/T5 requires complete current evidence even on direct child reads', async () => {
+        const db = client('owner');
+        const invalid = async (path, values) => {
+            for (const value of values) {
+                await seed({ [path]: value });
+                await verify(db, false);
+            }
+            await seed({ [path]: fixture[path] });
+            await verify(db, true);
+        };
+        await invalid(releasePath, [null, {}, { enabled: false }, { enabled: 1 }]);
+        await invalid(headPath, [null, {}, { generation }, { ready: true }, { ...head, extra: 1 },
+            { ...head, ready: 'true' }, { ...head, ready: false }, { ...head, generation: next }]);
+        await invalid(policyPath, [null, ...Object.keys(policy).map(key => {
+            const copy = { ...policy };
+            delete copy[key];
+            return copy;
+        }), { ...policy, config: { ...policy.config, other: true } }, { ...policy, generation: next }]);
+        for (const bad of ['', '__bad__', generation.toUpperCase(), generation.slice(1), generation + 'a', 1]) {
+            await seed({ [headPath]: { ...head, generation: bad }, [policyPath]: { ...policy, generation: bad } });
+            await verify(db, false);
+        }
+        await seed(fixture);
+        for (const bad of ['', 'C'.repeat(32), 'd'.repeat(31), 1, null]) {
+            await seed({ [gamePath]: { ...approvedGame, standardPolicyRevision: bad },
+                [policyPath]: { ...policy, gameRevision: bad } });
+            await verify(db, false);
+            await seed({ [gamePath]: approvedGame, [configPath]: { ...approvedConfig, standardPolicyRevision: bad },
+                [policyPath]: { ...policy, configRevision: bad } });
+            await verify(db, false);
+        }
+        await seed(fixture);
+        await invalid(gamePath, [null, ...[{ standardInstanceId: null }, { standardInstanceId: 'i2' },
+            { standardPolicyRevision: next }, { statTrackerConfigId: null }, { statTrackerConfigId: 'other' },
+            { liveResetEventId: 'r' }, { liveResetAt: 0 }].map(patch => ({ ...approvedGame, ...patch }))]);
+        await invalid(configPath, [null, ...[{ standardPolicyRevision: null }, { standardPolicyRevision: next },
+            { columns: null }, { columns: [...published.columns].reverse() }, { statDefinitions: [] },
+            { statDefinitions: published.statDefinitions.map(d => ({ ...d, visibility: 'public' })) }]
+            .map(patch => ({ ...approvedConfig, ...patch }))]);
+        const empty = { ...policy, config: {} };
+        await seed({ [policyPath]: empty, [configPath]: { standardPolicyRevision: policy.configRevision, columns: [] } });
+        await verify(db, false);
+        await seed({ [configPath]: { standardPolicyRevision: policy.configRevision } });
+        await verify(db, true);
+        const bare = { ...approvedGame };
+        delete bare.statTrackerConfigId;
+        await seed({ [gamePath]: bare, [policyPath]: { ...policy, configId: null, config: null, configRevision: null } });
+        await verify(db, true);
+        await seed({ [gamePath]: { ...bare, statTrackerConfigId: null } });
+        await verify(db, true);
+        const time = new Timestamp(10, 1000);
+        await seed({ ...fixture, [gamePath]: { ...approvedGame, liveResetAt: time },
+            [policyPath]: { ...policy, resetAt: time } });
+        await verify(db, true);
+        for (const liveResetAt of [new Timestamp(10, 2000), time.toMillis()]) {
+            await seed({ [gamePath]: { ...approvedGame, liveResetAt } });
+            await verify(db, false);
+        }
+    }, 180000);
+
+    it('T6 checks server-seeded revision fences through restoration, not writer atomicity', async () => {
+        const db = client('owner');
+        const cases = [[gamePath, null], [gamePath, { liveResetEventId: 'r2' }],
+            [gamePath, { statTrackerConfigId: 'other' }], [gamePath, { isPractice: true }],
+            [configPath, null], [configPath, { columns: [] }]];
+        for (const [path, patch] of cases) {
+            await seed(fixture);
+            await verify(db, true);
+            await seed({ [path]: patch && { ...fixture[path], ...patch, standardPolicyRevision: '3'.repeat(32) } });
+            await verify(db, false);
+            const token = '4'.repeat(32);
+            await seed({ [path]: { ...fixture[path], standardPolicyRevision: token } });
+            await verify(db, false);
+            await seed(publish({ ...policy, [path === configPath ? 'configRevision' : 'gameRevision']: token }));
+            await verify(db, true, next);
+            for (const kind of kinds) {
+                await denied(get(db, view(kind) + '/one'));
+                await denied(list(db, view(kind), 20));
+            }
+        }
+    }, 120000);
+
+    it('T8 stops old targets online and on reconnect, then delivers fresh server rows', async () => {
+        const db = client('selected');
+        const fresh = env.authenticatedContext('selected', { email: null }).firestore();
+        const stops = [];
+        function watch(ref) {
+            const messages = [];
+            let wake;
+            function push(value) {
+                messages.push(value);
+                wake?.();
+            }
+            stops.push(sdk.onSnapshot(ref, { includeMetadataChanges: true }, snap => {
+                if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+                push(snap.docs ? rows(snap) : snap.data());
+            }, error => push(error)));
+            return async () => {
+                if (!messages.length) await new Promise(resolve => { wake = resolve; });
+                return messages.shift();
+            };
+        }
+        const live = view('live');
+        const base = { ...fixture, [gamePath]: { ...approvedGame, status: 'final' } };
+        const cases = {
+            release: { [releasePath]: { enabled: false } },
+            membership: { 'teams/t1': { ...team, teamPermissions: {} } },
+            config: { [configPath]: { ...approvedConfig, columns: [] } },
+            reset: { [gamePath]: { ...base[gamePath], liveResetEventId: 'r' } },
+            instance: { [gamePath]: { ...base[gamePath], standardInstanceId: 'i2' } },
+            rollover: publish(),
+            active: { [gamePath]: approvedGame }
+        };
+        const current = doc(db, headPath);
+        for (const offline of [false, true]) for (const [label, changes] of Object.entries(cases)) {
+            await seed(base);
+            try {
+                const readHead = watch(current);
+                const watched = label === 'active' ? ['live'] : kinds;
+                const readers = watched.map(kind => watch(target(db, view(kind))));
+                expect(await readHead()).toEqual(head);
+                for (const [i, read] of readers.entries()) {
+                    expect(await read()).toEqual([['one', { kind: watched[i] }]]);
+                }
+                if (offline) await disableNetwork(db);
+                await seed(changes);
+                if (offline) await enableNetwork(db);
+                const rollover = label === 'rollover';
+                const active = label === 'active';
+                const valid = rollover || active;
+                const expected = rollover ? changes[headPath] : head;
+                await check(get(client('owner'), headPath), valid || label === 'membership', expected);
+                await denied(list(fresh, live));
+                // A subsequent write to the old target must not reach this reader.
+                await seed({ ...Object.fromEntries(watched.map(kind => [view(kind) + '/one', { late: true }])),
+                    [headPath]: expected });
+                for (const read of readers) expect(await read(), label).toMatchObject({ code: 'permission-denied' });
+                if (rollover) expect(await readHead()).toEqual(expected);
+                else if (!active) expect(await readHead(), label).toMatchObject({ code: 'permission-denied' });
+                if (!valid) await denied(get(db, headPath));
+                await check(get(fresh, live + '/one'), active, { late: true });
+                await seed({ ...base, ...publish() });
+                expect(await watch(target(db, view('live', next), 20))()).toEqual([['one', { kind: 'live' }]]);
+                expect(await get(db, headPath)).toEqual({ ...head, generation: next });
+                await denied(list(db, live, 20));
+            } finally {
+                stops.splice(0).forEach(stop => stop());
+                if (offline) await enableNetwork(db);
+            }
+        }
+    }, 120000);
 });
