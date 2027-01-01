@@ -172,6 +172,8 @@ async function mockScheduleModules(page, options = {}) {
             status: 200,
             contentType: 'application/javascript',
             body: `
+                import { setLivePlaysAppUid } from '/src/lib/livePlaysScope.ts';
+                if (${JSON.stringify(options.livePlaysPreview === true)}) setLivePlaysAppUid('user-1');
                 const user = {
                     uid: 'user-1',
                     email: 'parent@example.com',
@@ -262,6 +264,8 @@ async function mockScheduleModules(page, options = {}) {
                         isDbGame: overrides.isDbGame !== false,
                         isCancelled: false,
                         canUpdateScore: overrides.canUpdateScore !== false,
+                        livePlaysManagerHint: ${JSON.stringify(options.livePlaysPreview === true)},
+                        livePlaysSportHint: ${JSON.stringify(options.livePlaysPreview ? 'volleyball' : null)},
                         statTrackerConfigId: overrides.statTrackerConfigId ?? ${JSON.stringify(gameStatTrackerConfigId)},
                         trackingEngine: overrides.trackingEngine ?? ${JSON.stringify(gameTrackingEngine)},
                         status: overrides.status || 'scheduled',
@@ -530,6 +534,7 @@ async function mockScheduleModules(page, options = {}) {
 
                 export async function loadHomeScoringPlayers(teamId = 'team-1', gameId = 'game-1') {
                     window.__scheduleCalls.trackerRosters = (window.__scheduleCalls.trackerRosters || []).concat({ teamId, gameId });
+                    if (${JSON.stringify(options.livePlaysPreview === true)}) return [];
                     return [
                         { id: 'player-1', name: 'Pat', number: '7', points: 12, fouls: 0, stats: { goals: 1, shots: 2 } },
                         { id: 'player-2', name: 'Sam', number: '8', points: 4, fouls: 0, stats: { goals: 0, shots: 1 } }
@@ -3109,5 +3114,97 @@ for (const width of [320, 1280]) {
         await expect(page.getByRole('button', { name: 'Undo last' })).toBeEnabled();
         await push('refused');
         await expect(status).toHaveCount(0);
+    });
+
+    test.describe(`Standard live plays at ${width}px`, () => {
+        test.use({ hasTouch: width === 320 });
+        test(`Standard live plays preview handles empty, reconnect and scope loss at ${width}px`, async ({ page, baseURL }) => {
+            await page.setViewportSize({ width, height: 844 });
+            const url = appUrl(baseURL, '/schedule/team-1/game-1/track');
+            const errors = captureUnexpectedPageErrors(page);
+            await page.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin ? route.fallback() : route.abort());
+            await mockScheduleModules(page, { isCoach: true, livePlaysPreview: true });
+            await page.route(/\/src\/lib\/standardLivePlaysFlag\.ts(\?.*)?$/, route => {
+                const original = new URL(route.request().url());
+                if (original.searchParams.has('preview-original')) return route.fallback();
+                original.searchParams.set('preview-original', '1');
+                return route.fulfill({ contentType: 'application/javascript', body: `
+                    export * from ${JSON.stringify(original.pathname + original.search)};
+                    export const STANDARD_LIVE_PLAYS_ENABLED = true;
+                ` });
+            });
+            await page.route(/\/src\/lib\/adapters\/legacyLivePlaysHost\.ts(\?.*)?$/, route => route.fulfill({
+                contentType: 'application/javascript',
+                body: `
+                    import { setLivePlaysAppUid } from '/src/lib/livePlaysScope.ts';
+                    export function openStandardLivePlays({ scope, emit, subscribeScopeLoss }) {
+                        let revision = 0;
+                        const publish = kind => emit({ scope, revision: ++revision, kind, evidence: { expiresAt: Date.now() + 5000, game: { liveClockRunning: { kind: 'value', value: false } } } });
+                        const close = subscribeScopeLoss(() => publish('unavailable'));
+                        window.retirePreview = () => setLivePlaysAppUid(null);
+                        publish('unavailable');
+                        window.finishPreviewReload = () => publish('evidence');
+                        window.previewReloads = 0;
+                        return { reload() { window.previewReloads += 1; publish('loading'); }, close };
+                    }
+                `
+            }));
+            const label = '<img src=x>' + 'long-set-label-'.repeat(14);
+            await page.route(/\/src\/lib\/adapters\/liveVolleyballView\.ts(\?.*)?$/, route => route.fulfill({
+                contentType: 'application/javascript',
+                body: `export function projectVolleyballView() {
+                    return window.previewRally ? { home: 0, away: 1, yourTeam: 'Away', set: ${JSON.stringify(label)}, serve: 'Away',
+                        plays: [{ id: 'rally', label: 'Away ace' }] } : 'empty';
+                }`
+            }));
+            await page.goto(url, { waitUntil: 'domcontentloaded' });
+            const launch = page.getByRole('button', { name: 'Live plays' });
+            await waitForScheduleRoute(page, launch);
+            await expect(page.getByText('No active roster players found.')).toBeVisible();
+            await launch.press('Enter');
+            const heading = page.getByRole('heading', { name: 'Live plays' });
+            await expect(heading).toBeFocused();
+            await expect(page.getByText('Live situation unavailable.')).toBeVisible();
+            const reload = page.getByRole('button', { name: 'Reload' });
+            expect(await reload.evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+            const point = await reload.boundingBox();
+            const x = point.x + point.width / 2;
+            const y = point.y + point.height / 2;
+            if (width === 320) {
+                await page.touchscreen.tap(x, y);
+                await expect(page.getByText('Loading live situation…')).toBeVisible();
+                await page.touchscreen.tap(x, y);
+            } else {
+                await page.mouse.dblclick(x, y, { delay: 40 });
+            }
+            await expect(heading).toBeVisible();
+            await expect(page.getByText('Loading live situation…')).toBeVisible();
+            expect(await page.evaluate(() => window.previewReloads)).toBe(1);
+            await page.evaluate(() => window.finishPreviewReload());
+            await expect(page.getByText('Nothing to show yet', { exact: true })).toBeVisible();
+            await expect(page.getByRole('region', { name: 'Live plays' }).getByText(/^(Home|Away|Elapsed:)|Serving:/)).toHaveCount(0);
+            await expect(page.getByRole('heading', { name: 'Recent plays' })).toHaveCount(0);
+            await expect(reload).toBeVisible();
+            await expect(page.getByRole('button', { name: 'Back to stats' })).toBeVisible();
+            await reload.click();
+            await page.evaluate(() => { window.previewRally = true; window.finishPreviewReload(); });
+            await expect(page.getByText('Away ace', { exact: true })).toBeVisible();
+            await expect(page.getByText(label, { exact: false })).toBeVisible();
+            expect(await page.locator('img[src="x"]').count()).toBe(0);
+            expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+            await page.getByRole('button', { name: 'Back to stats' }).click();
+            await expect(launch).toBeFocused();
+            await expect(page.getByText('Stats are read-only. Return to Game hub.')).toBeVisible();
+            await launch.click();
+            await reload.click();
+            await page.evaluate(() => { window.previewRally = false; window.finishPreviewReload(); });
+            await expect(page.getByText('Nothing to show yet', { exact: true })).toBeVisible();
+            await page.evaluate(() => window.retirePreview());
+            await expect(page.getByText('Nothing to show yet', { exact: true })).toHaveCount(0);
+            await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+            await page.getByRole('link', { name: 'Game hub' }).click();
+            await expect(page).toHaveURL(/#\/schedule\/team-1\/game-1\?section=game$/);
+            expect(errors).toEqual([]);
+        });
     });
 }

@@ -160,7 +160,7 @@ In website Classic Finals, an assigned tracker is selected by the returned Fires
 
 Only the website Classic Final editors require a separate manager grant for the current report: fresh direct team/profile evidence or a game-scoped delegated response, plus a fresh canonical Final. The broader Match Report read and summary, replay, and upload access do not use that editor gate.
 
-The dormant Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle.
+The Classic volleyball reader binds one immutable app scope to an already-booted Firebase owner. Its bounded evidence requires matching confirmed watches and independent server reads; it is not an atomic snapshot or proof of when a play began, and scope loss permanently retires the handle. Standard can consume it only in the flag-on synthetic preview, which never enables stats writes; only confirmed pages with a validated rally can establish a live situation. Reset games and confirmed complete pages without rallies show no score, set, serve, clock, or plays.
 
 The unused native fees bridge observes the live Capacitor transport rather than cached plugin proxies. If exact transport identity is lost, new bindings wait for restoration and old listener cleanup; this adapter does not interpret events or decide checkout policy.
 

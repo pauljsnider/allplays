@@ -4,7 +4,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getStandardTrackerSessionKey } from '../lib/standardTrackerSession';
+import { setLivePlaysAppUid } from '../lib/livePlaysScope';
+import type { openStandardLivePlays } from '../lib/adapters/legacyLivePlaysHost';
 import type { AuthState } from '../lib/types';
+
+const preview = vi.hoisted(() => ({ enabled: false, open: vi.fn(), project: vi.fn() }));
+vi.mock('../lib/standardLivePlaysFlag', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/standardLivePlaysFlag')>()),
+  get STANDARD_LIVE_PLAYS_ENABLED() { return preview.enabled; }
+}));
+vi.mock('../lib/adapters/legacyLivePlaysHost', () => ({ openStandardLivePlays: preview.open }));
+vi.mock('../lib/adapters/liveVolleyballView', () => ({ projectVolleyballView: preview.project }));
 
 const scheduleServiceMocks = vi.hoisted(() => ({
   loadHomeScoringPlayers: vi.fn(),
@@ -12,7 +22,10 @@ const scheduleServiceMocks = vi.hoisted(() => ({
   loadOpponentStatsForGame: vi.fn(),
   loadParentScheduleEventDetail: vi.fn(),
   loadScorekeeperStatTrackerConfigsForApp: vi.fn(),
-  adjustGameScore: vi.fn()
+  adjustGameScore: vi.fn(),
+  resolveLiveGameClockSnapshot: (game: { liveClockMs: number; liveClockRunning: boolean; liveClockUpdatedAt: Date }) => ({
+    effectiveClockMs: game.liveClockMs + (game.liveClockRunning ? Date.now() - game.liveClockUpdatedAt.getTime() : 0)
+  })
 }));
 
 const statTrackingMocks = vi.hoisted(() => {
@@ -212,6 +225,8 @@ function installTestLocalStorage() {
 
 describe('StandardTracker', () => {
   beforeEach(() => {
+    preview.enabled = false;
+    setLivePlaysAppUid(null);
     vi.restoreAllMocks();
     vi.clearAllMocks();
     countStatEvents.mockReset().mockResolvedValue(0);
@@ -222,6 +237,130 @@ describe('StandardTracker', () => {
   afterEach(() => {
     cleanup();
     window.localStorage.clear();
+  });
+
+  it('keeps a preview inspect-only before opening, while open, and after Back', async () => {
+    preview.enabled = true;
+    setLivePlaysAppUid(auth.user!.uid);
+    const handle = { reload: vi.fn(), close: vi.fn() };
+    preview.open.mockImplementation(({ scope, emit }) => {
+      emit({ kind: 'unavailable', scope, revision: 1 });
+      return handle;
+    });
+    scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+      events: [buildEvent({ opponentTeamId: 'linked', livePlaysSportHint: 'volleyball', livePlaysManagerHint: true })]
+    });
+    scheduleServiceMocks.loadOpponentScoringPlayers.mockResolvedValue([
+      { id: 'p2', name: 'Taylor Guard', number: '9', stats: {} }
+    ]);
+    renderTracker();
+    const launch = await screen.findByRole('button', { name: 'Live plays' });
+    const buttons = screen.getAllByRole('button', { name: /add one|Undo last/ });
+    expect(buttons.length).toBeGreaterThan(2);
+    for (const button of buttons) expect(button).toBeDisabled();
+    for (const name of ['Avery Smith', 'Taylor Guard']) {
+      const field = screen.getByRole('textbox', { name: new RegExp('Notes.*' + name) });
+      const log = screen.getByRole('button', { name: new RegExp('Log.*' + name) });
+      fireEvent.change(field, { target: { value: 'Observation for ' + name } });
+      fireEvent.click(log);
+      const remove = screen.getByRole('button', { name: new RegExp('Remove note.*' + name) });
+      expect(remove).toBeEnabled();
+      fireEvent.click(remove);
+      expect(screen.queryByText('Observation for ' + name)).not.toBeInTheDocument();
+      fireEvent.click(log);
+    }
+    fireEvent.click(launch);
+    expect(screen.queryByRole('button', { name: /Remove note/ })).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Live plays' })).toHaveFocus();
+    expect(await screen.findByText('Live situation unavailable.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: /add one/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
+    expect(handle.reload).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to stats' }));
+    expect(handle.close).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Live plays' })).toHaveFocus();
+    expect(screen.getByText('Stats are read-only. Return to Game hub.')).toBeVisible();
+    for (const name of ['Avery Smith', 'Taylor Guard']) {
+      expect(screen.getByRole('textbox', { name: new RegExp('Notes.*' + name) })).toHaveValue('Observation for ' + name);
+      const remove = screen.getByRole('button', { name: new RegExp('Remove note.*' + name) });
+      expect(remove).toBeEnabled();
+      fireEvent.click(remove);
+      expect(screen.queryByText('Observation for ' + name)).not.toBeInTheDocument();
+    }
+    for (const button of buttons) {
+      expect(button).toBeDisabled();
+      fireEvent.click(button);
+    }
+    expect(statTrackingMocks.getLastService().recordEvent).not.toHaveBeenCalled();
+    expect(statTrackingMocks.getLastService().undoLastEvent).not.toHaveBeenCalled();
+    // The shared telemetry storage-availability probe immediately removes its test key.
+    expect(vi.mocked(window.localStorage.setItem).mock.calls.filter(
+      ([key, value]) => key !== '__allplays_storage_test__' || value !== '1'
+    )).toEqual([]);
+    expect(countStatEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it('ticks only an admitted running preview clock between reader deliveries', async () => {
+    type ClockSample = {
+      game: { liveClockRunning: { kind: 'value'; value: boolean } };
+      clock: { liveClockMs: number; liveClockRunning: boolean; liveClockUpdatedAt: Date };
+      expiresAt: number;
+    };
+    preview.project.mockImplementation(({ clock }: ClockSample, resolveClock) => ({
+      home: 0, away: 0, yourTeam: 'Home', set: 'Set 1', serve: 'Home', plays: [],
+      elapsed: resolveClock(clock).effectiveClockMs
+    }));
+    try {
+      preview.enabled = true;
+      setLivePlaysAppUid(auth.user!.uid);
+      scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({
+        events: [buildEvent({ livePlaysSportHint: 'volleyball', livePlaysManagerHint: true })]
+      });
+      let deliver!: (running: boolean, elapsed: number, expiresAt?: number) => void;
+      let revision = 0;
+      preview.open.mockImplementation(({ scope, emit }: Parameters<typeof openStandardLivePlays>[0]) => {
+        deliver = (running, elapsed, expiresAt = Infinity) => {
+          const evidence: ClockSample = {
+            game: { liveClockRunning: { kind: 'value', value: running } },
+            clock: { liveClockMs: elapsed, liveClockRunning: running, liveClockUpdatedAt: new Date() },
+            expiresAt
+          };
+          // Substitute a confirmed projection input at the reader boundary.
+          emit({ scope, kind: 'evidence', revision: ++revision,
+            evidence: evidence as unknown as Extract<Parameters<typeof emit>[0], { kind: 'evidence' }>['evidence'] });
+        };
+        deliver(true, 31_000);
+        return { close: vi.fn(), reload: vi.fn() };
+      });
+
+      renderTracker();
+      const launch = await screen.findByRole('button', { name: 'Live plays' });
+      vi.useFakeTimers();
+      await act(async () => {
+        fireEvent.click(launch);
+        await vi.dynamicImportSettled();
+      });
+      expect(screen.getByText(/00:31/)).toBeVisible();
+      act(() => vi.advanceTimersByTime(2_000));
+      expect(screen.getByText(/00:33/)).toBeVisible();
+      expect(revision).toBe(1);
+
+      act(() => deliver(false, 33_000));
+      preview.project.mockClear();
+      act(() => vi.advanceTimersByTime(3_000));
+      expect(screen.getByText(/00:33/)).toBeVisible();
+      expect(preview.project).not.toHaveBeenCalled();
+
+      act(() => deliver(true, 33_000, Date.now() + 2_000));
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.getByText(/00:34/)).toBeVisible();
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.queryByText(/00:3[4-5]/)).not.toBeInTheDocument();
+      expect(screen.queryByText('Home 0 · Your team')).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   function configurePhotoFixtures() {

@@ -1,4 +1,9 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useStandardLivePlays } from '../lib/useStandardLivePlays';
+import { STANDARD_LIVE_PLAYS_ENABLED } from '../lib/standardLivePlaysFlag';
+import { isLivePlaysCandidate } from '../lib/adapters/livePlaysEligibility';
+import { projectVolleyballView } from '../lib/adapters/liveVolleyballView';
+import { LivePlaysPanel } from '../components/LivePlaysPanel';
+import { useCallback, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ChevronLeft, RotateCcw, User } from 'lucide-react';
 import {
@@ -8,6 +13,7 @@ import {
   loadParentScheduleEventDetail,
   loadScorekeeperStatTrackerConfigsForApp,
   adjustGameScore,
+  resolveLiveGameClockSnapshot,
   type ScheduleHomeScoringPlayer,
   type ScheduleOpponentStatsEntry,
   type ScheduleStatTrackerConfigOption
@@ -348,17 +354,33 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const [announcement, setAnnouncement] = useState({ sequence: 0, text: '' });
   const sequence = useRef(0);
   const logHeading = useRef<HTMLHeadingElement>(null);
+  const live = useStandardLivePlays();
+  const { back: clearLivePlays, discard: discardLivePlays } = live;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+  const [returnedFromLive, setReturnedFromLive] = useState(false);
+  useLayoutEffect(() => {
+    if (live.lost) heading.current?.focus();
+    else if (!live.showing && returnFocus.current) {
+      returnFocus.current = false;
+      launcher.current?.focus();
+    }
+  }, [live.lost, live.showing]);
   const trackerRef = useRef<{
     service: TrackerService; refreshCount: () => Promise<void>; busy: boolean;
-    visitReady: boolean; noteIds: Set<number>;
+    config: ScheduleStatTrackerConfigOption; preview: boolean; visitReady: boolean; noteIds: Set<number>;
   } | null>(null);
+
+  const preview = STANDARD_LIVE_PLAYS_ENABLED && event?.livePlaysManagerHint === true &&
+    !!config && isLivePlaysCandidate(event.livePlaysSportHint, config);
 
   const [liveSituation, setLiveSituation] = useState<string | null>(null);
   const liveReader = useRef<ReturnType<typeof observeStandardBaseballSituation> | null>(null);
   useLayoutEffect(() => {
     if (!STANDARD_BASEBALL_LIVE_ENABLED) return;
     setLiveSituation(null);
-    if (loading || partialDetail || accessDenied || !visitReady || !event || !config || !auth.user ||
+    if (preview || loading || partialDetail || accessDenied || !visitReady || !event || !config || !auth.user ||
         !event.canUpdateScore || event.statTrackerConfigId !== config.id ||
         !eligibleStandardBaseballGame(decodedEventId, event, config.baseType)) return;
     const reader = observeStandardBaseballSituation({
@@ -374,7 +396,29 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
     });
     liveReader.current = reader;
     return () => { liveReader.current = null; reader.stop(); };
-  }, [accessDenied, auth.user, config, decodedEventId, decodedTeamId, event, loading, partialDetail, visitReady]);
+  }, [accessDenied, auth.user, config, decodedEventId, decodedTeamId, event, loading, partialDetail, preview, visitReady]);
+
+  const showing = preview && live.showing;
+  const evidence = showing && live.state?.kind === 'evidence' ? live.state.evidence : null;
+  const [, tickLiveClock] = useReducer((tick: number) => tick + 1, 0);
+  const liveView = evidence ? projectVolleyballView(evidence, resolveLiveGameClockSnapshot) : null;
+  const running = evidence?.game.liveClockRunning;
+  const tickClock = liveView !== 'empty' && liveView?.elapsed !== undefined && running?.kind === 'value' && running.value;
+  useLayoutEffect(() => {
+    if (!tickClock) return;
+    // Render from the saved clock anchor. The reader still owns expiry and invalidation.
+    const timer = setInterval(tickLiveClock, 1000);
+    return () => clearInterval(timer);
+  }, [tickClock]);
+  const openLive = () => {
+    const tracker = trackerRef.current;
+    if (!preview || !tracker?.preview || tracker.config !== config || !auth.user || !config) return;
+    if (tracker.busy) {
+      setStatus({ tone: 'info', message: 'Finish saving before switching.' });
+      return;
+    }
+    live.open({ uid: auth.user.uid, teamId: decodedTeamId, gameId: decodedEventId, configId: config.id });
+  };
 
   const backTarget = `/schedule/${encodeURIComponent(decodedTeamId)}/${encodeURIComponent(decodedEventId)}?section=game`;
 
@@ -400,6 +444,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
     let cancelled = false;
     let latestCountRequest = 0;
     setConfig(null);
+    if (STANDARD_LIVE_PLAYS_ENABLED) setReturnedFromLive(false);
     setVisitReady(false);
     setPartialDetail(false);
     setPlays([]);
@@ -498,7 +543,9 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
         });
         if (trackerConfig) {
           const ready = detail.isPartial !== true && !isFinalGame(loadedEvent);
-          trackerRef.current = { service, refreshCount, busy: false, visitReady: ready, noteIds: new Set() };
+          const preview = STANDARD_LIVE_PLAYS_ENABLED && loadedEvent.livePlaysManagerHint === true &&
+            isLivePlaysCandidate(loadedEvent.livePlaysSportHint, trackerConfig);
+          trackerRef.current = { service, refreshCount, busy: false, config: trackerConfig, preview, visitReady: ready, noteIds: new Set() };
           setVisitReady(ready);
           setPartialDetail(detail.isPartial === true);
           void refreshCount();
@@ -529,12 +576,14 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
       }
     }
 
+    if (STANDARD_LIVE_PLAYS_ENABLED) clearLivePlays();
     void loadTracker();
     return () => {
       cancelled = true;
+      if (STANDARD_LIVE_PLAYS_ENABLED) discardLivePlays();
       trackerRef.current = null;
     };
-  }, [auth.user, decodedEventId, decodedTeamId]);
+  }, [auth.user, decodedEventId, decodedTeamId, clearLivePlays, discardLivePlays]);
 
   const viewModel = useMemo(() => buildStandardTrackerViewModel({
     config: config || {},
@@ -576,7 +625,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
 
   const recordCell = async (cell: StandardTrackerCell, player: StandardTrackerPlayer, index: number, isOpponent = false) => {
     const tracker = trackerRef.current;
-    if (!auth.user || !event || !tracker || tracker.busy) return;
+    if (!auth.user || !event || !tracker || tracker.busy || (STANDARD_LIVE_PLAYS_ENABLED && (preview || tracker.preview || tracker.config !== config))) return;
     const timestamp = Date.now();
     const side: VisitSide = isOpponent ? 'Opponent' : 'Team';
     const visit = tracker.visitReady ? {
@@ -671,7 +720,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
 
   const undoLast = async () => {
     const tracker = trackerRef.current;
-    if (!auth.user || !tracker || tracker.busy) return;
+    if (!auth.user || !tracker || tracker.busy || (STANDARD_LIVE_PLAYS_ENABLED && (preview || tracker.preview || tracker.config !== config))) return;
     if (STANDARD_BASEBALL_LIVE_ENABLED) liveReader.current?.retire();
     tracker.busy = true;
     setUndoing(true);
@@ -729,30 +778,41 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
 
   return (
     <div className="space-y-3">
-      <Link to={backTarget} className="ghost-button min-h-9 px-3 text-xs">
+      <Link to={backTarget} className={showing ? "ghost-button !min-h-11 px-3 text-xs" : "ghost-button min-h-9 px-3 text-xs"}>
         <ChevronLeft className="h-4 w-4" aria-hidden="true" />
         Game hub
       </Link>
 
-      <Link to={`${backTarget}&panel=wrapup`} className="secondary-button min-h-10 w-full justify-center px-4 text-sm" data-testid="standard-tracker-summary-launch">
+      {!showing ? <Link to={`${backTarget}&panel=wrapup`} className="secondary-button min-h-10 w-full justify-center px-4 text-sm" data-testid="standard-tracker-summary-launch">
         Review game summary
-      </Link>
+      </Link> : null}
 
       <section className="app-card p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs font-black uppercase tracking-[0.04em] text-primary-700">Standard tracker</div>
-            <h1 className="mt-1 text-xl font-black text-gray-950">{event?.opponent ? `vs. ${event.opponent}` : 'Game tracker'}</h1>
+            <h1 ref={heading} tabIndex={STANDARD_LIVE_PLAYS_ENABLED ? -1 : undefined} className="mt-1 text-xl font-black text-gray-950">{event?.opponent ? `vs. ${event.opponent}` : 'Game tracker'}</h1>
             <div className="mt-1 text-sm font-semibold text-gray-500">{event?.teamName || decodedTeamId}</div>
           </div>
-          <div className="rounded-2xl bg-gray-950 px-4 py-2 text-right text-white shadow-sm">
+          {!preview ? <div className="rounded-2xl bg-gray-950 px-4 py-2 text-right text-white shadow-sm">
             <div className="text-[11px] font-black uppercase tracking-[0.04em] text-gray-300">Score</div>
             <div className="text-3xl font-black tabular-nums">{score.homeScore}-{score.awayScore}</div>
-          </div>
+          </div> : !showing ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold">{returnedFromLive ? 'Stats snapshot' : 'Score'}</span>
+              <button ref={launcher} type="button" className="secondary-button !min-h-11 px-3 focus-visible:outline"
+                onClick={openLive} disabled={Boolean(savingCellId) || undoing}>Live plays</button>
+            </div>
+          ) : null}
         </div>
       </section>
 
-      {status ? <TrackerStatusPanel tone={status.tone} message={status.message} /> : null}
+      {showing ? <LivePlaysPanel view={liveView} lost={live.lost}
+        unavailable={!!live.state && live.state.kind !== 'loading' && !liveView}
+        reload={live.reload} back={() => { returnFocus.current = true; setReturnedFromLive(true); live.back(); }} /> : null}
+      {preview && !showing ? <p role="status">Stats are read-only. Return to Game hub.</p> : null}
+
+      {!showing && status ? <TrackerStatusPanel tone={status.tone} message={status.message} /> : null}
 
       {!status && accessDenied ? (
         <TrackerStatusPanel tone="error" message="Tracker access is limited to staff scorekeepers for scheduled games." />
@@ -764,6 +824,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
 
       {!accessDenied && config ? (
         <>
+          <div hidden={showing} inert={showing} className="space-y-3">
           <VoiceNoteDraftPanel key={`${auth.user?.uid || 'anonymous'}:${decodedTeamId}:${decodedEventId}`} teamId={decodedTeamId} gameId={decodedEventId} userId={auth.user?.uid || ''} />
           <section className="app-card p-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -779,7 +840,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                 type="button"
                 className="secondary-button min-h-10 px-4 text-sm"
                 onClick={() => void undoLast()}
-                disabled={undoing || Boolean(savingCellId) || !eventLog.length}
+                disabled={preview || undoing || Boolean(savingCellId) || !eventLog.length}
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
                 {undoing ? 'Undoing' : 'Undo last'}
@@ -847,7 +908,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                           type="button"
                           className="min-h-16 rounded-xl border border-gray-200 bg-gray-50 px-2 py-2 text-center transition hover:border-primary-300 hover:bg-primary-50 disabled:opacity-60"
                           onClick={() => void recordCell(cell, row.player, index)}
-                          disabled={Boolean(savingCellId) || undoing}
+                          disabled={Boolean(savingCellId) || undoing || preview}
                           aria-label={`${getPlayerLabel(row.player)} ${cell.column.label} add one`}
                         >
                           <span className="block break-words text-[11px] font-black uppercase tracking-[0.04em] text-gray-500">{cell.column.label}</span>
@@ -899,7 +960,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                           type="button"
                           className="min-h-16 rounded-xl border border-rose-100 bg-rose-50 px-2 py-2 text-center transition hover:border-rose-300 hover:bg-rose-100 disabled:opacity-60"
                           onClick={() => void recordCell(cell, row.player, index, true)}
-                          disabled={Boolean(savingCellId) || undoing}
+                          disabled={Boolean(savingCellId) || undoing || preview}
                           aria-label={`Opponent ${getPlayerLabel(row.player)} ${cell.column.label} add one`}
                         >
                           <span className="block break-words text-[11px] font-black uppercase tracking-[0.04em] text-rose-700">{cell.column.label}</span>
@@ -916,6 +977,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
               ))}
             </section>
           ) : null}
+          </div>
         </>
       ) : null}
     </div>
