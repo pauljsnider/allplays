@@ -70,7 +70,19 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
     check(m.complete === true && [teamId, gameId, instanceId, generation].every(id) &&
         teamId === policy.teamId && gameId === policy.gameId && policy.status !== 'unavailable' &&
         same(m.configVersion, policy.configVersion ?? null) && same(rows[0].version, policy.gameVersion) &&
-        resetEpoch === getLiveStatsEpoch(game) && (!Object.hasOwn(game, 'instanceId') || game.instanceId === instanceId));
+        resetEpoch === getLiveStatsEpoch(game));
+    for (const key of ['standardInstanceId', 'instanceId']) {
+        if (Object.hasOwn(game, key)) check(game[key] === instanceId);
+    }
+    if (Object.hasOwn(game, 'finishManifest')) check(same(game.finishManifest, finish));
+    if (finish) {
+        check(record(finish) && finish.committed === true && id(finish.id));
+        if (Object.hasOwn(finish, 'instanceId')) check(finish.instanceId === instanceId);
+        for (const [key, field] of [['resetId', 'liveResetEventId'], ['resetAt', 'liveResetAt']]) {
+            // Even if the ID matches, explicit reset time evidence must agree.
+            if (Object.hasOwn(finish, key)) check(same(finish[key], game[field] ?? null));
+        }
+    }
     check(policy.status === 'configured' ? record(config?.raw) && same(config.version, policy.configVersion) : !config);
     const trackerConfig = config?.raw;
     const label = v => typeof v === 'string' && v.trim().length > 0;
@@ -130,8 +142,7 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
         return true;
     });
     if (m.roster != null) check(Array.isArray(m.roster) && m.roster.every(id));
-    if (game.finishManifest != null) check(same(game.finishManifest, finish));
-    if (finish) check(finish.committed === true && id(finish.id) && finish.count === tagged);
+    if (finish) check(finish.count === tagged);
     for (const { raw, version, kind, rowId } of current) {
         const s = proof.get(version.path), bindings = new Map();
         const context = { ...scope, policy, kind, rowId, version, membership: 'current', bindings,
@@ -288,9 +299,13 @@ async function verifyReplayReadback({ original, staged, views, game, teamId, gam
         if (expected) check(after.sourceKind === sourceKind && after.actionRev === expected.actionRev &&
             same(after.events.map(row => row.id), expected.ids));
         else check(!after.events.length);
+        // Keep recorded timing independent of present-day score selection.
+        const recordedOffset = e => e.videoTimestampCaptureActive === true &&
+            Number.isFinite(e.streamRelativeTimestampMs) && e.streamRelativeTimestampMs >= 0
+            ? e.streamRelativeTimestampMs : null;
         const semantics = ({ sourceKind, truncated, events, scores }) => [sourceKind, truncated,
             events.map(e => [e.id, e.type, e.createdAtMs, e.serverCreatedAtMs, e.gameClockMs, e.period,
-                e.homeScore, e.awayScore, e.manualScoreSide]),
+                e.homeScore, e.awayScore, e.manualScoreSide, recordedOffset(e)]),
             scores.map(e => e.id)];
         if (!same(semantics(before), semantics(after))) return false;
         if (game.replayAlignment?.sourceKind === sourceKind &&
@@ -338,7 +353,8 @@ function data(d, fields) {
 }
 const mutable = [...recaps, 'opponentStats'];
 const gameFields = [...mutable, 'summaryUpdatedAt', 'summaryUpdatedBy', 'notes', 'createdAt', 'createdBy', 'completedAt', 'completedBy', 'updatedAt', 'updatedBy',
-    'homeScore', 'awayScore', 'liveResetAt', 'liveResetEventId', 'replayAlignment', 'replayVideo'];
+    'homeScore', 'awayScore', 'liveResetAt', 'liveResetEventId', 'replayAlignment', 'replayVideo',
+    'standardInstanceId', 'instanceId', 'finishManifest'];
 const select = raw => Object.fromEntries(gameFields.filter(k => Object.hasOwn(raw, k)).map(k => [k, raw[k]]));
 const counts = () => ({ scanned: 0, events: 0, liveEvents: 0, aggregatedStats: 0,
     privatePlayerStats: 0, teamStats: 0, trackerStaff: 0, opponentMaps: 0, recaps: 0,

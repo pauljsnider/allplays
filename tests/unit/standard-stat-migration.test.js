@@ -394,6 +394,108 @@ it('T6: blocks dropping a historical clock used for Finish pairing', async () =>
 // Run only inside a disposable, initially empty demo emulator. No database wipe.
 describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', () => {
     it.each([
+        ['matching settings', 'KILLS', true, true],
+        ['changed settings', 'PTS', true, false],
+        ['missing settings', null, true, false],
+        ['no recorded capture', 'PTS', false, true]
+    ])('T6: compares recorded offsets on both replay sources with %s', async (_, scoringColumn, recorded, verifies) => {
+        const db = new Firestore({ projectId });
+        const gameRef = db.doc(root), configRef = db.doc(f.configPath);
+        const game = { ...f.game, status: 'completed', hasRecordedReplay: true, youtubeVideoId: '0123456789a',
+            liveStreamStartedAtMs: 10000, statTrackerConfigId: scoringColumn ? 'cfg' : null };
+        const config = scoringColumn ? { columns: ['KILLS', 'PTS'], scoringColumn } : null;
+        const offsets = [...Array.from({ length: 12 }, (_, i) => i), ...Array.from({ length: 11 }, (_, i) => 100 + i)];
+        const log = offsets.flatMap(offset => [false, true].map(isOpponent => ({
+            text: 'stat', clock: '0:05', period: 'Q1', ts: 10000 + offset,
+            undoData: { type: 'stat', playerId: 'p1', statKey: 'kills', value: 1, isOpponent, gameClockMs: 5000,
+                ...buildVideoTimestampMetadata({ game, nowMs: 10000 + offset, isScoringEvent: recorded }) }
+        })));
+        const final = buildFinishCompletionPlan({ log, requestedHome: 3, requestedAway: 1, currentUserUid: 'fixture' });
+        const read = async (base, live, plays) => {
+            const liveEvents = (await base.collection(live).orderBy('createdAt').get()).docs
+                .map(doc => ({ ...normalizeOverlayEvent(doc.data()), id: doc.id }));
+            const finalized = (await base.collection(plays).orderBy('timestamp', 'desc').get()).docs
+                .map(doc => ({ ...doc.data(), id: doc.id }));
+            return Promise.all(['live', 'finalized'].map(async sourceKind => {
+                const source = await loadReplayActionSource({ ...f.scope, config,
+                    game: { ...game, replayAlignment: { sourceKind } }, liveEvents: sourceKind === 'live' ? liveEvents : [],
+                    database: { getGameEvents: async () => finalized } });
+                expect(source.sourceKind).toBe(sourceKind);
+                expect(source.events).toHaveLength(log.length);
+                return source.events.map(e => [e.id, e.isOpponent, e.videoTimestampCaptureActive === true,
+                    e.videoTimestampCaptureActive === true ? e.streamRelativeTimestampMs : null]);
+            }));
+        };
+        try {
+            if (config) await configRef.create(config);
+            await gameRef.create(game);
+            const batch = db.batch();
+            for (const [i, entry] of log.entries()) batch.create(gameRef.collection('liveEvents').doc('e' + i),
+                { ...entry.undoData, createdAt: entry.ts, period: entry.period });
+            for (const [i, { data }] of final.eventWrites.entries()) batch.create(
+                gameRef.collection('events').doc(buildFinishEventDocumentId(i)), data);
+            await batch.commit();
+            const rows = [row('game', 'g1', game, version(await gameRef.get()))];
+            for (const kind of ['liveEvents', 'events']) {
+                for (const doc of (await gameRef.collection(kind).get()).docs) rows.push(row(kind, doc.id, doc.data(), version(doc)));
+            }
+            await gameRef.collection('trackerPolicy').doc('d1-input').create(evidence(rows, config ? version(await configRef.get()) : null));
+            const original = await read(gameRef, 'liveEvents', 'events');
+            if (recorded) for (const source of original) {
+                for (const opponent of [false, true]) expect(source.filter(e => e[1] === opponent)
+                    .map(e => e[3]).sort((a, b) => a - b)).toEqual(offsets);
+            }
+            const result = await runStandardHistory({ db, ...options, mode: 'shadow' });
+            const staged = await read(gameRef.collection('trackerViews').doc('d1-' + runId), 'live', 'plays');
+            const checkpoint = await gameRef.collection('trackerPolicy').doc('d1-' + runId).get();
+            if (verifies) expect(staged).toEqual(original);
+            else expect(staged).not.toEqual(original);
+            expect(await read(gameRef, 'liveEvents', 'events')).toEqual(original);
+            expect(result).toMatchObject(verifies ? { code: 0, verified: 1 } : { code: 1, verified: 0, blocked: 1 });
+            expect(checkpoint.get('phase')).toBe(verifies ? 'verified' : 'copied');
+        } finally {
+            await db.recursiveDelete(gameRef);
+            if (config) await configRef.delete();
+            await db.terminate();
+        }
+    }, 30000);
+
+    it.each([
+        ['legacy game', {}, {}, true],
+        ['matching physical marker', { standardInstanceId: 'i1' }, { instanceId: 'i1', resetId: null, resetAt: null }, true],
+        ['matching reset evidence', { standardInstanceId: 'i1', liveResetEventId: 'reset', liveResetAt: 1000 },
+            { instanceId: 'i1', resetId: 'reset', resetAt: 1000 }, true],
+        ['different physical marker', { standardInstanceId: 'i2' }, {}, false],
+        ['null physical marker', { standardInstanceId: null }, {}, false],
+        ['disagreeing physical markers', { instanceId: 'i2', standardInstanceId: 'i1' }, {}, false],
+        ['different Finish instance', { standardInstanceId: 'i1' }, { instanceId: 'i2' }, false],
+        ['different Finish reset ID', { standardInstanceId: 'i1', liveResetEventId: 'reset', liveResetAt: 1000 },
+            { instanceId: 'i1', resetId: 'other', resetAt: 1000 }, false],
+        ['different Finish reset time', { standardInstanceId: 'i1', liveResetEventId: 'reset', liveResetAt: 1000 },
+            { instanceId: 'i1', resetId: 'reset', resetAt: 999 }, false]
+    ])('T2–4: validates historical scope for %s before staging', async (_, gameFields, finishFields, verifies) => {
+        const db = new Firestore({ projectId });
+        const gameRef = db.doc(root);
+        const finish = { id: 'finish', count: 0, committed: true, ...finishFields };
+        const game = { ...f.game, statTrackerConfigId: null, ...gameFields, finishManifest: finish };
+        try {
+            await gameRef.create(game);
+            const source = row('game', 'g1', game, version(await gameRef.get()));
+            const manifest = evidence([source], null, { finish, resetEpoch: game.liveResetEventId ? 'id:reset' : '' });
+            await gameRef.collection('trackerPolicy').doc('d1-input').create(manifest);
+            const result = await runStandardHistory({ db, ...options, mode: 'shadow' });
+            const checkpoint = await gameRef.collection('trackerPolicy').doc('d1-' + runId).get();
+            expect(result).toMatchObject(verifies ? { code: 0, verified: 1 } : { code: 1, verified: 0, copied: 0, blocked: 1 });
+            expect(checkpoint.exists).toBe(verifies);
+            expect((await checkpoint.ref.collection('archives').get()).size).toBe(verifies ? 1 : 0);
+            expect((await gameRef.get()).data()).toEqual(game);
+        } finally {
+            await db.recursiveDelete(gameRef);
+            await db.terminate();
+        }
+    }, 30000);
+
+    it.each([
         ['preserves matching copies', 'fouls', '0:05', 345000000, ['score', 'tap'], true],
         ['preserves distinct clocks', 'foul', '0:06', 345000000, ['score', 'tap', 'finish-log-000001'], true],
         ['blocks changed combined history', 'foul', '0:05', 345000000, ['score', 'tap', 'finish-log-000001'], false],
