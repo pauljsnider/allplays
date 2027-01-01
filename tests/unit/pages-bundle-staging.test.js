@@ -86,6 +86,13 @@ function makePagesSecurityFirebaseConfig() {
                     ]
                 },
                 {
+                    source: '/js/analytics-frame.html',
+                    headers: [{
+                        key: 'Content-Security-Policy',
+                        value: "default-src 'none'; frame-ancestors 'self'; upgrade-insecure-requests"
+                    }]
+                },
+                {
                     source: '/widget-scoreboard.html',
                     headers: [
                         {
@@ -705,6 +712,9 @@ describe('pages bundle staging', () => {
         const widgetRule = firebaseConfig.hosting.headers.find(
             (rule) => rule.source === '/widget-scoreboard.html'
         );
+        const frameRule = firebaseConfig.hosting.headers.find(
+            (rule) => rule.source === '/js/analytics-frame.html'
+        );
         const headerValue = (rule, key) => rule.headers.find((header) => header.key === key).value;
 
         expect(policies.defaultCsp).toBe(
@@ -712,6 +722,9 @@ describe('pages bundle staging', () => {
         );
         expect(policies.widgetScoreboardCsp).toBe(
             toPagesMetaCsp(headerValue(widgetRule, 'Content-Security-Policy'))
+        );
+        expect(policies.analyticsFrameCsp).toBe(
+            toPagesMetaCsp(headerValue(frameRule, 'Content-Security-Policy'))
         );
         expect(policies.referrerPolicy).toBe(headerValue(globalRule, 'Referrer-Policy'));
         expect(policies.defaultCsp).not.toMatch(/frame-ancestors/i);
