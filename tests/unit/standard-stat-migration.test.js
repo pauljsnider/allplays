@@ -128,10 +128,25 @@ it('T3–4: checks epochs, nested and lone aliases, private values, notes and pa
     expect(projectHistory(args)).toMatchObject({ skipped: 5, ambiguous: 0, views: new Map() });
 });
 
+it('T6: requires identical approved inputs even when a reader ignores a changed field', async () => {
+    for (const [kind, canonical] of [
+        ['events', { timestamp: 100, text: 'clock start' }],
+        ['liveEvents', { createdAt: 100, description: 'clock start' }]
+    ]) {
+        const raw = { type: 'clock_start', ...canonical };
+        const args = await input([row(kind, 'e1', raw)]);
+        expect(projectHistory(args).ambiguous).toBe(0);
+        for (const change of [{ futureField: true }, { id: 'e1' }, { clock: '' }, { text: secret }]) {
+            args.rows[1].raw = { ...raw, ...change };
+            expect(projectHistory(args).ambiguous).toBe(1);
+        }
+    }
+});
+
 it('T6: distinguishes complete, capped, missing and verified empty lists', async () => {
     for (const n of [0, 199, 200, 201]) {
         const args = await input(Array.from({ length: n }, (_, i) =>
-            row('events', 'e' + i, { type: 'clock_start', timestamp: 500 - i })));
+            row('events', 'e' + i, { type: 'clock_start', text: 'clock start', timestamp: 500 - i })));
         const { views, ambiguous } = projectHistory(args);
         expect(ambiguous > 0).toBe(n >= 200);
         expect(views.has('replay/finalized')).toBe(n === 199);
@@ -185,13 +200,13 @@ it('T6: matches configured replay scoring and period labels across 400 rows', as
     ]) {
         for (const statKey of ['buckets', 'pts']) {
             const rows = Array.from({ length: 100 }, (_, offset) => row(kind, 'e' + offset, {
-                ...f.liveEvents[0], statKey, period: offset % 2 ? 'Q1' : 'First Half',
+                ...f.liveEvents[0], statKey, [kind === 'events' ? 'text' : 'description']: '2 ' + statKey, period: offset % 2 ? 'Q1' : 'First Half',
                 [timeField]: 100 + (kind === 'events' ? 99 - offset : offset),
                 videoTimestampCaptureActive: true, streamRelativeTimestampMs: offset
             }));
             const args = await input(rows, f.game, config);
             const { views, ambiguous } = projectHistory(args);
-            expect(ambiguous).toBe(0);
+            expect(ambiguous).toBe(statKey === 'buckets' ? 0 : rows.length);
             const periods = getSportPeriodLabels({ game: f.game, config });
             for (const { rowId, raw } of rows) {
                 const projected = views.get(collection + '/' + rowId);
@@ -238,15 +253,16 @@ it('T6: requires scoring parity for canonical, renamed and historical keys on bo
             }
             const final = buildFinishCompletionPlan({ log: list, requestedHome: 3, requestedAway: 1 });
             for (const [kind, collection, raws] of [
-                ['liveEvents', 'live', list.map((r, i) => ({ ...r.undoData, createdAt: 100 + i }))],
+                ['liveEvents', 'live', list.map((r, i) => ({ ...r.undoData, description: '2 ' + statKey, createdAt: 100 + i }))],
                 ['events', 'plays', final.eventWrites.map(w => w.data).reverse()]
             ]) {
                 const rows = raws.map((raw, i) => row(kind, 'e' + i, raw));
                 const { views, ambiguous } = projectHistory(await input(rows, f.game, config));
-                // Opponent-only aliases without captured timing change neither team selection nor offsets.
-                const blocked = !supported && (!isOpponent || list[0].undoData.videoTimestampCaptureActive === true);
-                expect(ambiguous > 0, JSON.stringify({ column, statKey, kind, isOpponent })).toBe(blocked);
-                if (blocked) continue;
+                // Real Finish payloads carry additional fields. Never certify a rewrite,
+                // even on the opponent side where team selection would be unchanged.
+                expect(ambiguous > 0, JSON.stringify({ column, statKey, kind, isOpponent }))
+                    .toBe(kind === 'events' || !supported || statKey === column.toLowerCase());
+                if (!supported && (!isOpponent || list[0].undoData.videoTimestampCaptureActive)) continue;
                 for (const { raw, rowId } of rows) {
                     const data = views.get(collection + '/' + rowId);
                     expect(data.isOpponent).toBe(isOpponent);
@@ -314,7 +330,7 @@ it('T6: compares approved live times with web reader times across arrival orders
                 createdAt: new WebTimestamp(raw.createdAt.seconds, raw.createdAt.nanoseconds) }));
             const staged = rows.map(({ rowId }) => times(views.get('live/' + rowId)));
             expect(staged.every((v, i) => v.every((x, j) => x === original[i][j]))).toBe(matches);
-            expect(ambiguous === 0, JSON.stringify({ clientA, clientB, precise, n })).toBe(matches);
+            expect(ambiguous).toBe(rows.length); // even a whole-ms Timestamp is not a number
         }
     }
 });
@@ -333,7 +349,7 @@ it('T6: requires reader-equivalent score snapshots in either game orientation', 
                     ['legacy', { awayScore: undefined }, undefined, false]
                 ]) {
                     for (let n = 0; n < 10; n++) {
-                        const raw = { type, createdAt: 2000, gameClockMs: 2000,
+                        const raw = { type, description: type.replaceAll('_', ' '), createdAt: 2000, gameClockMs: 2000,
                             homeScore: n, awayScore: n + 1, ...fields };
                         const args = await input([row('liveEvents', id, raw)], game);
                         args.manifest.sources[1].producer = producer;
@@ -344,7 +360,7 @@ it('T6: requires reader-equivalent score snapshots in either game orientation', 
                         };
                         expect(scores(views.get('live/' + id)).every((v, i) => v === scores(raw)[i]))
                             .toBe(!!(isHome && raw.awayScore !== undefined || matchesAway));
-                        expect(ambiguous === 0).toBe(!!(isHome && raw.awayScore !== undefined || matchesAway));
+                        expect(ambiguous === 0).toBe(fields.scoreOrientation === 'venue');
                     }
                 }
             }
@@ -380,7 +396,7 @@ it('T6: requires the combined player reader to pair approved live and Finish cop
             expect(await actions(live, finish.data)).toEqual(['tap']);
             expect(await actions(views.get('live/tap'), views.get('plays/' + finalId)))
                 .toEqual(matches ? ['tap'] : ['tap', finalId]);
-            expect(ambiguous === 0).toBe(matches);
+            expect(ambiguous).toBe(2); // pairing alone cannot establish identity
         }
     }
 });
@@ -389,7 +405,7 @@ it('T6: blocks dropping a historical clock used for Finish pairing', async () =>
     const raw = { type: 'clock_pause', timestamp: 1000, clock: '02:05', period: 'Q1' };
     expect(projectHistory(await input([row('events', 'legacy', raw)])).ambiguous).toBe(1);
     expect(projectHistory(await input([row('events', 'legacy', {
-        ...raw, gameTime: '02:05'
+        type: 'clock_pause', text: 'clock pause', timestamp: 1000, period: 'Q1', gameTime: '02:05'
     })])).ambiguous).toBe(0);
 });
 
@@ -587,7 +603,11 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             undoData: { type: 'stat', playerId: 'p1', statKey: 'kills', value: 1, isOpponent, gameClockMs: 5000,
                 ...buildVideoTimestampMetadata({ game, nowMs: 10000 + offset, isScoringEvent: recorded }) }
         })));
-        const final = buildFinishCompletionPlan({ log, requestedHome: 3, requestedAway: 1, currentUserUid: 'fixture' });
+        const event = ({ undoData, period, ts }, live) => {
+            const { videoTimestampUnavailableReason, ...stat } = undoData;
+            return { ...stat, period, ...(live ? { description: '1 kills', createdAt: ts } :
+                { text: '1 kills', timestamp: ts }) };
+        };
         const read = async (base, live, plays) => {
             const liveEvents = (await base.collection(live).orderBy('createdAt').get()).docs
                 .map(doc => ({ ...normalizeOverlayEvent(doc.data()), id: doc.id }));
@@ -608,8 +628,8 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             await fixture.create(gameRef, game);
             await fixture.createBatch([
                 ...log.map((entry, i) => [gameRef.collection('liveEvents').doc('e' + i),
-                    { ...entry.undoData, createdAt: entry.ts, period: entry.period }]),
-                ...final.eventWrites.map(({ data }, i) => [gameRef.collection('events').doc(buildFinishEventDocumentId(i)), data])
+                    event(entry, true)]),
+                ...log.map((entry, i) => [gameRef.collection('events').doc(buildFinishEventDocumentId(i)), event(entry, false)])
             ]);
             const rows = [row('game', 'g1', game, version(await gameRef.get()))];
             for (const kind of ['liveEvents', 'events']) {
@@ -622,13 +642,12 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                     .map(e => e[3]).sort((a, b) => a - b)).toEqual(offsets);
             }
             const result = await fixture.shadow();
-            const staged = await read(dest, 'live', 'plays');
             const checkpoint = await checkpointRef.get();
-            if (verifies) expect(staged).toEqual(original);
-            else expect(staged).not.toEqual(original);
+            if (verifies) expect(await read(dest, 'live', 'plays')).toEqual(original);
+            else for (const kind of ['live', 'plays']) expect((await dest.collection(kind).get()).empty).toBe(true);
             expect(await read(gameRef, 'liveEvents', 'events')).toEqual(original);
             expect(result).toMatchObject(verifies ? { code: 0, verified: 1 } : { code: 1, verified: 0, blocked: 1 });
-            expect(checkpoint.get('phase')).toBe(verifies ? 'verified' : 'copied');
+            expect(checkpoint.get('phase')).toBe(verifies ? 'verified' : undefined);
         } finally {
             await fixture.close();
         }
@@ -670,11 +689,13 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
 
     it.each([
         ['preserves matching copies', 'fouls', '0:05', 345000000, ['score', 'tap'], true],
-        ['preserves distinct clocks', 'foul', '0:06', 345000000, ['score', 'tap', 'finish-log-000001'], true],
+        ['preserves distinct clocks', 'fouls', '0:06', 345000000, ['score', 'tap', 'finish-log-000001'], true],
+        ['blocks alias despite distinct clocks', 'foul', '0:06', 345000000, ['score', 'tap', 'finish-log-000001'], false],
+        ['blocks extra producer fields even with identical playback', 'fouls', '0:05', 345000000, ['score', 'tap'], false, false, true],
         ['blocks changed combined history', 'foul', '0:05', 345000000, ['score', 'tap', 'finish-log-000001'], false],
         ['blocks changed finalized timing', 'fouls', '0:05', 345678000, ['score', 'tap'], false],
         ['preserves matching copies without configuration', 'fouls', '0:05', 345000000, ['score', 'tap'], true, true]
-    ])('T6: %s on ordered Firestore readback', async (_, key, clock, nanos, ids, verifies, unconfigured) => {
+    ])('T6: %s on ordered Firestore readback', async (_, key, clock, nanos, ids, verifies, unconfigured, producer) => {
         const fixture = historicalFixture();
         const { gameRef, configRef, checkpoint: checkpointRef, dest } = fixture;
         const game = { ...f.game, id: 'g1', status: 'completed', hasRecordedReplay: true,
@@ -682,10 +703,12 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
         const config = unconfigured ? undefined : { columns: ['PTS', 'Fouls'], scoringColumn: 'PTS' };
         const stat = (statKey, value) => ({ type: 'stat', playerId: 'p1', isOpponent: false, statKey, value });
         const finalId = buildFinishEventDocumentId(0);
-        const finish = buildFinishCompletionPlan({
-            log: [{ clock, period: 'Q1', ts: 1, text: 'synthetic', undoData: stat('fouls', 1) }],
-            requestedHome: 2, requestedAway: 0, currentUserUid: 'fixture'
-        }).eventWrites[0].data;
+        const finish = producer ? {
+            ...buildFinishCompletionPlan({ log: [{ clock, period: 'Q1', ts: 1, text: 'synthetic', undoData: stat('fouls', 1) }],
+                requestedHome: 2, requestedAway: 0, currentUserUid: 'fixture' }).eventWrites[0].data,
+            timestamp: new Timestamp(10, nanos)
+        } : { ...stat('fouls', 1), gameTime: clock, period: 'Q1', text: '1 fouls',
+            timestamp: nanos === 345000000 ? 10345 : new Timestamp(10, nanos) };
         const readRows = async (path, kind, field, dir) =>
             (await fixture.db.collection(path + '/' + kind).orderBy(field, dir).get()).docs.map(doc => {
                 const data = doc.data();
@@ -709,9 +732,9 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             await fixture.create(gameRef, game);
             const rows = [row('game', 'g1', game, version(await gameRef.get()))];
             for (const [kind, id, raw] of [
-                ['events', finalId, { ...finish, timestamp: new Timestamp(10, nanos) }],
-                ['liveEvents', 'score', { ...stat('pts', 2), period: 'Q1', gameClockMs: 1000, createdAt: 50 }],
-                ['liveEvents', 'tap', { ...stat(key, 1), period: 'Q1', gameClockMs: 5000, createdAt: 100 }]
+                ['events', finalId, finish],
+                ['liveEvents', 'score', { ...stat('pts', 2), description: '2 pts', period: 'Q1', gameClockMs: 1000, createdAt: 50 }],
+                ['liveEvents', 'tap', { ...stat(key, 1), description: '1 ' + key, period: 'Q1', gameClockMs: 5000, createdAt: 100 }]
             ]) {
                 const ref = gameRef.collection(kind).doc(id);
                 await fixture.create(ref, raw);
@@ -729,12 +752,12 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                 expect(staged).toEqual(original);
             } else {
                 expect(result).toMatchObject({ code: 1, verified: 0, ambiguous: 1 });
-                expect(checkpoint.get('phase')).toBe('copied');
-                expect(staged).toEqual({ ids: ['score', 'tap'], times: [10345] });
+                expect(checkpoint.exists).toBe(false);
+                expect(staged).toEqual({ ids: [], times: [] });
             }
             const archived = (await checkpoint.ref.collection('archives').get()).docs
                 .find(doc => doc.get('version.path') === root + '/events/' + finalId);
-            expect(archived.get('source.timestamp')).toEqual(new Timestamp(10, nanos));
+            expect(archived?.get('source.timestamp')).toEqual(verifies ? finish.timestamp : undefined);
             expect(await read(root, 'liveEvents', 'events')).toEqual(original);
         } finally {
             await fixture.close();
@@ -802,7 +825,9 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             expect(baseline[0]).toBe(true);
             expect(baseline.at(-1)).toBe('permission-denied');
             const precise = new Timestamp(10, 345678000);
-            await doc(event).create({ type: 'clock_start', text: secret, timestamp: Timestamp.fromMillis(10345),
+            await doc(event).create({ type: 'clock_start', text: 'clock start', timestamp: 10345 });
+            const note = root + '/events/note';
+            await doc(note).create({ type: 'note', text: secret, timestamp: Timestamp.fromMillis(10345),
                 createdBy: 'u1', undoData: { nested: [{ empty: [], blank: {}, key: null, timestamp: precise }] } });
             const initial = await doc(event).get();
             const refresh = async (extra = {}) => {
@@ -834,7 +859,7 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                 return cb(tx);
             }));
             expect(await run()).toMatchObject({ code: 0, scanned: 1, copied: 0, unconfigured: 1,
-                events: 1, prose: 1, undoData: 1, recaps: 2 });
+                events: 2, prose: 2, undoData: 1, recaps: 2 });
             expect(effects).toHaveLength(8);
             for (const op of effects) expect(op).not.toHaveBeenCalled();
             vi.spyOn(db, 'runTransaction').mockImplementation(transaction);
@@ -853,6 +878,9 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             const archives = (await db.collection(cp + '/archives').get()).docs;
             const archive = archives.find(d => d.data().version.path === event);
             expect(archive.data().source).toEqual(initial.data());
+            const protectedNote = archives.find(d => d.data().version.path === note);
+            expect((await raw(protectedNote.ref.path)).source.mapValue.fields).toEqual(await raw(note));
+            expect(await read(dest + '/plays/note')).toBeUndefined();
             expect((await raw(archive.ref.path)).source.mapValue.fields).toEqual(await raw(event));
             expect(await read(dest + '/plays/e1')).toEqual({ type: 'clock_start', text: 'clock start', timestamp: 10345 });
             // A read interruption cannot promote, prune or patch any of these records.
@@ -912,6 +940,7 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             expect((await run(cleanup)).code).toBe(1);
             expect((await read(root)).summary).toBe('edited');
             await doc(event).delete();
+            await doc(note).delete();
             await refresh();
             expect((await shadow()).code).toBe(0);
             expect(await read(dest + '/plays/e1')).toBeUndefined();
@@ -988,12 +1017,14 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                 [new Timestamp(secondAt, 101000), new Timestamp(secondAt, 102000), false],
                 [new Timestamp(secondAt, 100000), secondAt * 1000 + 1000, false],
                 [new Timestamp(secondAt, 0), secondAt * 1000 + 1000, false],
-                [new Timestamp(secondAt, 0), new Timestamp(secondAt, 1000000), true],
+                [new Timestamp(secondAt, 0), new Timestamp(secondAt, 1000000), false],
+                [secondAt * 1000, secondAt * 1000 + 1, true],
                 [secondAt * 1000, secondAt * 1000, true]
             ]) {
                 for (const [kind, field] of [['events', 'timestamp'], ['liveEvents', 'createdAt']]) {
-                    await doc(root + '/' + kind + '/z').set({ type: 'clock_start', [field]: z });
-                    await doc(root + '/' + kind + '/a').set({ type: 'clock_pause', [field]: a });
+                    const label = kind === 'events' ? 'text' : 'description';
+                    await doc(root + '/' + kind + '/z').set({ type: 'clock_start', [label]: 'clock start', [field]: z });
+                    await doc(root + '/' + kind + '/a').set({ type: 'clock_pause', [label]: 'clock pause', [field]: a });
                 }
                 const finalized = await db.collection(root + '/events').orderBy('timestamp', 'desc').get();
                 const marks = await buildVerifiedFinalizedReplayAlignment({ videoId, durationSec: 100,
@@ -1005,8 +1036,8 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                     proof: { ...scope, ...selectedRecording, sourceKind: 'finalized', complete: true, alignment: marks } } } });
                 const prior = await doc(cp).get();
                 expect(await shadow()).toMatchObject({ code: matches ? 0 : 1, verified: matches ? 1 : 0 });
-                if (z.nanoseconds) expect(version(await doc(cp).get())).toEqual(version(prior));
-                else expect((await read(cp)).phase).toBe(matches ? 'verified' : 'copied');
+                if (!matches) expect(version(await doc(cp).get())).toEqual(version(prior));
+                else expect((await read(cp)).phase).toBe('verified');
                 if (!matches) continue;
                 for (const [source, projected, field, direction, replayKind] of [
                     ['events', 'plays', 'timestamp', 'desc', 'finalized'],
@@ -1037,7 +1068,7 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
                 for (const [i, id] of ['a', 'b'].entries()) {
                     await doc(root + '/liveEvents/' + id).set({
                         type: i ? 'clock_start' : 'clock_pause', gameClockMs: 1000,
-                        createdAt: Timestamp.fromMillis(t + 3000 + i * 1000), clientCreatedAt: clientTimes[i]
+                        description: i ? 'clock start' : 'clock pause', createdAt: t + 3000 + i * 1000, clientCreatedAt: clientTimes[i]
                     });
                 }
                 await refresh();
@@ -1141,6 +1172,12 @@ describe.runIf(process.env.D1_EMULATOR === '1')('isolated historical staging', (
             await doc(root).update(discardProjection(await read(root), reset).fields);
             await doc(root + '/liveEvents/' + reset.resetId).create(discardMarker(reset));
             await teamStats.delete();
+            await refresh({ configVersion: version(await config.get()), resetEpoch: 'id:discard-1', opponentSource: 'removed' });
+            expect(await shadow()).toMatchObject({ code: 1, verified: 1, blocked: 1 });
+            expect(await read(dest + '/live/discard-1')).toBeUndefined();
+            // The real discard marker needs rewriting. Only the synthetic fixed point may verify.
+            await doc(root + '/liveEvents/' + reset.resetId).set({ type: 'reset', description: 'reset',
+                homeScore: 0, awayScore: 0, scoreOrientation: 'team-opponent', gameClockMs: 0, period: 'Q1', createdAt: 10345 });
             await refresh({ configVersion: version(await config.get()), resetEpoch: 'id:discard-1', opponentSource: 'removed' });
             expect(await shadow()).toMatchObject({ code: 0, verified: 2 });
             expect(await read(dest + '/live/discard-1')).toMatchObject({ type: 'reset', createdAt: 10345 });

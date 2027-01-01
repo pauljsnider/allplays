@@ -6,11 +6,9 @@ import { hash } from 'node:crypto';
 import { isDeepStrictEqual as same } from 'node:util';
 import { getLiveStatsEpoch, liveStatsMatchEpoch } from '../js/live-aggregate-stats.js';
 import { resolveGameReplayPlaybackSource } from '../js/game-replay-video.js';
-import { createOverlayState, filterOverlayReplayStreams, formatOverlayClock, normalizeOverlayEvent, reconcileOverlayLiveEvents } from '../js/live-game-overlay-model.js';
-import { normalizeLiveEventScores } from '../js/live-event-score-orientation.js';
+import { createOverlayState, filterOverlayReplayStreams, reconcileOverlayLiveEvents } from '../js/live-game-overlay-model.js';
 import { buildReplaySessionState } from '../js/live-game-replay.js';
 import * as stateTools from '../js/live-game-state.js';
-import { playerActions } from '../js/player-replay.js';
 import { loadReplayActionSource } from '../js/replay-action-source.js';
 import { isTrackedReplayScore } from '../js/live-game-overlay-actions.js';
 import { getSportPeriodLabels } from '../js/live-sport-config.js';
@@ -62,17 +60,6 @@ function verifyResetScope(game, resetEpoch) {
         check(getLiveStatsEpoch({ liveResetAt }) !== '');
     }
     check(resetEpoch === getLiveStatsEpoch(game) && resetEpoch === getLiveStatsEpoch(webEventTimes(game)));
-}
-
-// Compare the source as read, not a second projection of the candidate.
-function replayFields(row, live, game) {
-    const event = live ? normalizeOverlayEvent(webEventTimes(row)) : row;
-    const clock = event.gameTime || event.clock ||
-        (Number.isFinite(event.gameClockMs) ? formatOverlayClock(event.gameClockMs) : '');
-    const scores = live ? normalizeLiveEventScores(game, event) : event;
-    return [event.period || '', String(clock).replace(/^0+(?=\d)/, ''), event.gameClockMs,
-        scores.homeScore, scores.awayScore, event.manualScoreSide,
-        ...(live ? [event.createdAtMs, event.serverCreatedAtMs] : [])];
 }
 
 // The adapter supplies complete physical rows in reader order. Its protected
@@ -220,16 +207,11 @@ export function projectHistory({ rows, manifest: m, policy, config }) {
             check(result.status !== 'incomplete');
             if (result.data) {
                 const candidate = result.data;
-                if (!same(replayFields({ id: rowId, ...raw }, live, game),
-                    replayFields({ id: rowId, ...candidate }, live, game)) ||
-                    teamScore(raw) !== teamScore(candidate)) issue();
-                if (raw.type === 'stat' && raw.videoTimestampCaptureActive === true &&
-                    Number.isFinite(raw.streamRelativeTimestampMs) && raw.streamRelativeTimestampMs >= 0 &&
-                    captureScore(raw) && (!captureScore(candidate) || candidate.videoTimestampCaptureActive !== true ||
-                        candidate.streamRelativeTimestampMs !== raw.streamRelativeTimestampMs)) issue();
+                // D1 can prove identity, not compatibility of rewritten events.
+                // Compare the entire physical input before attaching the doc ID.
+                if (!same(raw, candidate)) issue();
                 check((live ? candidate.createdAt : candidate.timestamp) !== undefined);
                 const collection = live ? 'live' : 'plays';
-                if (Object.hasOwn(raw, 'id') && raw.id !== rowId) issue();
                 views.set(collection + '/' + rowId, candidate);
                 approved[collection].push({ ...raw, id: rowId });
             } else {
@@ -285,56 +267,25 @@ function overlayTimeline(rows, game, teamId, gameId) {
     return [...state.events].reverse();
 }
 
-// Run the same readers over approved originals and actual staged reads. Raw
-// private prose is not an equality target; effects on action selection are.
-async function verifyReplayReadback({ original, staged, views, game, teamId, gameId, config, roster }) {
+// Both approved streams must be identical in reader order, including IDs.
+// With identical inputs, validate the replay index once against the actual reader.
+async function verifyReplayReadback({ original, staged, views, game, teamId, gameId, config }) {
+    if (!same(original, staged)) return false;
     game = { ...webEventTimes(game), id: gameId };
     const configs = config ? [{ ...config, id: game.statTrackerConfigId }] : [];
     const readerConfig = stateTools.resolveLiveStatConfig({ configs, game }) || game.statConfig;
-    const readers = [original, staged].map(rows => {
-        const live = rows.live.map(webEventTimes), plays = rows.plays.map(webEventTimes);
-        return {
-            plays,
-            liveEvents: overlayTimeline(live, game, teamId, gameId),
-            database: { getGameEvents: async () => plays, getLiveEvents: async () => live }
-        };
-    });
-    for (const kind of Object.keys(replayOrders)) {
-        check(same(staged[kind].map(row => row.id), original[kind].map(row => row.id)));
-        // Force both branches so the normal team-score fallback cannot hide a
-        // difference in either. Compare exact reader times, not projected times.
-        const sourceKind = kind === 'live' ? 'live' : 'finalized';
-        const [before, after] = await Promise.all(readers.map(({ liveEvents, database }) => loadReplayActionSource({
-            teamId, gameId, config: readerConfig, liveEvents: kind === 'live' ? liveEvents : [], database,
-            game: { ...game, replayAlignment: { sourceKind } }
-        })));
+    for (const sourceKind of ['live', 'finalized']) {
+        const result = await loadReplayActionSource({
+            teamId, gameId, config: readerConfig, game: { ...game, replayAlignment: { sourceKind } },
+            liveEvents: sourceKind === 'live' ? overlayTimeline(staged.live, game, teamId, gameId) : [],
+            database: { getGameEvents: async () => staged.plays }
+        });
         const expected = views.get('replay/' + sourceKind);
-        if (expected) check(after.sourceKind === sourceKind && after.actionRev === expected.actionRev &&
-            same(after.events.map(row => row.id), expected.ids));
-        else check(!after.events.length);
-        // Keep recorded timing independent of present-day score selection.
-        const recordedOffset = e => e.videoTimestampCaptureActive === true &&
-            Number.isFinite(e.streamRelativeTimestampMs) && e.streamRelativeTimestampMs >= 0
-            ? e.streamRelativeTimestampMs : null;
-        const semantics = ({ sourceKind, truncated, events, scores }) => [sourceKind, truncated,
-            events.map(e => [e.id, e.type, e.createdAtMs, e.serverCreatedAtMs, e.gameClockMs, e.period,
-                e.homeScore, e.awayScore, e.manualScoreSide, recordedOffset(e)]),
-            scores.map(e => e.id)];
-        if (!same(semantics(before), semantics(after))) return false;
+        if (expected) check(result.sourceKind === sourceKind && result.actionRev === expected.actionRev &&
+            same(result.events.map(row => row.id), expected.ids));
+        else check(!result.events.length);
         if (game.replayAlignment?.sourceKind === sourceKind &&
-            (before.actionRev !== game.replayAlignment.eventListRevision || before.actionRev !== after.actionRev)) return false;
-    }
-
-    // Run combined reconciliation, including its natural source selection
-    // and one-to-one matching of Finish copies, at each approved player.
-    const playerIds = new Set([...roster, ...original.live.map(e => e.playerId), ...original.plays.map(e => e.playerId)].filter(id));
-    for (const playerId of playerIds) {
-        const actions = async ({ plays, database }) => (await playerActions(
-            { teamId, game, configs, playerId, finalized: plays },
-            { database, authorize: async () => ({ hasVideo: false }) }
-        )).map(e => [e.id, e.highlightRole, e.period || '', String(e.gameTime).replace(/^0+(?=\d)/, '')]);
-        const [before, after] = await Promise.all(readers.map(actions));
-        if (!same(before, after)) return false;
+            result.actionRev !== game.replayAlignment.eventListRevision) return false;
     }
     return true;
 }
@@ -525,7 +476,7 @@ async function scan(tx, options, phase, previous) {
             staged[kind] = snapshot.docs.map(d => ({ ...data(d), id: d.id }));
         }
         if (!await verifyReplayReadback({ original: approved, staged, views, game: rows[0].raw,
-            teamId, gameId, config: config?.raw, roster: manifest.roster ?? [] })) {
+            teamId, gameId, config: config?.raw })) {
             result.ambiguous++;
             result.blocked++;
             continue;
