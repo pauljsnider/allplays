@@ -4,11 +4,11 @@ import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from '.
 import { persistLiveAggregateSnapshot, persistLiveEpochWrites, resetLiveTrackerData } from './live-aggregate-persistence.js?v=6';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433251';
+import { getTeam, getGameDayTeamContext, getTeams, getGame, getPlayers, getConfigs, updateGame, collection, getDocs, query, subscribeLiveChat, postLiveChatMessage, setGameLiveStatus } from './db.js?v=4433252';
 import { auth, db } from './firebase.js?v=4433200';
-import { getUrlParams, escapeHtml } from './utils.js?v=443426';
+import { getUrlParams, escapeHtml } from './utils.js?v=443427';
 import { createFinishSummaryDraft } from './track-finish-summary.js?v=1';
-import { checkAuth } from './auth.js?v=4433255';
+import { checkAuth } from './auth.js?v=4433256';
 import { writeBatch, doc, setDoc, addDoc, onSnapshot, serverTimestamp, runTransaction } from './firebase.js?v=4433200';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
@@ -21,7 +21,7 @@ import { resolveFinalScore } from './live-tracker-email.js?v=2';
 import { buildLiveResetEvent } from './live-tracker-reset.js?v=1';
 import { advanceLiveChatUnreadState } from './live-tracker-chat-unread.js?v=2';
 import { buildVideoTimestampMetadata, hasConfiguredLiveStream } from './live-stream-utils.js?v=3';
-import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=98';
+import { resolveLiveStatConfig, resolveLiveStatColumns } from './live-game-state.js?v=99';
 import { getDefaultLivePeriod, getSportPeriodLabels } from './live-sport-config.js?v=1';
 import { resolveSafeProfilePhotoWriteUrl } from './safe-image-url.js?v=1';
 import { buildOpponentStatsSnapshotFromEntries } from './live-tracker-finish.js?v=16';
@@ -544,7 +544,9 @@ const els = {
   oppTeamName: q('#opp-team-name'),
   oppTeamPhoto: q('#opp-team-photo'),
   oppTeamClear: q('#opp-team-clear'),
-  oppTeamSaveStatus: q('#opp-team-save-status'),
+  oppTeamLabel: q('#opp-team-label'),
+  oppTeamPicker: q('#opp-team-picker'),
+  oppScheduleLink: q('#opp-schedule-link'),
   oppRosterSection: q('#opp-roster-section'),
   oppRosterList: q('#opp-roster-list'),
   oppRosterAddSelected: q('#opp-roster-add-selected'),
@@ -1074,48 +1076,15 @@ function renderOpponentTeamResults(matches) {
       const team = matches.find(t => t.id === btn.dataset.oppTeam);
       if (team) {
         await setLinkedOpponentTeam(team);
-        if (!arrivalBoot) els.oppTeamResults.classList.add('hidden');
+        els.oppTeamResults.classList.add('hidden');
       }
     });
   });
 }
 
-let opponentSelectionRevision = 0;
-let opponentSelectionSaving = false;
-
-async function confirmMarkedOpponentEdit(patch, linking) {
-  if (opponentSelectionSaving) return false;
-  const revision = opponentSelectionRevision;
-  const isCurrent = () => markedPlayable() && revision === opponentSelectionRevision;
-  opponentSelectionSaving = true;
-  els.oppTeamResults.classList.add('hidden');
-  els.oppTeamSearch.disabled = els.oppTeamClear.disabled = true;
-  els.oppTeamSaveStatus.textContent = 'Saving opponent change…';
-  try {
-    await updateGame(currentTeamId, currentGameId, patch, trackerGameWriteScope);
-    if (!isCurrent()) return false;
-    els.oppTeamSaveStatus.textContent = '';
-    return true;
-  } catch {
-    if (isCurrent()) {
-      els.oppTeamSaveStatus.textContent = linking
-        ? 'Could not link the opponent. Search and select a team to try again.'
-        : 'Could not clear the opponent. Select Clear to try again.';
-    }
-    return false;
-  } finally {
-    if (isCurrent()) {
-      opponentSelectionSaving = false;
-      els.oppTeamSearch.disabled = els.oppTeamClear.disabled = false;
-    }
-  }
-}
-
 async function setLinkedOpponentTeam(team) {
-  if (!markedPlayable()) return;
-  // Treat the transaction as the confirmation boundary on marked pages.
-  // Do not queue an explicit link edit for reconnect, including denials.
-  if (!arrivalBoot) opponentTeam = team || null;
+  if (arrivalBoot) return;
+  opponentTeam = team || null;
   if (!currentGame) return;
   const name = team?.name || currentGame.opponent;
   const patch = team ? {
@@ -1128,13 +1097,6 @@ async function setLinkedOpponentTeam(team) {
     opponentTeamName: null,
     opponentTeamPhoto: null
   };
-  if (arrivalBoot) {
-    if (!await confirmMarkedOpponentEdit(patch, !!team) || !markedPlayable()) return;
-    ++opponentSelectionRevision;
-    opponentTeam = team || null;
-    opponentRoster = [];
-    opponentRosterSelected = new Set();
-  }
   if (opponentTeam) {
     Object.assign(currentGame, { ...patch, opponent: name });
     updateSubtitle();
@@ -1148,20 +1110,15 @@ async function setLinkedOpponentTeam(team) {
       }
     }
     if (els.oppTeamLinked) els.oppTeamLinked.classList.remove('hidden');
-    if (arrivalBoot) renderOpponentRoster();
-    else await updateGame(currentTeamId, currentGameId, patch, trackerGameWriteScope);
+    await updateGame(currentTeamId, currentGameId, patch);
     await loadOpponentRoster(team.id);
   } else {
-    if (arrivalBoot) {
-      Object.assign(currentGame, patch);
-      clearLinkedOpponentTeam();
-    }
     if (els.oppTeamLinked) els.oppTeamLinked.classList.add('hidden');
     if (els.oppTeamPhoto) els.oppTeamPhoto.classList.add('hidden');
     opponentRoster = [];
     opponentRosterSelected = new Set();
     renderOpponentRoster();
-    if (!arrivalBoot) await updateGame(currentTeamId, currentGameId, patch, trackerGameWriteScope);
+    await updateGame(currentTeamId, currentGameId, patch);
   }
 }
 
@@ -1173,12 +1130,8 @@ function clearLinkedOpponentTeam() {
 }
 
 async function loadOpponentRoster(teamId) {
-  const revision = opponentSelectionRevision;
-  const isCurrent = () => markedPlayable() && (!arrivalBoot || revision === opponentSelectionRevision);
-  if (!isCurrent()) return;
   try {
     const oppPlayers = await getPlayers(teamId);
-    if (!isCurrent()) return;
     opponentRoster = oppPlayers.map(p => ({
       id: p.id,
       name: p.name || '',
@@ -1205,7 +1158,6 @@ async function loadOpponentRoster(teamId) {
     }
     renderOpponentRoster();
   } catch (e) {
-    if (!isCurrent()) return;
     console.warn('Failed to load opponent roster:', e);
     opponentRoster = [];
     opponentRosterSelected = new Set();
@@ -2432,6 +2384,10 @@ async function startStop() {
       const eventsSnap = await getDocs(collection(db, `teams/${currentTeamId}/games/${currentGameId}/events`));
       if (!markedPlayable()) return;
       if (eventsSnap.size > 0) {
+        if (arrivalBoot) {
+          alert('This game now has tracked activity. Reopen it from the schedule to continue.');
+          return;
+        }
         const confirmClear = confirm(`This game already has ${eventsSnap.size} tracked event(s). Starting fresh will clear them. Continue?`);
         if (!confirmClear) return;
 
@@ -2899,7 +2855,7 @@ function attachEvents() {
     renderLive();
   });
 
-  if (els.oppTeamSearch) {
+  if (!arrivalBoot && els.oppTeamSearch) {
     els.oppTeamSearch.addEventListener('input', async () => {
       const term = els.oppTeamSearch.value.trim();
       if (!term) {
@@ -2907,7 +2863,6 @@ function attachEvents() {
         return;
       }
       await ensureTeamsCache();
-      if (!markedPlayable() || (arrivalBoot && (opponentSelectionSaving || els.oppTeamSearch.value.trim() !== term))) return;
       const matches = allTeamsCache
         .filter(team => (team.name || '').toLowerCase().includes(term.toLowerCase()))
         .slice(0, 6);
@@ -2923,8 +2878,8 @@ function attachEvents() {
     });
   }
 
-  els.oppTeamClear?.addEventListener('click', async () => {
-    if (!arrivalBoot) clearLinkedOpponentTeam();
+  if (!arrivalBoot) els.oppTeamClear?.addEventListener('click', async () => {
+    clearLinkedOpponentTeam();
     await setLinkedOpponentTeam(null);
   });
 
@@ -3365,6 +3320,11 @@ export function commitMarkedArrival({ teamId, gameId, team, game, user, config, 
   state.opp = (opponentRoster.length ? opponentRoster : [1, 2, 3].map(i => ({
     id: `opp${i}`, name: '', number: '', photoUrl: ''
   }))).map(player => ({ ...player, playerId: opponentRoster.length ? player.id : null, stats: statDefaults(config.columns) }));
+  els.oppTeamLabel.textContent = 'Scheduled opponent';
+  els.oppTeamPicker.remove();
+  els.oppTeamClear.remove();
+  els.oppScheduleLink.href = 'edit-schedule.html#' + new URLSearchParams({ teamId });
+  els.oppScheduleLink.classList.remove('hidden');
   if (opponentTeam) {
     els.oppTeamName.textContent = opponentTeam.name;
     els.oppTeamLinked.classList.remove('hidden');

@@ -240,8 +240,8 @@
     <!-- Opponents -->
     <section id="panel-opponents" class="card mx-3 p-3 rounded-2xl shadow-lg space-y-2 hidden">
       <div id="opp-team-section" class="rounded-xl border border-slate/10 bg-sand/70 p-2 space-y-2">
-        <p class="text-[11px] uppercase tracking-[0.18em] text-slate/60 font-semibold">Link Opponent Team</p>
-        <div class="relative">
+        <p id="opp-team-label" class="text-[11px] uppercase tracking-[0.18em] text-slate/60 font-semibold">Link Opponent Team</p>
+        <div id="opp-team-picker" class="relative">
           <input id="opp-team-search" class="w-full px-3 py-2 rounded-lg border border-slate/10 text-sm" placeholder="Search teams by name">
           <div id="opp-team-results" class="hidden absolute z-10 mt-1 w-full bg-white border border-slate/10 rounded-lg shadow-lg max-h-48 overflow-auto text-xs"></div>
         </div>
@@ -252,8 +252,8 @@
           </div>
           <button id="opp-team-clear" class="text-slate-500 hover:text-slate-700 text-[11px]">Clear</button>
         </div>
+        <a id="opp-schedule-link" class="hidden text-xs text-slate-700 underline">Change opponent in Edit Schedule</a>
       </div>
-      <p id="opp-team-save-status" role="status" class="text-xs text-slate-700"></p>
       <div id="opp-roster-section" class="hidden rounded-xl border border-slate/10 bg-white p-2 space-y-2">
         <div class="flex items-center justify-between">
           <p class="text-[11px] uppercase tracking-[0.18em] text-slate/60 font-semibold">Opponent Roster</p>
@@ -444,10 +444,10 @@
 
   </div>
   <script type="module">
-    const loadTracker = () => import('./js/live-tracker.js?v=443379');
+    const loadTracker = () => import('./js/live-tracker.js?v=443380');
     const boot = window.trackerArrivalBoot;
     if (boot) {
-      import('./js/tracker-arrival.js?v=11').then(({ runTrackerArrival }) =>
+      import('./js/tracker-arrival.js?v=12').then(({ runTrackerArrival }) =>
         runTrackerArrival(boot, 'basketball', loadTracker)
       ).catch(() => { if (!boot.generation()) boot.fail(); });
     } else {

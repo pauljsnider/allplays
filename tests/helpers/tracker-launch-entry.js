@@ -63,7 +63,15 @@ export const getDocsFromServer = forward('getDocsFromServer');
 export const getCountFromServer = forward('getCountFromServer');
 export const getDocFromServer = forward('getDocFromServer');
 export const runTransaction = (db, update, options) => {
-    const run = () => sdk.runTransaction(db, update, options);
+    const run = () => sdk.runTransaction(db, tx => update({
+        get: async ref => {
+            const result = await tx.get(ref);
+            return window.trackerFixtureRead ? window.trackerFixtureRead('transactionGet', ref.path, result) : result;
+        },
+        update: (...args) => tx.update(...args),
+        set: (...args) => tx.set(...args),
+        delete: (...args) => tx.delete(...args)
+    }), options);
     return window.trackerFixtureTransaction ? window.trackerFixtureTransaction(run) : run();
 };`;
             } else if (path === '/js/firebase-images.js') {
