@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@capacitor/core', () => ({
     Capacitor: {
@@ -1220,11 +1220,11 @@ describe('React app team detail model', () => {
         expect(buildPublicTeamGamesIcsUrl('team-1_blue')).toBe('https://us-central1-game-flow-c6311.cloudfunctions.net/publicTeamGamesIcs?teamId=team-1_blue');
     });
 
-    it('projects team.html parent features into the native team model', () => {
-        // The completed game belongs to the viewer's current season; the
-        // later fixtures must stay upcoming regardless of the runner's date.
-        vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
-        onTestFinished(() => { vi.useRealTimers(); });
+    it('projects team.html parent features into the native team model', ({ onTestFinished }) => {
+        // Keep the completed game in the current season, ahead of the fallback to 2100.
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-06-01T12:00:00Z') });
+        onTestFinished(() => vi.useRealTimers());
+
         const model = buildTeamDetailModel({
             teamId: 'team-1',
             team: {
@@ -1285,7 +1285,7 @@ describe('React app team detail model', () => {
             expect.objectContaining({ id: 'player-3', active: false, name: 'Taylor Bench' })
         ]);
         expect(model.linkedPlayers.map((player) => player.id)).toEqual(['player-1']);
-        expect(model.record).toMatchObject({ wins: 1, losses: 0, ties: 0, gamesPlayed: 1 });
+        expect(model.record).toMatchObject({ label: '2026', wins: 1, losses: 0, ties: 0, gamesPlayed: 1 });
         expect(model.upcomingEvents.map((event) => event.id)).toEqual(['game-1', 'practice-1']);
         expect(model.upcomingEvents[0]).toMatchObject({ shareable: true, isPrivate: false, publicCalendar: false, liveStatus: '', statTrackerConfigLabel: 'No config assigned', statTrackerConfigExists: false });
         expect(model.standings.currentRow.record).toBe('1-0');
