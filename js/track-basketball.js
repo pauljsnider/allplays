@@ -1,18 +1,19 @@
 import { createFinishSummaryDraft } from './track-finish-summary.js?v=1';
 import { getTeamScorePair } from './season-record.js';
 // Mobile-first basketball tracker, now backed by Firebase like track.html.
-import { getGameDayTeamContext, getGame, getPlayers, getConfigs, updateGame, getMyRsvp, collection, getDocs, deleteDoc, query } from './db.js?v=4433254';
-import { db } from './firebase.js?v=4433200';
-import { getUrlParams, escapeHtml } from './utils.js?v=443429';
-import { checkAuth } from './auth.js?v=4433258';
+import { getGameDayTeamContext, getGame, getPlayers, getMyRsvp, collection } from './db.js?v=4433255';
+import { db, auth, onAuthStateChanged, getCountFromServer } from './firebase.js?v=4433200';
+import { getUrlParams, escapeHtml } from './utils.js?v=443430';
+import { checkAuth } from './auth.js?v=4433259';
 import { writeBatch, runTransaction, serverTimestamp, doc, setDoc, addDoc } from './firebase.js?v=4433200';
 import { getAI, getGenerativeModel, GoogleAIBackend } from './firebase-ai.js?v=1';
 import { getApp } from './vendor/firebase-app.js';
 import { canApplySubstitution, applySubstitution, canApplySubstitutionQueue, canApplyQueuedSubstitution, resolveFinalScoreForCompletion } from './live-tracker-integrity.js?v=5';
 import { resolveFinalScore, resolveSummaryRecipient } from './live-tracker-email.js?v=2';
 import { commitStandardTrackerFinishData, resetStandardTrackerData } from './track-finish.js?v=16';
-import { getLiveStatsEpoch, readLiveStatsForWrite, liveStatsMatchEpoch } from './live-aggregate-stats.js?v=2';
-import { getPrivatePlayerStatIds } from './stat-leaderboards.js?v=11';
+import { getLiveStatsEpoch } from './live-aggregate-stats.js?v=2';
+import { createClassicGuard, pendingClassicWrites } from './classic-player-stat-guard.js?v=5';
+import { getDocFromServer, getDocsFromServer } from './vendor/firebase-firestore.js';
 import { hasScorekeepingTeamAccess } from './team-access.js?v=44339';
 import { appendExcludePlayingTimeAiInstruction, filterPlayingTimeStatColumns, isPlayingTimeExcluded } from './playing-time-visibility.js?v=1';
 
@@ -42,7 +43,7 @@ function statDefaults(columns) {
 
 let subSequence = 0;
 
-let state = {
+const freshState = () => ({
   period: 'Q1',
   clock: 0,
   running: false,
@@ -62,7 +63,8 @@ let state = {
   queueMode: false,
   history: [],
   scoreLogIsComplete: true
-};
+});
+let state = freshState();
 
 const els = {
   scoreLine: q('#score-line'),
@@ -203,14 +205,15 @@ function renderLive() {
 function liveCard(id) {
   const p = roster.find(r => r.id === id);
   const s = state.stats[id];
+  const unknown = !visit.guard.ready && !visit.guard.uncertain;
   const cols = (currentConfig?.columns || []).map(c => c.toUpperCase());
   const row1Cols = cols.slice(0, 3);
   const row2Cols = cols.slice(3, 6);
-  const row1Pills = row1Cols.map(col => statPill(col, s[col.toLowerCase()] || 0)).join('');
-  const row2Pills = row2Cols.map(col => statPill(col, s[col.toLowerCase()] || 0)).join('');
+  const row1Pills = row1Cols.map(col => statPill(col, unknown ? '—' : s[col.toLowerCase()] || 0)).join('');
+  const row2Pills = row2Cols.map(col => statPill(col, unknown ? '—' : s[col.toLowerCase()] || 0)).join('');
 
   // Foul pill with warning colors
-  const fouls = s.fouls || 0;
+  const fouls = unknown ? '—' : s.fouls || 0;
   const foulBgClass = fouls >= 5 ? 'bg-red-600 text-white' : fouls >= 4 ? 'bg-amber-500 text-white' : 'bg-sand';
   const foulWarning = fouls >= 5 ? ' FOULED OUT!' : fouls >= 4 ? ' ⚠️' : '';
   const foulPill = `<div class="${foulBgClass} rounded-lg py-1">FLS <span class="font-display text-sm">${fouls}${foulWarning}</span></div>`;
@@ -252,7 +255,7 @@ function statPill(label, val) {
 }
 
 function statBtn(id, key, delta, label) {
-  return `<button class="stat-btn bg-slate text-white rounded-lg py-1" data-stat="${key}" data-delta="${delta}" data-player="${id}">${label}</button>`;
+  return `<button ${visit.guard.allowed(key) ? '' : 'disabled'} class="stat-btn bg-slate text-white rounded-lg py-1" data-stat="${key}" data-delta="${delta}" data-player="${id}">${label}</button>`;
 }
 
 function renderBench(forceShow = false) {
@@ -302,20 +305,24 @@ function renderOpponents() {
     `;
   }).join('') || '<div class="text-xs text-slate-500 text-center py-4">Add opponent players</div>';
 
+  const scope = visit;
   els.oppCards.querySelectorAll('[data-opp-edit]').forEach(inp => {
     inp.addEventListener('change', () => {
+      if (!owns(scope) || trackerBusy) return;
       const target = state.opp.find(o => o.id === inp.dataset.oppEdit);
       if (target) target.name = inp.value.trim() || target.name;
     });
   });
   els.oppCards.querySelectorAll('[data-opp-del]').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (!owns(scope) || trackerBusy) return;
       state.opp = state.opp.filter(o => o.id !== btn.dataset.oppDel);
       renderOpponents();
     });
   });
   els.oppCards.querySelectorAll('[data-opp-stat]').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (!owns(scope) || trackerBusy) return;
       const { opp, stat, delta } = btn.dataset;
       addOppStat(opp, stat, Number(delta));
     });
@@ -352,7 +359,7 @@ function createSubEntry(outId, inId) {
   };
 }
 
-function revertLogEntry(logEntry) {
+function revertLogEntry(logEntry, target = state, bench) {
   if (!logEntry?.undoData) {
     return true;
   }
@@ -361,17 +368,15 @@ function revertLogEntry(logEntry) {
 
   if (type === 'stat') {
     if (isOpponent) {
-      const opp = state.opp.find(o => o.id === playerId);
+      const opp = target.opp.find(o => o.id === playerId);
       if (opp && opp.stats && opp.stats[statKey] !== undefined) {
-        opp.stats[statKey] = safeDecrement(opp.stats[statKey], value);
-        if (isPointsColumn(statKey)) {
-          state.away = safeDecrement(state.away, value);
-        }
+        opp.stats[statKey] -= value;
       }
-    } else if (state.stats[playerId] && state.stats[playerId][statKey] !== undefined) {
-      state.stats[playerId][statKey] = safeDecrement(state.stats[playerId][statKey], value);
+      if (isPointsColumn(statKey)) target.away = safeDecrement(target.away, value);
+    } else if (target.stats[playerId] && target.stats[playerId][statKey] !== undefined) {
+      target.stats[playerId][statKey] -= value;
       if (isPointsColumn(statKey)) {
-        state.home = safeDecrement(state.home, value);
+        target.home = safeDecrement(target.home, value);
       }
     }
 
@@ -379,14 +384,14 @@ function revertLogEntry(logEntry) {
   }
 
   if (type === 'sub') {
-    const onCourtIndex = state.onCourt.indexOf(inId);
-    const benchPlayerIndex = state.bench.indexOf(outId);
-    if (onCourtIndex === -1 || benchPlayerIndex === -1 || state.onCourt.includes(outId)) {
+    const onCourtIndex = target.onCourt.indexOf(inId);
+    const benchPlayerIndex = target.bench.indexOf(outId);
+    if (onCourtIndex === -1 || benchPlayerIndex === -1 || target.onCourt.includes(outId)) {
       alert('This substitution can only be removed after newer lineup changes are undone.');
       return false;
     }
 
-    const nextOnCourt = [...state.onCourt];
+    const nextOnCourt = [...target.onCourt];
     nextOnCourt[onCourtIndex] = outId;
     const uniqueOnCourtCount = new Set(nextOnCourt).size;
     if (uniqueOnCourtCount !== nextOnCourt.length) {
@@ -394,15 +399,15 @@ function revertLogEntry(logEntry) {
       return false;
     }
 
-    const nextBench = state.bench.filter(id => id !== outId);
-    const normalizedBenchIndex = Number.isInteger(benchIndex)
-      ? Math.max(0, Math.min(benchIndex, nextBench.length))
-      : 0;
-    nextBench.splice(normalizedBenchIndex, 0, inId);
+    const nextBench = target.bench.filter(id => id !== outId);
+    // Return before the next remaining bench player, even after an independent swap.
+    const following = bench?.slice(bench.indexOf(inId) + 1);
+    const next = nextBench.findIndex(id => following?.includes(id));
+    nextBench.splice(bench ? (next < 0 ? nextBench.length : next) : benchIndex, 0, inId);
 
-    state.onCourt = nextOnCourt;
-    state.bench = nextBench;
-    state.subs = state.subs.filter(sub => sub.id !== subId);
+    target.onCourt = nextOnCourt;
+    target.bench = nextBench;
+    target.subs = target.subs.filter(sub => sub.id !== subId);
     return true;
   }
 
@@ -416,12 +421,20 @@ function removeLogEntry(index) {
   }
 
   const logEntry = state.log[index];
-  if (!revertLogEntry(logEntry)) {
-    return;
-  }
-
-  state.log.splice(index, 1);
-  renderAll();
+  const apply = () => {
+    const position = state.log.indexOf(logEntry);
+    const play = state.history.find(item => item.entries.includes(logEntry));
+    if (position === -1 || !revertLogEntry(logEntry, state, play?.bench)) return;
+    state.log.splice(position, 1);
+    if (play && logEntry.undoData) {
+      play.entries = play.entries.filter(entry => entry !== logEntry);
+      if (!play.entries.length) state.history.splice(state.history.indexOf(play), 1);
+    }
+    renderAll();
+  };
+  const data = logEntry.undoData;
+  if (data?.type === 'stat' && !data.isOpponent) return visit.guard.intent([data.statKey], apply);
+  return visit.guard.command(() => state.log.includes(logEntry) && { keys: [], apply });
 }
 
 function renderLog() {
@@ -438,55 +451,64 @@ function renderLog() {
     </div>
   `).join('') || '<div class="text-xs text-slate-500 text-center py-4">No events yet</div>';
 
+  const scope = visit;
   els.log.querySelectorAll('button[data-remove-log]').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (!owns(scope) || trackerBusy) return;
       const index = Number(btn.dataset.removeLog);
       removeLogEntry(index);
     });
   });
 }
 
-function saveHistory(action) {
-  // Deep clone current state for undo
-  const snapshot = {
-    action,
-    period: state.period,
-    clock: state.clock,
-    home: state.home,
-    away: state.away,
-    onCourt: [...state.onCourt],
-    bench: [...state.bench],
-    stats: JSON.parse(JSON.stringify(state.stats)),
-    log: [...state.log],
-    subs: [...state.subs],
-    opp: JSON.parse(JSON.stringify(state.opp)),
-    scoreLogIsComplete: state.scoreLogIsComplete
-  };
-  state.history.push(snapshot);
-  // Keep only last 50 actions
+function saveHistory(action, at = visit.guard.mark(), entry) {
+  // History owns only the entries of this action, never a copy of another play.
+  const play = { action, at, entries: entry ? [entry] : [], bench: entry ? null : [...state.bench] };
+  const index = state.history.findIndex(item => item.at > at);
+  state.history.splice(index < 0 ? state.history.length : index, 0, play);
   if (state.history.length > 50) state.history.shift();
+  return play;
 }
 
 function undo() {
   if (trackerBusy) return;
-  if (!state.history.length) {
-    addLog('Nothing to undo');
+  const input = logInput();
+  return visit.guard.command(() => prepareUndo(input));
+}
+
+function prepareUndo(input) {
+  const prev = state.history.findLast(item => item.at < input.at);
+  if (!prev) {
+    addLog('Nothing to undo', null, input);
     return;
   }
-  const prev = state.history.pop();
-  state.period = prev.period;
-  state.clock = prev.clock;
-  state.home = prev.home;
-  state.away = prev.away;
-  state.onCourt = prev.onCourt;
-  state.bench = prev.bench;
-  state.stats = prev.stats;
-  state.log = prev.log;
-  state.subs = Array.isArray(prev.subs) ? prev.subs : [];
-  state.opp = prev.opp;
-  state.scoreLogIsComplete = prev.scoreLogIsComplete !== false;
-  renderAll();
-  addLog(`Undid: ${prev.action}`);
+  const data = prev.entries[0]?.undoData;
+  const keys = data?.type === 'stat' && !data.isOpponent ? [data.statKey] : [];
+  return { keys, apply() {
+    const index = state.history.indexOf(prev);
+    if (index < 0) return;
+    if (prev.swap) {
+      if (prev.swap.some((id, i) => state.bench[i] !== id || state.onCourt[i] !== prev.bench[i])) {
+        alert('This substitution can only be removed after newer lineup changes are undone.');
+        return;
+      }
+      state.onCourt.splice(0, prev.swap.length, ...prev.swap);
+      state.bench = [...prev.bench.slice(0, prev.swap.length), ...state.bench.slice(prev.swap.length)];
+    } else if (prev.bench) {
+      // Validate a group in reverse on local arrays; no partial lineup rollback.
+      const lineup = { onCourt: state.onCourt, bench: state.bench, subs: state.subs };
+      for (const entry of [...prev.entries].reverse()) {
+        if (!revertLogEntry(entry, lineup, prev.bench)) return;
+      }
+      Object.assign(state, lineup);
+    } else {
+      revertLogEntry(prev.entries[0]);
+    }
+    state.history.splice(index, 1);
+    state.log = state.log.filter(entry => !prev.entries.includes(entry));
+    renderAll();
+    addLog(`Undid: ${prev.action}`, null, input);
+  } };
 }
 
 function renderAll() {
@@ -504,9 +526,16 @@ function safeDecrement(currentValue, delta) {
   return Math.max(0, base - change);
 }
 
-function addLog(text, undoData = null) {
-  state.log.unshift({ text, ts: Date.now(), period: state.period, clock: formatClock(state.clock), undoData });
+function logInput() {
+  return { at: visit.guard.mark(), ts: Date.now(), period: state.period, clock: formatClock(state.clock) };
+}
+
+function addLog(text, undoData = null, input = logInput()) {
+  const { at, ...timing } = input;
+  const entry = { text, ...timing, undoData };
+  visit.guard.insert(state.log, entry, at);
   renderLog();
+  return entry;
 }
 
 function renderFinish() {
@@ -711,7 +740,15 @@ function generateEmailRecap() {
 }
 
 async function saveAndComplete() {
-  if (trackerBusy || trackerNeedsReload || isFinishing || els.finishSave.disabled) return;
+  const scope = visit;
+  const active = () => owns(scope);
+  if (!active() || trackerBusy || trackerNeedsReload || isFinishing || els.finishSave.disabled) return;
+  const { teamId, gameId, uid } = scope;
+  const game = currentGame;
+  const draft = state;
+  const players = roster;
+  const config = currentConfig;
+  const assertActive = () => { if (!active()) throw new Error('Tracker visit ended.'); };
   setTrackerBusy(true);
   els.finishSave.disabled = true;
 
@@ -738,21 +775,22 @@ async function saveAndComplete() {
     const submittedSummary = finishSummaryDraft.submit();
     const sendEmail = els.finishSendEmail?.checked;
 
-    const latestGame = await getGame(currentTeamId, currentGameId);
-    if (isCancelledGame(latestGame || currentGame)) {
+    const latestGame = await getGame(teamId, gameId);
+    if (!active()) return;
+    if (isCancelledGame(latestGame || game)) {
       alert('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
-      window.location.href = `edit-schedule.html#teamId=${currentTeamId}`;
+      window.location.href = `edit-schedule.html#teamId=${teamId}`;
       return;
     }
 
     // 1. Build opponentStats in same shape as track.html
     const opponentStats = {};
-    state.opp.forEach(opp => {
+    draft.opp.forEach(opp => {
       opponentStats[opp.id] = {
         name: opp.name || '',
         number: opp.number || ''
       };
-      (currentConfig?.columns || []).forEach(col => {
+      (config?.columns || []).forEach(col => {
         const key = col.toLowerCase();
         opponentStats[opp.id][key] = opp.stats?.[key] || 0;
       });
@@ -763,25 +801,38 @@ async function saveAndComplete() {
     // 2. Persist events, aggregated stats, and the completed game update in chunks.
     await commitStandardTrackerFinishData({
       db,
-      runTransaction,
-      expectedEpoch: getLiveStatsEpoch(currentGame),
+      runTransaction: (database, callback) => {
+        assertActive();
+        return runTransaction(database, async tx => {
+          assertActive();
+          // Firestore can resume after a read or retry this callback.
+          const guarded = Object.fromEntries(['get', 'set', 'update', 'delete'].map(method => [
+            method, (...args) => { assertActive(); return tx[method](...args); }
+          ]));
+          const result = await callback(guarded);
+          assertActive();
+          return result;
+        });
+      },
+      expectedEpoch: getLiveStatsEpoch(game),
       doc,
       collection,
-      teamId: currentTeamId,
-      gameId: currentGameId,
-      currentUserUid: currentUser.uid,
+      teamId,
+      gameId,
+      currentUserUid: uid,
       serverTimestamp,
-      gameLog: state.log,
-      players: roster,
-      playerStatsByPlayerId: state.stats,
-      columns: currentConfig?.columns || [],
-      statTrackerConfig: currentConfig,
+      gameLog: draft.log,
+      players,
+      playerStatsByPlayerId: draft.stats,
+      columns: config?.columns || [],
+      statTrackerConfig: config,
       finalHome,
       finalAway,
       summary: submittedSummary.summary,
       opponentStats,
       includeTimeMs: true
     });
+    if (!active()) return;
     finishSummaryDraft.consume(submittedSummary);
     isFinishing = true;
 
@@ -795,16 +846,18 @@ async function saveAndComplete() {
       const mailto = `mailto:${recipientEmail}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
       window.location.href = mailto;
       setTimeout(() => {
-        window.location.href = `game.html#teamId=${currentTeamId}&gameId=${currentGameId}`;
+        if (!active()) return;
+        window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
       }, 500);
     } else {
-      window.location.href = `game.html#teamId=${currentTeamId}&gameId=${currentGameId}`;
+      window.location.href = `game.html#teamId=${teamId}&gameId=${gameId}`;
     }
   } catch (error) {
+    if (!active()) return;
     console.error('Error finishing game:', error);
     alert('Error finishing game: ' + error.message);
   } finally {
-    if (!isFinishing) {
+    if (active() && !isFinishing) {
       els.finishSave.disabled = false;
       setTrackerBusy(false);
     }
@@ -867,13 +920,15 @@ function setTrackerBusy(active) {
   els.subModal.inert = active;
 }
 
-function applyFreshStart() {
+function applyFreshStart(data) {
   finishSummaryDraft.reset();
   state.opp.forEach(opp => { opp.stats = statDefaults(currentConfig.columns); });
   state.stats = Object.fromEntries(roster.map(({ id }) => [id, statDefaults(currentConfig.columns)]));
   Object.assign(state, {
     clock: 0, home: 0, away: 0, log: [], subs: [], history: [], subQueue: [], scoreLogIsComplete: true
   });
+  installTotals(data);
+  els.finTab.disabled = els.finishSave.disabled = !visit.guard.canFinish;
   closeSubModal();
   setSubMode('quick');
   renderQueue();
@@ -886,25 +941,31 @@ function applyFreshStart() {
 }
 
 async function startStop() {
-  if (trackerBusy || trackerNeedsReload) return;
+  const scope = visit;
+  if (trackerBusy || !owns(scope)) return;
   if (state.running) {
     pauseTimer();
     return;
   }
+  if (trackerNeedsReload) return;
   setTrackerBusy(true);
   try {
     // If no local activity yet, check for existing tracked data and offer to clear
-    const hasLocalActivity = state.clock > 0 || state.home > 0 || state.away > 0 || state.log.length > 0;
-    if (!hasLocalActivity && currentTeamId && currentGameId) {
-      const eventsSnap = await getDocs(collection(db, `teams/${currentTeamId}/games/${currentGameId}/events`));
+    const hasLocalActivity = () => state.clock > 0 || state.home > 0 || state.away > 0 || state.log.length > 0;
+    if (!hasLocalActivity() && scope.guard.pending && !await scope.guard.settleForCleanup()) return;
+    if (!owns(scope) || trackerNeedsReload) return;
+    if (!hasLocalActivity() && currentTeamId && currentGameId) {
+      const eventsSnap = await scope.guard.events();
+      if (!owns(scope)) return;
       if (eventsSnap.size > 0) {
         const confirmClear = confirm(`This game already has ${eventsSnap.size} tracked event(s). Starting fresh will clear them. Continue?`);
         if (!confirmClear) return;
 
-        const resetPatch = await resetStandardTrackerData({ db, runTransaction, doc, collection, getDocs,
-          teamId: currentTeamId, gameId: currentGameId, expectedEpoch: getLiveStatsEpoch(currentGame) });
-        Object.assign(currentGame, resetPatch);
-        applyFreshStart();
+        if (!owns(scope)) return;
+        const data = await scope.guard.reset();
+        if (!owns(scope)) return;
+        Object.assign(currentGame, data.patch);
+        applyFreshStart(data);
       }
     }
 
@@ -913,12 +974,18 @@ async function startStop() {
     els.startStop.classList.remove('bg-emerald-600', 'border-emerald-700');
     els.startStop.classList.add('bg-red-600', 'border-red-700');
     state.lastTick = performance.now();
-    state.tick = setInterval(tick, 500);
+    state.tick = setInterval(() => { if (owns(scope)) tick(); }, 500);
   } catch (error) {
+    if (!owns(scope)) return;
+    scope.guard.fail(error);
+    if (scope.guard.uncertain) {
+      els.finTab.disabled = els.finishSave.disabled = true;
+      renderLive();
+    }
     trackerNeedsReload = true;
     alert('Error resetting game: ' + error.message + ' Reload before trying again.');
   } finally {
-    setTrackerBusy(false);
+    if (owns(scope)) setTrackerBusy(false);
   }
 }
 
@@ -964,18 +1031,20 @@ function addStat(id, key, delta) {
     alert('Please start the game timer before recording stats.');
     return;
   }
-  saveHistory(`#${getNum(id)} ${key.toUpperCase()} +${delta}`);
-  state.stats[id][key] += delta;
-  if (isPointsColumn(key)) state.home += delta;
-  addLog(`#${getNum(id)} ${key.toUpperCase()} +${delta}`, {
-    type: 'stat',
-    playerId: id,
-    statKey: key,
-    value: delta,
-    isOpponent: false
+  // Lineup eligibility belongs to the tap, not to when the freshness read finishes.
+  if (!state.onCourt.includes(id)) return;
+  const input = logInput();
+  return visit.guard.intent([key], () => {
+    const text = `#${getNum(id)} ${key.toUpperCase()} +${delta}`;
+    const entry = addLog(text, {
+      type: 'stat', playerId: id, statKey: key, value: delta, isOpponent: false
+    }, input);
+    saveHistory(text, input.at, entry);
+    state.stats[id][key] += delta;
+    if (isPointsColumn(key)) state.home += delta;
+    renderHeader();
+    renderLive();
   });
-  renderHeader();
-  renderLive();
 }
 
 function addOppStat(id, key, delta) {
@@ -986,16 +1055,17 @@ function addOppStat(id, key, delta) {
     alert('Please start the game timer before recording stats.');
     return;
   }
-  saveHistory(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`);
+  const input = logInput();
   opp.stats[key] += delta;
   if (isPointsColumn(key)) state.away += delta;
-  addLog(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, {
+  const entry = addLog(`Opp ${opp.name} ${key.toUpperCase()} +${delta}`, {
     type: 'stat',
     playerId: id,
     statKey: key,
     value: delta,
     isOpponent: true
-  });
+  }, input);
+  saveHistory(entry.text, input.at, entry);
   renderHeader();
   renderOpponents();
 }
@@ -1005,10 +1075,20 @@ function getNum(id) {
 }
 
 function attachEvents() {
+  // Static handlers survive remount. Reject programmatic events as well as inert UI input.
+  for (const root of [q('main'), els.subModal]) for (const type of ['click', 'change']) {
+    root.addEventListener(type, event => {
+      if (!owns(visit) || !visit.ready || trackerBusy) event.stopImmediatePropagation();
+    }, true);
+  }
   els.preTab.addEventListener('click', () => setTab('lineup'));
   els.liveTab.addEventListener('click', () => setTab('live'));
   els.oppTab.addEventListener('click', () => setTab('opp'));
-  els.finTab.addEventListener('click', () => setTab('finish'));
+  els.finTab.addEventListener('click', async () => {
+    const scope = visit;
+    if (scope?.guard?.pending) await scope.guard.drain();
+    if (owns(scope) && scope.ready && !scope.guard.pending && scope.guard.canFinish) setTab('finish');
+  });
   els.startStop.addEventListener('click', startStop);
   els.undoMini.addEventListener('click', undo);
   els.lineupStarters.addEventListener('click', handleLineupClick);
@@ -1136,13 +1216,14 @@ function attachEvents() {
 
   els.fullLineSwap.addEventListener('click', () => {
     if (state.bench.length < state.onCourt.length || !state.onCourt.length) return;
-    saveHistory('Full line swap');
+    const play = saveHistory('Full line swap');
     const starters = [...state.onCourt];
     const newOn = state.bench.slice(0, starters.length);
     const remainder = state.bench.slice(starters.length);
     state.onCourt = newOn;
     state.bench = [...starters, ...remainder];
-    addLog('Full line swap');
+    play.swap = starters;
+    play.entries.push(addLog('Full line swap'));
     renderLineup();
     renderLive();
   });
@@ -1156,14 +1237,25 @@ function attachEvents() {
   });
   els.finishAI.addEventListener('click', generateAISummary);
   els.finishEmail.addEventListener('click', generateEmailRecap);
-  els.finishSave.addEventListener('click', saveAndComplete);
+  els.finishSave.addEventListener('click', () => {
+    if (visit?.guard?.canFinish && !visit.guard.pending) return saveAndComplete();
+  });
   els.closeAiSummary.addEventListener('click', () => els.aiSummaryOutput.classList.add('hidden'));
   els.closeEmail.addEventListener('click', () => els.emailOutput.classList.add('hidden'));
   els.copyEmail.addEventListener('click', copyEmailToClipboard);
   els.clearLog.addEventListener('click', () => {
-    state.log = [];
-    state.scoreLogIsComplete = false;
-    renderLog();
+    if (trackerBusy || !owns(visit)) return;
+    const guard = visit.guard;
+    const at = guard.mark();
+    guard.command(() => {
+      const entries = new Set(state.log.filter(item => guard.order(item) < at));
+      const keys = [...entries].flatMap(({ undoData: d }) => d?.type === 'stat' && !d.isOpponent ? [d.statKey] : []);
+      return { keys, apply() {
+        state.log = state.log.filter(item => !entries.has(item));
+        state.scoreLogIsComplete = false;
+        renderLog();
+      } };
+    });
   });
   updateSubsButton();
   if (els.autoFill) {
@@ -1196,18 +1288,19 @@ function setupNavigationWarning() {
       return;
     }
 
-    if (!hasUnsavedActivity()) return;
-
+    if (!hasUnsavedActivity()) return followRoute();
     const confirmLeave = confirm('Game in progress. Leaving now will lose unsaved changes. Leave this page?');
     if (!confirmLeave) {
       try {
-        history.pushState({ trackingPage: true }, '', window.location.href);
+        history.pushState({ trackingPage: true }, '', visit.url);
       } catch {
         // ignore
       }
       return;
     }
 
+    if (!owns(visit)) return followRoute();
+    // Only pagehide or a changed route proves we left this game.
     allowNavigation = true;
     history.back();
   });
@@ -1359,7 +1452,7 @@ function closeSubModal() {
   state.pendingIn = null;
 }
 
-function applySub(outId, inId) {
+function applySub(outId, inId, play = state.history.at(-1), batch = false) {
   const benchIndex = state.bench.indexOf(inId);
   const result = applySubstitution(state.onCourt, state.bench, outId, inId);
   if (!result.applied) return;
@@ -1367,15 +1460,18 @@ function applySub(outId, inId) {
   state.bench = result.bench;
   const subEntry = createSubEntry(outId, inId);
   state.subs.push(subEntry);
-  addLog(`Sub: #${getNum(outId)} ${playerName(outId)} → #${getNum(inId)} ${playerName(inId)}`, {
+  const entry = addLog(`Sub: #${getNum(outId)} ${playerName(outId)} → #${getNum(inId)} ${playerName(inId)}`, {
     type: 'sub',
     outId,
     inId,
     subId: subEntry.id,
     benchIndex
   });
-  renderLineup();
-  renderLive();
+  play?.entries.push(entry);
+  if (!batch) {
+    renderLineup();
+    renderLive();
+  }
 }
 
 function applyQueue(closeModal = true) {
@@ -1389,26 +1485,9 @@ function applyQueue(closeModal = true) {
     updateSubButton();
     return;
   }
-  saveHistory(`Applied ${state.subQueue.length} sub${state.subQueue.length > 1 ? 's' : ''}`);
+  const play = saveHistory(`Applied ${state.subQueue.length} sub${state.subQueue.length > 1 ? 's' : ''}`);
 
-  // Log each individual swap for clarity
-  state.subQueue.forEach(pair => {
-    const benchIndex = state.bench.indexOf(pair.in);
-    const result = applySubstitution(state.onCourt, state.bench, pair.out, pair.in);
-    if (result.applied) {
-      state.onCourt = result.onCourt;
-      state.bench = result.bench;
-      const subEntry = createSubEntry(pair.out, pair.in);
-      state.subs.push(subEntry);
-      addLog(`Sub: #${getNum(pair.out)} ${playerName(pair.out)} → #${getNum(pair.in)} ${playerName(pair.in)}`, {
-        type: 'sub',
-        outId: pair.out,
-        inId: pair.in,
-        subId: subEntry.id,
-        benchIndex
-      });
-    }
-  });
+  for (const pair of state.subQueue) applySub(pair.out, pair.in, play, true);
 
   state.subQueue = [];
   renderQueue();
@@ -1471,16 +1550,73 @@ function playerName(id) {
   return roster.find(r => r.id === id)?.name || '';
 }
 
-checkAuth(async (user) => {
+let visit, bound = false, hidden = false;
+function owns(scope) {
+  const { teamId, gameId } = getUrlParams();
+  return !!scope && visit === scope && scope.uid === auth.currentUser?.uid &&
+    scope.teamId === teamId && scope.gameId === gameId && !hidden;
+}
+
+function retire() {
+  visit = null;
+  pauseTimer();
+  state = freshState();
+  roster = [];
+  currentTeam = currentGame = currentConfig = null;
+  trackerNeedsReload = isFinishing = false;
+  finishSummaryDraft.reset();
+  els.subModal.classList.add('hidden');
+  for (const node of [els.lineupStarters, els.lineupBench, els.livePlayers, els.benchGrid, els.log,
+    els.fairness, els.queueList, els.subOut, els.subIn, q('#game-subtitle')]) node?.replaceChildren();
+  els.oppInput.value = els.notesFinal.value = els.homeFinal.value = els.awayFinal.value = '';
+  els.finishSendEmail.checked = false;
+  els.aiSummaryOutput.classList.add('hidden');
+  els.emailOutput.classList.add('hidden');
+  for (const node of [els.finishTimeReport, els.finishSubs, els.emailText, els.aiSummaryText]) node?.replaceChildren();
+  q('#player-stat-status').textContent = 'Loading player stats…';
+  renderHeader();
+  renderOpponents();
+  setTrackerBusy(true);
+}
+
+function followRoute() {
+  if (!currentUser || hidden || owns(visit) || currentUser.uid !== auth.currentUser?.uid) return;
+  retire();
+  visit = { ...getUrlParams(), uid: currentUser.uid, url: window.location.href, revision: 0 };
+  init(visit);
+}
+
+window.addEventListener('hashchange', followRoute);
+window.addEventListener('pagehide', () => { hidden = true; retire(); });
+window.addEventListener('pageshow', event => { if (event.persisted) window.location.reload(); });
+onAuthStateChanged(auth, user => {
+  if (hidden || user?.uid !== auth.currentUser?.uid || (user && user.uid === currentUser?.uid)) return;
+  currentUser = null;
+  retire();
+});
+checkAuth(user => {
+  if (hidden || user?.uid !== auth.currentUser?.uid) return;
   if (!user) {
     window.location.href = '/app/#/auth';
     return;
   }
   currentUser = user;
-  await init();
+  if (owns(visit)) init(visit);
+  else followRoute();
 });
 
-async function init() {
+function installTotals(data) {
+  for (const [id, stats] of Object.entries(data.stats || {}))
+    Object.assign(state.stats[id] ??= statDefaults(currentConfig.columns), stats);
+  if (data.size) state.scoreLogIsComplete = false;
+  const points = currentConfig.columns.find(isPointsColumn)?.toLowerCase();
+  if (points && !state.home)
+    state.home = Math.max(0, roster.reduce((sum, p) => sum + (state.stats[p.id]?.[points] || 0), 0));
+}
+
+async function init(scope) {
+  const revision = ++scope.revision;
+  const current = () => owns(scope) && revision === scope.revision;
   const { teamId, gameId } = getUrlParams();
   if (!teamId || !gameId) {
     window.location.href = 'dashboard.html';
@@ -1491,25 +1627,32 @@ async function init() {
   currentGameId = gameId;
 
   try {
+    const settling = pendingClassicWrites(teamId, gameId);
+    if (settling) await settling;
+    if (!current()) return;
     const [team, game, playersList] = await Promise.all([
       getGameDayTeamContext(teamId, gameId),
       getGame(teamId, gameId),
-      getPlayers(teamId)
+      scope.ready ? null : getPlayers(teamId)
     ]);
 
+    if (!current()) return;
     if (!game) {
+      retire();
       alert('Game not found');
       window.location.href = 'dashboard.html';
       return;
     }
 
     if (game.type === 'practice') {
+      retire();
       alert('Practice events cannot be tracked.');
       window.location.href = `edit-schedule.html#teamId=${teamId}`;
       return;
     }
 
     if (isCancelledGame(game)) {
+      retire();
       alert('Cancelled games cannot be tracked. Restore or reschedule the game before tracking.');
       window.location.href = `edit-schedule.html#teamId=${teamId}`;
       return;
@@ -1519,12 +1662,15 @@ async function init() {
     const scorekeepingRsvp = needsScorekeepingRsvp
       ? await getMyRsvp(teamId, gameId, currentUser.uid).catch(() => null)
       : null;
+    if (!current()) return;
     if (!hasScorekeepingTeamAccess(currentUser, { ...team, id: teamId }, game, scorekeepingRsvp)) {
+      retire();
       alert('You do not have scorekeeping access for this game.');
       window.location.href = `team.html#teamId=${teamId}`;
       return;
     }
 
+    if (scope.ready) return;
     currentTeam = team;
     currentGame = game;
 
@@ -1536,17 +1682,15 @@ async function init() {
       photoUrl: p.photoUrl || p.photo || ''
     }));
 
-    if (game.statTrackerConfigId) {
-      const configs = await getConfigs(teamId);
-      currentConfig = configs.find(c => c.id === game.statTrackerConfigId) || null;
-    }
-    if (!currentConfig) {
-      currentConfig = {
-        name: 'Default',
-        baseType: 'Basketball',
-        columns: ['PTS', 'REB', 'AST', 'STL', 'TO']
-      };
-    }
+    const guard = createClassicGuard({ teamId, gameId, uid: scope.uid, beta: true,
+      active: () => owns(scope) && scope.guard === guard && (scope.ready || current()), status: q('#player-stat-status'),
+      db, doc, collection, getDocFromServer, getDocsFromServer, getCountFromServer, runTransaction, resetStandardTrackerData });
+    scope.guard = guard;
+    const data = await guard.load(game, {
+      name: 'Default', baseType: 'Basketball', columns: ['PTS', 'REB', 'AST', 'STL', 'TO']
+    });
+    if (!current()) return;
+    currentConfig = data.config;
 
     // Reset base state
     state.period = 'Q1';
@@ -1570,41 +1714,11 @@ async function init() {
     state.queueMode = false;
     state.scoreLogIsComplete = true;
 
-    // Load existing aggregated stats
-    const statsSnapshot = await getDocs(collection(db, `teams/${teamId}/games/${gameId}/aggregatedStats`));
-    const hasScores = (game.homeScore || 0) > 0 || (game.awayScore || 0) > 0;
-    const hasOpponentStats = !!(game.opponentStats && Object.keys(game.opponentStats).length > 0);
-    const hasAggregatedStats = statsSnapshot.size > 0;
-    const hasPersistedTrackingData = hasScores || hasOpponentStats || hasAggregatedStats;
-    state.scoreLogIsComplete = !hasPersistedTrackingData;
-    statsSnapshot.forEach(d => {
-      if (!state.stats[d.id]) state.stats[d.id] = statDefaults(currentConfig.columns);
-      const existing = readLiveStatsForWrite(d.data(), currentGame);
-      Object.assign(state.stats[d.id], existing);
-      if (liveStatsMatchEpoch(d.data(), currentGame) && typeof d.data().timeMs === 'number') {
-        state.stats[d.id].time = d.data().timeMs;
-      }
-    });
-
-    const privateStatsSnapshot = currentConfig
-        ? await getDocs(collection(db, `teams/${teamId}/games/${gameId}/privatePlayerStats`))
-        : { forEach: () => {} }; // Dummy object if no config to avoid errors
-
-    privateStatsSnapshot.forEach(d => {
-        if (!state.stats[d.id]) state.stats[d.id] = statDefaults(currentConfig.columns);
-        const existing = readLiveStatsForWrite(d.data(), currentGame);
-        Object.assign(state.stats[d.id], existing);
-    });
-
-    // Recalculate home score if needed based on points column
-    const pointsCol = (currentConfig.columns || []).find(isPointsColumn);
-    if (pointsCol) {
-      const pointsKey = pointsCol.toLowerCase();
-      const totalPoints = roster.reduce((sum, r) => sum + (state.stats[r.id]?.[pointsKey] || 0), 0);
-      if (totalPoints > 0 && state.home === 0) {
-        state.home = totalPoints;
-      }
-    }
+    state.scoreLogIsComplete = !!data.stats && !state.home && !state.away && !Object.keys(game.opponentStats || {}).length;
+    installTotals(data);
+    els.finishSave.disabled = els.finTab.disabled = !guard.canFinish;
+    scope.ready = true;
+    setTrackerBusy(false);
 
     // Initialize opponents from game or fresh
     if (game.opponentStats && Object.keys(game.opponentStats).length > 0) {
@@ -1634,10 +1748,16 @@ async function init() {
     setPeriod('Q1');
     renderAll();
     renderQueue();
-    attachEvents();
+    if (!bound) {
+      attachEvents();
+      setupNavigationWarning();
+      bound = true;
+    }
     updateSubsButton();
-    setupNavigationWarning();
   } catch (error) {
+    if (!current()) return;
+    if (scope.ready && !/permission-denied|unauthenticated|not-found/.test(error.code)) return;
+    retire();
     console.error(error);
     alert('Error loading game data.');
     window.location.href = `edit-schedule.html#teamId=${teamId}`;

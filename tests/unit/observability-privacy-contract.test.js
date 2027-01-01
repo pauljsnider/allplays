@@ -35,7 +35,7 @@ describe('privacy-preserving observability contract', () => {
         expect([...fallback.matchAll(/telemetry\.js[^"'\s]*/g)].map(([url]) => url))
             .toEqual(['telemetry.js?v=9']);
         expect(fs.readFileSync('scripts/build-help-workflow-html-loop.mjs', 'utf8'))
-            .toContain('./js/help-workflow-chrome.js?v=17');
+            .toContain('./js/help-workflow-chrome.js?v=18');
         expect(client).toContain("from './telemetry-utils.js?v=3'");
     });
 

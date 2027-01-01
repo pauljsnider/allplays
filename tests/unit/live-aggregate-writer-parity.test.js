@@ -90,7 +90,10 @@ it('statsheet private columns remain private through standard reopen and finish'
     expect(f.rows.get(f.privateRef.path).stats.pts).toBe(12);
     expect(f.rows.get(f.publicRef.path).stats).not.toHaveProperty('pts');
     const standard = readFileSync(new URL('../../track.html', import.meta.url), 'utf8');
-    expect(standard).toContain('...readLiveStatsForWrite(row.data(), currentGame)');
+    expect(standard).toContain('gameState.playerStats = data.stats');
+    const guard = readFileSync(new URL('../../js/classic-player-stat-guard.js', import.meta.url), 'utf8');
+    expect(guard).toContain('for (const source of [pub, companion])');
+    expect(guard).toContain('readLiveStatsForWrite(data, game)');
 });
 
 const splitConfig = { statDefinitions: [

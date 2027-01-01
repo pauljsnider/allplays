@@ -119,7 +119,7 @@ async function boot(page, fixture, uid = null) {
     });
     await page.goto(origin + '/harness');
     await page.evaluate(async ({ team, game, path, events }) => {
-        const db = await import('/js/db.js?v=4433254');
+        const db = await import('/js/db.js?v=4433255');
         const history = await import('/js/live-game-overlay-history.js?v=8');
         const { createOverlayFeedController } = await import('/js/live-game-overlay-feed.js?v=5');
         const sdk = await import('/js/firebase.js?v=4433200');
