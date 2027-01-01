@@ -59,7 +59,7 @@ describe('scorekeeping access wiring', () => {
 
         expect(rules).toContain('function canScorekeepGame(teamId, gameId)');
         expect(rules).toContain('allow update: if isScorekeepingGameUpdate(teamId, gameId);');
-        expect(rules).toMatch(/allow update: if !isDiamondProtectedGameMutation\(\) &&\s+!isBroadcastSessionOnlyUpdate\(\) &&\s+!isReplayArchiveMutation\(\) &&\s+\(\(isOfficialGameUpdate\(\) && isOfficialForGame\(\)\) \|\|\s+isTeamOwnerOrAdmin\(teamId\)\) && !isBadgeScoreMutation\(\) &&\s+validFinishUpdate\(false\);/);
+        expect(rules).toMatch(/allow update: if !isDiamondProtectedGameMutation\(\) &&\s+!isBroadcastSessionOnlyUpdate\(\) &&\s+!isReplayArchiveMutation\(\) &&\s+\(\(isOfficialGameUpdate\(\) && isOfficialForGame\(\)\) \|\|\s+isTeamOwnerOrAdmin\(teamId\) \|\|\s+isVideographyGameUpdate\(teamId, gameId\)\) && !isBadgeScoreMutation\(\) &&\s+validFinishUpdate\(false\);/);
         expect(rules).toMatch(/function isScorekeepingGameUpdate[^}]+!isBadgeScoreMutation\(\) && validFinishUpdate\(true\);/);
         expect(rules).toMatch(/function diamondServerOwnedGameFields[^}]+'standardInstanceId'/);
         expect(rules).toMatch(/function scoreProjectionGameFields[^}]+'finishManifest'/);
