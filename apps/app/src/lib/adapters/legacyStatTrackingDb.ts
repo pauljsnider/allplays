@@ -126,7 +126,7 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
   const statsPath = gamePath + '/teamStats';
   const authority = sdk.query(sdk.collection(legacyDb, statsPath), sdk.orderBy(sdk.documentId()), sdk.limit(1));
   let gameWatch: Doc | undefined, configWatch: Doc | undefined, headWatch: Page | undefined;
-  let resetWatch: Page | undefined, memberWatch: Page | undefined, authorityWatch: Page | undefined;
+  let resetWatch: Page | undefined, memberWatch: Page | undefined, tailWatch: Page | undefined, authorityWatch: Page | undefined;
   let last: Extract<Preview, { kind: 'confirmed' }> | undefined;
   let retired: { epoch: string; row: BaseballEvidenceRow } | undefined;
   let retireUnseen = false;
@@ -147,14 +147,30 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
       watchErrorCode(error);
     }
   }
+  let tail: Source | undefined;
   function listen() {
     const metadata = { includeMetadataChanges: true };
-    gameWatch = configWatch = headWatch = resetWatch = memberWatch = authorityWatch = undefined;
-    off.push(sdk.onSnapshot(gameRef, metadata, (value: Doc) => { gameWatch = value; refresh(); }, watchError),
+    gameWatch = configWatch = headWatch = resetWatch = memberWatch = tailWatch = authorityWatch = undefined;
+    let stopTail: (() => void) | undefined;
+    function watchMembers(value: Page) {
+      if (stopped) return;
+      memberWatch = value;
+      stopTail?.();
+      tailWatch = tail = undefined;
+      if (value.size === CAP) {
+        const source = sdk.query(membership, sdk.startAfter(value.docs[CAP - 2]));
+        tail = source;
+        stopTail = sdk.onSnapshot(source, metadata, (page: Page) => {
+          if (tail === source) { tailWatch = page; refresh(); }
+        }, (error: { code?: string }) => { if (tail === source) watchError(error); });
+      }
+      refresh();
+    }
+    off.push(() => { tail = undefined; stopTail?.(); }, sdk.onSnapshot(gameRef, metadata, (value: Doc) => { gameWatch = value; refresh(); }, watchError),
       sdk.onSnapshot(configRef, metadata, (value: Doc) => { configWatch = value; refresh(); }, watchError),
       sdk.onSnapshot(authority, metadata, (value: Page) => { authorityWatch = value; refresh(); }, watchError),
       sdk.onSnapshot(head, metadata, (value: Page) => { headWatch = value; refresh(); }, watchError),
-      sdk.onSnapshot(membership, metadata, (value: Page) => { memberWatch = value; refresh(); }, watchError),
+      sdk.onSnapshot(membership, metadata, watchMembers, watchError),
       sdk.onSnapshot(resets, metadata, (value: Page) => { resetWatch = value; refresh(); }, watchError));
   }
   async function sample(version: number) {
@@ -209,7 +225,25 @@ export function observeStandardBaseballSituation(scope: Scope, deliver: (value: 
       const rows = docs.map(evidenceRow);
       insist(rows.every((row, i) => i === 0 || compareBaseballEvidence(rows[i - 1], row) > 0));
       insist(markers.length < CAP);
-      if (rows.length < CAP) insist(rows.length === members.length && docs.every(d => members.some(m => sdk.snapshotEqual(d, m))));
+      if (rows.length < CAP) {
+        insist(rows.length === members.length && docs.every(d => members.some(m => sdk.snapshotEqual(d, m))));
+      } else {
+        // createdAt ordering omits sparse rows. Prove complete ID coverage with two
+        // bounded ranges; neither count may saturate, even under a local delete.
+        insist(members.length === CAP);
+        const pivot = members[CAP - 2];
+        const left = sdk.query(membership, sdk.endAt(pivot));
+        if (!tail || !tailWatch) return;
+        const right = tail;
+        const [tailSnap, before, after] = await step(() => Promise.all([
+          sdk.getDocsFromServer(right), exactCount(left), exactCount(right)
+        ]));
+        const end = reconcile(tailSnap, tailWatch, right);
+        insist(before === CAP - 1 && end.length < CAP && after === end.length);
+        const all = [...members.slice(0, CAP - 1), ...end];
+        insist(all.every(d => d.data()?.createdAt instanceof sdk.Timestamp));
+        insist([...members, ...docs].every(d => all.some(m => m.id === d.id && m.data()?.createdAt.isEqual(d.data()?.createdAt))));
+      }
       const counts = await step(() => Promise.all([exactCount(membership), exactCount(resets)]));
       insist(counts[0] === members.length && counts[1] === markers.length);
       if (game.liveResetAt != null && typeof game.liveResetAt !== 'number') insist(game.liveResetAt instanceof sdk.Timestamp);

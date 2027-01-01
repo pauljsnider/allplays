@@ -331,6 +331,53 @@ describe.skipIf(process.env.STANDARD_BASEBALL_EMULATOR !== '1')('mounted Standar
         expect(screen.queryByText(confirmed)).toBeNull();
     }, 45_000);
 
+    it.each(['aaa', 'zzz'])('rejects an unordered play on a full page (ID %s) until repaired', async id => {
+        const older = Array.from({ length: 19 }, (_, i) => feed + '/older-' + i);
+        const sparse = feed + '/' + id;
+        const createdAt = now.constructor.fromMillis(now.toMillis() - 10);
+        try {
+            for (const path of older) await create(path, { type: 'score_update', createdAt });
+            await create(sparse, { type: 'baseball', period: 'T8', baseballState: state });
+            await mount();
+            const status = await screen.findByText(/^(Top 8|Live situation unavailable)/, {}, { timeout: 10_000 });
+            expect(status.textContent).toBe(unavailable);
+            await db.doc(sparse).update({ createdAt });
+            await find(confirmed);
+            await db.doc(sparse).update({ createdAt: null });
+            await find(unavailable);
+            cleanup();
+            await mount();
+            expect((await screen.findByText(/^(Top 8|Live situation unavailable)/, {}, { timeout: 10_000 })).textContent).toBe(unavailable);
+            await db.doc(sparse).delete();
+            madeDocs.delete(sparse);
+            await find(confirmed);
+        } finally {
+            cleanup();
+            for (const path of [...older, sparse]) {
+                if (madeDocs.has(path)) { await db.doc(path).delete(); madeDocs.delete(path); }
+            }
+        }
+    }, 45_000);
+
+    it('requires an unsaturated membership tail even with the first play at the head', async () => {
+        const older = Array.from({ length: 38 }, (_, i) => feed + '/older-' + i);
+        const createdAt = now.constructor.fromMillis(now.toMillis() - 10);
+        try {
+            for (const path of older) await create(path, { type: 'score_update', createdAt });
+            await mount();
+            const status = await screen.findByText(/^(Top 8|Live situation unavailable)/, {}, { timeout: 10_000 });
+            expect(status.textContent).toBe(unavailable);
+            await db.doc(older[37]).delete();
+            madeDocs.delete(older[37]);
+            await find(confirmed);
+        } finally {
+            cleanup();
+            for (const path of older) {
+                if (madeDocs.has(path)) { await db.doc(path).delete(); madeDocs.delete(path); }
+            }
+        }
+    }, 45_000);
+
     it('refuses an unordered short page and recovers across offline and a clean reconnect', async () => {
         await mount();
         await find(confirmed);
