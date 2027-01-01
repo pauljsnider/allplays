@@ -10013,7 +10013,7 @@ export async function getPracticeSession(teamId, sessionId) {
 /**
  * Get a practice session linked to a specific schedule event
  */
-export async function getPracticeSessionByEvent(teamId, eventId) {
+export async function getPracticeSessionByEvent(teamId, eventId, { useDocumentId = false } = {}) {
     if (!teamId || !eventId) return null;
     const q = query(
         collection(db, `teams/${teamId}/practiceSessions`),
@@ -10023,7 +10023,8 @@ export async function getPracticeSessionByEvent(teamId, eventId) {
     const snapshot = await getDocs(q);
     if (snapshot.empty) return null;
     const d = snapshot.docs[0];
-    return { id: d.id, ...d.data() };
+    const data = d.data();
+    return useDocumentId ? { ...data, id: d.id } : { id: d.id, ...data };
 }
 
 /**

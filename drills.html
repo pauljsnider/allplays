@@ -114,7 +114,8 @@
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342A3 3 0 017.5 9h9a3 3 0 011.184 5.342M15.316 10.658A3 3 0 0116.5 15h-9a3 3 0 01-1.184-5.342"/></svg>
                         Share
                     </button>
-                    <button id="btn-save-session" onclick="saveSession()" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary-50 text-primary-700 border border-primary-200 hover:bg-primary-100">Save Draft</button>
+                    <button id="btn-save-session" aria-describedby="draft-status" onclick="saveSession()" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary-50 text-primary-700 border border-primary-200 hover:bg-primary-100">Save Draft</button>
+                    <span id="draft-status" role="status" aria-live="polite"></span>
                     <button onclick="setMode('practice')" class="px-3 py-1.5 text-xs font-medium rounded-lg bg-primary-600 text-white hover:bg-primary-700 flex items-center gap-1">
                         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
                         Start Practice
@@ -611,6 +612,8 @@
         import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=6';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
         import { getApp } from './js/vendor/firebase-app.js';
+        import { auth, onAuthStateChanged } from './js/firebase.js?v=4433200';
+        import { createLinkedDraftScope, snapshotLinkedDraft } from './js/drills-session.js?v=1';
 
         // ==================== STATE ====================
         const state = {
@@ -658,6 +661,9 @@
             practiceTimer: null,
             practiceSecondsLeft: 0
         };
+
+        let draftScope = null;
+        let initGeneration = 0;
 
         // Expose to inline handlers
         window.setMode = setMode;
@@ -733,8 +739,8 @@
         window.dropIntoStructure = dropIntoStructure;
         window.updateStructureField = updateStructureField;
 
-        function parseHashParams() {
-            const raw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+        function parseHashParams(hash = window.location.hash) {
+            const raw = hash.startsWith('#') ? hash.slice(1) : '';
             const params = new URLSearchParams(raw);
             return {
                 teamId: params.get('teamId'),
@@ -752,9 +758,20 @@
         bindDrillDiagramHandlers();
 
         async function init() {
+            const generation = ++initGeneration;
+            draftScope?.dispose();
+            state.draftInitialized = false;
+            let scope = null;
             try {
                 const user = await requireAuth();
+                if (generation !== initGeneration) return;
+                const hashParams = parseHashParams();
+                scope = hashParams.eventId ? bindLinkedDraft(user.uid, hashParams) : null;
+                draftScope = scope;
+                setDraftStatus(scope ? 'Loading saved practice…' : '');
+
                 const profile = await getUserProfile(user.uid);
+                if (generation !== initGeneration || (scope && !matchesDraftTarget(scope))) return;
                 if (profile?.isAdmin) user.isAdmin = true;
                 if (profile?.parentOf) user.parentOf = profile.parentOf;
                 const resolvedPhoto = user.photoURL
@@ -771,7 +788,6 @@
 
                 renderHeader(document.getElementById('header-container'), user);
 
-                const hashParams = parseHashParams();
                 state.teamId = hashParams.teamId;
                 state.eventId = hashParams.eventId;
                 state.sourcePage = hashParams.source || 'drills';
@@ -783,7 +799,9 @@
                 };
                 if (!state.teamId) { location.href = 'dashboard.html'; return; }
 
-                state.team = await getTeam(state.teamId);
+                const team = await getTeam(state.teamId);
+                if (generation !== initGeneration || (scope && !isCurrentDraft(scope))) return;
+                state.team = team;
                 if (!state.team) { location.href = 'dashboard.html'; return; }
 
                 const access = getTeamAccessInfo(user, state.team);
@@ -830,6 +848,7 @@
                 setChatIntentMode('ask');
                 updateTimelineAllocation();
                 document.getElementById('loading-state').classList.add('hidden');
+                state.draftInitialized = true;
                 document.getElementById('main-content').classList.remove('hidden');
 
                 // Background hydration: attendance/favorites/session/context load independently.
@@ -866,21 +885,26 @@
                 }
 
                 const sessionPromise = state.eventId
-                    ? Promise.all([attendancePromise, lastPracticeSeedPromise]).then(() => loadOrCreateEventSession())
+                    ? Promise.all([attendancePromise, lastPracticeSeedPromise]).then(() => loadOrCreateEventSession(scope))
                     : Promise.resolve();
 
                 sessionPromise
                     .catch((err) => {
+                        if (!isCurrentDraft(scope)) return;
+                        scope.failed = true;
+                        setDraftStatus('Could not load saved practice. Reload to try again.');
                         console.warn('Session hydration failed:', err);
                         showToast('Could not load saved practice session', 'error');
                     })
                     .finally(() => {
+                        if (generation !== initGeneration || (scope && !isCurrentDraft(scope))) return;
                         loadContextRail().catch((err) => {
                             console.warn('Context rail load failed:', err);
                         });
                     });
 
             } catch (err) {
+                if (generation !== initGeneration || (scope && !matchesDraftTarget(scope))) return;
                 console.error('Init error:', err);
                 document.getElementById('loading-state').innerHTML = `
                     <div class="text-center py-16">
@@ -976,10 +1000,14 @@
             renderAttendancePanel();
         }
 
-        async function loadOrCreateEventSession() {
-            const existing = await getPracticeSessionByEvent(state.teamId, state.eventId);
+        async function loadOrCreateEventSession(scope) {
+            if (!isCurrentDraft(scope)) return;
+            const { teamId, eventId } = scope;
+            const lookup = () => getPracticeSessionByEvent(teamId, eventId, { useDocumentId: true });
+            const existing = await lookup();
+            if (!isCurrentDraft(scope)) return;
             if (existing) {
-                applySessionData(existing);
+                applyLinkedDraftSession(scope, existing);
                 return;
             }
             const sessionDate = document.getElementById('session-date').value;
@@ -989,7 +1017,7 @@
                 sessionDuration = state.lastPracticeSeed.duration;
                 if (durationInput) durationInput.value = String(sessionDuration);
             }
-            state.sessionId = await upsertPracticeSessionForEvent(state.teamId, state.eventId, {
+            const id = await upsertPracticeSessionForEvent(teamId, eventId, {
                 sourcePage: state.sourcePage || 'edit-schedule',
                 date: sessionDate ? new Date(sessionDate) : new Date(),
                 duration: sessionDuration,
@@ -1006,8 +1034,22 @@
                     } : null
                 }
             });
-            const created = await getPracticeSessionByEvent(state.teamId, state.eventId);
-            if (created) applySessionData(created);
+            if (!isCurrentDraft(scope)) return;
+            state.sessionId = id;
+            const created = await lookup();
+            if (!isCurrentDraft(scope)) return;
+            if (!id || created?.id !== id) throw new Error('Could not verify the saved practice');
+            applyLinkedDraftSession(scope, created);
+        }
+
+        function applyLinkedDraftSession(scope, session) {
+            if (session.eventId !== scope.eventId || typeof session.id !== 'string' || !session.id) {
+                throw new Error('Saved practice does not match this event');
+            }
+            applySessionData(session);
+            if (!isCurrentDraft(scope) || state.sessionId !== session.id) return;
+            scope.appliedId = session.id;
+            setDraftStatus('Practice loaded.');
         }
 
         function applySessionData(session) {
@@ -3216,8 +3258,103 @@ ${text}
             return false;
         }
 
+        function setDraftStatus(message, busy = false) {
+            document.getElementById('draft-status').textContent = message;
+            const button = document.getElementById('btn-save-session');
+            button.textContent = busy ? 'Saving...' : 'Save Draft';
+            if (busy) {
+                button.setAttribute('aria-busy', 'true');
+                button.setAttribute('aria-disabled', 'true');
+            } else {
+                button.removeAttribute('aria-disabled');
+                button.removeAttribute('aria-busy');
+            }
+        }
+
+        function matchesDraftTarget(scope) {
+            const { teamId, eventId } = parseHashParams();
+            return scope === draftScope && scope.matches(auth.currentUser?.uid, teamId, eventId);
+        }
+
+        function isCurrentDraft(scope) {
+            return matchesDraftTarget(scope) && state.user?.uid === scope.uid
+                && state.teamId === scope.teamId && state.eventId === scope.eventId;
+        }
+
+        function bindLinkedDraft(uid, { teamId, eventId }) {
+            const scope = createLinkedDraftScope({ uid, teamId, eventId });
+            const listeners = new AbortController();
+            const retire = () => {
+                if (scope.retired) return;
+                scope.retired = true;
+                if (draftScope === scope) setDraftStatus('Reload this practice before saving a draft.');
+            };
+            const unsubscribe = onAuthStateChanged(auth, user => {
+                if (user?.uid !== uid) retire();
+            });
+            scope.dispose = () => {
+                scope.retired = true;
+                unsubscribe();
+                listeners.abort();
+            };
+            const options = { signal: listeners.signal };
+            window.addEventListener('hashchange', ({ newURL }) => {
+                const target = parseHashParams(new URL(newURL).hash);
+                if (target.teamId !== teamId || target.eventId !== eventId) retire();
+            }, options);
+            window.addEventListener('pagehide', ({ persisted }) => {
+                if (persisted) scope.pause();
+                else scope.dispose();
+            }, options);
+            window.addEventListener('pageshow', ({ persisted }) => {
+                if (!persisted || draftScope !== scope) return;
+                scope.suspended = false;
+                if (isCurrentDraft(scope) && scope.appliedId === state.sessionId && scope.appliedId) {
+                    setDraftStatus('Practice loaded.');
+                } else {
+                    retire();
+                    setDraftStatus('Reload this practice before saving a draft.');
+                }
+            }, options);
+            return scope;
+        }
+
+        async function saveLinkedDraft(scope) {
+            if (!scope || !isCurrentDraft(scope) || (scope.appliedId && scope.appliedId !== state.sessionId)) {
+                return setDraftStatus('Reload this practice before saving a draft.');
+            }
+            if (scope.failed) return setDraftStatus('Could not load saved practice. Reload to try again.');
+            if (!scope.appliedId) return setDraftStatus('Wait for the practice to load, then save again.');
+            if (scope.flight) return;
+            if (state.canvasBlocks.length === 0) return showToast('Add drills to canvas first', 'error');
+            const sessionId = scope.appliedId;
+            const data = snapshotLinkedDraft({
+                date: document.getElementById('session-date').value,
+                duration: document.getElementById('session-duration').value,
+                blocks: state.canvasBlocks, eventId: scope.eventId, sourcePage: state.sourcePage
+            });
+            if (!isCurrentDraft(scope) || state.accessLevel !== 'full') return;
+            const flight = scope.begin(state.sessionId);
+            if (!flight) return;
+            setDraftStatus('Saving draft…', true);
+            let message = 'Session saved';
+            try {
+                await updatePracticeSession(scope.teamId, sessionId, { ...data });
+            } catch {
+                message = 'Draft not saved. Your edits are still here.';
+            } finally {
+                if (isCurrentDraft(scope) && scope.flight === flight) {
+                    scope.flight = null;
+                    if (state.sessionId === sessionId && state.accessLevel === 'full') setDraftStatus(message);
+                    else setDraftStatus('Reload this practice before saving a draft.');
+                }
+            }
+        }
+
         async function saveSession() {
             if (!requireFullPlanningAccess('Saving practice plans')) return;
+            if (draftScope || state.eventId || parseHashParams().eventId) return saveLinkedDraft(draftScope);
+            if (!state.draftInitialized) return;
             if (state.canvasBlocks.length === 0) { showToast('Add drills to canvas first', 'error'); return; }
             const saveBtn = document.getElementById('btn-save-session');
             if (saveBtn) {
@@ -3247,8 +3384,6 @@ ${text}
             try {
                 if (state.sessionId) {
                     await updatePracticeSession(state.teamId, state.sessionId, data);
-                } else if (state.eventId) {
-                    state.sessionId = await upsertPracticeSessionForEvent(state.teamId, state.eventId, data);
                 } else {
                     state.sessionId = await createPracticeSession(state.teamId, data);
                 }
