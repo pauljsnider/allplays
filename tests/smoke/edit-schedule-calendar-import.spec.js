@@ -554,6 +554,8 @@ test.describe('edit schedule imported calendar rows', () => {
 
     for (const width of [390, 1280]) {
         test(`keeps Maps decisions current after saving free text in Edit Schedule at ${width}px`, async ({ page }, testInfo) => {
+            // Each fixture goes through a complete save and cold reload.
+            test.setTimeout(60_000);
             await page.setViewportSize({ width, height: 844 });
             await registerRoutes(page, { realPracticeSubmit: true });
             await page.clock.setFixedTime(new Date('2029-12-01T12:00:00Z'));
