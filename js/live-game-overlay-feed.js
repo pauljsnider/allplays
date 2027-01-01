@@ -77,20 +77,22 @@ export function createOverlayFeedController({ subscribeEvents, subscribeChat, su
     const scoped = () => !lane || evidence.isCurrent?.() !== false;
     const current = epoch => !stopped && generation === epoch && scoped();
     const available = epoch => current(epoch) && isVisible();
-    async function readWithEvidence(epoch, ids) {
+    function readWithEvidence(epoch, ids) {
         const cancelled = () => !available(epoch);
-        const read = lane?.begin(ids ? 'point' : 'scan', epoch, () => !cancelled(), ids);
-        const args = ids ? [ids, cancelled] : [cancelled];
-        if (read) args.push(read.options);
-        if (cancelled()) { read?.settle(false); return []; }
-        try {
-            const rows = await (ids ? readEvents(...args) : loadHistory(...args));
-            read?.settle(true);
-            return rows;
-        } catch (error) {
-            if (!deny(error)) read?.settle(false);
-            throw error;
-        }
+        const dispatch = (...options) => ids ? readEvents(ids, cancelled, ...options) : loadHistory(cancelled, ...options);
+        if (!lane) return dispatch();
+        const read = lane.begin(ids ? 'point' : 'scan', epoch, () => !cancelled(), ids);
+        return (async () => {
+            if (cancelled()) { read.settle(false); return []; }
+            try {
+                const rows = await dispatch(read.options);
+                read.settle(true);
+                return rows;
+            } catch (error) {
+                if (!deny(error)) read.settle(false);
+                throw error;
+            }
+        })();
     }
     let history = createOverlayEventHistory();
     let loading = false;
@@ -288,7 +290,10 @@ export function createOverlayFeedController({ subscribeEvents, subscribeChat, su
         const scheduled = schedule(() => {
             if (lane && !current(epoch)) return;
             status();
-            if ((!lane || current(epoch)) && isVisible()) { recover(); void refresh({ force: false }); }
+            if ((!lane || current(epoch)) && isVisible()) {
+                recover();
+                if (!lane || current(epoch)) void refresh({ force: false });
+            }
         }, 10000);
         if (lane && !current(epoch)) unschedule(scheduled);
         else timer = scheduled;
@@ -314,8 +319,9 @@ export function createOverlayFeedController({ subscribeEvents, subscribeChat, su
     return {
         start, stop, refresh, recover,
         resume() {
+            const epoch = generation;
             status();
-            if (stopped || !isVisible()) return;
+            if (stopped || !isVisible() || (lane && !current(epoch))) return;
             // A fresh online/visible signal begins a new bounded transient
             // recovery attempt; never reset permanent authorization failures.
             if (!terminal.has('history')) historyFailures = 0;
@@ -323,15 +329,18 @@ export function createOverlayFeedController({ subscribeEvents, subscribeChat, su
                 if (!terminal.has(kind)) retryCounts[kind] = 0;
             }
             recover();
+            if (lane && !current(epoch)) return;
             void verifyPending();
-            void refresh({ force: false });
+            if (!lane || current(epoch)) void refresh({ force: false });
         },
         authChanged(uid) {
             const next = uid || '';
             if (principal === next) return;
             principal = next;
             stop();
+            const epoch = generation;
             onInvalidate();
+            if (lane && (epoch !== generation || !scoped())) return;
             retryCounts.events = retryCounts.chat = retryCounts.stats = 0;
             start();
         }

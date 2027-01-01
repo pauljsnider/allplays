@@ -4910,18 +4910,24 @@ export async function getGame(teamId, gameId, options = {}) {
     } catch (error) {
         if (!current()) return null;
         if (isPermissionDeniedError(error)) {
-            watch?.emit('raw', { state: 'permission-transition' });
-            if (!current()) return null;
+            if (watch) {
+                watch.emit('raw', { state: 'permission-transition' });
+                if (!current()) return null;
+            }
             if (preferredProjectionError) throw preferredProjectionError;
             return projection();
         }
-        watch?.emit('raw', { state: 'unavailable' });
-        if (!current()) return null;
+        if (watch) {
+            watch.emit('raw', { state: 'unavailable' });
+            if (!current()) return null;
+        }
         throw error;
     }
     if (!current()) return null;
-    watch?.raw(docSnap);
-    if (!current()) return null;
+    if (watch) {
+        watch.raw(docSnap);
+        if (!current()) return null;
+    }
     if (report) {
         const verified = readReportSnapshotEvidence(docSnap, docRef, teamId, gameId);
         if (verified === 'lost') return null;
