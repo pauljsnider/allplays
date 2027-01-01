@@ -110,3 +110,33 @@ it.each(['pending', 'zero', 'wrong-id', 'wrong-event', 'matching'])(
         expect(upsert).toHaveBeenCalledOnce();
     }
 );
+
+it.each(['target', 'session', 'page-flight'])('does not announce a settled write after replacement (%s)', async replacement => {
+    const source = page.slice(page.indexOf('        async function saveLinkedDraft('),
+        page.indexOf('        async function saveSession()'));
+    const scope = createLinkedDraftScope({ uid: 'user', teamId: 'team', eventId: 'event' });
+    scope.appliedId = 'real';
+    const state = { accessLevel: 'full', sessionId: 'real', canvasBlocks: [{ title: 'First' }] };
+    let current = true;
+    const pending = Promise.withResolvers();
+    const update = vi.fn(() => pending.promise);
+    const status = vi.fn();
+    const draft = new Function('document', 'state', 'isCurrentDraft', 'snapshotLinkedDraft',
+        'updatePracticeSession', 'setDraftStatus', source + '\nreturn saveLinkedDraft;')(
+        { getElementById: () => ({ value: '2027-02-20' }) }, state, () => current, snapshotLinkedDraft, update, status
+    );
+    const result = draft(scope);
+    expect(update).toHaveBeenCalledExactlyOnceWith('team', 'real', expect.objectContaining({ eventId: 'event' }));
+    if (replacement === 'target') current = false;
+    if (replacement === 'session') state.sessionId = 'another';
+    if (replacement === 'page-flight') {
+        scope.pause();
+        scope.suspended = false;
+        scope.begin('real');
+    }
+    const flight = scope.flight;
+    pending.resolve();
+    await result;
+    expect(status.mock.calls).toEqual([['Saving draft…', true]]);
+    if (replacement === 'page-flight') expect(scope.flight).toBe(flight);
+});

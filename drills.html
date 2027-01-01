@@ -3343,10 +3343,12 @@ ${text}
             } catch {
                 message = 'Draft not saved. Your edits are still here.';
             } finally {
-                if (isCurrentDraft(scope) && scope.flight === flight) {
+                if (scope.flight === flight) {
                     scope.flight = null;
-                    if (state.sessionId === sessionId && state.accessLevel === 'full') setDraftStatus(message);
-                    else setDraftStatus('Reload this practice before saving a draft.');
+                    if (isCurrentDraft(scope) && scope.appliedId === sessionId
+                        && state.sessionId === sessionId && state.accessLevel === 'full') {
+                        setDraftStatus(message);
+                    }
                 }
             }
         }
