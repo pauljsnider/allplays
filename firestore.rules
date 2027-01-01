@@ -913,10 +913,13 @@ service cloud.firestore {
         ? !delegated && 'finishManifest' in before && validFinishReset(before, after, prior, changed)
         : changed.hasAny(['finishManifest'])
           ? firstFinish(before, after, after.get('finishManifest', null), prior)
-          : validLegacyCompletion(delegated) && (hasCompletion(before)
-            ? keepsCompletedFlag(before, changed, 'status') &&
-              keepsCompletedFlag(before, changed, 'liveStatus') && keepsAttribution()
-            : staleFinish(prior, before) || (keepsAttribution() && !changed.hasAny(['status', 'liveStatus'])));
+          : validLegacyCompletion(delegated) &&
+            // An unrelated edit need not inspect the retained receipt.
+            (!changed.hasAny(['status', 'liveStatus', 'completedAt', 'completedBy', 'completedByName']) ||
+             (hasCompletion(before)
+               ? keepsCompletedFlag(before, changed, 'status') &&
+                 keepsCompletedFlag(before, changed, 'liveStatus') && keepsAttribution()
+               : staleFinish(prior, before)));
     }
 
     function validFinishUpdate(delegated) {
@@ -4237,8 +4240,8 @@ service cloud.firestore {
         allow update: if !isDiamondProtectedGameMutation() &&
                         !isBroadcastSessionOnlyUpdate() &&
                         !isReplayArchiveMutation() &&
-                        (isTeamOwnerOrAdmin(teamId) ||
-                         (isOfficialForGame() && isOfficialGameUpdate()) ||
+                        ((isOfficialGameUpdate() && isOfficialForGame()) ||
+                         isTeamOwnerOrAdmin(teamId) ||
                          isVideographyGameUpdate(teamId, gameId)) && !isBadgeScoreMutation() &&
                         validFinishUpdate(false);
         // Replay links use a separate, bounded schema path so their provider

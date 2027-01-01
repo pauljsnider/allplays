@@ -54,7 +54,7 @@ const selected = uid => ({ mode: 'selected', memberIds: [uid] });
 const alias = uid => uid + '@example.invalid';
 const team = {
     active: true, isPublic: true, ownerId: 'owner', ownerEmail: alias('legacy'), adminEmails: [alias('manager')],
-    teamPermissions: { scorekeeping: selected('selected'), streaming: selected('stream'), videography: selected('video') }
+    teamPermissions: { scorekeeping: selected('selected'), streaming: selected('stream'), videography: { mode: 'selected', memberIds: ['video', 'verified-video'] } }
 };
 
 describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(variants))('%s Standard writes', (_, rules) => {
@@ -62,7 +62,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
     const clients = new Map();
     function db(uid) {
         if (!clients.has(uid)) {
-            const email = ['manager', 'legacy'].includes(uid) ? alias(uid) : uid === 'unverified' ? alias('manager') : null;
+            const email = ['manager', 'legacy', 'verified-video', 'email-official', 'verified-official'].includes(uid) ? alias(uid) : uid === 'unverified' ? alias('manager') : null;
             clients.set(uid, (uid ? env.authenticatedContext(uid, { email, email_verified: !!email && uid !== 'unverified' })
                 : env.unauthenticatedContext()).firestore());
         }
@@ -93,7 +93,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
             const store = ctx.firestore();
             const batch = writeBatch(store);
             const put = (path, data) => batch.set(doc(store, path), data);
-            for (const uid of ['selected', 'confirmed', 'global', 'video', 'official', 'stream', 'unverified', 'other',
+            for (const uid of ['selected', 'confirmed', 'global', 'video', 'official', 'verified-video', 'email-official', 'verified-official', 'stream', 'unverified', 'other',
                 'new', 'parent', 'second', 'player', 'helper', 'assistant', 'volunteer']) {
                 put('users/' + uid, { isAdmin: uid === 'global', role: uid, parentTeamIds: ['parent', 'second'].includes(uid) ? ['t1'] : [], premium: uid === 'new' });
             }
@@ -532,6 +532,56 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
         }
         await Promise.all([older, first]);
         expect(await read()).toMatchObject({ completedBy: 'owner', finishManifest: { id: 'new' } });
+    }, 30000);
+
+    const editEpochs = [
+        ['no previous reset', null],
+        ['previous millisecond reset', 51],
+        ['previous Timestamp reset', Timestamp.fromMillis(51)]
+    ];
+
+    async function seedExistingEdits(previousTime, taggedFinish) {
+        const previous = previousTime == null ? {} : { liveResetEventId: 'previous', liveResetAt: previousTime };
+        await seed({ ...initial, ...previous, officiatingAuthorizedUserIds: ['verified-official'],
+            officiatingAuthorizedEmails: [alias('email-official')] });
+        await updateDoc(ref('owner'), {
+            ...completed, ...attribution('owner'), completedByName: 'Owner',
+            ...(taggedFinish ? { finishManifest: { ...receipt, resetId: previous.liveResetEventId ?? null, resetAt: previousTime } } : {})
+        });
+        if (previousTime != null) await updateDoc(ref('owner'), reset);
+        return read();
+    }
+
+    it.each(editEpochs)('preserves verified videographer edits with %s', async (_, previousTime) => {
+        const uid = 'verified-video';
+        for (const taggedFinish of [false, true]) {
+            let before = await seedExistingEdits(previousTime, taggedFinish);
+            for (const patch of [
+                { highlightClips: [{ id: 'highlight-1' }] },
+                { videoClips: [{ id: 'video-1' }] },
+                { highlightClips: [], scoreUpdatedBy: uid, scoreUpdatedAt: serverTimestamp() }
+            ]) {
+                await updateDoc(ref(uid), patch);
+                const saved = await read();
+                expect(saved).toEqual({ ...before, ...patch,
+                    ...(patch.scoreUpdatedAt ? { scoreUpdatedAt: expect.any(Timestamp) } : {}) });
+                before = saved;
+            }
+        }
+    }, 30000);
+
+    it.each(editEpochs.slice(1))('preserves verified officials’ score and lifecycle edits with %s', async (_, previousTime) => {
+        for (const uid of ['email-official', 'verified-official']) {
+            for (const taggedFinish of [false, true]) {
+                const before = await seedExistingEdits(previousTime, taggedFinish);
+                await updateDoc(ref(uid), { homeScore: 9, awayScore: 3 });
+                const scored = { ...before, homeScore: 9, awayScore: 3 };
+                expect(await read()).toEqual(scored);
+                await updateDoc(ref(uid), { ...completed, homeScore: 10, scoreUpdatedBy: uid, scoreUpdatedAt: serverTimestamp() });
+                expect(await read()).toEqual({ ...scored, ...completed, homeScore: 10,
+                    scoreUpdatedBy: uid, scoreUpdatedAt: expect.any(Timestamp) });
+            }
+        }
     }, 30000);
 
     it('keeps official results, stale first Finish and tagged second flag on the original grant', async () => {
