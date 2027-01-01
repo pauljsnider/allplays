@@ -22,7 +22,7 @@ export const current = Object.freeze({
     'js/help-workflow-chrome.js': '16',
     'js/db.js': '4433253', 'js/auth.js': '4433257', 'js/utils.js': '443428',
     'js/admin.js': '443399', 'js/badge-controller.js': '24', 'js/certificates/studio.js': '443422',
-    'js/live-game.js': '443423', 'js/live-game-overlay.js': '129', 'js/live-tracker.js': '443381',
+    'js/live-game.js': '443423', 'js/live-game-overlay.js': '129', 'js/live-tracker.js': '443382',
     'js/team-fees-admin.js': '443418', 'js/team-media.js': '44581', 'js/track-basketball.js': '443374',
     'js/tracking-items-admin.js': '443416', 'js/team-staff-permissions.js': '443401', 'js/team-admin-banner.js': '443403',
     'js/global-search.js': '443409', 'js/live-game-state.js': '100', 'js/track-finish.js': '16',
