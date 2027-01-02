@@ -257,9 +257,9 @@ function PlayByPlaySection({ plays }: { plays: GameReportPlay[] }) {
               </span>
               <div className="min-w-0 flex-1">
                 <div className="text-sm leading-5 font-semibold text-gray-900">{play.text}</div>
-                <div className="mt-1 flex gap-2 text-xs font-semibold text-gray-500">
-                  {play.clock ? <span className="font-mono">{play.clock}</span> : null}
-                  {play.timestamp ? <span>{formatReportTime(play.timestamp)}</span> : null}
+                <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs font-semibold text-gray-500">
+                  {play.timestamp ? <span>Recorded: {formatReportTime(play.timestamp)}</span> : null}
+                  {play.clock?.trim() ? <span className="font-mono">Game clock: {play.clock.trim()}</span> : null}
                 </div>
               </div>
             </div>
