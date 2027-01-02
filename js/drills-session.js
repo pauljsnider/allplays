@@ -90,3 +90,21 @@ export function snapshotLinkedDraft({ date, duration, blocks, eventId, sourcePag
         eventId, eventType: 'practice', sourcePage: sourcePage || 'drills', status: 'draft'
     });
 }
+
+export function createBackgroundRequests() {
+    const slots = new Map();
+    let epoch = 0;
+    return {
+        begin(slot, ownsPage) {
+            const started = epoch;
+            const ticket = Symbol(slot);
+            if (slot !== undefined) slots.set(slot, ticket);
+            return () => epoch === started && (slot === undefined || slots.get(slot) === ticket) && ownsPage();
+        },
+        invalidate(slot) { slots.delete(slot); },
+        reset() {
+            epoch++;
+            slots.clear();
+        }
+    };
+}
