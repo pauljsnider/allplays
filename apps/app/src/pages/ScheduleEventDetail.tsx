@@ -601,13 +601,16 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
     };
   }, [decodedTeamId]);
 
+  const requestedChildId = searchParams.get('childId');
   const selectedEvent = useMemo(() => {
     if (!events.length) return null;
-    return events.find((event) => event.childId === selectedChildId) || events[0];
-  }, [events, selectedChildId]);
+    // Practice choices come from the route (including PlayerSwitcher). A cached
+    // or incomplete display default must not outlive the rows that supplied it.
+    const choice = events[0].type === 'practice' ? requestedChildId : selectedChildId;
+    return events.find((event) => event.childId === choice) || events[0];
+  }, [events, requestedChildId, selectedChildId]);
   // Selection and list replacement run in passive effects. Old rows may
   // still be displayed in the first commit of a new route or account.
-  const requestedChildId = searchParams.get('childId');
   const waitingForChild = Boolean(requestedChildId && requestedChildId !== selectedEvent?.childId
     && events.some((event) => event.childId === requestedChildId));
   const shareRowsCurrent = Boolean(auth.user?.uid && !waitingForChild);

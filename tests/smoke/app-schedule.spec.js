@@ -717,11 +717,11 @@ async function mockScheduleModules(page, options = {}) {
 
                 export async function loadParentScheduleEventDetail(user, { teamId, eventId }) {
                     const result = await loadParentSchedule(user);
-                    return {
-                        ...result,
-                        familyIncomplete: window.__familyIncomplete,
-                        events: result.events.filter((event) => event.teamId === teamId && event.id === eventId)
-                    };
+                    const events = result.events.filter((event) => event.teamId === teamId && event.id === eventId);
+                    if (window.__recoverSibling && !window.__familyIncomplete) {
+                        events.unshift({ ...events[0], eventKey: 'practice-1-player-2', childId: 'player-2', childName: 'Alex' });
+                    }
+                    return { ...result, familyIncomplete: window.__familyIncomplete, events };
                 }
 
                 export async function submitParentScheduleRsvp(event, user, response, note = '') {
@@ -2385,6 +2385,25 @@ test('Android-sized schedule smoke covers practice packet and More workflow with
 });
 
 for (const width of [390, 1280]) {
+    test('packet status uses the recovered family order at ' + width, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await mockScheduleModules(page);
+        await page.addInitScript(() => {
+            window.__recoverSibling = true;
+            window.__familyIncomplete = true;
+        });
+        await page.goto(appUrl(baseURL, '/schedule/team-1/practice-1' + (width === 390 ? '?section=game' : '')));
+        if (width === 1280) await page.getByRole('button', { name: 'More, packet ready', exact: true }).first().click();
+        const panel = page.locator('#practice-packet-panel');
+        await expect(panel.getByText('Pat: Needs completion')).toBeVisible();
+        await expect(panel.getByRole('button', { name: /Mark complete:/ })).toHaveCount(0);
+        await page.evaluate(() => { window.__familyIncomplete = false; });
+        await panel.getByRole('button', { name: 'Retry' }).click();
+        await expect(panel.getByText('0/2')).toBeVisible();
+        await expect(panel.getByRole('button', { name: 'Mark complete: Alex' })).toBeEnabled();
+        expect(await page.evaluate(() => window.__scheduleCalls.packets.every(call => call.action === 'load'))).toBe(true);
+    });
+
     test('packet status waits for complete detail on a cold link at ' + width, async ({ page, baseURL }) => {
         await page.setViewportSize({ width, height: 900 });
         await mockScheduleModules(page);
