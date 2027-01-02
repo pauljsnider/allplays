@@ -1090,6 +1090,16 @@ function getNum(id) {
   return roster.find(r => r.id === id)?.num || '';
 }
 
+async function openFinish() {
+  const scope = visit;
+  if (!owns(scope) || !scope.ready || trackerBusy) return;
+  const op = scope.guard.finish('open');
+  if (scope?.guard?.pending) await scope.guard.drain();
+  if (!op?.current() || !scope.guard.canFinish || trackerBusy) return;
+  pauseTimer();
+  if (await op.check() && op.current() && !trackerBusy) setTab('finish');
+}
+
 function attachEvents() {
   q('main').addEventListener('input', event => {
     if (trackerBusy || event.target !== els.finishSendEmail) visit?.guard?.dismiss();
@@ -1106,15 +1116,7 @@ function attachEvents() {
   els.preTab.addEventListener('click', () => setTab('lineup'));
   els.liveTab.addEventListener('click', () => setTab('live'));
   els.oppTab.addEventListener('click', () => setTab('opp'));
-  els.finTab.addEventListener('click', async () => {
-    const scope = visit;
-    if (!owns(scope) || !scope.ready || trackerBusy) return;
-    const op = scope.guard.finish('open');
-    if (scope?.guard?.pending) await scope.guard.drain();
-    if (!op?.current() || !scope.guard.canFinish || trackerBusy) return;
-    pauseTimer();
-    if (await op.check() && op.current() && !trackerBusy) setTab('finish');
-  });
+  els.finTab.addEventListener('click', openFinish);
   els.startStop.addEventListener('click', startStop);
   els.undoMini.addEventListener('click', undo);
   els.lineupStarters.addEventListener('click', handleLineupClick);
