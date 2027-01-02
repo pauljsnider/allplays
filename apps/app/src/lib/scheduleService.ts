@@ -9968,6 +9968,16 @@ function canRetryPacketRead(api: typeof sdkPackets, error: unknown) {
   return api === sdkPackets && isNativeRuntime() && !packetRefused(error) && isRetryableReadTransportError(error);
 }
 
+async function packetReadWithFallback<T>(s: PacketSession, api: typeof sdkPackets, read: (route: typeof sdkPackets) => Promise<T>) {
+  try {
+    return await read(api);
+  } catch (error) {
+    assertPacketSession(s);
+    if (!canRetryPacketRead(api, error)) throw error;
+    return read(nativePackets);
+  }
+}
+
 async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeof sdkPackets) {
   assertPacketSession(s);
   let api = fixedRoute ?? (s.sdk ? sdkPackets : nativePackets);
@@ -9988,7 +9998,7 @@ async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeo
     if (grant !== undefined) return grant;
     // A key without a matching profile row needs independent live membership,
     // both when displaying the result and again at the write boundary.
-    const player = await api.player(s, teamId, childId);
+    const player = await packetReadWithFallback(s, api, route => route.player(s, teamId, childId));
     assertPacketSession(s);
     return playerListsParent(player, s.uid);
   }
@@ -10402,11 +10412,7 @@ export async function loadScopedParentPracticePacket(
       const startedPending = unsettled();
       assertPacketSession(s);
       try {
-        const row = await api.read(s, target).catch(error => {
-          assertPacketSession(s);
-          if (!canRetryPacketRead(api, error)) throw error;
-          return nativePackets.read(s, target);
-        });
+        const row = await packetReadWithFallback(s, api, route => route.read(s, target));
         const status = packetStatus(row);
         if (!status && (startedPending || unsettled())) throw Error('Unconfirmed packet status');
         return status;

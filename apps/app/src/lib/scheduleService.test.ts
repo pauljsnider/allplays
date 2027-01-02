@@ -62,6 +62,7 @@ vi.mock('@legacy/firebase.js?v=4433200', () => ({
 vi.mock('@legacy/vendor/firebase-firestore.js', () => ({ getDocFromServer: packetIO.get }));
 vi.mock('./adapters/legacyScheduleDb', async () => ({
   ...await import('@legacy/parent-packet-completion.js'),
+  readTrackerDocument: async (path: string) => ({ data: (await packetIO.get(path)).data() }),
   db: {},
   doc: vi.fn((first: any, ...rest: any[]) => ({ path: typeof first?.path === 'string' ? [first.path, ...rest].filter(Boolean).join('/') : rest.filter(Boolean).join('/') })),
   collection: vi.fn((_db: unknown, path: string) => ({ path })),
@@ -10352,6 +10353,56 @@ describe.each(['sdk', 'rest'])('scoped packet %s', route => {
         expect(write).toHaveBeenCalledTimes(count + 1);
       }
     }
+  });
+
+  if (route === 'sdk') it('recovers native membership on load and rechecks before a single SDK mark', async () => {
+    const profile = { ...grant, parentOf: [] }, player = 'teams/t/players/a';
+    const rows = [event('a', { isLinkedParentChild: true })];
+    const failPlayer = () => read.mockResolvedValueOnce(profile).mockRejectedValueOnce({ code: 'unavailable' });
+    docs.set(player, { parentUserId: 'u' });
+    failPlayer();
+    const packet = await load(rows);
+    expect(packet.children).toEqual([{ id: 'a', name: 'a' }]);
+    expect(packetIO.get.mock.calls.flat()).toEqual(['users/u', player, key]);
+    expect(write).not.toHaveBeenCalled();
+    docs.set(player, { parentUserId: 'other' });
+    failPlayer();
+    await expect(mark(packet)).rejects.toThrow();
+    expect(write).not.toHaveBeenCalled();
+    docs.set(player, { parentUserId: 'u' });
+    failPlayer();
+    await mark(packet);
+    expect(docs.get(key)).toMatchObject(done);
+    expect(packetIO.put).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls.map(([url, options]) => [url.split('/documents/')[1], options.method]))
+      .toEqual(Array(3).fill([player, 'GET']));
+  });
+
+  if (route === 'sdk') it('retires late REST membership responses before saving', async () => {
+    for (const reject of [false, true]) {
+      const packet = await load([event('a', { isLinkedParentChild: true })]);
+      read.mockResolvedValueOnce({ ...grant, parentOf: [] }).mockRejectedValueOnce(offline);
+      const gate = pause(read);
+      const pending = expect(mark(packet)).rejects.toThrow();
+      await gate.started;
+      packetIO.epoch++;
+      gate.resume(reject ? Promise.reject(offline) : { parentUserId: 'u' });
+      await pending;
+      expect(write).not.toHaveBeenCalled();
+    }
+  });
+
+  if (route === 'sdk') it('does not retry refused or web membership reads', async () => {
+    const rows = [event('a', { isLinkedParentChild: true })];
+    for (const native of [true, false]) {
+      capacitorCoreMock.isNativePlatform.mockReturnValue(native);
+      read.mockResolvedValueOnce({ ...grant, parentOf: [] })
+        .mockRejectedValueOnce(native ? { code: 'permission-denied', message: 'offline' } : offline);
+      expect(await load(rows)).toMatchObject({ children: [], statusUnavailable: true });
+    }
+    expect(request).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
   });
 
   if (route === 'sdk') it('recovers only the failed native completion read over REST', async () => {
