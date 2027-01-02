@@ -503,6 +503,42 @@ async function interruptedRailBack() {
   }
 }
 
+async function drillFormAiControls() {
+  const p=await fresh('phone');
+  await p.route('**/js/firebase-ai.js?*', route => route.fulfill({ contentType: 'text/javascript', body: `
+    export class GoogleAIBackend {}
+    export const getAI = () => ({});
+    export const getGenerativeModel = () => ({ async generateContent(prompt) {
+      if (!prompt.includes('helping fill a drill form')) throw new Error('No synthetic response');
+      if (prompt.includes('Try the failure case')) throw new Error('Synthetic model rejection');
+      return { response: { text: () => JSON.stringify({ assistantMessage: 'Drill ready', fields: { title: 'Passing pairs' } }) } };
+    } });
+  ` }));
+  await p.goto(new URL(url,run.site).href);
+  await p.locator('#btn-save-session').waitFor();
+  await p.locator('#btn-mode-library').click();
+  await p.locator('#btn-new-drill').click();
+  const input=p.locator('#form-ai-input');
+  const ask=p.locator('#form-ai-send-btn');
+  const messages=p.locator('#form-ai-messages');
+
+  await input.fill('Suggest a drill');
+  await ask.click();
+  await messages.getByText('Drill ready',{exact:true}).waitFor();
+  assert.equal(await p.locator('#form-drill-title').inputValue(),'Passing pairs');
+  assert.ok(await input.isEnabled() && await ask.isEnabled());
+  assert.ok(await input.evaluate(el=>document.activeElement===el));
+
+  await input.fill('Try the failure case');
+  await input.press('Enter');
+  await messages.getByText('I could not update fields automatically (Synthetic model rejection).',{exact:true}).waitFor();
+  assert.equal(await p.locator('#form-drill-title').inputValue(),'Passing pairs');
+  assert.ok(await input.isEnabled() && await ask.isEnabled());
+  assert.ok(await input.evaluate(el=>document.activeElement===el));
+  await clients.pop().close();
+  console.log('phone drill-form assistant restores controls and renders after model success and rejection');
+}
+
 async function standalone() {
   const p=await fresh('desktop');
   const writes=await gate(p,'Write',findDraft,false);
@@ -529,6 +565,7 @@ async function standalone() {
 try {
  await create(real,fields);
  await create(shadow,{sentinel:str('untouched')});
+ await drillFormAiControls();
  await readOnlyRail();
  await chatUsesStrictEvidence('phone', true);
  await chatUsesStrictEvidence('desktop', false);

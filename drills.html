@@ -3235,10 +3235,9 @@ ${text}
                     content: `I could not update fields automatically (${err?.message || 'unknown error'}).`
                 });
             } finally {
-                if (current?.() !== false || chatControlsOwner === current) {
-                    input.disabled = sendBtn.disabled = false;
-                    if (current?.() !== false) input.focus();
-                }
+                input.disabled = false;
+                sendBtn.disabled = false;
+                input.focus();
                 renderFormAiMessages();
             }
         }
@@ -3960,9 +3959,10 @@ ${text}
                     showToast(`AI unavailable (${aiErrorSummary})`, 'error');
                 }
             } finally {
-                input.disabled = false;
-                sendBtn.disabled = false;
-                input.focus();
+                if (current?.() !== false || chatControlsOwner === current) {
+                    input.disabled = sendBtn.disabled = false;
+                    if (current?.() !== false) input.focus();
+                }
             }
 
             if (current?.() === false) return;
