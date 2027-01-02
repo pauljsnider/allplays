@@ -16,9 +16,9 @@ export function standalonePublication(anchor: ParentScheduleEvent, events: Paren
 
 // Only for reads of a current publication. Empty rows project the same drills
 // with no completion I/O or mark binding. Preparation and confirmation stay strict.
-export async function readPublishedPractice(event: ParentScheduleEvent, rows: ParentScheduleEvent[], session: PacketSession) {
+export async function readPublishedPractice(event: ParentScheduleEvent, rows: ParentScheduleEvent[], session: PacketSession, scope: 'selected' | 'family' = 'selected') {
   try {
-    return await loadScopedParentPracticePacket(event, rows, session.uid);
+    return await loadScopedParentPracticePacket(event, rows, session.uid, scope);
   } catch (error) {
     assertPacketSession(session);
     if (!rows.length) throw error;

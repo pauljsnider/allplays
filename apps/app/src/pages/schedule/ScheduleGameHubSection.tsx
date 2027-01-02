@@ -4615,10 +4615,7 @@ function ParentPacketPanel({ standalone, auth, event, childEvents, requested, ch
           }
         });
         const loaded = await readPublishedPractice(anchor, rows, session);
-        if (live()) {
-          setPacket(loaded);
-          if (!matches || loaded?.statusUnavailable) setPacketError('Status unavailable');
-        }
+        if (live()) setPacket(loaded);
       } catch {
         if (live()) setPacketError('Unable to load the practice packet.');
       } finally {
@@ -4638,6 +4635,7 @@ function ParentPacketPanel({ standalone, auth, event, childEvents, requested, ch
   }
   const selectedComplete = Boolean(selectedChild && completionChildIds.has(selectedChild.id));
   const unavailable = new Set(packet?.unavailableChildIds.filter(id => !completionChildIds.has(id)));
+  const statusUnavailable = packet && (!matches || packet.statusUnavailable);
   if (packetError && selectedChild && !selectedComplete) unavailable.add(selectedChild.id);
   const totalMinutes = packet ? getPracticePacketTotalMinutes(packet) : 0;
   const blocks = getPracticePacketBlocks(packet);
@@ -4682,13 +4680,14 @@ function ParentPacketPanel({ standalone, auth, event, childEvents, requested, ch
         {children}
         <div role="status">
           {packetStatus ? <Status tone="success" message={packetStatus} /> : null}
+          {statusUnavailable ? <Status tone="error" message="Status unavailable" /> : null}
           {packetError ? <Status tone="error" message={packetError} /> : null}
           {packet?.children.filter(child => child !== selectedChild).map(child => (
             <div key={child.id} className="text-xs font-semibold">
               {child.name}: {completionChildIds.has(child.id) ? 'Completed' : unavailable.has(child.id) ? 'Status unavailable' : 'Needs completion'}
             </div>
           ))}
-          {packetError || unavailable.size ? (
+          {packetError || statusUnavailable || unavailable.size ? (
             <button
               type="button"
               className="app-btn-secondary focus-visible:ring-2"
@@ -4706,7 +4705,7 @@ function ParentPacketPanel({ standalone, auth, event, childEvents, requested, ch
             <div className="grid grid-cols-3 gap-2">
               <DetailRow label="Drills" value={String(blocks.length)} />
               <DetailRow label="Minutes" value={String(totalMinutes)} />
-              {packet.children.length > 0 && !packet.statusUnavailable && !unavailable.size && <DetailRow label="Complete" value={`${completionChildIds.size}/${packet.children.length}`} />}
+              {packet.children.length > 0 && !statusUnavailable && !unavailable.size && <DetailRow label="Complete" value={`${completionChildIds.size}/${packet.children.length}`} />}
             </div>
             {event.practiceAttendanceSummary ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">

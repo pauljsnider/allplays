@@ -10346,7 +10346,8 @@ export async function loadCurrentPracticePacketRows(
 }
 
 export async function loadScopedParentPracticePacket(
-  event: ParentScheduleEvent, childEvents: ParentScheduleEvent[], viewerUid: string
+  event: ParentScheduleEvent, childEvents: ParentScheduleEvent[], viewerUid: string,
+  scope: 'selected' | 'family' = 'selected'
 ): Promise<ScopedParentPracticePacket | null> {
   if (!publishedPractice(event)) return null;
   const { teamId, id: eventId, childId: selected, isStaffTeamScope: eventIsStaff } = event;
@@ -10390,7 +10391,7 @@ export async function loadScopedParentPracticePacket(
       const grant = grants[index];
       return grant.status === 'fulfilled' && grant.value;
     });
-    if (selected != null && !children.some(child => child.id === selected)) return packet;
+    if (scope === 'selected' && selected != null && !children.some(child => child.id === selected)) return packet;
     packet.children = children;
     const statuses = await Promise.allSettled(children.map(async ({ id: childId }) => {
       const target = { teamId, sessionId, childId }, key = markKey(s, target);

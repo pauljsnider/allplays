@@ -3676,6 +3676,12 @@ async function preparePracticePacketCompletionAction(user: AuthUser, args: Recor
   const { rows, packet, session } = await loadPracticePacketForAi(user, args, 'prepare');
   assertPacketSession(session);
   const child = resolvePracticePacketChild(packet, args);
+  if (packet.statusUnavailable) {
+    // An unavailable sibling must not turn an ambiguous name or omitted choice into a match.
+    const candidates = new Map(rows.map(row => [row.childId, { id: row.childId, name: row.childName || 'Player' }]));
+    const requested = resolvePracticePacketChild({ children: [...candidates.values()] }, args);
+    if (requested.id !== child.id) throw Error('No matching child was found for this practice packet.');
+  }
   const event = rows.find(row => row.childId === child.id);
   if (!event) throw Error('Unable to load the practice packet.');
   const target = { teamId: packet.teamId, eventId: packet.eventId, childId: child.id, sessionId: packet.sessionId };
@@ -3874,13 +3880,14 @@ async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unkn
       row.type === 'practice' && row.practiceHomePacketSummary && row.practiceHomePacket &&
       (row.practiceSessionId ?? row.id) === sessionId);
     const rows = published.filter(row => !row.isStaffTeamScope && row.isLinkedParentChild !== false);
-    const parent = rows.find(row => !confirming || row.childId === args.childId);
+    // A publication anchor is not a child selection until confirmation.
+    const parent = confirming ? rows.find(row => row.childId === args.childId) : rows[0];
     const reading = mode === 'read';
     const event = parent ?? (reading && (detail.isPartial ? standalonePublication(anchor, detail.events)
       : published.find(row => row.isStaffTeamScope && (row.isTeamStaff || row.isTeamAdmin))));
     if (!event) throw Error('Unable to load the practice packet.');
-    const packet = reading ? await readPublishedPractice(event, parent ? detail.events : [], session)
-      : await loadScopedParentPracticePacket(event, detail.events, session.uid);
+    const packet = reading ? await readPublishedPractice(event, parent ? detail.events : [], session, 'family')
+      : await loadScopedParentPracticePacket(event, detail.events, session.uid, confirming ? 'selected' : 'family');
     assertPacketSession(session);
     if (!packet || (!reading && !packet.children.length)) throw Error('No practice packet was found for this practice.');
     if (reading && detail.isPartial && !event.isStaffTeamScope) packet.statusUnavailable = true;

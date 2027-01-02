@@ -819,6 +819,40 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
                 await store.doc(session).update({ id: sessionId, eventId: 'practice', homePacketGenerated: true, homePacketContent: { blocks } });
             }
             user.parentOf = ['a','b'].map(playerId => ({ teamId, playerId }));
+            await profile.set({ parentTeamIds: [teamId], parentPlayerKeys: [teamId + '::a', teamId + '::b'],
+                parentOf: [{ teamId, playerId: 'a' }] });
+            binding.forceRest = false;
+            const family = await actual.loadParentScheduleEventDetail(user, { ...args, hydrateDetails: false });
+            binding.forceRest = native;
+            const unavailable = team + '/players/b';
+            binding.sdkRead.mockImplementation((ref, read) => ref.path === unavailable ? Promise.reject(Error('offline')) : read(ref));
+            mutate = (raw, url) => {
+                if (url.pathname.endsWith(unavailable)) throw Error('offline');
+                return raw;
+            };
+            try {
+                for (const events of [family.events, [...family.events].reverse()]) {
+                    binding.schedule.mockResolvedValue({ events });
+                    binding.detail.mockResolvedValue({ events });
+                    expect((await summary()).data).toMatchObject({ statusUnavailable: true,
+                        children: [{ id: 'a' }], completions: [{ childId: 'a' }] });
+                    counts(['a']);
+                    for (const selection of [{ childId: 'a' }, { childName: 'a' }, { childId: 'b' }, {}]) {
+                        const staged = await ai.runPrivateAiTool(user, {
+                            name: selection.childName ? 'complete_practice_packet' : 'mark_practice_packet_complete',
+                            args: { eventId: a.id, teamId, ...selection }
+                        });
+                        if (selection.childId === 'a' || selection.childName) {
+                            expect(await ai.loadPrivateAiPendingAction(user, staged.confirmationId))
+                                .toMatchObject({ args: { childId: 'a' }, previewSummary: { event: { childId: 'a' } } });
+                        } else expect(staged.ok).toBe(false);
+                        counts(['a']);
+                    }
+                }
+            } finally {
+                binding.sdkRead.mockImplementation((ref, read) => read(ref));
+                mutate = null;
+            }
             for (const shape of [
                 { playerId: 'b' }, { childId: 'b' }, { playerId: 'b', childId: 'b' }, { playerId: null, childId: 'b' },
                 undefined, null, { playerId: 'other' }, { playerId: '', childId: 'b' }, { playerId: 'b', childId: '' },

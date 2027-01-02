@@ -6155,6 +6155,34 @@ describe('ScheduleEventDetail practice timeline', () => {
     }
   });
 
+  it.each([true, false])('keeps sibling Retry after a verified save (admin=%s)', async isTeamAdmin => {
+    const rows = ['a', 'b'].map(id => ({ ...packetRow(id), isTeamAdmin }));
+    const children = rows.map(row => ({ id: row.childId, name: row.childName }));
+    const done = { parentUserId: auth.user!.uid, childId: 'a', status: 'completed' };
+    scheduleServiceMocks.loadScopedParentPracticePacket
+      .mockResolvedValueOnce({ ...buildPracticePacket({ children: children.slice(0, 1), completions: [] }), statusUnavailable: true })
+      .mockResolvedValueOnce(buildPracticePacket({ children, completions: [done] }));
+    const save = scheduleServiceMocks.markScopedParentPracticePacketComplete;
+    save.mockImplementationOnce(async () => {
+      const calls = scheduleServiceMocks.onPracticePacketConfirmed.mock.calls;
+      calls[calls.length - 1][0]('team-1', 'practice-1', 'session-1', done);
+    });
+    const view = render(packetHub(rows[0], rows));
+    await view.findByText('Mark complete: a');
+    expect(view.getByText('Needs completion')).toBeTruthy();
+    expect(view.getByText('Status unavailable')).toBeTruthy();
+    expect(view.queryByText('Complete')).toBeNull();
+    fireEvent.click(view.getByText('Mark complete: a'));
+    await view.findByText('a marked complete.');
+    expect(view.getByText('Packet completed')).toBeTruthy();
+    expect(view.getByText('Status unavailable')).toBeTruthy();
+    expect(view.queryByText('Complete')).toBeNull();
+    fireEvent.click(view.getByText('Retry'));
+    await view.findByText('1/2');
+    expect(view.queryByText('Status unavailable')).toBeNull();
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps a known completion without a total when sibling verification is unavailable', async () => {
     const rows = ['a','b'].map(id => packetRow(id));
     scheduleServiceMocks.loadScopedParentPracticePacket.mockResolvedValueOnce({
