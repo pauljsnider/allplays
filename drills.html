@@ -937,7 +937,7 @@
             }
         }
         let defaults, attendanceId, confirmed, pageUser, creationContext, linkedRosterSeed;
-        let rosterRequest, rosterFailed = false, pageRevision = 0, alternateLastPractice;
+        let rosterRequest, rosterFailed = false, pageRevision = 0, alternateLastPractice, targetRetired = false;
         function currentPracticePage() {
             const params = parseHashParams();
             return !retired && pageUser && pageUser === auth.currentUser &&
@@ -949,7 +949,7 @@
         refresh.onclick = () => refreshAttendance(null, true);
         window.addEventListener('pagehide', () => { retired = true; pageRevision++; generation++; ready = false; });
         window.addEventListener('pageshow', e => {
-            if (!e.persisted) return;
+            if (!e.persisted || targetRetired) return;
             retired = false;
             if (pageUser !== auth.currentUser) location.reload();
             else void refreshAttendance(null, true);
@@ -957,9 +957,11 @@
         window.addEventListener('hashchange', () => {
             const next = parseHashParams();
             if (state.teamId !== next.teamId || state.eventId !== next.eventId) {
-                retired = true;
+                targetRetired = retired = true;
                 generation++;
-                location.reload();
+                showAttendanceError('Reload this practice before marking attendance.', false);
+                renderAttendancePanel();
+                if (!draftScope) location.reload();
             }
         });
         init();
@@ -1106,6 +1108,14 @@
                 throw new Error('Saved practice does not match this event');
             }
             if (!isCurrentDraft(scope) || (state.sessionId && state.sessionId !== session.id)) return;
+            // Keep the linked Draft hydration gate for malformed old snapshots.
+            // Attendance can still report its own error without hiding planning.
+            if (session.attendance?.players && !Array.isArray(session.attendance.players)) {
+                scope.failed = true;
+                setDraftStatus('Could not load saved practice. Reload to try again.');
+                if (apply) applySessionData(session);
+                return;
+            }
             if (apply) applySessionData(session);
             scope.appliedId = session.id;
             setDraftStatus('Practice loaded.');
@@ -3301,6 +3311,10 @@ ${text}
 
         // ==================== SESSION SAVE ====================
         function requireFullPlanningAccess(actionLabel) {
+            if (targetRetired) {
+                showToast('Reload this practice before saving.', 'error');
+                return false;
+            }
             if (state.accessLevel === 'full') return true;
             showToast(`${actionLabel} is only available to coaches and team admins`, 'error');
             return false;
@@ -3544,7 +3558,7 @@ ${text}
             renderAttendancePanel();
             try {
                 const sessionId = await ensurePracticeSessionExists(status);
-                if (!sessionId || retired || auth.currentUser !== pageUser) return;
+                if (!sessionId || !currentPracticePage()) return;
                 const data = { status, blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })) };
                 const seed = linkedRosterSeed;
                 if (status === 'completed' && defaults && seed?.id === sessionId &&
