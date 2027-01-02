@@ -3685,14 +3685,17 @@ export async function loadOpponentScoringPlayers(teamId: string): Promise<Schedu
 export async function loadOpponentStatsForGame(teamId: string, gameId: string): Promise<Record<string, ScheduleOpponentStatsRow>> {
   const normalizedTeamId = compactString(teamId);
   const normalizedGameId = compactString(gameId);
-  if (!normalizedTeamId || !normalizedGameId) return {};
+  if (!normalizedTeamId || !normalizedGameId) throw new Error('Opponent stats unavailable.');
 
   const game = await readWithNativeFallback(
     `game opponent stats ${normalizedTeamId}/${normalizedGameId}`,
     () => Promise.resolve(getGame(normalizedTeamId, normalizedGameId)),
     () => nativeGetDocument(`teams/${encodeURIComponent(normalizedTeamId)}/games/${encodeURIComponent(normalizedGameId)}`)
-  ).catch(() => null);
-  const opponentStats = game && typeof game === 'object' ? (game as Record<string, unknown>).opponentStats : null;
+  );
+  if (!game || typeof game !== 'object' || game.isPublicProjection === true) {
+    throw new Error('Opponent stats unavailable.');
+  }
+  const opponentStats = (game as Record<string, unknown>).opponentStats;
   if (!opponentStats || typeof opponentStats !== 'object' || Array.isArray(opponentStats)) {
     return {};
   }

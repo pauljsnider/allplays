@@ -554,6 +554,7 @@ async function mockScheduleModules(page, options = {}) {
 
                 export async function loadOpponentStatsForGame(teamId = 'team-1', gameId = 'game-1') {
                     window.__scheduleCalls.opponentStats = (window.__scheduleCalls.opponentStats || []).concat({ teamId, gameId });
+                    if (window.__rejectOpponentRead) throw new Error('Opponent stats unavailable.');
                     return {
                         'opp-9': {
                             entryId: ' opp-9 ',
@@ -1465,6 +1466,7 @@ for (const width of [320, 1280]) {
         await page.route('**/*', route => new URL(route.request().url()).origin === new URL(appBaseUrl).origin
             ? route.fallback() : route.abort());
         await mockScheduleModules(page, { isCoach: true, linkedOpponent: true });
+        await page.addInitScript(() => { window.__rejectOpponentRead = true; });
         await page.goto(appUrl(baseURL, '/schedule/team-1/game-1/track'), { waitUntil: 'domcontentloaded' });
 
         await waitForScheduleRoute(page, page.getByTestId('standard-tracker-opponent-grid'));
@@ -1487,6 +1489,13 @@ for (const width of [320, 1280]) {
         await logTeamNote.click();
         await expect(teamNote).toBeFocused();
         const stat = page.getByRole('button', { name: 'Opponent #9 Taylor Guard GOALS add one' });
+        await expect(stat).toBeDisabled();
+        await expect(page.getByText(/Opponent stats are unavailable/)).toBeVisible();
+        await expect(page.getByRole('button', { name: '#7 Pat SHOTS add one' })).toBeEnabled();
+        await page.evaluate(() => { window.__rejectOpponentRead = false; });
+        await page.getByRole('button', { name: 'Retry opponent stats' }).click();
+        await expect(stat).toBeEnabled();
+        await expect(log.getByRole('listitem')).toHaveCount(1);
         await page.evaluate(() => { window.__rejectTrackerStat = true; });
         await stat.click();
         await expect(page.getByText('Stat save unavailable')).toBeVisible();

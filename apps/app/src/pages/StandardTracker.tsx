@@ -350,6 +350,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const [score, setScore] = useState<TrackerScoreState>({ homeScore: 0, awayScore: 0 });
   const [tallies, setTallies] = useState<StandardTrackerTallies>({});
   const [opponentTallies, setOpponentTallies] = useState<StandardTrackerTallies>({});
+  const [opponentRead, setOpponentRead] = useState<'ready' | 'unavailable' | 'retrying'>('unavailable');
   const [eventLog, setEventLog] = useState<TrackerLogEntry[]>([]);
   const [status, setStatus] = useState<TrackerStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -379,6 +380,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const trackerRef = useRef<{
     service: TrackerService; refreshCount: () => Promise<void>; busy: boolean;
     config: ScheduleStatTrackerConfigOption; preview: boolean; visitReady: boolean; noteIds: Set<number>;
+    opponentReady: boolean; retryOpponent: () => Promise<void>;
   } | null>(null);
 
   const preview = STANDARD_LIVE_PLAYS_ENABLED && event?.livePlaysManagerHint === true &&
@@ -437,17 +439,23 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
     nextOpponentTallies: StandardTrackerTallies,
     nextLog: TrackerLogEntry[]
   ) => {
+    // Home scoring can continue during a failed read; do not replace the last
+    // known opponent cache with placeholders for unverified rows.
+    const previous = opponentRead !== 'ready'
+      ? readStandardTrackerSession(decodedTeamId, decodedEventId, config?.id || event?.statTrackerConfigId || null)
+      : null;
+    const matching = previous && scoresMatch(previous.score, score) ? previous : null;
     writeStandardTrackerSession({
       teamId: decodedTeamId,
       gameId: decodedEventId,
       statTrackerConfigId: config?.id || event?.statTrackerConfigId || null,
       score: nextScore,
       tallies: nextTallies,
-      opponentTallies: nextOpponentTallies,
-      opponentRowIdentities: opponentRowIdentities(opponentPlayers),
+      opponentTallies: opponentRead === 'ready' ? nextOpponentTallies : matching?.opponentTallies || {},
+      opponentRowIdentities: opponentRead === 'ready' ? opponentRowIdentities(opponentPlayers) : matching?.opponentRowIdentities,
       eventLog: nextLog
     });
-  }, [config?.id, decodedEventId, decodedTeamId, event?.statTrackerConfigId, opponentPlayers]);
+  }, [config?.id, decodedEventId, decodedTeamId, event?.statTrackerConfigId, opponentPlayers, opponentRead, score]);
 
   // Invalidate the previous load at commit, before any late save can publish or recount.
   useLayoutEffect(() => {
@@ -524,7 +532,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
           loadedEvent.opponentTeamId
             ? loadOpponentScoringPlayers(loadedEvent.opponentTeamId).catch(() => [])
             : Promise.resolve([]),
-          loadOpponentStatsForGame(decodedTeamId, decodedEventId).catch(() => ({}))
+          loadOpponentStatsForGame(decodedTeamId, decodedEventId).catch(() => null)
         ]);
         if (cancelled) {
           timer.end({ cancelled: true });
@@ -538,21 +546,26 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
         // Only aggregate values are authoritative here; the Hub projection has default zeroes.
         const loadedPlayers = roster.map((player) => ({ ...player, points: undefined, fouls: undefined }));
         const loadedViewModel = buildStandardTrackerViewModel({ config: trackerConfig || {}, roster: loadedPlayers });
-        const loadedOpponentPlayers = buildOpponentPlayers(loadedEvent, linkedOpponentRoster, opponentStats);
-        const loadedOpponentViewModel = buildStandardTrackerViewModel({ config: trackerConfig || {}, roster: loadedOpponentPlayers });
         const restoredScore = canRestoreSession ? session?.score || baseScore : baseScore;
         const restoredTallies = buildStandardTrackerTallies(
           loadedViewModel.rows.map((row) => row.player), loadedViewModel.columns, canRestoreSession ? session?.tallies : undefined
         );
-        const opponentCache = canRestoreSession ? session?.opponentTallies : undefined;
-        const loadedOpponentIdentities = opponentRowIdentities(loadedOpponentPlayers);
-        const cachedOpponentTallies = Object.fromEntries(Object.entries(opponentCache || {}).filter(([id]) =>
-          !session?.opponentRowIdentities || session.opponentRowIdentities[id] === loadedOpponentIdentities[id]
-        ));
-        const restoredOpponentTallies = buildStandardTrackerTallies(
-          loadedOpponentViewModel.rows.map((row) => row.player), loadedOpponentViewModel.columns,
-          cachedOpponentTallies
-        );
+        const hydrateOpponent = (stats: Record<string, ScheduleOpponentStatsRow> | null) => {
+          const rows = buildOpponentPlayers(loadedEvent, linkedOpponentRoster, stats || {});
+          const view = buildStandardTrackerViewModel({ config: trackerConfig || {}, roster: rows });
+          const identities = opponentRowIdentities(rows);
+          const cache = stats && canRestoreSession ? session?.opponentTallies : undefined;
+          const matchingTallies = Object.fromEntries(Object.entries(cache || {}).filter(([id]) =>
+            !session?.opponentRowIdentities || session.opponentRowIdentities[id] === identities[id]
+          ));
+          setOpponentPlayers(rows);
+          setOpponentTallies(buildStandardTrackerTallies(
+            view.rows.map((row) => row.player), view.columns, matchingTallies
+          ));
+          return rows.length;
+        };
+        const opponentPlayerCount = hydrateOpponent(opponentStats);
+        setOpponentRead(opponentStats === null ? 'unavailable' : 'ready');
         const restoredLog = canRestoreSession ? session?.eventLog || [] : [];
 
         const service = createDefaultStatTrackingService({
@@ -567,7 +580,27 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
           const ready = detail.isPartial !== true && !isFinalGame(loadedEvent);
           const preview = STANDARD_LIVE_PLAYS_ENABLED && loadedEvent.livePlaysManagerHint === true &&
             isLivePlaysCandidate(loadedEvent.livePlaysSportHint, trackerConfig);
-          trackerRef.current = { service, refreshCount, busy: false, config: trackerConfig, preview, visitReady: ready, noteIds: new Set() };
+          const tracker = {
+            service, refreshCount, busy: false, config: trackerConfig, preview, visitReady: ready, noteIds: new Set<number>(),
+            opponentReady: opponentStats !== null,
+            async retryOpponent() {
+              if (cancelled || tracker.busy || tracker.opponentReady) return;
+              tracker.busy = true;
+              setOpponentRead('retrying');
+              try {
+                const stats = await loadOpponentStatsForGame(decodedTeamId, decodedEventId);
+                if (cancelled) return;
+                hydrateOpponent(stats);
+                tracker.opponentReady = true;
+                setOpponentRead('ready');
+              } catch {
+                if (!cancelled) setOpponentRead('unavailable');
+              } finally {
+                tracker.busy = false;
+              }
+            }
+          };
+          trackerRef.current = tracker;
           setVisitReady(ready);
           setPartialDetail(detail.isPartial === true);
           void refreshCount();
@@ -575,15 +608,13 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
         setEvent(loadedEvent);
         setConfig(trackerConfig);
         setPlayers(loadedPlayers);
-        setOpponentPlayers(loadedOpponentPlayers);
         setScore(restoredScore);
         setTallies(restoredTallies);
-        setOpponentTallies(restoredOpponentTallies);
         setEventLog(restoredLog);
         timer.end({
           canTrack: true,
           playerCount: roster.length,
-          opponentPlayerCount: loadedOpponentPlayers.length,
+          opponentPlayerCount,
           configPresent: Boolean(trackerConfig),
           restoredSession: canRestoreSession
         });
@@ -648,6 +679,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const recordCell = async (cell: StandardTrackerCell, player: StandardTrackerPlayer, index: number, isOpponent = false) => {
     const tracker = trackerRef.current;
     if (!auth.user || !event || !tracker || tracker.busy || (STANDARD_LIVE_PLAYS_ENABLED && (preview || tracker.preview || tracker.config !== config))) return;
+    if (isOpponent && !tracker.opponentReady) return;
     const timestamp = Date.now();
     const side: VisitSide = isOpponent ? 'Opponent' : 'Team';
     const visit = tracker.visitReady ? {
@@ -744,6 +776,10 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
   const undoLast = async () => {
     const tracker = trackerRef.current;
     if (!auth.user || !tracker || tracker.busy || (STANDARD_LIVE_PLAYS_ENABLED && (preview || tracker.preview || tracker.config !== config))) return;
+    if (!tracker.opponentReady) {
+      const log = tracker.service.getEventLog();
+      if (log[log.length - 1]?.isOpponent) return;
+    }
     if (STANDARD_BASEBALL_LIVE_ENABLED) liveReader.current?.retire();
     tracker.busy = true;
     setUndoing(true);
@@ -873,7 +909,8 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                 type="button"
                 className="secondary-button min-h-10 px-4 text-sm"
                 onClick={() => void undoLast()}
-                disabled={preview || undoing || Boolean(savingCellId) || !eventLog.length}
+                disabled={preview || undoing || Boolean(savingCellId) || opponentRead === 'retrying' || !eventLog.length
+                  || (opponentRead !== 'ready' && eventLog[eventLog.length - 1]?.isOpponent)}
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
                 {undoing ? 'Undoing' : 'Undo last'}
@@ -941,7 +978,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                           type="button"
                           className="min-h-16 rounded-xl border border-gray-200 bg-gray-50 px-2 py-2 text-center transition hover:border-primary-300 hover:bg-primary-50 disabled:opacity-60"
                           onClick={() => void recordCell(cell, row.player, index)}
-                          disabled={Boolean(savingCellId) || undoing || preview}
+                          disabled={Boolean(savingCellId) || undoing || preview || opponentRead === 'retrying'}
                           aria-label={`${getPlayerLabel(row.player)} ${cell.column.label} add one`}
                         >
                           <span className="block break-words text-[11px] font-black uppercase tracking-[0.04em] text-gray-500">{cell.column.label}</span>
@@ -961,6 +998,16 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
             <TrackerStatusPanel tone="info" message={viewModel.columns.length ? 'No active roster players found.' : 'No tracker columns found.'} />
           )}
 
+          {opponentRead !== 'ready' ? (
+            <div className="space-y-2">
+              <TrackerStatusPanel tone="info" message="Opponent stats are unavailable. Retry before recording or undoing opponent stats." />
+              <button type="button" className="secondary-button min-h-11"
+                disabled={Boolean(savingCellId) || undoing || opponentRead === 'retrying'}
+                onClick={() => void trackerRef.current?.retryOpponent()}>
+                {opponentRead === 'retrying' ? 'Loading opponent stats…' : 'Retry opponent stats'}
+              </button>
+            </div>
+          ) : null}
           {opponentViewModel.columns.length && opponentViewModel.rows.length ? (
             <section className="space-y-3" data-testid="standard-tracker-opponent-grid">
               <div className="flex items-center justify-between gap-3 px-1">
@@ -968,7 +1015,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                   <div className="text-xs font-black uppercase tracking-[0.04em] text-rose-700">Opponent</div>
                   <div className="text-sm font-semibold text-gray-500">{getOpponentName(event)}</div>
                 </div>
-                {opponentViewModel.totals.length ? (
+                {opponentRead === 'ready' && opponentViewModel.totals.length ? (
                   <div className="text-right text-xs font-black uppercase tracking-[0.04em] text-gray-500">
                     {opponentViewModel.totals.map((total) => `${total.label} ${total.value}`).join(' / ')}
                   </div>
@@ -980,7 +1027,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                     {row.player.playerId ? <TrackerPlayerAvatar src={canShowRosterPhotos ? row.player.photoUrl : undefined} /> : null}
                     <div className="min-w-0">
                       <div className="truncate text-base font-black text-gray-950">{getPlayerLabel(row.player)}</div>
-                      <div className="text-xs font-semibold text-gray-500">{row.cells.reduce((sum, cell) => sum + cell.value, 0)} tracked stats</div>
+                      <div className="text-xs font-semibold text-gray-500">{opponentRead === 'ready' ? `${row.cells.reduce((sum, cell) => sum + cell.value, 0)} tracked stats` : 'Stats unavailable'}</div>
                     </div>
                   </div>
                   <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(3, row.cells.length)}, minmax(0, 1fr))` }}>
@@ -993,11 +1040,11 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
                           type="button"
                           className="min-h-16 rounded-xl border border-rose-100 bg-rose-50 px-2 py-2 text-center transition hover:border-rose-300 hover:bg-rose-100 disabled:opacity-60"
                           onClick={() => void recordCell(cell, row.player, index, true)}
-                          disabled={Boolean(savingCellId) || undoing || preview}
+                          disabled={Boolean(savingCellId) || undoing || preview || opponentRead !== 'ready'}
                           aria-label={`Opponent ${getPlayerLabel(row.player)} ${cell.column.label} add one`}
                         >
                           <span className="block break-words text-[11px] font-black uppercase tracking-[0.04em] text-rose-700">{cell.column.label}</span>
-                          <span className="mt-1 block text-lg font-black tabular-nums text-gray-950">{busy ? '...' : `+1 / ${cell.value}`}</span>
+                          <span className="mt-1 block text-lg font-black tabular-nums text-gray-950">{busy ? '...' : opponentRead === 'ready' ? `+1 / ${cell.value}` : '—'}</span>
                         </button>
                       );
                     })}

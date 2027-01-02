@@ -30,7 +30,7 @@ const fixture = vi.hoisted(() => {
   const get = (path: string) => ({
     id: path.slice(path.lastIndexOf('/') + 1), data: () => structuredClone(docs.get(path)), exists: () => docs.has(path)
   });
-  return { gamePath, docs, descendants, doc, setDoc, get };
+  return { gamePath, docs, descendants, doc, setDoc, get, rejectOpponentRead: false };
 });
 
 vi.mock('../lib/authService', () => ({ capturePacketSession: vi.fn(), assertPacketSession: vi.fn() }));
@@ -38,7 +38,10 @@ vi.mock('../lib/gameWrapupService', () => ({}));
 vi.mock('../components/AvatarImage', () => ({ AvatarImage: () => null }));
 vi.mock('../lib/adapters/legacyScheduleDb', () => ({
   db: {}, collection: fixture.doc, getDocs: async (path: string) => ({ docs: fixture.descendants(path).map(fixture.get) }),
-  getGame: async () => fixture.get(fixture.gamePath).data(),
+  getGame: async () => {
+    if (fixture.rejectOpponentRead) throw new Error('Opponent read failed');
+    return fixture.get(fixture.gamePath).data();
+  },
   getPlayers: async (id: string) => id === 'team'
     ? [{ id: 'home', name: 'Home fixture' }, { id: 'second', name: 'Second fixture' }]
     : [{ id: 'rival', name: 'Rival fixture' }]
@@ -82,6 +85,7 @@ afterEach(() => {
   cleanup();
   localStorage.clear();
   fixture.docs.clear();
+  fixture.rejectOpponentRead = false;
 });
 
 it.each<[number, number, string, Record<string, Row>]>([
@@ -156,3 +160,63 @@ it.each<[number, number, string, Record<string, Row>]>([
     expect(screen.getByText('7-4')).toBeVisible();
   }
 );
+
+it.each(['rival', 'saved-rival', ' saved-rival '].flatMap(key =>
+  [false, true].map(withIdentity => [key, withIdentity] as const)
+))('pauses opponent changes at %j until recovery (v1 identity: %s)', async (savedKey, withIdentity) => {
+  const path = fixture.gamePath;
+  const rival = { playerId: 'rival', name: 'Rival fixture', pts: 4, diff: -0.5, reb: 1 };
+  const game = (reb: number) => ({ homeScore: 7, awayScore: 4, opponentStats: { [savedKey]: { ...rival, reb } } });
+  fixture.docs.set(path, game(1));
+  let view = mount();
+  fireEvent.click(await cell('Rival fixture', 'REB'));
+  await screen.findByText(/REB \+1 recorded/);
+  expect(fixture.docs.get(path)).toMatchObject(game(2));
+  const events = () => fixture.descendants(path + '/events');
+  const originalEvents = events();
+  expect(originalEvents).toHaveLength(1);
+  view.unmount();
+
+  const storageKey = getStandardTrackerSessionKey('team', 'game');
+  if (!withIdentity) {
+    const session = JSON.parse(localStorage.getItem(storageKey)!);
+    delete session.opponentRowIdentities;
+    localStorage.setItem(storageKey, JSON.stringify(session));
+  }
+  fixture.rejectOpponentRead = true;
+  view = mount();
+  const reb = await cell('Rival fixture', 'REB');
+  expect(reb).toBeDisabled();
+  fireEvent.click(reb);
+  const undo = screen.getByRole('button', { name: 'Undo last' });
+  expect(undo).toBeDisabled();
+  fireEvent.click(undo);
+  expect(events()).toEqual(originalEvents);
+  expect(fixture.docs.get(path)).toMatchObject(game(2));
+
+  fireEvent.click(await screen.findByRole('button', { name: 'Retry opponent stats' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Retry opponent stats' })).toBeEnabled());
+  expect(reb).toBeDisabled();
+  fireEvent.click(await cell('Home fixture', 'REB'));
+  await screen.findByText(/Home fixture REB \+1 recorded/);
+  expect(undo).toBeEnabled();
+
+  fixture.rejectOpponentRead = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Retry opponent stats' }));
+  await value('Rival fixture', 'REB', 2);
+  await value('Rival fixture', 'DIFF', -0.5);
+  fireEvent.click(await cell('Rival fixture', 'REB'));
+  await screen.findByText(/Opponent Rival fixture REB \+1 recorded/);
+  expect(events()).toHaveLength(3);
+  const saved = fixture.docs.get(path)!;
+  expect(Object.keys(saved.opponentStats as Row)).toEqual([savedKey]);
+  expect(saved).toMatchObject(game(3));
+
+  view.unmount();
+  localStorage.clear();
+  mount();
+  await value('Rival fixture', 'REB', 3);
+  await value('Rival fixture', 'DIFF', -0.5);
+  await value('Home fixture', 'REB', 1);
+  expect(screen.getByText('7-4')).toBeVisible();
+});
