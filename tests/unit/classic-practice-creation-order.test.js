@@ -6,7 +6,7 @@ const creation = html.slice(html.indexOf('        function getCreationContext()'
     html.indexOf('        async function markPracticeStatus('));
 const setup = new Function(`
     const state = { teamId: 'team', accessLevel: 'full' };
-    let defaults, creationContext, pageRevision = 0, finish, stored;
+    let defaults, linkedRosterSeed, creationContext, pageRevision = 0, finish, stored;
     let currentPracticePage = () => true;
     function createPracticeSession(_team, data) {
         stored = structuredClone(data);
@@ -61,6 +61,8 @@ const setupLinked = new Function(`
     const calls = [];
     let current = true;
     const currentPracticePage = () => current;
+    const isCurrentDraft = () => current;
+    const setDraftStatus = () => {};
     const getPracticeSessionByEvent = async () => state.existing;
     const createClassicSession = async (_, options) => { calls.push(options); return 'new'; };
     const getPracticeSession = async () => null;
@@ -75,8 +77,8 @@ it.each(['new', 'existing', 'explicit save', 'retired'])(
         let release;
         const roster = new Promise(resolve => { release = resolve; });
         const startup = setupLinked();
-        if (scenario === 'existing') startup.state.existing = { id: 'existing' };
-        const session = startup.start(roster);
+        if (scenario === 'existing') startup.state.existing = { id: 'existing', eventId: 'practice' };
+        const session = startup.start(startup.state, roster);
         await Promise.resolve();
         try {
             expect(startup.calls).toEqual([]);

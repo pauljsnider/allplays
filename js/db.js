@@ -1,3 +1,4 @@
+import { rememberDraftNumbers, draftNumberPatch } from './drills-session.js?v=2';
 import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { publicReportTerminalStatus } from './final-game-lock.js?v=1';
@@ -853,7 +854,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443431'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443432'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -10005,16 +10006,19 @@ export async function getPracticeSessions(teamId, options = {}) {
 /**
  * Get a single practice session
  */
-export async function getPracticeSession(teamId, sessionId) {
+export async function getPracticeSession(teamId, sessionId, { useDocumentId = false } = {}) {
     const docRef = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
     const snap = await getDoc(docRef);
-    return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    if (useDocumentId && Array.isArray(data.blocks)) rememberDraftNumbers(data.blocks, snap);
+    return useDocumentId ? { ...data, id: snap.id } : { id: snap.id, ...data };
 }
 
 /**
  * Get a practice session linked to a specific schedule event
  */
-export async function getPracticeSessionByEvent(teamId, eventId, { classic = false } = {}) {
+export async function getPracticeSessionByEvent(teamId, eventId, { classic = false, useDocumentId = false } = {}) {
     if (!teamId || !eventId) return null;
     const q = query(
         collection(db, `teams/${teamId}/practiceSessions`),
@@ -10025,8 +10029,9 @@ export async function getPracticeSessionByEvent(teamId, eventId, { classic = fal
     if (classic && snapshot.empty && snapshot.metadata?.fromCache) throw new Error('Practice lookup unavailable');
     if (snapshot.empty) return null;
     const d = snapshot.docs[0];
-    if (classic) return { ...d.data(), id: d.id };
-    return { id: d.id, ...d.data() };
+    const data = d.data();
+    if (useDocumentId && Array.isArray(data.blocks)) rememberDraftNumbers(data.blocks, d);
+    return (classic || useDocumentId) ? { ...data, id: d.id } : { id: d.id, ...data };
 }
 
 /**
@@ -10062,7 +10067,13 @@ export async function createPracticeSession(teamId, data, { classic = false } = 
  */
 export async function updatePracticeSession(teamId, sessionId, data) {
     data.updatedAt = Timestamp.now();
-    await updateDoc(doc(db, `teams/${teamId}/practiceSessions`, sessionId), data);
+    const ref = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+    const restore = draftNumberPatch(data.blocks);
+    if (!restore) return updateDoc(ref, data);
+    const batch = writeBatch(db);
+    batch.update(ref, data);
+    restore(batch);
+    await batch.commit();
 }
 
 /**
@@ -10094,6 +10105,23 @@ export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, 
     }, { classic });
     onCreated?.();
     return sessionId;
+}
+
+// A linked practice started before the roster arrived can finish with its original
+// all-Present default. Only the creator calls this, and a saved mark always wins.
+export async function completeClassicPracticeWithRoster(teamId, eventId, sessionId, data, roster, current) {
+    const target = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+    await runTransaction(db, async transaction => {
+        if (!current()) throw new Error('Practice changed before completion');
+        const snapshot = await transaction.get(target);
+        if (!current() || !snapshot.exists() || snapshot.get('eventId') !== eventId) {
+            throw new Error('Practice changed before completion');
+        }
+        const seed = snapshot.get('attendance') === null && snapshot.get('attendancePlayers') === 0
+            ? { attendance: roster, attendancePlayers: roster.checkedInCount }
+            : {};
+        transaction.update(target, { ...data, ...seed, updatedAt: Timestamp.now() });
+    });
 }
 
 // Only the caller that created this exact Classic document hands late context here.

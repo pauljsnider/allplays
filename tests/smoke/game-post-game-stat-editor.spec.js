@@ -1,3 +1,4 @@
+import { analyticsTest, fixture, primary, framePath, sdkUrl, property, tag } from "../helpers/analytics-browser.js";
 import { browserSpecifier, releaseVersion } from "../helpers/browser-release.js";
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
@@ -317,6 +318,7 @@ async function installMocks(
   page,
   scenario,
   {
+    analytics = false,
     delayedAuth = false,
     controllableAuth = false,
     anonymousAuth = false,
@@ -372,7 +374,7 @@ async function installMocks(
     };
   }, STORE_KEY);
 
-  await page.route("https://www.googletagmanager.com/**", (route) =>
+  if (!analytics) await page.route("https://www.googletagmanager.com/**", (route) =>
     route.fulfill({
       status: 200,
       contentType: "application/javascript",
@@ -450,7 +452,9 @@ async function installMocks(
 
         export async function getGame(teamId, gameId, options) {
             await gateDataLoad();
+            window.reportIds = [teamId, gameId];
             const store = loadStore();
+            if (store.denyReport) throw Object.assign(new Error('restricted'), { code: 'permission-denied' });
             store.getGameCalls = [...(store.getGameCalls || []), {
                 actorUid: currentActorUid(),
                 failed: store.failNextGameRead === true
@@ -458,6 +462,7 @@ async function installMocks(
             if (store.failNextGameRead === true) {
                 store.failNextGameRead = false;
                 saveStore(store);
+                if (${analytics}) throw Object.assign(new Error('offline'), { code: 'unavailable' });
                 throw new Error('authoritative game read unavailable');
             }
             saveStore(store);
@@ -902,10 +907,10 @@ async function installMocks(
             if (container) container.innerHTML = '<div data-testid="footer"></div>';
         }
 
-        export function getUrlParams() {
+        ${analytics ? "export { getUrlParams } from '/js/utils.js';" : `export function getUrlParams() {
             const raw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.search.slice(1);
             return Object.fromEntries(new URLSearchParams(raw));
-        }
+        }`}
 
         export function formatDate(value) {
             return String(value || '');
@@ -5338,3 +5343,241 @@ test("Private review ignores delayed module for a replaced session", async ({ pa
   await expect(trigger).toHaveCount(0);
   expect(await page.evaluate(() => [window.watches.size, window.calls.length])).toEqual([0,0]);
 });
+
+const reportQuery = "/game.html?teamId=team-1&gameId=game-1&utm_source=email&gclid=markerClick&q=markerSearch";
+const reportShare = reportQuery.replace("game-1", "markerQuery") + "#gameId=game-1&extra=markerHash";
+
+async function mockReport(page, scenario) {
+  scenario.team.name = "markerTeam".repeat(12);
+  await installMocks(page, scenario, { analytics: true, anonymousAuth: true, seedOnce: true });
+}
+
+async function checkReport(page) {
+  await expect(page.locator("#game-header")).toContainText("38");
+  await expect(page.locator("#game-header")).toContainText("32");
+  await expect(page.locator("#stats-body tr")).toHaveCount(2);
+  await expect(page.locator("table:has(#stats-body) tr")).toHaveCount(3);
+  expect(await page.evaluate(() => window.reportIds)).toEqual(["team-1", "game-1"]);
+  await expect(page.locator("#back-link")).toHaveAttribute("href", "team.html#teamId=team-1");
+  await page.locator("#back-link").focus();
+  await expect(page.locator("#back-link")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#game-header a:focus")).toHaveCount(1);
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#share-report-btn")).toBeFocused();
+}
+
+for (const width of [390, 1280]) {
+  analyticsTest("Classic analytics report independence " + width, async ({ browser, baseURL }) => {
+    analyticsTest.setTimeout(90000);
+    for (const mode of ["working", "entry", "controller", "sdk", "offline", "reject", "missing", "rewrite", "restricted"]) {
+      const context = await browser.newContext({
+        serviceWorkers: "block", viewport: { width, height: 740 }, timezoneId: "America/Chicago",
+      });
+      let release;
+      const held = new Promise(resolve => { release = resolve; });
+      let waiting = false;
+      try {
+        const traffic = await fixture(context, baseURL, {
+          product: true,
+          frameResponse: () => mode === "missing" ? null : mode === "rewrite" ? "<html>Fallback</html>" : undefined,
+          sdkResponse: () => {
+            if (mode === "sdk") { waiting = true; return held; }
+            return mode === "reject" ? null : tag;
+          },
+        });
+        const page = await context.newPage();
+        if (["entry", "controller", "offline"].includes(mode)) {
+          await page.route("**/js/analytics" + (mode === "controller" ? "" : "-entry") + ".js?v=1", async route => {
+            waiting = true;
+            if (mode !== "offline") await held;
+            await route.abort().catch(() => {});
+          });
+        }
+        const scenario = createScenario();
+        scenario.failNextGameRead = ["entry", "controller", "sdk"].includes(mode);
+        scenario.denyReport = mode === "restricted";
+        await mockReport(page, scenario);
+        await page.goto(primary + (mode === "working" ? reportQuery : reportShare), { waitUntil: "domcontentloaded" });
+        if (scenario.denyReport) {
+          await expect(page.getByText("Please sign in to view this game.")).toBeVisible();
+          await expect(page.locator("body")).not.toContainText("markerTeam");
+          await expect(page.locator("#stats-body tr")).toHaveCount(0);
+          continue;
+        }
+        if (scenario.failNextGameRead) {
+          await expect(page.getByText("Game status unavailable. Reload report to check again.")).toBeVisible();
+          await expect.poll(() => waiting).toBe(true);
+          await page.locator("#retry-game-status").press("Enter");
+        }
+        await checkReport(page);
+        if (mode === "working") {
+          await expect.poll(() => page.evaluate(() => window.commands.map(row => row[1]).includes("page_view"))).toBe(true);
+        }
+        if (["missing", "rewrite", "reject"].includes(mode)) {
+          await expect.poll(() => page.evaluate(() => typeof window.AllPlaysAnalytics)).toBe("object");
+          await expect(page.locator("iframe[src='" + framePath + "']")).toHaveCount(0);
+          expect(traffic.vendor).toHaveLength(Number(mode === "reject"));
+        }
+        await page.locator("#back-link").press("Enter");
+        await expect(page).toHaveURL(primary + "/team.html#teamId=team-1");
+      } finally {
+        release(tag);
+        await context.close();
+      }
+    }
+  });
+}
+
+function decodedHits(traffic) {
+  return traffic.collects.flatMap(({ url, body }) => {
+    const shared = new URL(url).searchParams;
+    return body.trim().split(/\r?\n/).map(row => {
+      const fields = new URLSearchParams(shared);
+      for (const [key, value] of new URLSearchParams(row)) fields.append(key, value);
+      return fields;
+    });
+  });
+}
+
+analyticsTest("Classic analytics wire and synchronous stop", async ({ browser, baseURL }) => {
+  analyticsTest.skip(process.env.ALLPLAYS_REAL_GTAG !== "1", "Public SDK required for candidate gate");
+  analyticsTest.setTimeout(90000);
+  expect(baseURL).toBe("http://127.0.0.1:4173");
+  const response = await fetch(sdkUrl, { redirect: "error", signal: AbortSignal.timeout(15000) });
+  expect(response.ok).toBe(true);
+  const sdk = await response.text();
+  expect(sdk.length).toBeGreaterThan(10000);
+  let batchWindow = 2500;
+  for (const revoke of [false, true]) {
+    const context = await browser.newContext({ serviceWorkers: "block" });
+    try {
+      const traffic = await fixture(context, baseURL, { product: true, sdkResponse: () => sdk });
+      const page = await context.newPage();
+      await mockReport(page, createScenario());
+      await page.addInitScript(() => {
+        if (window === top) addEventListener("DOMContentLoaded", () => { document.title = "markerTitle"; });
+      });
+      await page.goto(primary + reportShare, { referer: primary + "/team.html?teamId=markerPrior" });
+      await checkReport(page);
+      const events = () => decodedHits(traffic).map(hit => hit.get("en"));
+      await expect.poll(events, { timeout: 10000 }).toEqual(["page_view"]);
+      const revision = await page.evaluate(() => localStorage.getItem("allplays.analytics.revision"));
+      expect(revision).toBeTruthy();
+      const config = await page.frame({ url: primary + framePath }).evaluate(() =>
+        window.dataLayer.find(row => row[0] === "config")[2]);
+      expect(config).toMatchObject({
+        send_page_view: false, allow_google_signals: false, allow_ad_personalization_signals: false,
+      });
+      const start = Date.now();
+      await page.evaluate(stop => {
+        document.title = "markerTitle";
+        const probe = document.createElement("div");
+        probe.innerHTML = '<form><input name="q" value="markerForm"></form><a href="https://example.test/markerLink">Exit</a>';
+        probe.style.height = "4000px";
+        document.body.append(probe);
+        probe.addEventListener("submit", event => event.preventDefault());
+        probe.addEventListener("click", event => event.preventDefault());
+        probe.querySelector("form").requestSubmit();
+        probe.querySelector("a").click();
+        scrollTo(0, document.scrollingElement.scrollHeight);
+        dispatchEvent(new Event("scroll"));
+        window.AllPlaysAnalytics.track("login", { role: "parent" });
+        if (stop) window.AllPlaysTelemetry.optOut();
+      }, revoke);
+      const expected = revoke ? ["page_view"] : ["page_view", "scroll", "login"];
+      if (!revoke) {
+        await expect.poll(events, { timeout: 10000 }).toEqual(expected);
+        batchWindow = Math.max(batchWindow, Date.now() - start + 500);
+      }
+      await page.waitForTimeout(batchWindow);
+      await page.goto(primary + "/away.html");
+      await expect(page.getByRole("heading", { name: "Destination" })).toBeVisible();
+      expect(events()).toEqual(expected);
+      for (const hit of decodedHits(traffic)) {
+        expect(hit.getAll("tid")).toEqual([property]);
+        expect(hit.getAll("npa")).toEqual(["1"]);
+        expect(hit.getAll("dl")).toEqual([primary + "/game.html?utm_source=email"]);
+        expect(hit.getAll("dr")).toEqual([primary + "/team.html"]);
+        expect(hit.getAll("dt")).toEqual(["Match Report - ALL PLAYS"]);
+        if (hit.get("en") === "scroll") expect(hit.get("epn.percent_scrolled")).toBe("90");
+        if (hit.get("en") === "login") expect(hit.get("ep.role")).toBe("parent");
+      }
+      expect(traffic.vendor).toEqual([sdkUrl]);
+      expect(traffic.attempts).toHaveLength(1 + traffic.collects.length);
+      for (const attempt of traffic.attempts) {
+        expect([sdkUrl, ...traffic.collects.map(hit => hit.url)]).toContain(attempt.url);
+        expect(attempt.headers.referer).toBeUndefined();
+        const raw = decodeURIComponent(JSON.stringify(attempt));
+        expect(raw).not.toMatch(/marker|gclid/i);
+        expect(raw).not.toContain(revision);
+      }
+      console.log("Intercepted Classic events", { revoke, count: events().length });
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+for (const pending of [false, true]) {
+  analyticsTest("Classic analytics restores report twice, pending=" + pending, async ({ context, page, baseURL }) => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    let requests = 0;
+    const traffic = await fixture(context, baseURL, {
+      product: true, sdkResponse: () => ++requests === 1 && pending ? held : tag,
+    });
+    await mockReport(page, createScenario());
+    await page.goto(primary + reportShare, { waitUntil: "domcontentloaded" });
+    await checkReport(page);
+    const events = () => page.evaluate(() => window.commands.filter(row => row[0] === "event").map(row => row[1]));
+    await expect.poll(() => requests).toBe(1);
+    await expect.poll(events).toEqual(pending ? [] : ["page_view"]);
+    await page.evaluate(async () => {
+      (await import("/js/analytics.js?v=1")).initializeAnalytics();
+      history.pushState({}, "", location.href);
+      history.replaceState({}, "", location.href);
+      location.hash += "&test=history";
+    });
+    await page.goBack({ waitUntil: "commit" });
+    for (const count of [1, 2]) {
+      await page.goto(primary + "/away.html");
+      await expect(page.getByRole("heading", { name: "Destination" })).toBeVisible();
+      await page.goBack({ waitUntil: "commit" });
+      await expect.poll(() => page.evaluate(() => window.restores)).toBe(count);
+      await checkReport(page);
+      release(tag);
+      await expect.poll(() => requests).toBe(count + 1);
+      await expect.poll(events).toEqual(["page_view"]);
+    }
+    console.log("Classic persisted report restores:", await page.evaluate(() => window.restores));
+    await page.setViewportSize({ width: 390, height: 710 });
+    await page.evaluate(() => {
+      window.AllPlaysAnalytics.track("login", { role: "coach" });
+      document.body.style.minHeight = "10000px";
+      scrollTo(0, 0);
+    });
+    await expect.poll(events).toEqual(["page_view", "login"]);
+    const cross = offset => page.evaluate(offset => {
+      const root = document.scrollingElement;
+      scrollTo(0, Math.ceil(root.scrollHeight * 0.9) - root.clientHeight + offset);
+      dispatchEvent(new Event("scroll"));
+    }, offset);
+    await cross(-1);
+    expect(await events()).toEqual(["page_view", "login"]);
+    await cross(0);
+    await cross(-1);
+    await cross(0);
+    expect(await events()).toEqual(["page_view", "login", "scroll"]);
+    expect(await page.evaluate(() => window.commands.at(-1)[2].percent_scrolled)).toBe(90);
+    // Reset the artificial long-page fixture before checking a normal reload.
+    await page.evaluate(() => {
+      scrollTo(0, 0);
+      document.body.style.minHeight = "";
+    });
+    await page.reload();
+    await checkReport(page);
+    await expect.poll(events).toEqual(["page_view"]);
+    expect(traffic.vendor).toHaveLength(4);
+  });
+}

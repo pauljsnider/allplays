@@ -52,6 +52,7 @@ const origin = 'http://127.0.0.1:4177';
 let commits = 0, reads = 0, drop = false, intercept, interceptRead;
 const bootstrap = `
     import { initializeApp } from './vendor/firebase-app.js';
+    export { onAuthStateChanged } from './vendor/firebase-auth.js';
     import { getAuth, connectAuthEmulator, signInAnonymously } from './vendor/firebase-auth.js';
     import { initializeFirestore, connectFirestoreEmulator } from './vendor/firebase-firestore.js';
     import { registerPrimaryAppCheckContext } from './firebase-app-check-rest.js?v=2';
@@ -96,7 +97,7 @@ const bootstrap = `
             return result;
         }
         const result = firestore.getDocs(query);
-        if (eventId === 'slow-new' && firestore.queryEqual(query, firestore.query(
+        if (eventId?.startsWith('slow-new') && firestore.queryEqual(query, firestore.query(
             firestore.collection(db, 'teams/' + params.get('teamId') + '/practiceSessions'),
             firestore.where('eventId', '==', eventId), firestore.limit(1)
         ))) window.initialLookup ??= result;
@@ -260,9 +261,10 @@ try {
     await expect(button(recovery, 'two', 'Late')).toHaveAttribute('aria-disabled', 'false', { timeout: 8000 });
     assert.deepEqual(await read(), initial); // Refresh of an existing practice is read-only.
     await recovery.click('#btn-save-session');
-    await expect.poll(async () => (await read()).blocks?.arrayValue?.values?.[0]?.mapValue.fields.drillTitle)
-        .toEqual(str('Retry passing'));
-    assert.deepEqual((await read()).duration, int(42));
+    await expect(recovery.locator('#draft-status')).toHaveText('Could not load saved practice. Reload to try again.');
+    assert.deepEqual(await read(), initial);
+    assert.equal(await recovery.evaluate(() => window.fixture.state.canvasBlocks[0].drillTitle), 'Retry passing');
+    await expect(recovery.locator('#session-duration')).toHaveValue('42');
     await recovery.close();
 
     for (const action of ['practice', 'draft']) {
@@ -283,7 +285,12 @@ try {
                 window.fixture.state.canvasBlocks = [{ drillTitle: 'Lookup drill', duration: 5 }];
             });
             await race.click(action === 'practice' ? '#btn-mode-practice' : '#btn-save-session');
-            await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
+            if (action === 'draft') {
+                await expect(race.locator('#draft-status')).toHaveText('Could not load saved practice. Reload to try again.');
+                assert.equal(await race.evaluate(() => Boolean(window.upsertAckStarted)), false);
+            } else {
+                await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
+            }
             await race.evaluate(() => {
                 window.lookupGate = new Promise(resolve => { window.releaseLookup = resolve; });
             });
@@ -291,7 +298,7 @@ try {
             await expect.poll(() => race.evaluate(() => window.lookupStarted)).toBe(true);
             interceptRead = () => race.evaluate(() => !!window.lookupId);
             await race.evaluate(() => window.releaseUpsert());
-            assert.equal(await expectSessionId(race), event);
+            if (action === 'practice') assert.equal(await expectSessionId(race), event);
             assert.equal(reads, readsBefore);
             await race.evaluate(() => window.releaseLookup());
             await expect.poll(() => race.evaluate(() => window.lookupId)).toBe(event);
@@ -379,6 +386,9 @@ try {
         window.fixture.state.canvasBlocks = [{ drillTitle: 'Retry creation', type: 'Technical', duration: 10 }];
     });
     await createRecovery.click('#btn-save-session');
+    await expect(createRecovery.locator('#draft-status')).toHaveText('Could not load saved practice. Reload to try again.');
+    assert.equal(await createRecovery.evaluate(() => window.createCalls), 1);
+    await createRecovery.click('#btn-mode-practice');
     const recoveredId = await expectSessionId(createRecovery);
     const recoveredPath = team + '/practiceSessions/' + recoveredId;
     own.push(root + '/' + recoveredPath);
@@ -804,6 +814,7 @@ try {
         const reopened = await context.newPage();
         await reopened.goto(url.replace('eventId=event', 'eventId=' + event) + '&eventDate=2026-02-09');
         await expectSessionId(reopened);
+        await expect(reopened.locator('#draft-status')).toHaveText('Practice loaded.');
         await reopened.evaluate(() => window.saveSession());
         const saved = await read(target);
         assert.deepEqual(saved.date, movedDate);
@@ -818,7 +829,7 @@ try {
         await create(target, { eventId: str(event), status: str('draft'), blocks: savedBlocks, ...protectedFields });
         const racing = await context.newPage();
         await racing.goto(url.replace('eventId=event', 'eventId=' + event));
-        await expectSessionId(racing);
+        await expect(racing.locator('#draft-status')).toHaveText('Practice loaded.');
         await racing.evaluate(() => {
             window.draftGate = new Promise(resolve => { window.releaseDraft = resolve; });
             window.pendingDraft = window.saveSession();
@@ -876,7 +887,7 @@ try {
     }
     // A mark owns the same document even if startup or a first-save acknowledgement arrives late.
     for (const [order, actions] of [['startup-last', ['practice', 'draft', 'chat', 'packet']],
-        ['ack-last', ['draft', 'chat', 'packet']], ['recovered', ['draft']]]) {
+        ['ack-last', ['draft', 'chat', 'packet']], ['recovered', ['packet']]]) {
         for (const action of actions) {
             const race = await context.newPage();
             if (order === 'ack-last') await race.setViewportSize({ width: 1280, height: 900 });
@@ -903,6 +914,10 @@ try {
                 await expect(race.locator('#main-content')).toBeVisible();
                 if (order === 'recovered') await expect(race.locator('#attendance-status')).toHaveText('Could not load attendance');
                 else await expect.poll(() => race.evaluate(() => window.previousGateStarted)).toBe(true);
+                if (order === 'ack-last' && action === 'draft') {
+                    await race.evaluate(() => window.releasepreviousGate());
+                    await expect(race.locator('#draft-status')).toHaveText('Practice loaded.');
+                }
                 await race.evaluate(action => {
                     window.fixture.state.canvasBlocks = [{ drillTitle: 'Race drill', duration: 5 }];
                     window.firstRaceSave = (async () => {
@@ -915,10 +930,18 @@ try {
                         if (action === 'practice') window.setMode('practice');
                     })();
                 }, action);
-                if (order === 'startup-last') await race.evaluate(() => window.firstRaceSave);
-                else await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
+                if (order === 'startup-last') {
+                    await race.evaluate(() => window.firstRaceSave);
+                    if (action === 'draft') {
+                        await expect(race.locator('#draft-status')).toHaveText('Wait for the practice to load, then save again.');
+                        await race.evaluate(() => window.releasepreviousGate());
+                        await expect(race.locator('#draft-status')).toHaveText('Practice loaded.');
+                        await race.evaluate(() => window.saveSession());
+                        await race.click('#btn-mode-practice');
+                    }
+                } else await expect.poll(() => race.evaluate(() => window.upsertAckStarted)).toBe(true);
                 if (order === 'recovered') {
-                    // Refresh alone identifies the existing practice. Draft still owes its acknowledgement.
+                    // Refresh alone identifies the existing practice. The packet flow still owes its acknowledgement.
                     await race.evaluate(() => {
                         window.lookupGate = new Promise((_, reject) => { window.failPractice = () => reject(new Error('Offline')); });
                     });
@@ -930,7 +953,7 @@ try {
                     await race.evaluate(() => window.failPractice());
                     assert.equal(await race.evaluate(() => window.fixture.state.sessionId), null);
                 } else if (action !== 'practice') {
-                    if (order === 'ack-last') await race.evaluate(() => window.releasepreviousGate());
+                    if (order === 'ack-last' && action !== 'draft') await race.evaluate(() => window.releasepreviousGate());
                     await expectSessionId(race);
                     await race.click('#btn-mode-practice');
                 }
@@ -942,7 +965,7 @@ try {
                 await late.click();
                 await expect.poll(() => commitStarted).toBe(true);
                 await race.evaluate(order => {
-                    if (order === 'startup-last') window.releasepreviousGate();
+                    if (order === 'startup-last') window.releasepreviousGate?.();
                     else window.releaseupsertAckGate();
                 }, order);
                 if (order === 'startup-last') {
@@ -959,7 +982,7 @@ try {
                 await expect(late).toHaveAttribute('aria-disabled', 'true');
                 releaseCommit();
                 const conflict = order === 'ack-last' && action === 'chat';
-                await expect(notice).toHaveText(conflict ? /Review/ : '');
+                await expect(notice, event).toHaveText(conflict ? /Review/ : '');
                 const count = conflict ? 2 : 3;
                 const mark = conflict ? 'absent' : 'late';
                 await expect(button(race, 'two', conflict ? 'Absent' : 'Late')).toHaveClass(new RegExp('active-' + mark));
@@ -985,45 +1008,69 @@ try {
             }
         }
     }
-    // A delayed roster must still be persisted by automatic linked creation without a mark.
-    const slow = await context.newPage();
-    await slow.addInitScript(() => {
-        window.rosterReads = 0;
-        window.delayOnlyRoster = true;
-        window.rosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
-    });
-    await slow.goto(url.replace('eventId=event', 'eventId=slow-new'));
-    await expect.poll(() => slow.evaluate(() => window.rosterReads)).toBe(1);
-    await expect.poll(() => slow.evaluate(() => !!window.initialLookup)).toBe(true);
-    await slow.evaluate(async () => { await window.initialLookup; });
-    await slow.evaluate(() => window.releaseRoster());
-    const id = await expectSessionId(slow);
-    const target = team + '/practiceSessions/' + id;
-    own.push(root + '/' + target);
-    const before = commits;
-    await slow.click('#btn-mode-practice');
-    await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
-    await expect(slow.locator('#attendance-count')).toHaveText('1 / 1 checked in');
-    await slow.evaluate(() => window.completePractice());
-    const saved = await read(target);
-    assert.deepEqual(saved.status, str('completed'));
-    assert.deepEqual(saved.attendancePlayers, int(1), 'Completed linked practice must keep the all-Present seed');
-    const attendance = saved.attendance.mapValue.fields;
-    assert.deepEqual(attendance.players.arrayValue.values.map(r => r.mapValue.fields.status), [str('present')]);
-    assert.deepEqual(attendance.rosterSize, int(1));
-    assert.deepEqual(attendance.editedAt, { nullValue: null });
-    assert.equal(await slow.evaluate(() => window.createCalls), 1);
-    assert.equal(commits, before);
-    const { session, roster } = await slow.evaluate(async ({ dbUrl, teamId, id }) => {
-        const { getPracticeSession, getPlayers } = await import(dbUrl);
-        return { session: await getPracticeSession(teamId, id), roster: await getPlayers(teamId) };
-    }, { dbUrl, teamId: team.slice(6), id });
-    const { getPracticeAttendanceSummary, buildStaffPracticeAttendance } = scheduleAttendanceSelectors();
-    assert.equal(getPracticeAttendanceSummary(session.attendance), '1/1 present');
-    const staff = buildStaffPracticeAttendance(session, roster, { teamId: team.slice(6), id: 'slow-new', practiceSessionId: id });
-    assert.deepEqual([staff.checkedInCount, staff.rosterSize, staff.players[0].status], [1, 1, 'present']);
-    await slow.close();
-    console.log('Slow linked roster: completed without a tap, both Schedule views show 1/1');
+    for (const scenario of ['automatic', 'explicit', 'saved-mark']) {
+        const startFirst = scenario !== 'automatic';
+        // A delayed roster must still be persisted by automatic linked creation without a mark.
+        const slow = await context.newPage();
+        await slow.addInitScript(() => {
+            window.rosterReads = 0;
+            window.delayOnlyRoster = true;
+            window.rosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
+        });
+        const event = 'slow-new-' + scenario;
+        await slow.goto(url.replace('eventId=event', 'eventId=' + event));
+        await expect.poll(() => slow.evaluate(() => window.rosterReads)).toBe(1);
+        await expect.poll(() => slow.evaluate(() => !!window.initialLookup)).toBe(true);
+        await slow.evaluate(async () => { await window.initialLookup; });
+        if (startFirst) {
+            await slow.click('#btn-mode-practice');
+            const id = await expectSessionId(slow);
+            const target = team + '/practiceSessions/' + id;
+            await expect.poll(async () => (await read(target)).status).toEqual(str('active'));
+            assert.deepEqual((await read(target)).attendance, { nullValue: null });
+        }
+        await slow.evaluate(() => window.releaseRoster());
+        const id = await expectSessionId(slow);
+        const target = team + '/practiceSessions/' + id;
+        own.push(root + '/' + target);
+        const before = commits;
+        if (!startFirst) await slow.click('#btn-mode-practice');
+        await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
+        await expect(slow.locator('#attendance-count')).toHaveText('1 / 1 checked in');
+        let marked;
+        if (scenario === 'saved-mark') {
+            await button(slow, 'new', 'Absent').click();
+            await expect(button(slow, 'new', 'Absent')).toHaveClass(/active-absent/);
+            marked = await read(target);
+        }
+        await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
+        await expect.poll(async () => (await read(target)).status).toEqual(str('completed'));
+        const saved = await read(target);
+        assert.equal(await slow.evaluate(() => window.createCalls), 1);
+        if (marked) {
+            assert.deepEqual(saved.attendance, marked.attendance);
+            assert.deepEqual(saved.attendancePlayers, int(0));
+            assert.equal(commits, before + 1);
+            await slow.close();
+            continue;
+        }
+        assert.deepEqual(saved.attendancePlayers, int(1), 'Completed linked practice must keep the all-Present seed (startFirst=' + startFirst + ')');
+        const attendance = saved.attendance.mapValue.fields;
+        assert.deepEqual(attendance.players.arrayValue.values.map(r => r.mapValue.fields.status), [str('present')]);
+        assert.deepEqual(attendance.rosterSize, int(1));
+        assert.deepEqual(attendance.editedAt, { nullValue: null });
+        assert.equal(commits, before);
+        const { session, roster } = await slow.evaluate(async ({ dbUrl, teamId, id }) => {
+            const { getPracticeSession, getPlayers } = await import(dbUrl);
+            return { session: await getPracticeSession(teamId, id), roster: await getPlayers(teamId) };
+        }, { dbUrl, teamId: team.slice(6), id });
+        const { getPracticeAttendanceSummary, buildStaffPracticeAttendance } = scheduleAttendanceSelectors();
+        assert.equal(getPracticeAttendanceSummary(session.attendance), '1/1 present');
+        const staff = buildStaffPracticeAttendance(session, roster, { teamId: team.slice(6), id: event, practiceSessionId: id });
+        assert.deepEqual([staff.checkedInCount, staff.rosterSize, staff.players[0].status], [1, 1, 'present']);
+        await slow.close();
+        console.log('Slow linked roster: completed without a tap, both Schedule views show 1/1');
+    }
 
     // Synthetic persisted transitions exercise the handlers, not browser cache admission.
     for (const restoreFirst of [false, true]) for (const reject of [false, true]) {
