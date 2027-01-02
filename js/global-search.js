@@ -1,5 +1,5 @@
-import { escapeHtml } from './utils.js?v=443432';
-import { discoverPublicTeams } from './db.js?v=4433257';
+import { escapeHtml } from './utils.js?v=443433';
+import { discoverPublicTeams } from './db.js?v=4433258';
 import { canUserDiscoverPlayerInSearch, filterSearchableTeams } from './global-search-visibility.js?v=44336';
 import { isTeamActive } from './team-visibility.js?v=2';
 import {
@@ -33,6 +33,8 @@ let activeSearchScopeKey = '';
 let activeSearchUserKey = '';
 
 let currentUser = null;
+// A header may be replaced without retiring the current account's searches.
+let headerOwner = null;
 let searchOwner = null;
 let modalState = null;
 
@@ -102,7 +104,7 @@ function loadCachedSearch(cache, key, load, shouldRetain = () => true) {
 
     const entry = { completed: false, promise: null };
     entry.promise = Promise.resolve()
-        .then(load)
+        .then(() => cache.get(key) === entry ? load() : undefined)
         .then((result) => {
             if (cache.get(key) !== entry) return result;
             if (!shouldRetain(result)) {
@@ -386,6 +388,7 @@ async function loadPlayerSearchDocsByTeam(prefixes, rawQuery, isNumeric, teamsBy
         return { docs: [], exhaustiveForNarrowerQueries: false, rejected: [] };
     }
 
+    const owner = searchOwner;
     const { snapshots, nameQueryCount, completedAllQueries } = await executeBoundedPlayerSearch({
         teamIds,
         prefixes,
@@ -394,6 +397,7 @@ async function loadPlayerSearchDocsByTeam(prefixes, rawQuery, isNumeric, teamsBy
         queryLimit: playerSearchQueryLimit,
         queryBudget: playerSearchFirestoreQueryBudget,
         runNameQuery: (teamId, prefix) => {
+            if (owner !== searchOwner) return { docs: [] };
             const playersRef = collection(db, `teams/${teamId}/players`);
             return getDocs(query(
                 playersRef,
@@ -404,6 +408,7 @@ async function loadPlayerSearchDocsByTeam(prefixes, rawQuery, isNumeric, teamsBy
             ));
         },
         runNumberQuery: (teamId, numericQuery) => {
+            if (owner !== searchOwner) return { docs: [] };
             const playersRef = collection(db, `teams/${teamId}/players`);
             return getDocs(query(
                 playersRef,
@@ -1010,13 +1015,21 @@ function injectCenteredSearchLauncher(headerContainer) {
 export function setupHeaderSearch({ user, headerContainer } = {}) {
     const nextUser = user || null;
     const nextUserKey = buildAccessibleTeamsCacheKey(nextUser);
+    let resumeQuery;
     if (nextUserKey !== activeSearchUserKey) {
+        if (modalState && nextUser?.uid && nextUser.uid === currentUser?.uid) {
+            resumeQuery = modalState.input.value;
+        }
+        closeModal();
+        searchOwner = {};
+        cachedAccessibleTeams = null;
         clearSearchResultCaches();
         activeSearchScopeKey = '';
         activeSearchUserKey = nextUserKey;
     }
     currentUser = nextUser;
-    const owner = searchOwner = {};
+    const owner = headerOwner = {};
+    if (resumeQuery !== undefined) openModal({ initialQuery: resumeQuery });
     window.addEventListener('keydown', onSearchShortcut);
 
     injectCenteredSearchLauncher(headerContainer);
@@ -1024,7 +1037,8 @@ export function setupHeaderSearch({ user, headerContainer } = {}) {
     injectMobileMenuItem(headerContainer?.querySelector('#nav-auth-actions-mobile'));
 
     return () => {
-        if (searchOwner !== owner) return;
+        if (headerOwner !== owner) return;
+        headerOwner = null;
         searchOwner = null;
         window.removeEventListener('keydown', onSearchShortcut);
         closeModal();

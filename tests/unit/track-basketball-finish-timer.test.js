@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 const source = readFileSync(new URL('../../js/track-basketball.js', import.meta.url), 'utf8');
 
 function extractFunction(name) {
-    const start = source.indexOf(`function ${name}`);
+    const declaration = name === 'openFinish' ? 'async function' : 'function';
+    const start = source.indexOf(`${declaration} ${name}`);
     if (start === -1) {
         throw new Error(`Function ${name} not found`);
     }
@@ -25,7 +26,7 @@ function extractFunction(name) {
 }
 
 describe('track basketball finish timer', () => {
-    it('pauses the timer before rendering Finish so later ticks cannot add playing time', () => {
+    it('pauses the timer before rendering Finish so ticks during verification cannot add playing time', async () => {
         const clearInterval = vi.fn();
         const renderFinish = vi.fn();
         const classList = {
@@ -54,7 +55,16 @@ describe('track basketball finish timer', () => {
         const renderLive = vi.fn();
         const renderFairness = vi.fn();
 
+        let releaseCheck;
+        const check = vi.fn(() => new Promise(resolve => { releaseCheck = resolve; }));
+        const visit = { ready: true, guard: {
+            pending: false, canFinish: true,
+            finish: () => ({ current: () => true, check })
+        } };
         const run = new Function(
+            'visit',
+            'owns',
+            'trackerBusy',
             'state',
             'els',
             'clearInterval',
@@ -66,11 +76,16 @@ describe('track basketball finish timer', () => {
             `${extractFunction('pauseTimer')}
 ${extractFunction('tick')}
 ${extractFunction('setTab')}
-setTab('finish');
-tick();`
+${extractFunction('openFinish')}
+const opening = openFinish();
+tick();
+return opening;`
         );
 
-        run(
+        const opening = run(
+            visit,
+            scope => scope === visit,
+            false,
             state,
             els,
             clearInterval,
@@ -86,6 +101,10 @@ tick();`
         expect(state.stats.p1.time).toBe(1000);
         expect(clearInterval).toHaveBeenCalledWith(42);
         expect(els.startStop.textContent).toBe('Start');
+        expect(check).toHaveBeenCalledOnce();
+        expect(renderFinish).not.toHaveBeenCalled();
+        releaseCheck(true);
+        await opening;
         expect(renderFinish).toHaveBeenCalledOnce();
         expect(performance.now).not.toHaveBeenCalled();
     });

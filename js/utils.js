@@ -183,7 +183,7 @@ export function renderHeader(container, user, isCurrent = () => true) {
 
     // Keep shared-header logout on the same auth bundle as page consumers.
     navLogout.addEventListener('click', async () => {
-      const { logout } = await import('./auth.js?v=4433261');
+      const { logout } = await import('./auth.js?v=4433262');
       if (!active()) return;
       await logout();
       if (active()) window.location.href = 'index.html';
@@ -204,7 +204,7 @@ export function renderHeader(container, user, isCurrent = () => true) {
   // Global search: injected into the shared header in one place.
   // Lazy-import to avoid adding weight to initial render and to avoid circular deps.
   try {
-    import('./global-search.js?v=443413')
+    import('./global-search.js?v=443414')
       .then(({ setupHeaderSearch }) => {
         if (active() && typeof setupHeaderSearch === 'function') {
           disposeSearch = setupHeaderSearch({ user, headerContainer: container });

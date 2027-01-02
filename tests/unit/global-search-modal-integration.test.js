@@ -111,6 +111,66 @@ describe('legacy global search modal', () => {
         });
     });
 
+    it('keeps a held team read and player search across same-account header enrichment', async () => {
+        const { setupHeaderSearch } = await import(moduleId('js/global-search.js'));
+        const user = { uid: 'coach' };
+        const teams = Promise.withResolvers();
+        firebaseMocks.getDocs.mockReturnValueOnce(teams.promise);
+        const previous = setupHeaderSearch({ user });
+        openGlobalSearch();
+        const dispose = setupHeaderSearch({ user: { ...user, coachOf: ['one'] } });
+        previous();
+        teams.resolve({ docs: [firestoreDoc('one', { name: 'Rockets' })] });
+        await flushAsyncWork();
+        expect(document.body.textContent).toContain('Rockets');
+        firebaseMocks.getDocs.mockResolvedValue({
+            docs: [firestorePlayer('teams/one/players/p', { name: 'Alex', number: '12' })]
+        });
+        await searchFor('Alex');
+        expect(document.body.textContent).toContain('Alex');
+        dispose();
+    });
+
+    it.each([0, 1, 2, 3, 4, 5, 6, 7])('only continues held player reads in the same search lifetime after %i microtasks', async delay => {
+        const { setupHeaderSearch } = await import(moduleId('js/global-search.js'));
+        const user = { uid: 'coach' };
+        const docs = ['one', 'two'].map(id => firestoreDoc(id, { name: id }));
+        // Cross name/number, enrichment, success/failure, retirement and disposal/account switch.
+        for (let order = 0; order < 32; order++) {
+            firebaseMocks.getDocs.mockClear().mockResolvedValue({ docs: [] }).mockResolvedValueOnce({ docs });
+            let dispose = setupHeaderSearch({ user });
+            openGlobalSearch();
+            await flushAsyncWork();
+            const held = Promise.withResolvers();
+            firebaseMocks.getDocs.mockReturnValueOnce(held.promise);
+            await searchFor(order & 1 ? '12' : 'alex');
+            expect(playerGetDocsCalls()).toHaveLength(1);
+            const refresh = () => {
+                const previous = dispose;
+                dispose = setupHeaderSearch({ user: { ...user, coachOf: ['one'] } });
+                previous();
+            };
+            if (order & 2) refresh();
+            if (order & 4) held.reject(new Error('late read'));
+            else held.resolve({ docs: [] });
+            for (let gap = 0; gap < delay; gap++) await Promise.resolve();
+            const before = playerGetDocsCalls().length;
+            if (order & 8) {
+                if (order & 16) dispose();
+                else dispose = setupHeaderSearch({ user: { uid: 'other' } });
+            }
+            refresh();
+            await flushAsyncWork();
+            const calls = playerGetDocsCalls();
+            if (order & 8) expect(calls, String(order)).toHaveLength(before);
+            else {
+                expect(calls).toHaveLength(4);
+                expect(calls.at(-1)[0].parts[0].path).toBe('teams/two/players');
+            }
+            dispose();
+        }
+    });
+
     it('opens without bootstrapping all public teams and waits for a 2-character query before public discovery', async () => {
         const { setupHeaderSearch } = await import(moduleId('js/global-search.js'));
 

@@ -349,3 +349,138 @@ it.each(['FLS', 'FOULS'])('keeps conflicting Beta %s bindings unavailable', asyn
     expect(guard.allowed('fouls')).toBe(false);
     expect(guard.canFinish).toBe(false);
 });
+
+describe.each([false, true])('checked Finish (beta %s)', beta => {
+    it.each(['time', 'attribution', 'presence', 'stats', 'opponent', 'score', 'summary', 'row ID', 'config'])(
+        'keeps raw evidence separate from editable totals: %s', async field => {
+            const { store, game, create, status } = fixture(beta);
+            const guard = create();
+            const data = await guard.load(game, defaults);
+            data.stats.p.pts++;
+            data.participation.q.didNotPlay = false;
+            const row = store.get(publicPath);
+            store.set(publicPath, { timeMs: row.timeMs, stats: { extra: -1.25, pts: 3 } });
+            game.unrelated = 'updated';
+            expect(await guard.finish('email').check()).toBe(true);
+            switch (field) {
+            case 'time': store.get(publicPath).timeMs++; break;
+            case 'attribution': game.completedBy = null; break;
+            case 'presence': store.delete(privatePath); break;
+            case 'stats': store.get(publicPath).stats.pts++; break;
+            case 'opponent': game.opponentStats = {}; break;
+            case 'score': game.awayScore++; break;
+            case 'summary': game.summary = ''; break;
+            case 'row ID': store.set(publicPath + '2', row); store.delete(publicPath); break;
+            case 'config': store.set(configPath, { ...config, columns: ['PTS'] }); break;
+            }
+            expect(await guard.finish('save').check()).toBe(false);
+            expect(status.textContent).toMatch(field === 'config' ? /configuration/ : /Check saved stats/);
+            expect(guard.ready).toBe(true);
+        });
+
+    it('compares SDK values without serializing or flattening their types', async () => {
+        const { Timestamp } = await import('firebase/firestore');
+        const { store, create, game } = fixture(beta);
+        const row = store.get(privatePath);
+        row.updated = new Timestamp(10, 1);
+        const guard = create();
+        await guard.load(game, defaults);
+        row.updated = new Timestamp(10, 1);
+        expect(await guard.finish('ai').check()).toBe(true);
+        row.updated = new Timestamp(10, 2);
+        expect(await guard.finish('ai').check()).toBe(false);
+        row.updated = { seconds: 10, nanoseconds: 1 };
+        expect(await guard.finish('ai').check()).toBe(false);
+    });
+
+    it('refuses a new companion and verifies absence on every attempt before deleting', async () => {
+        const { store, create, game, sdk } = fixture(beta);
+        delete game.statTrackerConfigId;
+        store.delete(privatePath);
+        let attempts = 0;
+        const stageDelete = vi.fn();
+        const guard = create({ runTransaction: async (_, callback) => {
+            const attempt = async () => {
+                attempts++;
+                await callback({ get: sdk.getDocFromServer, delete: stageDelete });
+            };
+            await attempt();
+            store.set(privatePath, {});
+            await attempt();
+        } });
+        await guard.load(game, defaults);
+        const op = guard.finish('save');
+        expect(await op.check()).toBe(true);
+        await expect(op.transaction({}, async tx => {
+            const ref = { path: privatePath };
+            await tx.get(ref);
+            tx.delete(ref);
+        })).rejects.toThrow('Check saved stats');
+        expect(attempts).toBe(2);
+        expect(stageDelete).toHaveBeenCalledOnce();
+        expect(guard.uncertain).toBe(false);
+        expect(await guard.finish('save').check()).toBe(false);
+    });
+
+    it.each(['cached', 'rejected', 'pending', 'partial'])('recovers on a fresh preview after %s inventory', async fault => {
+        const { sdk, create, game, status } = fixture(beta);
+        let broken = false;
+        const guard = create({ getDocsFromServer: query => {
+            const group = sdk.getDocsFromServer(query);
+            if (broken) {
+                if (fault === 'rejected') throw Error('Interrupted');
+                if (fault === 'cached') group.metadata.fromCache = true;
+                if (fault === 'pending') group.metadata.hasPendingWrites = true;
+                if (fault === 'partial') group.partial = true;
+            }
+            return group;
+        } });
+        await guard.load(game, defaults);
+        broken = true;
+        expect(await guard.finish('email').check()).toBe(false);
+        expect(status.textContent).toContain('unavailable');
+        broken = false;
+        expect(await guard.finish('email').check()).toBe(true);
+        expect(status.textContent).toBe('');
+        expect(guard.canFinish).toBe(true);
+    });
+
+    it('does not reuse a dismissed request or let a late refusal replace the fresh result', async () => {
+        const { sdk, create, game, status } = fixture(beta);
+        const delayed = Promise.withResolvers();
+        const read = vi.fn(sdk.getDocFromServer);
+        const guard = create({ getDocFromServer: read });
+        await guard.load(game, defaults);
+        read.mockReturnValueOnce(delayed.promise);
+        const first = guard.finish('email');
+        const stale = first.check();
+        expect(guard.finish('email')).toBeUndefined();
+        guard.dismiss('email');
+        expect(await guard.finish('email').check()).toBe(true);
+        delayed.reject(Error('Old read'));
+        expect(await stale).toBe(false);
+        expect(first.current()).toBe(false);
+        expect(status.textContent).toBe('');
+    });
+
+    it.each(['partial', 'ambiguous', 'denied'])('distinguishes %s progress across chunks', async outcome => {
+        const { create, game, sdk, status } = fixture(beta);
+        const transaction = vi.fn(async (_, callback) => {
+            await callback({ get: sdk.getDocFromServer });
+            if (outcome !== 'partial' || transaction.mock.calls.length > 1)
+                throw Object.assign(Error('Interrupted'), { code: outcome === 'ambiguous' ? 'unknown' : 'permission-denied' });
+        });
+        const guard = create({ runTransaction: transaction });
+        await guard.load(game, defaults);
+        const op = guard.finish('save');
+        expect(await op.check()).toBe(true);
+        if (outcome === 'partial') await op.transaction({}, async () => {});
+        await op.transaction({}, async () => {}).catch(op.report);
+        expect(guard.uncertain).toBe(outcome !== 'denied');
+        if (outcome === 'denied') expect(await guard.finish('save').check()).toBe(true);
+        else {
+            expect(status.textContent).toContain('Check saved stats');
+            expect(guard.finish('save')).toBeUndefined();
+        }
+    });
+});
