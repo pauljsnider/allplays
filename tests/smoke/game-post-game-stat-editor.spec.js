@@ -583,18 +583,18 @@ async function installMocks(
             calls.push(captured);
             const mode = dispatch.classicWrites?.[kind]?.shift();
             saveStore(dispatch);
-            if (!navigator.onLine) throw new Error('Synthetic offline write unavailable');
+            if (!navigator.onLine) throw Object.assign(new Error('Synthetic offline write unavailable'), { refused: true });
             if (mode === 'hold') {
                 await new Promise((resolve, reject) => {
                     const releases = window.__GAME_CLASSIC_WRITE_RELEASE__;
                     releases[key] = (fail = false) => {
                         if (!Object.hasOwn(releases, key)) return;
                         delete releases[key];
-                        if (fail) reject(new Error('Synthetic write rejected'));
+                        if (fail) reject(Object.assign(new Error('Synthetic write rejected'), { refused: true }));
                         else resolve();
                     };
                 });
-            } else if (mode === 'reject') throw new Error('Synthetic write rejected');
+            } else if (mode === 'reject') throw Object.assign(new Error('Synthetic write rejected'), { refused: true });
 
             // Settle against the latest store, not the dispatch copy.
             const latest = loadStore();
@@ -616,7 +616,9 @@ async function installMocks(
             });
         }
 
+        export const classicCorrectionVersion = 1;
         export async function setCompletedGamePlayerStats(teamId, gameId, playerId, payload = {}) {
+            let expected;
             await writeClassic('Player', { teamId, gameId, playerId, payload }, (store, { playerId, payload }, targetGame) => {
                 if (typeof payload.expectedEpoch !== 'string') throw new Error('Missing player totals reset epoch.');
                 if (getLiveStatsEpoch(targetGame) !== payload.expectedEpoch) throw new Error('Tracking reset changed; edit was not saved.');
@@ -636,10 +638,47 @@ async function installMocks(
                 store.privatePlayerStats ??= {};
                 if (Object.keys(privateStats).length) store.privatePlayerStats[playerId] = { ...row, stats: privateStats };
                 else delete store.privatePlayerStats[playerId];
+                expected = [store.aggregatedStats[playerId], store.privatePlayerStats[playerId] ?? null];
             });
+            return expected;
         }
     `;
 
+  await page.route(/\/js\/vendor\/firebase-firestore\.js(?:\?correction)?$/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: `
+        import { doc, collection, query, orderBy, getDocs } from '/${browserSpecifier('js/firebase.js', '')}';
+        export { doc, collection, query, orderBy };
+        const metadata = { fromCache: false, hasPendingWrites: false };
+        const store = () => JSON.parse(localStorage.getItem('${STORE_KEY}'));
+        export async function waitForPendingWrites() {
+            if (window.holdCorrection) await new Promise(resolve => window.resumeCorrection = resolve);
+            if (window.failCorrection) throw Error();
+        }
+        export async function getDocFromServer(ref) {
+            const state = store();
+            const id = ref.path.split('/').at(-1);
+            const data = ref.path.includes('/statTrackerConfigs/') ?
+                (state.configRows ?? [[state.config?.id, state.config]]).find(([key]) => key === id)?.[1]
+                : ref.path.includes('/games/') ? state.gamesById?.[id] ?? state.game : state.team;
+            return { id, ref, metadata, exists: () => !!data, data: () => structuredClone(data) };
+        }
+        export async function getDocsFromServer(ref) {
+            if (ref.path.endsWith('/statTrackerConfigs')) {
+                const state = store();
+                const rows = state.configRows ?? (state.config ? [[state.config.id, state.config]] : []);
+                const docs = (${catalogEntries.toString()})(rows, ref.constraints).map(([id, data]) => ({
+                    id, ref: { path: ref.path + '/' + id }, metadata, exists: () => true, data: () => structuredClone(data)
+                }));
+                return { docs, metadata, size: docs.length, empty: !docs.length };
+            }
+            const snap = await getDocs(ref);
+            return { ...snap, empty: !snap.size, docs: snap.docs.map(row => ({
+                ...row, metadata: snap.metadata, exists: () => true
+            })) };
+        }
+    `,
+  }));
   const firebaseModule = `
         export const auth = { get currentUser() { return window.__GAME_LIVE_USER__ ?? null; } };
         export function onAuthStateChanged(_auth, listener) {
@@ -710,7 +749,7 @@ async function installMocks(
                 return createSnapshot(Object.entries(store.privatePlayerStats || {}).map(([id, data]) => [
                     id,
                     data,
-                    collectionPath(store.team.id, store.game.id, 'privatePlayerStats', id)
+                    path + '/' + id
                 ]));
             }
 
@@ -3589,7 +3628,14 @@ test.describe("Exact Classic catalog in a second time zone", () => {
       const cards = page.locator("#team-stats-body > div");
       await expect(cards.locator("> :first-child")).toHaveText(fixture.teamCells.map(([label]) => label));
       await expect(cards.locator("> :last-child")).toHaveText(fixture.teamCells.map(([, value]) => value));
-      if (fixture.refused) {
+      if (fixture.refused && fixture.game.statTrackerConfigId === "missing") {
+        // The report still excludes nameless rows. Only the player editor verifies the assigned doc directly.
+        await expect(page.locator("#edit-team-stats-btn")).toBeHidden();
+        await page.locator("#edit-stats-btn").click();
+        await expect(page.locator('[data-stat-field="stl"]')).toBeVisible();
+        await page.locator("#stats-cancel-btn").click();
+        expect((await readStore(page)).setCompletedGamePlayerStatsCalls).toHaveLength(0);
+      } else if (fixture.refused) {
         await expect(page.getByRole("button", { name: /^Edit (Team )?Stats$/i })).toHaveCount(0);
         for (const id of ["edit-stats-btn", "edit-team-stats-btn", "stats-save-btn", "team-stats-save-btn"]) {
           await page.locator("#" + id).dispatchEvent("click");
@@ -4101,6 +4147,7 @@ for (const holdTeam of [true, false]) {
     await expect(field).toHaveValue("17");
     await field.fill("19");
     await save.click();
+    await expect(page.locator("#" + prefix + "-editor-panel")).toBeHidden();
     const store = await readStore(page);
     const calls = holdTeam ? store.setCompletedGamePlayerStatsCalls : store.setCompletedGameTeamStatsCalls;
     expect(calls.map(({ payload }) => payload.stats[holdTeam ? "pts" : "turnovers"])).toEqual([17, 19]);
@@ -5076,6 +5123,8 @@ async function reviewFixture(page, scenario = createScenario(), options = {}) {
   await page.route("**/js/vendor/firebase-firestore.js", route => route.fulfill({
     contentType: "application/javascript",
     body: `
+      export { doc, collection, query, orderBy, waitForPendingWrites, getDocsFromServer } from './firebase-firestore.js?correction';
+      import { getDocFromServer as correctionRead } from './firebase-firestore.js?correction';
       function snapshot(ref, metadata = {fromCache:false,hasPendingWrites:false}) {
         const store = JSON.parse(localStorage.getItem('${STORE_KEY}'));
         return { ref, metadata, exists: () => true, data: () => ref.path.includes('/games/') ? store.game : store.team };
@@ -5089,8 +5138,9 @@ async function reviewFixture(page, scenario = createScenario(), options = {}) {
         return () => window.watches.delete(ref.path);
       }
       export async function getDocFromServer(ref) {
+        if (ref.path.includes('/statTrackerConfigs/')) return correctionRead(ref);
         if (window.holdRead === ref.path) await new Promise(resolve => window.resumeRead = resolve);
-        return snapshot(ref);
+        return correctionRead(ref);
       }`,
   }));
   await page.goto("/game.html#teamId=team-1&gameId=game-1");
@@ -5581,3 +5631,108 @@ for (const pending of [false, true]) {
     expect(traffic.vendor).toHaveLength(4);
   });
 }
+
+for (const [action, width, change] of [
+  ["save", 390, "private"], ["save-next", 1280, "time"], ["save-prev", 390, "policy"],
+]) {
+  test(`Classic player review keeps the draft on ${change} change`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installMocks(page, createScenario(), { seedOnce: true });
+    await page.goto(classicFinalUrl);
+    await page.locator("#edit-stats-btn").click();
+    if (action === "save-prev") await page.locator("#stats-next-btn").click();
+    const field = page.locator('[data-stat-field="pts"]');
+    await field.fill("33");
+    await page.evaluate(({ key, change }) => {
+      const state = JSON.parse(localStorage.getItem(key));
+      if (change === "policy") state.config.columns.reverse();
+      if (change === "private") state.privatePlayerStats.p1.stats.effort++;
+      if (change === "time") state.aggregatedStats.p1.timeMs = 1;
+      localStorage.setItem(key, JSON.stringify(state));
+    }, { key: STORE_KEY, change });
+    const submit = page.locator("#stats-" + action + "-btn");
+    await submit.click();
+    await expect(page.locator("#stats-editor-status")).toHaveText(change === "policy"
+      ? "Check the stat configuration before saving." : "Player stats changed. Reload to review.");
+    await expect(field).toHaveValue("33");
+    await expect(page.locator("#stats-cancel-btn")).toBeFocused();
+    await submit.dispatchEvent("click");
+    expect((await readStore(page)).setCompletedGamePlayerStatsCalls).toEqual([]);
+    await page.reload();
+    await page.locator("#edit-stats-btn").click();
+    await expect(field).toHaveValue("10");
+    await field.fill("34");
+    await page.locator("#stats-save-btn").click();
+    await expect(page.locator("#stats-editor-panel")).toBeHidden();
+    expect((await readStore(page)).aggregatedStats.p1.stats.pts).toBe(34);
+  });
+}
+
+for (const mode of ["timeout", "readback", "catalog", "metadata"]) {
+  test("Classic player review requires fresh confirmation: " + mode, async ({ page }) => {
+    const state = createScenario();
+    state.classicWrites = { Player: ["hold"] };
+    await installMocks(page, state, { seedOnce: true });
+    await page.clock.install();
+    await page.goto(classicFinalUrl);
+    await page.locator("#edit-stats-btn").click();
+    const field = page.locator('[data-stat-field="pts"]');
+    await field.fill("23");
+    const submit = page.locator("#stats-save-next-btn");
+    await submit.click();
+    await page.waitForFunction(() => !!window.__GAME_CLASSIC_WRITE_RELEASE__["Player:0"]);
+    await submit.dispatchEvent("click");
+    if (mode === "timeout") await page.clock.fastForward(31000);
+    await page.evaluate(async ({ key, mode }) => {
+      if (mode === "readback") window.failCorrection = true;
+      if (mode === "metadata") window.holdCorrection = true;
+      if (mode === "catalog") {
+        const state = JSON.parse(localStorage.getItem(key));
+        state.config.columns.push("STL");
+        localStorage.setItem(key, JSON.stringify(state));
+      }
+      window.__GAME_CLASSIC_WRITE_RELEASE__["Player:0"]();
+    }, { key: STORE_KEY, mode });
+    if (mode === "metadata") {
+      await page.waitForFunction(() => !!window.resumeCorrection);
+      await page.evaluate(key => {
+        const state = JSON.parse(localStorage.getItem(key));
+        state.aggregatedStats.p1.timeMs = 99;
+        localStorage.setItem(key, JSON.stringify(state));
+        window.resumeCorrection();
+      }, STORE_KEY);
+    }
+    await expect(page.locator("#stats-editor-status")).toHaveText(mode === "timeout"
+      ? "Save not confirmed. Reload to review." : "Saved. Reload to review player stats.");
+    await expect(submit).toBeDisabled();
+    await expect(field).toHaveValue("23");
+    await expect(page.locator("#stats-body tr").first()).toContainText("10");
+    await submit.dispatchEvent("click");
+    await page.reload();
+    await page.locator("#edit-stats-btn").click();
+    await expect(field).toHaveValue("23");
+    expect((await readStore(page)).setCompletedGamePlayerStatsCalls).toHaveLength(1);
+  });
+}
+
+test("Classic player review expires a held read without releasing a later save", async ({ page }) => {
+  await installMocks(page, createScenario());
+  await page.clock.install();
+  await page.goto(classicFinalUrl);
+  await page.locator("#edit-stats-btn").click();
+  const field = page.locator('[data-stat-field="pts"]');
+  await field.fill("11");
+  await page.evaluate(() => { window.holdCorrection = true; });
+  await page.locator("#stats-save-btn").click();
+  await page.waitForFunction(() => !!window.resumeCorrection);
+  await page.clock.fastForward(31000);
+  await expect(page.locator("#stats-editor-status")).toHaveText("Player stats unavailable. Reload to retry.");
+  await expect(field).toHaveValue("11");
+  await page.evaluate(() => { window.holdCorrection = false; });
+  await field.fill("12");
+  await page.locator("#stats-save-next-btn").click();
+  await expect(page.locator("#stats-editor-status")).toHaveText("Saved.");
+  await page.evaluate(() => window.resumeCorrection());
+  await expect(page.locator("#stats-editor-player-meta")).toContainText("Player 2");
+  expect((await readStore(page)).setCompletedGamePlayerStatsCalls.map(c => c.payload.stats.pts)).toEqual([12]);
+});

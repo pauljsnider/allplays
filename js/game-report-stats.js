@@ -3,7 +3,7 @@ import {
   getPublicDiamondStatCatalog
 } from './diamond-stat-presentation.js?v=7';
 
-import { resolveLiveStatConfig } from './live-game-state.js?v=102';
+import { resolveLiveStatConfig } from './live-game-state.js?v=103';
 import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=11';
 
 export function selectClassicReportCatalog(docs, game, team) {
@@ -25,7 +25,7 @@ export function selectClassicReportCatalog(docs, game, team) {
   const index = assignedId ? rows.findIndex(row => row.id === assignedId) : legacyIndex;
   const row = rows[index];
   const rawDefinitions = Array.isArray(row?.data?.statDefinitions) ? row.data.statDefinitions : [];
-  if (!assignedId) return { config: opponentConfig, opponentConfig, rawDefinitions, compatible: legacyReadable };
+  if (!assignedId) return { index, config: opponentConfig, opponentConfig, rawDefinitions, compatible: legacyReadable };
 
   let config = null;
   if (row) {
@@ -37,7 +37,7 @@ export function selectClassicReportCatalog(docs, game, team) {
   }
   const compatible = !!config && legacyReadable && index === legacyIndex
     && (!Object.hasOwn(row.data || {}, 'id') || row.data.id === row.id);
-  return { config, opponentConfig, rawDefinitions, compatible };
+  return { index, config, opponentConfig, rawDefinitions, compatible };
 }
 
 // Display only: these keys are never normalized or given to an editor.

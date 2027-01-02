@@ -298,6 +298,7 @@ async function installModuleMocks(page) {
             return { exists: () => false };
         }
 
+        export const classicCorrectionVersion = 1;
         export async function setCompletedGamePlayerStats() {
             return null;
         }
