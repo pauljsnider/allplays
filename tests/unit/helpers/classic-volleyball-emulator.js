@@ -242,6 +242,7 @@ export async function withClassicProducer({ db, teamId, gameId, uid, game }, run
     const fn = (name, next) => block(classic, `        function ${name}(`, `\n        function ${next}(`, '\n        }');
     const record = new Function(...Object.keys(bindings), `
         let { homeScore, awayScore } = currentGame;
+        let revision = 0; const guard = { write: send => send() };
         ${fn('isVolleyballGame', 'getTeamServingLabel')}
         ${fn('usesAwayBaseballScoreOrder', 'scheduleScoreSync')}
         ${fn('scheduleScoreSync', 'buildOpponentStatsSnapshot')}

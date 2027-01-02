@@ -156,7 +156,7 @@ function createGoalSportDomHarness() {
     const getBaseballSituationSummary = () => '';
     const isBaseballScorekeepingSport = () => false;
     const parseBaseballPeriodLabel = () => ({});
-    const checkAuth = () => {};
+    const checkAuth = () => {}, auth = {}, onAuthStateChanged = () => {};
     const getApp = () => ({});
     const { isVoiceRecognitionSupported, normalizeGameNoteText, appendGameSummaryLine, removeGameSummaryLine, buildGameNoteLogText, buildGoalSportNoteText } = window.__noteHelpers;
     const collectTournamentAdvancementPatches = () => [];
@@ -164,6 +164,7 @@ function createGoalSportDomHarness() {
 
   const harnessExports = `
     window.__setGoalSportHarnessState = (state = {}) => {
+      guard = { isPrivate: () => false, canEdit: () => true, write: fn => fn() };
       currentTeamId = state.currentTeamId || 'team-1';
       currentGameId = state.currentGameId || 'game-1';
       currentUser = state.currentUser || { uid: 'user-1' };

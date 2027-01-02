@@ -167,7 +167,8 @@ const reportSource = readFileSync(new URL('../../game.html', import.meta.url), '
 const reportScore = new Function('game', 'getTeamScorePair',
     reportSource.match(/function resolveGameReportScoreView\(game = \{\}\) \{([\s\S]*?)\n        \}/)[1]);
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
-const boundaries = () => section('function usesAwayBaseballScoreOrder(', 'function scheduleScoreSync()');
+const boundaries = () => 'let revision = 0; const guard = { isPrivate: () => false, write: fn => fn(), canFinish: true };' +
+    section('function privateEntry(', 'function generateEmailBody(') + section('function mayUndo(', 'function renderGameLog(') + section('function usesAwayBaseballScoreOrder(', 'function scheduleScoreSync()');
 
 function tracker(game = { isHome: false }, sport = 'Baseball') {
     const dom = new JSDOM('<button id=finish-btn></button>' + section('<!-- Finish Game Modal -->', '<script type="module">'));
@@ -180,7 +181,7 @@ function tracker(game = { isHome: false }, sport = 'Baseball') {
             isBaseballScorekeeping: isBaseballScorekeepingSport(sport), isRunning: true,
             elapsed: 1000, playerStats: { player: { pts: 9 } }, gameLog, opponentStats: {}
         },
-        players: [{ id: 'player' }], homeScore: 0, awayScore: 0,
+        splitPlayerStatsByVisibility: (_, publicStats) => ({ publicStats }), currentConfig: {}, players: [{ id: 'player' }], homeScore: 0, awayScore: 0,
         currentTeamId: 'team', currentGameId: 'semi', currentUser: { uid: 'scorer' },
         updateScoreDisplay: vi.fn(), updateActivePeriodButtons: vi.fn(), renderBaseballScorekeeping: vi.fn(),
         renderGameLog: vi.fn(), scheduleBaseballStateSync: vi.fn(), scheduleLiveHasData: vi.fn(),
@@ -192,7 +193,7 @@ function tracker(game = { isHome: false }, sport = 'Baseball') {
     };
     runInNewContext(boundaries() +
         section('initializeTrackerScores(game);', 'gameState.footballState = createFootballLiveState(game.liveFootballState') +
-        section('// Also load existing scores from aggregated stats', '// Initialize opponent stats with config columns') +
+        section('// Also load existing scores from aggregated stats', '\n            }\n\n            function mountIndependentControls') +
         section('function requireTrackingStarted()', 'function configureGoalSportControls()') +
         section('function scheduleScoreSync()', 'function buildOpponentStatsSnapshot()') +
         section('window.undoLogEntry = function (index)', 'function toMillis(value)'), context);

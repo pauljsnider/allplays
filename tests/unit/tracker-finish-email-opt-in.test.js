@@ -45,6 +45,7 @@ function makeHarness(page) {
     const liveState = {};
     const preview = get(modal ? 'emailPreview' : 'email-text');
     const bindings = {
+        ...(modal && { guard: { ...guard, write: fn => fn(), isPrivate: () => false } }),
         visit: { ready: true, guard, teamId: 'team-test', gameId: 'game-test', uid: 'fixture' }, owns: scope => scope.guard === guard,
         document, window: { location: { set href(url) { navigate(url); } } }, setTimeout: schedule,
         arrivalBoot: undefined, markedSnapshotRetry: null, markedPlayable: () => true, runTrackerTransaction: noop,
@@ -83,7 +84,7 @@ function makeHarness(page) {
 
     const trackerCode = modal
         ? section(script, 'function usesAwayBaseballScoreOrder(', 'function scheduleScoreSync(')
-            + section(script, 'function generateEmailBody(', '        function emailSummary(')
+            + section(script, 'function privateEntry(', '        function emailSummary(')
             + section(script, 'const modal = document.getElementById(\'finish-modal\');', "        document.getElementById('startBtn').addEventListener")
         : section(script, 'const els = {', '\n};') + '\n};\n'
             + section(script, 'function setTab(', 'function renderHeader(')
