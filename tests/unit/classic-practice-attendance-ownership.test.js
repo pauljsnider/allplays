@@ -138,3 +138,66 @@ it.each(['other', null, 'reject'])('an acknowledged session wins over a pending 
     expect(read.mock.calls.map(([options]) => options.sessionId)).toEqual(['saved']);
     expect(practice.result()).toMatchObject({ busy: false, ready: true, notice: '' });
 });
+
+const dbSource = readFileSync(new URL('../../js/db.js', import.meta.url), 'utf8');
+const rosterSaveSource = dbSource.slice(dbSource.indexOf('function sameClassicSaveValue('),
+    dbSource.indexOf('// Only the caller that created this exact Classic document'));
+const makeRosterSave = new Function('runTransaction', 'Timestamp', `
+    const db = {}, doc = () => ({});
+    ${rosterSaveSource.replace('export async', 'async')}
+    return saveClassicPracticeWithRoster;
+`);
+
+it('roster completion converges only across context-only changes and preserves newer records', async () => {
+    const mutations = [
+        () => {},
+        (fields, n) => { fields.aiContext = { mapValue: { fields: { gameIntelligence: { integerValue: String(n) } } } }; },
+        fields => { fields.blocks = { arrayValue: { values: [{ doubleValue: 1 }] } }; },
+        fields => { fields.attendance = { mapValue: { fields: { checkedInCount: { integerValue: '0' } } } }; }
+    ];
+    const initial = {
+        eventId: { stringValue: 'event' }, status: { stringValue: 'active' },
+        attendance: { nullValue: 'NULL_VALUE' }, attendancePlayers: { integerValue: '0' },
+        blocks: { arrayValue: { values: [{ integerValue: '1' }] } }
+    };
+    const roster = { checkedInCount: 1 };
+    for (let order = 0; order < 256; order++) {
+        const indices = Array.from({ length: 4 }, (_, i) => (order >> (i * 2)) & 3);
+        for (const retire of [false, true]) {
+            let current = true, applied, latest;
+            const run = async (_db, attempt, options) => {
+                for (let i = 0; i < options.maxAttempts; i++) {
+                    const fields = structuredClone(i ? latest : initial);
+                    let patch;
+                    await attempt({
+                        get: async () => ({
+                            exists: () => true,
+                            get: key => key === 'eventId' ? 'event' : key === 'attendancePlayers' ? 0 :
+                                fields.attendance.mapValue ?? null,
+                            _document: { data: { value: { mapValue: { fields } } } }
+                        }),
+                        update: (_ref, data) => { patch = data; }
+                    });
+                    if (i || indices.every(index => index === 0)) {
+                        applied = patch;
+                        return;
+                    }
+                    latest = structuredClone(initial);
+                    indices.forEach((index, step) => mutations[index](latest, step));
+                    if (retire) current = false;
+                }
+                throw new Error('Commit conflicted');
+            };
+            const save = makeRosterSave(run, { now: () => 'saved time' });
+            const result = save('team', 'event', 'session', { status: 'completed' }, roster, () => current);
+            const safe = indices.every(index => index === 0) || (!retire && indices.every(index => index < 2));
+            if (safe) {
+                await result;
+                expect(applied).toEqual({ status: 'completed', attendance: roster, attendancePlayers: 1, updatedAt: 'saved time' });
+            } else {
+                await expect(result).rejects.toThrow('Practice changed before saving');
+                expect(applied).toBeUndefined();
+            }
+        }
+    }
+});

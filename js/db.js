@@ -854,7 +854,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443434'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443435'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -10108,20 +10108,43 @@ export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, 
     return sessionId;
 }
 
-// Only the creator can finish an uninitialized roster. Never replay plan edits on contention.
+function sameClassicSaveValue(before, after) {
+    if (Object.is(before, after)) return true;
+    if (!before || !after || typeof before !== 'object' || typeof after !== 'object') return false;
+    if (Array.isArray(before) && Array.isArray(after)) {
+        return before.length === after.length && before.every((value, index) => sameClassicSaveValue(value, after[index]));
+    }
+    if (Object.getPrototypeOf(before) !== Object.prototype || Object.getPrototypeOf(after) !== Object.prototype) return false;
+    const keys = Object.keys(before);
+    return keys.length === Object.keys(after).length &&
+        keys.every(key => Object.hasOwn(after, key) && sameClassicSaveValue(before[key], after[key]));
+}
+
+// Only the creator can finish an uninitialized roster. Allow one SDK retry
+// over a context-only change, but never replay plan edits over new saved data.
 export async function saveClassicPracticeWithRoster(teamId, eventId, sessionId, data, roster, current) {
     const target = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+    let baseline, attempted = false;
     await runTransaction(db, async transaction => {
         if (!current()) throw new Error('Practice changed before saving');
         const snapshot = await transaction.get(target);
         if (!current() || !snapshot.exists() || snapshot.get('eventId') !== eventId) {
             throw new Error('Practice changed before saving');
         }
+        // Like the linked Draft path, use the pinned SDK's wire values: data()
+        // can collapse distinct Firestore integers and doubles into the same number.
+        const fields = snapshot._document?.data?.value?.mapValue?.fields;
+        const saved = fields && Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'aiContext'));
+        if (attempted && (!baseline || !saved || !sameClassicSaveValue(baseline, saved))) {
+            throw new Error('Practice changed before saving');
+        }
+        baseline = saved;
+        attempted = true;
         const seed = snapshot.get('attendance') === null && snapshot.get('attendancePlayers') === 0
             ? { attendance: roster, attendancePlayers: roster.checkedInCount }
             : {};
         transaction.update(target, { ...data, ...seed, updatedAt: Timestamp.now() });
-    }, { maxAttempts: 1 });
+    }, { maxAttempts: 2 });
 }
 
 // Only the caller that created this exact Classic document hands late context here.

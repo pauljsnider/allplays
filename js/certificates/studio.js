@@ -1,4 +1,4 @@
-import { checkAuth } from '../auth.js?v=4433263';
+import { checkAuth } from '../auth.js?v=4433264';
 import {
     getTeam,
     getUserProfile,
@@ -22,10 +22,10 @@ import {
     archiveCertificate,
     canAccessCertificates,
     canViewSavedCertificate
-} from '../db.js?v=4433259';
+} from '../db.js?v=4433260';
 import { loadCompleteCertificateNarrativeStats } from '../diamond-legacy-game-context.js?v=6';
-import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from '../utils.js?v=443434';
-import { renderTeamAdminBanner, getTeamAccessInfo } from '../team-admin-banner.js?v=443409';
+import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from '../utils.js?v=443435';
+import { renderTeamAdminBanner, getTeamAccessInfo } from '../team-admin-banner.js?v=443410';
 import { TEMPLATES } from './templates.js?v=2';
 import { CERTIFICATE_FONT_OPTIONS, renderCertificate, createPreviewDraft, resolveColors, getContrastWarning } from './renderer.js?v=2';
 import { buildDefaultSigners, normalizeSigners } from './signers.js?v=2';

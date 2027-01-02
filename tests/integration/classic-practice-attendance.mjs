@@ -126,7 +126,7 @@ const bootstrap = `
         return firestore.runTransaction(db, transaction => callback({
             get: async ref => {
                 const snapshot = await transaction.get(ref);
-                if (window.completionGate) {
+                if (window.completionGate && (!window.allowOtherTransactions || !window.completionRead)) {
                     window.completionRead = true;
                     await window.completionGate;
                 }
@@ -1027,15 +1027,17 @@ try {
             }
         }
     }
-    for (const scenario of ['automatic', 'explicit', 'saved-mark', 'retire-success', 'retire-rejection', 'standalone', 'standalone-draft']) {
+    for (const scenario of ['context-during-completion', 'context-before-completion', 'context-after-completion', 'plan-during-completion', 'mark-during-completion', 'automatic', 'explicit', 'saved-mark', 'retire-success', 'retire-rejection', 'standalone', 'standalone-draft']) {
         const startFirst = scenario !== 'automatic';
         const standalone = scenario.startsWith('standalone');
         const slow = await context.newPage();
-        await slow.addInitScript(() => {
+        if (scenario === 'context-after-completion') await slow.setViewportSize({ width: 1280, height: 900 });
+        await slow.addInitScript(holdGames => {
             window.rosterReads = 0;
             window.delayOnlyRoster = true;
             window.rosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
-        });
+            if (holdGames) window.gamesGate = new Promise(resolve => { window.releasegamesGate = resolve; });
+        }, scenario.startsWith('context-') || scenario.endsWith('-during-completion'));
         const event = 'slow-new-' + scenario;
         await slow.goto(standalone ? url.split('&eventId')[0] : url.replace('eventId=event', 'eventId=' + event));
         await expect.poll(() => slow.evaluate(() => window.rosterReads)).toBe(1);
@@ -1068,6 +1070,53 @@ try {
             await slow.click('#btn-mode-practice');
             await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
         }
+        const contextRace = scenario.startsWith('context-');
+        const competingEdit = ['plan-during-completion', 'mark-during-completion'].includes(scenario);
+        if (contextRace || competingEdit) {
+            await expect.poll(() => slow.evaluate(() => !!window.gamesGateStarted)).toBe(true);
+            await expect.poll(async () => Boolean((await read(target)).aiContext?.mapValue.fields.lastPractice)).toBe(true);
+        }
+        if (scenario === 'context-before-completion' || competingEdit) {
+            await slow.evaluate(() => window.releasegamesGate());
+            await expect.poll(async () => Boolean((await read(target)).aiContext?.mapValue.fields.gameIntelligence)).toBe(true);
+        }
+        let overlappingContext;
+        if (scenario === 'context-during-completion' || competingEdit) {
+            await slow.evaluate(() => {
+                window.allowOtherTransactions = true;
+                window.completionGate = new Promise(resolve => { window.releaseCompletion = resolve; });
+            });
+            try {
+                await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
+                await expect.poll(() => slow.evaluate(() => !!window.completionRead)).toBe(true);
+                if (contextRace) {
+                    assert.equal((await read(target)).aiContext?.mapValue.fields.gameIntelligence, undefined);
+                    await slow.evaluate(() => window.releasegamesGate());
+                    await expect.poll(async () => Boolean((await read(target)).aiContext?.mapValue.fields.gameIntelligence)).toBe(true);
+                    overlappingContext = (await read(target)).aiContext.mapValue.fields.gameIntelligence;
+                } else {
+                    const fields = scenario === 'plan-during-completion'
+                        ? { blocks: savedBlocks }
+                        : { attendance: map({ players: { arrayValue: { values: [player('new', 'absent')] } } }) };
+                    await raw(':commit', JSON.stringify({ writes: [{
+                        update: { name: root + '/' + target, fields },
+                        updateMask: { fieldPaths: Object.keys(fields) }
+                    }] }));
+                }
+            } finally {
+                await slow.evaluate(() => window.releaseCompletion());
+            }
+            if (competingEdit) {
+                await expect(slow.getByText('Failed to mark completed', { exact: true })).toBeVisible();
+                const latest = await read(target);
+                assert.deepEqual(latest.status, str('active'));
+                if (scenario === 'plan-during-completion') assert.deepEqual(latest.blocks, savedBlocks);
+                else assert.deepEqual(latest.attendance.mapValue.fields.players.arrayValue.values[0], player('new', 'absent'));
+                await slow.close();
+                console.log('Overlapping edit not replayed:', scenario);
+                continue;
+            }
+        }
         let marked;
         if (scenario === 'saved-mark') {
             await button(slow, 'new', 'Absent').click();
@@ -1075,6 +1124,8 @@ try {
             marked = await read(target);
         }
         if (scenario.startsWith('retire-')) {
+            // Keep the unrelated background seed out of the retirement-only assertions.
+            await expect.poll(async () => Boolean((await read(target)).aiContext?.mapValue.fields.gameIntelligence)).toBe(true);
             const beforeRetirement = await read(target);
             await slow.evaluate(() => {
                 window.completionGate = new Promise((resolve, reject) => {
@@ -1096,9 +1147,19 @@ try {
             assert.deepEqual(await read(target), beforeRetirement);
             await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
         }
-        await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
-        await expect.poll(async () => (await read(target)).status).toEqual(str('completed'));
+        if (!overlappingContext) await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
+        await expect.poll(async () => (await read(target)).status, { message: scenario }).toEqual(str('completed'));
         const saved = await read(target);
+        if (scenario === 'context-after-completion') {
+            assert.equal(saved.aiContext?.mapValue.fields.gameIntelligence, undefined);
+            await slow.evaluate(() => window.releasegamesGate());
+            await expect.poll(async () => Boolean((await read(target)).aiContext?.mapValue.fields.gameIntelligence)).toBe(true);
+            const later = await read(target);
+            assert.deepEqual(later.status, saved.status);
+            assert.deepEqual(later.attendance, saved.attendance);
+            assert.deepEqual(later.attendancePlayers, saved.attendancePlayers);
+        }
+        if (overlappingContext) assert.deepEqual(saved.aiContext.mapValue.fields.gameIntelligence, overlappingContext);
         assert.equal(await slow.evaluate(() => window.createCalls), 1);
         if (marked) {
             assert.deepEqual(saved.attendance, marked.attendance);
@@ -1134,7 +1195,7 @@ try {
         const staff = buildStaffPracticeAttendance(session, roster, { teamId: team.slice(6), id: event, practiceSessionId: id });
         assert.deepEqual([staff.checkedInCount, staff.rosterSize, staff.players[0].status], [1, 1, 'present']);
         await slow.close();
-        console.log('Slow linked roster: completed without a tap, both Schedule views show 1/1');
+        console.log('Slow linked roster: completed without a tap, both Schedule views show 1/1:', scenario);
     }
 
     // Synthetic persisted transitions exercise the handlers, not browser cache admission.

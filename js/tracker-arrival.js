@@ -2,8 +2,8 @@ import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { auth, db } from './firebase.js?v=4433200';
 import { onAuthStateChanged } from './vendor/firebase-auth.js';
 import { doc, collection, getDocFromServer, getDocsFromServer, getCountFromServer, Timestamp } from './vendor/firebase-firestore.js';
-import { createWebTrackerLaunchVerifier } from './tracker-launch-web.js?v=19';
-import { trackerArrivalTarget, requireNoBasketballWork, documentId, record, queryRows, same, isTrackerAccessDenied } from './tracker-launch.js?v=19';
+import { createWebTrackerLaunchVerifier } from './tracker-launch-web.js?v=20';
+import { trackerArrivalTarget, requireNoBasketballWork, documentId, record, queryRows, same, isTrackerAccessDenied } from './tracker-launch.js?v=20';
 
 async function rosterFor(teamId) {
     const path = `teams/${teamId}/players`;
