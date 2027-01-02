@@ -854,7 +854,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443435'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443436'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -10120,8 +10120,26 @@ function sameClassicSaveValue(before, after) {
         keys.every(key => Object.hasOwn(after, key) && sameClassicSaveValue(before[key], after[key]));
 }
 
-// Only the creator can finish an uninitialized roster. Allow one SDK retry
-// over a context-only change, but never replay plan edits over new saved data.
+const classicCreationContextKeys = ['gameIntelligence', 'lastPractice'];
+
+function matchesClassicRosterSaveBaseline(baseline, fresh) {
+    if (!baseline || !fresh) return false;
+    if (sameClassicSaveValue(baseline, fresh)) return true;
+
+    const { aiContext: original, ...originalFields } = baseline;
+    const { aiContext: incoming, ...incomingFields } = fresh;
+    if ((original && !original.mapValue) || !incoming?.mapValue) return false;
+    const originalContext = original?.mapValue.fields ?? {};
+    const incomingContext = { ...incoming.mapValue.fields };
+    for (const key of classicCreationContextKeys) {
+        if (!Object.hasOwn(originalContext, key)) delete incomingContext[key];
+    }
+    return sameClassicSaveValue(originalFields, incomingFields) &&
+        sameClassicSaveValue(originalContext, incomingContext);
+}
+
+// Only the creator can finish an uninitialized roster. Every retry must
+// still match the first snapshot except for additions by the two context seeds.
 export async function saveClassicPracticeWithRoster(teamId, eventId, sessionId, data, roster, current) {
     const target = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
     let baseline, attempted = false;
@@ -10134,17 +10152,17 @@ export async function saveClassicPracticeWithRoster(teamId, eventId, sessionId, 
         // Like the linked Draft path, use the pinned SDK's wire values: data()
         // can collapse distinct Firestore integers and doubles into the same number.
         const fields = snapshot._document?.data?.value?.mapValue?.fields;
-        const saved = fields && Object.fromEntries(Object.entries(fields).filter(([key]) => key !== 'aiContext'));
-        if (attempted && (!baseline || !saved || !sameClassicSaveValue(baseline, saved))) {
+        if (!attempted) {
+            baseline = fields;
+            attempted = true;
+        } else if (!matchesClassicRosterSaveBaseline(baseline, fields)) {
             throw new Error('Practice changed before saving');
         }
-        baseline = saved;
-        attempted = true;
         const seed = snapshot.get('attendance') === null && snapshot.get('attendancePlayers') === 0
             ? { attendance: roster, attendancePlayers: roster.checkedInCount }
             : {};
         transaction.update(target, { ...data, ...seed, updatedAt: Timestamp.now() });
-    }, { maxAttempts: 2 });
+    }, { maxAttempts: 5 });
 }
 
 // Only the caller that created this exact Classic document hands late context here.
@@ -10159,7 +10177,7 @@ export async function fillClassicPracticeCreationContext(teamId, sessionId, bran
         const context = data.aiContext;
         if (context !== undefined && (!context || Object.getPrototypeOf(context) !== Object.prototype)) return;
         const patch = {};
-        for (const key of ['gameIntelligence', 'lastPractice']) {
+        for (const key of classicCreationContextKeys) {
             if (Object.hasOwn(branches, key) && !Object.hasOwn(context ?? {}, key)) {
                 patch['aiContext.' + key] = branches[key];
             }

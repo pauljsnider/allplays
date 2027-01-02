@@ -148,26 +148,40 @@ const makeRosterSave = new Function('runTransaction', 'Timestamp', `
     return saveClassicPracticeWithRoster;
 `);
 
-it('roster completion converges only across context-only changes and preserves newer records', async () => {
+it('roster saves converge across both context additions in any order, but not newer edits', async () => {
+    const leaf = value => ({ stringValue: value });
+    const addSeed = key => fields => {
+        const context = (fields.aiContext ??= { mapValue: { fields: {} } }).mapValue.fields;
+        context[key] ??= leaf(key);
+    };
     const mutations = [
         () => {},
-        (fields, n) => { fields.aiContext = { mapValue: { fields: { gameIntelligence: { integerValue: String(n) } } } }; },
+        addSeed('gameIntelligence'),
+        addSeed('lastPractice'),
         fields => { fields.blocks = { arrayValue: { values: [{ doubleValue: 1 }] } }; },
-        fields => { fields.attendance = { mapValue: { fields: { checkedInCount: { integerValue: '0' } } } }; }
+        fields => { fields.attendance = { mapValue: { fields: { checkedInCount: { integerValue: '0' } } } }; },
+        fields => { fields.aiContext.mapValue.fields.presentPlayerIds = { arrayValue: { values: [leaf('new')] } }; },
+        fields => { fields.aiContext.mapValue.fields.gameIntelligence = leaf('replacement'); }
     ];
     const initial = {
-        eventId: { stringValue: 'event' }, status: { stringValue: 'active' },
+        eventId: leaf('event'), status: leaf('active'),
         attendance: { nullValue: 'NULL_VALUE' }, attendancePlayers: { integerValue: '0' },
         blocks: { arrayValue: { values: [{ integerValue: '1' }] } }
     };
     const roster = { checkedInCount: 1 };
-    for (let order = 0; order < 256; order++) {
-        const indices = Array.from({ length: 4 }, (_, i) => (order >> (i * 2)) & 3);
+    const sameWire = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    const radix = mutations.length;
+    for (let order = 0; order < radix ** 4; order++) {
+        const indices = Array.from({ length: 4 }, (_, i) => Math.floor(order / radix ** i) % radix);
         for (const retire of [false, true]) {
-            let current = true, applied, latest;
+            let current = true, applied;
+            const latest = structuredClone(initial);
+            // Also exercise a pre-existing branch, which creation is not allowed to replace.
+            if (indices.some(index => index >= 5)) addSeed('gameIntelligence')(latest);
+            const pending = indices.filter(Boolean);
             const run = async (_db, attempt, options) => {
                 for (let i = 0; i < options.maxAttempts; i++) {
-                    const fields = structuredClone(i ? latest : initial);
+                    const fields = structuredClone(latest);
                     let patch;
                     await attempt({
                         get: async () => ({
@@ -178,19 +192,18 @@ it('roster completion converges only across context-only changes and preserves n
                         }),
                         update: (_ref, data) => { patch = data; }
                     });
-                    if (i || indices.every(index => index === 0)) {
+                    while (pending.length && sameWire(fields, latest)) mutations[pending.shift()](latest);
+                    if (sameWire(fields, latest)) {
                         applied = patch;
                         return;
                     }
-                    latest = structuredClone(initial);
-                    indices.forEach((index, step) => mutations[index](latest, step));
                     if (retire) current = false;
                 }
                 throw new Error('Commit conflicted');
             };
             const save = makeRosterSave(run, { now: () => 'saved time' });
             const result = save('team', 'event', 'session', { status: 'completed' }, roster, () => current);
-            const safe = indices.every(index => index === 0) || (!retire && indices.every(index => index < 2));
+            const safe = indices.every(index => index === 0) || (!retire && indices.every(index => index < 3));
             if (safe) {
                 await result;
                 expect(applied).toEqual({ status: 'completed', attendance: roster, attendancePlayers: 1, updatedAt: 'saved time' });

@@ -126,6 +126,12 @@ const bootstrap = `
         return firestore.runTransaction(db, transaction => callback({
             get: async ref => {
                 const snapshot = await transaction.get(ref);
+                if (window.nextCompletionRead) {
+                    const gate = window.nextCompletionRead;
+                    window.nextCompletionRead = null;
+                    window.completionReads = (window.completionReads || 0) + 1;
+                    await gate;
+                }
                 if (window.completionGate && (!window.allowOtherTransactions || !window.completionRead)) {
                     window.completionRead = true;
                     await window.completionGate;
@@ -1027,17 +1033,19 @@ try {
             }
         }
     }
-    for (const scenario of ['context-during-completion', 'context-before-completion', 'context-after-completion', 'plan-during-completion', 'mark-during-completion', 'automatic', 'explicit', 'saved-mark', 'retire-success', 'retire-rejection', 'standalone', 'standalone-draft']) {
+    for (const scenario of ['standalone-context-last-first', 'standalone-context-game-first', 'context-during-completion', 'context-before-completion', 'context-after-completion', 'plan-during-completion', 'mark-during-completion', 'automatic', 'explicit', 'saved-mark', 'retire-success', 'retire-rejection', 'standalone', 'standalone-draft']) {
         const startFirst = scenario !== 'automatic';
         const standalone = scenario.startsWith('standalone');
         const slow = await context.newPage();
         if (scenario === 'context-after-completion') await slow.setViewportSize({ width: 1280, height: 900 });
-        await slow.addInitScript(holdGames => {
+        const twoSeeds = scenario.startsWith('standalone-context-');
+        await slow.addInitScript(({ holdGames, twoSeeds }) => {
             window.rosterReads = 0;
             window.delayOnlyRoster = true;
             window.rosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
             if (holdGames) window.gamesGate = new Promise(resolve => { window.releasegamesGate = resolve; });
-        }, scenario.startsWith('context-') || scenario.endsWith('-during-completion'));
+            if (twoSeeds) window.previousGate = new Promise(resolve => { window.releasepreviousGate = resolve; });
+        }, { holdGames: twoSeeds || scenario.startsWith('context-') || scenario.endsWith('-during-completion'), twoSeeds });
         const event = 'slow-new-' + scenario;
         await slow.goto(standalone ? url.split('&eventId')[0] : url.replace('eventId=event', 'eventId=' + event));
         await expect.poll(() => slow.evaluate(() => window.rosterReads)).toBe(1);
@@ -1079,6 +1087,33 @@ try {
         if (scenario === 'context-before-completion' || competingEdit) {
             await slow.evaluate(() => window.releasegamesGate());
             await expect.poll(async () => Boolean((await read(target)).aiContext?.mapValue.fields.gameIntelligence)).toBe(true);
+        }
+        const lateBranches = {};
+        if (twoSeeds) {
+            await expect.poll(() => slow.evaluate(() => !!(window.previousGateStarted && window.gamesGateStarted))).toBe(true);
+            const order = scenario.endsWith('last-first')
+                ? [['lastPractice', 'previousGate'], ['gameIntelligence', 'gamesGate']]
+                : [['gameIntelligence', 'gamesGate'], ['lastPractice', 'previousGate']];
+            await slow.evaluate(() => {
+                window.armCompletionRead = () => {
+                    window.nextCompletionRead = new Promise(resolve => { window.releaseHeldRead = resolve; });
+                };
+                window.armCompletionRead();
+            });
+            await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
+            for (const [index, [branch, gate]] of order.entries()) {
+                await expect.poll(() => slow.evaluate(() => window.completionReads)).toBe(index + 1);
+                assert.equal((await read(target)).aiContext?.mapValue.fields[branch], undefined);
+                await slow.evaluate(gate => window['release' + gate](), gate);
+                const readBranch = async () => (await read(target)).aiContext?.mapValue.fields[branch];
+                await expect.poll(async () => !!(await readBranch())?.mapValue).toBe(true);
+                lateBranches[branch] = await readBranch();
+                await slow.evaluate(armNext => {
+                    const release = window.releaseHeldRead;
+                    if (armNext) window.armCompletionRead();
+                    release();
+                }, index === 0);
+            }
         }
         let overlappingContext;
         if (scenario === 'context-during-completion' || competingEdit) {
@@ -1147,9 +1182,13 @@ try {
             assert.deepEqual(await read(target), beforeRetirement);
             await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
         }
-        if (!overlappingContext) await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
+        if (!twoSeeds && !overlappingContext) await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
         await expect.poll(async () => (await read(target)).status, { message: scenario }).toEqual(str('completed'));
         const saved = await read(target);
+        for (const [branch, value] of Object.entries(lateBranches)) {
+            assert.deepEqual(saved.aiContext.mapValue.fields[branch], value);
+        }
+        if (twoSeeds) console.log('Two late seeds preserved after one completion tap:', scenario);
         if (scenario === 'context-after-completion') {
             assert.equal(saved.aiContext?.mapValue.fields.gameIntelligence, undefined);
             await slow.evaluate(() => window.releasegamesGate());
