@@ -1,9 +1,9 @@
-import { selectClassicReportCatalog, classicStatFields } from './game-report-stats.js?v=21';
+import { selectClassicReportCatalog, classicStatFields } from './game-report-stats.js?v=22';
 import { buildPlayerStatPolicy, canUsePlayerStatRoute } from './player-stat-visibility.js?v=3';
 import { getLiveStatsEpoch, liveStatsMatchEpoch, readLiveStatsForWrite } from './live-aggregate-stats.js?v=2';
 import { getReportTerminalStatus } from './final-game-lock.js?v=1';
 import { isDiamondV2Game } from './diamond-stat-presentation.js?v=7';
-import { resolvePostGameStatFields, verifiedPlayerSplit } from './post-game-stat-editor.js?v=25';
+import { resolvePostGameStatFields, verifiedPlayerSplit } from './post-game-stat-editor.js?v=26';
 
 export const unavailable = 'Player stats unavailable. Reload to retry.';
 export const conflict = 'Check the stat configuration before saving.';

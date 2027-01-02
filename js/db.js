@@ -1,4 +1,4 @@
-import { verifyCorrectionTransaction } from './classic-correction-evidence.js?v=1';
+import { verifyCorrectionTransaction } from './classic-correction-evidence.js?v=2';
 import { rememberDraftNumbers, draftNumberPatch } from './drills-session.js?v=2';
 import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
@@ -855,7 +855,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443430'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443431'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
