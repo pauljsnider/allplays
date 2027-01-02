@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDocFromServer, runTransaction, serverTimestamp, setDoc, Timestamp } from 'firebase/firestore';
+import { FirestoreError, doc, getDocFromServer, runTransaction, serverTimestamp, setDoc, Timestamp } from 'firebase/firestore';
 import { createLiveActiveWrites } from '../../js/live-active-writes.js';
 import { buildTrackLiveResetUpdate } from '../../js/track-live-state.js';
 import { createBaseballLiveState } from '../../js/live-scorekeeping-baseball.js';
@@ -156,6 +156,50 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('active Live SDK transacti
         await s.savePatch(s.context(),score);
         expect(await read(s.db,'a')).toEqual(score);
     });
+
+    it.each(['Reset','Cancel'])('recovers a lost SDK commit reply for %s', async action => {
+        const { db, context, games } = await fixture('owner',{},true);
+        const cancel = action === 'Cancel';
+        const writes = [];
+        let calls = 0;
+        const api = createLiveActiveWrites({ db, Timestamp, serverTimestamp, getDocFromServer,
+            gameRef:(team,id) => doc(db,'teams',team,'games',id),
+            runTransaction:async (store, callback, options) => {
+                const call = ++calls;
+                if (cancel && call === 2) throw Error('confirmation offline');
+                return runTransaction(store, async tx => {
+                    const update = tx.update.bind(tx);
+                    tx.update = (ref, patch) => {
+                        writes.push(ref.path);
+                        return update(ref, patch);
+                    };
+                    // Lose the acknowledgement before the SDK decides whether to retry.
+                    if (call === 1) {
+                        const internal = tx._transaction;
+                        const commit = internal.commit.bind(internal);
+                        internal.commit = async () => {
+                            await commit();
+                            throw new FirestoreError('unavailable','reply lost');
+                        };
+                    }
+                    return callback(tx);
+                }, options);
+            }
+        });
+        const extra = cancel ? {status:'scheduled',liveBaseballState:null} : stats;
+        let result = await api.publishReset(context(),{...reset(),...extra});
+        const source = await read(db,'a');
+        expect(source).toMatchObject({...extra,homeScore:0,liveResetEventId:'new',liveResetAt:expect.any(Timestamp)});
+        if (cancel) {
+            expect(result.status).toBe('unresolved');
+            expect(await read(db,'b')).toEqual(games[1]);
+            result = await result.checkAgain();
+            expect(await read(db,'a')).toEqual(source);
+        }
+        expect(result).toEqual({status:'committed',epoch:'id:new',mirror:'saved'});
+        expect(writes).toEqual([path('a'),path('b')]);
+        expect(await read(db,'b')).toEqual({...games[1],homeScore:0,awayScore:0});
+    },30000);
 
     it('only one racing same-ID reset publishes; lost success verifies against the server', async () => {
         const s = await fixture('owner',{},true);

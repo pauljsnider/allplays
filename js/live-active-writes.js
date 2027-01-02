@@ -267,7 +267,8 @@ export function createLiveActiveWrites({ db, gameRef, Timestamp, serverTimestamp
                 checkActive(c);
                 tx.update(c.ref, patch);
                 staged = true;
-            });
+                // A reset changes its own epoch. Confirm ambiguous delivery instead of replaying it.
+            }, reset ? { maxAttempts: 1 } : undefined);
         } catch (error) {
             checkActive(c);
             if (!reset || !staged || error instanceof LiveRefusal || ['permission-denied','unauthenticated','invalid-argument','not-found',
