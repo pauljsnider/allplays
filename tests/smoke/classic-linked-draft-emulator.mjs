@@ -268,25 +268,58 @@ async function publicationAndFamily() {
   await clients.pop().close();
   console.log('linked parent reads but cannot Draft; explicit publication retains its separate packet mask');
 }
-async function standalone() {
+async function standalone(rosterFirst) {
   const p=await fresh('desktop');
-  const writes=await gate(p,'Write',findDraft,false);
+  const stream=await gate(p,'Write',findDraft,false);
+  const commits=[];
+  p.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.hostname==='127.0.0.1' && Number(url.port)===run.ports.firestore &&
+       url.pathname.endsWith('/databases/(default)/documents:commit') && request.method()==='POST') {
+      commits.push(request.postDataJSON());
+    }
+  });
+  const roster=await gate(p,'Listen',parts=>parts.some(part=>{
+    const query=part.addTarget?.query;
+    return query?.parent?.endsWith('/documents/teams/qa-team-a') &&
+      query.structuredQuery?.from?.some(source=>source.collectionId==='players');
+  }));
+  const waitForRoster=()=>p.waitForFunction(()=>document.querySelector('#attendance-list [data-player-id]')!==null);
   await p.goto(new URL('/drills.html#teamId=qa-team-a',run.site).href);
+  await roster.hit();
+  if(rosterFirst) {
+    roster.release();
+    await waitForRoster();
+  }
   await p.locator('#btn-save-session').waitFor();
   await p.evaluate(()=>window.addFreeTextBlock());
   await save(p);
   await p.locator('#toast').getByText('Session saved',{exact:true}).waitFor();
-  const [first]=draftWrites(writes.requests);
+  const firstWrites=draftWrites(stream.requests);
+  assert.equal(firstWrites.length,1,'exactly one standalone Draft creates the record');
+  const [first]=firstWrites;
   const path=first.update.name.split('/documents/')[1];
   assert.ok(path.startsWith(team));
   created.add(path);
   assert.ok(!first.updateMask,'first standalone Draft creates a new record');
   const stored = await req(path);
+  if(rosterFirst) {
+    assert.ok(stored.attendance.mapValue.fields.players.arrayValue.values.length>0);
+  } else {
+    assert.deepEqual(stored.attendance,nil,'first Draft saved before the roster arrived');
+    roster.release();
+    await waitForRoster();
+  }
   const newerAttendance = map({players:arr(map({playerId:str('fixture'),status:str('absent')})),checkedInCount:num(0)});
   await req(path,'PATCH',{...stored,attendance:newerAttendance,attendancePlayers:num(0)});
   await p.locator('#session-duration').fill('92');
   await save(p);
-  const second=draftWrites(writes.requests)[1];
+  const repeatDrafts=parts=>draftWrites(parts).filter(write=>write.update.fields.duration?.integerValue==='92');
+  const streamDrafts=repeatDrafts(stream.requests);
+  const transactionDrafts=repeatDrafts(commits);
+  assert.equal(streamDrafts.length,rosterFirst?1:0,'ordinary Draft uses the SDK Write stream');
+  assert.equal(transactionDrafts.length,rosterFirst?0:1,'late-roster Draft uses an SDK transaction');
+  const [second]=[...streamDrafts,...transactionDrafts];
   assert.equal(second.update.name,first.update.name);
   assert.ok(!second.updateMask.fieldPaths.some(field => /^attendance(?:[.]|Players$|$)/.test(field)));
   const saved=await req(path);
@@ -294,7 +327,7 @@ async function standalone() {
   assert.deepEqual(saved.attendance,newerAttendance);
   assert.deepEqual(saved.attendancePlayers,num(0));
   await clients.pop().close();
-  console.log('standalone first create and repeat update stay on the same record');
+  console.log('standalone Draft:',rosterFirst?'roster first (Write stream)':'Draft first (transaction commit)', 'same record and raw attendance preserved');
 }
 
 try {
@@ -309,7 +342,8 @@ try {
  await retired();
  await failedApplyThenEmpty();
  await publicationAndFamily();
- await standalone();
+ await standalone(true);
+ await standalone(false);
 } finally {
  for(const release of gates) release();
  await Promise.allSettled(clients.map(b=>b.close()));
