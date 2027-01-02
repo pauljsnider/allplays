@@ -1,4 +1,9 @@
-import { normalizeStandardTrackerStatValue as statValue } from './standardTrackerStatValue';
+// Stat columns are not team scores: signed fractions are valid saved totals.
+export function statValue(value: unknown): number {
+  const parsed = typeof value === 'number' || typeof value === 'string' ? Number(value) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export type StandardTrackerStatDefinition = {
   id?: string | null;
   label?: string | null;

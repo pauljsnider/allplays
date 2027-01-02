@@ -1,4 +1,4 @@
-import { normalizeStandardTrackerStatValue as statValue } from './standardTrackerStatValue';
+import { statValue } from './standardTrackerViewModel';
 import { assertPacketSession, capturePacketSession } from './authService';
 import { liveStatsMetadata, readLiveStats, liveStatsMatchEpoch } from './adapters/legacyLiveAggregateStats';
 import { buildTrackerEventDocument, type TrackerEventDocument, type TrackerEventInput, type TrackerOpponentStatsEntry, type TrackerUndoData, type TrackerUser } from './statTrackingEvent';

@@ -1,4 +1,4 @@
-import { normalizeStandardTrackerStatValue as statValue } from './standardTrackerStatValue';
+import { statValue } from './standardTrackerViewModel';
 import type { TrackerLogEntry, TrackerScoreState } from './statTrackingService';
 import type { StandardTrackerTallies } from './standardTrackerViewModel';
 

@@ -1,4 +1,3 @@
-import { normalizeStandardTrackerStatValue as statValue } from '../lib/standardTrackerStatValue';
 import { useStandardLivePlays } from '../lib/useStandardLivePlays';
 import { STANDARD_LIVE_PLAYS_ENABLED } from '../lib/standardLivePlaysFlag';
 import { isLivePlaysCandidate } from '../lib/adapters/livePlaysEligibility';
@@ -28,6 +27,7 @@ import {
   buildStandardTrackerOpponentStatsEntry,
   buildStandardTrackerTallies,
   buildStandardTrackerViewModel,
+  statValue,
   type StandardTrackerCell,
   type StandardTrackerColumn,
   type StandardTrackerPlayer,

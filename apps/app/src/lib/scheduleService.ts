@@ -1,4 +1,4 @@
-import { normalizeStandardTrackerStatValue as statValue } from './standardTrackerStatValue';
+import { statValue } from './standardTrackerViewModel';
 import { STANDARD_LIVE_PLAYS_ENABLED } from './standardLivePlaysFlag';
 import { livePlaysCandidateHints } from './adapters/livePlaysEligibility';
 import { isSharedScheduleTarget } from './scheduleLogic';
