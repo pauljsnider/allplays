@@ -484,9 +484,11 @@ try {
     // An empty saved map must not borrow any active roster rows.
     await create(team + '/players/new', { name: str('New') });
     await create(team + '/practiceSessions/empty', { eventId: str('empty'), attendance: map({}) });
-    await stale.goto(url.replace('eventId=event', 'eventId=empty'));
-    await expect(stale.locator('#attendance-count')).toHaveText('0 / 0 checked in');
-    await expect(stale.locator('.attendance-btn')).toHaveCount(0);
+    const empty = await context.newPage();
+    await empty.goto(url.replace('eventId=event', 'eventId=empty'));
+    await expect(empty.locator('#attendance-count')).toHaveText('0 / 0 checked in');
+    await expect(empty.locator('.attendance-btn')).toHaveCount(0);
+    await empty.close();
     await raw(':commit', JSON.stringify({ writes: [{ delete: root + '/' + path }] }));
     own.splice(own.indexOf(root + '/' + path), 1);
     await button(page, 'two', 'Present').click();

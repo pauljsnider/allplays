@@ -281,12 +281,18 @@ async function standalone() {
   assert.ok(path.startsWith(team));
   created.add(path);
   assert.ok(!first.updateMask,'first standalone Draft creates a new record');
+  const stored = await req(path);
+  const newerAttendance = map({players:arr(map({playerId:str('fixture'),status:str('absent')})),checkedInCount:num(0)});
+  await req(path,'PATCH',{...stored,attendance:newerAttendance,attendancePlayers:num(0)});
   await p.locator('#session-duration').fill('92');
   await save(p);
   const second=draftWrites(writes.requests)[1];
   assert.equal(second.update.name,first.update.name);
-  assert.ok(second.updateMask.fieldPaths.includes('attendancePlayers'));
-  assert.equal((await req(path)).duration.integerValue,'92');
+  assert.ok(!second.updateMask.fieldPaths.some(field => /^attendance(?:[.]|Players$|$)/.test(field)));
+  const saved=await req(path);
+  assert.equal(saved.duration.integerValue,'92');
+  assert.deepEqual(saved.attendance,newerAttendance);
+  assert.deepEqual(saved.attendancePlayers,num(0));
   await clients.pop().close();
   console.log('standalone first create and repeat update stay on the same record');
 }
