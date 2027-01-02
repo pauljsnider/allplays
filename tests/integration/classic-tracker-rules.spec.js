@@ -1557,13 +1557,20 @@ test('Game Day raw retirement precedes hydration and persisted return remounts o
     await openStats(page);
     await cell(page, 1).click();
     await expect(undoDay(page)).toBeEnabled();
+    // Hold the sign-out redirect to inspect the retired document before raw sign-in reloads it.
+    const retiredUndo = await undoDay(page).elementHandle();
     await page.evaluate(() => {
+        navigation.addEventListener('navigate', event => event.preventDefault(), { once: true });
         window.switchRaw(null);
-        window.switchRaw({ uid: 'owner' });
     });
-    await expect(undoDay(page)).toBeDisabled();
+    expect(await retiredUndo.evaluate(button => button.disabled)).toBe(true);
+    await expect(page.locator('#workspace')).toBeEmpty();
     await expect(page.locator('#stats-player-table button')).toHaveCount(0);
-    await Promise.all([page.waitForEvent('load'), page.evaluate(() => window.hydrate({ uid: 'owner' }))]);
+    await Promise.all([page.waitForEvent('load'), page.evaluate(() => {
+        window.switchRaw({ uid: 'owner' });
+        window.hydrate({ uid: 'owner' });
+        if (document.querySelector('#workspace').childElementCount) throw new Error('Retired workspace remounted');
+    })]);
     await page.locator('#gd-stats-btn').click();
     await expect(cell(page, 1)).toHaveText('4');
     await expect(undoDay(page)).toBeDisabled();

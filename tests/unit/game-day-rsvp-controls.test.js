@@ -156,7 +156,7 @@ describe('game day RSVP wiring', () => {
     it('imports the RSVP controller helper and exports the click handler from that controller', () => {
         const source = readFileSync(resolve(process.cwd(), 'game-day.html'), 'utf8');
 
-        expect(source).toContain("import { createGameDayRsvpController } from './js/game-day-rsvp-controls.js?v=6';");
+        expect(source).toContain("import { createGameDayRsvpController } from './js/game-day-rsvp-controls.js?v=7';");
         expect(source).toContain('const gameDayRsvpController = createGameDayRsvpController({');
         expect(source).toContain('window.setCoachPlayerRsvp = gameDayRsvpController.setCoachPlayerRsvp;');
         expect(source).toContain('gameDayRsvpController.renderRsvpPanel();');
@@ -295,4 +295,29 @@ describe('Game Day page read ownership', () => {
         expect(state.rsvpBreakdown).toMatchObject(valid ? flat : { previous: true });
         expect(document.getElementById('rsvp-panel').innerHTML).toContain(valid ? '' : 'Failed to load RSVPs');
     });
+});
+
+it.each(['submit','reload','timer'])('retires the %s continuation without touching detached feedback', async (phase) => {
+    let release, tick;
+    const held = new Promise(resolve => { release = resolve; });
+    const documentRef = createDocumentRef();
+    const status = documentRef.getElementById('coach-rsvp-status');
+    const loadRsvps = vi.fn(() => phase === 'reload' ? held : true);
+    const controller = createGameDayRsvpController({
+        state: { teamId:'t', gameId:'g', user:{uid:'u'} }, documentRef,
+        submitRsvpForPlayer: vi.fn(() => phase === 'submit' ? held : undefined),
+        loadRsvps, setTimeoutFn: fn => { tick = fn; return 1; }, clearTimeoutFn: vi.fn()
+    });
+    const work = controller.setCoachPlayerRsvp('p','maybe');
+    await Promise.resolve();
+    if (phase === 'timer') await work;
+    controller.dispose();
+    controller.dispose();
+    status.textContent = 'retired';
+    release(true);
+    await work;
+    tick?.();
+    await controller.refreshRsvps();
+    expect(loadRsvps).toHaveBeenCalledTimes(phase === 'submit' ? 0 : 1);
+    expect(status.textContent).toBe('retired');
 });

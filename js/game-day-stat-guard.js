@@ -61,7 +61,7 @@ function counter(row, game, { key, label }, delta = 0) {
     return n + delta;
 }
 
-export function createGameDayStats({ state, current, session, firebase, api, sdk, document }) {
+export function createGameDayStats({ state, current, canEdit = current, session, firebase, api, sdk, document }) {
     const { teamId, gameId, user: { uid } } = state;
     const { db, auth, collection, onSnapshot, runTransaction } = firebase;
     const { doc, FieldPath, getDocFromServer } = sdk;
@@ -197,9 +197,10 @@ export function createGameDayStats({ state, current, session, firebase, api, sdk
     }
 
     async function act(t, reversing) {
+        if (!canEdit()) return;
         if (!ready() || !visible() || lock || scope.grant !== true || !eligible(t) || reversing && last !== t) return;
         const op = lock = { target: t }, s = scope;
-        const owns = () => active() && lock === op;
+        const owns = () => active() && canEdit() && lock === op;
         const { playerName, playerNumber, playerId, pair } = t;
         const period = state.activePeriodGD;
         message = '';

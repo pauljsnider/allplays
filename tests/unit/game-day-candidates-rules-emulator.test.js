@@ -13,9 +13,9 @@ import { createGameDayEntryReads } from '../../js/game-day-entry-reads.js';
 const classicBinding = vi.hoisted(() => ({ current: null }));
 vi.mock('../../js/firebase.js?v=4433200', async () => ({
     ...await import('../../js/vendor/firebase-firestore.js'),
-    db: null, functions: null, auth: null,
+    db: null, functions: null, auth: { get currentUser() { return classicBinding.current?.auth?.currentUser; } },
     ...Object.fromEntries(['httpsCallable', 'collection', 'collectionGroup', 'doc', 'query',
-        'orderBy', 'where', 'getDocs', 'getDoc', 'updateDoc'].map(name => [name, (...args) => classicBinding.current[name](...args)]))
+        'orderBy', 'where', 'getDocs', 'getDoc', 'updateDoc', 'deleteDoc', 'setDoc'].map(name => [name, (...args) => classicBinding.current[name](...args)]))
 }));
 vi.mock('../../js/firebase-images.js?v=18', () => ({ imageStorage: null, ensureImageAuth: () => {}, requireImageAuth: () => {} }));
 vi.mock('../../js/firebase-app-check-rest.js?v=2', () => ({ getPrimaryAppCheckHeaders: () => ({}) }));
@@ -23,7 +23,7 @@ import { deleteApp, initializeApp } from 'firebase/app';
 import { connectAuthEmulator, getAuth, signInWithEmailAndPassword } from 'firebase/auth';
 import { collection, connectFirestoreEmulator, doc, getDocFromServer, getDocsFromServer, getFirestore } from 'firebase/firestore';
 import { connectFunctionsEmulator, getFunctions, httpsCallable } from 'firebase/functions';
-import { getGames, getGameDayTeamContext, updateGame } from '../../js/db.js';
+import { getGames, getGameDayTeamContext, updateGame, submitRsvpForPlayer } from '../../js/db.js';
 import { buildLineupDraftPayload } from '../../js/game-day-lineup-publish.js';
 import { readRequestedGame, shouldRecoverGame, readSharedGames, remergeWithRecoveredGame } from '../../js/game-day-requested-game.js';
 import { pickBestGameId, normalizeGameDayUrl } from '../../js/game-day-entry.js';
@@ -306,6 +306,117 @@ describe.skipIf(process.env.GAME_DAY_CANDIDATES_EMULATOR !== '1')('Game Day call
         await expect(score.entry(scope)).rejects.toMatchObject(notAllowed);
         await expect(score.read(game)).rejects.toMatchObject(deniedRead);
         await expect(score.listGames(root)).rejects.toMatchObject(deniedRead);
+    }, 90_000);
+
+    it('checks entry ownership between the real game read, SDK update and linked follow-ups', async () => {
+        const teamId = 'entry-' + randomUUID();
+        const root = 'teams/' + teamId;
+        const path = root + '/games/b';
+        const other = root + '/games/a';
+        const linked = { sharedScheduleId: 'linked', sharedScheduleOpponentTeamId: 'opponent', sharedScheduleOpponentGameId: 'match' };
+        try {
+            await db.doc(root).create({ ownerId: 'owner' });
+            await db.doc(path).create(linked);
+            await db.doc(other).create({ homeScore: 0 });
+            await shipped('owner', async (_, sdk) => {
+                let current = true;
+                const active = () => current;
+                const read = () => sdk.getDocFromServer(sdk.doc(sdk.db, path)).then(snap => snap.data());
+                const writes = vi.fn(async (ref, data) => {
+                    await sdk.updateDoc(ref, data);
+                    current = false;
+                });
+                classicBinding.current = {
+                    doc: (_db, ...args) => sdk.doc(sdk.db, ...args),
+                    getDoc: async ref => {
+                        const snap = await sdk.getDocFromServer(ref);
+                        current = false;
+                        return snap;
+                    },
+                    updateDoc: writes
+                };
+                await expect(updateGame(teamId, 'b', { homeScore: 1 }, active)).rejects.toThrow('Sign-in changed');
+                expect(writes).not.toHaveBeenCalled();
+                expect(await read()).toEqual(linked);
+                current = true;
+                classicBinding.current.getDoc = sdk.getDocFromServer;
+                await updateGame(teamId, 'b', { homeScore: 2, scoreUpdatedBy: 'owner' }, active);
+                expect(writes.mock.calls.map(([ref]) => ref.path)).toEqual([path]);
+                expect(await read()).toEqual({ ...linked, homeScore: 2, scoreUpdatedBy: 'owner' });
+                expect((await sdk.getDocFromServer(sdk.doc(sdk.db, other))).data()).toEqual({ homeScore: 0 });
+            });
+        } finally {
+            classicBinding.current = null;
+            await Promise.all([other, path, root].map(id => db.doc(id).delete()));
+        }
+    }, 90_000);
+
+    it('stops linked dispatch after a team read, mirror acknowledgement or delete; keeps default sync', async () => {
+        const id = 'source-' + randomUUID(), opponent = 'away-' + randomUUID();
+        const path = 'teams/' + id + '/games/b', mirror = 'teams/' + opponent + '/games/a';
+        const source = { opponentTeamId: opponent, sharedScheduleId: 'pair',
+            sharedScheduleOpponentTeamId: opponent, sharedScheduleOpponentGameId: 'a' };
+        try {
+            for (const teamId of [id, opponent]) await db.doc('teams/' + teamId).create({ ownerId: 'owner' });
+            await db.doc(path).create(source);
+            await db.doc(mirror).create({ status: 'scheduled' });
+            await shipped('owner', async (_, sdk) => {
+                const read = async target => (await sdk.getDocFromServer(sdk.doc(sdk.db, target))).data();
+                let current = true, stop;
+                const calls = [];
+                const dispatch = name => async (ref, ...args) => {
+                    const key = name + ':' + ref.path;
+                    calls.push(key);
+                    const result = await sdk[name](ref, ...args);
+                    if (key === stop) current = false;
+                    return result;
+                };
+                classicBinding.current = {
+                    doc: (_db, ...args) => sdk.doc(sdk.db, ...args),
+                    getDoc: dispatch('getDocFromServer'), updateDoc: dispatch('updateDoc'), deleteDoc: dispatch('deleteDoc')
+                };
+                for (stop of ['getDocFromServer:teams/' + id, 'updateDoc:' + mirror, null, 'deleteDoc:' + mirror]) {
+                    current = true;
+                    calls.length = 0;
+                    const detach = stop === 'deleteDoc:' + mirror;
+                    await updateGame(id, 'b', detach ? { opponentTeamId: null } : { status: 'live' }, stop ? () => current : undefined);
+                    expect(calls.at(-1)).toBe(stop || 'updateDoc:' + path);
+                    expect((await read(path)).sharedScheduleId).toBe('pair');
+                    expect((await read(mirror))?.status).toBe(detach ? undefined : stop?.startsWith('get') ? 'scheduled' : 'live');
+                }
+            });
+        } finally {
+            classicBinding.current = null;
+            await Promise.all([path, mirror, 'teams/' + id, 'teams/' + opponent].map(key => db.doc(key).delete()));
+        }
+    }, 90_000);
+
+    it('keeps the original player response but starts no note or summary after ownership changes', async () => {
+        const id = 'availability-' + randomUUID();
+        const root = 'teams/' + id, path = root + '/games/b';
+        const record = path + '/rsvps/legacy__p';
+        try {
+            await db.doc(root).create({ ownerId: 'legacy' });
+            await db.doc(path).create({ status: 'scheduled' });
+            await shipped('legacy', async (_, sdk) => {
+                let current = true;
+                const write = vi.fn(async (ref, value) => {
+                    await sdk.setDoc(ref, value);
+                    current = false;
+                });
+                classicBinding.current = { auth: sdk.auth, doc: (_db, ...args) => sdk.doc(sdk.db, ...args), setDoc: write };
+                await expect(submitRsvpForPlayer(id, 'b', 'legacy', {
+                    playerId: 'p', response: 'maybe', skipAvailabilityCutoff: true, active: () => current
+                })).rejects.toThrow('Sign-in changed');
+                expect(write.mock.calls.map(([ref]) => ref.path)).toEqual([record]);
+                expect((await sdk.getDocFromServer(sdk.doc(sdk.db, record))).data())
+                    .toMatchObject({ userId: 'legacy', response: 'maybe', playerId: 'p' });
+                expect((await db.doc(path + '/rsvpNotes/legacy__p').get()).exists).toBe(false);
+            });
+        } finally {
+            classicBinding.current = null;
+            await Promise.all([path + '/rsvpNotes/legacy__p', record, path, root].map(key => db.doc(key).delete()));
+        }
     }, 90_000);
 
     async function shipped(uid, run) {

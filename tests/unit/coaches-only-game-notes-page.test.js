@@ -20,7 +20,7 @@ describe('legacy Game Day coaches-only notes wiring', () => {
         expect(source).toContain("import { doc, getDocFromServer, serverTimestamp, setDoc } from './js/vendor/firebase-firestore.js';");
         expect(source).toContain('await loadCoachesOnlyGameNote({');
         expect(source).toContain('await saveCoachesOnlyGameNote({');
-        expect(source).toContain('db,\n                    doc,\n                    setDoc,\n                    serverTimestamp,');
+        expect(source).toContain('db,\n                    doc,\n                    setDoc: (...args) => managerCurrent() && setDoc(...args),\n                    serverTimestamp,');
         expect(source).toContain('state.coachesOnlyNoteLoadInFlight ||');
         expect(source).not.toMatch(/updateGame\([^)]*coachesOnly/i);
     });
@@ -38,9 +38,9 @@ describe('legacy Game Day coaches-only notes wiring', () => {
     });
 
     it('clears private text and reauthorizes the page when the authenticated principal changes', () => {
-        expect(source).toContain('const principalChanged = activeAuthUid !== null && activeAuthUid !== nextAuthUid;');
-        expect(source).toContain('if (principalChanged) resetCoachesOnlyNotePanelForPrincipalChange();');
-        expect(source).toContain('if (principalChanged) window.location.reload();');
+        expect(source).toContain('const initial = observedUid === undefined;');
+        expect(source).toContain('resetCoachesOnlyNotePanelForPrincipalChange();');
+        expect(source).toContain('if (uid) window.location.reload();');
         expect(source).toContain("if (input) input.value = '';");
         expect(source).toContain("panel?.classList.add('hidden');");
         expect(source).toContain('requestGeneration !== state.coachesOnlyNoteRequestGeneration || principalUid !== state.user?.uid');

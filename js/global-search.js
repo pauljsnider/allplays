@@ -1,5 +1,5 @@
-import { escapeHtml } from './utils.js?v=443430';
-import { discoverPublicTeams } from './db.js?v=4433255';
+import { escapeHtml } from './utils.js?v=443433';
+import { discoverPublicTeams } from './db.js?v=4433258';
 import { canUserDiscoverPlayerInSearch, filterSearchableTeams } from './global-search-visibility.js?v=44336';
 import { isTeamActive } from './team-visibility.js?v=2';
 import {
@@ -33,7 +33,9 @@ let activeSearchScopeKey = '';
 let activeSearchUserKey = '';
 
 let currentUser = null;
-let keyHandlerInstalled = false;
+// A header may be replaced without retiring the current account's searches.
+let headerOwner = null;
+let searchOwner = null;
 let modalState = null;
 
 function nowMs() {
@@ -102,7 +104,7 @@ function loadCachedSearch(cache, key, load, shouldRetain = () => true) {
 
     const entry = { completed: false, promise: null };
     entry.promise = Promise.resolve()
-        .then(load)
+        .then(() => cache.get(key) === entry ? load() : undefined)
         .then((result) => {
             if (cache.get(key) !== entry) return result;
             if (!shouldRetain(result)) {
@@ -187,7 +189,9 @@ async function loadTeamsOnce() {
         return cachedAccessibleTeams;
     }
 
+    const owner = searchOwner;
     const teams = await loadAccessibleTeams(currentUser);
+    if (owner !== searchOwner) return [];
     cachedAccessibleTeams = Array.isArray(teams) ? teams : [];
     cachedAccessibleTeamsLoadedAt = nowMs();
     cachedAccessibleTeamsUserKey = userKey;
@@ -384,6 +388,7 @@ async function loadPlayerSearchDocsByTeam(prefixes, rawQuery, isNumeric, teamsBy
         return { docs: [], exhaustiveForNarrowerQueries: false, rejected: [] };
     }
 
+    const owner = searchOwner;
     const { snapshots, nameQueryCount, completedAllQueries } = await executeBoundedPlayerSearch({
         teamIds,
         prefixes,
@@ -392,6 +397,7 @@ async function loadPlayerSearchDocsByTeam(prefixes, rawQuery, isNumeric, teamsBy
         queryLimit: playerSearchQueryLimit,
         queryBudget: playerSearchFirestoreQueryBudget,
         runNameQuery: (teamId, prefix) => {
+            if (owner !== searchOwner) return { docs: [] };
             const playersRef = collection(db, `teams/${teamId}/players`);
             return getDocs(query(
                 playersRef,
@@ -402,6 +408,7 @@ async function loadPlayerSearchDocsByTeam(prefixes, rawQuery, isNumeric, teamsBy
             ));
         },
         runNumberQuery: (teamId, numericQuery) => {
+            if (owner !== searchOwner) return { docs: [] };
             const playersRef = collection(db, `teams/${teamId}/players`);
             return getDocs(query(
                 playersRef,
@@ -445,13 +452,14 @@ function renderResultRow(item, isActive) {
 
 function closeModal() {
     if (!modalState) return;
+    clearTimeout(modalState.searchDebounce);
     modalState.root.remove();
     document.body.classList.remove('overflow-hidden');
     modalState = null;
 }
 
 function openModal({ initialQuery = '' } = {}) {
-    if (modalState) return;
+    if (modalState || !searchOwner) return;
 
     const root = document.createElement('div');
     root.setAttribute('data-global-search-root', '1');
@@ -539,7 +547,7 @@ function openModal({ initialQuery = '' } = {}) {
     closeBtn.addEventListener('click', closeModal);
 
     const onKeyDown = (e) => {
-        if (!modalState) return;
+        if (modalState?.root !== root) return;
         if (e.key === 'Escape') {
             e.preventDefault();
             closeModal();
@@ -641,7 +649,7 @@ function openModal({ initialQuery = '' } = {}) {
     };
 
     const renderResults = () => {
-        if (!modalState) return;
+        if (modalState?.root !== root) return;
 
         const q = modalState.input.value || '';
         const teams = modalState.teams || [];
@@ -714,7 +722,7 @@ function openModal({ initialQuery = '' } = {}) {
 
     const runTeamSearch = async (rawQuery) => {
         const q = (rawQuery || '').trim();
-        if (!modalState) return;
+        if (modalState?.root !== root) return;
 
         if (q.length < 2) {
             modalState.publicTeams = [];
@@ -738,7 +746,7 @@ function openModal({ initialQuery = '' } = {}) {
                 cacheKey,
                 () => discoverPublicTeams({ searchText: q, pageSize: teamSearchQueryLimit })
             );
-            if (!modalState
+            if (modalState?.root !== root
                 || reqId !== modalState.publicTeamsReqId
                 || searchScopeKey !== buildSearchScopeKey(modalState.teamsById)) return;
             const publicTeams = (result?.teams || []).filter((team) => isTeamActive(team) && !modalState.teamsById.has(team.id));
@@ -748,7 +756,7 @@ function openModal({ initialQuery = '' } = {}) {
             renderResults();
         } catch (e) {
             console.error('[GlobalSearch] Team search failed:', e);
-            if (!modalState || reqId !== modalState.publicTeamsReqId) return;
+            if (modalState?.root !== root || reqId !== modalState.publicTeamsReqId) return;
             modalState.publicTeams = [];
             modalState.loadingPublicTeams = false;
             modalState.publicTeamsError = 'Public team search unavailable.';
@@ -758,7 +766,7 @@ function openModal({ initialQuery = '' } = {}) {
 
     const runPlayerSearch = async (rawQuery) => {
         const q = (rawQuery || '').trim();
-        if (!modalState) return;
+        if (modalState?.root !== root) return;
 
         // Avoid blasting reads on single-character queries.
         if (q.length < 2) {
@@ -793,7 +801,7 @@ function openModal({ initialQuery = '' } = {}) {
                 () => loadPlayerSearchDocs(prefixes, q, isNumeric, teamsById),
                 (searchResult) => searchResult.rejected.length === 0
             );
-            if (!modalState
+            if (modalState?.root !== root
                 || reqId !== modalState.playersReqId
                 || searchScopeKey !== buildSearchScopeKey(modalState.teamsById)) return;
 
@@ -844,7 +852,7 @@ function openModal({ initialQuery = '' } = {}) {
             renderResults();
         } catch (e) {
             console.error('[GlobalSearch] Player search failed:', e);
-            if (!modalState || reqId !== modalState.playersReqId) return;
+            if (modalState?.root !== root || reqId !== modalState.playersReqId) return;
             modalState.players = [];
             modalState.loadingPlayers = false;
             modalState.playersError = e?.code === 'permission-denied'
@@ -855,16 +863,17 @@ function openModal({ initialQuery = '' } = {}) {
     };
 
     const scheduleSearches = () => {
-        if (!modalState) return;
+        if (modalState?.root !== root) return;
         if (modalState.searchDebounce) clearTimeout(modalState.searchDebounce);
         modalState.searchDebounce = setTimeout(() => {
-            if (!modalState) return;
+            if (modalState?.root !== root) return;
             runTeamSearch(modalState.input.value || '');
             runPlayerSearch(modalState.input.value || '');
         }, 180);
     };
 
     input.addEventListener('input', () => {
+        if (modalState?.root !== root) return;
         modalState.activeIndex = 0;
         scheduleSearches();
         renderResults();
@@ -878,7 +887,7 @@ function openModal({ initialQuery = '' } = {}) {
     (async () => {
         try {
             const teams = await loadTeamsOnce();
-            if (!modalState) return;
+            if (modalState?.root !== root) return;
             modalState.teams = teams;
             modalState.publicTeams = [];
             modalState.loadingTeams = false;
@@ -892,7 +901,7 @@ function openModal({ initialQuery = '' } = {}) {
             }
         } catch (e) {
             console.error('[GlobalSearch] Failed to load teams:', e);
-            if (!modalState) return;
+            if (modalState?.root !== root) return;
             modalState.teams = [];
             modalState.loadingTeams = false;
             modalState.teamsError = 'Unable to load teams.';
@@ -902,18 +911,11 @@ function openModal({ initialQuery = '' } = {}) {
     })();
 }
 
-function installKeyHandler() {
-    if (keyHandlerInstalled) return;
-    keyHandlerInstalled = true;
-
-    window.addEventListener('keydown', (e) => {
-        const isModK = (e.key || '').toLowerCase() === 'k' && (e.metaKey || e.ctrlKey);
-        if (!isModK) return;
-        if (isTypingTarget(e.target)) return;
-
-        e.preventDefault();
-        openModal();
-    });
+function onSearchShortcut(e) {
+    const isModK = (e.key || '').toLowerCase() === 'k' && (e.metaKey || e.ctrlKey);
+    if (!isModK || isTypingTarget(e.target)) return;
+    e.preventDefault();
+    openModal();
 }
 
 function injectMobileMenuItem(menuContainer) {
@@ -1013,17 +1015,37 @@ function injectCenteredSearchLauncher(headerContainer) {
 export function setupHeaderSearch({ user, headerContainer } = {}) {
     const nextUser = user || null;
     const nextUserKey = buildAccessibleTeamsCacheKey(nextUser);
+    let resumeQuery;
     if (nextUserKey !== activeSearchUserKey) {
+        if (modalState && nextUser?.uid && nextUser.uid === currentUser?.uid) {
+            resumeQuery = modalState.input.value;
+        }
+        closeModal();
+        searchOwner = {};
+        cachedAccessibleTeams = null;
         clearSearchResultCaches();
         activeSearchScopeKey = '';
         activeSearchUserKey = nextUserKey;
     }
     currentUser = nextUser;
-    installKeyHandler();
+    const owner = headerOwner = {};
+    if (resumeQuery !== undefined) openModal({ initialQuery: resumeQuery });
+    window.addEventListener('keydown', onSearchShortcut);
 
     injectCenteredSearchLauncher(headerContainer);
     injectMobileIconButton(headerContainer);
     injectMobileMenuItem(headerContainer?.querySelector('#nav-auth-actions-mobile'));
+
+    return () => {
+        if (headerOwner !== owner) return;
+        headerOwner = null;
+        searchOwner = null;
+        window.removeEventListener('keydown', onSearchShortcut);
+        closeModal();
+        currentUser = cachedAccessibleTeams = null;
+        cachedAccessibleTeamsUserKey = activeSearchScopeKey = activeSearchUserKey = '';
+        clearSearchResultCaches();
+    };
 }
 
 /**

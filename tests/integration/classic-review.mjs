@@ -136,11 +136,11 @@ try {
         await expect(target.locator('#report-freshness')).toContainText('Final', {timeout:15000});
     };
     await load(page);
-    await page.evaluate(() => import('/js/launch-features.js?v=3'));
+    await page.evaluate(() => import('/js/launch-features.js?v=5'));
     await page.reload();
     await expect(page.locator("#report-freshness")).toContainText("Final", {timeout:10000});
-    await page.evaluate(() => import('/js/launch-features.js?v=3'));
-    assert.equal(assets.filter(path => path.endsWith('launch-features.js?v=3')).length, 1);
+    await page.evaluate(() => import('/js/launch-features.js?v=5'));
+    assert.equal(assets.filter(path => path.endsWith('launch-features.js?v=5')).length, 1);
     phase = 'enabled';
     await page.reload();
     await expect(page.locator("#report-freshness")).toContainText("Final", {timeout:10000});

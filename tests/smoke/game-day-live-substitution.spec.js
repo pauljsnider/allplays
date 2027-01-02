@@ -76,6 +76,7 @@ async function installModuleMocks(page) {
             return JSON.parse(JSON.stringify(value));
         }
 
+        export async function discoverPublicTeams() { return controls.call('search', [], { teams: [] }); }
         export async function getTeam() {
             return clone(loadStore().team);
         }
@@ -165,6 +166,7 @@ async function installModuleMocks(page) {
         }
 
         export function subscribeAggregatedStats(_teamId, _gameId, callback) {
+            if (loadStore().failStats) throw new Error("<fixture>");
             return window.gameDayTest.retain('stats', callback, []);
         }
 
@@ -172,7 +174,7 @@ async function installModuleMocks(page) {
             return null;
         }
 
-        export async function submitRsvpForPlayer(teamId, gameId, uid, payload) {
+        export async function submitRsvpForPlayer(teamId, gameId, uid, { active, ...payload }) {
             await controls.call('write', [teamId, gameId, uid, payload]);
             const store = loadStore();
             const teamGames = ((store.rsvps ||= {})[teamId] ||= {});
@@ -184,6 +186,7 @@ async function installModuleMocks(page) {
             };
             saveStore(store);
             await controls.call('ack', [id]);
+            if (!active()) return;
             const afterAck = loadStore();
             (afterAck.rsvpNotes ||= {})[id] = { response: payload.response, note: null };
             saveStore(afterAck);
@@ -246,6 +249,7 @@ async function installModuleMocks(page) {
         export function getGenerativeModel() {
             return {
                 async generateContent() {
+                    await window.gameDayTest.call("generate", []);
                     return { response: { text() { return '{}'; } } };
                 }
             };
@@ -270,6 +274,7 @@ async function installModuleMocks(page) {
             return { path: segments.join('/') };
         }
 
+        export const collection = () => "teams", orderBy = () => ({}), limit = () => ({});
         export const collectionGroup = (_db, group) => group;
         export const where = (field, _op, value) => ({ field, value });
         export const query = (_group, constraint) => constraint;
@@ -1117,6 +1122,8 @@ for (const stage of ['inventory', 'exact', 'shared', 'detail', 'startup-rsvp']) 
             await page.evaluate(({ raw, reject }) => {
                 const controls = window.gameDayTest;
                 if (raw) {
+                    let remaining = 2;
+                    navigation.addEventListener('navigate', e => { if (remaining-- > 0) e.preventDefault(); });
                     const original = controls.auth.currentUser;
                     controls.auth.currentUser = { uid: 'different' };
                     controls.emit('raw', 0, controls.auth.currentUser);
@@ -1129,9 +1136,11 @@ for (const stage of ['inventory', 'exact', 'shared', 'detail', 'startup-rsvp']) 
                 controls.release('older', reject ? 'late failure' : undefined);
             }, { raw: ['exact', 'startup-rsvp'].includes(stage), reject });
             expect(await page.evaluate(() => ({ calls: window.gameDayTest.calls.length, timers: window.gameDayTest.timers.size,
-                disposed: window.gameDayTest.listeners.get('raw')[0].disposals }))).toEqual({ calls: before, timers: 0, disposed: 1 });
+                disposed: window.gameDayTest.listeners.get('raw')[0].disposals }))).toEqual({ calls: before, timers: 0, disposed: 0 });
             await expect(page).toHaveURL(new URL(recoveryUrl, baseURL).href);
-            await expect(page.getByText('Loading Game Day…')).toBeVisible();
+            await expect(page.locator('#workspace')).toBeEmpty();
+            await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+            expect(await page.evaluate(() => ['raw', 'profile'].map(k => window.gameDayTest.listeners.get(k)[0].disposals))).toEqual([1, 1]);
             expect((await getStore(page)).updateCalls).toEqual([]);
             await page.reload({ waitUntil: 'domcontentloaded' });
             const winner = stage === 'detail' ? 'dated' : 'linked';
@@ -1185,4 +1194,296 @@ test('hands a recovered Diamond game to its own tracker without enabling Classic
     await expect(page).toHaveURL(new URL(recoveryUrl, baseURL).href);
     expect(await entryCalls(page, 'note')).toEqual([]);
     expect((await getStore(page)).updateCalls).toEqual([]);
+});
+
+for (const defer of ['raw', 'profile']) {
+    test('joins auth once with delayed ' + defer + ' and retires before draft blur', async ({ page, baseURL }) => {
+        await page.setViewportSize({ width: defer === 'raw' ? 390 : 1280, height: 920 });
+        await seedScenario(page, baseURL);
+        await page.evaluate(([key, defer]) => sessionStorage.setItem(key + ':controls',
+            JSON.stringify({ defer, timerDelays: [450, 10000] })), [STORE_KEY, defer]);
+        await page.goto(new URL('/game-day.html?teamId=team-1&gameId=missing', baseURL).href);
+        await expect(page.locator('#loading-overlay')).toBeVisible();
+        await expect(page.locator('#workspace')).toHaveJSProperty('inert', true);
+        expect(await entryCalls(page, 'context')).toEqual([]);
+        await page.evaluate(kind => {
+            const c = window.gameDayTest;
+            c.emit(kind, 0, c.profile);
+        }, defer);
+        await page.locator('#mode-btn-pregame').click();
+        const draft = page.locator('#scouting-notes');
+        await draft.fill('unsaved');
+        await page.evaluate(() => {
+            const c = window.gameDayTest;
+            c.emit('raw', 0, c.profile);
+            c.emit('profile', 0, { ...c.profile });
+        });
+        await expect(draft).toBeFocused();
+        await expect(draft).toHaveValue('unsaved');
+        expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'game-1']]);
+        expect(await page.evaluate(() => {
+            const c = window.gameDayTest;
+            const routes = [];
+            navigation.addEventListener('navigate', event => {
+                routes.push(event.navigationType);
+                event.preventDefault();
+            });
+            for (const user of [null, null, c.profile, c.profile]) {
+                c.auth.currentUser = user;
+                c.emit('raw', 0, user);
+                c.emit('profile', 0, c.profile);
+            }
+            c.emit('game', 0, {});
+            c.emit('events', 0, []);
+            c.emit('stats', 0, {});
+            for (const id of c.timers.keys()) c.fire(id, true);
+            window.saveScore();
+            window.finishGame();
+            window.setCoachPlayerRsvp('p1', 'going');
+            for (let i = 0; i < 2; ++i) dispatchEvent(new Event('pagehide'));
+            return { routes, stops: ['raw','profile','game','events','stats'].map(k => c.listeners.get(k)[0].disposals) };
+        })).toEqual({ routes: ['push', 'reload'], stops: [1,1,1,1,1] });
+        await expect(page.locator('#workspace')).toBeEmpty();
+        expect(await entryCalls(page, 'write')).toEqual([]);
+        expect((await getStore(page)).updateCalls).toEqual([]);
+    });
+}
+
+test('retirement during availability acknowledgement keeps the submitted record but stops follow-ups', async ({ page, baseURL }) => {
+    await startRsvpScenario(page, baseURL, [['ack','pending']]);
+    await page.locator('#rsvp-panel').getByRole('button', { name: 'Maybe' }).first().click();
+    await expect.poll(() => entryCalls(page, 'ack')).toHaveLength(1);
+    await page.evaluate(() => {
+        dispatchEvent(new Event('pagehide'));
+        window.gameDayTest.release('pending');
+    });
+    const store = await getStore(page);
+    expect(store.rsvps['team-1']['game-1']['coach-1__p1'].response).toBe('maybe');
+    expect(store.rsvpNotes?.['coach-1__p1']).toBeUndefined();
+    expect(await entryCalls(page, 'read')).toHaveLength(1);
+    await expect(page.locator('#workspace')).toBeEmpty();
+});
+
+test('chat fallback uses only the account and selected game; remote state takes precedence', async ({ page, baseURL }) => {
+    await seedScenario(page, baseURL);
+    await page.evaluate(() => {
+        const cache = text => JSON.stringify({ chatMode: 'ask', chatHistory: [{ role: 'assistant', text }] });
+        localStorage.setItem('gameDayChat-team-1-game-1', cache('unowned'));
+        for (const [uid, team, game, value] of [
+            ['coach-1','team-1','game-1','selected'],
+            ['coach-2','team-1','game-1','other'],
+            ['coach-1','team-1','missing','requested'],
+            ['coach-1','team-2','game-1','elsewhere']
+        ]) localStorage.setItem('gameDayChatByAccount:' + JSON.stringify([uid, team, game]), cache(value));
+    });
+    await openGameDay(page, baseURL, 'missing');
+    const list = page.locator('#chat-bubble-list');
+    await expect(list).toHaveText('selected');
+    await page.evaluate(key => {
+        const store = JSON.parse(localStorage.getItem(key));
+        store.game.gameDayChatHistory = [{ role: 'assistant', text: 'remote' }];
+        localStorage.setItem(key, JSON.stringify(store));
+    }, STORE_KEY);
+    await page.reload();
+    await expect(list).toHaveText('remote');
+    expect(await page.evaluate(() => localStorage.getItem('gameDayChat-team-1-game-1'))).toContain('unowned');
+});
+
+test('failed setup drains the game listener and leaves auth routing active', async ({ page, baseURL }) => {
+    await seedScenario(page, baseURL, createScenario({ failStats: true }));
+    await page.goto(new URL('/game-day.html?teamId=team-1&gameId=missing', baseURL).href);
+    await expect(page.getByRole('alert')).toContainText('Failed to load game data: <fixture>');
+    await expect(page.locator('#workspace')).toBeEmpty();
+    expect(new URL(page.url()).searchParams.get('gameId')).toBe('missing');
+    await page.getByRole('link', {name:'← Back to Dashboard'}).focus();
+    expect(await page.evaluate(() => {
+        const c = window.gameDayTest;
+        const before = ['game','raw','profile'].map(k => c.listeners.get(k)[0].disposals);
+        navigation.addEventListener('navigate', e => e.preventDefault());
+        c.auth.currentUser = null;
+        c.emit('raw', 0, null);
+        return [before, Object.keys(localStorage).filter(k => k.startsWith('gameDayChatByAccount:'))];
+    })).toEqual([[1,0,0], []]);
+    await expect(page.locator('#entry-error')).toBeEmpty();
+});
+
+for (const reject of [false, true]) {
+    test('drops pending manager continuations after pagehide: ' + (reject ? 'failure' : 'success'), async ({page, baseURL}) => {
+        await seedScenario(page, baseURL);
+        await openGameDay(page, baseURL);
+        const effects = await page.evaluate(async reject => {
+            const c = window.gameDayTest;
+            const actions = ['generateCoachFocus', 'sendChatMessage', 'aiOptimizeLineup', 'analyzeGame', 'generateSummary'];
+            c.timerDelays.add(450);
+            actions.forEach(name => c.hold('generate', name));
+            c.hold('complete', 'finish');
+            const work = actions.map(name => window[name]('fixture'));
+            work.push(window.finishGame());
+            const cache = JSON.stringify(localStorage);
+            const button = document.querySelector('#chat-send-btn');
+            const status = document.querySelector('#wrapup-ai-status');
+            dispatchEvent(new Event('pagehide'));
+            status.textContent = 'retired';
+            for (const name of [...actions, 'finish']) c.release(name, reject ? 'late' : undefined);
+            for (const id of c.timers.keys()) c.fire(id, true);
+            await Promise.all(work);
+            return { status: status.textContent, busy: button.disabled,
+                local: Object.keys(localStorage).filter(k => k.startsWith('gameDayChatByAccount:'))
+                    .every(k => localStorage[k] === JSON.parse(cache)[k]) };
+        }, reject);
+        expect(effects).toEqual({status:'retired', busy:true, local:true});
+        expect((await getStore(page)).updateCalls.map(call => call.patch.status)).toEqual(reject ? [] : ['completed']);
+        await expect(page).toHaveURL(/game-day.html/);
+    });
+}
+
+test('Diamond handoff never grants Classic actions and clears on sign-out', async ({page, baseURL}) => {
+    const fixture = createScenario();
+    fixture.game.trackingEngine = 'diamond-v2';
+    await seedScenario(page, baseURL, fixture);
+    await page.goto(new URL('/game-day.html?teamId=team-1&gameId=game-1', baseURL).href);
+    await expect(page.locator('#limited-workspace main')).toBeVisible();
+    await page.evaluate(async () => {
+        await window.saveScore();
+        await window.setCoachPlayerRsvp('p1','going');
+        const c = window.gameDayTest;
+        navigation.addEventListener('navigate', e => e.preventDefault());
+        c.auth.currentUser = null;
+        c.emit('raw', 0, null);
+    });
+    await expect(page.locator('#limited-workspace')).toBeEmpty();
+    expect(await entryCalls(page,'write')).toEqual([]);
+    expect((await getStore(page)).updateCalls).toEqual([]);
+});
+
+for (const mode of ['full', 'limited', 'failed', 'late']) {
+    test('real header search belongs to the ready Game Day entry: ' + mode, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width: mode === 'limited' ? 390 : 1280, height: 900 });
+        await page.route(/\/js\/utils\.js(?:\?.*)?$/, route => route.continue());
+        const search = /\/js\/global-search\.js(?:\?.*)?$/;
+        if (mode === 'late') {
+            await page.route(search, async route => {
+                const response = await route.fetch();
+                await route.fulfill({ response, body: 'await new Promise(resolve => window.releaseSearch = resolve);\n' + await response.text() });
+            });
+        }
+        const fixture = createScenario({ failStats: mode === 'failed' });
+        if (mode === 'limited') fixture.game.trackingEngine = 'diamond-v2';
+        await startRecovery(page, baseURL, fixture, {
+            holds: [['inventory', 'boot'], ['search', 'pendingSearch']], url: '/game-day.html?teamId=team-1&gameId=game-1'
+        });
+        const dialog = page.locator('[data-global-search-root]');
+        const input = dialog.locator('input');
+        const unavailable = async () => {
+            await page.keyboard.press('Control+k');
+            await expect(dialog).toHaveCount(0);
+            await expect(page.locator('body')).not.toHaveClass(/overflow-hidden/);
+            await expect(page.locator('#header-container button, #header-container a')).toHaveCount(0);
+        };
+        await expect.poll(() => entryCalls(page, 'inventory')).toHaveLength(1);
+        await expect(page.getByText('Loading Game Day…')).toBeVisible();
+        const checkTab = async () => {
+            await page.keyboard.press('Tab');
+            expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+            await expect(page.locator('#footer-container')).toBeHidden();
+            await expect(page.locator('#footer-container')).toHaveJSProperty('inert', true);
+        };
+        await unavailable();
+        await checkTab();
+        await page.evaluate(() => window.gameDayTest.release('boot'));
+        if (mode === 'failed') {
+            const back = page.getByRole('link', { name: '← Back to Dashboard' });
+            await back.focus();
+            await unavailable();
+            await expect(back).toBeFocused();
+            await checkTab();
+            return;
+        }
+        await expect(page.locator('#header-container header')).toBeVisible();
+        await expect(page.locator('footer a')).toHaveCount(6);
+        const browse = page.locator('footer a').first();
+        await expect(browse).toBeVisible();
+        await browse.focus();
+        await expect(browse).toBeFocused();
+        if (mode === 'late') {
+            await page.waitForFunction(() => !!window.releaseSearch);
+        } else {
+            await expect(page.locator('[data-global-search-icon]')).toHaveCount(1);
+            await page.keyboard.press('Control+k');
+            await expect(input).toBeFocused();
+            await input.fill('draft');
+            await expect.poll(() => entryCalls(page, 'search')).toHaveLength(1);
+            await page.evaluate(() => {
+                const c = window.gameDayTest;
+                c.emit('raw', 0, c.profile);
+                c.emit('profile', 0, { ...c.profile });
+            });
+            await expect(input).toBeFocused();
+            await expect(input).toHaveValue('draft');
+            if (mode === 'limited') await page.keyboard.press('Escape');
+        }
+        await page.evaluate(async mode => {
+            if (mode === 'limited') {
+                navigation.addEventListener('navigate', e => e.preventDefault());
+                const c = window.gameDayTest;
+                c.auth.currentUser = null;
+                c.emit('raw', 0, null);
+            } else {
+                window.dispatchEvent(new PageTransitionEvent('pagehide'));
+            }
+            if (mode !== 'late') {
+                window.gameDayTest.release('pendingSearch', mode === 'limited' ? 'late failure' : undefined);
+            } else {
+                window.releaseSearch();
+                await import(performance.getEntriesByType('resource').find(r => r.name.includes('/global-search.js')).name);
+            }
+        }, mode);
+        await unavailable();
+        await checkTab();
+        await expect(page.locator('[data-global-search-root] :focus, #header-container :focus')).toHaveCount(0);
+    });
+}
+
+for (const attempt of ['Contact', 'cancelled Edit']) {
+    test('Game Day keeps drafts after ' + attempt, async ({ page, baseURL }) => {
+        await page.route(/\/js\/utils\.js(?:\?.*)?$/, route => route.continue());
+        const fixture = createScenario();
+        Object.assign(fixture.game, { status: 'scheduled', liveStatus: 'scheduled', gameDayChatMode: 'ask' });
+        await startRecovery(page, baseURL, fixture, { url: '/game-day.html?teamId=team-1&gameId=game-1' });
+        const draft = page.locator('#chat-input');
+        await draft.fill('Unsent question');
+        const url = page.url();
+        await page.evaluate(() => {
+            window.attempts = [];
+            navigation.addEventListener('navigate', e => window.attempts.push(e.destination.url));
+        });
+        if (attempt === 'Contact') {
+            await page.getByRole('link', { name: 'Contact', exact: true }).click();
+            await page.waitForFunction(() => window.attempts.some(url => url.startsWith('mailto:')));
+        } else {
+            const cancelled = page.waitForEvent('requestfailed', request => request.url().includes('/edit-schedule.html'));
+            await page.route('**/edit-schedule.html', route => route.abort('aborted'));
+            await page.locator('#gi-edit-link').click({ noWaitAfter: true });
+            await cancelled;
+        }
+        await expect(page).toHaveURL(url);
+        await expect(draft).toHaveValue('Unsent question');
+        await expect(page.locator('#header-container header')).toBeVisible();
+        await page.locator('#chat-mode-lineup').click();
+        await expect(page.locator('#chat-mode-hint')).toHaveText('Get AI lineup suggestions');
+        expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'game-1']]);
+    });
+}
+
+test('Game Day retires immediately on a committed route change even when restored in the same task', async ({ page, baseURL }) => {
+    await startRecovery(page, baseURL, createScenario(), { url: '/game-day.html?teamId=team-1&gameId=game-1' });
+    await expect(page.locator('#workspace')).toBeVisible();
+    await page.evaluate(() => {
+        const url = location.href;
+        history.pushState({}, '', '?teamId=team-1&gameId=other');
+        history.replaceState({}, '', url);
+    });
+    await expect(page.locator('#workspace')).toBeEmpty();
+    await expect(page.locator('#footer-container')).toBeHidden();
+    expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'game-1']]);
 });

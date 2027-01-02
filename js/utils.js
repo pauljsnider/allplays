@@ -66,7 +66,10 @@ export async function shareOrCopy({ title = '', text = '', url = '', clipboardTe
   return { status: 'failed' };
 }
 
-export function renderHeader(container, user) {
+export function renderHeader(container, user, isCurrent = () => true) {
+  let disposed = false;
+  let disposeSearch;
+  const active = () => !disposed && isCurrent();
   container.innerHTML = `
       <header class="bg-white/80 backdrop-blur-md shadow-sm sticky top-0 z-50 border-b border-gray-200">
         <nav class="container mx-auto px-4 py-4">
@@ -180,9 +183,10 @@ export function renderHeader(container, user) {
 
     // Keep shared-header logout on the same auth bundle as page consumers.
     navLogout.addEventListener('click', async () => {
-      const { logout } = await import('./auth.js?v=4433259');
+      const { logout } = await import('./auth.js?v=4433262');
+      if (!active()) return;
       await logout();
-      window.location.href = 'index.html';
+      if (active()) window.location.href = 'index.html';
     });
   };
 
@@ -200,16 +204,20 @@ export function renderHeader(container, user) {
   // Global search: injected into the shared header in one place.
   // Lazy-import to avoid adding weight to initial render and to avoid circular deps.
   try {
-    import('./global-search.js?v=443411')
+    import('./global-search.js?v=443414')
       .then(({ setupHeaderSearch }) => {
-        if (typeof setupHeaderSearch === 'function') {
-          setupHeaderSearch({ user, headerContainer: container });
+        if (active() && typeof setupHeaderSearch === 'function') {
+          disposeSearch = setupHeaderSearch({ user, headerContainer: container });
         }
       })
       .catch((e) => console.warn('[GlobalSearch] Failed to load:', e));
   } catch (e) {
     console.warn('[GlobalSearch] Failed to initialize:', e);
   }
+  return () => {
+    disposed = true;
+    disposeSearch?.();
+  };
 }
 
 export function getSafeImageUrl(value) {

@@ -61,7 +61,7 @@ function createGameDaySubscriptionHarness(overrides = {}) {
   let stored = { ...state.game };
   const dependencies = {
     document: { getElementById },
-    pageCurrent: () => true,
+    pageCurrent: () => true, managerCurrent: () => true,
     statsGrid: createGameDayStats({
       state, session: '1', current: () => true,
       firebase: { auth: { currentUser: state.user }, onSnapshot: vi.fn(() => vi.fn()) },
@@ -354,7 +354,7 @@ describe('game-day wrap-up page wiring', () => {
       const done = h.window.finishGame();
       const patch = { homeScore: 2, awayScore: 1, scoreOrientation: 'team-opponent',
         postGameNotes: 'drill', liveStatus: 'completed', status: 'completed' };
-      expect(h.dependencies.updateGame.mock.calls).toEqual([['team-1', 'game-1', patch]]);
+      expect(h.dependencies.updateGame.mock.calls).toEqual([['team-1', 'game-1', patch, h.dependencies.managerCurrent]]);
       expect(h.window.location.href).toBeUndefined();
       h.edit(0, '3');
       if (!historyLast) { history.resolve([]); await history.promise; }
