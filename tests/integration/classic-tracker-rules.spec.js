@@ -2621,7 +2621,11 @@ for (const [role, who, allowed, profile = {}] of [
                 if (role === 'unverified alias') {
                     await expect(page.locator('#stat-status')).toContainText('unavailable');
                     await expect(page.locator('#finish-btn')).toBeDisabled();
-                    await expect(page.locator('#stat-p1-effort')).toHaveCount(0);
+                    // Wait for the public control to mount, then verify it has no private total.
+                    await expect(page.locator('#stat-p1-effort')).toHaveText('—');
+                    await expect(page.locator(liveTap)).toBeDisabled();
+                    await page.evaluate(() => window.incrementStat('p1', 'effort', 1, false));
+                    await expect(page.locator('#stat-p1-effort')).toHaveText('—');
                 } else {
                     await expect.poll(() => diagnostics.alerts.length).toBeGreaterThan(0);
                     await expect(page.locator(liveTap)).toHaveCount(0);
