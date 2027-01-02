@@ -846,7 +846,7 @@
                 document.getElementById('main-content').classList.remove('hidden');
 
                 // Background hydration: attendance/favorites/session/context load independently.
-                void initializeAttendance(currentPracticePage).then(() => {
+                const attendancePromise = initializeAttendance(currentPracticePage).then(() => {
                     if (currentPracticePage() && confirmed && !confirmed.attendance && !saving) hydrateAttendance();
                 }).catch((err) => {
                     if (!currentPracticePage()) return;
@@ -886,7 +886,7 @@
                 }
 
                 const sessionPromise = state.eventId
-                    ? lastPracticeSeedPromise.then(() => loadOrCreateEventSession())
+                    ? lastPracticeSeedPromise.then(() => loadOrCreateEventSession(attendancePromise))
                     : Promise.resolve();
 
                 const startupGeneration = generation;
@@ -919,7 +919,7 @@
             }
         }
         let defaults, attendanceId, confirmed, pageUser, creationContext;
-        let rosterFailed = false, pageRevision = 0, alternateLastPractice;
+        let rosterRequest, rosterFailed = false, pageRevision = 0, alternateLastPractice;
         function currentPracticePage() {
             const params = parseHashParams();
             return !retired && pageUser && pageUser === auth.currentUser &&
@@ -934,7 +934,7 @@
             if (!e.persisted) return;
             retired = false;
             if (pageUser !== auth.currentUser) location.reload();
-            else void refreshAttendance();
+            else void refreshAttendance(null, true);
         });
         window.addEventListener('hashchange', () => {
             const next = parseHashParams();
@@ -1018,8 +1018,11 @@
         }
 
         async function initializeAttendance(current = () => true) {
-            const roster = await getPlayers(state.teamId, { requireServer: state.accessLevel === 'full' });
-            if (!current()) return;
+            // Restore can reuse a pending read; only a current caller may publish its result.
+            rosterRequest ??= getPlayers(state.teamId, { requireServer: state.accessLevel === 'full' })
+                .finally(() => { rosterRequest = null; });
+            const roster = await rosterRequest;
+            if (!current() || defaults) return;
             rosterFailed = false;
             state.playerRoster = roster || [];
             defaults = {
@@ -1039,13 +1042,17 @@
             renderAttendancePanel();
         }
 
-        async function loadOrCreateEventSession() {
+        async function loadOrCreateEventSession(attendancePromise) {
             const existing = await getPracticeSessionByEvent(state.teamId, state.eventId, { classic: true });
             if (existing) {
                 applySessionData(existing);
                 return;
             }
             if (state.accessLevel !== 'full') return;
+            // Only automatic linked creation waits for the initial all-Present seed.
+            // The upsert below checks again for a practice created while the roster was loading.
+            await attendancePromise;
+            if (!currentPracticePage() || state.sessionId) return;
             const sessionDate = document.getElementById('session-date').value;
             const durationInput = document.getElementById('session-duration');
             let sessionDuration = parseInt(durationInput?.value, 10) || 60;
@@ -4856,7 +4863,10 @@ ${userPrompt}
                 let result = await readAttendance();
                 if (!current()) return;
                 if (!intent && result.snapshot && !result.snapshot.attendance && (defaults || retry)) {
-                    if (!defaults) await initializeAttendance(current);
+                    if (!defaults) {
+                        notice.textContent = 'Loading attendance roster…';
+                        await initializeAttendance(current);
+                    }
                     if (!current()) return;
                     result = await readAttendance();
                 }

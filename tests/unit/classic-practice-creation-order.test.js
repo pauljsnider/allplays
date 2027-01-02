@@ -52,3 +52,41 @@ it('converges across repeated, reordered and missing seed arrivals', async () =>
         expect(practice.read().attendance).toBeNull();
     }
 });
+
+const linkedStartup = html.slice(html.indexOf('        async function loadOrCreateEventSession('),
+    html.indexOf('        function applySessionData('));
+const setupLinked = new Function(`
+    const state = { teamId: 'team', eventId: 'practice', accessLevel: 'full' };
+    const document = { getElementById: () => ({ value: '' }) };
+    const calls = [];
+    let current = true;
+    const currentPracticePage = () => current;
+    const getPracticeSessionByEvent = async () => state.existing;
+    const createClassicSession = async (_, options) => { calls.push(options); return 'new'; };
+    const getPracticeSession = async () => null;
+    const applySessionData = (existing) => { state.sessionId = existing.id; };
+    ${linkedStartup}
+    return { state, calls, start: loadOrCreateEventSession, retire: () => { current = false; } };
+`);
+
+it.each(['new', 'existing', 'explicit save', 'retired'])(
+    'only automatic creation waits for the roster: %s',
+    async scenario => {
+        let release;
+        const roster = new Promise(resolve => { release = resolve; });
+        const startup = setupLinked();
+        if (scenario === 'existing') startup.state.existing = { id: 'existing' };
+        const session = startup.start(roster);
+        await Promise.resolve();
+        try {
+            expect(startup.calls).toEqual([]);
+            if (scenario === 'existing') expect(startup.state.sessionId).toBe('existing');
+            if (scenario === 'explicit save') startup.state.sessionId = 'explicit';
+            if (scenario === 'retired') startup.retire();
+        } finally {
+            release();
+            await session;
+        }
+        expect(startup.calls).toEqual(scenario === 'new' ? [{ reuseExisting: true }] : []);
+    }
+);

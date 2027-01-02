@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { chromium, expect } from '@playwright/test';
 
 const projectId = 'demo-allplays';
@@ -68,8 +69,14 @@ const bootstrap = `
             }
         }
         if (query.path?.endsWith('/players') && window.rosterGate) {
-            if (++window.rosterReads === 1 && !window.delayOnlyRoster) throw new Error('Fixture: transient roster failure');
-            await window.rosterGate;
+            const attempt = ++window.rosterReads;
+            if (attempt === 1 && !window.delayOnlyRoster) throw new Error('Fixture: transient roster failure');
+            try {
+                await window.rosterGate;
+                return await firestore.getDocs(query);
+            } finally {
+                window.rosterSettled = attempt;
+            }
         }
 
         const params = new URLSearchParams(location.hash.slice(1));
@@ -88,7 +95,12 @@ const bootstrap = `
             window.lookupId = result.docs[0]?.id;
             return result;
         }
-        return firestore.getDocs(query);
+        const result = firestore.getDocs(query);
+        if (eventId === 'slow-new' && firestore.queryEqual(query, firestore.query(
+            firestore.collection(db, 'teams/' + params.get('teamId') + '/practiceSessions'),
+            firestore.where('eventId', '==', eventId), firestore.limit(1)
+        ))) window.initialLookup ??= result;
+        return result;
     }
     export async function getDoc(ref) {
         if (window.failExact && ref.path.includes('/practiceSessions/')) {
@@ -134,6 +146,7 @@ const bootstrap = `
         ref = null, uploadBytes = null, getDownloadURL = null, deleteObject = null;
 `;
 const html = readFileSync('drills.html', 'utf8');
+const dbUrl = html.match(/from '(\.\/js\/db.js\?v=\d+)'/)[1];
 const firebaseUrl = html.match(/from '(\.\/js\/firebase.js\?v=\d+)'/)[1];
 const stubs = {
     'firebase.js': bootstrap,
@@ -972,11 +985,120 @@ try {
             }
         }
     }
+    // A delayed roster must still be persisted by automatic linked creation without a mark.
+    const slow = await context.newPage();
+    await slow.addInitScript(() => {
+        window.rosterReads = 0;
+        window.delayOnlyRoster = true;
+        window.rosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
+    });
+    await slow.goto(url.replace('eventId=event', 'eventId=slow-new'));
+    await expect.poll(() => slow.evaluate(() => window.rosterReads)).toBe(1);
+    await expect.poll(() => slow.evaluate(() => !!window.initialLookup)).toBe(true);
+    await slow.evaluate(async () => { await window.initialLookup; });
+    await slow.evaluate(() => window.releaseRoster());
+    const id = await expectSessionId(slow);
+    const target = team + '/practiceSessions/' + id;
+    own.push(root + '/' + target);
+    const before = commits;
+    await slow.click('#btn-mode-practice');
+    await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
+    await expect(slow.locator('#attendance-count')).toHaveText('1 / 1 checked in');
+    await slow.evaluate(() => window.completePractice());
+    const saved = await read(target);
+    assert.deepEqual(saved.status, str('completed'));
+    assert.deepEqual(saved.attendancePlayers, int(1), 'Completed linked practice must keep the all-Present seed');
+    const attendance = saved.attendance.mapValue.fields;
+    assert.deepEqual(attendance.players.arrayValue.values.map(r => r.mapValue.fields.status), [str('present')]);
+    assert.deepEqual(attendance.rosterSize, int(1));
+    assert.deepEqual(attendance.editedAt, { nullValue: null });
+    assert.equal(await slow.evaluate(() => window.createCalls), 1);
+    assert.equal(commits, before);
+    const { session, roster } = await slow.evaluate(async ({ dbUrl, teamId, id }) => {
+        const { getPracticeSession, getPlayers } = await import(dbUrl);
+        return { session: await getPracticeSession(teamId, id), roster: await getPlayers(teamId) };
+    }, { dbUrl, teamId: team.slice(6), id });
+    const { getPracticeAttendanceSummary, buildStaffPracticeAttendance } = scheduleAttendanceSelectors();
+    assert.equal(getPracticeAttendanceSummary(session.attendance), '1/1 present');
+    const staff = buildStaffPracticeAttendance(session, roster, { teamId: team.slice(6), id: 'slow-new', practiceSessionId: id });
+    assert.deepEqual([staff.checkedInCount, staff.rosterSize, staff.players[0].status], [1, 1, 'present']);
+    await slow.close();
+    console.log('Slow linked roster: completed without a tap, both Schedule views show 1/1');
+
+    // Synthetic persisted transitions exercise the handlers, not browser cache admission.
+    for (const restoreFirst of [false, true]) for (const reject of [false, true]) {
+        const recovery = await context.newPage();
+        const event = `restore-roster-${restoreFirst}-${reject}`;
+        const target = team + '/practiceSessions/' + event;
+        await create(target, { eventId: str(event), attendance: { nullValue: null } });
+        await recovery.addInitScript(reject => {
+            window.rosterReads = 0;
+            window.delayOnlyRoster = true;
+            window.rosterGate = new Promise((resolve, fail) => {
+                window.releaseRoster = () => {
+                    window.rosterGate = Promise.resolve();
+                    if (reject) fail(new Error('Fixture: roster rejected while restoring'));
+                    else resolve();
+                };
+            });
+        }, reject);
+        await recovery.goto(url.replace('eventId=event', 'eventId=' + event));
+        await expectSessionId(recovery);
+        await expect(recovery.locator('#attendance-status')).toHaveText('Loading attendance roster…');
+        const before = commits;
+        const transition = type => recovery.evaluate(type => {
+            window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }));
+        }, type);
+        await transition('pagehide');
+        if (restoreFirst) {
+            await transition('pageshow');
+            await expect(recovery.locator('#attendance-status')).toHaveText('Loading attendance roster…');
+            await expect(recovery.locator('#attendance-list')).toHaveAttribute('aria-busy', 'true');
+            assert.equal(await recovery.evaluate(() => window.rosterReads), 1);
+        }
+        await recovery.evaluate(() => window.releaseRoster());
+        await expect.poll(() => recovery.evaluate(() => window.rosterSettled)).toBeGreaterThanOrEqual(1);
+        if (!restoreFirst) await transition('pageshow');
+        await recovery.click('#btn-mode-practice');
+        if (restoreFirst && reject) {
+            await expect(recovery.locator('#attendance-status')).toContainText('Could not load');
+            await recovery.click('#attendance-refresh');
+        }
+        await expect(button(recovery, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false');
+        await expect(recovery.locator('#attendance-list')).toHaveAttribute('aria-busy', 'false');
+        assert.equal(await recovery.evaluate(() => window.rosterReads), restoreFirst && !reject ? 1 : 2);
+        assert.equal(await recovery.evaluate(() => window.createCalls || 0), 0);
+        assert.equal(commits, before);
+        assert.deepEqual((await read(target)).attendance, { nullValue: null });
+        await button(recovery, 'new', 'Absent').click();
+        await expect(button(recovery, 'new', 'Absent')).toHaveClass(/active-absent/);
+        await expect(recovery.locator('#attendance-count')).toHaveText('0 / 1 checked in');
+        await expect(recovery.locator('#practice-attendance-summary')).toHaveText('Checked in: 0/1');
+        assert.deepEqual((await read(target)).attendance.mapValue.fields.players.arrayValue.values[0].mapValue.fields.status, str('absent'));
+        assert.equal(commits, before + 1);
+        await recovery.close();
+        console.log('Roster restored and marked:', { restoreFirst, reject });
+    }
     await verifyRoles();
     console.log('Passed: phone, desktop, stale mark, reload, lost acknowledgement, typed raw reads', { reads, commits });
 } finally {
     await browser.close();
     if (own.length) await raw(':commit', JSON.stringify({ writes: own.reverse().map(name => ({ delete: name })) }));
+}
+
+// Use the real Schedule selectors without booting a second app or Firebase client.
+function scheduleAttendanceSelectors() {
+    const source = readFileSync('apps/app/src/lib/scheduleService.ts', 'utf8');
+    const names = ['compactString', 'normalizePlayerName', 'normalizePlayerNumber', 'isActiveRosterPlayer',
+        'hasRecordedAttendance', 'getPracticeAttendanceSummary', 'getPracticePacketSessionId',
+        'normalizePracticeAttendanceStatus', 'buildStaffPracticeAttendance'];
+    const functions = names.map(name => {
+        const match = source.match(new RegExp('^(?:export )?(function ' + name + '\\([\\s\\S]*?^})', 'm'));
+        assert.ok(match, 'Missing Schedule selector or dependency: ' + name);
+        return match[1];
+    });
+    return new Function(stripTypeScriptTypes(functions.join('\n')) +
+        '\nreturn { getPracticeAttendanceSummary, buildStaffPracticeAttendance };')();
 }
 
 async function verifyRoles() {
