@@ -767,11 +767,11 @@
             return background.begin(slot, () => !backgroundPaused && ownsPage());
         }
 
-        function clearGameEvidence() {
+        function clearGameEvidence(clearPanels) {
             background.invalidate('strict');
             railEvidenceRevision++;
             verifiedDiamondFocus = state.aiRawGameContext = state.contextRailEvidence = null;
-            for (const panel of ['trends', 'players', 'ai-narrative', 'coach-focus']) {
+            if (clearPanels) for (const panel of ['trends', 'players', 'ai-narrative', 'coach-focus']) {
                 document.getElementById('context-' + panel)?.replaceChildren();
             }
         }
@@ -779,7 +779,7 @@
         function resetGameContext() {
             background.reset();
             interruptedRail = railFlight = null;
-            clearGameEvidence();
+            clearGameEvidence(true);
             if (chatControlsOwner) {
                 chatControlsOwner = null;
                 document.getElementById('chat-input').disabled = document.getElementById('chat-send-btn').disabled = false;
@@ -822,7 +822,7 @@
         async function init() {
             const generation = ++initGeneration;
             draftScope?.dispose();
-            resetGameContext();
+            if (state.user) resetGameContext();
             state.draftInitialized = false;
             let scope = null;
             try {
@@ -1116,7 +1116,7 @@
         }
 
         function applySessionData(session) {
-            if (state.eventId && state.sessionId !== session.id) clearGameEvidence();
+            if (state.eventId && state.sessionId !== session.id) clearGameEvidence(!!state.sessionId);
             state.sessionId = session.id;
             state.canvasBlocks = Array.isArray(session.blocks) ? session.blocks.slice().sort((a, b) => (a.order || 0) - (b.order || 0)) : [];
             if (state.eventId && state.eventMeta?.date) {
