@@ -1108,6 +1108,126 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s appr
     }, 90000);
 
     if (!exercise) return;
+    const other = selected('other');
+    const confirmed = { mode: 'all_confirmed' };
+    const self = selected('rdr');
+    const confirmedRoles = [
+        [other, other, other, 'confirmed_members'],
+        [other, other, other, 'all_confirmed'],
+        [other, other, confirmed, 'selected_volunteers'],
+        [other, confirmed, other, 'selected'],
+        [confirmed, other, other, 'selected_volunteers']
+    ];
+
+    async function seedAudience(data, owner, role, rsvp, volunteer = false) {
+        const [scorekeeping, videography, streaming, streamAccessMode] = role;
+        const entry = {
+            ...team, ownerId: '', isPublic: false, ...owner, streamAccessMode,
+            teamPermissions: { scorekeeping, videography, streaming },
+            streamVolunteerEmails: [volunteer ? alias('Rdr').toLowerCase() : alias('nobody')]
+        };
+        if (owner.ownerId === null) delete entry.ownerId;
+        const changes = {
+            'teams/t1': entry, [gamePath]: data, [gamePath + '/rsvps/rdr']: rsvp,
+            'users/rdr': { isAdmin: false, parentTeamIds: ['elsewhere'] }
+        };
+        const docs = { ...fixture, ...changes };
+        const result = await resolveStandardStatPolicy({
+            teamId: 't1', gameId: 'g1', readDocument: key => snapshot(key, docs[key])
+        });
+        expect(result.status).toBe('configured');
+        await seed(changes);
+    }
+
+    it('T2/T3/T7 crosses visibility and mixed roles on every published read', async () => {
+        const reader = client('rdr', alias('Rdr'), true);
+        const volunteer = [other, other, other, 'selected_volunteers'];
+        const roles = [...confirmedRoles, [other, confirmed, self, 'selected_volunteers'], volunteer,
+            [self, other, confirmed, 'selected'], [other, self, confirmed, 'selected']];
+        const inactive = { isPublic: true, active: false };
+        const states = [
+            [{}, {}], [inactive, {}], [{ isPublic: true }, { private: true }],
+            [{}, { shareable: true, private: true }], [{}, { publicCalendar: true, isPrivate: true }],
+            [{}, { isPublic: true, visibility: 'private' }], [{}, { publicCalendar: true, liveStatus: 'deleted' }],
+            [inactive, { publicCalendar: true, private: true }], [{}, { private: true }], [{}, { visibility: 'private' }]
+        ];
+        for (const typed of [false, true]) for (const [flags, markers] of states) for (const role of roles) {
+            const data = { ...approvedGame };
+            delete data.isPrivate;
+            if (!typed) delete data.type;
+            Object.assign(data, markers);
+            await seedAudience(data, flags, role, { response: 'going' }, role === volunteer);
+            await check(get(reader, gamePath + '/events/e1'), true, events[0]);
+            await verify(reader, true);
+            for (const field of ['status', 'liveStatus']) for (const terminal of ['final', 'completed']) {
+                await seed({ [gamePath]: { ...data, [field]: terminal } });
+                await check(list(reader, view('live')), true, [['one', { kind: 'live' }]]);
+            }
+        }
+    }, 200000);
+
+    it('T2/T3/T7 compares legacy ownership and status RSVP combinations with events', async () => {
+        const reader = client('rdr', alias('Rdr'), true);
+        const owners = [{}, { ownerEmailLower: '' }, { ownerEmailLower: alias('other') },
+            { ownerId: 'owner' }, { ownerId: null }];
+        const states = [{ isPrivate: true }, {}, { visibility: 'private' }, { shareable: true, private: true },
+            { publicCalendar: true, liveStatus: 'deleted' }, { publicCalendar: true }];
+        const selectedRoles = [[other, other, self, 'selected_volunteers'], [self, confirmed, other, 'selected']];
+        const roles = [...confirmedRoles, ...selectedRoles, [other, other, other, 'selected_volunteers']];
+        for (const owner of owners) for (const state of states) for (const role of roles) {
+            const data = { ...approvedGame, isPrivate: false, ...state };
+            delete data.type;
+            for (const going of [true, false]) {
+                await seedAudience(data, owner, role, { status: going ? 'going' : 'no' });
+                const allowed = (state.publicCalendar === true && !state.liveStatus) ||
+                    selectedRoles.includes(role) || (going && confirmedRoles.includes(role));
+                await check(get(reader, gamePath + '/events/e1'), allowed, events[0]);
+                await check(get(reader, headPath), allowed, head);
+                await check(list(reader, view('live'), 20), allowed, [['one', { kind: 'live' }]]);
+            }
+        }
+    }, 180000);
+
+
+    it('T2/T3/T7 preserves confirmed reads with conflicting legacy aliases', async () => {
+        const data = { ...approvedGame, publicCalendar: true, liveStatus: 'deleted' };
+        delete data.type;
+        for (const email of ['', alias('Rdr')]) {
+            const uid = 'alias-reader-' + email.length;
+            const reader = client(uid, email, true);
+            for (const ownerEmailLower of [email, alias('another')]) {
+                await seedAudience(data, { isPublic: true, active: false, ownerEmailLower },
+                    confirmedRoles[0], { status: 'going' });
+                await seed({
+                    ['users/' + uid]: { isAdmin: false, parentTeamIds: ['elsewhere'] },
+                    [gamePath + '/rsvps/' + uid]: { status: 'going' }
+                });
+                await check(get(reader, gamePath + '/events/e1'), true, events[0]);
+                await verify(reader, true);
+                await seed({ [gamePath + '/rsvps/' + uid]: { status: 'no' } });
+                const owner = email === '' && ownerEmailLower === '';
+                await check(get(reader, gamePath + '/events/e1'), owner, events[0]);
+                await verify(reader, owner);
+            }
+        }
+    });
+
+    it('T2/T3/T7 preserves confirmed reads after a manager schedule edit', async () => {
+        const reader = client('rdr', alias('Rdr'), true);
+        const manager = client('mgr', alias('manager'), true);
+        const data = { ...approvedGame };
+        delete data.type;
+        delete data.isPrivate;
+        await seed({
+            'teams/t1': { ...team, ownerId: '', isPublic: false, streamAccessMode: 'confirmed_members' },
+            [gamePath]: data, 'users/rdr': { isAdmin: false, parentTeamIds: ['elsewhere'] },
+            [gamePath + '/rsvps/rdr']: { response: 'going' }
+        });
+        await updateDoc(doc(manager, gamePath), { publicCalendar: true, isPrivate: true });
+        await check(get(reader, gamePath + '/events/e1'), true, events[0]);
+        await verify(reader, true);
+    });
+
     it('matches event reads for public flags, legacy owners and RSVP aliases', async () => {
         const email = alias('parity');
         const reader = client('parity', email, true);

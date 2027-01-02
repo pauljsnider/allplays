@@ -4315,6 +4315,10 @@ service cloud.firestore {
 
         function canListLiveEvents(teamId, gameId) {
           let gameData = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;
+          return liveListAllowed(gameData);
+        }
+
+        function liveListAllowed(gameData) {
           return gameData.get('status', '') in ['completed', 'final'] ||
                  gameData.get('liveStatus', '') in ['completed', 'final'] ||
                  (request.query.limit != null &&
@@ -4372,7 +4376,7 @@ service cloud.firestore {
         function standardSnapshot(p, c) {
           let fields = ['columns', 'statDefinitions'];
           return standardToken(p.configRevision) &&
-                 c.get('standardPolicyRevision', null) == p.configRevision &&
+                 c.standardPolicyRevision == p.configRevision &&
                  p.config is map && p.config.keys().hasOnly(fields) &&
                  !p.config.diff(c).affectedKeys().hasAny(fields);
         }
@@ -4389,7 +4393,7 @@ service cloud.firestore {
                  p.instanceId is string && p.instanceId != '' &&
                  standardToken(p.gameRevision) &&
                  [p.instanceId, p.gameRevision, p.resetId, p.resetAt, p.configId] ==
-                 [g.get('standardInstanceId', null), g.get('standardPolicyRevision', null),
+                 [g.standardInstanceId, g.standardPolicyRevision,
                   g.get('liveResetEventId', null), g.get('liveResetAt', null), g.get('statTrackerConfigId', null)] &&
                  (p.configId == null ? p.config == null && p.configRevision == null :
                   standardSegment(p.configId, invalid) && standardConfig(p));
@@ -4402,8 +4406,8 @@ service cloud.firestore {
           return (isPublicGameReadTeam(t) || visibility == 'public' ||
                   true in [g.get('isPublic', false), g.get('public', false), g.get('shareable', false),
                            g.get('isShareable', false), g.get('publicCalendar', false)]) &&
-                 visibility != 'private' && g.get('isPrivate', false) != true && g.get('private', false) != true &&
-                 g.get('status', '') != 'deleted' && g.get('liveStatus', '') != 'deleted';
+                 visibility != 'private' && !(true in [g.get('isPrivate', false), g.get('private', false)]) &&
+                 !('deleted' in [g.get('status', ''), g.get('liveStatus', '')]);
         }
 
         function standardAudience(g) {
@@ -4435,9 +4439,11 @@ service cloud.firestore {
         function standardOwner(t, lower) {
           let a = t.get('ownerEmail', '');
           let b = t.get('ownerEmailLower', '');
-          return lower == '' ? currentAuthEmailMatchesTeamOwner(t) :
-                 b is string && (b == '' || b.lower() == lower) &&
-                 a is string && (a == '' ? b != '' : a.lower() == lower);
+          // As in currentAuthEmailMatchesTeamOwner, an empty verified
+          // address matches only when exactly one alias is empty.
+          return a is string && b is string &&
+                 (lower == '' ? (a == '') != (b == '') :
+                  (b == '' || b.lower() == lower) && (a == '' ? b != '' : a.lower() == lower));
         }
 
         // Same grants as canReadScopedGameHelper. Check direct assignments
@@ -4470,33 +4476,33 @@ service cloud.firestore {
                                 lower, ' ' + lower, lower + ' ', ' ' + lower + ' ']);
         }
 
-        function standardCurrent(h, id) {
+        function standardCurrent(h, id, liveList) {
+          // Access required document fields directly: missing evidence denies the read.
           let invalid = standardInvalidSegment();
           let release = get(/databases/$(database)/documents/trackerReleases/standard);
           let game = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId));
           let policy = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/trackerPolicy/current);
           return h.size() == 2 && h.ready == true &&
                  standardToken(h.generation) && (id == null || id == h.generation) &&
-                 release != null && release.data.get('enabled', false) == true &&
-                 game != null && (standardAudience(game.data) ?
-                  standardPhysicalGame(game.data, invalid) && policy != null &&
-                  standardPolicy(game.data, policy.data, h.generation, invalid) : false);
+                 release.data.enabled == true &&
+                 (!liveList || liveListAllowed(game.data)) &&
+                 standardAudience(game.data) && standardPhysicalGame(game.data, invalid) &&
+                 standardPolicy(game.data, policy.data, h.generation, invalid);
         }
 
-        function standardChild(id, kind) {
+        function standardChild(id, kind, listing) {
           let head = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/trackerView/current);
           return kind in ['plays', 'live', 'totals', 'opponents'] &&
-                 head != null && standardCurrent(head.data, id);
+                 standardCurrent(head.data, id, listing && kind == 'live');
         }
 
         match /trackerView/current {
-          allow get: if standardViewsReady() && resource != null && standardCurrent(resource.data, null);
+          allow get: if standardViewsReady() && standardCurrent(resource.data, null, false);
         }
 
         match /trackerViews/{generation}/{kind}/{row} {
-          allow get: if standardViewsReady() && standardChild(generation, kind);
-          allow list: if standardViewsReady() && standardChild(generation, kind) &&
-                         (kind == 'live' ? canListLiveEvents(teamId, gameId) : true);
+          allow get: if standardViewsReady() && standardChild(generation, kind, false);
+          allow list: if standardViewsReady() && standardChild(generation, kind, true);
         }
 
         // Live Events subcollection - for real-time game broadcasting
