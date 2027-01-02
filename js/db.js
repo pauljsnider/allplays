@@ -1,3 +1,4 @@
+import { verifyCorrectionTransaction } from './classic-correction-evidence.js?v=1';
 import { rememberDraftNumbers, draftNumberPatch } from './drills-session.js?v=2';
 import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
@@ -5553,11 +5554,8 @@ export async function updatePlayerStats(teamId, gameId, playerId, statKey, chang
     });
 }
 
-export async function setCompletedGamePlayerStats(teamId, gameId, playerId, statsPayload = {}) {
-    const { publicStats, privateStats } = splitPlayerStatsByVisibility(
-        statsPayload.statTrackerConfig || {},
-        statsPayload.stats || {}
-    );
+export const classicCorrectionVersion = 1;
+export async function setCompletedGamePlayerStats(teamId, gameId, playerId, statsPayload = {}, evidence) {
     const didNotPlay = statsPayload.didNotPlay === true;
     const basePayload = {
         playerName: statsPayload.playerName || '',
@@ -5573,14 +5571,23 @@ export async function setCompletedGamePlayerStats(teamId, gameId, playerId, stat
     const privateDocRef = doc(db, `${gameRef.path}/privatePlayerStats`, playerId);
 
     if (typeof statsPayload.expectedEpoch !== 'string') throw new Error('Missing player totals reset epoch.');
+    const current = () => !!auth.currentUser?.uid && auth.currentUser.uid === evidence?.uid && evidence.current();
+    if (!current() || gameRef.path !== `teams/${teamId}/games/${gameId}`) throw Error('Player stats unavailable. Reload to retry.');
+    let expected;
     await runTransaction(db, async transaction => {
-        const game = (await transaction.get(gameRef)).data();
-        if (!game || getLiveStatsEpoch(game) !== statsPayload.expectedEpoch) throw new Error('Tracking reset changed; edit was not saved.');
+        const game = await verifyCorrectionTransaction({ transaction, ref: path => doc(db, path), evidence: { ...evidence, current },
+            teamId, gameId, playerId, uid: auth.currentUser?.uid, payload: statsPayload });
+        if (!current()) throw Error('Player stats unavailable. Reload to retry.');
         const metadata = liveStatsMetadata(game);
-        transaction.set(publicDocRef, { ...basePayload, stats: publicStats, ...metadata });
-        if (Object.keys(privateStats).length) transaction.set(privateDocRef, { ...basePayload, stats: privateStats, ...metadata });
+        const { publicStats, privateStats } = splitPlayerStatsByVisibility(evidence.binding.config || {}, statsPayload.stats || {});
+        expected = [{ ...basePayload, stats: publicStats, ...metadata },
+            Object.keys(privateStats).length ? { ...basePayload, stats: privateStats, ...metadata } : null];
+        transaction.set(publicDocRef, expected[0]);
+        if (expected[1]) transaction.set(privateDocRef, expected[1]);
         else transaction.delete(privateDocRef);
+        if (!current()) throw Error('Player stats unavailable. Reload to retry.');
     });
+    return expected;
 }
 
 export async function setCompletedGameTeamStats(teamId, gameId, statsPayload = {}) {

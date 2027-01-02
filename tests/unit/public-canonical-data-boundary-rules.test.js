@@ -1,3 +1,4 @@
+import { readCorrection } from '../../js/classic-correction-evidence.js';
 import { buildCompletedGamePlayerStatsPayload, verifiedPlayerSplit, resolvePostGameStatFields } from "../../js/post-game-stat-editor.js";
 import { projectVolleyballView } from '../../apps/app/src/lib/adapters/liveVolleyballView';
 import { browserSpecifier } from '../helpers/browser-release.js';
@@ -51,10 +52,10 @@ import { buildResumeLogFromLiveEvents } from '../../js/live-tracker-resume.js';
 const rules = readFileSync(new URL('../../firestore.rules', import.meta.url), 'utf8');
 
 // Bind the actual readers to one rules-context client and this suite's modular SDK.
-async function bindCanonicalReaders(db) {
+async function bindCanonicalReaders(db, uid, sdk = firestoreSdk) {
     vi.resetModules();
     vi.doMock('../../js/firebase.js?v=4433200', () => ({
-        ...firestoreSdk, db, auth: {}, storage: {}, functions: {},
+        ...sdk, db, auth: { currentUser: uid ? { uid } : null }, storage: {}, functions: {},
         httpsCallable: (_functions, name) => { throw new Error(`Unexpected callable: ${name}`); },
         ref: () => {}, uploadBytes: () => {}, getDownloadURL: () => {}, deleteObject: () => {}
     }));
@@ -248,6 +249,43 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
         });
     }, 30_000);
 
+    it('confirms Classic corrections and requires a refreshed pair across two shipped SDK sessions', async () => {
+        const teamId = 'classic-pair', gameId = 'final', uid = 'owner-1', playerId = 'p1';
+        const teamPath = 'teams/' + teamId, gamePath = teamPath + '/games/' + gameId;
+        const publicPath = gamePath + '/aggregatedStats/p1', privatePath = gamePath + '/privatePlayerStats/p1';
+        await testEnv.withSecurityRulesDisabled(async context => {
+            const db = context.firestore();
+            await setDoc(doc(db, teamPath), { ownerId: uid, sport: 'Basketball', active: true });
+            await setDoc(doc(db, gamePath), { status: 'completed' });
+            for (const sport of ['Basketball', 'Soccer']) {
+                await setDoc(doc(db, teamPath + '/statTrackerConfigs/' + sport), {
+                    name: sport, baseType: sport, columns: ['PTS'],
+                    statDefinitions: [{ id: 'effort', scope: 'player', visibility: 'private' }]
+                });
+            }
+        });
+        await withClassicEmulator(testEnv, {}, scope => scope.withClient({ uid, name: 'first' }, async first =>
+            scope.withClient({ uid, name: 'second' }, async second => {
+                async function open({ db, sdk }) {
+                    const target = { teamId, gameId, playerId, uid, current: () => true };
+                    const review = await readCorrection({ ...target, db, sdk });
+                    expect(review.binding.selected).toBe(teamPath + '/statTrackerConfigs/Basketball');
+                    const api = await bindCanonicalReaders(db, uid, sdk);
+                    return pts => api.setCompletedGamePlayerStats(teamId, gameId, playerId,
+                        { stats: { pts, effort: 0 }, expectedEpoch: '', statTrackerConfig: review.binding.config },
+                        { ...target, binding: review.binding, pair: review.pair(playerId) });
+                }
+                const save = await open(first), other = await open(second);
+                const read = async (client, path) => (await client.sdk.getDocFromServer(client.sdk.doc(client.db, path))).data();
+                const expected = await save(5);
+                await expect(other(9)).rejects.toThrow('changed');
+                expect(await Promise.all([publicPath, privatePath].map(path => read(second, path)))).toEqual(expected);
+                const corrected = await (await open(second))(11);
+                expect(corrected.map(row => row.stats)).toEqual([{ pts: 11 }, { effort: 0 }]);
+                expect(await Promise.all([publicPath, privatePath].map(path => read(first, path)))).toEqual(corrected);
+            })));
+    }, 30000);
+
     it.each([['UID owner', { ownerId: 'owner-1' }, 'owner-1', false],
         ['absent owner ID', {}, 'legacy-manager', true],
         ['empty owner ID', { ownerId: '' }, 'legacy-manager', true],
@@ -263,7 +301,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
         const totalsPath = `${gamePath}/teamStats/team`;
         const email = 'legacy-manager@example.com';
         const config = {
-            name: 'A Classic tracker',
+            name: 'A Classic tracker', columns: ['PTS'],
             statDefinitions: [
                 { id: 'pts', scope: 'player', visibility: 'public' },
                 { id: 'effort', scope: 'player', visibility: 'private' }
@@ -276,7 +314,14 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
             await setDoc(doc(db, `${teamPath}/statTrackerConfigs/catalog`), config);
         });
         const db = authedDb(uid, email, verified);
-        const api = await bindCanonicalReaders(db);
+        const api = await bindCanonicalReaders(db, uid);
+        async function save(payload) {
+            const scope = { db, sdk: firestoreSdk, uid, teamId, gameId, playerId: 'p1', current: () => true };
+            const review = await readCorrection(scope);
+            return api.setCompletedGamePlayerStats(teamId, gameId, 'p1',
+                { ...payload, statTrackerConfig: review.binding.config },
+                { ...scope, binding: review.binding, pair: review.pair('p1') });
+        }
         const receipt = vi.fn();
         await expect(api.getTeam(teamId, { onCanonicalRead: receipt })).resolves.toMatchObject({ id: teamId });
         expect(receipt).toHaveBeenCalledWith({ path: teamPath, metadata: { fromCache: false, hasPendingWrites: false } });
@@ -290,7 +335,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
         expect(await read(publicPath)).toBeUndefined();
         expect(await read(privatePath)).toBeUndefined();
         expect((await api.getTeamStatsForGameSnapshot(teamId, gameId)).exists()).toBe(false);
-        await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', payload);
+        await save(payload);
         expect(await read(publicPath)).toMatchObject({ stats: { pts: 14 }, timeMs: 500, participated: true });
         expect(await read(privatePath)).toMatchObject({ stats: { effort: 0 } });
         expect(await read(publicPath)).not.toHaveProperty('stats.effort');
@@ -301,20 +346,22 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
         await api.setCompletedGameTeamStats(teamId, gameId, { stats: { turnovers: 5 } });
         const totals = { stats: { rebounds: 3, turnovers: 5 }, marker: 'kept', updatedAt: expect.any(Timestamp) };
         expect(await read(totalsPath)).toMatchObject(totals);
-        await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, didNotPlay: true, stats: { pts: 0, effort: 0 }, timeMs: 0 });
+        await save({ ...payload, didNotPlay: true, stats: { pts: 0, effort: 0 }, timeMs: 0 });
         expect(await read(publicPath)).toMatchObject({ stats: { pts: 0 }, timeMs: 0, participated: false, didNotPlay: true });
         expect(await read(privatePath)).toMatchObject({ stats: { effort: 0 }, didNotPlay: true });
         for (const pts of [11, 12]) {
-            await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, stats: { pts } });
+            await save({ ...payload, stats: { pts } });
             expect(await read(publicPath)).toMatchObject({ stats: { pts }, timeMs: 500 });
             expect(await read(privatePath)).toBeUndefined();
         }
         expect(await read(totalsPath)).toMatchObject(totals);
-        await expect(api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, expectedEpoch: 'older' }))
+        await expect(save({ ...payload, expectedEpoch: 'older' }))
             .rejects.toThrow('Tracking reset changed');
         expect(await read(publicPath)).toMatchObject({ stats: { pts: 12 } });
         expect(await read(privatePath)).toBeUndefined();
         const resolvedConfig = { ...payload.statTrackerConfig, columns: ['PTS'] };
+        await testEnv.withSecurityRulesDisabled(context =>
+            setDoc(doc(context.firestore(), teamPath + '/statTrackerConfigs/catalog'), resolvedConfig));
         const statFields = resolvePostGameStatFields({ resolvedConfig });
         for (const retired_count of [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1]) {
             await testEnv.withSecurityRulesDisabled(async context => {
@@ -326,7 +373,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
                 rawDefinitions: config.statDefinitions, statFields, proposed: edit.stats });
             if (Number.isSafeInteger(retired_count)) {
                 expect(split.publicStats).toEqual({ pts: 13, retired_count, fouls: 0 });
-                await api.setCompletedGamePlayerStats(teamId, gameId, 'p1', { ...payload, ...edit, statTrackerConfig: resolvedConfig });
+                await save({ ...payload, ...edit, statTrackerConfig: resolvedConfig });
             } else {
                 expect(split).toBeNull();
             }
@@ -335,7 +382,7 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('public canonical Firestor
         await testEnv.withSecurityRulesDisabled(async (context) => {
             await updateDoc(doc(context.firestore(), gamePath), { badgeScoreControl: true });
         });
-        await assertFails(api.setCompletedGamePlayerStats(teamId, gameId, 'p1', payload));
+        await assertFails(save(payload));
         await assertFails(api.setCompletedGameTeamStats(teamId, gameId, { stats: { turnovers: 9 } }));
         expect(await read(totalsPath)).toMatchObject(totals);
     });

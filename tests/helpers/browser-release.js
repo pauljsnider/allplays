@@ -1,5 +1,6 @@
 // Fixed adoption floors from the versions tested on master. Bump only current alongside browser references.
 const minimum = Object.freeze({
+    'js/classic-correction-evidence.js': '1',
     'js/classic-player-stat-guard.js': '1',
     'js/tracker-arrival.js': '1', 'js/tracker-launch.js': '1', 'js/tracker-launch-web.js': '1',
     'js/help-workflow-chrome.js': '1',
@@ -19,6 +20,7 @@ const minimum = Object.freeze({
 });
 
 export const current = Object.freeze({
+    'js/classic-correction-evidence.js': '1',
     'js/classic-player-stat-guard.js': '6',
     'js/tracker-arrival.js': '15', 'js/tracker-launch.js': '15', 'js/tracker-launch-web.js': '15',
     'js/help-workflow-chrome.js': '18',

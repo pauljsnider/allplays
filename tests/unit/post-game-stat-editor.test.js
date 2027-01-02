@@ -275,11 +275,13 @@ describe('post-game stat editor helpers', () => {
         const setupEnd = pageSource.indexOf('function setupStatSheetControls', setupStart);
         const setupSource = pageSource.slice(setupStart, setupEnd);
 
-        expect(setupSource).toContain('privateMap = new Map()');
-        expect(setupSource).toContain('statsMap[player.id] = split.publicStats;');
-        expect(setupSource).toContain('privateMap.set(player.id, split.privateStats);');
+        expect(setupSource).toContain('...baseline.source(id), statFields, proposed');
+        expect(setupSource).toContain('hydrate(result);');
+        expect(setupSource).toContain('applyClassicPublicStats(result.publicSnapshot, roster)');
+        expect(setupSource).toContain('baseline = result;');
+        expect(setupSource).toContain('sameEvidence(result.pair(id).map(row => row.data), expected)');
         expect(setupSource).not.toContain('editorStatsMap[player.id]');
-        expect(pageSource).toContain('statsMap, privateRows');
+        expect(pageSource).toContain('statsMap, baseline, refresh, hydrate');
     });
 
     it('renders missing configured stats as blank cells instead of forced zeros', () => {
