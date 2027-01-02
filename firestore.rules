@@ -4384,9 +4384,8 @@ service cloud.firestore {
         }
 
         function standardPolicy(g, p, id, invalid) {
-          return p.keys().hasAll(['generation', 'instanceId', 'gameRevision', 'configRevision',
-                                  'configId', 'config', 'resetId', 'resetAt']) &&
-                 p.generation == id &&
+          // Required policy keys use direct access (missing means denied).
+          return p.generation == id &&
                  p.instanceId is string && p.instanceId != '' &&
                  standardToken(p.gameRevision) &&
                  [p.instanceId, p.gameRevision, p.resetId, p.resetAt, p.configId] ==
@@ -4396,52 +4395,73 @@ service cloud.firestore {
                   standardSegment(p.configId, invalid) && standardConfig(p));
         }
 
-        // Short-circuit independent canReadGameSubcollectionDocument grants
-        // to keep the configured, verified RSVP paths within budget.
+        // standardPhysicalGame already requires game type (or legacy absence).
+        // Check the public/share flags once and apply the common vetoes once.
+        function standardPublic(t, g) {
+          let visibility = g.get('visibility', '');
+          return (isPublicGameReadTeam(t) || visibility == 'public' ||
+                  true in [g.get('isPublic', false), g.get('public', false), g.get('shareable', false),
+                           g.get('isShareable', false), g.get('publicCalendar', false)]) &&
+                 visibility != 'private' && g.get('isPrivate', false) != true && g.get('private', false) != true &&
+                 g.get('status', '') != 'deleted' && g.get('liveStatus', '') != 'deleted';
+        }
+
         function standardAudience(g) {
           let team = get(/databases/$(database)/documents/teams/$(teamId));
           return team == null ? canReadGameSubcollectionDocument(teamId, gameId) :
-                 canReadPublicGameDocument(team.data, g) ? true :
+                 standardPublic(team.data, g) ? true :
                  !isSignedIn() ? false :
-                 standardSignedAudience(team.data, g, request.auth.token.get('email', null));
+                 standardSignedAudience(team.data, g, request.auth.uid, request.auth.token);
         }
 
-        function standardSignedAudience(t, g, email) {
-          let verified = email is string && request.auth.token.get('email_verified', false) == true;
-          let lower = verified ? email.lower() : null;
+        function standardSignedAudience(t, g, uid, token) {
+          let email = token.get('email', null);
+          let lower = email is string && token.get('email_verified', false) == true ? email.lower() : null;
           let admins = t.get('adminEmails', []);
           let officials = g.get('officiatingAuthorizedEmails', []);
-          return t.get('ownerId', null) == request.auth.uid ? true :
-                 standardUserAccess() ? true :
-                 request.auth.uid in g.get('officiatingAuthorizedUserIds', []) ? true :
-                 verified && officials is list && lower in officials ? true :
-                 verified && admins is list && standardEmailVariants(admins, email, lower) ? true :
-                 t.get('ownerId', '') == '' && currentAuthEmailMatchesTeamOwner(t) ? true :
-                 standardScoped(t, t.get('teamPermissions', {}), lower);
+          let owner = t.get('ownerId', '');
+          let user = get(/databases/$(database)/documents/users/$(uid));
+          return owner == uid ? true :
+                 user != null && (user.data.get('isAdmin', false) == true ||
+                                  teamId in user.data.get('parentTeamIds', [])) ? true :
+                 uid in g.get('officiatingAuthorizedUserIds', []) ? true :
+                 lower != null && officials is list && lower in officials ? true :
+                 lower != null && admins is list && standardEmailVariants(admins, email, lower) ? true :
+                 owner == '' && lower != null && standardOwner(t, lower) ? true :
+                 standardScoped(t, t.get('teamPermissions', {}), lower, uid);
         }
 
-        // Same grants as canReadScopedGameHelper. The caller already requires
-        // sign-in and valid path segments. Evaluate a shared RSVP at most once.
-        function standardScoped(t, p, lower) {
+        // Both populated aliases must agree with the verified address.
+        function standardOwner(t, lower) {
+          let a = t.get('ownerEmail', '');
+          let b = t.get('ownerEmailLower', '');
+          return lower == '' ? currentAuthEmailMatchesTeamOwner(t) :
+                 b is string && (b == '' || b.lower() == lower) &&
+                 a is string && (a == '' ? b != '' : a.lower() == lower);
+        }
+
+        // Same grants as canReadScopedGameHelper. Check direct assignments
+        // before looking up the single RSVP shared by all confirmed modes.
+        function standardScoped(t, p, lower, uid) {
           let score = p.get('scorekeeping', {});
           let video = p.get('videography', {});
           let stream = p.get('streaming', {});
           let legacy = t.get('streamAccessMode', 'admins');
-          let modes = [score.get('mode', ''), video.get('mode', ''), stream.get('mode', '')];
+          let s = score.get('mode', '');
+          let v = video.get('mode', '');
+          let b = stream.get('mode', '');
           return legacy in ['selected_volunteers', 'selected'] &&
                  lower != null && lower in t.get('streamVolunteerEmails', []) ? true :
-                 ('all_confirmed' in modes || legacy in ['confirmed_members', 'all_confirmed']) &&
-                 hasConfirmedGameRsvp(teamId, gameId) ? true :
-                 (modes[0] == 'selected' && request.auth.uid in score.get('memberIds', [])) ||
-                 (modes[1] == 'selected' && request.auth.uid in video.get('memberIds', [])) ||
-                 (modes[2] == 'selected' && request.auth.uid in stream.get('memberIds', []));
+                 s == 'selected' && uid in score.get('memberIds', []) ? true :
+                 v == 'selected' && uid in video.get('memberIds', []) ? true :
+                 b == 'selected' && uid in stream.get('memberIds', []) ? true :
+                 ('all_confirmed' in [s, v, b, legacy] || legacy == 'confirmed_members') &&
+                 standardConfirmed(get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/rsvps/$(uid)));
         }
 
-        // Check both user-document grants with one lookup.
-        function standardUserAccess() {
-          let user = get(/databases/$(database)/documents/users/$(request.auth.uid));
-          return user != null && (user.data.get('isAdmin', false) == true ||
-                                  teamId in user.data.get('parentTeamIds', []));
+        function standardConfirmed(rsvp) {
+          return rsvp != null && rsvp.data.get('response', rsvp.data.get('status', '')) in
+                 ['going', 'yes', 'confirmed', 'attending'];
         }
 
         // Match currentAuthEmailMatchesAdminList in one list intersection.
@@ -4455,8 +4475,8 @@ service cloud.firestore {
           let release = get(/databases/$(database)/documents/trackerReleases/standard);
           let game = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId));
           let policy = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/trackerPolicy/current);
-          return h.keys().hasOnly(['ready', 'generation']) && h.get('ready', false) == true &&
-                 standardToken(h.get('generation', null)) && (id == null || id == h.generation) &&
+          return h.size() == 2 && h.ready == true &&
+                 standardToken(h.generation) && (id == null || id == h.generation) &&
                  release != null && release.data.get('enabled', false) == true &&
                  game != null && (standardAudience(game.data) ?
                   standardPhysicalGame(game.data, invalid) && policy != null &&

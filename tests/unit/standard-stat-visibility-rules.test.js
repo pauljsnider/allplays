@@ -1108,6 +1108,111 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s appr
     }, 90000);
 
     if (!exercise) return;
+    it('matches event reads for public flags, legacy owners and RSVP aliases', async () => {
+        const email = alias('parity');
+        const reader = client('parity', email, true);
+        const flags = ['isPublic', 'public', 'shareable', 'isShareable', 'publicCalendar'];
+        const vetoes = [{}, { visibility: 'private' }, { isPrivate: true }, { private: true },
+            { status: 'deleted' }, { liveStatus: 'deleted' }];
+        const owners = ['', email, email.toUpperCase(), alias('other')];
+        const responses = ['going', 'yes', 'confirmed', 'attending', 'no', null, ''];
+        for (let i = 0; i < 360; i++) {
+            const data = { ...approvedGame, isPrivate: false, ...vetoes[i % vetoes.length] };
+            const flag = Math.floor(i / vetoes.length) % 8;
+            if (flag < flags.length) data[flags[flag]] = true;
+            if (flag === 5 && !data.visibility) data.visibility = 'public';
+            const publicCase = i < 120;
+            const ownerCase = i >= 120 && i < 240;
+            const response = responses[i % responses.length];
+            const status = responses[Math.floor(i / responses.length) % responses.length];
+            if (!publicCase) data.isPrivate = true;
+            await seed({
+                'teams/t1': {
+                    ...team, isPublic: flag === 6, active: i % 4 !== 0,
+                    ownerId: '', ownerEmail: ownerCase ? owners[i % 4] : '',
+                    ownerEmailLower: ownerCase ? owners[Math.floor(i / 4) % 4] : '',
+                    streamAccessMode: 'confirmed_members'
+                },
+                [gamePath]: data,
+                [gamePath + '/rsvps/parity']: i < 240 ? null : i % 2 ? { status } : { response, status }
+            });
+            const allowed = await get(reader, gamePath + '/events/e1').then(event => {
+                expect(event).toEqual(events[0]);
+                return true;
+            }, error => {
+                expect(error.code).toBe('permission-denied');
+                expect(error.message).not.toMatch(/1000 expressions|Service call error/);
+                return false;
+            });
+            await check(list(reader, view('live'), 20), allowed, [['one', { kind: 'live' }]]);
+        }
+    }, 120000);
+
+    it('T2/T3/T7 checks mixed permission modes against events and the resolver', async () => {
+        const uid = 'regular';
+        const email = alias(uid);
+        const reader = client(uid, email, true);
+        const paths = [['team one', 'game one', 'Game Stats'], ['t1', 'g1', 'cfg'], ['team one', 'game one', null]];
+        const roles = ['scorekeeping', 'videography', 'streaming', 'confirmed', 'volunteer', 'parent',
+            'global', 'official', 'refemail', 'legacyOwner', 'admin', 'owner', 'public'];
+        for (const [teamId, gameId, configId] of paths) {
+            const base = 'teams/' + teamId;
+            const path = base + '/games/' + gameId;
+            const at = kind => view(kind).replace(gamePath, path);
+            const docs = {
+                [path + '/events/e1']: events[0],
+                [path + '/trackerView/current']: head,
+                [path + '/trackerPolicy/current']: configId ? { ...policy, configId } :
+                    { ...policy, configId, config: null, configRevision: null },
+                ...Object.fromEntries(kinds.map(kind => [at(kind) + '/one', { kind }]))
+            };
+            if (configId) docs[base + '/statTrackerConfigs/' + configId] = approvedConfig;
+            await seed(docs);
+            for (const typed of [false, true]) for (const ownerId of ['', 'owner']) for (const role of roles) {
+                const data = { ...approvedGame, statTrackerConfigId: configId };
+                delete data.isPrivate;
+                if (!typed) delete data.type;
+                if (role === 'official') data.officiatingAuthorizedUserIds = [uid];
+                if (role === 'refemail') data.officiatingAuthorizedEmails = [email];
+                const permissions = {
+                    scorekeeping: selected('other'), videography: selected('other'), streaming: selected('other')
+                };
+                if (role in permissions) permissions[role] = selected(uid);
+                permissions[['streaming', 'confirmed'].includes(role) ? 'scorekeeping' : 'streaming'] =
+                    { mode: 'all_confirmed' };
+                const changes = {
+                    [path]: data,
+                    [base]: {
+                        ...team, ownerId: role === 'owner' ? uid : ownerId, ownerEmailLower: alias('legacy'),
+                        isPublic: role === 'public', teamPermissions: permissions,
+                        ...(role === 'legacyOwner' ? { ownerId: '', ownerEmail: email, ownerEmailLower: email } : {}),
+                        ...(role === 'admin' ? { adminEmails: [' ' + email + ' '] } : {}),
+                        streamAccessMode: 'selected_volunteers',
+                        streamVolunteerEmails: [role === 'volunteer' ? email : alias('other')]
+                    },
+                    ['users/' + uid]: { isAdmin: role === 'global', parentTeamIds: [role === 'parent' ? teamId : 'elsewhere'] },
+                    [path + '/rsvps/' + uid]: { response: role === 'confirmed' ? 'going' : 'no' }
+                };
+                const fixtureDocs = { ...docs, ...changes };
+                const result = await resolveStandardStatPolicy({
+                    teamId, gameId, readDocument: key => snapshot(key, fixtureDocs[key])
+                });
+                expect(result.status).toBe(configId ? 'configured' : 'unconfigured');
+                await seed(changes);
+                await check(get(reader, path + '/events/e1'), true, events[0]);
+                await check(get(reader, path + '/trackerView/current'), true, head);
+                await Promise.all(kinds.flatMap(kind => [
+                    check(get(reader, at(kind) + '/one'), true, { kind }),
+                    check(list(reader, at(kind), kind === 'live' ? 20 : undefined), true, [['one', { kind }]])
+                ]));
+                for (const field of ['liveStatus', 'status']) for (const terminal of ['final', 'completed']) {
+                    await seed({ [path]: { ...data, [field]: terminal } });
+                    await check(list(reader, at('live')), true, [['one', { kind: 'live' }]]);
+                }
+            }
+        }
+    }, 180000);
+
 
     it('matches existing event access for combinations of parent and global grants', async () => {
         const db = client('member', alias('member'), true);
