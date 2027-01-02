@@ -21,6 +21,7 @@ export const expectedCases = Object.freeze([
   'Public season limited create, canonical sibling, Off refresh and removal',
   'Public season registered fresh game inventory and exact Classic stat dispatch',
   'Public season registered retries reclassify access and rebuild inventory before writes',
+  'Reservation creation evidence binds shipped SDK recovery without replay',
   'Public season large mixed payload commits once; transport oversize writes nothing'
 ]);
 

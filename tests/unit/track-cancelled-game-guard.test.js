@@ -22,13 +22,16 @@ describe('standard tracker cancelled game guard', () => {
 
     it('re-checks cancellation before Save & Complete writes completed status', () => {
         const source = readTrackPage();
-        const latestGameGuardIndex = source.indexOf('const latestGame = await getGame(teamId, gameId);');
+        const latestGameGuardIndex = source.indexOf('await op.check()');
         const finishWriteIndex = source.indexOf('await commitStandardTrackerFinishData({');
 
         expect(latestGameGuardIndex).toBeGreaterThan(-1);
         expect(finishWriteIndex).toBeGreaterThan(-1);
         expect(latestGameGuardIndex).toBeLessThan(finishWriteIndex);
-        expect(source).toContain('if (isCancelledGame(latestGame || game))');
+        expect(source).toContain('isCancelledGame,');
+        const guard = readFileSync(new URL('../../js/classic-player-stat-guard.js', import.meta.url), 'utf8');
+        expect(guard).toContain('if (isCancelledGame?.(game))');
+        expect(guard).toContain("error === cancelled) onCancelled?.()");
         expect(source).toContain('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
     });
 });
@@ -47,14 +50,17 @@ describe('beta basketball tracker cancelled game guard', () => {
     it('re-checks cancellation before Save & Complete writes completed status', () => {
         const source = readBetaBasketballTracker();
         const saveAndCompleteIndex = source.indexOf('async function saveAndComplete()');
-        const latestGameGuardIndex = source.indexOf('const latestGame = await getGame(teamId, gameId);', saveAndCompleteIndex);
+        const latestGameGuardIndex = source.indexOf('await op.check()', saveAndCompleteIndex);
         const finishWriteIndex = source.indexOf('await commitStandardTrackerFinishData({', saveAndCompleteIndex);
 
         expect(saveAndCompleteIndex).toBeGreaterThan(-1);
         expect(latestGameGuardIndex).toBeGreaterThan(saveAndCompleteIndex);
         expect(finishWriteIndex).toBeGreaterThan(saveAndCompleteIndex);
         expect(latestGameGuardIndex).toBeLessThan(finishWriteIndex);
-        expect(source).toContain('if (isCancelledGame(latestGame || game))');
+        expect(source).toContain('isCancelledGame,');
+        const guard = readFileSync(new URL('../../js/classic-player-stat-guard.js', import.meta.url), 'utf8');
+        expect(guard).toContain('if (isCancelledGame?.(game))');
+        expect(guard).toContain("error === cancelled) onCancelled?.()");
         expect(source).toContain('Cancelled games cannot be completed. Restore or reschedule the game before saving stats.');
     });
 });
