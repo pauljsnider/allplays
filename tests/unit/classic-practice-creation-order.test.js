@@ -6,7 +6,7 @@ const creation = html.slice(html.indexOf('        function getCreationContext()'
     html.indexOf('        async function markPracticeStatus('));
 const setup = new Function(`
     const state = { teamId: 'team', accessLevel: 'full' };
-    let defaults, linkedRosterSeed, creationContext, pageRevision = 0, finish, stored;
+    let defaults, creationContext, pageRevision = 0, finish, stored;
     let currentPracticePage = () => true;
     function createPracticeSession(_team, data) {
         stored = structuredClone(data);

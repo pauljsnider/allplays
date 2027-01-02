@@ -594,13 +594,13 @@
             getGameEvents, getAggregatedStatsForGames,
             getDrills, getPublishedDrills, getTeamDrills, getDrill, createDrill, updateDrill, deleteDrill, uploadDrillDiagram, deleteUploadedMediaObjects,
             getDrillFavorites, addDrillFavorite, removeDrillFavorite,
-            createPracticeSession, updatePracticeSession, fillClassicPracticeCreationContext, completeClassicPracticeWithRoster,
+            createPracticeSession, updatePracticeSession, fillClassicPracticeCreationContext, saveClassicPracticeWithRoster,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, getPracticeSession, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433258';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443433';
-        import { requireAuth } from './js/auth.js?v=4433262';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443408';
+        } from './js/db.js?v=4433259';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443434';
+        import { requireAuth } from './js/auth.js?v=4433263';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443409';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';
@@ -936,7 +936,7 @@
                     </div>`;
             }
         }
-        let defaults, attendanceId, confirmed, pageUser, creationContext, linkedRosterSeed;
+        let defaults, attendanceId, confirmed, pageUser, creationContext;
         let rosterRequest, rosterFailed = false, pageRevision = 0, alternateLastPractice, targetRetired = false;
         function currentPracticePage() {
             const params = parseHashParams();
@@ -3444,7 +3444,7 @@ ${text}
                 };
             }
             try {
-                if (state.sessionId) await updatePracticeSession(state.teamId, state.sessionId, data);
+                if (state.sessionId) await saveClassicPlan(state.sessionId, data);
                 else await createClassicSession(data);
                 showToast('Session saved');
             } catch (err) {
@@ -3508,12 +3508,17 @@ ${text}
             return aiContext;
         }
 
+        function creationGuard(target) {
+            const revision = pageRevision;
+            return () => revision === pageRevision && currentPracticePage() && state.accessLevel === 'full' &&
+                state.teamId === target.teamId && state.eventId === target.eventId &&
+                state.sessionId === target.id && creationContext === target;
+        }
+
         function flushCreationContext() {
             const target = creationContext;
             if (!target) return;
-            const revision = pageRevision;
-            const current = () => revision === pageRevision && currentPracticePage() && state.accessLevel === 'full' &&
-                state.teamId === target.teamId && state.sessionId === target.id && creationContext === target;
+            const current = creationGuard(target);
             if (!current()) return;
             if (state.lastPracticeSeed?.sessionId === target.id) applyLastPracticeSeed(alternateLastPractice);
             const available = getCreationContext();
@@ -3546,14 +3551,27 @@ ${text}
             if (!current()) throw new Error('Practice changed before saving finished');
             state.sessionId = id;
             if (created) {
-                if (eventId && creationData.attendance === null) linkedRosterSeed = { teamId, eventId, id };
-                creationContext = { id, teamId, missing: new Set(
+                creationContext = { id, teamId, eventId, needsRoster: !creationData.attendance, missing: new Set(
                     ['gameIntelligence', 'lastPractice'].filter(key => !Object.hasOwn(aiContext, key))
                 ) };
                 flushCreationContext();
             }
             if (!reuseExisting) hydrateAttendance();
             return id;
+        }
+
+        // Only saves that historically carried attendance can finish our own missing seed.
+        async function saveClassicPlan(id, data) {
+            const target = creationContext;
+            if (!defaults || !target?.needsRoster || target.id !== id ||
+                target.teamId !== state.teamId || target.eventId !== state.eventId) {
+                return updatePracticeSession(state.teamId, id, data);
+            }
+            const current = creationGuard(target);
+            await saveClassicPracticeWithRoster(target.teamId, target.eventId, id, data, defaults, current);
+            target.needsRoster = false;
+            // The next tap must compare against stored rows, not the pre-save null shape.
+            if (current() && ready && !saving && confirmed?.shape === 'null') await refreshAttendance();
         }
 
         async function markPracticeStatus(status) {
@@ -3564,16 +3582,7 @@ ${text}
                 const sessionId = await ensurePracticeSessionExists(status);
                 if (!sessionId || !currentPracticePage()) return;
                 const data = { status, blocks: state.canvasBlocks.map((b, i) => ({ ...b, order: i })) };
-                const seed = linkedRosterSeed;
-                if (status === 'completed' && defaults && seed?.id === sessionId &&
-                    seed.teamId === state.teamId && seed.eventId === state.eventId) {
-                    const revision = pageRevision;
-                    await completeClassicPracticeWithRoster(seed.teamId, seed.eventId, sessionId, data, defaults,
-                        () => currentPracticePage() && pageRevision === revision && state.sessionId === sessionId &&
-                            state.accessLevel === 'full');
-                } else {
-                    await updatePracticeSession(state.teamId, sessionId, data);
-                }
+                await saveClassicPlan(sessionId, data);
             } catch (err) {
                 if (currentPracticePage() && !attendanceTarget()) {
                     showAttendanceError('Attendance unavailable. To retry saving, leave and re-enter Practice.', false);

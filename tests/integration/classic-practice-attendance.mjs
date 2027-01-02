@@ -122,7 +122,7 @@ const bootstrap = `
             await window.upsertAckGate;
         }
     }
-    export function runTransaction(db, callback) {
+    export function runTransaction(db, callback, options) {
         return firestore.runTransaction(db, transaction => callback({
             get: async ref => {
                 const snapshot = await transaction.get(ref);
@@ -133,7 +133,7 @@ const bootstrap = `
                 return snapshot;
             },
             update: (...args) => transaction.update(...args)
-        }));
+        }), options);
     }
     export async function addDoc(collection, data) {
         if (collection.path.endsWith('/practiceSessions')) window.createCalls = (window.createCalls || 0) + 1;
@@ -742,7 +742,11 @@ try {
         if (newer) assert.deepEqual(contextFields.gameIntelligence, winningBranch);
         else assert.ok(contextFields.gameIntelligence.mapValue);
         await late.evaluate(() => window.releaserosterGate());
-        if (action !== 'practice') await late.click('#btn-mode-practice');
+        if (action !== 'practice') {
+            await expect.poll(() => late.evaluate(() => window.fixture.state.attendance?.checkedInCount)).toBe(1);
+            await late.click('#btn-mode-practice');
+            await expect.poll(async () => (await read(target)).attendancePlayers).toEqual(int(1));
+        }
         await expect(button(late, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false');
         await button(late, 'new', 'Absent').click();
         await expect.poll(async () => (await read(target)).attendance.mapValue?.fields.players.arrayValue.values[0].mapValue.fields.status)
@@ -1023,9 +1027,9 @@ try {
             }
         }
     }
-    for (const scenario of ['automatic', 'explicit', 'saved-mark', 'retire-success', 'retire-rejection']) {
+    for (const scenario of ['automatic', 'explicit', 'saved-mark', 'retire-success', 'retire-rejection', 'standalone', 'standalone-draft']) {
         const startFirst = scenario !== 'automatic';
-        // A delayed roster must still be persisted by automatic linked creation without a mark.
+        const standalone = scenario.startsWith('standalone');
         const slow = await context.newPage();
         await slow.addInitScript(() => {
             window.rosterReads = 0;
@@ -1033,10 +1037,12 @@ try {
             window.rosterGate = new Promise(resolve => { window.releaseRoster = resolve; });
         });
         const event = 'slow-new-' + scenario;
-        await slow.goto(url.replace('eventId=event', 'eventId=' + event));
+        await slow.goto(standalone ? url.split('&eventId')[0] : url.replace('eventId=event', 'eventId=' + event));
         await expect.poll(() => slow.evaluate(() => window.rosterReads)).toBe(1);
-        await expect.poll(() => slow.evaluate(() => !!window.initialLookup)).toBe(true);
-        await slow.evaluate(async () => { await window.initialLookup; });
+        if (!standalone) {
+            await expect.poll(() => slow.evaluate(() => !!window.initialLookup)).toBe(true);
+            await slow.evaluate(async () => { await window.initialLookup; });
+        }
         if (startFirst) {
             await slow.click('#btn-mode-practice');
             const id = await expectSessionId(slow);
@@ -1052,6 +1058,16 @@ try {
         if (!startFirst) await slow.click('#btn-mode-practice');
         await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
         await expect(slow.locator('#attendance-count')).toHaveText('1 / 1 checked in');
+        if (scenario === 'standalone-draft') {
+            await slow.evaluate(async () => {
+                window.setMode('planning');
+                window.fixture.state.canvasBlocks = [{ drillTitle: 'Late roster', duration: 5 }];
+                await window.saveSession();
+            });
+            assert.deepEqual((await read(target)).attendancePlayers, int(1));
+            await slow.click('#btn-mode-practice');
+            await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
+        }
         let marked;
         if (scenario === 'saved-mark') {
             await button(slow, 'new', 'Absent').click();
@@ -1091,12 +1107,24 @@ try {
             await slow.close();
             continue;
         }
-        assert.deepEqual(saved.attendancePlayers, int(1), 'Completed linked practice must keep the all-Present seed (startFirst=' + startFirst + ')');
+        assert.deepEqual(saved.attendancePlayers, int(1), 'Completed practice must keep the all-Present seed: ' + scenario);
         const attendance = saved.attendance.mapValue.fields;
         assert.deepEqual(attendance.players.arrayValue.values.map(r => r.mapValue.fields.status), [str('present')]);
         assert.deepEqual(attendance.rosterSize, int(1));
         assert.deepEqual(attendance.editedAt, { nullValue: null });
         assert.equal(commits, before);
+        if (standalone) {
+            await expect(slow.locator('#btn-mode-practice')).toBeVisible();
+            await slow.click('#btn-mode-practice');
+            await expect(button(slow, 'new', 'Absent')).toHaveAttribute('aria-disabled', 'false');
+            await button(slow, 'new', 'Absent').click();
+            await expect(button(slow, 'new', 'Absent')).toHaveClass(/active-absent/);
+            assert.deepEqual((await read(target)).attendancePlayers, int(0));
+            assert.equal(commits, before + 1);
+            await slow.close();
+            console.log('Late roster, no-tap save and first subsequent mark:', scenario);
+            continue;
+        }
         const { session, roster } = await slow.evaluate(async ({ dbUrl, teamId, id }) => {
             const { getPracticeSession, getPlayers } = await import(dbUrl);
             return { session: await getPracticeSession(teamId, id), roster: await getPlayers(teamId) };

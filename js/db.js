@@ -854,7 +854,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443433'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443434'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -10108,21 +10108,20 @@ export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, 
     return sessionId;
 }
 
-// A linked practice started before the roster arrived can finish with its original
-// all-Present default. Only the creator calls this, and a saved mark always wins.
-export async function completeClassicPracticeWithRoster(teamId, eventId, sessionId, data, roster, current) {
+// Only the creator can finish an uninitialized roster. Never replay plan edits on contention.
+export async function saveClassicPracticeWithRoster(teamId, eventId, sessionId, data, roster, current) {
     const target = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
     await runTransaction(db, async transaction => {
-        if (!current()) throw new Error('Practice changed before completion');
+        if (!current()) throw new Error('Practice changed before saving');
         const snapshot = await transaction.get(target);
         if (!current() || !snapshot.exists() || snapshot.get('eventId') !== eventId) {
-            throw new Error('Practice changed before completion');
+            throw new Error('Practice changed before saving');
         }
         const seed = snapshot.get('attendance') === null && snapshot.get('attendancePlayers') === 0
             ? { attendance: roster, attendancePlayers: roster.checkedInCount }
             : {};
         transaction.update(target, { ...data, ...seed, updatedAt: Timestamp.now() });
-    });
+    }, { maxAttempts: 1 });
 }
 
 // Only the caller that created this exact Classic document hands late context here.
