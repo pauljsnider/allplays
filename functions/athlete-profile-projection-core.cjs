@@ -3,7 +3,7 @@
 const crypto = require('node:crypto');
 const { isDeepStrictEqual: equal } = require('node:util');
 const {
-  ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION, baseline, enabledUid, exact, noStore, readData, saved,
+  ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION, baseline, emptyReservation, enabledUid, exact, noStore, readData, saved,
   segment, validCareerSummary, verifySeasons, versions
 } = require('./athlete-profile-seasons.cjs');
 const { principalHasDeletionMarker } = require('./account-deletion-core.cjs');
@@ -567,12 +567,8 @@ function createAthleteProfileSaveHandler({
         }
 
         const hasSavedProjection = saved(existing);
-        const reservationFields = ['parentUserId', 'mediaUploadReservation', 'privacy', 'createdAt', 'updatedAt'];
         const savedPrivacy = hasOwn(existing, 'privacy') ? existing.privacy : 'private';
-        const reservation = !hasSavedProjection && existing?.mediaUploadReservation === true && savedPrivacy === 'private'
-          && Object.keys(existing).every(key => reservationFields.includes(key))
-          && ['createdAt', 'updatedAt'].every(key => !hasOwn(existing, key)
-            || existing[key] instanceof require('firebase-admin/firestore').Timestamp);
+        const reservation = emptyReservation(existing);
         if (ordinary) {
           if (hasSavedProjection ? !equal(input.baseline, baseline(profileSnap, existing))
             : input.baseline !== null || (existing && !reservation)) {

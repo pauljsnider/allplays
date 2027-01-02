@@ -1,4 +1,5 @@
 import { overlaySnapshotEvidence, emitOverlayEvidence, equalOverlayData } from './live-game-overlay-evidence.js?v=1';
+import { rememberDraftNumbers, draftNumberPatch } from './drills-session.js?v=2';
 import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { publicReportTerminalStatus } from './final-game-lock.js?v=1';
@@ -854,7 +855,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443430'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443431'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -10112,7 +10113,7 @@ export async function getPracticeSession(teamId, sessionId) {
 /**
  * Get a practice session linked to a specific schedule event
  */
-export async function getPracticeSessionByEvent(teamId, eventId) {
+export async function getPracticeSessionByEvent(teamId, eventId, { useDocumentId = false } = {}) {
     if (!teamId || !eventId) return null;
     const q = query(
         collection(db, `teams/${teamId}/practiceSessions`),
@@ -10122,7 +10123,9 @@ export async function getPracticeSessionByEvent(teamId, eventId) {
     const snapshot = await getDocs(q);
     if (snapshot.empty) return null;
     const d = snapshot.docs[0];
-    return { id: d.id, ...d.data() };
+    const data = d.data();
+    if (useDocumentId && Array.isArray(data.blocks)) rememberDraftNumbers(data.blocks, d);
+    return useDocumentId ? { ...data, id: d.id } : { id: d.id, ...data };
 }
 
 /**
@@ -10158,7 +10161,13 @@ export async function createPracticeSession(teamId, data) {
  */
 export async function updatePracticeSession(teamId, sessionId, data) {
     data.updatedAt = Timestamp.now();
-    await updateDoc(doc(db, `teams/${teamId}/practiceSessions`, sessionId), data);
+    const ref = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+    const restore = draftNumberPatch(data.blocks);
+    if (!restore) return updateDoc(ref, data);
+    const batch = writeBatch(db);
+    batch.update(ref, data);
+    restore(batch);
+    await batch.commit();
 }
 
 /**

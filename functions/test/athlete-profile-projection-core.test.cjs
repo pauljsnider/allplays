@@ -1153,3 +1153,83 @@ test('ordinary saves validate career evidence for retained limited seasons', asy
     });
   }
 });
+
+test('reservation options expose only exact owner creation evidence, independently of season access', async () => {
+  const profileId = 'profile-🏀', request = { profileId, reservation: true };
+  const empty = { parentUserId: 'owner', mediaUploadReservation: true };
+  const time = new Timestamp(9, 123);
+  let data = empty, reads = 0, override = {}, account = {}, afterRead = {};
+  const headers = new Map();
+  const createTime = { seconds: 10, nanoseconds: 0 };
+  const updateTime = { seconds: 10, nanoseconds: 999999999 };
+  const options = createAthleteSeasonOptionsHandler({
+    HttpsError, loadPublicManifest: assert.fail,
+    auth: { async getUser(uid) {
+      if (account.code) throw account;
+      return { uid, ...account };
+    } },
+    firestore: {
+      doc: path => path,
+      runTransaction(run, config) {
+        assert.deepEqual(config, { readOnly: true });
+        return run({ get(path) {
+          assert.equal(path, 'athleteProfiles/' + profileId);
+          reads++;
+          account = afterRead;
+          if (override.error) throw new Error();
+          return { id: profileId, exists: !!data, data: () => data, createTime, updateTime, ...override };
+        } });
+      }
+    }
+  });
+  const read = (input = request, uid = 'owner') => options(input, {
+    auth: uid && { uid, token: { admin: true } }, rawRequest: { res: { setHeader: headers.set.bind(headers) } }
+  });
+  for (const input of [null, [], { reservation: true }, ...[false, 1, 'true', null].map(reservation =>
+    ({ profileId, reservation })), ...['', '/', '.', '..', '__id__', 1, '🏀'.repeat(376)].map(profileId =>
+    ({ ...request, profileId })), { ...request, editor: true }, { ...request, manifestFor: {} }, { ...request, extra: 1 }]) {
+    await assert.rejects(read(input), { code: 'invalid-argument' });
+  }
+  assert.equal(reads, 0);
+  for (const audit of [{}, { updatedAt: time }, { createdAt: time }, { updatedAt: time, createdAt: time }]) {
+    for (const privacy of [{}, { privacy: 'private' }]) {
+      data = { ...empty, ...audit, ...privacy };
+      for (const emailVerified of [true, false]) {
+        account = { emailVerified };
+        const before = reads;
+        assert.deepEqual(await read(), { profileId, createTime });
+        assert.equal(reads, before + 1);
+        assert.equal(headers.get('Cache-Control'), 'private, no-store, max-age=0');
+      }
+    }
+  }
+  for (const nanoseconds of [1, 999999999]) {
+    override = { createTime: { seconds: 10, nanoseconds } };
+    assert.deepEqual(await read(), { profileId, createTime: override.createTime });
+  }
+  for (override of [{ error: true }, { exists: undefined }, { data: () => null }, { id: undefined }, { id: 'other' },
+    { createTime: null }, { updateTime: null }, { createTime: updateTime, updateTime: createTime },
+    ...[1.5, 2 ** 53].map(seconds => ({ createTime: { seconds, nanoseconds: 0 } })),
+    ...[-1, 0.5, 1e9].map(nanoseconds => ({ createTime: { seconds: 10, nanoseconds } }))]) {
+    await assert.rejects(read(), { code: 'unavailable' });
+  }
+  const denial = { code: 'permission-denied', message: 'No owned media reservation at this ID.', details: undefined };
+  for (const uid of ['coach', 'assistant', 'parent', 'second-parent', 'player', 'helper', 'other-coach',
+    'newcomer', 'admin', 'volunteer', 'scorekeeper']) await assert.rejects(read(request, uid), denial);
+  for (data of [null, { parentUserId: 'owner' }, ...[{ mediaUploadReservation: false }, { privacy: null },
+    { privacy: 'public' }, { createdAt: {} }, { updatedAt: 0 }, { mediaHold: false }, { extra: null },
+    { athlete: {} }, { seasons: [] }, { profileProjectionSchemaVersion: 1 }].map(fields => ({ ...empty, ...fields }))]) {
+    await assert.rejects(read(), denial);
+  }
+  data = empty;
+  override = {};
+  await assert.rejects(read(request, null), { code: 'unauthenticated' });
+  for (const [state, code] of [[{ disabled: true }, 'permission-denied'],
+    [{ code: 'auth/user-not-found' }, 'unauthenticated'], [{ code: 'offline' }, 'unavailable']]) {
+    account = state;
+    await assert.rejects(read(), { code });
+    account = {};
+    afterRead = state;
+    await assert.rejects(read(), { code });
+  }
+});

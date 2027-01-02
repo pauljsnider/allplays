@@ -56,6 +56,15 @@ function readData(snapshot) {
 const saved = profile => !!profile && (Object.hasOwn(profile, 'athlete') ||
   Array.isArray(profile.seasons) || profile.profileProjectionSchemaVersion === ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION);
 
+function emptyReservation(profile) {
+  const fields = ['parentUserId', 'mediaUploadReservation', 'privacy', 'createdAt', 'updatedAt'];
+  return !saved(profile) && profile?.mediaUploadReservation === true &&
+    (!Object.hasOwn(profile, 'privacy') || profile.privacy === 'private') &&
+    Object.keys(profile).every(key => fields.includes(key)) &&
+    ['createdAt', 'updatedAt'].every(key => !Object.hasOwn(profile, key) ||
+      profile[key] instanceof require('firebase-admin/firestore').Timestamp);
+}
+
 function rowPair(row) {
   if (!map(row)) return null;
   if (pair(row)) {
@@ -181,7 +190,8 @@ function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError, loadPu
       Object.keys(data).every(field => ['editor', 'profileId', 'manifestFor'].includes(field)) &&
       optional(data, 'profileId', segment) &&
       optional(data, 'manifestFor', value => exact(value, 'teamId', 'playerId') && pair(value));
-    if (!editor && !exact(data) && !(exact(data, 'profileId') && segment(data.profileId))) {
+    const reservation = exact(data, 'profileId', 'reservation') && data.reservation === true && segment(data.profileId);
+    if (!reservation && !editor && !exact(data) && !(exact(data, 'profileId') && segment(data.profileId))) {
       throw new HttpsError('invalid-argument', 'Invalid athlete profile options request.');
     }
     try {
@@ -190,6 +200,13 @@ function createAthleteSeasonOptionsHandler({ firestore, auth, HttpsError, loadPu
         if (data.profileId) {
           const snap = await transaction.get(firestore.doc('athleteProfiles/' + data.profileId));
           const profile = readData(snap);
+          if (reservation) {
+            if (profile?.parentUserId !== uid || !emptyReservation(profile)) {
+              throw new HttpsError('permission-denied', 'No owned media reservation at this ID.');
+            }
+            if (snap.id !== data.profileId) throw new Error('Incomplete reservation read');
+            return { profileId: snap.id, createTime: versions(snap).createTime };
+          }
           if (!saved(profile) || profile.parentUserId !== uid) {
             throw new HttpsError('permission-denied', 'You do not own a saved athlete profile at this ID.');
           }
@@ -343,4 +360,4 @@ async function verifySeasons({ transaction, firestore, uid, token, existing, pro
 }
 
 module.exports = { ATHLETE_PROFILE_PROJECTION_SCHEMA_VERSION, baseline, createAthleteSeasonOptionsHandler, enabledUid, exact, noStore, readData,
-  saved, segment, validCareerSummary, verifySeasons, versions };
+  emptyReservation, saved, segment, validCareerSummary, verifySeasons, versions };

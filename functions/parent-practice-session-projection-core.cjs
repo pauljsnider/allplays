@@ -126,4 +126,104 @@ function projectParentPracticeSession(snapshot) {
   };
 }
 
-module.exports = { decodePracticeDate, projectParentPracticeSession };
+// Allow legacy date syntax, not arbitrary text that V8 happens to parse.
+// Keep the original spelling for the browser. Canonicalize only the private
+// span calculation to UTC; do not interpret zone-less text for the client.
+const isoDay = String.raw`\d{4}-\d{2}-\d{2}`;
+const clock = String.raw`\d{1,2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?`;
+const zone = String.raw`(?:Z|(?:GMT|UTC)?[+-]\d{2}:?\d{2}|GMT|UTC|[ECMP][SD]T)`;
+const weekday = '(?:Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?)';
+const month = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+const namedDay = String.raw`(?:${month} \d{1,2},? \d{4}|\d{1,2} ${month} \d{4})`;
+const isoText = new RegExp(String.raw`^${isoDay}(?:[T ]${clock}(?<zone>Z|[+-]\d{2}:?\d{2})?)?$`, 'i');
+const legacyText = new RegExp(String.raw`^(?:(?:${weekday},? )?${namedDay}|\d{1,4}/\d{1,2}/\d{1,4})(?: ${clock}(?: ?[AP]M)?(?: ?(?<zone>${zone}))?)?$`, 'i');
+
+function classicTextMillis(value) {
+  if (value.length > 96 || /[^\x20-\x7e]/.test(value)) return NaN;
+  const text = value.trim();
+  const iso = isoText.exec(text);
+  const match = iso ?? legacyText.exec(text);
+  if (!match) return NaN;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed) || match.groups.zone || (iso && text.length === 10)) return parsed;
+  if (iso && text[10].toUpperCase() === 'T') return Date.parse(text + 'Z');
+  return Date.parse(text + ' UTC');
+}
+
+function classicNumericMillis(value) {
+  return Number.isFinite(value) && value !== 0 ? new Date(value).getTime() : NaN;
+}
+
+function encodeClassicDate(value) {
+  if (value instanceof Timestamp) {
+    const { seconds, nanoseconds } = value;
+    return { kind: 'timestamp', seconds, nanoseconds };
+  }
+  if (typeof value === 'string' && Number.isFinite(classicTextMillis(value))) return { kind: 'text', value };
+  if (Number.isFinite(classicNumericMillis(value))) {
+    return { kind: 'millis', value };
+  }
+  return null;
+}
+
+function classicSpanNanos(value) {
+  if (value instanceof Timestamp) return BigInt(value.seconds) * 1000000000n + BigInt(value.nanoseconds);
+  const millis = typeof value === 'string' ? classicTextMillis(value) : classicNumericMillis(value);
+  return Number.isFinite(millis) ? BigInt(millis) * 1000000n : null;
+}
+
+function projectClassicHomePacket(data) {
+  if (own(data, 'homePacketGenerated') !== true) return null;
+  const content = own(data, 'homePacketContent');
+  if (!isPlainMap(content)) return null;
+  const rawBlocks = own(content, 'blocks');
+  if (!Array.isArray(rawBlocks) || rawBlocks.length === 0) return null;
+  const blocks = [];
+  let durationSum = 0;
+  for (const raw of rawBlocks) {
+    const block = {};
+    if (isPlainMap(raw)) {
+      for (const key of ['type', 'drillTitle', 'title', 'description']) {
+        const value = own(raw, key);
+        if (typeof value === 'string') block[key] = value;
+      }
+      const duration = own(raw, 'duration');
+      if (typeof duration === 'string' || typeof duration === 'number') {
+        block.duration = Number.parseInt(duration, 10) || 0;
+        durationSum += block.duration;
+        if (!Number.isSafeInteger(block.duration) || !Number.isSafeInteger(durationSum)) return null;
+      }
+    }
+    blocks.push(block);
+  }
+  const total = own(content, 'totalMinutes');
+  const totalMinutes = typeof total === 'string' && total.length && !/[^0-9]/.test(total)
+    ? total : (Number.isSafeInteger(total) && total !== 0 ? total : durationSum);
+  return { blocks, totalMinutes };
+}
+
+function projectClassicPracticeSession(snapshot) {
+  const raw = snapshot.data();
+  const data = isPlainMap(raw) ? raw : {};
+  const text = (key, fallback) => {
+    const value = own(data, key);
+    return typeof value === 'string' && value ? value : fallback;
+  };
+  const eventId = own(data, 'eventId');
+  const homePacketContent = projectClassicHomePacket(data);
+  return {
+    id: snapshot.id,
+    teamId: snapshot.ref.parent.parent.id,
+    eventId: typeof eventId === 'string' ? eventId : null,
+    title: text('title', 'Practice'),
+    date: encodeClassicDate(own(data, 'date')),
+    endDate: encodeClassicDate(own(data, 'endDate') ?? own(data, 'end')),
+    location: text('location', ''),
+    status: own(data, 'status') === 'cancelled' ? 'cancelled' : 'draft',
+    homePacketGenerated: homePacketContent !== null,
+    homePacketContent,
+    attendance: projectAttendance(own(data, 'attendance'))
+  };
+}
+
+module.exports = { decodePracticeDate, projectParentPracticeSession, projectClassicPracticeSession, classicSpanNanos };
