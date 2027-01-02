@@ -18,7 +18,9 @@ export function standalonePublication(anchor: ParentScheduleEvent, events: Paren
 // with no completion I/O or mark binding. Preparation and confirmation stay strict.
 export async function readPublishedPractice(event: ParentScheduleEvent, rows: ParentScheduleEvent[], session: PacketSession, scope: 'selected' | 'family' = 'selected') {
   try {
-    return await loadScopedParentPracticePacket(event, rows, session.uid, scope);
+    return scope === 'family'
+      ? await loadScopedParentPracticePacket(event, rows, session.uid, scope)
+      : await loadScopedParentPracticePacket(event, rows, session.uid);
   } catch (error) {
     assertPacketSession(session);
     if (!rows.length) throw error;
