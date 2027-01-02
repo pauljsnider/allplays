@@ -584,6 +584,36 @@ function transactionStore({ pauseRead, pauseCommit, gap } = {}) {
     }) };
 }
 
+it('preserves current and legacy jersey numbers when Standard Finish saves the roster', async () => {
+    const store = transactionStore();
+    const cases = [
+        [{ num: '23' }, '23'],
+        [{ number: null, num: '23' }, '23'],
+        [{ number: '7' }, '7'],
+        [{ number: '7', num: '23' }, '7'],
+        [{ number: 0, num: '23' }, 0],
+        [{ number: '', num: '23' }, ''],
+        [{ num: 0 }, 0],
+        [{ num: null }, ''],
+        [{}, '']
+    ];
+    const players = cases.map(([fields], index) => ({
+        id: `p${index + 1}`, name: `Synthetic player ${index + 1}`, ...fields
+    }));
+    const h = boot({ getPlayers: async () => players, runTransaction: store.run });
+    await flush();
+    h.$('finish-btn').click();
+    await flush();
+    h.submit();
+    await flush();
+
+    expect(h.stubs.alert).not.toHaveBeenCalled();
+    expect(store.records.get('teams/t/games/a').status).toBe('completed');
+    expect(players.map(({ id }) =>
+        store.records.get(`teams/t/games/a/aggregatedStats/${id}`)?.playerNumber
+    )).toEqual(cases.map(([, jersey]) => jersey));
+});
+
 describe.each(['Finish', 'Reset'])('real %s helper transaction ownership', action => {
     it.each(['read', 'SDK commit', 'between chunks'])('guards a retired callback at the %s boundary and rejects retries', async boundary => {
         const hold = deferred();

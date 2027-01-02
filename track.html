@@ -1530,7 +1530,7 @@ Write the match report now:`;
             const draft = structuredClone(gameState);
             const clock = getGameTime();
             const config = currentConfig;
-            const roster = players.map(({ id, name, number }) => ({ id, name, number }));
+            const roster = players.map(({ id, name, number, num }) => ({ id, name, number, num }));
             const epoch = getLiveStatsEpoch(game);
             const finalHome = parseInt(document.getElementById('finalHomeScore').value);
             const finalAway = parseInt(document.getElementById('finalAwayScore').value);
