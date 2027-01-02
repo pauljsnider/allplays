@@ -4315,12 +4315,15 @@ service cloud.firestore {
 
         function canListLiveEvents(teamId, gameId) {
           let gameData = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;
-          return liveListAllowed(gameData);
+          return liveListAllowed(gameStatuses(gameData));
         }
 
-        function liveListAllowed(gameData) {
-          return gameData.get('status', '') in ['completed', 'final'] ||
-                 gameData.get('liveStatus', '') in ['completed', 'final'] ||
+        function gameStatuses(gameData) {
+          return [gameData.get('status', ''), gameData.get('liveStatus', '')];
+        }
+
+        function liveListAllowed(statuses) {
+          return statuses.hasAny(['completed', 'final']) ||
                  (request.query.limit != null &&
                   request.query.limit > 0 &&
                   request.query.limit <= 20);
@@ -4401,19 +4404,19 @@ service cloud.firestore {
 
         // standardPhysicalGame already requires game type (or legacy absence).
         // Check the public/share flags once and apply the common vetoes once.
-        function standardPublic(t, g) {
+        function standardPublic(t, g, statuses) {
           let visibility = g.get('visibility', '');
-          return (isPublicGameReadTeam(t) || visibility == 'public' ||
+          return !('deleted' in statuses) && visibility != 'private' &&
+                 !(true in [g.get('isPrivate', false), g.get('private', false)]) &&
+                 (isPublicGameReadTeam(t) || visibility == 'public' ||
                   true in [g.get('isPublic', false), g.get('public', false), g.get('shareable', false),
-                           g.get('isShareable', false), g.get('publicCalendar', false)]) &&
-                 visibility != 'private' && !(true in [g.get('isPrivate', false), g.get('private', false)]) &&
-                 !('deleted' in [g.get('status', ''), g.get('liveStatus', '')]);
+                           g.get('isShareable', false), g.get('publicCalendar', false)]);
         }
 
-        function standardAudience(g) {
+        function standardAudience(g, statuses) {
           let team = get(/databases/$(database)/documents/teams/$(teamId));
           return team == null ? canReadGameSubcollectionDocument(teamId, gameId) :
-                 standardPublic(team.data, g) ? true :
+                 standardPublic(team.data, g, statuses) ? true :
                  !isSignedIn() ? false :
                  standardSignedAudience(team.data, g, request.auth.uid, request.auth.token);
         }
@@ -4480,14 +4483,15 @@ service cloud.firestore {
           // Access required document fields directly: missing evidence denies the read.
           let invalid = standardInvalidSegment();
           let release = get(/databases/$(database)/documents/trackerReleases/standard);
-          let game = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId));
+          let game = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;
+          let statuses = gameStatuses(game);
           let policy = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/trackerPolicy/current);
           return h.size() == 2 && h.ready == true &&
                  standardToken(h.generation) && (id == null || id == h.generation) &&
                  release.data.enabled == true &&
-                 (!liveList || liveListAllowed(game.data)) &&
-                 standardAudience(game.data) && standardPhysicalGame(game.data, invalid) &&
-                 standardPolicy(game.data, policy.data, h.generation, invalid);
+                 (!liveList || liveListAllowed(statuses)) &&
+                 standardAudience(game, statuses) && standardPhysicalGame(game, invalid) &&
+                 standardPolicy(game, policy.data, h.generation, invalid);
         }
 
         function standardChild(id, kind, listing) {

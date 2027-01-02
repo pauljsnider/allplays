@@ -83,12 +83,13 @@ describe('firestore rules — live game read visibility helpers', () => {
 
     it('requires positive active-game live event list limits at or below 20', () => {
         const loader = extractMatchBlock(rulesSource, 'function canListLiveEvents(teamId, gameId)');
-        const bounds = extractMatchBlock(rulesSource, 'function liveListAllowed(gameData)');
-        expect(loader).toContain('return liveListAllowed(gameData);');
+        const statuses = extractMatchBlock(rulesSource, 'function gameStatuses(gameData)');
+        const bounds = extractMatchBlock(rulesSource, 'function liveListAllowed(statuses)');
+        expect(loader).toContain('return liveListAllowed(gameStatuses(gameData));');
         expect(liveEventsBlock).toMatch(/allow list:[^;]*&&\s*canListLiveEvents\(teamId, gameId\);/);
         expect(loader).toContain('let gameData = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;');
-        expect(bounds).toContain("gameData.get('status', '') in ['completed', 'final']");
-        expect(bounds).toContain("gameData.get('liveStatus', '') in ['completed', 'final']");
+        expect(statuses).toContain("return [gameData.get('status', ''), gameData.get('liveStatus', '')];");
+        expect(bounds).toContain("return statuses.hasAny(['completed', 'final']) ||");
         expect(bounds).toContain('request.query.limit != null');
         expect(bounds).toContain('request.query.limit > 0');
         expect(bounds).toContain('request.query.limit <= 20');

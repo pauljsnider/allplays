@@ -1139,6 +1139,69 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(matrices)('%s %s appr
         await seed(changes);
     }
 
+    it('T2/T3/T7 crosses ownership, visibility and scoped roles on configured games', async () => {
+        const reader = client('rdr', alias('Rdr'), true);
+        const owners = [{}, { ownerEmailLower: alias('rdr') }, { ownerEmailLower: alias('legacy') }, { ownerId: 'owner' }];
+        const inactive = { isPublic: true, active: false };
+        const states = [
+            [inactive, { publicCalendar: true, liveStatus: 'deleted' }],
+            [{}, { publicCalendar: true, liveStatus: 'deleted' }],
+            [inactive, { publicCalendar: true, private: true }],
+            [inactive, {}],
+            [{}, { publicCalendar: true, isPrivate: true }],
+            [{}, { publicCalendar: true, status: 'deleted' }],
+            [inactive, { shareable: true, status: 'deleted' }]
+        ];
+        const volunteer = [other, other, other, 'selected_volunteers'];
+        const roles = [...confirmedRoles, [other, other, self, 'selected_volunteers'], volunteer];
+        const live = [['one', { kind: 'live' }]];
+        for (const typed of [false, true]) for (const [flags, markers] of states) {
+            const data = { ...approvedGame };
+            delete data.isPrivate;
+            if (!typed) delete data.type;
+            Object.assign(data, markers);
+            for (const owner of owners) for (const role of roles) {
+                await seedAudience(data, { ...flags, ...owner }, role, { status: 'attending' }, role === volunteer);
+                await check(get(reader, gamePath + '/events/e1'), true, events[0]);
+                if (flags === inactive && [markers.status, markers.liveStatus].includes('deleted') &&
+                    !owner.ownerId && (!owner.ownerEmailLower || owner.ownerEmailLower === alias('rdr'))) {
+                    await verify(reader, true);
+                    for (const field of ['status', 'liveStatus']) for (const terminal of ['final', 'completed']) {
+                        await seed({ [gamePath]: { ...data, [field]: terminal } });
+                        await check(list(reader, view('live')), true, live);
+                    }
+                } else {
+                    await check(list(reader, view('live'), 20), true, live);
+                }
+            }
+        }
+    }, 220000);
+
+    it('T2/T3/T7 preserves confirmed reads across a manager status edit', async () => {
+        const reader = client('rdr', alias('Rdr'), true);
+        const manager = client('mgr', alias('manager'), true);
+        const data = { ...approvedGame };
+        delete data.type;
+        delete data.isPrivate;
+        await seedAudience(data, { isPublic: true, active: false, ownerEmailLower: alias('rdr') },
+            confirmedRoles[0], { response: 'going' });
+        const live = [['one', { kind: 'live' }]];
+        await seed({ [gamePath + '/liveEvents/one']: live[0][1] });
+        await check(list(reader, view('live'), 20), true, live);
+        const patch = { publicCalendar: true, liveStatus: 'deleted' };
+        await updateDoc(doc(manager, gamePath), patch);
+        const saved = await get(manager, gamePath);
+        expect(saved).toMatchObject(patch);
+        const result = await resolveStandardStatPolicy({
+            teamId: 't1', gameId: 'g1', readDocument: key => snapshot(key, key === gamePath ? saved : fixture[key])
+        });
+        expect(result.status).toBe('configured');
+        await check(get(reader, gamePath + '/events/e1'), true, events[0]);
+        await check(list(reader, gamePath + '/liveEvents', 20), true, live);
+        await check(get(reader, headPath), true, head);
+        await check(list(reader, view('live'), 20), true, live);
+    }, 60000);
+
     it('T2/T3/T7 crosses visibility and mixed roles on every published read', async () => {
         const reader = client('rdr', alias('Rdr'), true);
         const volunteer = [other, other, other, 'selected_volunteers'];
