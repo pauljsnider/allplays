@@ -14,7 +14,25 @@ function requireEvidence(ok, message = unavailable) {
 }
 const safe = key => typeof key === 'string' && !!key.trim() && !['constructor', '__proto__', 'prototype'].includes(key);
 const record = data => data && Object.getPrototypeOf(data) === Object.prototype;
-const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Keep immutable SDK values intact (timestamps, references, bytes); copy only containers.
+function capture(value) {
+    if (Array.isArray(value)) return value.map(capture);
+    if (record(value)) return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, capture(v)]));
+    return value;
+}
+function equal(a, b) {
+    if (Object.is(a, b)) return true;
+    if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every((v, i) => equal(v, b[i]));
+    if (record(a)) return record(b) && Object.keys(a).length === Object.keys(b).length &&
+        Object.keys(a).every(k => Object.hasOwn(b, k) && equal(a[k], b[k]));
+    if (a?.firestore && a.path) return a.firestore === b?.firestore && a.path === b.path;
+    return !!a?.isEqual?.(b);
+}
+const finishFields = ['status', 'liveStatus', 'homeScore', 'awayScore', 'summary', 'opponentStats', 'opponent', 'completedBy', 'completedAt'];
+function checkGame(game, target) {
+    requireEvidence(finishFields.every(key => Object.hasOwn(game, key) === Object.hasOwn(target, key)
+        && equal(game[key], target[key])), review);
+}
 function complete(snapshot) {
     requireEvidence(snapshot.metadata?.fromCache === false && snapshot.metadata.hasPendingWrites === false
         && !snapshot.partial && !snapshot.isPartial && snapshot.full !== false);
@@ -37,7 +55,7 @@ export function pendingClassicWrites(teamId, gameId) {
 }
 
 export function createClassicGuard({ teamId, gameId, uid, active, status, beta = false,
-    db, doc, collection, getDocFromServer, getDocsFromServer, getCountFromServer, runTransaction, resetStandardTrackerData }) {
+    isCancelledGame, onCancelled, db, doc, collection, getDocFromServer, getDocsFromServer, getCountFromServer, runTransaction, resetStandardTrackerData }) {
     const gamePath = `teams/${teamId}/games/${gameId}`;
     const lane = laneFor(gamePath);
     const session = String(++sequence);
@@ -76,7 +94,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         const snap = await read(() => tx ? tx.get(ref) : getDocFromServer(ref));
         const id = path.split('/').at(-1);
         requireEvidence(snap.ref.path === path && snap.id === id);
-        if (!tx) complete(snap);
+        if (!tx || snap.metadata) complete(snap);
         const exists = snap.exists();
         const data = snap.data();
         if (exists) requireEvidence(exists === true && !data.partial && !data.isPartial && data.full !== false);
@@ -92,15 +110,21 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         requireEvidence(orientation(game) === orientation(target) && fields.every(key => equal(game[key], target[key])) &&
             Object.keys(patch).every(key => equal(game[key], patch[key])), incompatible);
     }
-    async function verify(target = expected, patch = {}, tx) {
+    async function verify(target = expected, patch = {}, tx, finishCheck) {
         const game = await exact(gamePath, tx);
+        finishCheck?.(game.data);
         match(game.data, target, patch);
         const config = configPath ? await exact(configPath, tx) : null;
+        if (finishCheck) requireEvidence(equal(config?.data?.scoringColumn, raw?.scoringColumn), incompatible);
         requireEvidence(equal(config?.data?.columns, raw?.columns) &&
             (config?.data?.scoringColumn ?? null) === (raw?.scoringColumn ?? null) &&
             equal(config?.data?.statDefinitions, raw?.statDefinitions) && !!config?.exists === !!raw, incompatible);
         // A held config response must not carry an old game into the next edit.
-        if (configPath && !tx) match((await exact(gamePath)).data, target, patch);
+        if (configPath && !tx) {
+            const latest = await exact(gamePath);
+            finishCheck?.(latest.data);
+            match(latest.data, target, patch);
+        }
         if (!tx && !legacy) {
             const scope = { uid, session, generation, teamId, gameId, gamePath, configId, configPath,
                 epoch: getLiveStatsEpoch(target), config: raw };
@@ -159,13 +183,15 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         return !!baseline && !uncertain && active() && controls.some(c => c.key === key) &&
             compatible(key) && (!legacy || baseline.keys.has(key));
     }
-    async function stage(game, afterReset = false) {
+    async function stage(game, afterReset = false, finish = false) {
         const [pub, companion] = await Promise.all([list('aggregatedStats'),
-            beta || privateIds.size || legacy || afterReset ? list('privatePlayerStats') : null]);
-        const stats = {}, participation = {}, keys = new Set();
+            beta || privateIds.size || legacy || afterReset || finish ? list('privatePlayerStats') : null]);
+        const stats = {}, participation = {}, keys = new Set(), rows = new Map();
         requireEvidence(!legacy || companion.empty, incompatible);
         for (const source of [pub, companion]) for (const row of source?.docs || []) {
             const data = row.data();
+            requireEvidence(!data.isPartial);
+            rows.set(row.ref.path, capture(data));
             requireEvidence((!Object.hasOwn(data, 'stats') || record(data.stats)) &&
                 Object.entries(data.stats || {}).every(([k, v]) => safe(k) && Number.isFinite(v)));
             if ('liveStatsEpoch' in data || 'liveStatsVersion' in data)
@@ -193,16 +219,17 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
                 }
             }
         }
-        return { stats, participation, keys, size: pub.size + (companion?.size || 0) };
+        return { rows, stats, participation, keys, size: pub.size + (companion?.size || 0) };
     }
     async function load(game, defaults) {
         show('Loading player stats…');
         try {
             requireEvidence([teamId, gameId].every(id => safe(id) && id.trim() === id && !id.includes('/')));
             while (lane.pending.size) { await Promise.allSettled([...lane.pending]); assert(); }
+            const version = lane.version;
             const first = await exact(gamePath);
             match(first.data, game);
-            expected = { ...first.data };
+            expected = capture(first.data);
             if (expected.liveResetEventId != null)
                 requireEvidence(safe(expected.liveResetEventId) && expected.liveResetEventId === expected.liveResetEventId.trim());
             if (expected.liveResetAt != null) requireEvidence(getLiveStatsEpoch(expected));
@@ -215,7 +242,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
             legacy = configId !== null && !raw;
             if (raw) {
                 requireEvidence(raw.scoringColumn == null || typeof raw.scoringColumn === 'string', incompatible);
-                raw = structuredClone(raw);
+                raw = capture(raw);
             }
             policy = buildPlayerStatPolicy(raw || {});
             requireEvidence(policy.ok, incompatible);
@@ -238,9 +265,11 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
             const data = await stage(expected);
             await verify();
             assert();
+            requireEvidence(lane.version === version);
             baseline = data;
+            loadedGame = capture(game);
             show(controls.some(c => !compatible(c.key)) || (legacy && !data.keys.size) ? incompatible : '');
-            return { config, ...data };
+            return { config, stats: data.stats, participation: data.participation, size: data.size, keys: data.keys };
         } catch (error) { fail(error); return { config: effective || defaults }; }
     }
     async function refresh() {
@@ -298,7 +327,102 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         assert();
         return result;
     }
+    let loadedGame, checking;
+    const operations = new Map();
+    function dismiss(kind) {
+        for (const [key, op] of operations) {
+            if (kind && key !== kind) continue;
+            operations.delete(key);
+            if (checking === op) { checking = null; show(uncertain ? review : ''); }
+            op.cleanup?.();
+        }
+    }
+    function finish(kind) {
+        if (!active() || !baseline || uncertain || (operations.get(kind)?.loading && kind !== 'open')) return;
+        dismiss(kind === 'save' ? undefined : kind);
+        const start = generation;
+        let version = lane.version, committed = 0;
+        const owns = () => active() && generation === start && operations.get(kind) === op;
+        const current = () => owns() && lane.version === version && !pending && !uncertain;
+        const ensure = () => { assert(); requireEvidence(current()); };
+        const cancelled = Error('cancelled');
+        const compare = game => {
+            ensure();
+            if (isCancelledGame?.(game)) throw cancelled;
+            checkGame(game, expected);
+            checkGame(game, loadedGame);
+        };
+        function report(error) {
+            if (!owns() || (checking !== op && kind !== 'save')) return;
+            const message = error?.message;
+            show(uncertain || message === review ? review : message === incompatible ? incompatible : unavailable);
+            if (!uncertain && error === cancelled) onCancelled?.();
+            else if (kind === 'save' && op.loading && status.textContent === unavailable) op.unavailable = unavailable;
+        }
+        async function check() {
+            if (!owns()) return false;
+            checking = op;
+            show('Checking stats…');
+            try {
+                ensure();
+                requireEvidence(!refreshFailed && !lane.pending.size);
+                requireEvidence(controls.every(c => compatible(c.key)) && (!legacy || baseline.keys.size), incompatible);
+                await verify(expected, {}, null, compare);
+                ensure();
+                const { rows } = await stage(expected, false, true);
+                ensure();
+                requireEvidence(rows.size === baseline.rows.size &&
+                    [...rows].every(([path, data]) => equal(data, baseline.rows.get(path))), review);
+                await verify(expected, {}, null, compare);
+                ensure();
+                if (checking === op) show('');
+                return true;
+            } catch (error) { report(error); return false; }
+            finally { op.loading = false; }
+        }
+        async function transaction(database, callback) {
+            if (committed && !current()) uncertain = true;
+            ensure();
+            // The SDK may discard an attempt. Only its outer resolution confirms a chunk.
+            let dispatched = false;
+            version++;
+            try {
+                await write(() => runTransaction(database, async tx => {
+                    dispatched = false;
+                    ensure();
+                    await verify(expected, {}, tx, compare);
+                    ensure();
+                    const guarded = Object.fromEntries(['set', 'update', 'delete'].map(method =>
+                        [method, (...args) => { ensure(); return tx[method](...args); }]));
+                    guarded.get = async ref => {
+                        ensure();
+                        const row = await read(() => tx.get(ref));
+                        ensure();
+                        requireEvidence(row.ref.path === ref.path && row.id === ref.path.split('/').at(-1));
+                        if (row.metadata) complete(row);
+                        if (ref.path === gamePath) compare(row.data());
+                        else requireEvidence(row.exists() === baseline.rows.has(ref.path) &&
+                            equal(row.data(), baseline.rows.get(ref.path)), review);
+                        return row;
+                    };
+                    await callback(guarded);
+                    ensure();
+                    dispatched = true;
+                }));
+                version++;
+                committed++;
+                ensure();
+            } catch (error) {
+                uncertain ||= !!committed || (dispatched && !['permission-denied', 'aborted'].includes(error.code));
+                throw error;
+            }
+        }
+        const op = { current, owns, check, report, transaction, loading: true };
+        operations.set(kind, op);
+        return op;
+    }
     async function reset() {
+        dismiss();
         requireEvidence(!pending);
         await refresh();
         assert();
@@ -326,14 +450,15 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         requireEvidence(remaining.docs.every(row => liveStatsMatchEpoch(row.data(), target)));
         await verify(target, patch);
         assert();
-        expected = target;
+        expected = loadedGame = target;
         generation++;
         baseline = data;
         uncertain = refreshFailed = false;
         show('');
-        return { patch: saved, ...data };
+        return { patch: saved, stats: data.stats, participation: data.participation, size: data.size, keys: data.keys };
     }
     async function cancel(confirm, remove, update) {
+        dismiss();
         requireEvidence(!pending);
         await refresh();
         assert();
@@ -373,7 +498,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         return true;
     }
     return {
-        load, intent, command, mark, order, insert, events, reset, cancel, fail, allowed,
+        load, intent, command, finish, dismiss, mark, order, insert, events, reset, cancel, fail, allowed,
         drain: () => tail,
         async settleForCleanup() {
             await tail;
