@@ -503,7 +503,7 @@
     </div>
 
     <div id="limited-workspace" hidden inert></div>
-    <div id="footer-container" class="mt-16"></div>
+    <div id="footer-container" class="mt-16" hidden inert></div>
 
     <script type="module">
         import { getTeamScorePair } from './js/season-record.js';
@@ -562,7 +562,6 @@
         } from './js/game-day-live-substitutions.js?v=2';
 
         const { db, auth, onAuthStateChanged } = firebase;
-        renderFooter(document.getElementById('footer-container'));
 
         // ==================== FORMATIONS ====================
         const FORMATIONS = {
@@ -1028,6 +1027,8 @@
         // ==================== AUTH ====================
         const workspace = document.getElementById('workspace');
         const limited = document.getElementById('limited-workspace');
+        const footer = document.getElementById('footer-container');
+        const entryRoots = [workspace, limited, footer];
         const errorShell = document.getElementById('entry-error');
         const feedback = new Set();
         let ended = false, pageHidden = false, restored = false, ready = false, manager = false;
@@ -1068,7 +1069,7 @@
             state.unsubscribers.splice(0).forEach(fn => { try { fn(); } catch {} });
             editedWrapupFields.clear();
             for (const key of Object.keys(state)) state[key] = null;
-            for (const root of [workspace, limited]) {
+            for (const root of entryRoots) {
                 root.querySelectorAll('textarea,input').forEach(field => { field.value = ''; });
                 root.inert = root.hidden = true;
                 root.replaceChildren();
@@ -1111,13 +1112,14 @@
             const routeChanged = event => {
                 if (!matchesRoute() || (event.newURL && event.newURL !== href)) clearEntry();
             };
-            const navigating = event => {
-                if (!normalizing && event.destination.url !== href) clearEntry();
+            // Attempts can be cancelled or open an external app. Cross-document exits use pagehide.
+            const entryChanged = () => {
+                if (!normalizing && window.location.href !== href) clearEntry();
             };
             function stopWatching() {
                 window.removeEventListener('hashchange', routeChanged);
                 window.removeEventListener('popstate', routeChanged);
-                window.navigation?.removeEventListener('navigate', navigating);
+                window.navigation?.removeEventListener('currententrychange', entryChanged);
                 stopRouteWatch = undefined;
             }
             const current = pageCurrent = () => !ended && observedUid === uid && session === owner && auth.currentUser?.uid === uid &&
@@ -1131,7 +1133,8 @@
                 startBroadcastStatusTimer();
                 ready = true;
                 disposeHeader = renderHeader(document.getElementById('header-container'), state.user, current);
-                for (const root of [workspace, limited]) root.inert = root.hidden = false;
+                renderFooter(footer);
+                for (const root of entryRoots) root.inert = root.hidden = false;
                 hideLoading();
             }
             function normalize(resolvedGameId) {
@@ -1159,7 +1162,7 @@
                     stopRouteWatch = stopWatching;
                     window.addEventListener('hashchange', routeChanged);
                     window.addEventListener('popstate', routeChanged);
-                    window.navigation?.addEventListener('navigate', navigating);
+                    window.navigation?.addEventListener('currententrychange', entryChanged);
                 } else return;
                 const [team, players, configs, games] = await Promise.all([
                     getGameDayTeamContext(teamId, isSharedGameRoute ? null : gameId),

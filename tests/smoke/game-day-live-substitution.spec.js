@@ -1382,16 +1382,29 @@ for (const mode of ['full', 'limited', 'failed', 'late']) {
         };
         await expect.poll(() => entryCalls(page, 'inventory')).toHaveLength(1);
         await expect(page.getByText('Loading Game Day…')).toBeVisible();
+        const checkTab = async () => {
+            await page.keyboard.press('Tab');
+            expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+            await expect(page.locator('#footer-container')).toBeHidden();
+            await expect(page.locator('#footer-container')).toHaveJSProperty('inert', true);
+        };
         await unavailable();
+        await checkTab();
         await page.evaluate(() => window.gameDayTest.release('boot'));
         if (mode === 'failed') {
             const back = page.getByRole('link', { name: '← Back to Dashboard' });
             await back.focus();
             await unavailable();
             await expect(back).toBeFocused();
+            await checkTab();
             return;
         }
         await expect(page.locator('#header-container header')).toBeVisible();
+        await expect(page.locator('footer a')).toHaveCount(6);
+        const browse = page.locator('footer a').first();
+        await expect(browse).toBeVisible();
+        await browse.focus();
+        await expect(browse).toBeFocused();
         if (mode === 'late') {
             await page.waitForFunction(() => !!window.releaseSearch);
         } else {
@@ -1426,7 +1439,51 @@ for (const mode of ['full', 'limited', 'failed', 'late']) {
             }
         }, mode);
         await unavailable();
-        await page.keyboard.press('Tab');
+        await checkTab();
         await expect(page.locator('[data-global-search-root] :focus, #header-container :focus')).toHaveCount(0);
     });
 }
+
+for (const attempt of ['Contact', 'cancelled Edit']) {
+    test('Game Day keeps drafts after ' + attempt, async ({ page, baseURL }) => {
+        await page.route(/\/js\/utils\.js(?:\?.*)?$/, route => route.continue());
+        const fixture = createScenario();
+        Object.assign(fixture.game, { status: 'scheduled', liveStatus: 'scheduled', gameDayChatMode: 'ask' });
+        await startRecovery(page, baseURL, fixture, { url: '/game-day.html?teamId=team-1&gameId=game-1' });
+        const draft = page.locator('#chat-input');
+        await draft.fill('Unsent question');
+        const url = page.url();
+        await page.evaluate(() => {
+            window.attempts = [];
+            navigation.addEventListener('navigate', e => window.attempts.push(e.destination.url));
+        });
+        if (attempt === 'Contact') {
+            await page.getByRole('link', { name: 'Contact', exact: true }).click();
+            await page.waitForFunction(() => window.attempts.some(url => url.startsWith('mailto:')));
+        } else {
+            const cancelled = page.waitForEvent('requestfailed', request => request.url().includes('/edit-schedule.html'));
+            await page.route('**/edit-schedule.html', route => route.abort('aborted'));
+            await page.locator('#gi-edit-link').click({ noWaitAfter: true });
+            await cancelled;
+        }
+        await expect(page).toHaveURL(url);
+        await expect(draft).toHaveValue('Unsent question');
+        await expect(page.locator('#header-container header')).toBeVisible();
+        await page.locator('#chat-mode-lineup').click();
+        await expect(page.locator('#chat-mode-hint')).toHaveText('Get AI lineup suggestions');
+        expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'game-1']]);
+    });
+}
+
+test('Game Day retires immediately on a committed route change even when restored in the same task', async ({ page, baseURL }) => {
+    await startRecovery(page, baseURL, createScenario(), { url: '/game-day.html?teamId=team-1&gameId=game-1' });
+    await expect(page.locator('#workspace')).toBeVisible();
+    await page.evaluate(() => {
+        const url = location.href;
+        history.pushState({}, '', '?teamId=team-1&gameId=other');
+        history.replaceState({}, '', url);
+    });
+    await expect(page.locator('#workspace')).toBeEmpty();
+    await expect(page.locator('#footer-container')).toBeHidden();
+    expect(await entryCalls(page, 'subscribe')).toEqual([['team-1', 'game-1']]);
+});
