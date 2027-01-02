@@ -3936,7 +3936,7 @@ Write the match report now:`, excludePlayingTime);
                                 ${filteredEvents.map((event) => {
                                     const timestamp = formatGameReportEventTimestamp(event.timestamp);
                                     const period = event.period || 'Q1';
-                                    const gameTime = event.gameTime || '';
+                                    const gameTime = String(event.gameTime ?? '').trim() || String(event.clock ?? '').trim();
                                     const cleanedText = cleanPlayByPlayText(event.text || event.message || 'Event logged');
                                     const scoringHighlight = isScoringLogEvent(event) ? 'border-emerald-500 bg-emerald-50/40' : 'border-primary-500 bg-gray-50';
                                     return `
@@ -3946,9 +3946,9 @@ Write the match report now:`, excludePlayingTime);
                                             </div>
                                             <div class="flex-grow min-w-0">
                                                 <div class="text-sm text-gray-900 font-medium leading-relaxed">${escapeHtml(cleanedText)}</div>
-                                                <div class="flex items-center gap-3 mt-1">
-                                                    ${gameTime ? `<span class="text-xs text-gray-600 font-mono font-semibold">${escapeHtml(gameTime)}</span>` : ''}
-                                                    ${timestamp ? `<span class="text-xs text-gray-500">${timestamp}</span>` : ''}
+                                                <div class="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1">
+                                                    ${timestamp ? `<span class="text-xs text-gray-500">Recorded: ${escapeHtml(timestamp)}</span>` : ''}
+                                                    ${gameTime ? `<span class="text-xs text-gray-600 font-mono font-semibold">Game clock: ${escapeHtml(gameTime)}</span>` : ''}
                                                 </div>
                                             </div>
                                         </div>

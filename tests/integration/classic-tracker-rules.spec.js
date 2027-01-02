@@ -1896,10 +1896,11 @@ test('Standard track.html does not resume a Finish transaction read under a repl
         await submit.click();
         await expect.poll(() => page.evaluate(() => window.__classicPrincipal.settled?.call.uid)).toBe(f.owner);
         await page.evaluate(uid => window.__classicSwitch(uid), f.helper);
-        await expect(page.locator('#standard-tracker')).not.toHaveAttribute('inert');
-        await expect(page.locator('#home-score')).toHaveText('4');
+        await expect(page.locator('#standard-tracker')).toHaveAttribute('inert', '');
         await page.evaluate(() => window.__classicPrincipal.settled.resolve());
         await expect.poll(() => page.evaluate(() => window.__classicPrincipal.settled)).toBeNull();
+        await expect(page.locator('#standard-tracker')).not.toHaveAttribute('inert');
+        await expect(page.locator('#home-score')).toHaveText('4');
         expect(await f.list(`${f.path}/events`)).toEqual([]);
         expect(await f.fresh(f.path)).toMatchObject({ status: 'scheduled', homeScore: 4, awayScore: 3 });
         expect(diagnostics.alerts).toEqual([]);
@@ -2429,6 +2430,31 @@ for (const beta of [false, true]) for (const remove of [false, true]) {
             await expect(home).toContainText('-1.25');
             await expect(away).toContainText('-0.5');
             expect(diagnostics.errors).toEqual([]);
+        });
+    });
+}
+
+for (const beta of [false, true]) {
+    test(`Classic Finish ${beta ? 'Beta' : 'Standard'} reviews fresh totals and preserves notes through a retry`, async ({ page }) => {
+        await withStandardFixture({ privateStats: true }, async f => {
+            await boot(page, f.owner, { url: beta ? f.url.replace('track.html', 'track-basketball.html') : f.url, classicUsers: f.classicUsers });
+            const open = page.locator(beta ? '#finish-tab' : '#finish-btn');
+            const save = page.locator(beta ? '#finish-save' : '#finish-form button[type=submit]');
+            const notes = page.locator(beta ? '#notes-final' : '#gameSummary');
+            await open.click();
+            await notes.fill('Reviewed');
+            const row = f.path + '/aggregatedStats/p1';
+            await patch(row, { 'stats.pts': 5 });
+            await save.click();
+            await expect(page.locator('#player-stat-status')).toHaveText('Check saved stats before continuing. Reload the game.');
+            await expect(notes).toHaveValue('Reviewed');
+            expect((await f.fresh(row)).stats.pts).toBe(5);
+            expect((await f.fresh(f.path)).status).toBe('scheduled');
+            await patch(row, { 'stats.pts': 4 });
+            await save.dblclick();
+            await expect.poll(() => f.fresh(f.path)).toMatchObject({ status: 'completed', summary: 'Reviewed', completedBy: f.owner });
+            expect((await f.fresh(row)).stats.pts).toBe(4);
+            expect((await f.fresh(f.path + '/privatePlayerStats/p1')).stats.effort).toBe(77);
         });
     });
 }

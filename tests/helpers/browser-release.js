@@ -19,13 +19,13 @@ const minimum = Object.freeze({
 });
 
 export const current = Object.freeze({
-    'js/classic-player-stat-guard.js': '5',
+    'js/classic-player-stat-guard.js': '6',
     'js/tracker-arrival.js': '16', 'js/tracker-launch.js': '16', 'js/tracker-launch-web.js': '16',
     'js/help-workflow-chrome.js': '19',
     'js/db.js': '4433256', 'js/auth.js': '4433260', 'js/utils.js': '443431',
     'js/admin.js': '443402', 'js/badge-controller.js': '27', 'js/certificates/studio.js': '443425',
     'js/live-game.js': '443426', 'js/live-game-overlay.js': '132', 'js/live-tracker.js': '443385',
-    'js/team-fees-admin.js': '443421', 'js/team-media.js': '44584', 'js/track-basketball.js': '443385',
+    'js/team-fees-admin.js': '443421', 'js/team-media.js': '44584', 'js/track-basketball.js': '443387',
     'js/tracking-items-admin.js': '443419', 'js/team-staff-permissions.js': '443404', 'js/team-admin-banner.js': '443406',
     'js/global-search.js': '443412', 'js/live-game-state.js': '103', 'js/track-finish.js': '16',
     'js/stat-leaderboards.js': '11', 'js/stat-config-presets.js': '11', 'js/team-stat-config-migration.js': '11',
