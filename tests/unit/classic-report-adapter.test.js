@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
+import { emitOverlayEvidence, equalOverlayData, overlaySnapshotEvidence } from '../../js/live-game-overlay-evidence.js';
 import { buildSharedGameSyntheticId, decodeSharedGameSyntheticId, isSharedGameSyntheticId, projectSharedGameForTeam } from '../../js/shared-games.js';
 
 const source = readFileSync(new URL('../../js/db.js', import.meta.url), 'utf8');
@@ -7,6 +8,7 @@ const section = source.slice(source.indexOf('function unverifiedReportGame('), s
 
 function adapters(overrides = {}) {
     const deps = {
+        emitOverlayEvidence, equalOverlayData, overlaySnapshotEvidence,
         buildSharedGameSyntheticId, decodeSharedGameSyntheticId, isSharedGameSyntheticId, projectSharedGameForTeam,
         getGameDocRef: (team, game) => ({ path: decodeSharedGameSyntheticId(game) || `teams/${team}/games/${game}` }),
         getDoc: vi.fn(),
@@ -110,4 +112,71 @@ it('delivers verified participant loss and ignores cached, pending and detached 
     expect(onError).not.toHaveBeenCalled();
     expect(stop).toHaveBeenCalledOnce();
     expect(getPublicGameProjection).not.toHaveBeenCalled();
+});
+
+it('keeps shared participation loss separate from permission, absence, and provisional data', async () => {
+    const { getGame, getDoc } = adapters();
+    const sharedPath = 'sharedGames/shared-a';
+    const game = buildSharedGameSyntheticId(sharedPath);
+    const onEvidence = vi.fn();
+    const watch = { onEvidence, readOnlyEvidence: true };
+    const fields = { homeTeamId: 'other', liveResetAt: 120, createdAt: 10 };
+    getDoc.mockResolvedValueOnce(snapshot({ ref: sharedPath, fields, fromCache: true }))
+        .mockResolvedValueOnce(snapshot({ ref: sharedPath, fields }))
+        .mockResolvedValueOnce(snapshot({ ref: sharedPath, missing: true }));
+    await getGame('team-a', game, watch);
+    await getGame('team-a', game, watch);
+    await getGame('team-a', game, watch);
+    expect(onEvidence.mock.calls.map(([result]) => result)).toMatchObject([
+        { source: 'raw', state: 'unverified', confirmed: false, data: null, stamp: null },
+        { source: 'raw', state: 'participation-lost', confirmed: true, data: null, stamp: null },
+        { source: 'raw', state: 'missing', confirmed: true, data: null, stamp: null }
+    ]);
+});
+
+it('isolates a throwing evidence sink and stops after a sink retires the bootstrap', async () => {
+    const { getGame, getDoc, getPublicGameProjection } = adapters();
+    getDoc.mockResolvedValueOnce(snapshot());
+    await expect(getGame('team-a', 'game-a', {
+        onEvidence: () => { throw new Error('failed observer'); }
+    })).resolves.toMatchObject({ id: 'not-the-snapshot-id' });
+    let current = true;
+    getDoc.mockRejectedValueOnce(Object.assign(new Error('inactive'), { code: 'permission-denied' }));
+    await expect(getGame('team-a', 'game-a', {
+        onEvidence: () => { current = false; }, evidenceIsCurrent: () => current
+    })).resolves.toBeNull();
+    expect(getPublicGameProjection).not.toHaveBeenCalled();
+});
+
+it('only delivers settled current projection polls and cleans up after permission continuation', async () => {
+    vi.useFakeTimers();
+    try {
+        const { subscribeGame, onSnapshot, getPublicGameProjection } = adapters();
+        const callbacks = vi.fn();
+        const sink = vi.fn();
+        const stop = vi.fn();
+        const pending = [];
+        getPublicGameProjection.mockImplementation(() => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+        onSnapshot.mockReturnValue(stop);
+        const unsubscribe = subscribeGame('team-a', 'game-a', callbacks, vi.fn(), { onEvidence: sink });
+        const [, , , error] = onSnapshot.mock.calls[0];
+        error(Object.assign(new Error('synthetic denial'), { code: 'permission-denied' }));
+        expect(sink.mock.lastCall[0]).toMatchObject({ source: 'raw', state: 'permission-transition' });
+        await vi.advanceTimersByTimeAsync(15000);
+        pending[1].resolve({ liveResetAt: new Date(120), rawPrivateField: 'not evidence' });
+        await Promise.resolve();
+        pending[0].resolve({ liveResetAt: new Date(5) });
+        await Promise.resolve();
+        expect(sink).toHaveBeenCalledTimes(2);
+        expect(sink.mock.lastCall[0]).toMatchObject({ source: 'projection', state: 'projected', data: { liveResetAt: new Date(120) } });
+        expect(sink.mock.lastCall[0].data).not.toHaveProperty('rawPrivateField');
+        expect(callbacks).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(15000);
+        unsubscribe();
+        pending[2].reject(new Error('obsolete'));
+        await vi.runAllTimersAsync();
+        expect(stop).toHaveBeenCalledOnce();
+        expect(sink).toHaveBeenCalledTimes(2);
+        expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
 });

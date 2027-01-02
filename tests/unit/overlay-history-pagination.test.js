@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
+import { cleanOverlayMetadata, emitOverlayEvidence, overlaySnapshotEvidence } from '../../js/live-game-overlay-evidence.js';
 
 const source = readFileSync(new URL('../../js/live-game-overlay-history.js', import.meta.url), 'utf8');
 const start = source.indexOf('export async function getOverlayLiveEventHistory(');
@@ -8,9 +9,10 @@ if (start < 0 || end < start) throw new Error('Missing history function');
 const functionSource = source.slice(start + 'export '.length, end + 2);
 function loadWith(getDocs) {
     return new Function('db', 'collection', 'decodeSharedGameSyntheticId', 'query', 'orderBy', 'limit', 'startAfter', 'getDocs',
+        'cleanOverlayMetadata', 'emitOverlayEvidence', 'overlaySnapshotEvidence',
         `${functionSource}; return getOverlayLiveEventHistory;`)(
-        {}, () => 'fixture', () => null, (_ref, ...constraints) => constraints,
-        (...args) => ({ order: args }), count => ({ limit: count }), cursor => ({ cursor }), getDocs);
+        {}, (_db, path) => ({ path }), () => null, (_ref, ...constraints) => constraints,
+        (...args) => ({ order: args }), count => ({ limit: count }), cursor => ({ cursor }), getDocs, cleanOverlayMetadata, emitOverlayEvidence, overlaySnapshotEvidence);
 }
 const doc = n => ({ id: `id-${n}`, data: () => ({ createdAt: 1000, description: `row ${n}` }) });
 
@@ -99,4 +101,35 @@ it('shares the current Firebase module identity with database and auth consumers
     const auth = readFileSync(new URL('../../js/auth.js', import.meta.url), 'utf8');
     expect(firebaseImport(source)).toBe(firebaseImport(database));
     expect(firebaseImport(source)).toBe(firebaseImport(auth));
+});
+
+const clean = { fromCache: false, hasPendingWrites: false };
+const pending = { ...clean, hasPendingWrites: true };
+const eventPath = 'teams/team/games/game/liveEvents';
+const sdkDoc = (index, metadata = clean) => ({
+    ...doc(index), ref: { path: eventPath + '/id-' + index }, metadata, exists: () => true
+});
+it.each([
+    ['empty', 0, clean, clean, true],
+    ['empty pending', 0, pending, clean, false],
+    ['short pending query', 1, pending, clean, false],
+    ['short pending document', 1, clean, pending, false],
+    ['at cap', 2000, clean, clean, true],
+    ['at cap pending probe', 2000, pending, clean, false],
+    ['above cap', 2001, clean, clean, false]
+])('collects complete ordered membership only from a clean and bounded scan (%s)', async (_case, count, endMetadata, docMetadata, complete) => {
+    let offset = 0;
+    const getDocs = vi.fn(async limits => {
+        const size = Math.min(count - offset, limits.find(item => 'limit' in item).limit);
+        const docs = Array.from({ length: size }, (_, i) => sdkDoc(offset + i, docMetadata));
+        offset += size;
+        return { docs, metadata: offset === count && size < 20 ? endMetadata : clean };
+    });
+    const capture = vi.fn();
+    const run = loadWith(getDocs)('team', 'game', undefined, { readOnlyEvidence: true, onEvidence: capture });
+    if (count > 2000) await expect(run).rejects.toThrow('overlay/history-limit');
+    else await expect(run).resolves.toHaveLength(count);
+    expect(getDocs).toHaveBeenCalledTimes(Math.min(101, Math.floor(count / 20) + 1));
+    expect(capture.mock.lastCall[0].completeOrderedMembership).toBe(complete);
+    if (count) expect(capture.mock.calls[0][0].rows[0]).toMatchObject({ id: 'id-0', confirmed: docMetadata === clean });
 });

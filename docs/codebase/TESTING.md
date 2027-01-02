@@ -258,3 +258,15 @@ see [Classic rules contract limitations](../testing/classic-rules-contract.md).
 - `.github/workflows/deploy-preview-trusted.yml`
 - `.github/workflows/deploy-prod.yml`
 - `docs/landing-process.md`
+
+### Dormant Classic Watch evidence
+
+Run the browser contract with the vendored SDK, a fresh demo emulator, and Chromium:
+
+```bash
+npx firebase emulators:exec --config firebase.game-day-emulator.json --only auth,firestore \
+  --project demo-allplays-watch-evidence \
+  'npx playwright test --config playwright.watch-evidence.config.js --reporter=line'
+```
+
+The loopback-only browser server streams Firestore calls to that emulator. The harness supplies only local Firebase initialization and callable fixtures; the evidence, history, feed and database modules are the shipping modules.

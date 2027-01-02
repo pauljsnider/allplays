@@ -1,3 +1,4 @@
+import { overlaySnapshotEvidence, emitOverlayEvidence, equalOverlayData } from './live-game-overlay-evidence.js?v=1';
 import { rememberDraftNumbers, draftNumberPatch } from './drills-session.js?v=2';
 import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
@@ -854,7 +855,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443430'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443431'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -4842,15 +4843,59 @@ function readReportSnapshotEvidence(snapshot, ref, teamId, gameId) {
     return 'server';
 }
 
+function watchGameEvidence(teamId, gameId, options, path) {
+    let revision = 0;
+    const current = () => options.evidenceIsCurrent?.() !== false;
+    const emit = (source, evidence) => {
+        if (current()) emitOverlayEvidence(options.onEvidence, {
+            teamId, gameId, path, generation: options.evidenceGeneration, revision: ++revision, source, ...evidence
+        });
+    };
+    return {
+        current,
+        emit,
+        raw(snapshot) {
+            const row = overlaySnapshotEvidence(snapshot, path);
+            const participationLost = row.exists && isSharedGameSyntheticId(gameId) &&
+                row.data?.homeTeamId !== teamId && row.data?.awayTeamId !== teamId;
+            const negative = !row.exists || participationLost;
+            const confirmed = row.confirmed && (!negative || options.readOnlyEvidence === true);
+            emit('raw', { ...row, targetPath: path, data: participationLost ? null : row.data,
+                stamp: participationLost ? null : row.stamp, confirmed,
+                state: !confirmed ? 'unverified' : participationLost ? 'participation-lost' : row.exists ? 'present' : 'missing' });
+        },
+        projection(data) {
+            emit('projection', { state: data ? 'projected' : 'unavailable',
+                data: data && { liveResetAt: data.liveResetAt && new Date(data.liveResetAt) } });
+        }
+    };
+}
+
 export async function getGame(teamId, gameId, options = {}) {
     const onCanonicalRead = options?.onCanonicalRead;
+    const watchRef = options.onEvidence && getGameDocRef(teamId, gameId);
     const report = options.reportFreshness === true;
-    const current = () => !report || options.reportIsCurrent?.() !== false;
+    const watch = watchRef && watchGameEvidence(teamId, gameId, options, watchRef.path);
+    const current = () => (!watch || watch.current()) && (!report || options.reportIsCurrent?.() !== false);
+    const readProjection = async () => {
+        try {
+            const result = await getPublicGameProjection(teamId, gameId, options);
+            if (!current()) return null;
+            watch.projection(result);
+            return current() ? result : null;
+        } catch (error) {
+            if (!current()) return null;
+            watch.emit('projection', { state: 'unavailable' });
+            if (current()) throw error;
+            return null;
+        }
+    };
+    const projection = () => watch ? readProjection() : getPublicGameProjection(teamId, gameId, options);
     if (!current()) return null;
     let preferredProjectionError = null;
     if (options?.preferPublicProjection === true) {
         try {
-            return await getPublicGameProjection(teamId, gameId, options);
+            return await projection();
         } catch (projectionError) {
             if (!isPublicProjectionTransportFallbackError(projectionError)) {
                 throw projectionError;
@@ -4859,19 +4904,31 @@ export async function getGame(teamId, gameId, options = {}) {
         }
     }
     if (!current()) return null;
-    const docRef = getGameDocRef(teamId, gameId);
+    const docRef = watchRef || getGameDocRef(teamId, gameId);
     let docSnap;
     try {
         docSnap = await getDoc(docRef);
     } catch (error) {
         if (!current()) return null;
         if (isPermissionDeniedError(error)) {
+            if (watch) {
+                watch.emit('raw', { state: 'permission-transition' });
+                if (!current()) return null;
+            }
             if (preferredProjectionError) throw preferredProjectionError;
-            return getPublicGameProjection(teamId, gameId, options);
+            return projection();
+        }
+        if (watch) {
+            watch.emit('raw', { state: 'unavailable' });
+            if (!current()) return null;
         }
         throw error;
     }
     if (!current()) return null;
+    if (watch) {
+        watch.raw(docSnap);
+        if (!current()) return null;
+    }
     if (report) {
         const verified = readReportSnapshotEvidence(docSnap, docRef, teamId, gameId);
         if (verified === 'lost') return null;
@@ -4887,7 +4944,7 @@ export async function getGame(teamId, gameId, options = {}) {
                     report && decodeSharedGameSyntheticId(gameId) ? buildSharedGameSyntheticId(docRef.path) : gameId)
                 : '';
             if (reportHydrationMode && current()) {
-                const exactProjection = await getPublicGameProjection(teamId, gameId, options);
+                const exactProjection = await projection();
                 if (!current()) return null;
                 if (exactProjection) return exactProjection;
                 if (reportHydrationMode === 'required') {
@@ -4924,12 +4981,16 @@ export async function getGame(teamId, gameId, options = {}) {
 export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
     const docRef = getGameDocRef(teamId, gameId);
     let stopped = false;
+    const watch = options.onEvidence && watchGameEvidence(teamId, gameId, options, docRef.path);
+    const current = () => !stopped && (!watch || watch.current());
+    let previousRaw;
+    let rawFailed = false;
     let projectionTimer = null;
     let projectionPollingStarted = false;
     let projectionPollRevision = 0;
     let latestSettledProjectionPollRevision = 0;
     const pollProjection = async () => {
-        if (stopped) return;
+        if (!current()) return;
         // Order completed requests without suppressing every response when the
         // projection service is consistently slower than the polling interval.
         const pollRevision = ++projectionPollRevision;
@@ -4938,24 +4999,26 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
         try {
             projectedGame = await getPublicGameProjection(teamId, gameId, options);
         } catch (error) {
-            if (stopped || pollRevision <= latestSettledProjectionPollRevision) return;
+            if (!current() || pollRevision <= latestSettledProjectionPollRevision) return;
             latestSettledProjectionPollRevision = pollRevision;
-            if (typeof onError === 'function') onError(error);
+            watch?.emit('projection', { state: 'unavailable' });
+            if (current() && typeof onError === 'function') onError(error);
             return;
         }
-        if (stopped || pollRevision <= latestSettledProjectionPollRevision) return;
+        if (!current() || pollRevision <= latestSettledProjectionPollRevision) return;
         latestSettledProjectionPollRevision = pollRevision;
         try {
-            callback(projectedGame);
+            watch?.projection(projectedGame);
+            if (current()) callback(projectedGame);
         } catch (error) {
-            if (!stopped && typeof onError === 'function') onError(error);
+            if (current() && typeof onError === 'function') onError(error);
         }
     };
     const startProjectionPolling = () => {
-        if (projectionPollingStarted || stopped) return;
+        if (projectionPollingStarted || !current()) return;
         projectionPollingStarted = true;
         void pollProjection();
-        projectionTimer = globalThis.setInterval(() => void pollProjection(), 15000);
+        if (current()) projectionTimer = globalThis.setInterval(() => void pollProjection(), 15000);
     };
     const stopSubscription = (unsubscribe = null) => {
         stopped = true;
@@ -4967,8 +5030,16 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
         return () => stopSubscription();
     }
     const handleSnapshot = (snapshot) => {
+        if (watch) {
+            if (!current() || rawFailed) return;
+            const data = snapshot.exists() ? snapshot.data() : null;
+            const changed = !equalOverlayData(previousRaw, data);
+            previousRaw = data;
+            watch.raw(snapshot);
+            if (!current() || (!options.reportFreshness && !changed)) return;
+        }
         if (options.reportFreshness) {
-            if (stopped) return;
+            if (!current()) return;
             const evidence = readReportSnapshotEvidence(snapshot, docRef, teamId, gameId);
             if (evidence === 'lost') return callback(null);
             if (evidence !== 'server') return options.onUnverified?.();
@@ -5000,6 +5071,13 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
         }));
     };
     const handleError = (error) => {
+        if (watch) {
+            if (!current() || rawFailed) return;
+            rawFailed = true;
+            watch.emit('raw', { state: isPermissionDeniedError(error) && !options.reportFreshness
+                ? 'permission-transition' : 'unavailable' });
+            if (!current()) return;
+        }
         if (options.reportFreshness && stopped) return;
         if (isPermissionDeniedError(error) && !options.reportFreshness) {
             startProjectionPolling();
@@ -5007,7 +5085,7 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
         }
         if (typeof onError === 'function') onError(error);
     };
-    const unsubscribe = options.reportFreshness
+    const unsubscribe = options.reportFreshness || watch
         ? onSnapshot(docRef, { includeMetadataChanges: true }, handleSnapshot, handleError)
         : onSnapshot(docRef, handleSnapshot, handleError);
     return () => stopSubscription(unsubscribe);
@@ -9412,16 +9490,37 @@ export async function broadcastLiveEvent(teamId, gameId, eventData) {
 /**
  * Subscribe to live events (for viewer)
  */
-export function subscribeLiveEvents(teamId, gameId, callback, onError) {
+export function subscribeLiveEvents(teamId, gameId, callback, onError, options = {}) {
     const eventsRef = getGameSubcollectionRef(teamId, gameId, 'liveEvents');
     const q = query(eventsRef, orderBy('createdAt', 'desc'), limit(20));
 
-    return onSnapshot(q, (snapshot) => {
+    const deliver = (snapshot) => {
         const events = snapshot.docs
             .map(doc => ({ id: doc.id, ...doc.data() }))
             .reverse();
         callback(events);
-    }, onError);
+    };
+    if (!options.onEvidence) return onSnapshot(q, deliver, onError);
+    let active = true;
+    let revision = 0;
+    let priorIds = new Set();
+    const current = () => active && options.evidenceIsCurrent?.() !== false;
+    const unsubscribe = onSnapshot(q, { includeMetadataChanges: true }, snapshot => {
+        if (!current()) return;
+        const rows = snapshot.docs.map(row => overlaySnapshotEvidence(row, `${eventsRef.path}/${row.id}`));
+        const ids = new Set(rows.map(row => row.id));
+        const departedIds = [...priorIds].filter(id => !ids.has(id));
+        priorIds = ids;
+        emitOverlayEvidence(options.onEvidence, { source: 'window', teamId, gameId, path: eventsRef.path,
+            generation: options.evidenceGeneration, revision: ++revision, rows, departedIds,
+            fromCache: snapshot.metadata.fromCache, hasPendingWrites: snapshot.metadata.hasPendingWrites });
+        if (current() && (revision === 1 || snapshot.docChanges({ includeMetadataChanges: false }).length)) deliver(snapshot);
+    }, error => {
+        if (!current()) return;
+        active = false;
+        onError?.(error);
+    });
+    return () => { active = false; unsubscribe(); };
 }
 
 /**

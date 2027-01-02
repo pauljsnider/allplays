@@ -239,3 +239,35 @@ describe('legacy web shared game deletion', () => {
         }
     });
 });
+
+it('delivers SDK identities before Plays and does not repeat Plays on metadata confirmation', () => {
+    const calls = [];
+    let deliver;
+    firebaseMocks.onSnapshot.mockImplementationOnce((_query, options, next) => {
+        expect(options).toEqual({ includeMetadataChanges: true });
+        deliver = next;
+        return vi.fn();
+    });
+    const path = 'teams/team/games/game/liveEvents';
+    const row = (id, nanoseconds, pending) => ({
+        id, ref: { path: path + '/' + id }, exists: () => true,
+        metadata: { fromCache: false, hasPendingWrites: pending },
+        data: () => ({ id: 'alias', createdAt: { seconds: 1, nanoseconds, toMillis: () => 1000 } })
+    });
+    subscribeLiveEvents('team', 'game', rows => calls.push(rows), undefined, {
+        onEvidence: batch => calls.push(batch)
+    });
+    const snapshot = (pending, changed) => ({
+        docs: [row('b', 2000, pending), row('a', 1000, pending)],
+        metadata: { fromCache: false, hasPendingWrites: pending },
+        docChanges: () => changed ? [{}] : []
+    });
+    deliver(snapshot(true, true));
+    deliver(snapshot(false, false));
+    expect(calls).toHaveLength(3);
+    expect(calls[1].map(event => event.id)).toEqual(['alias', 'alias']);
+    expect(calls[2].rows).toMatchObject([
+        { id: 'b', stamp: { seconds: 1, nanoseconds: 2000 }, confirmed: true },
+        { id: 'a', stamp: { seconds: 1, nanoseconds: 1000 }, confirmed: true }
+    ]);
+});
