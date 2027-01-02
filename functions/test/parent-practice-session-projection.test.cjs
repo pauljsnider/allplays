@@ -201,3 +201,55 @@ test('T5b: Classic visibility and recorded denominator stay separate from React 
     assert.deepEqual(summary({ players: [row] }), { ...onePresent, legacyVisible, presentCount: 0 });
   }
 });
+
+const { projectClassicPracticeSession } = require('../parent-practice-session-projection-core.cjs');
+const projectClassic = data => projectClassicPracticeSession(makePracticeSnapshot(data));
+test('Classic date codec keeps validated spellings, numeric values and precise timestamps distinct', () => {
+  for (const value of ['2026-11-15T18:30', '11/15/2026 6:30 PM', '3/8/2026 1:55 AM',
+    '2026-11-15', 'Sun, 15 Nov 2026 18:30:00 GMT', 'Nov 15, 2026 6:30 PM',
+    '2026-11-15T18:30:00.012-06:00', '2026-11-15 18:30:00']) {
+    assert.deepEqual(projectClassic({ date: value }).date, { kind: 'text', value });
+  }
+  for (const value of [null, undefined, 'oops', 'meeting 2026', 'hello Jan 1, 2026', {}, 0, NaN, Infinity, 9e15]) {
+    assert.equal(projectClassic({ date: value }).date, null);
+  }
+  assert.deepEqual(projectClassic({ date: new Timestamp(-1, 123456000) }).date,
+    { kind: 'timestamp', seconds: -1, nanoseconds: 123456000 });
+  for (const value of [1, -1.75, 0.75]) assert.deepEqual(projectClassic({ date: value }).date, { kind: 'millis', value });
+  assert.equal(projectClassic({ endDate: 'bad', end: 1 }).endDate, null);
+  assert.deepEqual(projectClassic({ endDate: null, end: 1 }).endDate, { kind: 'millis', value: 1 });
+});
+
+test('Classic projection exact allowlist, packet positions, minute display and attendance', () => {
+  const data = {
+    id: 'ignored', teamId: 'ignored', eventId: ' opaque ', title: ' X ', location: ' ', status: ' cancelled ',
+    note: 'invisible', homePacketGenerated: true,
+    homePacketContent: { totalMinutes: '00', note: 'invisible', blocks: [
+      { notes: 'invisible' }, { title: '', description: ' padded ', duration: '+7 min' }, { duration: 4 }
+    ] },
+    attendance: { rosterSize: 3, players: [{ status: 'late', id: 'ignored' }, { status: 'absent', note: 'invisible' }] }
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(projectClassic(data))), {
+    id: 'session-a', teamId: 'team-a', eventId: ' opaque ', title: ' X ', location: ' ', status: 'draft',
+    date: null, endDate: null, homePacketGenerated: true,
+    homePacketContent: { blocks: [{}, { title: '', description: ' padded ', duration: 7 }, { duration: 4 }], totalMinutes: '00' },
+    attendance: { hasRecordedAttendance: true, legacyVisible: true, recordedCount: 2, rosterSize: 3,
+      presentCount: 1, lateCount: 1, absentCount: 1 }
+  });
+  for (const [totalMinutes, expected] of [[undefined, 11], [0, 11], ['0', '0'], ['007', '007'], [5, 5], ['private', 11]]) {
+    const packet = projectClassic({ ...data, homePacketContent: { ...data.homePacketContent, totalMinutes } });
+    assert.equal(packet.homePacketContent.totalMinutes, expected);
+  }
+  for (const homePacketGenerated of [false, 'true', 1]) {
+    assert.equal(projectClassic({ ...data, homePacketGenerated }).homePacketContent, null);
+  }
+  const blocks = [{ duration: Number.MAX_SAFE_INTEGER }, { duration: 1 }];
+  assert.equal(projectClassic({ ...data, homePacketContent: { blocks } }).homePacketContent, null);
+  assert.equal(projectClassic({ eventId: '', status: 'cancelled' }).eventId, '');
+  assert.equal(projectClassic({ status: 'cancelled' }).status, 'cancelled');
+  assert.equal(projectClassic({}).title, 'Practice');
+  for (const [note, legacyVisible] of [[undefined, false], ['note only', true]]) {
+    const { attendance } = projectClassic({ attendance: { players: [{ status: 'present', note }] } });
+    assert.equal(attendance.legacyVisible, legacyVisible);
+  }
+});
