@@ -3531,15 +3531,19 @@ ${text}
 
         async function createClassicSession(seed, { reuseExisting = false } = {}) {
             const { teamId, eventId } = state;
+            const revision = pageRevision;
+            const current = () => revision === pageRevision && currentPracticePage() && state.accessLevel === 'full';
+            if (!current()) throw new Error('Practice changed before saving');
             const aiContext = getCreationContext();
             const creationData = { ...seed, attendance: defaults ?? null };
             if (Object.keys(aiContext).length) creationData.aiContext = aiContext;
             let created = !eventId;
             const id = eventId
                 ? await upsertPracticeSessionForEvent(teamId, eventId, creationData, {
-                    classic: true, reuseExisting, onCreated: () => { created = true; }
+                    classic: true, reuseExisting, current, onCreated: () => { created = true; }
                 })
                 : await createPracticeSession(teamId, creationData, { classic: true });
+            if (!current()) throw new Error('Practice changed before saving finished');
             state.sessionId = id;
             if (created) {
                 if (eventId && creationData.attendance === null) linkedRosterSeed = { teamId, eventId, id };
@@ -3582,8 +3586,11 @@ ${text}
         }
 
         async function completePractice() {
+            const revision = pageRevision;
+            const current = () => revision === pageRevision && currentPracticePage();
             try {
                 await markPracticeStatus('completed');
+                if (!current()) return;
                 state.practiceRunning = false;
                 if (state.practiceTimer) clearInterval(state.practiceTimer);
                 stopActiveVoiceRecognition();
@@ -3591,6 +3598,7 @@ ${text}
                 setMode('planning');
                 showToast('Practice marked completed');
             } catch (err) {
+                if (!current()) return;
                 console.warn('Failed to complete practice:', err);
                 showToast('Failed to mark completed', 'error');
             }

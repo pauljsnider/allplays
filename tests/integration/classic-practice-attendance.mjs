@@ -122,6 +122,19 @@ const bootstrap = `
             await window.upsertAckGate;
         }
     }
+    export function runTransaction(db, callback) {
+        return firestore.runTransaction(db, transaction => callback({
+            get: async ref => {
+                const snapshot = await transaction.get(ref);
+                if (window.completionGate) {
+                    window.completionRead = true;
+                    await window.completionGate;
+                }
+                return snapshot;
+            },
+            update: (...args) => transaction.update(...args)
+        }));
+    }
     export async function addDoc(collection, data) {
         if (collection.path.endsWith('/practiceSessions')) window.createCalls = (window.createCalls || 0) + 1;
         if (window.failCreate && collection.path.endsWith('/practiceSessions')) {
@@ -1008,7 +1021,7 @@ try {
             }
         }
     }
-    for (const scenario of ['automatic', 'explicit', 'saved-mark']) {
+    for (const scenario of ['automatic', 'explicit', 'saved-mark', 'retire-success', 'retire-rejection']) {
         const startFirst = scenario !== 'automatic';
         // A delayed roster must still be persisted by automatic linked creation without a mark.
         const slow = await context.newPage();
@@ -1042,6 +1055,28 @@ try {
             await button(slow, 'new', 'Absent').click();
             await expect(button(slow, 'new', 'Absent')).toHaveClass(/active-absent/);
             marked = await read(target);
+        }
+        if (scenario.startsWith('retire-')) {
+            const beforeRetirement = await read(target);
+            await slow.evaluate(() => {
+                window.completionGate = new Promise((resolve, reject) => {
+                    window.releaseCompletion = fail => {
+                        window.completionGate = null;
+                        if (fail) reject(new Error('Fixture: completion lookup rejected'));
+                        else resolve();
+                    };
+                });
+                window.finishedCompletion = window.completePractice();
+            });
+            await expect.poll(() => slow.evaluate(() => window.completionRead)).toBe(true);
+            await slow.evaluate(async fail => {
+                dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+                window.releaseCompletion(fail);
+                await window.finishedCompletion;
+                dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+            }, scenario === 'retire-rejection');
+            assert.deepEqual(await read(target), beforeRetirement);
+            await expect(button(slow, 'new', 'Present')).toHaveAttribute('aria-disabled', 'false');
         }
         await slow.getByRole('button', { name: 'Complete Practice', exact: true }).click();
         await expect.poll(async () => (await read(target)).status).toEqual(str('completed'));

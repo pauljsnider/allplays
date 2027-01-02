@@ -10079,9 +10079,10 @@ export async function updatePracticeSession(teamId, sessionId, data) {
 /**
  * Create or update a practice session linked to a schedule event
  */
-export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, reuseExisting = false, onCreated } = {}) {
+export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, reuseExisting = false, onCreated, current = () => true } = {}) {
     // Only Classic distinguishes initial hydration from an explicit save on an upsert hit.
     const existing = await getPracticeSessionByEvent(teamId, eventId, { classic });
+    if (!current()) throw new Error('Practice changed before saving');
     if (existing && classic && reuseExisting) return existing.id;
     if (existing) {
         if (classic) {
