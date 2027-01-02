@@ -798,6 +798,10 @@ else:
                         ]
                     },
                     {
+                        source: '/js/analytics-frame.html',
+                        headers: [{ key: 'Content-Security-Policy', value: "default-src 'none'" }]
+                    },
+                    {
                         source: '/widget-scoreboard.html',
                         headers: [{ key: 'Content-Security-Policy', value: "default-src 'self'; script-src 'self'" }]
                     }

@@ -1,8 +1,8 @@
 'use strict';
 
 const { isPracticeAnchorId, validatePracticeListEnvelope } = require('./parent-practice-time-page.cjs');
-const { readPracticePage } = require('./parent-practice-pages.cjs');
-const { projectParentPracticeSession } = require('./parent-practice-session-projection-core.cjs');
+const { readPracticePage, validateClassicPracticeList, CLASSIC_PROJECTION } = require('./parent-practice-pages.cjs');
+const { projectParentPracticeSession, projectClassicPracticeSession } = require('./parent-practice-session-projection-core.cjs');
 
 const { isTeamActive } = require('./family-share-core.cjs');
 
@@ -189,10 +189,15 @@ function createListParentPracticeSessionsHandler({ firestore, FirestoreTimestamp
       throw new HttpsError('unauthenticated', 'Sign in to continue.');
     }
 
-    let request, exact, order;
+    let request, exact, order, classic = false;
     try {
       request = captureMap(data);
       exact = Object.hasOwn(request, 'eventId');
+      if (Object.hasOwn(request, 'projection')) {
+        if (request.projection !== CLASSIC_PROJECTION) throw new InvalidPracticeRequest();
+        classic = true;
+        if (exact) delete request.projection;
+      }
       if (exact) {
         if (!Object.keys(request).every(key => ['teamId', 'eventId', 'limit'].includes(key)) ||
             !isRequestId(request.teamId, 128) || !isRequestId(request.eventId, 256) ||
@@ -203,7 +208,8 @@ function createListParentPracticeSessionsHandler({ firestore, FirestoreTimestamp
           if (order !== 'stored-v1') throw new InvalidPracticeRequest();
           delete request.order;
         }
-        validatePracticeListEnvelope(InvalidPracticeRequest, request);
+        if (classic) validateClassicPracticeList(InvalidPracticeRequest, request, order);
+        else validatePracticeListEnvelope(InvalidPracticeRequest, request);
       }
     } catch (error) {
       throw error instanceof InvalidPracticeRequest ? invalid() : unavailable();
@@ -238,8 +244,9 @@ function createListParentPracticeSessionsHandler({ firestore, FirestoreTimestamp
       } else {
         page = await readPracticePage(readers, request, order);
       }
-      response = { teamId, items: page.docs.map(projectParentPracticeSession), limit: page.limit,
+      response = { teamId, items: page.docs.map(classic ? projectClassicPracticeSession : projectParentPracticeSession), limit: page.limit,
         nextCursor: page.nextCursor };
+      if (classic) response.projection = CLASSIC_PROJECTION;
     } catch (error) {
       throw error instanceof InvalidPracticeRequest ? invalid() : unavailable();
     }
