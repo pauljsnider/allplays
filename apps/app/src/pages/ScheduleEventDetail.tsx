@@ -1,3 +1,4 @@
+import { standalonePublication } from '../lib/standalonePractice';
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { CalendarDays, ChevronDown, ChevronLeft, ClipboardCheck, Radio, Users } from 'lucide-react';
@@ -208,6 +209,9 @@ type ConfirmedGamePatch = Partial<Pick<ParentScheduleEvent,
 >> & { statSheetPhotoUrl?: string; period?: string | null };
 type ConfirmedGameField = keyof ConfirmedGamePatch;
 type DetailRows = {
+  familyIncomplete?: boolean;
+  packetRows?: ParentScheduleEvent[];
+  partialRows?: ParentScheduleEvent[];
   events: ParentScheduleEvent[];
   confirmed: ReadonlyMap<string, ReadonlySet<ConfirmedGameField>>;
 };
@@ -436,7 +440,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         });
         return patchConfirmedGame(event, pickGameFields(source, retained), source.rawReplayLifecycle ?? {});
       });
-      return { events, confirmed: new Map() };
+      return { events, confirmed: new Map(), familyIncomplete: result.familyIncomplete, ...(result.isPartial ? { partialRows: result.events } : { packetRows: result.events }) };
     });
     hasLoadedEventRef.current = result.events.length > 0;
     const firstChildId = result.events[0]?.childId;
@@ -597,13 +601,16 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
     };
   }, [decodedTeamId]);
 
+  const requestedChildId = searchParams.get('childId');
   const selectedEvent = useMemo(() => {
     if (!events.length) return null;
-    return events.find((event) => event.childId === selectedChildId) || events[0];
-  }, [events, selectedChildId]);
+    // Practice choices come from the route (including PlayerSwitcher). A cached
+    // or incomplete display default must not outlive the rows that supplied it.
+    const choice = events[0].type === 'practice' ? requestedChildId : selectedChildId;
+    return events.find((event) => event.childId === choice) || events[0];
+  }, [events, requestedChildId, selectedChildId]);
   // Selection and list replacement run in passive effects. Old rows may
   // still be displayed in the first commit of a new route or account.
-  const requestedChildId = searchParams.get('childId');
   const waitingForChild = Boolean(requestedChildId && requestedChildId !== selectedEvent?.childId
     && events.some((event) => event.childId === requestedChildId));
   const shareRowsCurrent = Boolean(auth.user?.uid && !waitingForChild);
@@ -675,7 +682,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         confirmed.set(event.eventKey, fields);
         return patchConfirmedGame(event, allowed, raw);
       });
-      return { events, confirmed };
+      return { ...current, events, confirmed };
     });
   }, [events, matchesGame, selectedEvent]);
 
@@ -984,6 +991,10 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
                 auth={auth}
                 event={selectedEvent}
                 childEvents={events}
+                packetChildId={requestedChildId || undefined}
+                familyIncomplete={rows.familyIncomplete}
+                packetRows={rows.packetRows ?? null}
+                standalone={rows.partialRows && standalonePublication(selectedEvent, rows.partialRows)}
                 shareRowsCurrent={shareRowsCurrent}
                 requestedPanel={requestedGameHubPanel}
                 onPanelChange={selectGameHubPanel}

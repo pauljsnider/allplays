@@ -11,7 +11,8 @@ const scheduleMocks = vi.hoisted(() => ({
     createParentScheduleRideOffer: vi.fn(),
     hydrateParentScheduleEventOptionalDetails: vi.fn((result) => Promise.resolve(result)),
     loadScheduleStatTrackerConfigsForApp: vi.fn(),
-    loadParentPracticePacket: vi.fn(),
+    onPracticePacketConfirmed: vi.fn(),
+    loadScopedParentPracticePacket: vi.fn(),
     loadStaffPracticePacket: vi.fn(),
     loadParentSchedule: vi.fn(),
     loadParentScheduleEventDetail: vi.fn(),
@@ -77,7 +78,7 @@ const scheduleMocks = vi.hoisted(() => ({
         period: String(game?.liveClockPeriod || game?.period || 'H1'),
         updatedAt: game?.liveClockUpdatedAt || game?.clockUpdatedAt || now
     })),
-    markParentPracticePacketComplete: vi.fn(),
+    markScopedParentPracticePacketComplete: vi.fn(),
     publishGamePlanForApp: vi.fn(),
     releaseParentScheduleAssignmentClaim: vi.fn(),
     requestParentScheduleRideSpot: vi.fn(),
@@ -341,7 +342,7 @@ beforeEach(() => {
     scheduleMocks.loadParentSchedule.mockResolvedValue({ events: [] });
     scheduleMocks.loadParentScheduleEventDetail.mockImplementation(async () => scheduleMocks.loadParentSchedule());
     scheduleMocks.loadScheduleStatTrackerConfigsForApp.mockResolvedValue([{ id: 'cfg-basketball', name: 'Basketball' }]);
-    scheduleMocks.loadParentPracticePacket.mockResolvedValue(null);
+    scheduleMocks.loadScopedParentPracticePacket.mockResolvedValue(null);
     scheduleMocks.loadStaffPracticePacket.mockResolvedValue({
         sessionId: 'session-1',
         teamId: 'team-1',
@@ -410,7 +411,7 @@ beforeEach(() => {
     scheduleMocks.updateGameScore.mockResolvedValue({ homeScore: 5, awayScore: 2, scoreUpdatedAt: new Date('2026-05-25T08:00:00Z'), scoreUpdatedBy: 'user-1' });
     scheduleMocks.updateScheduledGameForApp.mockResolvedValue({ updated: true, eventId: 'game-1' });
     scheduleMocks.publishLiveScoreUpdateEvent.mockResolvedValue({ committedLifecycle: { liveStatus: 'live' }, type: 'score_update', homeScore: 5, awayScore: 2 });
-    scheduleMocks.markParentPracticePacketComplete.mockResolvedValue({
+    scheduleMocks.markScopedParentPracticePacketComplete.mockResolvedValue({
         id: 'user-1__player-1',
         parentUserId: 'user-1',
         parentName: 'Pat Parent',
@@ -559,7 +560,8 @@ describe('React app ScheduleEventDetail More tab integration', () => {
                 })
             ]
         });
-        scheduleMocks.loadParentPracticePacket.mockResolvedValue({
+        scheduleMocks.loadScopedParentPracticePacket.mockResolvedValue({
+            unavailableChildIds: [],
             sessionId: 'session-1',
             teamId: 'team-1',
             eventId: 'practice-1',
@@ -604,7 +606,7 @@ describe('React app ScheduleEventDetail More tab integration', () => {
         await waitForText(container, 'Practice share sheet opened.');
 
         await clickButton(container, 'Mark complete: Pat');
-        expect(scheduleMocks.markParentPracticePacketComplete).toHaveBeenCalledWith(
+        expect(scheduleMocks.markScopedParentPracticePacketComplete).toHaveBeenCalledWith(
             expect.objectContaining({ sessionId: 'session-1' }),
             auth.user,
             { id: 'player-1', name: 'Pat' }

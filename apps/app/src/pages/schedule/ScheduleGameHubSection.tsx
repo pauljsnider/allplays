@@ -16,10 +16,10 @@ import {
   type SchedulePracticeFormInput,
   type PracticeRecurrenceFormInput,
   type ScheduleStatTrackerConfigOption,
-  loadParentPracticePacket,
+  onPracticePacketConfirmed,
   loadStaffPracticePacket,
   loadStaffPracticeAttendance,
-  markParentPracticePacketComplete,
+  markScopedParentPracticePacketComplete,
   loadHomeScoringPlayers,
   saveStaffPracticeAttendance,
   saveStaffPracticePacket,
@@ -29,9 +29,10 @@ import {
   type StaffPracticePacket,
   type StaffPracticePacketBlock,
   type ParentPracticePacket,
-  type ParentPracticePacketChild,
+  type ScopedParentPracticePacket,
   type ScheduleHomeScoringPlayer,
 } from '../../lib/scheduleService';
+import { readPublishedPractice } from '../../lib/standalonePractice';
 import { assertPacketSession, capturePacketSession } from '../../lib/authService';
 import { getLiveScoreBlockReason, isFinalGame, LiveScorePublishingClosedError } from '../../lib/liveScoreEligibility';
 import type { PlayerGameStatResult, LineupDraftPreviewResult } from '../../lib/scheduleGameDayService';
@@ -1328,10 +1329,14 @@ function getDestinationShare(destination: ScheduleHubDestination) {
   };
 }
 
-export function ScheduleGameHubSection({ auth, event, childEvents, shareRowsCurrent, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh, onEventDeleted }: {
+export function ScheduleGameHubSection({ auth, event, childEvents, packetChildId, packetRows = childEvents, familyIncomplete, standalone, shareRowsCurrent, requestedPanel, onPanelChange, onScoreUpdated, onLiveClockUpdated, onWrapupCompleted, onStatsheetImported, onGameCancelled, onPracticeOccurrenceCancelled, onGamePlanPublished, onReplayVideoUpdated, onEventRefresh, onEventDeleted }: {
   auth: AuthState;
   event: ParentScheduleEvent;
   childEvents: ParentScheduleEvent[];
+  packetChildId?: string;
+  familyIncomplete?: boolean;
+  packetRows?: ParentScheduleEvent[] | null;
+  standalone?: ParentScheduleEvent;
   shareRowsCurrent: boolean;
   requestedPanel: GameHubPanelId | null;
   onPanelChange: (panel: GameHubPanelId | null) => void;
@@ -1543,7 +1548,7 @@ export function ScheduleGameHubSection({ auth, event, childEvents, shareRowsCurr
 
   return (
     <section className={`space-y-3 ${canUseLegacyScoring && !isDesktopWeb ? 'mobile-live-score-tray-offset' : ''}`}>
-      {showNonAdminPracticePacketFirst ? <PracticePacketSection auth={auth} event={event} childEvents={childEvents} /> : null}
+      {showNonAdminPracticePacketFirst ? <PracticePacketSection familyIncomplete={familyIncomplete} standalone={standalone} requested={packetChildId} auth={auth} event={event} childEvents={packetRows} refreshDetail={onEventRefresh} /> : null}
       {showAdminPracticeTimeline ? <PracticeTimelineSection key={`${event.teamId}/${event.id}`} auth={auth} event={event} /> : null}
       {!isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? (
         <GameScheduleEditPanel key={`${event.teamId}/${event.id}`} auth={auth} event={event} onEventRefresh={onEventRefresh} onDeleted={onEventDeleted} />
@@ -1551,7 +1556,7 @@ export function ScheduleGameHubSection({ auth, event, childEvents, shareRowsCurr
       {!isPractice ? <GameReplayEditor auth={auth} event={event} onReplayVideoUpdated={onReplayVideoUpdated} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <PracticeScheduleEditPanel auth={auth} event={event} onDeleted={onEventDeleted} /> : null}
       {isPractice && event.isTeamAdmin && event.isDbGame && !event.isCancelled ? <StaffPracticePacketEditor auth={auth} event={event} childEvents={childEvents} /> : null}
-      {isPractice && !showNonAdminPracticePacketFirst ? <PracticePacketSection auth={auth} event={event} childEvents={childEvents} /> : null}
+      {isPractice && !showNonAdminPracticePacketFirst ? <PracticePacketSection familyIncomplete={familyIncomplete} standalone={standalone} requested={packetChildId} auth={auth} event={event} childEvents={packetRows} refreshDetail={onEventRefresh} /> : null}
       <div className="app-card overflow-hidden p-0">
         <div className="border-b border-gray-100 px-3 py-3 sm:px-4">
           <div className="flex items-start justify-between gap-3">
@@ -4460,38 +4465,24 @@ function StaffPracticePacketEditor({ auth, event, childEvents }: { auth: AuthSta
   );
 }
 
-function PracticePacketSection({ auth, event, childEvents }: { auth: AuthState; event: ParentScheduleEvent; childEvents: ParentScheduleEvent[] }) {
-  const [packet, setPacket] = useState<ParentPracticePacket | null>(null);
+type PracticePanelProps = {
+  familyIncomplete?: boolean;
+  standalone?: ParentScheduleEvent;
+  auth: AuthState;
+  event: ParentScheduleEvent;
+  childEvents: ParentScheduleEvent[] | null;
+  requested?: string;
+  refreshDetail: () => Promise<void> | void;
+};
+
+function PracticePacketSection({ familyIncomplete, standalone, auth, event, childEvents, requested, refreshDetail }: PracticePanelProps) {
   const [attendance, setAttendance] = useState<StaffPracticeAttendance | null>(null);
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [attendanceStatus, setAttendanceStatus] = useState<string | null>(null);
   const [attendanceError, setAttendanceError] = useState<string | null>(null);
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [savingAttendancePlayerId, setSavingAttendancePlayerId] = useState<string | null>(null);
-  const [loadingPacket, setLoadingPacket] = useState(true);
-  const [packetStatus, setPacketStatus] = useState<string | null>(null);
-  const [packetError, setPacketError] = useState<string | null>(null);
-  const [busyChildId, setBusyChildId] = useState<string | null>(null);
   const canManageAttendance = Boolean(auth.user && event.isTeamAdmin && event.type === 'practice' && event.isDbGame);
-
-  const refreshPacket = useCallback(async (showLoading = true) => {
-    if (showLoading) setLoadingPacket(true);
-    setPacketError(null);
-    try {
-      const loaded = await loadParentPracticePacket(event, childEvents);
-      setPacket(loaded);
-    } catch (error: any) {
-      setPacketError(error?.message || 'Unable to load the practice packet.');
-      setPacket(null);
-    } finally {
-      if (showLoading) setLoadingPacket(false);
-    }
-  }, [childEvents, event]);
-
-  useEffect(() => {
-    setPacketStatus(null);
-    refreshPacket();
-  }, [refreshPacket]);
 
   const refreshAttendance = useCallback(async (showLoading = true) => {
     if (!canManageAttendance || !auth.user) {
@@ -4516,31 +4507,6 @@ function PracticePacketSection({ auth, event, childEvents }: { auth: AuthState; 
     setAttendanceStatus(null);
     void refreshAttendance();
   }, [refreshAttendance]);
-
-  const selectedChild = packet?.children.find((child) => child.id === event.childId) || packet?.children[0] || null;
-  const completionChildIds = getCompletedPacketChildIds(packet?.completions || []);
-  const selectedComplete = Boolean(selectedChild?.id && completionChildIds.has(selectedChild.id));
-  const totalMinutes = packet ? getPracticePacketTotalMinutes(packet) : 0;
-  const blocks = getPracticePacketBlocks(packet);
-
-  const markComplete = async () => {
-    if (!auth.user || !packet || !selectedChild) return;
-    setBusyChildId(selectedChild.id);
-    setPacketStatus(null);
-    setPacketError(null);
-    try {
-      const completion = await markParentPracticePacketComplete(packet, auth.user, selectedChild);
-      setPacket((current) => current ? {
-        ...current,
-        completions: upsertPacketCompletion(current.completions, completion)
-      } : current);
-      setPacketStatus(`${selectedChild.name} marked complete.`);
-    } catch (error: any) {
-      setPacketError(error?.message || 'Unable to mark the packet complete.');
-    } finally {
-      setBusyChildId(null);
-    }
-  };
 
   const updateAttendanceStatus = async (player: PracticeAttendancePlayer, status: 'present' | 'late' | 'absent') => {
     if (!auth.user || !attendance) return;
@@ -4576,27 +4542,16 @@ function PracticePacketSection({ auth, event, childEvents }: { auth: AuthState; 
     }
   };
 
+  const user = auth.user;
+  let session;
+  try { session = user && capturePacketSession(user.uid); } catch { session = null; }
+  // Optional rideshare hydration replaces display rows, not the current packet detail.
+  const anchor = childEvents?.find(row => row.childId === event.childId && row.teamId === event.teamId &&
+    row.id === event.id && (row.practiceSessionId ?? row.id) === (event.practiceSessionId ?? event.id)) ?? event;
+  const key = JSON.stringify([user?.uid, session?.epoch, session?.generation, requested, anchor.teamId, anchor.id,
+    anchor.practiceSessionId, anchor.childId, childEvents?.map(row => row.childId)]);
   return (
-    <section id="practice-packet-panel" className="app-card overflow-hidden p-0 scroll-mt-28">
-      <div className={`border-b px-3 py-3 sm:px-4 ${packet ? selectedComplete ? 'border-emerald-100 bg-emerald-50' : 'border-blue-100 bg-blue-50' : 'border-gray-100 bg-white'}`}>
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <div className={`flex items-center gap-2 text-sm font-black ${packet ? selectedComplete ? 'text-emerald-800' : 'text-blue-800' : 'text-gray-700'}`}>
-              <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
-              Practice packet
-            </div>
-            <h3 className="mt-1 text-base font-black text-gray-950">
-              {packet ? selectedComplete ? 'Packet completed' : 'Packet ready' : 'No packet posted yet'}
-            </h3>
-            <div className="mt-0.5 text-xs font-semibold text-gray-600">
-              {packet ? `${blocks.length} drill${blocks.length === 1 ? '' : 's'} · ${totalMinutes} min · ${packet.location}` : 'Packets appear here when coaches publish home drills for this practice.'}
-            </div>
-          </div>
-          {loadingPacket ? <RefreshCw className="mt-1 h-4 w-4 flex-none animate-spin text-primary-600" aria-hidden="true" /> : null}
-        </div>
-      </div>
-
-      <div className="p-3 sm:p-4">
+    <ParentPacketPanel familyIncomplete={familyIncomplete} standalone={standalone} key={key} auth={auth} event={anchor} childEvents={childEvents} requested={requested} refreshDetail={refreshDetail}>
         {attendanceStatus ? <Status tone="success" message={attendanceStatus} /> : null}
         {attendanceError ? <div className="mt-2"><Status tone="error" message={attendanceError} /></div> : null}
         {canManageAttendance ? (
@@ -4608,8 +4563,147 @@ function PracticePacketSection({ auth, event, childEvents }: { auth: AuthState; 
             onSelectStatus={updateAttendanceStatus}
           />
         ) : null}
-        {packetStatus ? <Status tone="success" message={packetStatus} /> : null}
-        {packetError ? <div className="mt-2"><Status tone="error" message={packetError} /></div> : null}
+    </ParentPacketPanel>
+  );
+}
+
+function ParentPacketPanel({ familyIncomplete, standalone, auth, event, childEvents, requested, children, refreshDetail }: PracticePanelProps & { children: ReactNode }) {
+  const [packet, setPacket] = useState<ScopedParentPracticePacket | null>(null);
+  const [confirmed, setConfirmed] = useState<PracticePacketCompletion[]>([]);
+  const [retry, setRetry] = useState(0);
+  const current = useRef<() => boolean>(() => false);
+  const [loadingPacket, setLoadingPacket] = useState(true);
+  const [packetStatus, setPacketStatus] = useState<string | null>(null);
+  const [packetError, setPacketError] = useState<string | null>(null);
+  const [busyChildId, setBusyChildId] = useState<string | null>(null);
+  const uid = auth.user?.uid;
+  const staffAnchor = event.isStaffTeamScope || event.childId?.startsWith('staff-team-');
+  const explicitChildId = requested && !requested.startsWith('staff-team-') ? requested : null;
+  const selectedId = explicitChildId ?? (staffAnchor ? null : event.childId);
+
+  const matches = useMemo(() => {
+    const sessionId = event.practiceSessionId ?? event.id;
+    return childEvents?.filter(row => row.teamId === event.teamId && row.id === event.id &&
+      (row.practiceSessionId ?? row.id) === sessionId && row.type === 'practice');
+  }, [childEvents, event]);
+
+  useLayoutEffect(() => {
+    let active = true;
+    setLoadingPacket(true);
+    setConfirmed([]);
+    setPacket(null);
+    setPacketError(null);
+    setPacketStatus(null);
+    setBusyChildId(null);
+    let unsubscribe: (() => void) | undefined;
+    async function refreshPacket() {
+      let live = () => active;
+      try {
+        if (!uid) throw Error();
+        const session = capturePacketSession(uid);
+        live = () => {
+          try { assertPacketSession(session); return active; } catch { return false; }
+        };
+        current.current = live;
+        const sessionId = event.practiceSessionId ?? event.id;
+        const anchor = !matches ? standalone : staffAnchor ? matches.find(row => row.isLinkedParentChild &&
+          !row.isStaffTeamScope && row.practiceHomePacketSummary && row.practiceHomePacket &&
+          (!selectedId || row.childId === selectedId)) || event : event;
+        if (!anchor) throw Error();
+        // A roster link or incomplete detail can show drills, never a substitute child.
+        const rows = matches && (!selectedId || anchor.childId === selectedId) ? matches : [];
+        if (rows.length) unsubscribe = onPracticePacketConfirmed((team, id, practice, completion) => {
+          if (live() && team === event.teamId && id === event.id && practice === sessionId && completion.parentUserId === uid) {
+            setConfirmed(rows => upsertPacketCompletion(rows, completion));
+          }
+        });
+        const loaded = await readPublishedPractice(anchor, rows, session);
+        if (live()) setPacket(loaded);
+      } catch {
+        if (live()) setPacketError('Unable to load the practice packet.');
+      } finally {
+        if (live()) setLoadingPacket(false);
+      }
+    }
+    void refreshPacket();
+    return () => { active = false; unsubscribe?.(); };
+  }, [event, matches, retry, selectedId, staffAnchor, standalone, uid]);
+
+  // The displayed event can default to the first available row, even during a partial load.
+  const needsChoice = !explicitChildId && (familyIncomplete || packet?.statusUnavailable);
+  const selectedChild = needsChoice ? null
+    : selectedId ? packet?.children.find(child => child.id === selectedId)
+    : packet?.children.length === 1 ? packet.children[0] : null;
+  // A confirmed mark wins even if a status read started earlier and finishes later.
+  const completionChildIds = getCompletedPacketChildIds(packet?.completions || []);
+  for (const row of confirmed) {
+    if (row.childId && packet?.children.some(child => child.id === row.childId)) completionChildIds.add(row.childId);
+  }
+  const selectedComplete = Boolean(selectedChild && completionChildIds.has(selectedChild.id));
+  const unavailable = new Set(packet?.unavailableChildIds.filter(id => !completionChildIds.has(id)));
+  const statusUnavailable = packet && (familyIncomplete || !matches || packet.statusUnavailable);
+  if (packetError && selectedChild && !selectedComplete) unavailable.add(selectedChild.id);
+  const totalMinutes = packet ? getPracticePacketTotalMinutes(packet) : 0;
+  const blocks = getPracticePacketBlocks(packet);
+
+  const markComplete = async () => {
+    const live = current.current;
+    if (!auth.user || !packet || !selectedChild || busyChildId || !live()) return;
+    setBusyChildId(selectedChild.id);
+    setPacketStatus(null);
+    setPacketError(null);
+    try {
+      await markScopedParentPracticePacketComplete(packet, auth.user, selectedChild);
+      if (live()) setPacketStatus(`${selectedChild.name} marked complete.`);
+    } catch {
+      if (live()) setPacketError('Unable to mark the packet complete.');
+    } finally {
+      if (live()) setBusyChildId(null);
+    }
+  };
+
+  return (
+    <section id="practice-packet-panel" className="app-card overflow-hidden p-0 scroll-mt-28">
+      <div className={`border-b px-3 py-3 sm:px-4 ${packet ? selectedComplete ? 'border-emerald-100 bg-emerald-50' : 'border-blue-100 bg-blue-50' : 'border-gray-100 bg-white'}`}>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className={`flex items-center gap-2 text-sm font-black ${packet ? selectedComplete ? 'text-emerald-800' : 'text-blue-800' : 'text-gray-700'}`}>
+              <ClipboardCheck className="h-5 w-5" aria-hidden="true" />
+              Practice packet
+            </div>
+            <h3 className="mt-1 text-base font-black text-gray-950">
+              {packet ? selectedComplete ? 'Packet completed' : 'Packet ready' : loadingPacket ? 'Practice packet' : packetError ? 'Practice packet unavailable' : 'No packet posted yet'}
+            </h3>
+            <div className="mt-0.5 text-xs font-semibold text-gray-600">
+              {packet ? `${blocks.length} drill${blocks.length === 1 ? '' : 's'} · ${totalMinutes} min · ${packet.location}` : loadingPacket || packetError ? null : 'Packets appear here when coaches publish home drills for this practice.'}
+            </div>
+          </div>
+          {loadingPacket ? <RefreshCw className="mt-1 h-4 w-4 flex-none animate-spin text-primary-600" aria-hidden="true" /> : null}
+        </div>
+      </div>
+
+      <div className="p-3 sm:p-4">
+        {children}
+        <div role="status">
+          {packetStatus ? <Status tone="success" message={packetStatus} /> : null}
+          {statusUnavailable ? <Status tone="error" message="Status unavailable" /> : null}
+          {packetError ? <Status tone="error" message={packetError} /> : null}
+          {packet?.children.filter(child => child !== selectedChild).map(child => (
+            <div key={child.id} className="text-xs font-semibold">
+              {child.name}: {completionChildIds.has(child.id) ? 'Completed' : unavailable.has(child.id) ? 'Status unavailable' : 'Needs completion'}
+            </div>
+          ))}
+          {packetError || statusUnavailable || unavailable.size ? (
+            <button
+              type="button"
+              className="app-btn-secondary focus-visible:ring-2"
+              disabled={!!busyChildId}
+              onClick={() => childEvents && !familyIncomplete ? setRetry(n => n + 1) : void refreshDetail()}
+            >
+              Retry
+            </button>
+          ) : null}
+        </div>
         {loadingPacket ? (
           <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50 p-3 text-sm font-semibold text-gray-500">Loading packet...</div>
         ) : packet ? (
@@ -4617,7 +4711,7 @@ function PracticePacketSection({ auth, event, childEvents }: { auth: AuthState; 
             <div className="grid grid-cols-3 gap-2">
               <DetailRow label="Drills" value={String(blocks.length)} />
               <DetailRow label="Minutes" value={String(totalMinutes)} />
-              <DetailRow label="Complete" value={`${completionChildIds.size}/${packet.children.length || 1}`} />
+              {packet.children.length > 0 && !statusUnavailable && !unavailable.size && <DetailRow label="Complete" value={`${completionChildIds.size}/${packet.children.length}`} />}
             </div>
             {event.practiceAttendanceSummary ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-900">
@@ -4630,8 +4724,8 @@ function PracticePacketSection({ auth, event, childEvents }: { auth: AuthState; 
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
                     <div className="text-sm font-black text-gray-950">{selectedChild.name}</div>
-                    <div className={`mt-0.5 text-xs font-black ${selectedComplete ? 'text-emerald-700' : 'text-blue-700'}`}>
-                      {selectedComplete ? 'Completed' : 'Needs completion'}
+                    <div role="status" className={`mt-0.5 text-xs font-black ${selectedComplete ? 'text-emerald-700' : 'text-blue-700'}`}>
+                      {selectedComplete ? 'Completed' : unavailable.has(selectedChild.id) ? 'Status unavailable' : 'Needs completion'}
                     </div>
                   </div>
                   <button
@@ -4657,7 +4751,7 @@ function PracticePacketSection({ auth, event, childEvents }: { auth: AuthState; 
               ))}
             </div>
           </div>
-        ) : (
+        ) : packetError ? null : (
           <div className="rounded-xl border border-gray-200 bg-gray-50 p-4 text-sm font-semibold text-gray-500">
             No home packet has been published for this practice yet.
           </div>

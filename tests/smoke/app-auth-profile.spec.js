@@ -43,6 +43,10 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
     }
 
     await page.addInitScript(({ mockUser, mockSignInUser, mockEmailLink, mockFriendInviteReplay, mockFriendInviteVerification }) => {
+        window.ALLPLAYS_FIREBASE_CONFIG = {
+            projectId: 'demo-allplays', apiKey: 'local-only', authDomain: 'localhost',
+            messagingSenderId: '123', appId: '1:123:web:abc'
+        };
         window.__mockAuthState = {
             user: mockUser,
             profile: mockUser ? { fullName: mockUser.displayName || 'Pat Parent' } : null
@@ -168,6 +172,11 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
             contentType: 'application/javascript',
             body: `
                 export const passwordResetConfirmationMessage = "If an account exists for that email, we've sent a reset link.";
+
+                export function capturePacketSession(uid) { return { uid }; }
+                export function assertPacketSession(session) {
+                    if (session.uid !== mockUser().uid) throw Error('Unexpected fixture account');
+                }
 
                 function mockUser() {
                     return window.__mockAuthState?.user || {
@@ -585,7 +594,11 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
                     return schedule;
                 }
 
-                export async function loadParentPracticePacket() {
+                export function onPracticePacketConfirmed(notify) {
+                    window.__packetNotify = notify;
+                    return () => { delete window.__packetNotify; };
+                }
+                export async function loadScopedParentPracticePacket() {
                     return null;
                 }
 
@@ -642,7 +655,7 @@ async function mockAppModules(page, { user = null, signInUser = null, emailLink 
                 export async function updateParentScheduleRideRequestStatus() {}
                 export async function claimParentScheduleAssignmentSlot() {}
                 export async function releaseParentScheduleAssignmentClaim() {}
-                export async function markParentPracticePacketComplete() {}
+                export async function markScopedParentPracticePacketComplete() {}
 
                 export async function loadStaffRsvpReminderPreview() {
                     return { missingPlayerCount: 0, eligibleEmailCount: 0, players: [] };
@@ -1015,10 +1028,6 @@ test('profile Share invite copies the link when browser clipboard writes are den
         realPublicActions: true
     });
     await page.addInitScript(() => {
-        window.ALLPLAYS_FIREBASE_CONFIG = {
-            projectId: 'demo-allplays', apiKey: 'local-only', authDomain: 'localhost',
-            messagingSenderId: '123', appId: '1:123:web:abc'
-        };
         Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
         Object.defineProperty(navigator, 'clipboard', {
             configurable: true,

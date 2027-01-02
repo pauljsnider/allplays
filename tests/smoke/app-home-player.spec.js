@@ -196,6 +196,14 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
             contentType: 'application/javascript',
             body: `
                 export const firebaseAuth = { app: { options: { projectId: 'test-project' } }, currentUser: null };
+                export function assertPacketSession(session) {
+                    if (session.uid !== ${JSON.stringify(viewerId)}) throw Error('Unexpected fixture account');
+                }
+                export function capturePacketSession(uid) {
+                    const session = { uid };
+                    assertPacketSession(session);
+                    return session;
+                }
                 export function describeAuthError(error) { return error?.message || 'Authentication failed.'; }
                 export async function getNativeAuthIdToken() { return null; }
                 export function getNativeAuthUserId() { return 'user-1'; }
@@ -666,11 +674,15 @@ async function mockHomePlayerModules(page, { switchableSocialTargets = false, fa
                 export async function loadParentScheduleRideOffers() { return []; }
                 export async function loadScheduleStatTrackerConfigsForApp(_team, _user, request) { return request ? { options: [], sport: null, capped: false } : []; }
                 export async function loadScheduledPracticeSeriesForEdit() { return null; }
-                export async function loadParentPracticePacket() { return null; }
+                export function onPracticePacketConfirmed(notify) {
+                    window.__packetNotify = notify;
+                    return () => { delete window.__packetNotify; };
+                }
+                export async function loadScopedParentPracticePacket() { return null; }
                 export async function loadStaffPracticePacket() { return null; }
                 export async function loadStaffPracticeAttendance() { return { players: [], statuses: {}, notes: '' }; }
                 export async function loadAutoFilledLineupDraftPreviewForApp() { return { formationId: '', assignments: [] }; }
-                export async function markParentPracticePacketComplete() { return { completedAt: new Date() }; }
+                export async function markScopedParentPracticePacketComplete() { return { completedAt: new Date() }; }
                 export async function publishGamePlanForApp() { return { success: true }; }
                 export async function loadHomeScoringPlayers() { return []; }
                 export async function publishLiveScoreUpdateEvent() {}

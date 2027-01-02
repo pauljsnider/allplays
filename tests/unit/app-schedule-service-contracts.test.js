@@ -622,7 +622,7 @@ describe('React app schedule service contract integration', () => {
         expect(detailSource).toContain('const teamEvents = await buildTeamSchedule(requestedTeamId, teamChildren, user, {');
         expect(detailSource).toContain('includePastGames: true,');
         expect(detailSource).toContain('onSourcePartial: () => {');
-        expect(detailSource).toContain('return { children, events, isPartial: sourcePartial };');
+        expect(detailSource).toContain('return { children, events, isPartial: sourcePartial, ...(familyIncomplete && { familyIncomplete }) };');
         expect(detailSource).toContain('events = teamEvents.filter((event) => event.id === requestedEventId);');
     });
 

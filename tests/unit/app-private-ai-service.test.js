@@ -80,6 +80,12 @@ const homeMocks = vi.hoisted(() => ({
     loadParentHome: vi.fn()
 }));
 
+const packetAuth = vi.hoisted(() => ({ epoch: 1 }));
+vi.mock('../../apps/app/src/lib/authService.ts', () => ({
+    capturePacketSession: uid => ({ uid, epoch: packetAuth.epoch, generation: 1 }),
+    assertPacketSession: session => { if (session.epoch !== packetAuth.epoch) throw Error('Session changed'); }
+}));
+
 const scheduleMocks = vi.hoisted(() => ({
     cancelParentScheduleRideRequest: vi.fn(),
     claimParentScheduleAssignmentSlot: vi.fn(),
@@ -89,14 +95,14 @@ const scheduleMocks = vi.hoisted(() => ({
     createScheduleImportPractice: vi.fn(),
     createParentScheduleRideOffer: vi.fn(),
     finalizeScheduleImportBatch: vi.fn(),
-    loadParentPracticePacket: vi.fn(),
+    loadScopedParentPracticePacket: vi.fn(),
     loadParentSchedule: vi.fn(),
     loadParentScheduleScope: vi.fn(),
     loadParentScheduleAssignments: vi.fn(),
     loadParentScheduleEventDetail: vi.fn(),
     loadParentScheduleRideOffers: vi.fn(),
     loadStaffPracticeAttendance: vi.fn(),
-    markParentPracticePacketComplete: vi.fn(),
+    markScopedParentPracticePacketComplete: vi.fn(),
     requestParentScheduleRideSpot: vi.fn(),
     releaseParentScheduleAssignmentClaim: vi.fn(),
     setParentScheduleRideOfferStatus: vi.fn(),
@@ -426,7 +432,8 @@ beforeEach(async () => {
     scheduleMocks.loadParentScheduleAssignments.mockResolvedValue([{ role: 'Snacks', claimable: true, value: '' }]);
     scheduleMocks.claimParentScheduleAssignmentSlot.mockResolvedValue();
     scheduleMocks.releaseParentScheduleAssignmentClaim.mockResolvedValue();
-    scheduleMocks.loadParentPracticePacket.mockResolvedValue({
+    scheduleMocks.loadScopedParentPracticePacket.mockResolvedValue({
+        unavailableChildIds: [],
         sessionId: 'practice-1',
         teamId: 'team-1',
         eventId: 'practice-1',
@@ -437,8 +444,10 @@ beforeEach(async () => {
         completions: [],
         children: [{ id: 'player-1', name: 'Avery' }]
     });
-    scheduleMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [] });
-    scheduleMocks.markParentPracticePacketComplete.mockResolvedValue({ id: 'user-1__player-1', childId: 'player-1', status: 'completed' });
+    scheduleMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [futureEvent({
+        type: 'practice', id: 'practice-1', practiceHomePacketSummary: 'Drill', practiceHomePacket: { blocks: [{ title: 'Drill' }] }
+    })] });
+    scheduleMocks.markScopedParentPracticePacketComplete.mockResolvedValue({ id: 'user-1__player-1', childId: 'player-1', status: 'completed' });
     scheduleMocks.loadParentScheduleRideOffers.mockResolvedValue([]);
     scheduleMocks.loadStaffPracticeAttendance.mockResolvedValue({
         sessionId: 'practice-session-1',
@@ -3933,6 +3942,24 @@ describe('private AI service', () => {
         });
     });
 
+    it.each(['missing', 'partial', 'offline', 'changed session'])('requires matching current practice detail: %s', async reason => {
+        const event = futureEvent({ type: 'practice', id: 'practice-1', practiceSessionId: 'practice-1',
+            practiceHomePacketSummary: 'Drill', practiceHomePacket: { blocks: [{ title: 'Drill' }] } });
+        scheduleMocks.loadParentSchedule.mockResolvedValue({ events: [event] });
+        if (reason === 'offline') scheduleMocks.loadParentScheduleEventDetail.mockRejectedValue(new Error('Offline'));
+        else scheduleMocks.loadParentScheduleEventDetail.mockResolvedValue({
+            isPartial: reason === 'partial',
+            events: reason === 'missing' ? [] : [{ ...event, practiceSessionId: reason === 'changed session' ? 'new' : 'practice-1' }]
+        });
+        const { runPrivateAiTool } = await import('../../apps/app/src/lib/privateAiService.ts');
+        for (const name of ['get_practice_packet', 'complete_practice_packet']) {
+            const result = await runPrivateAiTool(authUser, { name, args: { teamId: 'team-1', eventId: event.id } });
+            expect(result.ok).toBe(false);
+            expect(result.requiresConfirmation).toBeFalsy();
+        }
+        expect(scheduleMocks.markScopedParentPracticePacketComplete).not.toHaveBeenCalled();
+    });
+
     it('executes confirmed AI writes for messages, assignments, packets, access, and family share', async () => {
         const practiceEvent = futureEvent({
             id: 'practice-1',
@@ -3961,7 +3988,7 @@ describe('private AI service', () => {
         expect(scheduleMocks.claimParentScheduleAssignmentSlot).toHaveBeenCalledWith(expect.objectContaining({ id: 'game-1' }), authUser, 'Snacks');
         expect(scheduleMocks.releaseParentScheduleAssignmentClaim).toHaveBeenCalledWith(expect.objectContaining({ id: 'game-1' }), 'Snacks');
         expect(packetResult).toMatchObject({ ok: true });
-        expect(scheduleMocks.markParentPracticePacketComplete).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'practice-1' }), authUser, { id: 'player-1', name: 'Avery' });
+        expect(scheduleMocks.markScopedParentPracticePacketComplete).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'practice-1' }), authUser, { id: 'player-1', name: 'Avery' });
         expect(toolsMocks.submitParentAccessRequest).toHaveBeenCalledWith('team-1', 'player-1', 'Parent');
         expect(toolsMocks.revokeParentFamilyShare).toHaveBeenCalledWith('share-1');
         expect(toolsMocks.updateParentFamilyShareCalendars).toHaveBeenCalledWith('share-1', ['https://calendar.example/feed.ics']);
@@ -3991,7 +4018,7 @@ describe('private AI service', () => {
             error: 'No matching child was found for this practice packet.'
         });
         expect(toolsMocks.revokeParentFamilyShare).not.toHaveBeenCalled();
-        expect(scheduleMocks.markParentPracticePacketComplete).not.toHaveBeenCalled();
+        expect(scheduleMocks.markScopedParentPracticePacketComplete).not.toHaveBeenCalled();
     });
 
     it('blocks ambiguous team, event, child, and player selectors before staging writes', async () => {

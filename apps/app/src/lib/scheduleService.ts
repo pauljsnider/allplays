@@ -62,7 +62,6 @@ import {
   updatePracticeSession,
   updateTeam,
   upsertPracticeSessionForEvent,
-  upsertPracticePacketCompletion,
   postChatMessage,
   postSharedGameCancellationNotification,
   cancelOccurrence,
@@ -121,6 +120,7 @@ import {
 } from './tournamentScheduleStandings';
 import { loadManagedTeamsFromNativeCallable, loadProfileDocument, saveProfileDocument } from './profileService';
 import {
+  getParentLinkKey,
   handleParentPlayerReadError,
   mergeParentOfLinks,
   mergeParentScopeStrings,
@@ -515,6 +515,8 @@ export type ParentScheduleStaffTeam = {
 };
 
 export type ParentScheduleLoadResult = {
+  /** Target team membership may be incomplete even when the event is verified. */
+  familyIncomplete?: boolean;
   children: ParentScheduleChild[];
   events: ParentScheduleEvent[];
   /** Teams the user can manage (owner/admin/coach), even if they have no events yet. */
@@ -6003,6 +6005,7 @@ async function buildParentScheduleTeamChildren(
     staffTeams,
     delegatedTeamContexts,
     targetAccessVerified,
+    familyIncomplete: childResult.isPartial,
     staffTeamsPartial: staffTeamResult.isPartial,
     isParentScopePartial: options.requireCurrentSources
       ? childResult.isPartial
@@ -6054,7 +6057,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
 
   try {
     const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
-    const { children, byTeam, staffTeams, delegatedTeamContexts } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
+    const { children, byTeam, staffTeams, delegatedTeamContexts, familyIncomplete } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       expandStaffPlayers,
       targetTeamId: requestedTeamId,
       delegatedGameId: requestedEventId
@@ -6063,7 +6066,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
 
     if (!teamChildren.length) {
       timer.end({ hydrateDetails, expandStaffPlayers, teamId: requestedTeamId, eventId: requestedEventId, childLinks: children.length, teams: byTeam.size, staffTeams: staffTeams.length, eventRows: 0 });
-      return { children, events: [] };
+      return { children, events: [], ...(familyIncomplete && { familyIncomplete }) };
     }
 
     let fallback = false;
@@ -6122,7 +6125,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
       eventRows: events.length,
       fallback
     });
-    return { children, events, isPartial: sourcePartial };
+    return { children, events, isPartial: sourcePartial, ...(familyIncomplete && { familyIncomplete }) };
   } catch (error: any) {
     timer.end({ hydrateDetails, expandStaffPlayers, teamId: requestedTeamId, eventId: requestedEventId, error: error?.message || 'Unable to load schedule event detail.' });
     throw error;
@@ -9926,27 +9929,11 @@ async function loadPracticePacketCompletions(teamId: string, sessionId: string) 
   );
 }
 
-async function nativeUpsertPracticePacketCompletion(teamId: string, sessionId: string, payload: Record<string, unknown>) {
-  const parentUserId = compactString(payload.parentUserId);
-  const childId = compactString(payload.childId);
-  if (!parentUserId || !childId) throw new Error('parentUserId and childId are required');
-  const docId = `${parentUserId}__${childId}`;
-  await nativePatchDocument(`teams/${encodeURIComponent(teamId)}/practiceSessions/${encodeURIComponent(sessionId)}/packetCompletions/${encodeURIComponent(docId)}`, {
-    parentUserId,
-    parentName: payload.parentName || 'Parent',
-    childId,
-    childName: payload.childName || null,
-    status: 'completed',
-    completedAt: new Date(),
-    updatedAt: new Date()
-  });
-}
-
-export type ScopedParentPracticePacket = ParentPracticePacket & { unavailableChildIds: string[] };
+export type ScopedParentPracticePacket = ParentPracticePacket & { unavailableChildIds: string[]; statusUnavailable?: boolean };
 type PacketTarget = Parameters<typeof sdkPackets.read>[1];
 type PacketBinding = Pick<ParentPracticePacket, 'teamId' | 'eventId' | 'sessionId'> & {
   session: PacketSession;
-  children: Map<ParentPracticePacketChild, ParentPracticePacketChild>;
+  children: Map<ParentPracticePacketChild, ParentPracticePacketChild & { linked: boolean }>;
 };
 
 // Public packets are display data, not authority to choose a write destination.
@@ -9963,6 +9950,20 @@ function packetRefused(error: unknown) {
   return /(^|\/)(permission-denied|unauthenticated|invalid-argument)$/i.test(String((error as { code?: unknown })?.code));
 }
 
+function canRetryPacketRead(api: typeof sdkPackets, error: unknown) {
+  return api === sdkPackets && isNativeRuntime() && !packetRefused(error) && isRetryableReadTransportError(error);
+}
+
+async function packetReadWithFallback<T>(s: PacketSession, api: typeof sdkPackets, read: (route: typeof sdkPackets) => Promise<T>) {
+  try {
+    return await read(api);
+  } catch (error) {
+    assertPacketSession(s);
+    if (!canRetryPacketRead(api, error)) throw error;
+    return read(nativePackets);
+  }
+}
+
 async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeof sdkPackets) {
   assertPacketSession(s);
   let api = fixedRoute ?? (s.sdk ? sdkPackets : nativePackets);
@@ -9971,13 +9972,23 @@ async function packetAccess(s: PacketSession, teamId: string, fixedRoute?: typeo
     profile = await api.profile(s);
   } catch (error) {
     assertPacketSession(s);
-    if (fixedRoute || api !== sdkPackets || !isNativeRuntime() || packetRefused(error) || !isRetryableReadTransportError(error)) throw error;
+    if (fixedRoute || !canRetryPacketRead(api, error)) throw error;
     api = nativePackets;
     profile = await api.profile(s);
   } finally {
     assertPacketSession(s);
   }
-  return { api, allows: packetLinks(profile, teamId).allows };
+  const scope = packetLinks(profile, teamId);
+  async function allows(childId: string, linked: boolean) {
+    const grant = scope.allows(childId, linked);
+    if (grant !== undefined) return grant;
+    // A key without a matching profile row needs independent live membership,
+    // both when displaying the result and again at the write boundary.
+    const player = await packetReadWithFallback(s, api, route => route.player(s, teamId, childId));
+    assertPacketSession(s);
+    return playerListsParent(player, s.uid);
+  }
+  return { api, allows };
 }
 
 function packetLinks(profile: Record<string, unknown> | null, teamId: string) {
@@ -9988,9 +9999,20 @@ function packetLinks(profile: Record<string, unknown> | null, teamId: string) {
     return profile[key];
   };
   const links = array('parentOf'), teams = array('parentTeamIds'), keys = array('parentPlayerKeys');
-  const allows = (childId: string) => teams.includes(teamId) && keys.includes(teamId + '::' + childId) &&
-    links.some(link => !!link && typeof link === 'object' && !Array.isArray(link) &&
-      'teamId' in link && link.teamId === teamId && 'playerId' in link && link.playerId === childId);
+  function allows(childId: string, linked: boolean) {
+    const key = teamId + '::' + childId;
+    if (!teams.includes(teamId) || !keys.includes(key)) return false;
+    let matched = false;
+    for (const link of links) {
+      if (!packetMap(link) || typeof link.teamId !== 'string' || link.teamId.trim() !== teamId) continue;
+      const ids = [link.playerId, link.childId].filter(id => id != null && id !== '');
+      if (!ids.some(id => typeof id === 'string' && id.trim() === childId)) continue;
+      if (ids.some(id => typeof id !== 'string' || id.trim() !== childId) || getParentLinkKey(link) !== key) return false;
+      if (linked || (link.teamId === teamId && link.playerId === childId)) matched = true;
+    }
+    if (matched) return true;
+    return linked ? undefined : false;
+  }
   return { links, allows };
 }
 
@@ -10037,8 +10059,8 @@ function linkedPacketIds(profile: PacketFields, teamId: string) {
   const ids = new Set<string>();
   for (const link of links) {
     if (!packetMap(link) || link.teamId !== teamId) continue;
-    const id = link.playerId;
-    if (typeof id === 'string' && validPacketId(id) && !id.startsWith('staff-team-') && allows(id)) ids.add(id);
+    const id = link.playerId ?? link.childId;
+    if (typeof id === 'string' && validPacketId(id) && !id.startsWith('staff-team-') && allows(id, true)) ids.add(id);
   }
   return ids;
 }
@@ -10323,12 +10345,17 @@ export async function loadCurrentPracticePacketRows(
 }
 
 export async function loadScopedParentPracticePacket(
-  event: ParentScheduleEvent, childEvents: ParentScheduleEvent[], viewerUid: string
+  event: ParentScheduleEvent, childEvents: ParentScheduleEvent[], viewerUid: string,
+  scope: 'selected' | 'family' = 'selected'
 ): Promise<ScopedParentPracticePacket | null> {
   if (!publishedPractice(event)) return null;
   const { teamId, id: eventId, childId: selected, isStaffTeamScope: eventIsStaff } = event;
   const sessionId = event.practiceSessionId ?? eventId;
-  if (!Array.isArray(childEvents) || ![viewerUid, teamId, eventId, sessionId].every(validPacketId) ||
+  // Imported UIDs are opaque matching keys. Only the resolved session enters the document path.
+  const calendarKey = event.isImported && event.sourceType === 'calendar' &&
+    typeof eventId === 'string' && eventId.trim() !== '' && eventId === eventId.trim();
+  if (!Array.isArray(childEvents) || ![viewerUid, teamId, sessionId].every(validPacketId) ||
+      (!calendarKey && !validPacketId(eventId)) ||
       (selected != null && !validPacketId(selected))) throw Error('Invalid practice packet scope.');
   const s = capturePacketSession(viewerUid);
   assertPacketSession(s);
@@ -10340,7 +10367,7 @@ export async function loadScopedParentPracticePacket(
   }
   const rows = childEvents.filter(row => publishedPractice(row) && row.teamId === teamId && row.id === eventId &&
     (row.practiceSessionId ?? row.id) === sessionId && validPacketId(row.childId) &&
-    !row.isStaffTeamScope && !row.childId.startsWith('staff-team-'));
+    row.isLinkedParentChild !== false && !row.isStaffTeamScope && !row.childId.startsWith('staff-team-'));
   const candidates = rows.length ? getPracticePacketChildren(rows, rows[0]) : [];
   // Keep the display fallback out of the persisted label.
   const names = new Map<string, string>();
@@ -10350,11 +10377,20 @@ export async function loadScopedParentPracticePacket(
     location: getScheduleLocationLabel(event), homePacket: structuredClone(event.practiceHomePacket!),
     children: [], completions: [], unavailableChildIds: []
   };
+  if (eventIsStaff || childEvents.length === 0) return packet;
   try {
     const { api, allows } = await packetAccess(s, teamId);
     assertPacketSession(s);
-    const children = candidates.filter(child => allows(child.id));
-    if (eventIsStaff || (selected != null && !children.some(child => child.id === selected))) return packet;
+    // Legacy childId links also require independent membership from current detail.
+    const linked = new Set(rows.filter(row => row.isLinkedParentChild === true).map(row => row.childId));
+    const grants = await Promise.allSettled(candidates.map(child => allows(child.id, linked.has(child.id))));
+    assertPacketSession(s);
+    if (grants.some(grant => grant.status === 'rejected')) packet.statusUnavailable = true;
+    const children = candidates.filter((_, index) => {
+      const grant = grants[index];
+      return grant.status === 'fulfilled' && grant.value;
+    });
+    if (scope === 'selected' && selected != null && !children.some(child => child.id === selected)) return packet;
     packet.children = children;
     const statuses = await Promise.allSettled(children.map(async ({ id: childId }) => {
       const target = { teamId, sessionId, childId }, key = markKey(s, target);
@@ -10362,7 +10398,8 @@ export async function loadScopedParentPracticePacket(
       const startedPending = unsettled();
       assertPacketSession(s);
       try {
-        const status = packetStatus(await api.read(s, target));
+        const row = await packetReadWithFallback(s, api, route => route.read(s, target));
+        const status = packetStatus(row);
         if (!status && (startedPending || unsettled())) throw Error('Unconfirmed packet status');
         return status;
       } finally {
@@ -10374,7 +10411,7 @@ export async function loadScopedParentPracticePacket(
       if (result.status === 'rejected') packet.unavailableChildIds.push(children[index].id);
       else if (result.value) packet.completions.push(result.value);
     });
-    const bound = new Map(children.map(c => [c, { id: c.id, name: names.get(c.id)! }]));
+    const bound = new Map(children.map(c => [c, { id: c.id, name: names.get(c.id)!, linked: linked.has(c.id) }]));
     packetBindings.set(packet, { session: s, teamId, eventId, sessionId, children: bound });
     return packet;
   } catch {
@@ -10384,24 +10421,32 @@ export async function loadScopedParentPracticePacket(
   }
 }
 
-async function saveScopedMark(s: PacketSession, target: PacketTarget, key: string, payload: Parameters<typeof sdkPackets.write>[2]) {
+async function saveScopedMark(s: PacketSession, target: PacketTarget, key: string, linked: boolean, payload: Parameters<typeof sdkPackets.write>[2]) {
   async function granted(route?: typeof sdkPackets) {
     const { api, allows } = await packetAccess(s, target.teamId, route);
     assertPacketSession(s);
-    if (!allows(target.childId)) throw Error('Packet access unavailable');
+    if (!await allows(target.childId, linked)) throw Error('Packet access unavailable');
     return api;
   }
   async function confirm(route?: typeof sdkPackets) {
     const api = await granted(route);
     assertPacketSession(s);
-    const row = await api.read(s, target);
+    let row;
+    try {
+      row = await api.read(s, target);
+    } catch (error) {
+      // A missing first completion can be unreadable. Only a new user action
+      // may proceed to a fresh grant and rules-checked merge in that case.
+      if (!route && (error as { code?: string })?.code === 'permission-denied') return undefined;
+      throw error;
+    }
     assertPacketSession(s);
     if (row === null) return null;
     const status = packetStatus(row);
     uncertainMarks.delete(key);
     return status;
   }
-  // Only a new explicit attempt may send after a confirmed absence.
+  // Reconcile before an explicit retry; never replay in the failure handler.
   if (uncertainMarks.has(key)) {
     const found = await confirm();
     assertPacketSession(s);
@@ -10409,11 +10454,12 @@ async function saveScopedMark(s: PacketSession, target: PacketTarget, key: strin
   }
   const api = await granted();
   assertPacketSession(s);
+  let dispatched = false;
   try {
-    await api.write(s, target, payload);
+    await api.write(s, target, payload, () => { dispatched = true; });
   } catch (error) {
     assertPacketSession(s);
-    if (api === sdkPackets && packetRefused(error)) throw error;
+    if (!dispatched || packetRefused(error)) throw error;
     uncertainMarks.add(key);
     const found = await confirm(api);
     assertPacketSession(s);
@@ -10423,6 +10469,14 @@ async function saveScopedMark(s: PacketSession, target: PacketTarget, key: strin
   assertPacketSession(s);
   uncertainMarks.delete(key);
   return { ...payload, id: s.uid + '__' + target.childId, status: 'completed', completedAt: new Date(), updatedAt: new Date() };
+}
+
+type PacketListener = (teamId: string, eventId: string, sessionId: string, completion: PracticePacketCompletion) => void;
+const packetListeners = new Set<PacketListener>();
+
+export function onPracticePacketConfirmed(listener: PacketListener) {
+  packetListeners.add(listener);
+  return () => { packetListeners.delete(listener); };
 }
 
 export async function markScopedParentPracticePacketComplete(
@@ -10441,7 +10495,12 @@ export async function markScopedParentPracticePacketComplete(
       (childName !== null && typeof childName !== 'string')) throw Error('Invalid practice packet labels.');
   let work = pendingMarks.get(key);
   if (!work) {
-    work = Promise.resolve().then(() => saveScopedMark(s, target, key, { parentUserId, parentName, childId, childName }));
+    work = Promise.resolve().then(() => saveScopedMark(s, target, key, bound.linked, { parentUserId, parentName, childId, childName }))
+      .then(completion => {
+        assertPacketSession(s);
+        for (const notify of packetListeners) notify(teamId, binding.eventId, sessionId, completion);
+        return completion;
+      });
     pendingMarks.set(key, work);
   }
   try {
@@ -10452,60 +10511,6 @@ export async function markScopedParentPracticePacketComplete(
     if (pendingMarks.get(key) === work) pendingMarks.delete(key);
     assertPacketSession(s);
   }
-}
-
-export async function loadParentPracticePacket(event: ParentScheduleEvent, childEvents: ParentScheduleEvent[] = []): Promise<ParentPracticePacket | null> {
-  if (event.type !== 'practice' || !event.practiceHomePacketSummary || !event.practiceHomePacket) {
-    return null;
-  }
-  const sessionId = getPracticePacketSessionId(event);
-  if (!sessionId) {
-    return null;
-  }
-  const completions = normalizePracticePacketCompletions(await loadPracticePacketCompletions(event.teamId, sessionId).catch(() => []));
-  return {
-    sessionId,
-    teamId: event.teamId,
-    eventId: event.id,
-    title: event.title || 'Practice',
-    date: event.date,
-    location: getScheduleLocationLabel(event),
-    homePacket: event.practiceHomePacket,
-    completions,
-    children: getPracticePacketChildren(childEvents, event)
-  };
-}
-
-export async function markParentPracticePacketComplete(packet: ParentPracticePacket, user: AuthUser, child: ParentPracticePacketChild): Promise<PracticePacketCompletion> {
-  if (!packet?.teamId || !packet?.sessionId) {
-    throw new Error('Practice packet is not linked to a session.');
-  }
-  if (!child?.id) {
-    throw new Error('Select a child before marking complete.');
-  }
-  await ensureParentTeamAccess(user, packet.teamId);
-  const payload = buildPracticePacketCompletionPayloadBase({
-    currentUserId: user.uid,
-    currentUser: user,
-    childId: child.id,
-    childName: child.name || null
-  });
-
-  try {
-    await withTimeout(Promise.resolve(upsertPracticePacketCompletion(packet.teamId, packet.sessionId, payload)), 'Packet completion');
-  } catch (error) {
-    if (!isNativeRuntime()) throw error;
-    logScheduleWarning('Falling back to REST packet completion.', 'practice-packet-completion-save', error, { fallback: 'rest', teamId: packet.teamId, sessionId: packet.sessionId, childId: child.id });
-    await nativeUpsertPracticePacketCompletion(packet.teamId, packet.sessionId, payload);
-  }
-
-  return {
-    ...payload,
-    id: `${user.uid}__${child.id}`,
-    status: 'completed',
-    completedAt: new Date(),
-    updatedAt: new Date()
-  };
 }
 
 export type RideOfferInput = {

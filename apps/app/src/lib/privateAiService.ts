@@ -1,3 +1,5 @@
+import { readPublishedPractice, standalonePublication } from './standalonePractice';
+import { assertPacketSession, capturePacketSession, type PacketSession } from './authService';
 import { buildResourcePacketAiTools } from './resourcePacketsAiTools';
 import {
   addDoc,
@@ -67,13 +69,13 @@ import {
   cancelParentScheduleRideRequest,
   claimParentScheduleAssignmentSlot,
   createParentScheduleRideOffer,
-  loadParentPracticePacket,
+  loadScopedParentPracticePacket,
   loadParentSchedule,
   loadParentScheduleScope,
   loadParentScheduleAssignments,
   loadParentScheduleEventDetail,
   loadParentScheduleRideOffers,
-  markParentPracticePacketComplete,
+  markScopedParentPracticePacketComplete,
   requestParentScheduleRideSpot,
   releaseParentScheduleAssignmentClaim,
   createScheduleImportGame,
@@ -2182,10 +2184,8 @@ const privateAiToolDefinitions: PrivateAiToolDefinition[] = [
     mode: 'read',
     description: 'Parent practice/home packet details and completion status for a practice. Args: eventId, teamId, playerName, teamName.',
     resolve: async (user, args) => {
-      const event = await resolveAccessibleScheduleEvent(user, buildPracticePacketEventArgs(args));
-      if (!event) throw new Error('No matching practice was found for this account.');
-      const packet = await loadPracticePacketForAi(user, event);
-      if (!packet) throw new Error('No practice packet was found for this practice.');
+      const { packet, session } = await loadPracticePacketForAi(user, args, 'read');
+      assertPacketSession(session);
       return summarizePracticePacket(packet);
     }
   },
@@ -2653,13 +2653,16 @@ const privateAiToolDefinitions: PrivateAiToolDefinition[] = [
     aliases: ['complete_practice_packet'],
     prepare: preparePracticePacketCompletionAction,
     resolve: async (user, args) => {
-      const event = await resolveAccessibleScheduleEvent(user, buildPracticePacketEventArgs(args));
-      if (!event) throw new Error('No matching practice was found for this account.');
-      const packet = await loadPracticePacketForAi(user, event);
-      if (!packet) throw new Error('No practice packet was found for this practice.');
-      const child = resolvePracticePacketChild(packet, args);
-      const completion = await markParentPracticePacketComplete(packet, user, child);
-      return { packet: summarizePracticePacket(packet), child, completion };
+      const { packet, session } = await loadPracticePacketForAi(user, args, 'confirm');
+      const child = packet.children.find(item => item.id === args.childId);
+      if (!child) throw Error(expiredPacketPreview);
+      checkPacketReview(session);
+      try {
+        const completion = await markScopedParentPracticePacketComplete(packet, user, child);
+        return { packet: summarizePracticePacket(packet, completion), child, completion };
+      } finally {
+        checkPacketReview(session);
+      }
     }
   },
   {
@@ -3670,26 +3673,28 @@ async function prepareManagedTeamPlayerAction(
 }
 
 async function preparePracticePacketCompletionAction(user: AuthUser, args: Record<string, unknown>) {
-  const prepared = await prepareScheduleEventAction(
-    user,
-    buildPracticePacketEventArgs(args),
-    'Mark practice packet complete',
-    { eventType: 'practice' }
-  );
-  const event = await resolveAccessibleScheduleEvent(user, prepared.args);
-  if (!event) throw new Error('No matching practice was found for this account.');
-  const packet = await loadPracticePacketForAi(user, event);
-  if (!packet) throw new Error('No practice packet was found for this practice.');
+  const { rows, packet, session, familyIncomplete } = await loadPracticePacketForAi(user, args, 'prepare');
+  assertPacketSession(session);
+  // Missing detail rows cannot participate in name matching, even for an exact name.
+  if (familyIncomplete && !compactText(args.childId || args.playerId)) {
+    throw Error('Choose the exact child for this practice packet.');
+  }
   const child = resolvePracticePacketChild(packet, args);
+  if (packet.statusUnavailable) {
+    // An unavailable sibling must not turn an ambiguous name or omitted choice into a match.
+    const candidates = new Map(rows.map(row => [row.childId, { id: row.childId, name: row.childName || 'Player' }]));
+    const requested = resolvePracticePacketChild({ children: [...candidates.values()] }, args);
+    if (requested.id !== child.id) throw Error('No matching child was found for this practice packet.');
+  }
+  const event = rows.find(row => row.childId === child.id);
+  if (!event) throw Error('Unable to load the practice packet.');
+  const target = { teamId: packet.teamId, eventId: packet.eventId, childId: child.id, sessionId: packet.sessionId };
   return {
-    ...prepared,
-    args: {
-      ...prepared.args,
-      childId: compactText(child.id)
-    },
+    args: { ...target, eventType: 'practice', packetReview: packetReview(session, target) },
     summary: `Mark practice packet complete | ${event.teamName}: ${getScheduleTitle(event)} | Player: ${compactText(child.name) || child.id}`,
     previewSummary: {
-      ...prepared.previewSummary,
+      domain: 'schedule', action: 'Mark practice packet complete',
+      event: summarizeScheduleEvent(event),
       childId: compactText(child.id),
       childName: compactText(child.name) || compactText(child.id)
     }
@@ -3843,14 +3848,58 @@ async function resolveAccessibleScheduleEvent(
   return uniqueMatches[0] || null;
 }
 
-async function loadPracticePacketForAi(user: AuthUser, event: ParentScheduleEvent) {
-  const detail = await loadParentScheduleEventDetail(user, {
-    teamId: event.teamId,
-    eventId: event.id,
-    childId: event.childId,
-    eventType: event.type
-  } as any).catch(() => null);
-  return loadParentPracticePacket(event, detail?.events || []);
+const expiredPacketPreview = 'That AI preview expired. Prepare the change again before confirming.';
+let packetRuntime: string;
+
+// Counters can repeat after a reload. Keep only comparison values in the durable review.
+function packetReview({ uid, epoch, generation }: PacketSession, target: Record<string, unknown>) {
+  packetRuntime ??= Array.from(crypto.getRandomValues(new Uint32Array(4))).join('.');
+  return JSON.stringify([packetRuntime, uid, epoch, generation, target.teamId, target.eventId, target.sessionId, target.childId]);
+}
+
+function checkPacketReview(session: PacketSession) {
+  try { assertPacketSession(session); } catch { throw Error(expiredPacketPreview); }
+}
+
+async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unknown>, mode: 'read' | 'prepare' | 'confirm') {
+  const confirming = mode === 'confirm';
+  try {
+    const session = capturePacketSession(user.uid);
+    if (confirming && (args.packetReview !== packetReview(session, args) ||
+        ![args.teamId, args.eventId, args.sessionId, args.childId].every(id => typeof id === 'string' && id.trim() && id === id.trim()))) {
+      throw Error(expiredPacketPreview);
+    }
+    const anchor = await resolveAccessibleScheduleEvent(user, buildPracticePacketEventArgs(args));
+    assertPacketSession(session);
+    if (!anchor || !anchor.practiceHomePacketSummary || !anchor.practiceHomePacket) {
+      throw Error('No matching practice was found for this account.');
+    }
+    const sessionId = anchor.practiceSessionId ?? anchor.id;
+    if (confirming && (anchor.teamId !== args.teamId || anchor.id !== args.eventId || sessionId !== args.sessionId)) {
+      throw Error(expiredPacketPreview);
+    }
+    const detail = await loadParentScheduleEventDetail(user, { teamId: anchor.teamId, eventId: anchor.id });
+    assertPacketSession(session);
+    const published = detail.isPartial ? [] : detail.events.filter(row => row.teamId === anchor.teamId && row.id === anchor.id &&
+      row.type === 'practice' && row.practiceHomePacketSummary && row.practiceHomePacket &&
+      (row.practiceSessionId ?? row.id) === sessionId);
+    const rows = published.filter(row => !row.isStaffTeamScope && row.isLinkedParentChild !== false);
+    // A publication anchor is not a child selection until confirmation.
+    const parent = confirming ? rows.find(row => row.childId === args.childId) : rows[0];
+    const reading = mode === 'read';
+    const event = parent ?? (reading && (detail.isPartial ? standalonePublication(anchor, detail.events)
+      : published.find(row => row.isStaffTeamScope && (row.isTeamStaff || row.isTeamAdmin))));
+    if (!event) throw Error('Unable to load the practice packet.');
+    const packet = reading ? await readPublishedPractice(event, parent ? detail.events : [], session, 'family')
+      : await loadScopedParentPracticePacket(event, detail.events, session.uid, confirming ? 'selected' : 'family');
+    assertPacketSession(session);
+    if (!packet || (!reading && !packet.children.length)) throw Error('No practice packet was found for this practice.');
+    if (reading && (detail.isPartial || detail.familyIncomplete) && !event.isStaffTeamScope) packet.statusUnavailable = true;
+    return { rows, packet, session, familyIncomplete: detail.familyIncomplete };
+  } catch (error) {
+    if (confirming) throw Error(expiredPacketPreview);
+    throw error;
+  }
 }
 
 function buildPracticePacketEventArgs(args: Record<string, unknown>) {
@@ -6151,7 +6200,9 @@ function summarizeAssignment(assignment: any) {
   ]);
 }
 
-function summarizePracticePacket(packet: any) {
+function summarizePracticePacket(packet: NonNullable<Awaited<ReturnType<typeof loadScopedParentPracticePacket>>>,
+  confirmed?: Awaited<ReturnType<typeof markScopedParentPracticePacketComplete>>) {
+  const completions = confirmed ? [...packet.completions.filter(row => row.childId !== confirmed.childId), confirmed] : packet.completions;
   return {
     sessionId: packet.sessionId,
     teamId: packet.teamId,
@@ -6161,7 +6212,9 @@ function summarizePracticePacket(packet: any) {
     location: packet.location,
     homePacket: packet.homePacket,
     children: (packet.children || []).map((child: any) => pickFields(child, ['id', 'name'])),
-    completions: (packet.completions || []).map((completion: any) => pickFields(completion, [
+    ...(packet.statusUnavailable && { statusUnavailable: true }),
+    unavailableChildIds: packet.unavailableChildIds.filter(id => id !== confirmed?.childId),
+    completions: completions.map((completion) => pickFields(completion, [
       'id',
       'childId',
       'childName',
