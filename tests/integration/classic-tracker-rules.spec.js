@@ -88,7 +88,7 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
     const editor = url === editorUrl;
     const report = url.startsWith('/game.html');
     const day = url.startsWith('/game-day.html');
-    const classic = url.startsWith('/track.html') || url.startsWith('/track-basketball.html');
+    const classic = (url.startsWith('/track-live.html') && Object.keys(classicUsers).length > 0) || url.startsWith('/track.html') || url.startsWith('/track-basketball.html');
     const users = { ...classicUsers, ...(user && { [uid]: user }) };
     if (!editor) await page.addInitScript(() => {
         const add = EventTarget.prototype.addEventListener;
@@ -155,6 +155,25 @@ async function boot(page, uid = 'owner', { revokeAfterPage = false, acceptConfir
             if (url.origin === 'https://www.googletagmanager.com') return route.fulfill({ contentType: 'text/javascript', body: '' });
             if (url.hostname === 'cdn.tailwindcss.com') return route.fulfill({ contentType: 'text/javascript', body: 'window.tailwind = {};' });
             return route.abort();
+        }
+        if (url.pathname === '/js/vendor/firebase-firestore.js' && !url.search && !classic && !day && !report && !editor) {
+            return route.fulfill({ contentType: 'text/javascript', body: `
+                import * as sdk from '/js/vendor/firebase-firestore.js?real';
+                export * from '/js/vendor/firebase-firestore.js?real';
+                export async function getDocsFromServer(q) {
+                    const snapshot = await sdk.getDocsFromServer(q);
+                    if (q._query.path.canonicalString().endsWith('/liveEvents')) {
+                        window.__livePages.push(snapshot.docs.map(d => d.id));
+                        if (window.__livePages.length === 1) await window.__afterLivePage();
+                        if (window.__livePages.length === window.holdPage) {
+                            await new Promise((resolve, reject) => {
+                                window.releasePage = fail => fail ? reject(Error('Interrupted page')) : resolve();
+                            });
+                        }
+                    }
+                    return snapshot;
+                }
+            ` });
         }
         if (classic && url.pathname === '/js/vendor/firebase-firestore.js' && !url.search) {
             return route.fulfill({ contentType: 'text/javascript', body: `
@@ -366,9 +385,15 @@ for (const count of [0, 20, 21, 40, 41]) {
         const diagnostics = await boot(page);
         await assertReady(page, diagnostics);
         await expect(page.locator('#gameLog .undo-log-btn')).toHaveCount(count);
-        const ids = await page.evaluate(() => window.__livePages.flat());
-        expect(ids).toHaveLength(count);
-        expect(new Set(ids).size).toBe(count);
+        const pages = await page.evaluate(() => window.__livePages);
+        const length = Math.floor(count / 20) + 1;
+        expect(pages).toHaveLength(length * 2);
+        for (const scan of [pages.slice(0, length), pages.slice(length)]) {
+            const ids = scan.flat();
+            expect(ids).toHaveLength(count);
+            expect(new Set(ids).size).toBe(count);
+            expect(ids).toEqual(Array.from({ length: count }, (_, i) => 'event-' + String(i).padStart(3, '0')));
+        }
         expect(await page.evaluate(() => window.__livePages.every(rows => rows.length <= 20))).toBe(true);
     });
 }
@@ -1691,7 +1716,7 @@ async function withStandardFixture(options, run) {
         if (created.length) await privileged(async db => {
             const relatedPaths = [
                 ...[path, second].flatMap(gamePath =>
-                    ['events', 'aggregatedStats', 'privatePlayerStats'].map(name => `${gamePath}/${name}`)),
+                    ['events', 'aggregatedStats', 'privatePlayerStats', 'liveEvents'].map(name => `${gamePath}/${name}`)),
                 `${teamPath}/players`, `${teamPath}/statTrackerConfigs`
             ];
             const related = await Promise.all(relatedPaths.map(key => getDocsFromServer(collection(db, key))));
@@ -2455,6 +2480,161 @@ for (const beta of [false, true]) {
             await expect.poll(() => f.fresh(f.path)).toMatchObject({ status: 'completed', summary: 'Reviewed', completedBy: f.owner });
             expect((await f.fresh(row)).stats.pts).toBe(4);
             expect((await f.fresh(f.path + '/privatePlayerStats/p1')).stats.effort).toBe(77);
+        });
+    });
+}
+
+const liveConfig = 'teams/team-1/statTrackerConfigs/config-1';
+const livePlayer = gamePath + '/aggregatedStats/p1';
+const livePrivate = gamePath + '/privatePlayerStats/p1';
+const liveTap = "[onclick=\"incrementStat('p1', 'pts', 1, false)\"]";
+
+for (const assignment of [' config-1 ', '  ', null, 'missing']) {
+    test('Inline Live preserves the assignment and split across reload: ' + JSON.stringify(assignment), async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await seed(0);
+        await patch(gamePath, { statTrackerConfigId: assignment, homeScore: 0 });
+        await privileged(async db => {
+            await setDoc(doc(db, liveConfig), {
+                ...(assignment !== ' config-1 ' && { name: 'Basketball' }),
+                baseType: 'Basketball', columns: ['PTS', 'EFFORT'],
+                statDefinitions: [{ id: 'effort', acronym: 'EFFORT', scope: 'player', visibility: 'private' }]
+            });
+            await setDoc(doc(db, livePrivate), { stats: { effort: 0 } });
+            await updateDoc(doc(db, livePlayer), { 'stats.extra': 7 });
+            await setDoc(doc(db, gamePath + '/liveEvents/sparse'), { type: 'note', note: 'Retained note' });
+        });
+        const diagnostics = await boot(page, 'delegate');
+        const button = page.locator(liveTap);
+        await expect(page.locator('#home-score')).toHaveText('0');
+        if (assignment === 'missing') {
+            await expect(page.locator('#stat-status')).toContainText('unavailable');
+            await expect(button).toBeDisabled();
+            await page.evaluate(() => window.incrementStat('p1', 'pts', 1, false));
+            await expect(page.locator('#home-score')).toHaveText('0');
+            expect((await read(livePlayer)).stats).toEqual({ pts: 3, extra: 7 });
+        } else {
+            await expect(page.locator('#stat-p1-effort')).toHaveText('0');
+            await expect(page.locator('#gameSummary')).toHaveValue('Retained note');
+            await page.locator("[onclick=\"incrementStat('p1', 'effort', 1, false)\"]").click();
+            await expect.poll(async () => (await read(livePrivate)).stats).toEqual({ effort: 1 });
+            expect((await events()).map(e => e.type)).toEqual(['note']);
+            await button.click();
+            await expect.poll(async () => (await read(livePlayer)).stats).toEqual({ pts: 4, extra: 7 });
+            await page.reload();
+            await expect(page.locator('#stat-p1-effort')).toHaveText('1');
+            await expect(page.locator('#stat-p1-pts')).toHaveText('4');
+            await expect(page.locator('#home-score')).toHaveText('1');
+        }
+        expect(diagnostics.errors).toEqual([]);
+    });
+}
+
+for (const change of ['config', 'winner', 'other', 'summary', 'note', 'late failure', 'same UID', 'rejection']) {
+    test('Inline Live staged resume: ' + change, async ({ page }) => {
+        await seed(21);
+        await patch(gamePath, { statTrackerConfigId: '' });
+        await page.addInitScript(() => {
+            if (!sessionStorage.held) window.holdPage = 2;
+            sessionStorage.held = 'yes';
+        });
+        const diagnostics = await boot(page);
+        await page.waitForFunction(() => window.releasePage);
+        await expect(page.locator('#stat-status')).toContainText('Loading');
+        await expect(page.locator('#finish-btn')).toBeDisabled();
+        await expect(page.locator('#gameLog .undo-log-btn')).toHaveCount(0);
+        await page.evaluate(() => window.incrementStat('p1', 'pts', 1, false));
+        await expect(page.locator('#home-score')).toHaveText('3');
+        if (change === 'config') await patch(liveConfig, { scoringColumn: 'PTS' });
+        if (change === 'winner' || change === 'other') {
+            await privileged(db => setDoc(doc(db, 'teams/team-1/statTrackerConfigs/another'),
+                { name: change === 'winner' ? 'A' : 'Z', baseType: 'Basketball', columns: ['REB'] }));
+        }
+        if (change === 'summary') {
+            await page.locator('#gameSummary').evaluate(field => {
+                field.value = 'Draft recap';
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+        }
+        if (change === 'note' || change === 'late failure') {
+            await page.fill('#live-note-input', 'Draft note');
+            await page.click('#live-note-add');
+            await expect(page.locator('#gameLog')).toContainText('Draft note');
+        }
+        if (change === 'same UID') {
+            await page.evaluate(async () => {
+                const { auth } = await import('/js/firebase.js?v=4433200');
+                for (const observe of window.rawObservers) observe(auth.currentUser);
+                window.hydrate(auth.currentUser);
+            });
+            await expect(page.locator(liveTap)).toBeEnabled();
+        }
+        await page.evaluate(reject => window.releasePage(reject), ['rejection', 'late failure', 'same UID'].includes(change));
+        if (change === 'other' || change === 'same UID') {
+            await expect(page.locator('#stat-status')).toBeEmpty();
+            await expect(page.locator('#gameLog .undo-log-btn')).toHaveCount(21);
+        } else {
+            await expect(page.locator('#stat-status')).toHaveText(/unavailable|Check the stat configuration/);
+            await expect(page.locator(liveTap)).toBeDisabled();
+            await expect(page.locator('#gameLog')).not.toContainText('History');
+            if (change === 'summary') await expect(page.locator('#gameSummary')).toHaveValue('Draft recap');
+            if (change === 'note' || change === 'late failure') await expect(page.locator('#gameLog')).toContainText('Draft note');
+        }
+        await page.reload();
+        await expect(page.locator('#gameLog .undo-log-btn')).toHaveCount(21);
+        await expect(page.locator('#stat-status')).toBeEmpty();
+        expect((await read(livePlayer)).stats).toEqual({ pts: 3 });
+        expect((await events()).length).toBe(21);
+        expect(diagnostics.errors).toEqual([]);
+    });
+}
+
+for (const [role, who, allowed, profile = {}] of [
+    ['owner', 'owner', true, { emailVerified: false }],
+    ['selected', 'helper', true],
+    ['confirmed', 'helper', true],
+    ['verified staff', 'outsider', true, { email: 'classic-admin@example.test' }],
+    ['platform', 'outsider', true, { isAdmin: true }],
+    ['selected assistant', 'outsider', true],
+    ['unverified alias', 'outsider', false, { email: 'classic-admin@example.test', emailVerified: false }],
+    ...['assistant', 'parent', 'second parent', 'player', 'other coach', 'streamer', 'unselected', 'newcomer']
+        .map(role => [role, 'outsider', false])
+]) {
+    test('Inline Live scoring access: ' + role, async ({ page }) => {
+        await withStandardFixture({ role, privateStats: true, confirmed: role === 'confirmed' }, async f => {
+            const uid = f[who];
+            const url = f.url.replace('track.', 'track-live.');
+            await patch(f.path, { liveClockMs: 60000, liveClockRunning: false });
+            const path = f.path + '/aggregatedStats/p1';
+            const before = await f.fresh(path);
+            const diagnostics = await boot(page, uid, { url, classicUsers: f.classicUsers, profile });
+            if (allowed) {
+                const button = page.locator("[onclick=\"incrementStat('p1', 'reb', 1, false)\"]");
+                await expect(button).toBeEnabled();
+                await expect(page.locator('#stat-p1-effort')).toHaveText('77');
+                await button.click();
+                await expect.poll(async () => (await f.fresh(path)).stats).toEqual({ pts: 4, reb: 1, legacy: 8 });
+                await page.reload();
+                await expect(page.locator('#stat-p1-reb')).toHaveText('1');
+                await expect(page.locator('#stat-p1-effort')).toHaveText('77');
+            } else {
+                if (role === 'unverified alias') {
+                    await expect(page.locator('#stat-status')).toContainText('unavailable');
+                    await expect(page.locator('#finish-btn')).toBeDisabled();
+                    await expect(page.locator('#stat-p1-effort')).toHaveCount(0);
+                } else {
+                    await expect.poll(() => diagnostics.alerts.length).toBeGreaterThan(0);
+                    await expect(page.locator(liveTap)).toHaveCount(0);
+                }
+                const db = env.authenticatedContext(uid, { email: profile.email || f.classicUsers[uid].email,
+                    email_verified: profile.emailVerified ?? true }).firestore();
+                await assertFails(getDocFromServer(doc(db, f.path + '/privatePlayerStats/p1')));
+                await assertFails(updateDoc(doc(db, path), { 'stats.reb': 1 }));
+                expect(await f.fresh(path)).toEqual(before);
+                expect(await f.list(f.path + '/liveEvents')).toEqual([]);
+            }
+            expect((await f.fresh(f.path + '/privatePlayerStats/p1')).stats).toEqual({ effort: 77 });
+            expect(diagnostics.errors).toEqual([]);
         });
     });
 }

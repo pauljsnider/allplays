@@ -200,6 +200,7 @@ export const compatibility = [
     ['game.html', boards, split], ['js/game-report-stats.js', localBoards, 'normalizeStatTrackerConfig'],
     ['player.html', boards, 'buildPlayerLeaderboardSnapshot selectAnalyticsConfig summarizePlayerTopStats'],
     ['team.html', boards, 'aggregateSeasonStatsByPlayerId buildPlayerLeaderboardSnapshot selectAnalyticsConfig'],
+    ['track-live.html', './js/classic-live-inventory.js', 'readLiveInventory'], ['track-live.html', './js/classic-player-stat-guard.js', 'createClassicGuard'],
     ['track-live.html', boards, split + ' ' + privateIds], ['track.html', './js/classic-player-stat-guard.js', 'createClassicGuard pendingClassicWrites'],
     ['js/db.js', localBoards, 'normalizeStatTrackerConfig ' + split],
     ['js/live-tracker-finish.js', localBoards, split + ' ' + privateIds],
@@ -244,7 +245,7 @@ export const compatibility = [
     firebasePair('player.html', 'db', 'collection functions getDocs doc getDoc httpsCallable query orderBy'),
     firebasePair('reset-password.html', 'auth', 'verifyPasswordResetCode confirmPasswordReset applyActionCode'),
     firebasePair('team.html', 'collection getDocs orderBy query where', 'db functions httpsCallable'),
-    firebasePair('track-live.html', 'db', 'writeBatch doc setDoc addDoc onSnapshot runTransaction'),
+    firebasePair('track-live.html', 'db auth onAuthStateChanged getCountFromServer documentId orderBy startAfter limit', 'writeBatch doc setDoc addDoc onSnapshot runTransaction'),
     firebasePair('track-statsheet.html', 'db', 'writeBatch runTransaction doc setDoc query limit')
 ];
 

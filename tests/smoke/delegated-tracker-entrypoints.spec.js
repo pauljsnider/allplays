@@ -146,6 +146,8 @@ export const auth = { currentUser: { uid: 'helper-1', email: 'helper@example.com
 export function onAuthStateChanged(instance, callback) { callback(instance.currentUser); }
 export function query(ref) { return ref; }
 export function limit(count) { return count; }
+export function documentId() { return "__name__"; }
+export function startAfter(row) { return row; }
 export function writeBatch() { return { set() {}, update() {}, delete() {}, commit: async () => {} }; }
 export function doc(_db, ...parts) { return { path: parts.join('/') }; }
 async function classicRead(ref) {
@@ -293,7 +295,7 @@ for (const tracker of TRACKERS) {
 
         expect(pageErrors).toEqual([]);
         await expect(page.locator(tracker.ready)).toHaveText(tracker.readyText);
-        await expect.poll(() => page.evaluate(() => window.__DELEGATED_TEAM_CONTEXT_COUNT__ || 0)).toBe(1);
+        await expect.poll(() => page.evaluate(() => window.__DELEGATED_TEAM_CONTEXT_COUNT__ || 0)).toBe(tracker === TRACKERS[0] ? 3 : 1);
         await expect.poll(() => page.evaluate(() => window.__CANONICAL_TEAM_READ_COUNT__ || 0)).toBe(0);
     });
 

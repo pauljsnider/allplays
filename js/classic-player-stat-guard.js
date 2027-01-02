@@ -54,13 +54,38 @@ export function pendingClassicWrites(teamId, gameId) {
     return pending?.size ? Promise.allSettled([...pending]) : null;
 }
 
-export function createClassicGuard({ teamId, gameId, uid, active, status, beta = false,
+export function createClassicGuard({ teamId, gameId, uid, active, status, beta = false, live,
     isCancelledGame, onCancelled, db, doc, collection, getDocFromServer, getDocsFromServer, getCountFromServer, runTransaction, resetStandardTrackerData }) {
     const gamePath = `teams/${teamId}/games/${gameId}`;
     const lane = laneFor(gamePath);
     const session = String(++sequence);
     let expected, configPath, configId, raw, policy, controls, privateIds, legacy, baseline;
-    let effective;
+    let effective, assignment, selected;
+    const conflicts = new Set();
+    async function selection(game) {
+        if (assignment) return assignment;
+        const path = `teams/${teamId}/statTrackerConfigs`;
+        const catalog = live.query(collection(db, path), live.orderBy('name'));
+        const rows = await read(() => getDocsFromServer(catalog));
+        complete(rows);
+        requireEvidence(rows.query === catalog && rows.size === rows.docs.length && rows.empty === !rows.size);
+        const originals = new Map();
+        const configs = rows.docs.map(row => {
+            complete(row);
+            const data = row.data();
+            requireEvidence(row.ref.firestore === catalog.firestore && row.exists() && safe(row.id) && !originals.has(row.id) && !row.id.includes('/') &&
+                row.ref.path === path + '/' + row.id && Object.hasOwn(data, 'name') &&
+                !data.partial && !data.isPartial && data.full !== false);
+            originals.set(row.id, data);
+            return normalizeStatTrackerConfig({ ...data, id: row.id });
+        });
+        const id = live.resolveLiveStatConfig({ configs, team: live.team, game })?.id ?? null;
+        selected = capture(originals.get(id));
+        return id;
+    }
+    function samePolicy(config, other) {
+        return ['baseType', 'columns', 'scoringColumn', 'statDefinitions'].every(k => equal(config?.[k], other?.[k]));
+    }
     const checked = new Map();
     let generation = 0, pending = 0, tail = Promise.resolve(), uncertain = false, refreshFailed = false;
     const assert = () => requireEvidence(active(), 'Tracker visit ended.');
@@ -95,6 +120,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         const id = path.split('/').at(-1);
         requireEvidence(snap.ref.path === path && snap.id === id);
         if (!tx || snap.metadata) complete(snap);
+        if (live) requireEvidence(snap.ref.firestore === ref.firestore);
         const exists = snap.exists();
         const data = snap.data();
         if (exists) requireEvidence(exists === true && !data.partial && !data.isPartial && data.full !== false);
@@ -106,15 +132,22 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
     function match(game, target, patch = {}) {
         const fields = ['type', 'status', 'liveStatus', 'trackingEngine', 'scoreOrientation', 'isHome',
             'sharedScheduleSourceTeamId', 'statTrackerConfigId', 'liveResetEventId', 'liveResetAt'];
+        if (live) fields.push('sport', 'homeScore', 'awayScore', 'opponentStats', 'liveStartedAt', 'sharedScheduleId', 'sharedScheduleOpponentGameId');
         const orientation = data => getTeamScorePair({ ...data, homeScore: 1, awayScore: 2 }).teamScore;
         requireEvidence(orientation(game) === orientation(target) && fields.every(key => equal(game[key], target[key])) &&
             Object.keys(patch).every(key => equal(game[key], patch[key])), incompatible);
     }
     async function verify(target = expected, patch = {}, tx, finishCheck) {
+        if (live) {
+            const team = await read(live.getTeam);
+            requireEvidence(team?.id === teamId && team.delegatedAccess?.scorekeeping === true && team.sport === live.team.sport);
+            requireEvidence(await selection(target) === configId && (assignment || samePolicy(selected, raw)), incompatible);
+        }
         const game = await exact(gamePath, tx);
         finishCheck?.(game.data);
         match(game.data, target, patch);
         const config = configPath ? await exact(configPath, tx) : null;
+        if (live) requireEvidence(samePolicy(config?.data, raw), incompatible);
         if (finishCheck) requireEvidence(equal(config?.data?.scoringColumn, raw?.scoringColumn), incompatible);
         requireEvidence(equal(config?.data?.columns, raw?.columns) &&
             (config?.data?.scoringColumn ?? null) === (raw?.scoringColumn ?? null) &&
@@ -125,7 +158,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
             finishCheck?.(latest.data);
             match(latest.data, target, patch);
         }
-        if (!tx && !legacy) {
+        if (!tx && !legacy && !live) {
             const scope = { uid, session, generation, teamId, gameId, gamePath, configId, configPath,
                 epoch: getLiveStatsEpoch(target), config: raw };
             const result = await checkPlayerStatFreshness(scope, {
@@ -140,6 +173,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         const path = ref.path;
         const [list, count] = await read(() => Promise.all([getDocsFromServer(ref), getCountFromServer(ref)]));
         complete(list);
+        if (live) requireEvidence(list.query === ref && count.query === ref);
         requireEvidence(list.query.path === path && count.query.path === path && Array.isArray(list.docs)
             && list.size === list.docs.length && list.size === count.data().count && list.empty === !list.size);
         const seen = new Set();
@@ -147,6 +181,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
             complete(row);
             requireEvidence(row.exists() && safe(row.id) && !row.id.includes('/') && !seen.has(row.id)
                 && row.ref.path === path + '/' + row.id);
+            if (live) requireEvidence(row.ref.firestore === ref.firestore);
             seen.add(row.id);
             const data = row.data();
             identity(data, { teamId, gameId, path: row.ref.path, ...(!path.endsWith('/events') && { id: row.id, playerId: row.id }) });
@@ -185,7 +220,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
     }
     async function stage(game, afterReset = false, finish = false) {
         const [pub, companion] = await Promise.all([list('aggregatedStats'),
-            beta || privateIds.size || legacy || afterReset || finish ? list('privatePlayerStats') : null]);
+            live || beta || privateIds.size || legacy || afterReset || finish ? list('privatePlayerStats') : null]);
         const stats = {}, participation = {}, keys = new Set(), rows = new Map();
         requireEvidence(!legacy || companion.empty, incompatible);
         for (const source of [pub, companion]) for (const row of source?.docs || []) {
@@ -198,13 +233,17 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
                 requireEvidence(data.liveStatsVersion === 1 && typeof data.liveStatsEpoch === 'string');
             const values = readLiveStatsForWrite(data, game);
             if (!liveStatsMatchEpoch(data, game)) {
+                if (live && data.liveStatsEpoch) requireEvidence(getLiveStatsEpoch(game) &&
+                    /^(?:time:[1-9]\d*|id:[^/]+)$/.test(data.liveStatsEpoch));
                 requireEvidence(!afterReset);
                 continue;
             }
             const target = stats[row.id] ??= {};
             for (const [key, value] of Object.entries(values)) {
-                requireEvidence(key === destination(key) && compatible(key) && !Object.hasOwn(target, key)
-                    && privateIds.has(key) === (source === companion), incompatible);
+                const valid = key === destination(key) && compatible(key) && !Object.hasOwn(target, key)
+                    && privateIds.has(key) === (source === companion);
+                if (live && !valid) { conflicts.add(row.id); continue; }
+                requireEvidence(valid, incompatible);
                 target[key] = value;
                 keys.add(key);
             }
@@ -225,6 +264,7 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         show('Loading player stats…');
         try {
             requireEvidence([teamId, gameId].every(id => safe(id) && id.trim() === id && !id.includes('/')));
+            if (live) requireEvidence(!live.synthetic && uid && live.team.id === teamId);
             while (lane.pending.size) { await Promise.allSettled([...lane.pending]); assert(); }
             const version = lane.version;
             const first = await exact(gamePath);
@@ -235,11 +275,17 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
             if (expected.liveResetAt != null) requireEvidence(getLiveStatsEpoch(expected));
             requireEvidence(!('statTrackerConfigId' in expected) || expected.statTrackerConfigId !== undefined, incompatible);
             configId = expected.statTrackerConfigId ?? null;
+            if (live) {
+                requireEvidence(configId === null || typeof configId === 'string', incompatible);
+                assignment = configId?.trim();
+                configId = await selection(expected);
+            }
             requireEvidence(configId === null || configId === '' || (typeof configId === 'string' &&
                 configId.trim() === configId && !/[\/\x00-\x1f]/.test(configId) && !/^(?:\.{1,2}|__.*__)$/.test(configId)), incompatible);
             configPath = configId ? `teams/${teamId}/statTrackerConfigs/${configId}` : null;
             raw = configPath ? (await exact(configPath)).data : null;
             legacy = configId !== null && !raw;
+            if (live) requireEvidence(!legacy && (assignment || samePolicy(selected, raw)));
             if (raw) {
                 requireEvidence(raw.scoringColumn == null || typeof raw.scoringColumn === 'string', incompatible);
                 raw = capture(raw);
@@ -252,6 +298,9 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
                 label: raw?.columns[i] ?? label, display: beta ? label.toUpperCase() : label, direct: label.toLowerCase(),
                 key: (beta ? label.toUpperCase() : label).toLowerCase()
             }));
+            if (live?.goalInput?.(config) && !controls.some(c => c.key === 'goals')) {
+                controls.push({ key: 'goals', direct: 'goals', label: 'goals', display: 'goals' });
+            }
             if (beta) {
                 const implicit = { label: 'FLS', display: 'FLS', direct: 'fouls', key: 'fouls' };
                 // Beta renders both buttons, but they edit one counter only for a verified public pair.
@@ -262,15 +311,30 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
             }
             for (const control of controls) control.target = destination(control.key);
             privateIds = getPrivatePlayerStatIds(config);
+            if (live) { assert(); live.display?.(config); }
             const data = await stage(expected);
+            if (live) {
+                data.liveEvents = await live.readLiveInventory(collection(db, gamePath + '/liveEvents'), expected,
+                    read, verify, complete, { ...live, getDocsFromServer });
+                const latest = await stage(expected);
+                requireEvidence(latest.rows.size === data.rows.size &&
+                    [...latest.rows].every(([path, row]) => equal(row, data.rows.get(path))));
+            }
             await verify();
             assert();
-            requireEvidence(lane.version === version);
+            requireEvidence(lane.version === version && live?.unchanged?.() !== false);
             baseline = data;
             loadedGame = capture(game);
-            show(controls.some(c => !compatible(c.key)) || (legacy && !data.keys.size) ? incompatible : '');
-            return { config, stats: data.stats, participation: data.participation, size: data.size, keys: data.keys };
-        } catch (error) { fail(error); return { config: effective || defaults }; }
+            show(conflicts.size || controls.some(c => !compatible(c.key)) || (legacy && !data.keys.size) ? incompatible : '');
+            return { config, ...(live && { liveEvents: data.liveEvents }), stats: data.stats, participation: data.participation, size: data.size, keys: data.keys };
+        } catch (error) {
+            fail(error);
+            if (live && active()) {
+                const team = await read(live.getTeam).catch(e => e.code?.endsWith('permission-denied') ? null : undefined);
+                if (team !== undefined && !team?.delegatedAccess?.scorekeeping) throw error;
+            }
+            return { config: effective || defaults };
+        }
     }
     async function refresh() {
         requireEvidence(baseline && !uncertain);
@@ -498,6 +562,9 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         return true;
     }
     return {
+        ...(live && { write, isPrivate: key => privateIds?.has(key),
+            canEdit: (id, key) => safe(id) && allowed(key) && !conflicts.has(id),
+            canDisplay: id => !!baseline && !conflicts.has(id) }),
         load, intent, command, finish, dismiss, mark, order, insert, events, reset, cancel, fail, allowed,
         drain: () => tail,
         async settleForCleanup() {
@@ -507,6 +574,6 @@ export function createClassicGuard({ teamId, gameId, uid, active, status, beta =
         get pending() { return pending; },
         get ready() { return active() && !!baseline && !uncertain; },
         get uncertain() { return uncertain; },
-        get canFinish() { return this.ready && !refreshFailed && controls.every(c => compatible(c.key)) && (!legacy || baseline.keys.size > 0); }
+        get canFinish() { return this.ready && !conflicts.size && !refreshFailed && controls.every(c => compatible(c.key)) && (!legacy || baseline.keys.size > 0); }
     };
 }

@@ -171,7 +171,7 @@ describe('live event query bounds', () => {
 
     it('loads the complete history before constructing Classic resume state', () => {
         const source = readFileSync(new URL('../../track-live.html', import.meta.url), 'utf8');
-        expect(source).toContain('const liveEvents = await getLiveEvents(teamId, gameId);');
+        expect(source).toContain('const loaded = await entry.load(game, defaults);');
         expect(source).toMatch(/buildTrackLiveResumeState\(\{\s*liveEvents,/);
         expect(source).not.toContain('const liveEventsSnapshot = await getDocs(query(');
     });
