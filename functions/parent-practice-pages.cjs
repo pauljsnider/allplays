@@ -2,7 +2,7 @@
 
 const { isPracticeAnchorId, validatePracticeListEnvelope, readPracticeTimePage } =
   require('./parent-practice-time-page.cjs');
-const { decodePracticeDate } = require('./parent-practice-session-projection-core.cjs');
+const { decodePracticeDate, classicSpanNanos } = require('./parent-practice-session-projection-core.cjs');
 
 const WINDOW_MS = 366 * 86400000;
 const SCOPE_KEYS = ['kind', 'teamId', 'startDate', 'endDate'];
@@ -14,7 +14,7 @@ function hasPositionFields(cursor, scope, fields) {
   return (prototype === null || prototype === Object.prototype) && keys.length === fields.length &&
     keys.every(key => fields.includes(key) &&
       Object.hasOwn(Object.getOwnPropertyDescriptor(cursor, key), 'value')) &&
-    cursor.teamId === scope.teamId && cursor.startDate === scope.startDate && cursor.endDate === scope.endDate;
+    Object.keys(scope).every(key => cursor[key] === scope[key]);
 }
 
 function numericRange(collection, idField, startMillis, endMillis) {
@@ -67,8 +67,65 @@ async function hydrate(tx, selected) {
   return docs;
 }
 
+const CLASSIC_PROJECTION = 'classic-v1';
+const classicFields = ['kind', 'teamId', 'afterId', 'seconds', 'nanoseconds'];
+const WINDOW_NANOS = BigInt(WINDOW_MS) * 1000000n;
+
+function validateClassicPracticeList(HttpsError, request, order) {
+  const invalid = () => new HttpsError('invalid-argument', 'Invalid practice request.');
+  const { projection, ...envelope } = request;
+  if (projection !== CLASSIC_PROJECTION || order !== 'stored-v1' ||
+      Object.hasOwn(envelope, 'startDate') || Object.hasOwn(envelope, 'endDate')) throw invalid();
+  const { teamId, limit, cursor } = validatePracticeListEnvelope(HttpsError, envelope);
+  if (cursor !== null && (!hasPositionFields(cursor, { teamId, kind: 'classicStored' }, classicFields) ||
+      !isPracticeAnchorId(cursor.afterId) ||
+      !Number.isInteger(cursor.seconds) || cursor.seconds < -62135596800 || cursor.seconds > 253402300799 ||
+      !Number.isInteger(cursor.nanoseconds) || cursor.nanoseconds < 0 || cursor.nanoseconds > 999999999)) throw invalid();
+  return { teamId, limit, cursor };
+}
+
+async function readClassicPracticePage({ firestore, documentId, HttpsError }, request, order) {
+  const { teamId, limit, cursor } = validateClassicPracticeList(HttpsError, request, order);
+  const collection = firestore.collection('teams/' + teamId + '/practiceSessions');
+  return firestore.runTransaction(async tx => {
+    let query = collection.orderBy('date', 'desc').orderBy(documentId(), 'desc').select('date');
+    if (cursor !== null) {
+      const ref = collection.doc(cursor.afterId);
+      const [anchor] = await tx.getAll(ref, { fieldMask: ['date'] });
+      const updated = anchor?.updateTime;
+      if (!anchor?.exists || anchor.ref.path !== ref.path || anchor.get('date') === undefined ||
+          updated?.seconds !== cursor.seconds || updated?.nanoseconds !== cursor.nanoseconds) {
+        throw new HttpsError('invalid-argument', 'Invalid practice request.');
+      }
+      query = query.startAfter(anchor);
+    }
+    const { docs: candidates } = await tx.get(query.limit(limit + 1));
+    let min = null, max = null, consumed = 0;
+    for (const candidate of candidates) {
+      if (consumed === limit) break;
+      const instant = classicSpanNanos(candidate.get('date'));
+      if (instant !== null) {
+        const nextMin = min === null || instant < min ? instant : min;
+        const nextMax = max === null || instant > max ? instant : max;
+        if (nextMax - nextMin > WINDOW_NANOS) break;
+        min = nextMin;
+        max = nextMax;
+      }
+      consumed++;
+    }
+    const docs = await hydrate(tx, candidates.slice(0, consumed));
+    let nextCursor = null;
+    if (consumed < candidates.length) {
+      const { id: afterId, updateTime: { seconds, nanoseconds } } = candidates[consumed - 1];
+      nextCursor = { kind: 'classicStored', teamId, afterId, seconds, nanoseconds };
+    }
+    return { docs, limit, nextCursor };
+  }, { readOnly: true });
+}
+
 // Internal only: callers must authorize the team and project full snapshots.
 async function readPracticePage(deps, request, order) {
+  if (Object.hasOwn(request, 'projection')) return readClassicPracticePage(deps, request, order);
   const { firestore, documentId, HttpsError } = deps;
   const { teamId, startDate, endDate, startMillis, endMillis, limit, cursor } =
     validatePracticeListEnvelope(HttpsError, request);
@@ -130,4 +187,4 @@ async function readPracticePage(deps, request, order) {
   }, { readOnly: true });
 }
 
-module.exports = { readPracticePage };
+module.exports = { readPracticePage, validateClassicPracticeList, CLASSIC_PROJECTION };

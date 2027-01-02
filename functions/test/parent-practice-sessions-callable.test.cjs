@@ -586,3 +586,108 @@ test('stored-v1 positions are strict and cannot cross request modes, bounds or t
     assert.deepEqual(stages, ['users/parent', 'teams/team/practiceSessions', 'anchor']);
   }
 });
+
+const projection = 'classic-v1';
+const classicList = { ...ordered, projection };
+const classicExact = { ...exact, projection };
+const classicCursor = { kind: 'classicStored', teamId, afterId: ' session ', seconds: 0, nanoseconds: 1000000 };
+
+test('Classic mode has independent exact and list envelopes, including genuine empties', async () => {
+  const { call } = setup({ exact: () => [row()] });
+  const exactHit = await call(classicExact, context());
+  assert.deepEqual(Object.keys(exactHit).sort(), ['items', 'limit', 'nextCursor', 'projection', 'teamId']);
+  assert.equal(exactHit.projection, projection);
+  assert.deepEqual(exactHit.items[0].date, { kind: 'text', value: '2026-01-01T00:00:00.000Z' });
+  assert.equal(exactHit.nextCursor, null);
+  assert.equal(Object.hasOwn(await call(exact, context()), 'projection'), false);
+  const empty = setup().call;
+  assert.deepEqual(await empty(classicList, context()), { teamId, items: [], limit: 100, nextCursor: null, projection });
+  assert.deepEqual(await empty(classicExact, context()), { teamId, items: [], limit: 1, nextCursor: null, projection });
+});
+
+test('Classic rejects malformed envelopes and cursors before any reads', async () => {
+  for (const input of [
+    { ...list, projection }, { ...classicList, projection: undefined }, { ...classicList, projection: 'Classic-v1' },
+    { ...classicList, startDate: null }, { ...classicList, endDate: null }, { ...classicExact, order: ordered.order },
+    { ...classicExact, cursor: classicCursor }, { ...classicExact, limit: 2 }, { ...classicExact, eventId: ' event ' },
+    { ...classicExact, eventId: 'a'.repeat(257) }, ...[0, 151, 1.5].map(limit => ({ ...classicList, limit })),
+    ...[null, cursor(), storedTime, { ...classicCursor, teamId: 'other' }, { ...classicCursor, afterId: 'a/b' },
+      { ...classicCursor, seconds: -62135596801 }, { ...classicCursor, seconds: 253402300800 },
+      { ...classicCursor, nanoseconds: 1e9 }, { ...classicCursor, nanoseconds: -1 },
+      { ...classicCursor, extra: true }, { ...classicCursor, [Symbol()]: true },
+      { ...classicCursor, get seconds() { assert.fail('accessor ran'); } }]
+      .map(cursor => ({ ...classicList, cursor }))
+  ]) {
+    const { call, stages } = setup();
+    await rejects(call(input, context()), 'invalid-argument');
+    assert.deepEqual(stages, []);
+  }
+  const ordinary = setup();
+  await rejects(ordinary.call({ ...ordered, cursor: classicCursor }, context()), 'invalid-argument');
+  assert(!ordinary.stages.some(stage => stage.includes('/practiceSessions')));
+});
+
+test('Classic captures a valid continuation before waiting for the first profile', async () => {
+  const held = Promise.withResolvers();
+  const anchor = row(null);
+  anchor.id = classicCursor.afterId;
+  anchor.ref.path = 'teams/team/practiceSessions/' + anchor.id;
+  const next = row('3/8/2026 1:55 AM');
+  let first = true;
+  const { call, stages } = setup({
+    'users/parent': async fallback => {
+      if (first) { first = false; await held.promise; }
+      return fallback();
+    },
+    anchor: () => [anchor], candidates: () => [next], hydrate: () => [next]
+  });
+  const input = { ...classicList, cursor: { ...classicCursor } };
+  const pending = call(input, context());
+  Object.assign(input, { teamId: 'other', projection: 'unknown', order: 'unknown', limit: 1 });
+  Object.assign(input.cursor, { afterId: 'wrong', nanoseconds: 0 });
+  held.resolve();
+  const page = await pending;
+  assert.deepEqual([page.teamId, page.projection, page.limit, page.nextCursor], [teamId, projection, 100, null]);
+  assert.equal(page.items[0].date.value, '3/8/2026 1:55 AM');
+  assert.deepEqual(stages.filter(stage => stage.includes('/practiceSessions')), ['teams/team/practiceSessions']);
+});
+
+test('Classic fails closed during held first, continuation, terminal-empty and independent exact reads', async () => {
+  const prior = row(null);
+  prior.id = classicCursor.afterId;
+  prior.ref.path = 'teams/team/practiceSessions/' + prior.id;
+  for (const [input, stage, docs] of [
+    [classicList, 'candidates', [row()]],
+    [{ ...classicList, cursor: classicCursor }, 'candidates', [row()]],
+    [{ ...classicList, cursor: classicCursor }, 'candidates', []],
+    [classicExact, 'exact', [row()]],
+    [{ ...classicExact, eventId: 'miss' }, 'exact', []]
+  ]) {
+    for (const fault of ['removed', 'replaced', 'verify', 'read']) {
+      const started = Promise.withResolvers(), held = Promise.withResolvers();
+      let failFinal = false;
+      const steps = { [stage]: () => { started.resolve(); return held.promise; },
+        anchor: () => [prior], hydrate: () => docs,
+        verify: fallback => { if (failFinal) throw Error('read failed'); return fallback(); } };
+      const fixture = setup(steps, aliasProfile, liveRoster());
+      fixture.profiles.second = { parentTeamIds: ['other'] };
+      const running = rejects(fixture.call(input, context()), ['verify', 'read'].includes(fault)
+        ? 'unavailable' : 'permission-denied');
+      await started.promise;
+      delete steps[stage];
+      if (fault === 'removed') fixture.profiles.parent = { ...aliasProfile, parentTeamIds: [] };
+      if (fault === 'replaced') {
+        fixture.profiles.parent = { parentTeamIds: [teamId], parentOf: [link(teamId, 'replacement')] };
+      }
+      failFinal = fault === 'verify';
+      assert.deepEqual(await fixture.call({ ...classicList, teamId: 'other' }, context('second')),
+        { teamId: 'other', projection, items: [], limit: 100, nextCursor: null });
+      if (fault === 'read') held.reject(Error('read failed')); else held.resolve(docs);
+      await running;
+      if (fault === 'removed') await rejects(fixture.call(input, context()), 'permission-denied');
+      fixture.profiles.parent = aliasProfile;
+      failFinal = false;
+      assert.equal((await fixture.call(input, context())).projection, projection);
+    }
+  }
+});

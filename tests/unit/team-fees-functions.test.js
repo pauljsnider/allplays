@@ -706,11 +706,13 @@ it('denies checkout for the resulting revoked link before constructing a Stripe 
     const start = source.indexOf('exports.createStripeTeamFeeCheckout =');
     const end = source.indexOf('exports.refundStripeTeamFeePayment =', start);
     const exported = {};
+    const readerStart = source.indexOf('function createTeamFeeCheckoutReader(');
+    const readerEnd = source.indexOf('function teamFeeCheckoutDeletes(', readerStart);
     const makeCheckout = new Function(
         'exports', 'functions', 'assertPaymentsEnabled', 'assertSensitiveEmailVerified',
         'normalizeTeamFeeCheckoutInput', 'firestore', 'buildTeamFeeRecipientRef', 'isTeamFeeCheckoutEligible',
-        'getUserForEligibility', 'isEligibleTeamFeePayer', 'getTeamFeeBalanceCents', 'createStripeClient',
-        source.slice(start, end)
+        'buildTeamFeeCheckoutAttemptRef', 'isEligibleTeamFeePayer', 'getTeamFeeBalanceCents', 'createStripeClient',
+        source.slice(readerStart, readerEnd) + source.slice(start, end)
     );
     const recipientInput = { teamId: 'team-1', batchId: 'batch-1', recipientId: 'recipient-1' };
     const snap = (data) => ({ get: async () => ({ exists: true, data: () => data }) });
@@ -727,13 +729,16 @@ it('denies checkout for the resulting revoked link before constructing a Stripe 
         () => {},
         async () => {},
         normalizeTeamFeeCheckoutInput,
-        { doc: () => snap({ ownerId: 'owner' }) },
+        {
+            doc: (path) => snap(path === 'users/parent-1' ? user : { ownerId: 'owner' }),
+            runTransaction: (run) => run({ get: (ref) => ref.get() })
+        },
         () => snap({
             ...recipientInput, playerId: 'player-1', playerKey: 'team-1::player-1',
             collectionMode: 'stripe', amountDueCents: 5000, status: 'unpaid'
         }),
         isTeamFeeCheckoutEligible,
-        async () => user,
+        () => ({ get: async () => ({ exists: false }) }),
         isEligibleTeamFeePayer,
         getTeamFeeBalanceCents,
         () => { stripeCalls.push('create'); throw new Error('Unexpected provider access'); }

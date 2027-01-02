@@ -80,6 +80,7 @@ export function resolveStagedFirebaseRuntimeConfig(target) {
         : primaryFirebaseRuntimeConfig;
 }
 const pagesMetaUnsupportedDirectives = new Set(['frame-ancestors']);
+const analyticsFrameRelativePath = 'js/analytics-frame.html';
 const widgetScoreboardRelativePath = 'widget-scoreboard.html';
 
 function normalizePublicSiteKey(value) {
@@ -253,6 +254,9 @@ export function readPagesSecurityMetaPolicies(rootDir = defaultRootDir) {
         widgetScoreboardCsp: toPagesMetaCsp(
             readFirebaseHostingHeader(firebaseConfig, '/widget-scoreboard.html', 'Content-Security-Policy')
         ),
+        analyticsFrameCsp: toPagesMetaCsp(
+            readFirebaseHostingHeader(firebaseConfig, '/' + analyticsFrameRelativePath, 'Content-Security-Policy')
+        ),
         referrerPolicy
     };
 }
@@ -300,7 +304,9 @@ export function injectPagesSecurityMeta(
         const relativePath = toRelativePath(resolvedDestination, htmlPath);
         const csp = relativePath === widgetScoreboardRelativePath
             ? policies.widgetScoreboardCsp
-            : policies.defaultCsp;
+            : relativePath === analyticsFrameRelativePath
+                ? policies.analyticsFrameCsp
+                : policies.defaultCsp;
         const html = fs.readFileSync(htmlPath, 'utf8');
 
         if (/<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy\b/i.test(html)) {

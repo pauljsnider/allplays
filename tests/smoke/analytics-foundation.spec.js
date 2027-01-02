@@ -1,116 +1,7 @@
-import { test as base, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { browserSpecifier } from '../helpers/browser-release.js';
-import { configuredHeadersFor } from '../../scripts/smoke-candidate-host.mjs';
-
-const test = base.extend({
-    channel: ['chromium', { scope: 'worker' }],
-    launchOptions: [{
-        ignoreDefaultArgs: ['--disable-back-forward-cache'],
-        args: ['--proxy-server=http://127.0.0.1:1', '--proxy-bypass-list=<-loopback>']
-    }, { scope: 'worker' }]
-});
-test.use({ serviceWorkers: 'block' });
-
-const primary = 'https://allplays.ai';
-const framePath = '/js/analytics-frame.html';
-const property = 'G-3J13LHWFT3';
-const sdkUrl = 'https://www.googletagmanager.com/gtag/js?id=' + property;
-const rev = 'allplays.analytics.revision';
-const pref = 'allplays.telemetry.optOut';
-const tag = `window.gtag = (...args) => parent.commands.push(args);
-    addEventListener('pagehide', () => {
-        parent.teardownAttempts++;
-        navigator.sendBeacon('https://www.google-analytics.com/g/collect?en=teardown', 'synthetic');
-    });`;
-
-async function fixture(context, baseURL, options = {}) {
-    const local = new URL(baseURL);
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(local.hostname)) {
-        throw Error('Analytics harness requires a local staged artifact');
-    }
-    const vendor = [], collects = [], assets = [], firstParty = [];
-    const origins = new Set([primary, 'https://www.allplays.ai', 'https://preview.example.test',
-        'https://allplays.ai.evil.example.test', 'http://allplays.ai', 'https://allplays.ai:444', local.origin]);
-    const csp = Object.fromEntries(configuredHeadersFor(framePath));
-    await context.routeWebSocket(/.*/, (socket) => socket.close());
-    await context.addInitScript(({ override, state }) => {
-        if (override) Object.defineProperty(navigator, 'webdriver', { get: () => false });
-        if (window !== window.top || !document.location.pathname.endsWith('.html') || !state) return;
-        Object.assign(window, state.config);
-        if (state.preference !== undefined) localStorage.setItem('allplays.telemetry.optOut', state.preference);
-        if (state.fault) {
-            const method = state.fault.method;
-            const original = Storage.prototype[method];
-            Storage.prototype[method] = function (key, ...args) {
-                if (this === localStorage && state.fault.keys.includes(key)) throw Error('synthetic storage fault');
-                return original.call(this, key, ...args);
-            };
-        }
-    }, { override: options.webdriver !== true, state: options.state });
-    await context.route('**/*', async (route) => {
-        const request = route.request();
-        const url = new URL(request.url());
-        if (url.origin === 'https://www.googletagmanager.com') {
-            vendor.push(request.url());
-            if (request.url() !== sdkUrl) return route.abort();
-            const response = options.sdkResponse ? await options.sdkResponse() : tag;
-            return response === null ? route.abort() : route.fulfill({ contentType: 'application/javascript', body: response });
-        }
-        if (/\/(?:g\/)?collect$/.test(url.pathname) && url.hostname.endsWith('google-analytics.com')) {
-            collects.push({ url: request.url(), body: request.postData() || '', headers: await request.allHeaders() });
-            return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*' } });
-        }
-        if (!origins.has(url.origin)) return route.abort();
-        if (url.pathname === '/collections') {
-            firstParty.push(JSON.parse(request.postData() || '{}'));
-            return route.fulfill({ status: 204 });
-        }
-        if (url.pathname === '/away.html') return route.fulfill({ contentType: 'text/html', body: '<h1>Destination</h1>' });
-        if (url.pathname === '/nested.html') return route.fulfill({ contentType: 'text/html', body: '<iframe src="/game.html"></iframe>' });
-        if (url.pathname === '/held.png' && options.holdLoad) {
-            await (typeof options.holdLoad === 'function' ? options.holdLoad(url) : options.holdLoad);
-            return route.abort().catch(() => {});
-        }
-        if (url.pathname === framePath && options.frameResponse) {
-            const response = await options.frameResponse();
-            if (response !== undefined) return response === null ? route.abort() :
-                route.fulfill({ contentType: 'text/html', headers: csp, body: response });
-        }
-        if (request.isNavigationRequest() && url.pathname !== framePath && !options.product) {
-            return route.fulfill({
-                contentType: 'text/html',
-                body: `<!doctype html><title>Untrusted title</title><style>body{margin:0;height:${options.fit ? '100%' : '10000px'}}
-                    ${options.fit ? 'header{height:60px;overflow:hidden}' : ''}</style>
-                    <header></header><button onclick="this.textContent='Clicked'">Ready</button>
-                    ${options.holdLoad ? '<img src="/held.png?hold=' + (url.searchParams.get('hold') === 'peer' ? 'peer' : 'first') + '" alt="">' : ''}
-                    <script>
-                        window.commands = [];
-                        window.teardownAttempts = 0;
-                        window.restores = 0;
-                        window.identity = Math.random();
-                        window.ALLPLAYS_TELEMETRY_ENDPOINT = '/collections';
-                        addEventListener('pageshow', e => { if (e.persisted) window.restores++; });
-                    </script>`
-            });
-        }
-        if (url.pathname === '/js/telemetry.js' && url.search === '?v=old') {
-            return route.fulfill({ contentType: 'application/javascript',
-                body: 'window.AllPlaysTelemetry = {}; window.__allplaysTelemetry = { started: true };' });
-        }
-        const staged = new URL(local);
-        staged.pathname = url.pathname;
-        staged.search = url.search;
-        const response = await fetch(staged, { redirect: 'manual' });
-        if (!response.ok) return route.abort();
-        const body = Buffer.from(await response.arrayBuffer());
-        assets.push({ path: url.pathname, query: url.search, type: response.headers.get('content-type'), body });
-        return route.fulfill({ status: 200, contentType: response.headers.get('content-type') ||
-            (url.pathname.endsWith('.js') ? 'application/javascript' : 'application/octet-stream'),
-            headers: url.pathname === framePath ? csp : {}, body });
-    });
-    return { vendor, collects, assets, firstParty };
-}
+import { analyticsTest as test, fixture, primary, framePath, property, sdkUrl, rev, pref, tag } from '../helpers/analytics-browser.js';
 
 async function start(page, { order = 'direct', after, duplicate, controller = true } = {}) {
     await page.evaluate(async ({ order, after, duplicate, controller, utilsUrl }) => {
@@ -185,6 +76,36 @@ test('standalone staged frame and controller import have no vendor effects', asy
     expect(traffic.vendor).toEqual([]);
 });
 
+for (const pagesFrame of [false, true]) {
+    test(`analytics frame blocks sampled SDK diagnostics (Pages only=${pagesFrame})`, async ({ page, context, baseURL }) => {
+        // Exercise the checked-in Hosting header and the staged Pages meta independently.
+        const traffic = await fixture(context, baseURL, {
+            product: true, pagesFrame,
+            frameResponse: pagesFrame ? undefined : () => readFile(new URL('../../js/analytics-frame.html', import.meta.url)),
+        });
+        await page.goto(primary + '/about.html');
+        await ready(page);
+        const analytics = page.frame({ url: primary + framePath });
+        const result = await analytics.evaluate(async () => {
+            const vendor = 'https://www.googletagmanager.com';
+            const image = new Promise(resolve => {
+                const pixel = new Image();
+                pixel.onload = pixel.onerror = resolve;
+                pixel.src = vendor + '/td';
+            });
+            // Exercise both diagnostic transports without depending on vendor sampling.
+            await Promise.all([image, fetch(vendor + '/a', {
+                method: 'POST', keepalive: true, mode: 'no-cors', body: 'synthetic'
+            }).catch(() => {})]);
+            return (await fetch('https://www.google-analytics.com/g/collect?en=synthetic',
+                { mode: 'cors' })).status;
+        });
+        expect(result).toBe(204);
+        expect(traffic.vendor).toEqual([sdkUrl]);
+        expect(traffic.collects).toHaveLength(1);
+    });
+}
+
 for (const [origin, path, order] of [
     [primary, '/game.html?utm_source=newsletter&teamId=synthetic', 'direct'],
     ['https://www.allplays.ai', '/beta/track-basketball-mock.html', 'fallback']
@@ -237,6 +158,33 @@ for (const [label, options, startOptions, path = primary + '/game.html'] of [
     ['nonwritable', {}, { after: 'nonwritable' }],
     ['prior opt-out then opt-in', {}, { after: 'stop' }]
 ]) {
+    test(`staged entry respects ${label}`, async ({ page, context, baseURL }) => {
+        const gate = hold();
+        const traffic = await fixture(context, baseURL, { product: true, ...options });
+        if (startOptions?.order) {
+            await page.route('**/js/telemetry.js?v=9', route => route.fulfill({
+                contentType: 'application/javascript',
+                body: startOptions.order === 'missing' ? '' : 'window.AllPlaysTelemetry = {}; window.__allplaysTelemetry = { started: true };'
+            }));
+        }
+        if (startOptions?.after) {
+            await page.route('**/js/analytics-entry.js?v=1', async route => {
+                await gate.value;
+                await route.fallback();
+            });
+        }
+        await page.goto(path.replace('game.html', 'about.html'), { waitUntil: 'domcontentloaded' });
+        if (startOptions?.after) {
+            await start(page, { ...startOptions, controller: false });
+            gate.release();
+        }
+        await page.waitForLoadState('load');
+        await page.evaluate(() => import('/js/analytics-entry.js?v=1'));
+        expect(traffic.assets.some(asset => asset.path === framePath)).toBe(false);
+        await expect(frame(page)).toHaveCount(0);
+        expect(traffic.vendor).toEqual([]);
+    });
+
     test(`no Analytics resource when ${label}`, async ({ page, context, baseURL }) => {
         const traffic = await fixture(context, baseURL, options);
         await page.goto(path);
@@ -427,24 +375,39 @@ test('the recording SDK attempts teardown, but it cannot dispatch after stop', a
     expect(traffic.collects).toEqual([]);
 });
 
-test('staged Classic and React entries do not activate the new controller or frame', async ({ page, context, baseURL }) => {
-    const traffic = await fixture(context, baseURL, { product: true, sdkResponse: () => null });
+test('only tagged staged Classic entries activate the controller and frame', async ({ page, context, baseURL }) => {
+    const traffic = await fixture(context, baseURL, { product: true });
     for (const [path, tagged] of [
-        ['/index.html', true], ['/beta/sub-tracker-prototype.html', true],
-        ['/workflow-game-day.html', false], ['/family.html', false], ['/app/', false]
+        ['/', true], ['/index.html', true], ['/about.html', true], ['/beta/cheer/track-cheer-mobile.html', true],
+        ['/beta/sub-tracker-prototype.html', true], ['/workflow-game-day.html', false], ['/family.html', false], ['/app/', false]
     ]) {
         await page.setViewportSize({ width: tagged ? 390 : 1280, height: 720 });
         const previous = traffic.vendor.length;
+        const before = traffic.assets.length;
         const response = await page.goto(primary + path);
         expect(response.ok()).toBe(true);
-        if (path !== '/app/') {
-            await expect.poll(() => traffic.assets.filter((asset) => asset.path === '/js/telemetry.js').at(-1)?.query).toBe('?v=9');
+        if (tagged) await ready(page);
+        const assets = traffic.assets.slice(before);
+        const expected = new Map();
+        if (path !== '/app/') expected.set('/js/telemetry.js', '?v=9');
+        if (tagged) {
+            expected.set('/js/analytics-entry.js', '?v=1');
+            expected.set('/js/analytics.js', '?v=1');
+            expected.set(framePath, '');
         }
+        for (const [file, query] of expected) {
+            const matches = assets.filter(asset => asset.path === file);
+            expect(matches.map(asset => asset.query), file).toEqual([query]);
+            expect(matches[0].type).toMatch(file === framePath ? /text\/html/ : /javascript/);
+            if (file === framePath) expect(matches[0].body.toString()).toContain('name="allplays-analytics-frame" content="1"');
+            else expect(matches[0].body).toEqual(await readFile(file.slice(1)));
+        }
+        expect(assets.filter(asset => asset.path.startsWith('/js/analytics'))).toHaveLength(tagged ? 3 : 0);
         expect(traffic.vendor.length - previous).toBe(Number(tagged));
-        expect(await page.evaluate(() => typeof window.AllPlaysAnalytics)).toBe('undefined');
-        await expect(frame(page)).toHaveCount(0);
+        expect((await commands(page)).filter(row => row[1] === 'page_view')).toHaveLength(Number(tagged));
+        await expect(frame(page)).toHaveCount(Number(tagged));
+        if (!tagged) expect(await page.evaluate(() => typeof window.AllPlaysAnalytics)).toBe('undefined');
     }
-    expect(traffic.assets.filter(({ path }) => [framePath, '/js/analytics.js'].includes(path))).toEqual([]);
 });
 
 test('a main-load hold cannot resurrect a stopped controller', async ({ page, context, baseURL }) => {
@@ -863,3 +826,55 @@ test('real SDK sends a positive delayed batch but no collection after a synchron
     }
     console.log('Intercepted real SDK events (eligible, revoked):', runs);
 });
+
+test('staged www accepts explicit opt-in and preserves sampled first-party milestones', async ({ context, page, baseURL }) => {
+    const traffic = await fixture(context, baseURL, { product: true, state: { preference: '0' } });
+    // This synthetic session falls in the first-party scroll_depth sample.
+    await page.addInitScript(() => sessionStorage.setItem('allplays.telemetry.session',
+        JSON.stringify({ id: 'session_14', lastSeen: Date.now() })));
+    await page.goto('https://www.allplays.ai/about.html?telemetry=1');
+    await ready(page);
+    await page.evaluate(() => { document.body.style.minHeight = '10000px'; });
+    for (const depth of [25, 50, 75, 90, 100]) {
+        await page.waitForTimeout(550);
+        await page.evaluate(async depth => {
+            const root = document.scrollingElement;
+            scrollTo({ top: (root.scrollHeight - root.clientHeight) * depth / 100, behavior: 'instant' });
+            dispatchEvent(new Event('scroll'));
+            await window.AllPlaysTelemetry.flush();
+        }, depth);
+    }
+    expect(await names(page)).toEqual(['page_view', 'scroll']);
+    expect(traffic.firstParty.flatMap(batch => batch.events)
+        .filter(event => event.name === 'scroll_depth').map(event => event.properties.depthPercent))
+        .toEqual([25, 50, 75, 90, 100]);
+});
+
+for (const phase of ['entry', 'frame', 'sdk']) {
+    test(`staged ${phase} cannot resume after a peer opts out and in`, async ({ page, context, baseURL }) => {
+        const gate = hold();
+        const heldUrl = phase === 'entry' ? primary + '/js/analytics-entry.js?v=1'
+            : phase === 'frame' ? primary + framePath : sdkUrl;
+        const traffic = await fixture(context, baseURL, {
+            product: true, beforeRequest: url => url === heldUrl ? gate.value : undefined
+        });
+        const request = page.waitForRequest(heldUrl);
+        await page.goto(primary + '/about.html', { waitUntil: 'domcontentloaded' });
+        await request;
+        const peer = await context.newPage();
+        await peer.goto(primary + '/workflow-game-day.html');
+        await peer.evaluate(() => {
+            window.AllPlaysTelemetry.optOut();
+            window.AllPlaysTelemetry.optIn();
+        });
+        await expect(frame(page)).toHaveCount(0);
+        gate.release();
+        await page.waitForLoadState('load');
+        await page.evaluate(() => window.AllPlaysAnalytics?.track('login'));
+        expect(await commands(page)).toEqual([]);
+        expect(traffic.vendor.length).toBeLessThanOrEqual(Number(phase === 'sdk'));
+        await page.reload();
+        await ready(page);
+        expect(await names(page)).toEqual(['page_view']);
+    });
+}

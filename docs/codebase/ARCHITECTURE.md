@@ -276,6 +276,8 @@ The inventory is transient, not proof of stat values or historical scope;
 unclassified saved rows stay exact and neither editor adopts this path until
 the same-ID compatibility and deployed-rules receipts pass.
 
+The verified parent practice callable has a separate opt-in Classic projection: its stored-order cursor is tied to the last consumed document version, and its date text and Timestamp tuples are decoded by the client, not normalized by Functions. Keep the unmarked callable and direct readers unchanged; deploy and verify the producer before activating a Classic consumer.
+
 ## 5) Deployment and Trust Flow
 
 ```text

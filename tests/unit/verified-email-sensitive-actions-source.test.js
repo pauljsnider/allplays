@@ -28,6 +28,12 @@ describe('verified-email sensitive action coverage', () => {
         expect(functionsSource).toMatch(
           /assertFreshAuthUser:\s*async \(\{ authUser \}\) => \{[\s\S]{0,700}'private-team-calendar-feed'[\s\S]{0,300}!verification\.verified && !verification\.exempt/
         );
+      } else if (operation === 'create-team-fee-checkout') {
+        const reader = functionsSource.slice(
+          functionsSource.indexOf('function createTeamFeeCheckoutReader('),
+          functionsSource.indexOf('function teamFeeCheckoutDeletes(')
+        );
+        expect(reader).toContain(`await assertSensitiveEmailVerified(context, '${operation}', transaction);`);
       } else {
         expect(functionsSource).toContain(`await assertSensitiveEmailVerified(context, '${operation}');`);
       }

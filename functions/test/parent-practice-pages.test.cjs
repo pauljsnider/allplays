@@ -177,3 +177,38 @@ test('stored order starts with masked descending strings and advances past a mal
   assert.deepEqual(calls[5][1], [skip.ref, { fieldMask: ['date'] }]);
   assert.deepEqual(calls[6][1].at(-2), ['startAfter', skip]);
 });
+
+const classic = { teamId, projection: 'classic-v1' };
+const readClassic = (deps, input) => readPracticePage(deps, { ...classic, ...input }, 'stored-v1');
+const classicCursor = afterId => ({ kind: 'classicStored', teamId, afterId, seconds: 0, nanoseconds: 1000000 });
+
+test('Classic pages keep malformed positions and split immediately before the first nanosecond beyond 366 days', async () => {
+  const min = Date.parse('2024-01-01') / 1000;
+  const edge = min + 366 * 86400;
+  const a = row('invalid', 'no date'), b = row('upper', new Timestamp(edge, 2));
+  const c = row(' edge ', new Timestamp(min, 2)), d = row('overflow', new Timestamp(min, 1));
+  const { deps, calls } = fake({ pages: [[a, b, c, d]], hydrate: [a, b, c] });
+  assert.deepEqual(await readClassic(deps, { limit: 4 }), {
+    docs: [a, b, c], limit: 4, nextCursor: classicCursor(c.id)
+  });
+  assert.deepEqual(calls[2], ['candidates', [['orderBy', 'date', 'desc'], ['orderBy', '__name__', 'desc'],
+    ['select', 'date'], ['limit', 5]]]);
+  assert.deepEqual(calls[3], ['hydrate', [a.ref, b.ref, c.ref]]);
+  const next = fake({ pages: [[d]], anchors: [c], hydrate: [d] });
+  assert.deepEqual(await readClassic(next.deps, { limit: 1, cursor: classicCursor(c.id) }),
+    { docs: [d], limit: 1, nextCursor: null });
+  assert.deepEqual(next.calls[3][1].at(-2), ['startAfter', c]);
+});
+
+test('Classic rejects missing, wrong-path, undated or edited anchors and fails incomplete hydration', async () => {
+  const anchor = row(' anchor ', null);
+  const next = row('next', 'bad date');
+  for (const anchors of [[], [{ ...anchor, exists: false }], [row('wrong', null)], [row(anchor.id)],
+    [{ ...anchor, updateTime: Timestamp.fromMillis(2) }]]) {
+    const { deps, calls } = fake({ anchors });
+    await assert.rejects(readClassic(deps, { cursor: classicCursor(anchor.id) }), { code: 'invalid-argument' });
+    assert.deepEqual(calls.map(([stage]) => stage), ['collection', 'transaction', 'anchor']);
+  }
+  const { deps } = fake({ pages: [[next]], anchors: [anchor], hydrate: [] });
+  await assert.rejects(readClassic(deps, { cursor: classicCursor(anchor.id) }), /Practice page snapshot changed/);
+});
