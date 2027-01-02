@@ -328,6 +328,7 @@ test('T1a/T1b: replay installed timeline create, linked update and event upsert 
     const js = readFileSync(new URL('../../js/db.js', 'file://' + __filename), 'utf8');
     const ts = readFileSync(new URL('../../apps/app/src/lib/practiceTimelineService.ts', 'file://' + __filename), 'utf8');
     const bindings = {
+      draftNumberPatch: (await import('../../js/drills-session.js')).draftNumberPatch,
       db, auth: { currentUser: { uid: 'fixture' } }, Timestamp,
       collection: (db, path) => db.collection(path), doc: (db, path, id) => db.collection(path).doc(id),
       addDoc: async (_collection, data) => { await seed(teamId, [[data.eventId, data]]); return { id: data.eventId }; },
