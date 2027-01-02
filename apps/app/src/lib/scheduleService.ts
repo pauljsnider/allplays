@@ -514,6 +514,8 @@ export type ParentScheduleStaffTeam = {
 };
 
 export type ParentScheduleLoadResult = {
+  /** Target team membership may be incomplete even when the event is verified. */
+  familyIncomplete?: boolean;
   children: ParentScheduleChild[];
   events: ParentScheduleEvent[];
   /** Teams the user can manage (owner/admin/coach), even if they have no events yet. */
@@ -6017,6 +6019,7 @@ async function buildParentScheduleTeamChildren(
     staffTeams,
     delegatedTeamContexts,
     targetAccessVerified,
+    familyIncomplete: childResult.isPartial,
     staffTeamsPartial: staffTeamResult.isPartial,
     isParentScopePartial: options.requireCurrentSources
       ? childResult.isPartial
@@ -6068,7 +6071,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
 
   try {
     const profile = await loadProfileDocument(user.uid, { verifyParentAccess: true });
-    const { children, byTeam, staffTeams, delegatedTeamContexts } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
+    const { children, byTeam, staffTeams, delegatedTeamContexts, familyIncomplete } = await buildParentScheduleTeamChildren(user, profile as Record<string, unknown>, {
       expandStaffPlayers,
       targetTeamId: requestedTeamId,
       delegatedGameId: requestedEventId
@@ -6077,7 +6080,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
 
     if (!teamChildren.length) {
       timer.end({ hydrateDetails, expandStaffPlayers, teamId: requestedTeamId, eventId: requestedEventId, childLinks: children.length, teams: byTeam.size, staffTeams: staffTeams.length, eventRows: 0 });
-      return { children, events: [] };
+      return { children, events: [], ...(familyIncomplete && { familyIncomplete }) };
     }
 
     let fallback = false;
@@ -6136,7 +6139,7 @@ export async function loadParentScheduleEventDetail(user: AuthUser | null, optio
       eventRows: events.length,
       fallback
     });
-    return { children, events, isPartial: sourcePartial };
+    return { children, events, isPartial: sourcePartial, ...(familyIncomplete && { familyIncomplete }) };
   } catch (error: any) {
     timer.end({ hydrateDetails, expandStaffPlayers, teamId: requestedTeamId, eventId: requestedEventId, error: error?.message || 'Unable to load schedule event detail.' });
     throw error;

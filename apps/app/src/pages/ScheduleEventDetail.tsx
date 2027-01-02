@@ -209,6 +209,7 @@ type ConfirmedGamePatch = Partial<Pick<ParentScheduleEvent,
 >> & { statSheetPhotoUrl?: string; period?: string | null };
 type ConfirmedGameField = keyof ConfirmedGamePatch;
 type DetailRows = {
+  familyIncomplete?: boolean;
   packetRows?: ParentScheduleEvent[];
   partialRows?: ParentScheduleEvent[];
   events: ParentScheduleEvent[];
@@ -439,7 +440,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
         });
         return patchConfirmedGame(event, pickGameFields(source, retained), source.rawReplayLifecycle ?? {});
       });
-      return { events, confirmed: new Map(), ...(result.isPartial ? { partialRows: result.events } : { packetRows: result.events }) };
+      return { events, confirmed: new Map(), familyIncomplete: result.familyIncomplete, ...(result.isPartial ? { partialRows: result.events } : { packetRows: result.events }) };
     });
     hasLoadedEventRef.current = result.events.length > 0;
     const firstChildId = result.events[0]?.childId;
@@ -988,6 +989,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
                 event={selectedEvent}
                 childEvents={events}
                 packetChildId={requestedChildId || selectedChildId}
+                familyIncomplete={rows.familyIncomplete}
                 packetRows={rows.packetRows ?? null}
                 standalone={rows.partialRows && standalonePublication(selectedEvent, rows.partialRows)}
                 shareRowsCurrent={shareRowsCurrent}

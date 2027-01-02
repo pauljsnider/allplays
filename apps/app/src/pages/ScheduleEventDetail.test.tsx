@@ -6229,6 +6229,51 @@ describe('ScheduleEventDetail practice timeline', () => {
   });
 
   for (const section of ['', 'game']) {
+    for (const selected of ['a', 'b']) {
+      it('refreshes incomplete family detail for ' + selected + ' via ' + (section || 'More'), async () => {
+        const events = [selected, selected === 'a' ? 'b' : 'a'].map(id => ({ ...packetRow(id), isLinkedParentChild: true }));
+        const detail = scheduleServiceMocks.loadParentScheduleEventDetail;
+        const packet = (rows: typeof events) => buildPracticePacket({
+          children: rows.map(row => ({ id: row.childId, name: row.childName })),
+          completions: rows.map(row => ({ childId: row.childId, status: 'completed' }))
+        });
+        detail.mockResolvedValue({ events: [events[0]], children: [], familyIncomplete: true });
+        const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+        loader.mockResolvedValue(packet([events[0]]));
+        renderScheduleEventDetailWithLocation(getEventDetailPath(events[0], section));
+        if (!section) fireEvent.click((await screen.findAllByRole('button', { name: 'More, packet ready' }))[0]);
+        await screen.findByText('Packet completed');
+        expect(screen.queryByText('1/1')).toBeNull();
+        expect(screen.getByText('Status unavailable')).toBeTruthy();
+        expect(screen.getByText('Ball mastery')).toBeTruthy();
+        detail.mockResolvedValue({ events, children: [] });
+        loader.mockResolvedValue(packet(events));
+        fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+        await screen.findByText('2/2');
+        expect(detail).toHaveBeenCalledTimes(2);
+        expect(screen.queryByText('Retry')).toBeNull();
+        expect(scheduleServiceMocks.markScopedParentPracticePacketComplete).not.toHaveBeenCalled();
+      });
+    }
+
+    it('does not substitute a sibling while the requested child is unresolved via ' + (section || 'More'), async () => {
+      const a = packetRow('a'), b = packetRow('b');
+      const detail = scheduleServiceMocks.loadParentScheduleEventDetail;
+      detail.mockResolvedValue({ events: [a], children: [], familyIncomplete: true });
+      const loader = scheduleServiceMocks.loadScopedParentPracticePacket;
+      loader.mockResolvedValue(buildPracticePacket({ children: [] }));
+      renderScheduleEventDetailWithLocation(getEventDetailPath(b, section));
+      if (!section) fireEvent.click((await screen.findAllByRole('button', { name: 'More, packet ready' }))[0]);
+      await screen.findByText('Ball mastery');
+      expect(loader).toHaveBeenLastCalledWith(a, [], auth.user!.uid);
+      expect(screen.queryByText(/Mark complete:/)).toBeNull();
+      detail.mockResolvedValue({ events: [a, b], children: [] });
+      loader.mockResolvedValue(buildPracticePacket({ children: [{ id: 'b', name: 'B' }] }));
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await screen.findByText('Mark complete: B');
+      expect(scheduleServiceMocks.markScopedParentPracticePacketComplete).not.toHaveBeenCalled();
+    });
+
     it('shows a completion total only after status recovers via ' + (section || 'More'), async () => {
       const row = { ...packetRow('player-1'), isLinkedParentChild: true };
       scheduleServiceMocks.loadParentScheduleEventDetail.mockResolvedValue({ events: [row], children: [] });

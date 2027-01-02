@@ -3673,8 +3673,12 @@ async function prepareManagedTeamPlayerAction(
 }
 
 async function preparePracticePacketCompletionAction(user: AuthUser, args: Record<string, unknown>) {
-  const { rows, packet, session } = await loadPracticePacketForAi(user, args, 'prepare');
+  const { rows, packet, session, familyIncomplete } = await loadPracticePacketForAi(user, args, 'prepare');
   assertPacketSession(session);
+  // Missing detail rows cannot participate in name matching, even for an exact name.
+  if (familyIncomplete && !compactText(args.childId || args.playerId)) {
+    throw Error('Choose the exact child for this practice packet.');
+  }
   const child = resolvePracticePacketChild(packet, args);
   if (packet.statusUnavailable) {
     // An unavailable sibling must not turn an ambiguous name or omitted choice into a match.
@@ -3890,8 +3894,8 @@ async function loadPracticePacketForAi(user: AuthUser, args: Record<string, unkn
       : await loadScopedParentPracticePacket(event, detail.events, session.uid, confirming ? 'selected' : 'family');
     assertPacketSession(session);
     if (!packet || (!reading && !packet.children.length)) throw Error('No practice packet was found for this practice.');
-    if (reading && detail.isPartial && !event.isStaffTeamScope) packet.statusUnavailable = true;
-    return { rows, packet, session };
+    if (reading && (detail.isPartial || detail.familyIncomplete) && !event.isStaffTeamScope) packet.statusUnavailable = true;
+    return { rows, packet, session, familyIncomplete: detail.familyIncomplete };
   } catch (error) {
     if (confirming) throw Error(expiredPacketPreview);
     throw error;

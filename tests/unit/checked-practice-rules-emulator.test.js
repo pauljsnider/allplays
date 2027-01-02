@@ -38,6 +38,13 @@ vi.mock('@legacy/vendor/firebase-firestore.js', async original => {
     const real = await original();
     return {
         ...real,
+        getDoc: async ref => {
+            const snapshot = await real.getDoc(ref);
+            if (ref.path === binding.cachedPlayer) {
+                Object.defineProperty(snapshot, 'metadata', { value: { fromCache: true, hasPendingWrites: false } });
+            }
+            return snapshot;
+        },
         getDocFromServer: async ref => {
             if (binding.forceRest && ref.path.startsWith('users/')) throw Object.assign(Error('Offline'), { code: 'unavailable' });
             if (ref.path.includes('/packetCompletions/')) binding.paths.push(['sdk',ref.path]);
@@ -893,6 +900,37 @@ describe.skipIf(process.env.CHECKED_PRACTICE_EMULATOR !== '1')('practice callers
                 expect(fresh.updateTime.isEqual(previous.updateTime)).toBe(false);
                 expect(fresh.data()).toMatchObject({ childId: 'b', parentUserId: user.uid, status: 'completed' });
             }
+            // Exercise the initial hydrated detail separately from later grant checks.
+            await profile.update({ parentOf: user.parentOf });
+            for (const id of ['a','b']) await store.doc(team + '/players/' + id).update({ name: 'Sam ' + id });
+            binding.schedule.mockResolvedValue(family);
+            for (const missing of ['b', 'a', null]) {
+                binding.forceRest = false;
+                binding.cachedPlayer = missing && team + '/players/' + missing;
+                const detail = await actual.loadParentScheduleEventDetail(user, { teamId, eventId: a.id });
+                binding.cachedPlayer = null;
+                binding.forceRest = native;
+                binding.detail.mockResolvedValue(detail);
+                const ids = ['a','b'].filter(id => id !== missing);
+                expect(detail.events.map(row => row.childId).sort()).toEqual(ids);
+                expect(detail.isPartial).toBe(false);
+                const result = (await summary()).data;
+                expect(Boolean(result.statusUnavailable)).toBe(Boolean(missing));
+                expect(result.completions.map(row => row.childId).sort()).toEqual(ids);
+                counts(ids);
+                for (const selection of [{}, { childName: 'Sam' }, { childId: 'a' }, { childId: 'b' }]) {
+                    const review = await ai.runPrivateAiTool(user, {
+                        name: 'mark_practice_packet_complete', args: { teamId, eventId: a.id, ...selection }
+                    });
+                    if (ids.includes(selection.childId)) {
+                        expect(await ai.loadPrivateAiPendingAction(user, review.confirmationId))
+                            .toMatchObject({ args: { childId: selection.childId } });
+                    } else expect(review.ok).toBe(false);
+                    counts(ids);
+                }
+                expect(binding.writes).toEqual([]);
+            }
+            for (const id of ['a','b']) await store.doc(team + '/players/' + id).update({ name: id });
             expect((await before.ref.get()).updateTime.isEqual(before.updateTime)).toBe(true);
             expect((await peer.ref.get()).updateTime.isEqual(peer.updateTime)).toBe(true);
         } finally {

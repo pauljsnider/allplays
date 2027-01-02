@@ -719,6 +719,7 @@ async function mockScheduleModules(page, options = {}) {
                     const result = await loadParentSchedule(user);
                     return {
                         ...result,
+                        familyIncomplete: window.__familyIncomplete,
                         events: result.events.filter((event) => event.teamId === teamId && event.id === eventId)
                     };
                 }
@@ -2384,6 +2385,22 @@ test('Android-sized schedule smoke covers practice packet and More workflow with
 });
 
 for (const width of [390, 1280]) {
+    test('packet status refreshes incomplete detail at ' + width, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await mockScheduleModules(page);
+        await page.addInitScript(() => { window.__familyIncomplete = true; });
+        await page.goto(appUrl(baseURL, '/schedule/team-1/practice-1?childId=player-1&section=game'));
+        const panel = page.locator('#practice-packet-panel');
+        await expect(panel.getByText('Status unavailable')).toBeVisible();
+        await expect(panel.getByText('Needs completion')).toBeVisible();
+        await expect(panel.getByText('0/1')).toHaveCount(0);
+        await page.evaluate(() => { window.__familyIncomplete = false; });
+        await panel.getByRole('button', { name: 'Retry' }).click();
+        await expect(panel.getByText('0/1')).toBeVisible();
+        await expect(panel.getByRole('button', { name: 'Retry' })).toHaveCount(0);
+        expect(await page.evaluate(() => window.__scheduleCalls.packets.every(call => call.action === 'load'))).toBe(true);
+    });
+
     test('packet status retry and confirmation at ' + width, async ({ page, baseURL }) => {
         await page.setViewportSize({ width, height: 900 });
         await mockScheduleModules(page);
