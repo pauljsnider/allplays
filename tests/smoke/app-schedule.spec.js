@@ -2385,6 +2385,21 @@ test('Android-sized schedule smoke covers practice packet and More workflow with
 });
 
 for (const width of [390, 1280]) {
+    test('packet status waits for complete detail on a cold link at ' + width, async ({ page, baseURL }) => {
+        await page.setViewportSize({ width, height: 900 });
+        await mockScheduleModules(page);
+        await page.addInitScript(() => { window.__familyIncomplete = true; });
+        await page.goto(appUrl(baseURL, '/schedule/team-1/practice-1?section=game'));
+        const panel = page.locator('#practice-packet-panel');
+        await expect(panel.getByText('Pat: Needs completion')).toBeVisible();
+        await expect(panel.getByRole('button', { name: /Mark complete:/ })).toHaveCount(0);
+        await expect(panel.getByText('0/1')).toHaveCount(0);
+        await page.evaluate(() => { window.__familyIncomplete = false; });
+        await panel.getByRole('button', { name: 'Retry' }).click();
+        await expect(panel.getByRole('button', { name: 'Mark complete: Pat' })).toBeEnabled();
+        expect(await page.evaluate(() => window.__scheduleCalls.packets.every(call => call.action === 'load'))).toBe(true);
+    });
+
     test('packet status refreshes incomplete detail at ' + width, async ({ page, baseURL }) => {
         await page.setViewportSize({ width, height: 900 });
         await mockScheduleModules(page);

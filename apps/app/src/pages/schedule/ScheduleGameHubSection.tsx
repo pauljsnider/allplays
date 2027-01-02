@@ -4578,7 +4578,8 @@ function ParentPacketPanel({ familyIncomplete, standalone, auth, event, childEve
   const [busyChildId, setBusyChildId] = useState<string | null>(null);
   const uid = auth.user?.uid;
   const staffAnchor = event.isStaffTeamScope || event.childId?.startsWith('staff-team-');
-  const selectedId = requested && !requested.startsWith('staff-team-') ? requested : staffAnchor ? null : event.childId;
+  const explicitChildId = requested && !requested.startsWith('staff-team-') ? requested : null;
+  const selectedId = explicitChildId ?? (staffAnchor ? null : event.childId);
 
   const matches = useMemo(() => {
     const sessionId = event.practiceSessionId ?? event.id;
@@ -4628,8 +4629,11 @@ function ParentPacketPanel({ familyIncomplete, standalone, auth, event, childEve
     return () => { active = false; unsubscribe?.(); };
   }, [event, matches, retry, selectedId, staffAnchor, standalone, uid]);
 
-  const selectedChild = selectedId ? packet?.children.find(child => child.id === selectedId)
-    : !familyIncomplete && packet?.children.length === 1 ? packet.children[0] : null;
+  // The displayed event can default to the first available row, even during a partial load.
+  const needsChoice = !explicitChildId && (familyIncomplete || packet?.statusUnavailable);
+  const selectedChild = needsChoice ? null
+    : selectedId ? packet?.children.find(child => child.id === selectedId)
+    : packet?.children.length === 1 ? packet.children[0] : null;
   // A confirmed mark wins even if a status read started earlier and finishes later.
   const completionChildIds = getCompletedPacketChildIds(packet?.completions || []);
   for (const row of confirmed) {

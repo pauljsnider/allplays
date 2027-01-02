@@ -988,7 +988,7 @@ function ScopedScheduleEventDetail({ auth, sharedGamePath }: { auth: AuthState; 
                 auth={auth}
                 event={selectedEvent}
                 childEvents={events}
-                packetChildId={requestedChildId || selectedChildId}
+                packetChildId={requestedChildId || undefined}
                 familyIncomplete={rows.familyIncomplete}
                 packetRows={rows.packetRows ?? null}
                 standalone={rows.partialRows && standalonePublication(selectedEvent, rows.partialRows)}
