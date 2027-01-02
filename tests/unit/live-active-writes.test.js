@@ -306,3 +306,26 @@ it('retires confirmation and never follows a committed source under a new genera
         expect(s.staged).toEqual([s.context.path]);
     }
 });
+
+it('accepts only established source marker combinations', async () => {
+    const markers = [undefined, null, '', 'a', 'b', 'foreign'];
+    for (const a of markers) for (const b of markers) {
+        const s = setup();
+        [a,b].forEach((marker,i) => {
+            if (marker === undefined) delete s.games[i].sharedScheduleSourceTeamId;
+            else s.games[i].sharedScheduleSourceTeamId = marker;
+        });
+        const valid = [[undefined,'a'], ['a','a'], ['b',undefined], ['b','b'], ['b','a']];
+        const linked = valid.some(([left,right]) => a === left && b === right);
+        expect((await s.save()).mirror, JSON.stringify({a,b})).toBe(linked ? 'saved' : 'skipped');
+    }
+});
+
+it.each([0,1])('pins reciprocal marker %i even if the replacement pair is valid', async index => {
+    const s = setup({ after(run,games) {
+        if (run === 1) delete games[index].sharedScheduleSourceTeamId;
+    } });
+    s.games[0].sharedScheduleSourceTeamId = 'b';
+    expect((await s.save()).mirror).toBe('skipped');
+    expect(s.games[1].homeScore).toBe(1);
+});

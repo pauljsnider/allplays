@@ -5,6 +5,7 @@ import { FirestoreError, doc, getDocFromServer, runTransaction, serverTimestamp,
 import { createLiveActiveWrites } from '../../js/live-active-writes.js';
 import { buildTrackLiveResetUpdate } from '../../js/track-live-state.js';
 import { createBaseballLiveState } from '../../js/live-scorekeeping-baseball.js';
+import { buildMirroredGamePayload, buildSharedScheduleSourceUpdate } from '../../js/shared-schedule-sync.js';
 
 const score = { homeScore:2, awayScore:0, scoreOrientation:'team-opponent' };
 const stats = { opponentStats:{ row:{ name:'',number:'',pts:0 } } };
@@ -227,18 +228,34 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST)('active Live SDK transacti
         expect((await read(db,'b')).homeScore).toBe(0);
     },30000);
 
-    it.each(['a','b'])('mirrors only scores from %s, including explicit zero', async team => {
+    it.each([['a',false],['b',false],['a',true],['b',true]])('mirrors only scores from %s, including explicit zero (reverse sync: %s)', async (team, reverse) => {
         const s = await fixture('owner',{},true);
         const other = team === 'a' ? 'b':'a';
+        if (reverse) {
+            // Legacy schedule sync writes the mirror, then merges links into the source.
+            for (const [from,to] of [['a','b'],['b','a']]) {
+                const sourceGame = await read(s.db,from);
+                await setDoc(doc(s.db,path(to)), buildMirroredGamePayload({
+                    sourceTeamId:from, sourceGameId:'g', sourceGame, sharedScheduleId:'pair'
+                }), {merge:true});
+                await setDoc(doc(s.db,path(from)), buildSharedScheduleSourceUpdate({
+                    counterpartTeamId:to, counterpartGameId:'g', sharedScheduleId:'pair'
+                }), {merge:true});
+            }
+            expect((await read(s.db,team)).sharedScheduleSourceTeamId).toBe(other);
+            expect((await read(s.db,other)).sharedScheduleSourceTeamId).toBe(team);
+        }
         const before = await read(s.db,other);
         const c = s.context(team);
         expect((await s.savePatch(c,score)).mirror).toBe('saved');
+        if (reverse) expect((await read(s.db,team)).sharedScheduleSourceTeamId).toBe(other);
         const mirrored = {...before,...score,homeScore:0,awayScore:2};
         expect(await read(s.db,other)).toEqual(mirrored);
         expect((await s.savePatch(c,restricted[0])).mirror).toBe('skipped');
         expect(await read(s.db,other)).toEqual(mirrored);
         expect((await s.publishReset(c,{...reset(),status:'scheduled',liveBaseballState:null})).mirror).toBe('saved');
         expect(await read(s.db,other)).toEqual({...mirrored,awayScore:0});
+        if (reverse) expect((await read(s.db,team)).sharedScheduleSourceTeamId).toBe(other);
         expect(await read(s.db,team)).toMatchObject({status:'scheduled',liveResetEventId:'new',liveResetAt:expect.any(Timestamp)});
     });
 });

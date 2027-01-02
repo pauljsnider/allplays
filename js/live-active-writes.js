@@ -190,8 +190,11 @@ export function createLiveActiveWrites({ db, gameRef, Timestamp, serverTimestamp
             if (!['homeScore', 'awayScore'].every(k => !has(target, k) || count(target[k]))
                 || (has(target, 'scoreOrientation') && ![orientation, 'venue'].includes(target.scoreOrientation))
                 || (target.isHome != null && typeof target.isHome !== 'boolean')) return null;
+            // Editing from the other end rewrites the mirror but keeps the editor's marker.
+            const reciprocal = source.sharedScheduleSourceTeamId === team
+                && target.sharedScheduleSourceTeamId === c.teamId;
             if (!linked(target, team, c.teamId, c.gameId) || source.sharedScheduleId !== target.sharedScheduleId
-                || !(original(source, c.teamId, target) || original(target, team, source))) return null;
+                || !(reciprocal || original(source, c.teamId, target) || original(target, team, source))) return null;
             return { ref, source, target, epoch: getLiveStatsEpoch(target) };
         } catch {
             checkActive(c);
