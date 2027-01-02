@@ -1068,16 +1068,27 @@ test('Season T1/T5 management and other roles never substitute for a linked pair
   const fresh = db.doc('athleteProfiles/' + randomUUID());
   await records.call(admin, 'saveParentAthleteProfile', editRequest(fresh, [season]));
   await records.observe(fresh, snap => assert.equal(snap.get('parentUserId'), admin.uid));
+  const reserved = await records.create('athleteProfiles/' + randomUUID(), {
+    parentUserId: owner.uid, mediaUploadReservation: true
+  });
+  const evidenceFor = (actor, target) => actor.call('getAthleteSeasonOptions', { profileId: target.id, reservation: true });
+  assert.deepEqual(await evidenceFor(owner, reserved), { profileId: reserved.id, createTime: stamp((await reserved.get()).createTime) });
+  await assert.rejects(evidenceFor(owner, row), denied('permission-denied'));
   for (const role of ['admin', 'newcomer', 'player', 'assistant', 'coach', 'scorekeeper', 'volunteer', 'other-coach', 'other-parent']) {
     const client = role === 'admin' ? admin : await world.client({});
     if (role !== 'admin') await records.create('users/' + client.uid, { role, ...(role === 'other-parent' &&
       { parentOf: [{ teamId: pair.teamId, playerId: randomUUID() }] }) });
+    await assert.rejects(evidenceFor(client, reserved), denied('permission-denied'));
     await assert.rejects(optionsFor(client, row), denied('permission-denied'));
     await assert.rejects(records.call(client, 'saveParentAthleteProfile', editRequest(row, [season])), denied('permission-denied'));
     await assert.rejects(records.call(client, 'saveAthleteProfileProjection', projectionRequest(row, seasonEditorPayload([season]))),
       denied('permission-denied'));
   }
   const manager = await world.client({}), unverified = await world.client({ emailVerified: false });
+  const pending = await records.create('athleteProfiles/' + randomUUID(), {
+    parentUserId: unverified.uid, mediaUploadReservation: true
+  });
+  assert.deepEqual(await evidenceFor(unverified, pending), { profileId: pending.id, createTime: stamp((await pending.get()).createTime) });
   const managerUser = await records.create('users/' + manager.uid, { parentOf: [] });
   await records.create('users/' + unverified.uid, { parentOf: [pair] });
   const managerEmail = manager.uid + '@fixture.invalid';
@@ -1549,5 +1560,217 @@ if (newPublicCases) test('Public season large mixed payload commits once; transp
     await assert.rejects(sdk.call('saveParentAthleteProfile', request), denied('aborted'));
     assert.ok((await ref.get()).updateTime.isEqual(saved.updateTime));
     assert.equal(saved.get('parentUserId'), user.uid);
+  });
+});
+
+// Test-only consumer. A reserved create is dispatched once; checking has no writer.
+function reservationAttempt(session, input, transport) {
+  const { isDeepStrictEqual: equal } = require('node:util');
+  const identity = Object.freeze({ ...session });
+  const current = () => equal(identity, session);
+  const { profileId, uid } = identity;
+  let creation, dispatched = false;
+  return {
+    async send() {
+      if (!current() || dispatched) return false;
+      const evidence = await transport.options({ profileId, reservation: true });
+      const time = evidence?.createTime;
+      if (!current() || dispatched || !Number.isSafeInteger(time?.seconds) ||
+          !Number.isInteger(time.nanoseconds) || time.nanoseconds < 0 || time.nanoseconds >= 1e9 ||
+          !equal(evidence, { profileId, createTime: stamp(time) })) return false;
+      creation = Object.freeze(stamp(time));
+      dispatched = true;
+      const reply = await transport.save(input);
+      return current() && equal(reply, { profileId });
+    },
+    async check() {
+      if (!current() || !dispatched) return false;
+      const open = () => transport.options({ profileId, editor: true });
+      const { baseline } = await open();
+      if (!current() || baseline?.profileId !== profileId || !equal(creation, baseline.createTime)) return false;
+      const snap = await transport.read('athleteProfiles/' + profileId);
+      if (!current() || !snap.exists() || snap.id !== profileId ||
+          snap.metadata.fromCache || snap.metadata.hasPendingWrites) return false;
+      const data = snap.data();
+      if (data.parentUserId !== uid || Object.hasOwn(data, 'mediaUploadReservation') ||
+          !equal(directFields(data), input.profile)) return false;
+      const latest = await open();
+      return current() && equal(baseline, latest.baseline);
+    }
+  };
+}
+
+if (newPublicCases) test('Reservation creation evidence binds shipped SDK recovery without replay', short, async t => {
+  const records = seasonFixtures(t);
+  await withShippedAthleteSdk(async sdk => {
+    const fixture = await publicEditorFixture(t, records, sdk, 'manager');
+    const { user: { uid }, identity, team } = fixture;
+    const mutations = [];
+    const writers = new Proxy(sdk.writers, { get(target, name) {
+      return (...args) => {
+        mutations.push([name, args[1]]);
+        return target[name](...args);
+      };
+    } });
+    for (const mode of ['merge', 'transaction', 'no-commit']) {
+      const profileId = randomUUID();
+      const { ref, observe } = trackPublicProfile(records, fixture, profileId);
+      assert.equal((await ref.get()).exists, false);
+      if (mode === 'transaction') {
+        await assert.rejects(writers.reserveAthleteProfileMediaOwnership(uid, profileId), { code: 'permission-denied' });
+        await records.create(ref.path, { parentUserId: uid, mediaUploadReservation: true, privacy: 'private',
+          createdAt: new Date(), updatedAt: new Date() });
+      }
+      mutations.length = 0;
+      const fresh = mode !== 'transaction';
+      assert.deepEqual(await writers.reserveAthleteProfileMediaOwnership(uid, profileId, { isNewProfile: fresh }),
+        { id: profileId, created: fresh });
+      const reservation = await observe();
+      const evidence = { profileId, createTime: stamp(reservation.createTime) };
+      const call = (name, payload) => {
+        assert.equal(payload.profileId, profileId);
+        if (name !== 'getAthleteSeasonOptions') mutations.push([name, payload.profileId]);
+        return records.call(sdk, name, payload);
+      };
+      const options = payload => call('getAthleteSeasonOptions', payload);
+      const capture = { profileId, reservation: true };
+      for (const old of [{ profileId }, { profileId, editor: true }]) {
+        await assert.rejects(options(old), denied('permission-denied'));
+      }
+      assert.deepEqual(await options(capture), evidence);
+      await records.patch(ref, { updatedAt: new Date(123) });
+      const updated = await observe();
+      assert.ok(!updated.updateTime.isEqual(reservation.updateTime));
+      assert.deepEqual(await options(capture), evidence);
+
+      const session = { uid, child: identity.playerId, profileId, generation: 1 };
+      const input = editRequest(ref, [fixtureSeason(identity)]);
+      const transport = {
+        options,
+        read(path) {
+          assert.equal(path, ref.path);
+          return sdk.read(path);
+        },
+        async save(payload) {
+          const reply = await call('saveParentAthleteProfile', payload);
+          assert.deepEqual(reply, { profileId });
+          if (mode === 'merge') throw new Error('lost reply');
+          return reply;
+        }
+      };
+      const attempt = reservationAttempt(session, input, transport);
+      const onlyReserve = [['reserveAthleteProfileMediaOwnership', profileId]];
+      if (mode === 'merge') {
+        for (const fault of ['offline', 'invalid-argument', null, { ...evidence, profileId: 'other' },
+          { profileId, createTime: { seconds: 1 } }, { ...evidence, options: [] }]) {
+          transport.options = async () => {
+            if (typeof fault === 'string') throw new Error(fault);
+            return fault;
+          };
+          if (typeof fault === 'string') await assert.rejects(attempt.send(), { message: fault });
+          else assert.equal(await attempt.send(), false);
+        }
+        transport.options = options;
+        await staleOperations('send');
+        assert.deepEqual(mutations, onlyReserve);
+        assert.ok((await ref.get()).updateTime.isEqual(updated.updateTime));
+      }
+
+      // Hold a real result at the consumer boundary. Invalidate just one session field.
+      async function staleOperations(method) {
+        for (const field of Object.keys(session)) for (const reject of [false, true]) {
+          const held = Promise.withResolvers(), arrived = Promise.withResolvers();
+          let count = 0;
+          const original = session[field];
+          transport.options = async payload => {
+            const result = await options(payload);
+            if (++count === (method === 'send' ? 1 : 2)) {
+              arrived.resolve();
+              await held.promise;
+            }
+            return result;
+          };
+          const pending = attempt[method]();
+          await Promise.race([arrived.promise, pending.then(() => assert.fail('result not held'))]);
+          session[field] = field === 'generation' ? 2 : randomUUID();
+          transport.options = options;
+          // A newer generation can finish first at the very same ID.
+          if (field === 'generation') {
+            if (method === 'send') assert.deepEqual(await options(capture), evidence);
+            else assert.deepEqual(directFields((await transport.read(ref.path)).data()), input.profile);
+          }
+          if (reject) {
+            held.reject(new Error('late'));
+            await assert.rejects(pending, /late/);
+          } else {
+            held.resolve();
+            assert.equal(await pending, false);
+          }
+          session[field] = original;
+        }
+      }
+
+      const expected = [...onlyReserve, ['saveParentAthleteProfile', profileId]];
+      if (mode === 'no-commit') {
+        await records.patch(team, { athleteProfilesEnabled: false });
+        await assert.rejects(attempt.send(), seasonCode('season-off'));
+        await assert.rejects(attempt.check(), denied('permission-denied'));
+        assert.ok((await ref.get()).updateTime.isEqual(updated.updateTime));
+        await records.remove(ref);
+        await assert.rejects(attempt.check(), denied('permission-denied'));
+        assert.equal((await ref.get()).exists, false);
+        assert.deepEqual(mutations, expected);
+        continue;
+      }
+      if (mode === 'merge') await assert.rejects(attempt.send(), /lost reply/);
+      else assert.equal(await attempt.send(), true);
+      const saved = await observe();
+      assert.ok(saved.createTime.isEqual(reservation.createTime));
+      assert.ok(!saved.updateTime.isEqual(updated.updateTime));
+      assert.equal(saved.get('mediaUploadReservation'), undefined);
+      await assert.rejects(options(capture), denied('permission-denied'));
+      const { baseline } = await options({ profileId, editor: true });
+      assert.deepEqual(baseline.createTime, evidence.createTime);
+      assert.deepEqual(baseline.updateTime, stamp(saved.updateTime));
+      assert.deepEqual((await options({ profileId })).baseline, baseline);
+      const read = transport.read;
+      if (mode === 'merge') {
+        transport.read = async () => { throw new Error('offline'); };
+        await assert.rejects(attempt.check(), /offline/);
+        transport.read = read;
+        assert.equal(await attempt.check(), true);
+        await staleOperations('check');
+        for (const flag of ['fromCache', 'hasPendingWrites']) {
+          transport.read = async path => {
+            const snap = await read(path);
+            return { id: snap.id, exists: () => true, data: () => snap.data(), metadata: { [flag]: true } };
+          };
+          assert.equal(await attempt.check(), false);
+        }
+        transport.read = read;
+        await records.patch(ref, { bio: { position: 'changed' } });
+        assert.equal(await attempt.check(), false);
+        await records.patch(ref, { bio: input.profile.bio });
+      }
+      assert.equal(await attempt.check(), true);
+      const replace = async () => {
+        await records.remove(ref);
+        await records.create(ref.path, saved.data());
+      };
+      if (mode === 'merge') await replace();
+      else transport.read = async path => {
+        const snap = await read(path);
+        await replace();
+        return snap;
+      };
+      assert.equal(await attempt.check(), false);
+      const replacement = await observe();
+      assert.deepEqual(replacement.data(), saved.data());
+      assert.ok(!replacement.createTime.isEqual(saved.createTime));
+      assert.equal(await attempt.check(), false);
+      assert.ok((await ref.get()).updateTime.isEqual(replacement.updateTime));
+      assert.deepEqual(mutations, expected);
+      assert.deepEqual(sdk.routes, []);
+    }
   });
 });
