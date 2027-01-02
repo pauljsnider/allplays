@@ -1,3 +1,4 @@
+import { normalizeStandardTrackerStatValue as statValue } from './standardTrackerStatValue';
 import { STANDARD_LIVE_PLAYS_ENABLED } from './standardLivePlaysFlag';
 import { livePlaysCandidateHints } from './adapters/livePlaysEligibility';
 import { isSharedScheduleTarget } from './scheduleLogic';
@@ -1526,7 +1527,7 @@ function assignNestedFirestoreValue(target: Record<string, unknown>, path: strin
   });
 }
 
-async function nativePatchDocument(path: string, data: Record<string, unknown>) {
+async function nativePatchDocument(path: string, data: Record<string, unknown>, assertCurrent?: () => void) {
   const nestedData = Object.keys(data).reduce<Record<string, unknown>>((acc, key) => {
     if (data[key] === nativeDeleteFieldSentinel) {
       return acc;
@@ -1544,7 +1545,7 @@ async function nativePatchDocument(path: string, data: Record<string, unknown>) 
   await nativeFirestoreRequest(`/${path}${suffix}`, {
     method: 'PATCH',
     body: JSON.stringify({ fields })
-  });
+  }, assertCurrent);
 }
 
 async function nativeCreateDocument(path: string, data: Record<string, unknown>) {
@@ -3620,16 +3621,16 @@ async function loadAggregatedStats(teamId: string, gameId: string) {
   );
 }
 
-function normalizeAggregatedStatTotals(stats: Record<string, unknown> = {}) {
+function normalizeAggregatedStatTotals(stats: Record<string, unknown>, normalizeValue: (value: unknown) => number) {
   return Object.entries(stats).reduce<Record<string, number>>((totals, [key, value]) => {
     const normalizedKey = compactString(key).toLowerCase();
     if (!normalizedKey) return totals;
-    totals[normalizedKey] = normalizeGameScoreValue(value);
+    totals[normalizedKey] = normalizeValue(value);
     return totals;
   }, {});
 }
 
-export async function loadHomeScoringPlayers(teamId: string, gameId: string): Promise<ScheduleHomeScoringPlayer[]> {
+export async function loadHomeScoringPlayers(teamId: string, gameId: string, { signedStats = false } = {}): Promise<ScheduleHomeScoringPlayer[]> {
   if (!teamId || !gameId) return [];
   const [players, statRows] = await Promise.all([
     loadPlayers(teamId),
@@ -3641,7 +3642,7 @@ export async function loadHomeScoringPlayers(teamId: string, gameId: string): Pr
     .map((player: any) => {
       const id = compactString(player?.id);
       if (!id) return null;
-      const stats = normalizeAggregatedStatTotals((statsByPlayerId.get(id) || {}) as Record<string, unknown>);
+      const stats = normalizeAggregatedStatTotals((statsByPlayerId.get(id) || {}) as Record<string, unknown>, signedStats ? statValue : normalizeGameScoreValue);
       return {
         id,
         name: normalizePlayerName(player),
@@ -6886,7 +6887,8 @@ export async function adjustGameScore(
   teamId: string,
   gameId: string,
   scoreDelta: GameScoreInput,
-  user: AuthUser
+  user: AuthUser,
+  assertCurrent?: () => void
 ) {
   if (!teamId || !gameId) {
     throw new Error('A scheduled game is required before updating the score.');
@@ -6917,10 +6919,12 @@ export async function adjustGameScore(
     return payload;
   };
 
+  assertCurrent?.();
   let resolved: Record<string, unknown> & { homeScore: number; awayScore: number };
   let shared = false;
   try {
     resolved = await runTransaction(db, async (transaction: any) => {
+      assertCurrent?.();
       const snapshot = await transaction.get(gameRef);
       const exists = typeof snapshot.exists === 'function' ? snapshot.exists() : snapshot.exists === true;
       if (!exists) {
@@ -6942,6 +6946,7 @@ export async function adjustGameScore(
           throw new Error('Shared scheduled game counterpart not found.');
         }
       }
+      assertCurrent?.();
       const payload = buildPayload(current);
       transaction.set(gameRef, payload, { merge: true });
       if (counterpartRef) {
@@ -6956,9 +6961,10 @@ export async function adjustGameScore(
       return payload as Record<string, unknown> & { homeScore: number; awayScore: number };
     });
   } catch (error) {
+    assertCurrent?.();
     if (!isNativeRuntime()) throw error;
     logScheduleWarning('Falling back to REST score adjust.', 'game-score-adjust', error, { fallback: 'rest', teamId, gameId });
-    const current = await nativeGetDocument(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(gameId)}`);
+    const current = await nativeGetDocument(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(gameId)}`, assertCurrent);
     if (!current) {
       throw new Error('Scheduled game not found.');
     }
@@ -6969,12 +6975,12 @@ export async function adjustGameScore(
     let counterpartPath = '';
     if (counterpartTeamId && counterpartGameId) {
       counterpartPath = `teams/${encodeURIComponent(counterpartTeamId)}/games/${encodeURIComponent(counterpartGameId)}`;
-      const counterpart = await nativeGetDocument(counterpartPath);
+      const counterpart = await nativeGetDocument(counterpartPath, assertCurrent);
       if (!counterpart) {
         throw new Error('Shared scheduled game counterpart not found.');
       }
     }
-    await nativePatchDocument(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(gameId)}`, resolved);
+    await nativePatchDocument(`teams/${encodeURIComponent(teamId)}/games/${encodeURIComponent(gameId)}`, resolved, assertCurrent);
     if (counterpartPath) {
       await nativePatchDocument(counterpartPath, {
         homeScore: resolved.awayScore,
@@ -6982,10 +6988,11 @@ export async function adjustGameScore(
         scoreUpdatedAt: resolved.scoreUpdatedAt,
         scoreUpdatedBy: resolved.scoreUpdatedBy,
         ...(scoreStreamSessionId ? { scoreStreamSessionId } : {})
-      });
+      }, assertCurrent);
     }
   }
 
+  assertCurrent?.();
   invalidateParentScheduleCaches(user, { teamId, id: gameId });
   return { ...resolved, shared };
 }

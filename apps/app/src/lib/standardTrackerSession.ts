@@ -1,3 +1,4 @@
+import { normalizeStandardTrackerStatValue as statValue } from './standardTrackerStatValue';
 import type { TrackerLogEntry, TrackerScoreState } from './statTrackingService';
 import type { StandardTrackerTallies } from './standardTrackerViewModel';
 
@@ -12,6 +13,7 @@ export type StandardTrackerSessionState = {
   score: TrackerScoreState;
   tallies: StandardTrackerTallies;
   opponentTallies: StandardTrackerTallies;
+  opponentRowIdentities?: Record<string, string>;
   eventLog: TrackerLogEntry[];
   updatedAt: number;
 };
@@ -40,7 +42,7 @@ function normalizeTallies(input: unknown): StandardTrackerTallies {
     tallies[normalizedPlayerId] = Object.entries(stats as Record<string, unknown>).reduce<Record<string, number>>((playerTallies, [statKey, value]) => {
       const normalizedStatKey = normalizeText(statKey).toLowerCase();
       if (!normalizedStatKey) return playerTallies;
-      playerTallies[normalizedStatKey] = normalizeScoreValue(value);
+      playerTallies[normalizedStatKey] = statValue(value);
       return playerTallies;
     }, {});
     return tallies;
@@ -81,6 +83,7 @@ export function readStandardTrackerSession(teamId: string, gameId: string, statT
       score: normalizeScore(parsed.score),
       tallies: normalizeTallies(parsed.tallies),
       opponentTallies: normalizeTallies(parsed.opponentTallies),
+      opponentRowIdentities: parsed.opponentRowIdentities,
       eventLog: Array.isArray(parsed.eventLog) ? parsed.eventLog as TrackerLogEntry[] : [],
       updatedAt: normalizeScoreValue(parsed.updatedAt)
     };
@@ -103,6 +106,7 @@ export function writeStandardTrackerSession(state: Omit<StandardTrackerSessionSt
     score: normalizeScore(state.score),
     tallies: normalizeTallies(state.tallies),
     opponentTallies: normalizeTallies(state.opponentTallies),
+    opponentRowIdentities: state.opponentRowIdentities,
     eventLog: Array.isArray(state.eventLog) ? state.eventLog : [],
     updatedAt: Date.now()
   };

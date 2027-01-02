@@ -1,3 +1,4 @@
+import { normalizeStandardTrackerStatValue as statValue } from '../lib/standardTrackerStatValue';
 import { useStandardLivePlays } from '../lib/useStandardLivePlays';
 import { STANDARD_LIVE_PLAYS_ENABLED } from '../lib/standardLivePlaysFlag';
 import { isLivePlaysCandidate } from '../lib/adapters/livePlaysEligibility';
@@ -266,24 +267,19 @@ function PlayerNotes({ label, plays, busy, onLog }: {
   );
 }
 
-function normalizeOpponentStatsValue(value: unknown) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-}
-
 function buildOpponentStatsLookup(opponentStats: Record<string, ScheduleOpponentStatsEntry>) {
-  const lookup = new Map<string, Record<string, number>>();
+  const lookup = new Map<string, { entryId: string; stats: Record<string, number> }>();
 
   Object.entries(opponentStats || {}).forEach(([entryId, entry]) => {
     const stats = Object.entries(entry || {}).reduce<Record<string, number>>((acc, [key, value]) => {
       if (['name', 'number', 'playerId', 'photoUrl'].includes(key)) return acc;
-      acc[String(key).trim().toLowerCase()] = normalizeOpponentStatsValue(value);
+      acc[String(key).trim().toLowerCase()] = statValue(value);
       return acc;
     }, {});
     const exactEntryId = String(entryId || '').trim();
     const playerId = String(entry?.playerId || '').trim();
-    if (exactEntryId) lookup.set(exactEntryId, stats);
-    if (playerId) lookup.set(playerId, stats);
+    if (exactEntryId) lookup.set(exactEntryId, { entryId, stats });
+    if (playerId) lookup.set(playerId, { entryId, stats });
   });
 
   return lookup;
@@ -296,21 +292,35 @@ function buildOpponentPlayers(
 ): StandardTrackerRosterPlayerInput[] {
   const statsLookup = buildOpponentStatsLookup(opponentStats);
   if (linkedRoster.length > 0) {
-    return linkedRoster.map((player) => ({
-      ...player,
-      playerId: player.id,
-      photoUrl: player.photoUrl || '',
-      stats: statsLookup.get(player.id) || player.stats || {}
-    }));
+    return linkedRoster.map((player) => {
+      const saved = statsLookup.get(player.id);
+      return {
+        ...player,
+        playerId: player.id,
+        photoUrl: player.photoUrl || '',
+        points: undefined,
+        fouls: undefined,
+        opponentStatsEntryId: saved?.entryId,
+        stats: saved?.stats || {}
+      };
+    });
   }
+  const saved = statsLookup.get('opponent');
   return [{
     id: 'opponent',
     playerId: null,
     name: getOpponentName(event),
     number: '',
     photoUrl: String(event?.opponentTeamPhoto || ''),
-    stats: statsLookup.get('opponent') || {}
+    opponentStatsEntryId: saved?.entryId,
+    stats: saved?.stats || {}
   }];
+}
+
+function opponentRowIdentities(players: StandardTrackerRosterPlayerInput[]) {
+  return Object.fromEntries(players.map(player => [
+    player.id, JSON.stringify([player.playerId || null, player.opponentStatsEntryId || player.id])
+  ]));
 }
 
 function getLogEntryLabel(entry: TrackerLogEntry | null | undefined) {
@@ -336,7 +346,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
 }) {
   const [event, setEvent] = useState<ParentScheduleEvent | null>(null);
   const [config, setConfig] = useState<ScheduleStatTrackerConfigOption | null>(null);
-  const [players, setPlayers] = useState<ScheduleHomeScoringPlayer[]>([]);
+  const [players, setPlayers] = useState<StandardTrackerRosterPlayerInput[]>([]);
   const [opponentPlayers, setOpponentPlayers] = useState<StandardTrackerRosterPlayerInput[]>([]);
   const [score, setScore] = useState<TrackerScoreState>({ homeScore: 0, awayScore: 0 });
   const [tallies, setTallies] = useState<StandardTrackerTallies>({});
@@ -435,9 +445,10 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
       score: nextScore,
       tallies: nextTallies,
       opponentTallies: nextOpponentTallies,
+      opponentRowIdentities: opponentRowIdentities(opponentPlayers),
       eventLog: nextLog
     });
-  }, [config?.id, decodedEventId, decodedTeamId, event?.statTrackerConfigId]);
+  }, [config?.id, decodedEventId, decodedTeamId, event?.statTrackerConfigId, opponentPlayers]);
 
   // Invalidate the previous load at commit, before any late save can publish or recount.
   useLayoutEffect(() => {
@@ -510,7 +521,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
 
         const [configs, roster, linkedOpponentRoster, opponentStats] = await Promise.all([
           loadScorekeeperStatTrackerConfigsForApp(decodedTeamId, signedInUser, loadedEvent),
-          loadHomeScoringPlayers(decodedTeamId, decodedEventId),
+          loadHomeScoringPlayers(decodedTeamId, decodedEventId, { signedStats: true }),
           loadedEvent.opponentTeamId
             ? loadOpponentScoringPlayers(loadedEvent.opponentTeamId).catch(() => [])
             : Promise.resolve([]),
@@ -525,21 +536,33 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
         const baseScore = getSavedScore(loadedEvent);
         const session = readStandardTrackerSession(decodedTeamId, decodedEventId, trackerConfig?.id || loadedEvent.statTrackerConfigId || null);
         const canRestoreSession = Boolean(session && scoresMatch(session.score, baseScore));
-        const loadedViewModel = buildStandardTrackerViewModel({ config: trackerConfig || {}, roster });
-        const loadedTallies = buildStandardTrackerTallies(loadedViewModel.rows.map((row) => row.player), loadedViewModel.columns);
+        // Only aggregate values are authoritative here; the Hub projection has default zeroes.
+        const loadedPlayers = roster.map((player) => ({ ...player, points: undefined, fouls: undefined }));
+        const loadedViewModel = buildStandardTrackerViewModel({ config: trackerConfig || {}, roster: loadedPlayers });
         const loadedOpponentPlayers = buildOpponentPlayers(loadedEvent, linkedOpponentRoster, opponentStats);
         const loadedOpponentViewModel = buildStandardTrackerViewModel({ config: trackerConfig || {}, roster: loadedOpponentPlayers });
-        const loadedOpponentTallies = buildStandardTrackerTallies(loadedOpponentViewModel.rows.map((row) => row.player), loadedOpponentViewModel.columns);
         const restoredScore = canRestoreSession ? session?.score || baseScore : baseScore;
-        const restoredTallies = canRestoreSession ? session?.tallies || loadedTallies : loadedTallies;
-        const restoredOpponentTallies = canRestoreSession ? session?.opponentTallies || loadedOpponentTallies : loadedOpponentTallies;
+        const restoredTallies = buildStandardTrackerTallies(
+          loadedViewModel.rows.map((row) => row.player), loadedViewModel.columns, canRestoreSession ? session?.tallies : undefined
+        );
+        const opponentCache = canRestoreSession ? session?.opponentTallies : undefined;
+        const loadedOpponentIdentities = opponentRowIdentities(loadedOpponentPlayers);
+        const cachedOpponentTallies = Object.fromEntries(Object.entries(opponentCache || {}).filter(([id]) =>
+          !session?.opponentRowIdentities || session.opponentRowIdentities[id] === loadedOpponentIdentities[id]
+        ));
+        const restoredOpponentTallies = buildStandardTrackerTallies(
+          loadedOpponentViewModel.rows.map((row) => row.player), loadedOpponentViewModel.columns,
+          cachedOpponentTallies
+        );
         const restoredLog = canRestoreSession ? session?.eventLog || [] : [];
 
         const service = createDefaultStatTrackingService({
           statConfig: trackerConfig || {},
           initialScore: restoredScore,
           initialEventLog: restoredLog,
-          adjustGameScore: (nextTeamId, nextGameId, nextScoreDelta) => adjustGameScore(nextTeamId, nextGameId, nextScoreDelta, signedInUser)
+          isCurrent: () => !cancelled,
+          adjustGameScore: (nextTeamId, nextGameId, nextScoreDelta, _user, assertCurrent) =>
+            adjustGameScore(nextTeamId, nextGameId, nextScoreDelta, signedInUser, assertCurrent)
         });
         if (trackerConfig) {
           const ready = detail.isPartial !== true && !isFinalGame(loadedEvent);
@@ -552,7 +575,7 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
         }
         setEvent(loadedEvent);
         setConfig(trackerConfig);
-        setPlayers(roster);
+        setPlayers(loadedPlayers);
         setOpponentPlayers(loadedOpponentPlayers);
         setScore(restoredScore);
         setTallies(restoredTallies);
@@ -673,7 +696,8 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
         opponentPlayerName: isOpponent ? cell.playerName : undefined,
         opponentPlayerNumber: isOpponent ? cell.playerNumber : undefined,
         opponentPlayerPhoto: isOpponent ? player?.photoUrl || '' : undefined,
-        opponentStatsEntryId: isOpponent ? cell.playerId : undefined,
+        opponentStatsEntryId: isOpponent ? player.opponentStatsEntryId || cell.playerId : undefined,
+        opponentStatsEntryExists: isOpponent && Boolean(player.opponentStatsEntryId),
         opponentStatsEntryBefore,
         opponentStatsEntryAfter,
         teamSide: isOpponent ? getOpponentScoreSide(event) : getTeamScoreSide(event),
@@ -744,8 +768,18 @@ function StandardTrackerGame({ auth, decodedTeamId, decodedEventId }: {
       const nextTallies = !undone.isOpponent && undone.aggregatePlayerId && undone.aggregateStatKey
         ? applyStandardTrackerTallyDelta(tallies, undone.aggregatePlayerId, undone.aggregateStatKey, -undone.aggregateDelta)
         : tallies;
-      const nextOpponentTallies = undone.isOpponent && undone.aggregatePlayerId && undone.aggregateStatKey
-        ? applyStandardTrackerTallyDelta(opponentTallies, undone.aggregatePlayerId, undone.aggregateStatKey, -undone.aggregateDelta)
+      const undoneOpponentKey = undone.aggregateStatKey || undone.event.statKey;
+      const undoneOpponent = opponentViewModel.rows.find(({ player }) =>
+        player.id === undone.aggregatePlayerId && (player.opponentStatsEntryId || player.id) === undone.opponentStatsEntryId
+      );
+      const nextOpponentTallies = undone.isOpponent && undoneOpponent && undoneOpponentKey
+        ? {
+          ...opponentTallies,
+          [undoneOpponent.player.id]: {
+            ...opponentTallies[undoneOpponent.player.id],
+            [undoneOpponentKey]: statValue(undone.opponentStatsEntryBefore?.[undoneOpponentKey])
+          }
+        }
         : opponentTallies;
       const nextLog = tracker.service.getEventLog();
       setScore(nextScore);

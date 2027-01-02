@@ -602,6 +602,39 @@ describe.skipIf(!process.env.FIRESTORE_EMULATOR_HOST).each(Object.entries(varian
         }
     }, 30000);
 
+    it.each(['owner', 'selected'])('writes literal opponent fields and preserves their neighbors as %s', async uid => {
+        const { createDefaultStatTrackingService } = await bind(uid, () => import('../../apps/app/src/lib/statTrackingService'));
+        const row = { name: 'Opponent fixture', number: '1', playerId: 'rival', photoUrl: '', diff: -1.25, 'rating.net': -0.5 };
+        const sibling = { name: 'Sibling fixture', diff: 3 };
+        const map = { 'saved.row': row, sibling };
+        await seed({ ...initial, opponentStats: map });
+        const adjustGameScore = vi.fn(() => { throw Error('Non-scoring stat must not change the score'); });
+        const tracker = createDefaultStatTrackingService({
+            statConfig: { columns: ['PTS', 'RATING.NET', 'DIFF'] }, initialScore: score, adjustGameScore
+        });
+        const entry = await tracker.recordEvent('t1', 'g1', {
+            text: 'Rating +1', opponentStatsEntryId: 'saved.row', opponentStatsEntryExists: true,
+            opponentStatsEntryBefore: row, opponentStatsEntryAfter: { ...row, 'rating.net': 0.5 },
+            undoData: { type: 'stat', playerId: 'rival', statKey: 'rating.net', value: 1, isOpponent: true }
+        }, { uid });
+        expect(await read()).toMatchObject(score);
+        expect((await read()).opponentStats).toEqual({ ...map, 'saved.row': { ...row, 'rating.net': 0.5 } });
+        expect((await rows('events'))[entry.eventId]).toMatchObject({ playerId: 'rival', statKey: 'rating.net', value: 1 });
+        // A different client changes a neighbor after the event was recorded.
+        await setDoc(ref('owner'), { opponentStats: { 'saved.row': { diff: -3.25 } } }, { merge: true });
+        if (uid === 'selected') {
+            await denied(tracker.undoLastEvent('t1', 'g1', { uid }));
+            expect((await rows('events'))[entry.eventId]).toBeDefined();
+        } else {
+            await tracker.undoLastEvent('t1', 'g1', { uid });
+            expect((await rows('events'))[entry.eventId]).toBeUndefined();
+        }
+        expect((await read()).opponentStats).toEqual({
+            ...map, 'saved.row': { ...row, diff: -3.25, 'rating.net': uid === 'selected' ? 0.5 : -0.5 }
+        });
+        expect(adjustGameScore).not.toHaveBeenCalled();
+    }, 30000);
+
     it('keeps shared React/native record, score and Undo transactions on their existing adapter', async () => {
         const { createDefaultStatTrackingService } = await bind('owner', () => import('../../apps/app/src/lib/statTrackingService'));
         const { stripTypeScriptTypes } = await import('node:module');

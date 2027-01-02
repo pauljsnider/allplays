@@ -1,3 +1,5 @@
+import { normalizeStandardTrackerStatValue as statValue } from './standardTrackerStatValue';
+import { assertPacketSession, capturePacketSession } from './authService';
 import { liveStatsMetadata, readLiveStats, liveStatsMatchEpoch } from './adapters/legacyLiveAggregateStats';
 import { buildTrackerEventDocument, type TrackerEventDocument, type TrackerEventInput, type TrackerOpponentStatsEntry, type TrackerUndoData, type TrackerUser } from './statTrackingEvent';
 import { db, deleteDoc, doc, increment, setDoc, runTransaction, splitPlayerStatsByVisibility } from './adapters/legacyStatTrackingDb';
@@ -39,7 +41,7 @@ type StatTrackingDependencies = {
   // Applies a score *delta* (can be negative) atomically. Delta-based so that two
   // devices tracking the same game each add to the authoritative server score
   // instead of clobbering it with a client-local absolute value (#3419).
-  adjustGameScore: (teamId: string, gameId: string, scoreDelta: TrackerScoreState, user: TrackerUser) => Promise<unknown>;
+  adjustGameScore: (teamId: string, gameId: string, scoreDelta: TrackerScoreState, user: TrackerUser, assertCurrent?: () => void) => Promise<unknown>;
 };
 
 type OpponentStatsEntryFallback = {
@@ -87,11 +89,6 @@ function normalizeText(value: unknown) {
 
 function normalizeStatKey(value: unknown) {
   return normalizeText(value).toLowerCase();
-}
-
-function normalizeStatsNumber(value: unknown) {
-  const parsed = Number(value);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
 // Mirrors js/track-basketball.js and js/live-tracker.js's getConfiguredPointsColumn():
@@ -160,7 +157,7 @@ function normalizeOpponentStatsEntry(
     const normalizedKey = normalizeStatKey(key);
     if (!normalizedKey || ['name', 'number', 'playerid', 'photourl'].includes(normalizedKey)) return;
     statKeys.add(normalizedKey);
-    entry[normalizedKey] = normalizeStatsNumber(value);
+    entry[normalizedKey] = statValue(value);
   });
 
   statKeys.forEach((statKey) => {
@@ -194,7 +191,7 @@ function buildFallbackOpponentStatsEntry({
   };
   const entry = normalizeOpponentStatsEntry(null, { ...seed, statKeys });
   if (statKey) {
-    entry[statKey] = mode === 'after' ? normalizeStatsNumber(delta) : 0;
+    entry[statKey] = mode === 'after' ? statValue(delta) : 0;
   }
   return entry;
 }
@@ -250,7 +247,8 @@ async function applyAggregateWrite({
   playerNumber,
   statKey,
   delta,
-  statConfig
+  statConfig,
+  assertCurrent
 }: {
   dependencies: StatTrackingDependencies;
   teamId: string;
@@ -261,6 +259,7 @@ async function applyAggregateWrite({
   statKey: string;
   delta: number;
   statConfig: TrackerStatConfig;
+  assertCurrent: () => void;
 }) {
   const { publicStats, privateStats } = splitPlayerStatsByVisibility(statConfig || {}, {
     [statKey]: dependencies.increment(delta)
@@ -270,7 +269,9 @@ async function applyAggregateWrite({
 
   const gameRef = dependencies.doc(dependencies.db, `teams/${teamId}/games/${gameId}`);
   const privateRef = dependencies.doc(dependencies.db, `teams/${teamId}/games/${gameId}/privatePlayerStats`, playerId);
+  assertCurrent();
   await dependencies.runTransaction(dependencies.db, async transaction => {
+    assertCurrent();
     const [gameSnapshot, publicSnapshot, privateSnapshot] = await Promise.all([
       transaction.get(gameRef), transaction.get(publicRef),
       Object.keys(privateStats).length ? transaction.get(privateRef) : Promise.resolve(null)
@@ -279,6 +280,7 @@ async function applyAggregateWrite({
     const currentPublic = readLiveStats(publicSnapshot.data() || {}, game);
     const metadata = liveStatsMetadata(game);
     const publicKey = Object.keys(publicStats)[0];
+    assertCurrent();
     if (publicKey && liveStatsMatchEpoch(publicSnapshot.data() || {}, game)) {
       transaction.set(publicRef, { ...basePayload, stats: publicStats, ...metadata }, { merge: true });
     } else {
@@ -305,18 +307,26 @@ async function applyOpponentStatsWrite({
   teamId,
   gameId,
   entryId,
-  entry
+  entry,
+  statKey,
+  assertCurrent,
+  includeIdentity = false
 }: {
   dependencies: StatTrackingDependencies;
   teamId: string;
   gameId: string;
   entryId: string;
   entry: TrackerOpponentStatsEntry;
+  statKey: string;
+  assertCurrent: () => void;
+  includeIdentity?: boolean;
 }) {
+  const { name, number, playerId, photoUrl } = entry;
   const gameRef = dependencies.doc(dependencies.db, `teams/${teamId}/games`, gameId);
+  assertCurrent();
   await dependencies.setDoc(gameRef, {
     opponentStats: {
-      [entryId]: entry
+      [entryId]: { ...(includeIdentity && { name, number, playerId, photoUrl }), [statKey]: statValue(entry[statKey]) }
     }
   }, { merge: true });
 }
@@ -325,12 +335,14 @@ export function createStatTrackingService({
   statConfig = {},
   initialScore,
   initialEventLog = [],
-  dependencies
+  dependencies,
+  beginOperation
 }: {
   statConfig?: TrackerStatConfig;
   initialScore?: Partial<TrackerScoreState>;
   initialEventLog?: TrackerLogEntry[];
   dependencies: StatTrackingDependencies;
+  beginOperation?: (user: TrackerUser) => () => void;
 }) {
   const eventLog: TrackerLogEntry[] = (Array.isArray(initialEventLog) ? initialEventLog : [])
     .map(normalizeLogEntry)
@@ -339,7 +351,19 @@ export function createStatTrackingService({
   const nextEventId = createEventIdFactory();
   let currentScore = normalizeScoreState(initialScore || eventLog[eventLog.length - 1]?.scoreAfter || DEFAULT_SCORE);
 
-  async function recordEvent(teamId: string, gameId: string, input: TrackerEventInput, user: TrackerUser) {
+  function operation(user: TrackerUser) {
+    const guard = beginOperation?.(user);
+    const assertCurrent = guard ?? (() => {});
+    return {
+      assertCurrent,
+      async adjustScore(teamId: string, gameId: string, delta: TrackerScoreState) {
+        assertCurrent();
+        await dependencies.adjustGameScore(teamId, gameId, delta, user, ...(guard ? [guard] as const : []));
+      }
+    };
+  }
+
+  async function recordEvent(teamId: string, gameId: string, input: TrackerEventInput & { opponentStatsEntryExists?: boolean }, user: TrackerUser) {
     if (!teamId || !gameId) {
       throw new Error('A scheduled game is required before recording a stat event.');
     }
@@ -347,6 +371,7 @@ export function createStatTrackingService({
       throw new Error('Sign in before recording a stat event.');
     }
 
+    const { assertCurrent, adjustScore } = operation(user);
     const event = buildTrackerEventDocument(input, user);
     const statKey = event.statKey;
     const delta = Number(event.value || 0);
@@ -401,6 +426,7 @@ export function createStatTrackingService({
     let opponentStatsApplied = false;
     let scoreApplied = false;
 
+    assertCurrent();
     await dependencies.setDoc(eventRef, event);
 
     try {
@@ -414,17 +440,21 @@ export function createStatTrackingService({
           playerNumber: normalizeText(input.playerNumber),
           statKey,
           delta,
-          statConfig
+          statConfig,
+          assertCurrent
         });
         aggregateApplied = true;
       }
 
-      if (opponentStatsEntryId && opponentStatsEntryAfter) {
+      if (statKey && opponentStatsEntryId && opponentStatsEntryAfter) {
         await applyOpponentStatsWrite({
           dependencies,
           teamId,
           gameId,
           entryId: opponentStatsEntryId,
+          statKey,
+          assertCurrent,
+          includeIdentity: !input.opponentStatsEntryExists,
           entry: opponentStatsEntryAfter
         });
         opponentStatsApplied = true;
@@ -432,12 +462,12 @@ export function createStatTrackingService({
 
       const scoreDelta = scoreStateDelta(scoreBefore, scoreAfter);
       if (isNonZeroScoreDelta(scoreDelta)) {
-        await dependencies.adjustGameScore(teamId, gameId, scoreDelta, user);
+        await adjustScore(teamId, gameId, scoreDelta);
         scoreApplied = true;
       }
     } catch (error) {
       if (scoreApplied) {
-        await dependencies.adjustGameScore(teamId, gameId, negateScoreDelta(scoreStateDelta(scoreBefore, scoreAfter)), user);
+        await adjustScore(teamId, gameId, negateScoreDelta(scoreStateDelta(scoreBefore, scoreAfter)));
       }
       if (aggregateApplied && event.playerId && statKey && delta !== 0 && event.type === 'stat' && !event.isOpponent) {
         await applyAggregateWrite({
@@ -449,22 +479,27 @@ export function createStatTrackingService({
           playerNumber: normalizeText(input.playerNumber),
           statKey,
           delta: -delta,
-          statConfig
+          statConfig,
+          assertCurrent
         });
       }
-      if (opponentStatsApplied && opponentStatsEntryId && opponentStatsEntryBefore) {
+      if (statKey && opponentStatsApplied && opponentStatsEntryId && opponentStatsEntryBefore) {
         await applyOpponentStatsWrite({
           dependencies,
           teamId,
           gameId,
           entryId: opponentStatsEntryId,
+          statKey,
+          assertCurrent,
           entry: opponentStatsEntryBefore
         });
       }
+      assertCurrent();
       await dependencies.deleteDoc(eventRef);
       throw error;
     }
 
+    assertCurrent();
     currentScore = scoreAfter;
     const entry: TrackerLogEntry = {
       eventId,
@@ -491,6 +526,8 @@ export function createStatTrackingService({
       return null;
     }
 
+    const { assertCurrent, adjustScore } = operation(user);
+    const statKey = entry.aggregateStatKey || normalizeStatKey(entry.event.statKey);
     const eventRef = dependencies.doc(dependencies.db, `teams/${teamId}/games/${gameId}/events`, entry.eventId);
     let aggregateReverted = false;
     let opponentStatsReverted = false;
@@ -513,7 +550,8 @@ export function createStatTrackingService({
           playerNumber: entry.playerNumber,
           statKey: entry.aggregateStatKey,
           delta: -entry.aggregateDelta,
-          statConfig
+          statConfig,
+          assertCurrent
         });
         aggregateReverted = true;
       }
@@ -521,6 +559,7 @@ export function createStatTrackingService({
       if (
         entry.event.type === 'stat'
         && entry.isOpponent
+        && statKey
         && entry.opponentStatsEntryId
         && entry.opponentStatsEntryBefore
       ) {
@@ -529,6 +568,8 @@ export function createStatTrackingService({
           teamId,
           gameId,
           entryId: entry.opponentStatsEntryId,
+          statKey,
+          assertCurrent,
           entry: entry.opponentStatsEntryBefore
         });
         opponentStatsReverted = true;
@@ -536,10 +577,11 @@ export function createStatTrackingService({
 
       const undoScoreDelta = scoreStateDelta(entry.scoreAfter, entry.scoreBefore);
       if (isNonZeroScoreDelta(undoScoreDelta)) {
-        await dependencies.adjustGameScore(teamId, gameId, undoScoreDelta, user);
+        await adjustScore(teamId, gameId, undoScoreDelta);
         scoreReverted = true;
       }
 
+      assertCurrent();
       await dependencies.deleteDoc(eventRef);
     } catch (error) {
       if (aggregateReverted && entry.aggregatePlayerId && entry.aggregateStatKey && entry.aggregateDelta !== 0) {
@@ -552,24 +594,28 @@ export function createStatTrackingService({
           playerNumber: entry.playerNumber,
           statKey: entry.aggregateStatKey,
           delta: entry.aggregateDelta,
-          statConfig
+          statConfig,
+          assertCurrent
         });
       }
-      if (opponentStatsReverted && entry.opponentStatsEntryId && entry.opponentStatsEntryAfter) {
+      if (statKey && opponentStatsReverted && entry.opponentStatsEntryId && entry.opponentStatsEntryAfter) {
         await applyOpponentStatsWrite({
           dependencies,
           teamId,
           gameId,
           entryId: entry.opponentStatsEntryId,
+          statKey,
+          assertCurrent,
           entry: entry.opponentStatsEntryAfter
         });
       }
       if (scoreReverted) {
-        await dependencies.adjustGameScore(teamId, gameId, scoreStateDelta(entry.scoreBefore, entry.scoreAfter), user);
+        await adjustScore(teamId, gameId, scoreStateDelta(entry.scoreBefore, entry.scoreAfter));
       }
       throw error;
     }
 
+    assertCurrent();
     currentScore = entry.scoreBefore;
     eventLog.pop();
     return entry;
@@ -601,9 +647,22 @@ export function createDefaultStatTrackingService(options: {
   initialScore?: Partial<TrackerScoreState>;
   initialEventLog?: TrackerLogEntry[];
   adjustGameScore: StatTrackingDependencies['adjustGameScore'];
+  isCurrent?: () => boolean;
 }) {
   return createStatTrackingService({
     ...options,
+    beginOperation: options.isCurrent ? (user) => {
+      if (!options.isCurrent?.()) throw new Error('The tracker has changed.');
+      const session = capturePacketSession(user.uid);
+      return () => {
+        if (!options.isCurrent?.()) throw new Error('The tracker has changed.');
+        try {
+          assertPacketSession(session, true);
+        } catch {
+          throw new Error('The signed-in account has changed.');
+        }
+      };
+    } : undefined,
     dependencies: {
       db,
       runTransaction,

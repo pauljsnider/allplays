@@ -7,7 +7,7 @@ function createDependencies() {
   const deps = {
     db: { name: 'db' } as any,
     doc: vi.fn((_db: unknown, ...segments: string[]) => ({ path: segments.join('/') })),
-    setDoc: vi.fn(async () => undefined),
+    setDoc: vi.fn<(ref: unknown, data: Record<string, unknown>, options?: { merge?: boolean }) => Promise<unknown>>(async () => undefined),
     deleteDoc: vi.fn(async () => undefined),
     increment: vi.fn((value: number) => ({ __increment: value })),
     adjustGameScore: vi.fn(async () => undefined),
@@ -648,9 +648,7 @@ describe('statTrackingService', () => {
           number: '9',
           playerId: 'opp-9',
           photoUrl: 'https://img.example/opp-9.png',
-          pts: 3,
-          ast: 0,
-          fouls: 0
+          pts: 3
         }
       }
     }, { merge: true });
@@ -694,8 +692,7 @@ describe('statTrackingService', () => {
           number: '',
           playerId: null,
           photoUrl: '',
-          goals: 1,
-          fouls: 0
+          goals: 1
         }
       }
     }, { merge: true });
@@ -762,12 +759,7 @@ describe('statTrackingService', () => {
     expect(dependencies.setDoc).toHaveBeenCalledWith({ path: 'teams/team-1/games/game-1' }, {
       opponentStats: {
         opponent: {
-          name: 'Opponent',
-          number: '',
-          playerId: null,
-          photoUrl: '',
-          pts: 0,
-          fouls: 0
+          pts: 0
         }
       }
     }, { merge: true });
@@ -907,3 +899,84 @@ describe('statTrackingService', () => {
     expect(serverScore).toEqual({ homeScore: 10, awayScore: 0 });
   });
 });
+
+it('keeps the literal selected key through record, old-session Undo, and both compensation paths', async () => {
+  const dependencies = createDependencies();
+  const game = { path: 'teams/t/games/g' };
+  const user = { uid: 'owner' };
+  const statConfig = { columns: ['rating.net', 'DIFF'], scoringColumn: 'rating.net' };
+  const tracker = createStatTrackingService({ dependencies, statConfig, initialScore: { homeScore: 7, awayScore: 4 } });
+  const before = { name: 'Opponent fixture', number: '', playerId: 'rival', photoUrl: '', 'rating.net': -0.5, diff: -2.75 };
+  const input = {
+    text: 'Rating +1', teamSide: 'away' as const, opponentStatsEntryId: 'legacy.row',
+    opponentStatsEntryExists: true, opponentStatsEntryBefore: before,
+    opponentStatsEntryAfter: { ...before, 'rating.net': 0.5 },
+    undoData: { type: 'stat', statKey: 'rating.net', value: 1, playerId: 'rival', isOpponent: true }
+  };
+  const patches = () => dependencies.setDoc.mock.calls.filter(([ref]) => (ref as { path: string }).path === game.path);
+  const countPatch = (count: number) => [game, { opponentStats: { 'legacy.row': { 'rating.net': count } } }, { merge: true }];
+
+  dependencies.adjustGameScore.mockRejectedValueOnce(new Error('Cannot update score'));
+  await expect(tracker.recordEvent('t', 'g', input, user)).rejects.toThrow('Cannot update score');
+  expect(patches()).toEqual([countPatch(0.5), countPatch(-0.5)]);
+  expect(tracker.getEventLog()).toEqual([]);
+  expect(dependencies.deleteDoc).toHaveBeenCalledTimes(1);
+
+  const entry = await tracker.recordEvent('t', 'g', input, user);
+  expect(entry.opponentStatsEntryBefore).toMatchObject({ diff: -2.75, 'rating.net': -0.5 });
+  const reopened = createStatTrackingService({
+    dependencies, statConfig,
+    initialEventLog: [{
+      ...entry, aggregateStatKey: null,
+      opponentStatsEntryBefore: { ...before, diff: 0 }, opponentStatsEntryAfter: { ...input.opponentStatsEntryAfter, diff: 0 }
+    }]
+  });
+  dependencies.deleteDoc.mockRejectedValueOnce(new Error('Denied deletion'));
+  await expect(reopened.undoLastEvent('t', 'g', user)).rejects.toThrow('Denied deletion');
+  expect(patches().slice(-2)).toEqual([countPatch(-0.5), countPatch(0.5)]);
+  expect(reopened.getEventLog()).toHaveLength(1);
+  expect(reopened.getCurrentScore()).toEqual({ homeScore: 7, awayScore: 5 });
+  await reopened.undoLastEvent('t', 'g', user);
+  expect(patches().slice(-1)[0]).toEqual(countPatch(-0.5));
+  expect(reopened.getCurrentScore()).toEqual({ homeScore: 7, awayScore: 4 });
+  expect(reopened.getEventLog()).toEqual([]);
+});
+
+it.each(['event', 'aggregate', 'undo-delete'] as const)(
+  'stops successive writes or compensation once the operation loses ownership at %s',
+  async boundary => {
+    const dependencies = createDependencies();
+    let uid = 'owner';
+    const user = { uid };
+    const tracker = createStatTrackingService({
+      dependencies, statConfig: { columns: ['PTS'] },
+      beginOperation: caller => () => {
+        if (uid !== caller.uid) throw new Error('Account changed');
+      }
+    });
+    const input = { text: 'PTS +1', undoData: { type: 'stat', statKey: 'pts', value: 1, playerId: 'p' } };
+    if (boundary === 'event') {
+      dependencies.setDoc.mockImplementationOnce(async () => { uid = 'replacement'; });
+    } else if (boundary === 'aggregate') {
+      dependencies.runTransaction.mockImplementationOnce(async (_db, callback) => callback({
+        get: async () => { uid = 'replacement'; return { data: () => ({}) }; },
+        set: dependencies.setDoc
+      }));
+    } else {
+      await tracker.recordEvent('t', 'g', input, user);
+      dependencies.setDoc.mockClear();
+      dependencies.adjustGameScore.mockClear();
+      dependencies.deleteDoc.mockImplementationOnce(async () => { uid = 'replacement'; throw new Error('Delete failed'); });
+      await expect(tracker.undoLastEvent('t', 'g', user)).rejects.toThrow('Account changed');
+      expect(dependencies.setDoc).toHaveBeenCalledTimes(1); // The original undo aggregate, no compensation.
+      expect(dependencies.adjustGameScore).toHaveBeenCalledTimes(1);
+      expect(tracker.getEventLog()).toHaveLength(1);
+      return;
+    }
+    await expect(tracker.recordEvent('t', 'g', input, user)).rejects.toThrow('Account changed');
+    expect(dependencies.setDoc).toHaveBeenCalledTimes(1); // Event only.
+    expect(dependencies.adjustGameScore).not.toHaveBeenCalled();
+    expect(dependencies.deleteDoc).not.toHaveBeenCalled();
+    expect(tracker.getEventLog()).toHaveLength(0);
+  }
+);
