@@ -147,7 +147,6 @@ function setTab(tab) {
 
   if (tab === 'finish') {
     els.finishSendEmail.checked = false;
-    pauseTimer();
     renderFinish();
   }
 }
@@ -1092,7 +1091,9 @@ function getNum(id) {
 }
 
 function attachEvents() {
-  q('main').addEventListener('input', () => visit?.guard?.dismiss(), true);
+  q('main').addEventListener('input', event => {
+    if (trackerBusy || event.target !== els.finishSendEmail) visit?.guard?.dismiss();
+  }, true);
   q('main').addEventListener('click', e => {
     if (!trackerBusy && !els.panelFin.contains(e.target)) visit?.guard?.dismiss();
   }, true);
@@ -1111,7 +1112,8 @@ function attachEvents() {
     const op = scope.guard.finish('open');
     if (scope?.guard?.pending) await scope.guard.drain();
     if (!op?.current() || !scope.guard.canFinish || trackerBusy) return;
-    if (await op?.check() && op.current() && !trackerBusy) setTab('finish');
+    pauseTimer();
+    if (await op.check() && op.current() && !trackerBusy) setTab('finish');
   });
   els.startStop.addEventListener('click', startStop);
   els.undoMini.addEventListener('click', undo);

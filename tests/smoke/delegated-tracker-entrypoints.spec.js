@@ -1179,6 +1179,50 @@ for (const width of [390, 1280]) {
     });
 }
 
+test('Basketball Beta freezes clock and saved playing time while opening Finish', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await installScenario(page, { scorekeeping: true });
+    await page.route(/\/js\/firebase\.js\?v=\d+$/, route => route.fulfill({
+        contentType: 'application/javascript',
+        body: FIREBASE_STUB.replace(/export async function runTransaction[^\n]+/, `export async function runTransaction(_db, callback) {
+            return callback({
+                get: classicRead,
+                set(ref, data) {
+                    if (ref.path.endsWith('/aggregatedStats/player-1')) {
+                        sessionStorage.setItem('beta-playing-time', JSON.stringify(data.timeMs));
+                    }
+                },
+                update() {}, delete() {}
+            });
+        }`)
+    }));
+    await page.route('**/game.html', route => route.fulfill({ body: '<h1>Saved game</h1>' }));
+    await page.clock.install({ time: new Date('2026-08-10T19:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-08-10T19:01:00Z'));
+    await page.goto('/track-basketball.html#teamId=team-1&gameId=game-1');
+    await page.locator('[data-bench="player-1"]').click();
+    const start = page.locator('#start-stop');
+    const clock = page.locator('#clock-mobile');
+    const save = page.locator('#finish-save');
+    await start.click();
+    await expect(start).toHaveText('Pause');
+    await page.clock.runFor(10_000);
+    await expect(clock).toHaveText('00:10');
+
+    await page.evaluate(() => { window.holdClassic = true; });
+    await page.locator('#finish-tab').click();
+    await expect.poll(() => page.evaluate(() => !!window.releaseClassic)).toBe(true);
+    await expect(save).toBeHidden();
+    await page.clock.runFor(5_000);
+    await expect(clock).toHaveText('00:10');
+
+    await page.evaluate(() => window.releaseClassic());
+    await expect(save).toBeVisible();
+    await save.click();
+    await expect(page.getByRole('heading', { name: 'Saved game' })).toBeVisible();
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('beta-playing-time')))).toBe(10_000);
+});
+
 test('Basketball Beta keeps a reviewed recap and clipboard feedback tied to current notes', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await installScenario(page, { scorekeeping: true, sport: 'Basketball' });
@@ -1202,7 +1246,17 @@ test('Basketball Beta keeps a reviewed recap and clipboard feedback tied to curr
     await page.evaluate(() => window.releaseClassic());
     await expect(page.locator('#email-output')).toBeHidden();
     await page.locator('#copy-email').evaluate(node => node.click());
-    await expect(page.locator('#email-text')).toContainText('Second revision');
+    const recap = page.locator('#email-text');
+    const emailConsent = page.locator('#finish-send-email');
+    const copy = page.locator('#copy-email');
+    await expect(recap).toContainText('Second revision');
+    const verifiedRecap = await recap.textContent();
+    await emailConsent.check();
+    await expect(recap).toHaveText(verifiedRecap);
+    await expect(copy).toBeVisible();
+    await emailConsent.uncheck();
+    await expect(recap).toHaveText(verifiedRecap);
+    await expect(copy).toBeVisible();
     expect(await page.evaluate(() => window.copied)).toEqual([]);
     await page.locator('#copy-email').click();
     await expect.poll(() => page.evaluate(() => window.copied)).toEqual([
@@ -1213,8 +1267,20 @@ test('Basketball Beta keeps a reviewed recap and clipboard feedback tied to curr
     await expect(page.locator('#copy-status')).toHaveClass(/hidden/);
     await expect(page.locator('#log-mobile')).not.toContainText('Email copied');
     await expect(notes).toHaveValue('Second revision');
+    await page.evaluate(() => {
+        window.releaseClassic = null;
+        window.holdClassic = true;
+    });
     await page.locator('#finish-email').click();
-    await page.locator('#copy-email').click();
+    await page.waitForFunction(() => !!window.releaseClassic);
+    await emailConsent.check();
+    await page.evaluate(() => window.releaseClassic());
+    await expect(recap).toContainText('Second revision');
+    const regeneratedRecap = await recap.textContent();
+    await copy.click();
+    expect(await page.evaluate(() => window.copied.at(-1))).toEqual({
+        text: regeneratedRecap, active: true
+    });
     await page.evaluate(() => window.completeCopy());
     await expect(page.locator('#copy-status')).toBeVisible();
     await expect(page.locator('#log-mobile')).toContainText('Email copied');
