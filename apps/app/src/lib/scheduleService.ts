@@ -757,6 +757,11 @@ export type ScheduleHomeScoringPlayer = {
   stats?: Record<string, number>;
 };
 
+export type ScheduleOpponentStatsRow = {
+  entryId: string;
+  stats: ScheduleOpponentStatsEntry;
+};
+
 export type ScheduleOpponentStatsEntry = {
   name?: string | null;
   number?: string | null;
@@ -3677,7 +3682,7 @@ export async function loadOpponentScoringPlayers(teamId: string): Promise<Schedu
     .filter(Boolean) as ScheduleHomeScoringPlayer[];
 }
 
-export async function loadOpponentStatsForGame(teamId: string, gameId: string): Promise<Record<string, ScheduleOpponentStatsEntry>> {
+export async function loadOpponentStatsForGame(teamId: string, gameId: string): Promise<Record<string, ScheduleOpponentStatsRow>> {
   const normalizedTeamId = compactString(teamId);
   const normalizedGameId = compactString(gameId);
   if (!normalizedTeamId || !normalizedGameId) return {};
@@ -3692,12 +3697,13 @@ export async function loadOpponentStatsForGame(teamId: string, gameId: string): 
     return {};
   }
 
-  return Object.entries(opponentStats).reduce<Record<string, ScheduleOpponentStatsEntry>>((acc, [entryId, entry]) => {
+  return Object.entries(opponentStats).reduce<Record<string, ScheduleOpponentStatsRow>>((acc, [entryId, entry]) => {
     const normalizedEntryId = compactString(entryId);
     if (!normalizedEntryId || !entry || typeof entry !== 'object' || Array.isArray(entry)) {
       return acc;
     }
-    acc[normalizedEntryId] = { ...(entry as Record<string, unknown>) };
+    // Keep lookup precedence, but do not use the lookup key in a write.
+    acc[normalizedEntryId] = { entryId, stats: { ...(entry as Record<string, unknown>) } };
     return acc;
   }, {});
 }

@@ -15,7 +15,7 @@ import {
   adjustGameScore,
   resolveLiveGameClockSnapshot,
   type ScheduleHomeScoringPlayer,
-  type ScheduleOpponentStatsEntry,
+  type ScheduleOpponentStatsRow,
   type ScheduleStatTrackerConfigOption
 } from '../lib/scheduleService';
 import { STANDARD_BASEBALL_LIVE_ENABLED } from '../lib/launchFeatures';
@@ -267,18 +267,17 @@ function PlayerNotes({ label, plays, busy, onLog }: {
   );
 }
 
-function buildOpponentStatsLookup(opponentStats: Record<string, ScheduleOpponentStatsEntry>) {
+function buildOpponentStatsLookup(opponentStats: Record<string, ScheduleOpponentStatsRow>) {
   const lookup = new Map<string, { entryId: string; stats: Record<string, number> }>();
 
-  Object.entries(opponentStats || {}).forEach(([entryId, entry]) => {
+  Object.entries(opponentStats || {}).forEach(([lookupId, { entryId, stats: entry }]) => {
     const stats = Object.entries(entry || {}).reduce<Record<string, number>>((acc, [key, value]) => {
       if (['name', 'number', 'playerId', 'photoUrl'].includes(key)) return acc;
       acc[String(key).trim().toLowerCase()] = statValue(value);
       return acc;
     }, {});
-    const exactEntryId = String(entryId || '').trim();
     const playerId = String(entry?.playerId || '').trim();
-    if (exactEntryId) lookup.set(exactEntryId, { entryId, stats });
+    lookup.set(lookupId, { entryId, stats });
     if (playerId) lookup.set(playerId, { entryId, stats });
   });
 
@@ -288,7 +287,7 @@ function buildOpponentStatsLookup(opponentStats: Record<string, ScheduleOpponent
 function buildOpponentPlayers(
   event: ParentScheduleEvent | null,
   linkedRoster: ScheduleHomeScoringPlayer[],
-  opponentStats: Record<string, ScheduleOpponentStatsEntry>
+  opponentStats: Record<string, ScheduleOpponentStatsRow>
 ): StandardTrackerRosterPlayerInput[] {
   const statsLookup = buildOpponentStatsLookup(opponentStats);
   if (linkedRoster.length > 0) {

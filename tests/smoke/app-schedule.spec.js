@@ -556,13 +556,16 @@ async function mockScheduleModules(page, options = {}) {
                     window.__scheduleCalls.opponentStats = (window.__scheduleCalls.opponentStats || []).concat({ teamId, gameId });
                     return {
                         'opp-9': {
-                            name: 'Taylor Guard',
-                            number: '9',
-                            playerId: 'opp-9',
-                            photoUrl: 'https://allplays.ai/opp-9.png',
-                            goals: 0,
-                            shots: 0,
-                            fouls: 0
+                            entryId: ' opp-9 ',
+                            stats: {
+                                name: 'Taylor Guard',
+                                number: '9',
+                                playerId: 'opp-9',
+                                photoUrl: 'https://allplays.ai/opp-9.png',
+                                goals: 0,
+                                shots: 0,
+                                fouls: 0
+                            }
                         }
                     };
                 }
@@ -1496,7 +1499,7 @@ for (const width of [320, 1280]) {
         await expect.poll(() => page.evaluate(() => window.__trackerCalls.recordEvents[0]?.input)).toMatchObject({
             text: 'Opponent #9 Taylor Guard GOALS +1',
             teamSide: 'away',
-            opponentStatsEntryId: 'opp-9',
+            opponentStatsEntryId: ' opp-9 ',
             opponentStatsEntryBefore: {
                 name: 'Taylor Guard',
                 number: '9',

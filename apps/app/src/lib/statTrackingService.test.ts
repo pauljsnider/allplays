@@ -908,13 +908,13 @@ it('keeps the literal selected key through record, old-session Undo, and both co
   const tracker = createStatTrackingService({ dependencies, statConfig, initialScore: { homeScore: 7, awayScore: 4 } });
   const before = { name: 'Opponent fixture', number: '', playerId: 'rival', photoUrl: '', 'rating.net': -0.5, diff: -2.75 };
   const input = {
-    text: 'Rating +1', teamSide: 'away' as const, opponentStatsEntryId: 'legacy.row',
+    text: 'Rating +1', teamSide: 'away' as const, opponentStatsEntryId: ' legacy.row ',
     opponentStatsEntryExists: true, opponentStatsEntryBefore: before,
     opponentStatsEntryAfter: { ...before, 'rating.net': 0.5 },
     undoData: { type: 'stat', statKey: 'rating.net', value: 1, playerId: 'rival', isOpponent: true }
   };
   const patches = () => dependencies.setDoc.mock.calls.filter(([ref]) => (ref as { path: string }).path === game.path);
-  const countPatch = (count: number) => [game, { opponentStats: { 'legacy.row': { 'rating.net': count } } }, { merge: true }];
+  const countPatch = (count: number) => [game, { opponentStats: { ' legacy.row ': { 'rating.net': count } } }, { merge: true }];
 
   dependencies.adjustGameScore.mockRejectedValueOnce(new Error('Cannot update score'));
   await expect(tracker.recordEvent('t', 'g', input, user)).rejects.toThrow('Cannot update score');

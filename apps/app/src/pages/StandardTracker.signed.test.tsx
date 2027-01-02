@@ -84,14 +84,20 @@ afterEach(() => {
   fixture.docs.clear();
 });
 
-it.each([[-1.25, -0.5], [1.25, 0.5], [3, 2], [0, -2.75]])(
-  'records and reopens a real tracker session for signed values %s / %s',
-  async (homeDiff, opponentDiff) => {
+it.each<[number, number, string, Record<string, Row>]>([
+  [-1.25, -0.5, ' old-row-id ', {}],
+  [-1.25, -0.5, ' saved-rival ', { 'saved-rival': { playerId: 'rival', reb: 87 } }],
+  [1.25, 0.5, 'saved-rival', { ' saved-rival ': { playerId: 'rival', reb: 87 } }],
+  [3, 2, 'rival', {}],
+  [0, -2.75, 'saved-rival', {}]
+])(
+  'records and reopens a real tracker session for signed values %s / %s at key %j',
+  async (homeDiff, opponentDiff, savedKey, shadowRows) => {
     const path = fixture.gamePath;
     const homePath = path + '/aggregatedStats/home';
     const rival = { playerId: 'rival', name: 'Rival fixture', number: '', photoUrl: '', pts: 4, fouls: 2, reb: 1, diff: opponentDiff, extra: -8 };
     const sibling = { name: 'Sibling fixture', reb: 7 };
-    fixture.docs.set(path, { homeScore: 7, awayScore: 4, opponentStats: { 'saved-rival': rival, sibling } });
+    fixture.docs.set(path, { homeScore: 7, awayScore: 4, opponentStats: { ...shadowRows, [savedKey]: rival, sibling } });
     fixture.docs.set(homePath, { stats: { pts: 7, diff: homeDiff, reb: 2 } });
     fixture.docs.set(path + '/aggregatedStats/second', { stats: { diff: -0.25 } });
     const storageKey = getStandardTrackerSessionKey('team', 'game');
@@ -110,12 +116,21 @@ it.each([[-1.25, -0.5], [1.25, 0.5], [3, 2], [0, -2.75]])(
     await screen.findByText(/REB \+1 recorded/);
 
     expect(fixture.docs.get(path)).toEqual({
-      homeScore: 7, awayScore: 4, opponentStats: { 'saved-rival': { ...rival, reb: 2 }, sibling }
+      homeScore: 7, awayScore: 4, opponentStats: { ...shadowRows, [savedKey]: { ...rival, reb: 2 }, sibling }
     });
     const events = () => fixture.descendants(path + '/events').map(key => fixture.docs.get(key));
     expect(events()).toEqual([expect.objectContaining({ statKey: 'reb', playerId: 'rival', isOpponent: true, value: 1 })]);
 
     view.unmount();
+    const savedSession = localStorage.getItem(storageKey)!;
+    localStorage.removeItem(storageKey);
+    view = mount();
+    await value('Rival fixture', 'PTS', 4);
+    await value('Rival fixture', 'DIFF', opponentDiff);
+    await value('Rival fixture', 'REB', 2);
+    view.unmount();
+
+    localStorage.setItem(storageKey, savedSession);
     view = mount();
     await value('Home fixture', 'DIFF', homeDiff);
     await value('Rival fixture', 'DIFF', opponentDiff);
@@ -123,7 +138,7 @@ it.each([[-1.25, -0.5], [1.25, 0.5], [3, 2], [0, -2.75]])(
     fireEvent.click(screen.getByRole('button', { name: 'Undo last' }));
     await screen.findByText(/^Undid /);
     expect(events()).toEqual([]);
-    expect(fixture.docs.get(path)).toEqual({ homeScore: 7, awayScore: 4, opponentStats: { 'saved-rival': rival, sibling } });
+    expect(fixture.docs.get(path)).toEqual({ homeScore: 7, awayScore: 4, opponentStats: { ...shadowRows, [savedKey]: rival, sibling } });
 
     fireEvent.click(await cell('Home fixture', 'REB'));
     await screen.findByText(/REB \+1 recorded/);

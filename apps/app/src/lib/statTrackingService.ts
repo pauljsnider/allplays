@@ -87,6 +87,11 @@ function normalizeText(value: unknown) {
   return String(value || '').trim();
 }
 
+// Firestore map keys are literal, including leading or trailing spaces.
+function literalOpponentEntryId(value: unknown) {
+  return typeof value === 'string' ? value : '';
+}
+
 function normalizeStatKey(value: unknown) {
   return normalizeText(value).toLowerCase();
 }
@@ -230,7 +235,7 @@ function normalizeLogEntry(input: unknown): TrackerLogEntry | null {
     aggregateDelta: Number.isFinite(Number(entry.aggregateDelta)) ? Number(entry.aggregateDelta) : 0,
     aggregatePlayerId: entry.aggregatePlayerId ? normalizeText(entry.aggregatePlayerId) : null,
     isOpponent: entry.isOpponent === true,
-    opponentStatsEntryId: entry.opponentStatsEntryId ? normalizeText(entry.opponentStatsEntryId) : null,
+    opponentStatsEntryId: literalOpponentEntryId(entry.opponentStatsEntryId) || null,
     opponentStatsEntryBefore: entry.opponentStatsEntryBefore ? { ...entry.opponentStatsEntryBefore } : null,
     opponentStatsEntryAfter: entry.opponentStatsEntryAfter ? { ...entry.opponentStatsEntryAfter } : null,
     playerName: normalizeText(entry.playerName) || 'Player',
@@ -394,7 +399,7 @@ export function createStatTrackingService({
     const eventId = nextEventId();
     const eventRef = dependencies.doc(dependencies.db, `teams/${teamId}/games/${gameId}/events`, eventId);
     const opponentStatsEntryId = event.type === 'stat' && event.isOpponent
-      ? normalizeText(input.opponentStatsEntryId || event.playerId)
+      ? (literalOpponentEntryId(input.opponentStatsEntryId) || event.playerId || '')
       : '';
     const opponentStatsEntryBefore = opponentStatsEntryId
       ? normalizeOpponentStatsEntry(input.opponentStatsEntryBefore || buildFallbackOpponentStatsEntry({

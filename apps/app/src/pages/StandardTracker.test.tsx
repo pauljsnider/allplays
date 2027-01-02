@@ -374,7 +374,7 @@ describe('StandardTracker', () => {
       { ...player, id: 'p3' }
     ]);
     scheduleServiceMocks.loadOpponentScoringPlayers.mockResolvedValue([{ ...player, id: 'p1', photoUrl: '/rival-roster.png' }]);
-    scheduleServiceMocks.loadOpponentStatsForGame.mockResolvedValue({ p1: { photoUrl: '/saved-stat.png', shots: 2 } });
+    scheduleServiceMocks.loadOpponentStatsForGame.mockResolvedValue({ p1: { entryId: 'p1', stats: { photoUrl: '/saved-stat.png', shots: 2 } } });
   }
 
   const verifiedAuth = { ...auth, user: { ...auth.user!, emailVerified: true } };
@@ -980,13 +980,16 @@ describe('StandardTracker', () => {
     ]);
     scheduleServiceMocks.loadOpponentStatsForGame.mockResolvedValue({
       'opp-9': {
-        name: 'Taylor Guard',
-        number: '9',
-        playerId: 'opp-9',
-        photoUrl: 'https://img.example/opp-9.png',
-        goals: 2,
-        shots: 1,
-        fouls: 0
+        entryId: 'opp-9',
+        stats: {
+          name: 'Taylor Guard',
+          number: '9',
+          playerId: 'opp-9',
+          photoUrl: 'https://img.example/opp-9.png',
+          goals: 2,
+          shots: 1,
+          fouls: 0
+        }
       }
     });
     scheduleServiceMocks.loadHomeScoringPlayers.mockImplementation(async () => {
