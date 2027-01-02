@@ -35,7 +35,18 @@ function normalizeEventLimit(value) {
     return limit;
 }
 
-async function defaultLoadPublicDocuments({ collectionPath }) {
+function requireCurrent(isCurrent) {
+    if (isCurrent?.() === false) throw new Error('Game context request retired.');
+}
+
+function requireCurrentSnapshot(snapshot, isCurrent) {
+    requireCurrent(isCurrent);
+    if (isCurrent && (snapshot.metadata?.fromCache !== false || snapshot.metadata?.hasPendingWrites)) {
+        throw new Error('Game context needs a current server snapshot.');
+    }
+}
+
+async function defaultLoadPublicDocuments({ collectionPath }, isCurrent) {
     const {
         collection,
         db,
@@ -43,10 +54,12 @@ async function defaultLoadPublicDocuments({ collectionPath }) {
         limit: limitQuery,
         query
     } = await import('./firebase.js?v=4433200');
+    requireCurrent(isCurrent);
     const snapshot = await getDocs(query(
         collection(db, collectionPath),
         limitQuery(MAX_PUBLIC_PLAYER_DOCUMENTS + 1)
     ));
+    requireCurrentSnapshot(snapshot, isCurrent);
     return {
         documents: snapshot.docs.map((docSnapshot) => ({
             id: docSnapshot.id,
@@ -56,9 +69,11 @@ async function defaultLoadPublicDocuments({ collectionPath }) {
     };
 }
 
-async function defaultLoadCanonicalGame({ teamId, gameId }) {
+async function defaultLoadCanonicalGame({ teamId, gameId }, isCurrent) {
     const { db, doc, getDoc } = await import('./firebase.js?v=4433200');
+    requireCurrent(isCurrent);
     const snapshot = await getDoc(doc(db, `teams/${teamId}/games`, gameId));
+    requireCurrentSnapshot(snapshot, isCurrent);
     return {
         game: snapshot.exists()
             ? { id: snapshot.id, ...(snapshot.data() || {}) }
@@ -67,9 +82,11 @@ async function defaultLoadCanonicalGame({ teamId, gameId }) {
     };
 }
 
-async function defaultCallableInvoker(name, payload) {
+async function defaultCallableInvoker(name, payload, isCurrent) {
     const { functions, httpsCallable } = await import('./firebase.js?v=4433200');
+    requireCurrent(isCurrent);
     const response = await httpsCallable(functions, name)(payload);
+    requireCurrent(isCurrent);
     return response?.data;
 }
 
@@ -562,25 +579,36 @@ export async function loadCompleteAiGameContext({
     loadCanonicalGame = defaultLoadCanonicalGame,
     loadPublicDocuments = defaultLoadPublicDocuments,
     loadDiamondReportEvents = loadCompleteDiamondReportEvents,
+    isCurrent,
     eventLimit = DEFAULT_EVENT_LIMIT
 } = {}) {
+    requireCurrent(isCurrent);
+    const guard = loader => async input => {
+        requireCurrent(isCurrent);
+        const result = await loader(input, isCurrent);
+        requireCurrent(isCurrent);
+        return result;
+    };
     const [stats, events] = await Promise.all([
         loadCompleteGameStatsForAi({
             teamId,
             games: statsGames,
             loadClassicAggregatedStats,
-            loadCanonicalGame,
-            loadPublicDocuments
+            loadCanonicalGame: isCurrent ? guard(loadCanonicalGame) : loadCanonicalGame,
+            loadPublicDocuments: isCurrent ? guard(loadPublicDocuments) : loadPublicDocuments
         }),
         loadCompleteGameEventsForAi({
             teamId,
             games: eventGames,
             loadClassicGameEvents,
-            loadCanonicalGame,
-            loadDiamondReportEvents,
+            loadCanonicalGame: isCurrent ? guard(loadCanonicalGame) : loadCanonicalGame,
+            loadDiamondReportEvents: isCurrent
+                ? guard(args => loadDiamondReportEvents({ ...args, invoke: (name, payload) => defaultCallableInvoker(name, payload, isCurrent) }))
+                : loadDiamondReportEvents,
             eventLimit
         })
     ]);
+    requireCurrent(isCurrent);
     return Object.freeze({
         stats,
         events,

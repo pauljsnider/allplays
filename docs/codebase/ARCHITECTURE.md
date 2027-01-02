@@ -196,6 +196,8 @@ notification handling use exact Firestore versions, not a client-set reset ID al
 
 The dormant React Standard reader in `standardScoringRoster.ts` checks one server game and its delegated context on the published default SDK session. Both manager bits require a fresh team check; other scorekeepers need the scoped roster callable, never a directory fallback. Consumers must recheck `assertCurrent()` before publishing results.
 
+The Classic linked-practice recent-games rail is display-only. Only an explicit chat turn may replace the exact session row's saved focus, and only validated Diamond evidence can supply that replacement; the page-local request tickets govern lifetime separately from evidence freshness.
+
 Classic and React schedules share `js/schedule-map.js` for Google Maps eligibility and URL construction. Forecast still requires the original venue or address test. Maps preserves those destinations; for other labels, a possessive stays plain unless followed by a field number marked with `#`. Neither decision restricts what can be saved.
 
 The dormant Schedule read lifetime is local to one attempt: retire it at invalidation and pass the same guard through the Schedule slot and calendar importer. Provider cleanup belongs to the retiring attempt and must not hold up the next one.

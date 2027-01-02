@@ -595,20 +595,20 @@
             createPracticeSession, updatePracticeSession,
             getPracticeSessionByEvent, upsertPracticeSessionForEvent, updatePracticeAttendance, getPracticeSessions, getPracticePacketCompletions,
             savePracticeTemplate, getPracticeTemplates, deletePracticeTemplate
-        } from './js/db.js?v=4433255';
-        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443430';
-        import { requireAuth } from './js/auth.js?v=4433259';
-        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443405';
+        } from './js/db.js?v=4433256';
+        import { renderHeader, renderFooter, escapeHtml, shareOrCopy } from './js/utils.js?v=443431';
+        import { requireAuth } from './js/auth.js?v=4433260';
+        import { renderTeamAdminBanner, getTeamAccessInfo } from './js/team-admin-banner.js?v=443406';
         import { DRILL_TYPES, DRILL_LEVELS, DRILL_TYPE_COLORS, getAllSkillTags } from './js/drill-constants.js?v=1';
         import { getStarterDrillById, getStarterDrills } from './js/practice-starter-drills.js?v=1';
         import { mergeUniqueDrills, linkifySafeText, parseMarkdown } from './js/drills-issue28-helpers.js?v=3';
         import { appendLivePracticeNote } from './js/drills-live-practice-notes.js?v=1';
         import { createSafeImageElement, resolveSafeDrillDiagramUrl } from './js/safe-image-url.js?v=1';
-        import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=6';
+        import { loadCompleteAiGameContext } from './js/diamond-legacy-game-context.js?v=7';
         import { getAI, getGenerativeModel, GoogleAIBackend } from './js/firebase-ai.js?v=1';
         import { getApp } from './js/vendor/firebase-app.js';
         import { auth, onAuthStateChanged } from './js/firebase.js?v=4433200';
-        import { createLinkedDraftScope, snapshotLinkedDraft } from './js/drills-session.js?v=2';
+        import { createBackgroundRequests, createLinkedDraftScope, snapshotLinkedDraft } from './js/drills-session.js?v=3';
 
         // ==================== STATE ====================
         const state = {
@@ -748,6 +748,73 @@
             };
         }
 
+        const background = createBackgroundRequests();
+        let railEvidenceRevision = 0, verifiedDiamondFocus, railFlight, backgroundPaused, interruptedRail, chatControlsOwner;
+
+        function pageOwner() {
+            const { user, teamId, eventId } = state, scope = draftScope, generation = initGeneration;
+            return () => {
+                const target = parseHashParams();
+                return !!user?.uid && auth.currentUser?.uid === user.uid && generation === initGeneration
+                    && state.user?.uid === user.uid && state.teamId === teamId && state.eventId === eventId
+                    && target.teamId === teamId && target.eventId === eventId && scope === draftScope
+                    && (!scope || isCurrentDraft(scope));
+            };
+        }
+
+        function beginBackground(slot) {
+            const ownsPage = pageOwner();
+            return background.begin(slot, () => !backgroundPaused && ownsPage());
+        }
+
+        function clearGameEvidence() {
+            background.invalidate('strict');
+            railEvidenceRevision++;
+            verifiedDiamondFocus = state.aiRawGameContext = state.contextRailEvidence = null;
+            for (const panel of ['trends', 'players', 'ai-narrative', 'coach-focus']) {
+                document.getElementById('context-' + panel)?.replaceChildren();
+            }
+        }
+
+        function resetGameContext() {
+            background.reset();
+            interruptedRail = railFlight = null;
+            clearGameEvidence();
+            if (chatControlsOwner) {
+                chatControlsOwner = null;
+                document.getElementById('chat-input').disabled = document.getElementById('chat-send-btn').disabled = false;
+            }
+            state.gameIntelligence = null;
+            state.allGames = state.recentGames = [];
+            document.getElementById('context-games')?.replaceChildren();
+        }
+
+        window.addEventListener('hashchange', ({ newURL }) => {
+            const target = parseHashParams(new URL(newURL).hash);
+            if (target.teamId !== state.teamId || target.eventId !== state.eventId) resetGameContext();
+        });
+        onAuthStateChanged(auth, user => {
+            if (state.user && user?.uid !== state.user.uid) resetGameContext();
+        });
+        window.addEventListener('pagehide', ({ persisted }) => {
+            interruptedRail = persisted && !!railFlight?.() && pageOwner();
+            backgroundPaused = true;
+            railFlight = null;
+            background.reset();
+        });
+        window.addEventListener('pageshow', ({ persisted }) => {
+            if (!persisted) return;
+            backgroundPaused = false;
+            const resume = interruptedRail;
+            interruptedRail = null;
+            // A task, not a microtask: Draft must finish handling pageshow first.
+            setTimeout(() => { if (resume?.() && document.visibilityState === 'visible') loadContextRail(); });
+        });
+
+        function requireCurrentGameContext(current) {
+            if (current?.() === false) throw new Error('Game context request retired.');
+        }
+
         // ==================== INIT ====================
         renderFooter(document.getElementById('footer-container'));
         bindDrillDiagramHandlers();
@@ -755,6 +822,7 @@
         async function init() {
             const generation = ++initGeneration;
             draftScope?.dispose();
+            resetGameContext();
             state.draftInitialized = false;
             let scope = null;
             try {
@@ -1048,6 +1116,7 @@
         }
 
         function applySessionData(session) {
+            if (state.eventId && state.sessionId !== session.id) clearGameEvidence();
             state.sessionId = session.id;
             state.canvasBlocks = Array.isArray(session.blocks) ? session.blocks.slice().sort((a, b) => (a.order || 0) - (b.order || 0)) : [];
             if (state.eventId && state.eventMeta?.date) {
@@ -1080,7 +1149,10 @@
                 };
             }
             state.aiChatHistory = Array.isArray(session.aiChatHistory) ? session.aiChatHistory : [];
-            state.gameIntelligence = session.aiContext?.gameIntelligence || state.gameIntelligence || null;
+            state.gameIntelligence = session.aiContext?.gameIntelligence ?? (state.eventId ? null : state.gameIntelligence);
+            if (state.eventId && !verifiedDiamondFocus && state.gameIntelligence) {
+                renderGameIntelligencePanels(state.gameIntelligence, document.getElementById('context-trends'));
+            }
             if (session.homePacketContent?.blocks) {
                 state.homePacketBlocks = normalizeHomePacketBlocks(session.homePacketContent.blocks);
             }
@@ -1164,17 +1236,28 @@
 
         function readKnownGameScore(game, field) {
             const value = game?.[field];
-            if (value === null || value === undefined || value === '') return null;
+            if (typeof value !== 'number' && (typeof value !== 'string' || !/^\s*(?:\d+(?:\.\d*)?|\.\d+)\s*$/.test(value))) return null;
             const numeric = Number(value);
-            return Number.isFinite(numeric) ? numeric : null;
+            return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
         }
 
-        function summarizeKnownGameScores(games) {
+        function isStrictRecentGame(game) {
+            const date = game?.date?.toDate?.() ?? new Date(game?.date);
+            return !(date.getTime() > Date.now()) && !['canceled', 'cancelled', 'postponed'].includes(String(game?.status || '').toLowerCase());
+        }
+
+        function hasKnownGameScores(game) {
+            const home = readKnownGameScore(game, 'homeScore'), away = readKnownGameScore(game, 'awayScore');
+            return home !== null && away !== null && !(home === 0 && away === 0
+                && String(game?.status).toLowerCase() === 'scheduled' && game?.liveStatus !== 'completed');
+        }
+
+        function summarizeKnownGameScores(games, linked) {
             const rows = (games || []).map((game) => ({
                 homeScore: readKnownGameScore(game, 'homeScore'),
                 awayScore: readKnownGameScore(game, 'awayScore')
             }));
-            if (rows.some((row) => row.homeScore === null || row.awayScore === null)) {
+            if (rows.some((row, i) => row.homeScore === null || row.awayScore === null || (linked && !hasKnownGameScores(games[i])))) {
                 return {
                     complete: false,
                     absenceConfirmed: false,
@@ -1202,11 +1285,18 @@
         }
 
         async function loadContextRail() {
+            const current = beginBackground('rail');
+            if (!current()) return;
+            railFlight = current;
+            const linked = !!state.eventId, rowId = state.sessionId, revision = railEvidenceRevision;
+            const canPublishPanels = () => current() && (!linked || !verifiedDiamondFocus);
+            const canPublishEvidence = () => !linked || (revision === railEvidenceRevision && !state.aiRawGameContext);
             try {
-                const games = await getGames(state.teamId);
+                const games = await getGames(state.teamId, { isCurrent: current });
+                if (!current()) return;
                 const nonPracticeGames = games.filter(g => g.type !== 'practice');
                 state.allGames = nonPracticeGames;
-                state.aiRawGameContext = null;
+                if (!linked) state.aiRawGameContext = null;
                 const recent = nonPracticeGames.slice(-3).reverse();
                 state.recentGames = recent;
                 const container = document.getElementById('context-games');
@@ -1215,13 +1305,15 @@
                 const narrativePanel = document.getElementById('context-ai-narrative');
                 const focusPanel = document.getElementById('context-coach-focus');
                 if (recent.length === 0) {
-                    container.innerHTML = '<p class="text-xs text-gray-400 italic">No recent games.</p>';
+                    container.innerHTML = '<p class="text-xs text-gray-400 italic">No recent games available to show.</p>';
+                    if (!canPublishPanels()) return;
                     trends.innerHTML = '<p class="text-xs text-gray-400 italic">No trend data available yet.</p>';
                     playersPanel.innerHTML = renderPlayerHighlights([]);
-                    narrativePanel.innerHTML = '<p class="text-xs text-gray-400 italic">No recent game narratives available.</p>';
-                    focusPanel.innerHTML = '<p class="text-xs text-gray-400 italic">Need recent games to recommend focus.</p>';
-                    state.gameIntelligence = null;
-                    state.contextRailEvidence = { complete: null, absenceConfirmed: false, source: 'cache-capable-schedule-context' };
+                    if (!linked || !state.gameIntelligence) narrativePanel.innerHTML = '<p class="text-xs text-gray-400 italic">No recent game narratives available.</p>';
+                    if (!linked || !state.gameIntelligence) focusPanel.innerHTML = '<p class="text-xs text-gray-400 italic">Need recent games to recommend focus.</p>';
+                    if (linked && state.gameIntelligence) renderGameIntelligencePanels(state.gameIntelligence, trends);
+                    if (!linked) state.gameIntelligence = null;
+                    if (canPublishEvidence()) state.contextRailEvidence = { complete: null, absenceConfirmed: false, source: 'cache-capable-schedule-context' };
                     return;
                 }
                 container.innerHTML = recent.map(g => {
@@ -1229,9 +1321,10 @@
                     const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
                     const knownHomeScore = readKnownGameScore(g, 'homeScore');
                     const knownAwayScore = readKnownGameScore(g, 'awayScore');
-                    const diamondScoreUnavailable = hasDiamondContextMarker(g)
-                        && (knownHomeScore === null || knownAwayScore === null);
-                    const hs = knownHomeScore ?? 0, as = knownAwayScore ?? 0;
+                    const diamond = hasDiamondContextMarker(g);
+                    const diamondScoreUnavailable = diamond && !hasKnownGameScores(g);
+                    const hs = knownHomeScore ?? (!diamond && Number.isFinite(Number(g.homeScore)) ? Number(g.homeScore) : 0);
+                    const as = knownAwayScore ?? (!diamond && Number.isFinite(Number(g.awayScore)) ? Number(g.awayScore) : 0);
                     const result = hs > as ? 'W' : hs < as ? 'L' : 'D';
                     const resultColor = result === 'W' ? 'text-green-600' : result === 'L' ? 'text-red-600' : 'text-yellow-600';
                     return `<div class="bg-gray-50 rounded-lg p-3 border border-gray-100">
@@ -1245,13 +1338,14 @@
                     </div>`;
                 }).join('');
 
+                if (!canPublishPanels()) return;
                 const unvalidatedDiamondGames = recent.filter(hasDiamondContextMarker);
                 if (unvalidatedDiamondGames.length > 0) {
                     const foreignSharedGame = unvalidatedDiamondGames.find((game) => game?.isSharedGame === true
                         && typeof game?.diamondSourceTeamId === 'string'
                         && game.diamondSourceTeamId !== state.teamId);
-                    state.gameIntelligence = null;
-                    state.contextRailEvidence = {
+                    if (!linked) state.gameIntelligence = null;
+                    if (canPublishEvidence()) state.contextRailEvidence = {
                         complete: false,
                         accessible: !foreignSharedGame,
                         absenceConfirmed: false,
@@ -1263,8 +1357,8 @@
                         ? 'Diamond trends are unavailable because this shared scorebook belongs to the other team.'
                         : 'Diamond trends will be available after a complete stats refresh.'}</p>`;
                     playersPanel.innerHTML = renderPlayerHighlights(recent);
-                    narrativePanel.innerHTML = '<p class="text-xs text-gray-400 italic">Narrative analysis unavailable until Diamond evidence is complete.</p>';
-                    focusPanel.innerHTML = '<p class="text-xs text-gray-400 italic">Focus recommendation unavailable until Diamond evidence is complete.</p>';
+                    if (!linked || !state.gameIntelligence) narrativePanel.innerHTML = '<p class="text-xs text-gray-400 italic">Narrative analysis unavailable until Diamond evidence is complete.</p>';
+                    if (!linked || !state.gameIntelligence) focusPanel.innerHTML = '<p class="text-xs text-gray-400 italic">Focus recommendation unavailable until Diamond evidence is complete.</p>';
                     return;
                 }
 
@@ -1294,25 +1388,34 @@
                     </div>
                 `;
                 playersPanel.innerHTML = renderPlayerHighlights(recent);
-                state.contextRailEvidence = { complete: null, absenceConfirmed: false, source: 'cache-capable-classic-context' };
+                if (canPublishEvidence()) state.contextRailEvidence = { complete: null, absenceConfirmed: false, source: 'cache-capable-classic-context' };
                 if (state.gameIntelligence) {
                     renderGameIntelligencePanels(state.gameIntelligence, trends);
                     return;
                 }
                 const derivedSignals = computePatternSignals(recent);
                 const playerTrend = extractPlayerTrendSnapshot(recent);
-                state.gameIntelligence = await evaluateGameIntelligence(recent, { record, avgGf, avgGa, signals: derivedSignals, playerTrend });
-                renderGameIntelligencePanels(state.gameIntelligence, trends);
-                await persistGameIntelligenceContext();
+                const displayIntelligence = await evaluateGameIntelligence(recent, { record, avgGf, avgGa, signals: derivedSignals, playerTrend }, canPublishPanels);
+                if (!canPublishPanels() || rowId !== state.sessionId) return;
+                renderGameIntelligencePanels(displayIntelligence, trends);
+                if (!linked) {
+                    state.gameIntelligence = displayIntelligence;
+                    await persistGameIntelligenceContext(current);
+                }
             } catch (e) {
+                if (!current()) return;
                 console.warn('Context rail error:', e);
                 showToast('Could not load recent game context', 'error');
+                if (!canPublishPanels()) return;
+                if (linked && state.gameIntelligence) return renderGameIntelligencePanels(state.gameIntelligence, document.getElementById('context-trends'));
                 const playersPanel = document.getElementById('context-players');
                 if (playersPanel) playersPanel.innerHTML = renderPlayerHighlights([]);
                 const narrativePanel = document.getElementById('context-ai-narrative');
                 const focusPanel = document.getElementById('context-coach-focus');
                 if (narrativePanel) narrativePanel.innerHTML = '<p class="text-xs text-gray-400 italic">Narrative analysis unavailable.</p>';
                 if (focusPanel) focusPanel.innerHTML = '<p class="text-xs text-gray-400 italic">Focus recommendation unavailable.</p>';
+            } finally {
+                if (railFlight === current) railFlight = null;
             }
         }
 
@@ -1412,7 +1515,7 @@
             };
         }
 
-        async function evaluateGameIntelligence(recentGames, base) {
+        async function evaluateGameIntelligence(recentGames, base, current = () => true) {
             const fallback = {
                 improved: `Record trend: ${base.record.w}-${base.record.l}-${base.record.d}. Goals for/game ${base.avgGf}.`,
                 breakdown: `Goals against/game ${base.avgGa}. Tighten transitions and compactness when fatigued.`,
@@ -1455,7 +1558,9 @@ ${JSON.stringify({
     base
 })}
                 `.trim();
+                if (!current()) return null;
                 const result = await model.generateContent(prompt);
+                if (!current()) return null;
                 const parsed = parseLooseJson(result.response.text());
                 return {
                     ...fallback,
@@ -1470,18 +1575,18 @@ ${JSON.stringify({
                         : fallback.playerTrend
                 };
             } catch (err) {
+                if (!current()) return null;
                 console.warn('Game intelligence AI unavailable:', err);
                 return fallback;
             }
         }
 
-        async function persistGameIntelligenceContext() {
-            if (!state.sessionId || !state.gameIntelligence) return;
+        async function persistGameIntelligenceContext(current = () => true, intelligence = state.gameIntelligence) {
+            if (!current() || !state.sessionId || !intelligence) return;
             try {
-                const existingAiContext = state.gameIntelligence ? { gameIntelligence: state.gameIntelligence } : {};
                 await updatePracticeSession(state.teamId, state.sessionId, {
                     aiContext: {
-                        ...existingAiContext,
+                        gameIntelligence: intelligence,
                         presentPlayerIds: (state.attendance?.players || [])
                             .filter(p => p.status === 'present' || p.status === 'late')
                             .map(p => p.playerId),
@@ -1489,7 +1594,7 @@ ${JSON.stringify({
                     }
                 });
             } catch (err) {
-                console.warn('Failed to persist game intelligence context:', err);
+                if (current()) console.warn('Failed to persist game intelligence context:', err);
             }
         }
 
@@ -1506,6 +1611,7 @@ ${JSON.stringify({
         }
 
         function renderGameIntelligencePanels(data, trendsPanel) {
+            trendsPanel?.querySelector('[data-pattern-signals]')?.remove();
             const narrativePanel = document.getElementById('context-ai-narrative');
             const focusPanel = document.getElementById('context-coach-focus');
             if (!narrativePanel || !focusPanel) return;
@@ -1549,7 +1655,7 @@ ${JSON.stringify({
             `;
 
             if (trendsPanel && signalChips) {
-                trendsPanel.insertAdjacentHTML('beforeend', `<div class="bg-gray-50 rounded-lg p-3 border border-gray-100"><p class="text-[11px] uppercase tracking-wide text-gray-400 mb-2">Pattern Signals</p><div class="flex flex-wrap gap-1">${signalChips}</div></div>`);
+                trendsPanel.insertAdjacentHTML('beforeend', `<div data-pattern-signals class="bg-gray-50 rounded-lg p-3 border border-gray-100"><p class="text-[11px] uppercase tracking-wide text-gray-400 mb-2">Pattern Signals</p><div class="flex flex-wrap gap-1">${signalChips}</div></div>`);
             }
         }
 
@@ -3084,8 +3190,7 @@ ${JSON.stringify({
             const text = input.value.trim();
             if (!text) return;
             input.value = '';
-            input.disabled = true;
-            sendBtn.disabled = true;
+            input.disabled = sendBtn.disabled = true;
             state.formAiHistory.push({ role: 'user', content: text });
             renderFormAiMessages();
             try {
@@ -3130,9 +3235,10 @@ ${text}
                     content: `I could not update fields automatically (${err?.message || 'unknown error'}).`
                 });
             } finally {
-                input.disabled = false;
-                sendBtn.disabled = false;
-                input.focus();
+                if (current?.() !== false || chatControlsOwner === current) {
+                    input.disabled = sendBtn.disabled = false;
+                    if (current?.() !== false) input.focus();
+                }
                 renderFormAiMessages();
             }
         }
@@ -3282,7 +3388,10 @@ ${text}
             const retire = () => {
                 if (scope.retired) return;
                 scope.retired = true;
-                if (draftScope === scope) setDraftStatus('Reload this practice before saving a draft.');
+                if (draftScope === scope) {
+                    resetGameContext();
+                    setDraftStatus('Reload this practice before saving a draft.');
+                }
             };
             const unsubscribe = onAuthStateChanged(auth, user => {
                 if (user?.uid !== uid) retire();
@@ -3789,10 +3898,11 @@ ${text}
             const input = document.getElementById('chat-input');
             const text = input.value.trim();
             if (!text) return;
+            const current = state.eventId ? beginStrictTurn() : undefined;
+            if (current?.() === false) return;
             const sendBtn = document.getElementById('chat-send-btn');
             input.value = '';
-            input.disabled = true;
-            sendBtn.disabled = true;
+            input.disabled = sendBtn.disabled = true;
             const container = document.getElementById('chat-messages');
             container.innerHTML += renderChatTurn({
                 role: 'user',
@@ -3818,7 +3928,7 @@ ${text}
 
             try {
                 if (effectiveIntent === 'plan') {
-                    const aiResult = await generateAiPlan(text, attendanceSummary, targetMinutes, planScope);
+                    const aiResult = await generateAiPlan(text, attendanceSummary, targetMinutes, planScope, current);
                     const suggestedBlocks = normalizeProposalBlocks(aiResult.blocks);
                     aiText = `${aiResult.assistantText} Target planning time: ${targetMinutes} min (${planScope === 'gap-fill' ? 'fill timeline gap' : 'full session'}). Review the suggested drills below, choose drills or use all, then move them to the timeline.`;
                     aiProposal = {
@@ -3828,9 +3938,10 @@ ${text}
                         planScope
                     };
                 } else {
-                    aiText = await generateAiAnswer(text, attendanceSummary);
+                    aiText = await generateAiAnswer(text, attendanceSummary, current);
                 }
             } catch (err) {
+                if (current?.() === false) return;
                 const aiErrorSummary = formatAiErrorSummary(err);
                 if (effectiveIntent === 'plan') {
                     console.warn('Gemini planning failed, using fallback:', aiErrorSummary, err);
@@ -3854,6 +3965,7 @@ ${text}
                 input.focus();
             }
 
+            if (current?.() === false) return;
             const lastBubble = container.querySelector('.chat-bubble-ai:last-child');
             if (lastBubble) {
                 lastBubble.innerHTML = `
@@ -3868,9 +3980,10 @@ ${text}
             scrollChatToBottom();
 
             try {
-                await persistAiTurn(text, aiText, attendanceSummary, aiProposal);
-                renderChatHistory();
+                await persistAiTurn(text, aiText, attendanceSummary, aiProposal, current);
+                if (current?.() !== false) renderChatHistory();
             } catch (err) {
+                if (current?.() === false) return;
                 console.warn('Failed to persist AI turn:', err);
                 showToast('Chat updated but history did not save', 'error');
             }
@@ -3937,11 +4050,12 @@ ${text}
             return raw.replace(/\s+/g, ' ').trim().slice(0, 160);
         }
 
-        async function generateAiPlan(userPrompt, attendanceSummary, targetMinutes, planScope = 'full-session') {
+        async function generateAiPlan(userPrompt, attendanceSummary, targetMinutes, planScope = 'full-session', current) {
             let context;
             try {
-                context = await buildAiPromptContext(attendanceSummary, userPrompt, targetMinutes, planScope);
+                context = await buildAiPromptContext(attendanceSummary, userPrompt, targetMinutes, planScope, current);
             } catch (err) {
+                requireCurrentGameContext(current);
                 console.warn('AI plan context build failed, using minimal context:', err);
                 context = buildMinimalAiPromptContext(attendanceSummary, userPrompt, targetMinutes, planScope);
             }
@@ -3983,7 +4097,9 @@ Coach request:
 ${userPrompt}
             `.trim();
 
+            requireCurrentGameContext(current);
             const result = await model.generateContent(prompt);
+            requireCurrentGameContext(current);
             const raw = result.response.text();
             const parsed = parseAiJson(raw);
             const blocks = buildPlanFromCoreBlocks(parsed.coreBlocks || [], attendanceSummary, targetMinutes, { includeBuffers: planScope === 'full-session' });
@@ -3991,7 +4107,7 @@ ${userPrompt}
             return { blocks, assistantText };
         }
 
-        async function generateAiAnswer(userPrompt, attendanceSummary) {
+        async function generateAiAnswer(userPrompt, attendanceSummary, current) {
             const timelineSummary = getTimelineDurationSummary();
             let context;
             try {
@@ -3999,9 +4115,10 @@ ${userPrompt}
                     attendanceSummary,
                     userPrompt,
                     timelineSummary.sessionDuration,
-                    'qa'
+                    'qa', current
                 );
             } catch (err) {
+                requireCurrentGameContext(current);
                 console.warn('AI Q&A context build failed, using minimal context:', err);
                 context = buildMinimalAiPromptContext(attendanceSummary, userPrompt, timelineSummary.sessionDuration, 'qa');
             }
@@ -4029,7 +4146,9 @@ ${JSON.stringify(context)}
 Coach question:
 ${userPrompt}
             `.trim();
+            requireCurrentGameContext(current);
             const result = await model.generateContent(prompt);
+            requireCurrentGameContext(current);
             const parsed = parseLooseJson(result.response.text()) || {};
             return parsed.assistantMessage || 'I could not find enough context to answer that clearly yet.';
         }
@@ -4060,7 +4179,7 @@ ${userPrompt}
             };
         }
 
-        async function buildAiPromptContext(attendanceSummary, userPrompt = '', targetMinutes = null, planScope = 'full-session') {
+        async function buildAiPromptContext(attendanceSummary, userPrompt = '', targetMinutes = null, planScope = 'full-session', current) {
             const sport = state.team?.sport || 'Soccer';
             const sessionDuration = parseInt(document.getElementById('session-duration').value, 10) || 60;
             const sessionDate = document.getElementById('session-date').value || new Date().toISOString().split('T')[0];
@@ -4068,11 +4187,13 @@ ${userPrompt}
             if (!state.aiDrillContext?.community || state.aiDrillContext.community.length === 0) {
                 try {
                     const communityResult = await getDrills({ sport, limitCount: 12 });
+                    requireCurrentGameContext(current);
                     state.aiDrillContext = {
                         ...(state.aiDrillContext || {}),
                         community: communityResult.drills || []
                     };
                 } catch (err) {
+                    requireCurrentGameContext(current);
                     console.warn('AI context: unable to load community drills:', err);
                     state.aiDrillContext = {
                         ...(state.aiDrillContext || {}),
@@ -4083,6 +4204,7 @@ ${userPrompt}
             if (!state.aiDrillContext?.myDrills && state.accessLevel === 'full') {
                 try {
                     const myDrills = await getMyDrillsAcrossTeams();
+                    requireCurrentGameContext(current);
                     state.aiDrillContext = {
                         ...(state.aiDrillContext || {}),
                         myDrills: myDrills.slice(0, 12)
@@ -4107,16 +4229,17 @@ ${userPrompt}
                     duration: d.setup?.duration || null
                 }));
 
-            const rawGameContext = await ensureRawGameContext();
+            requireCurrentGameContext(current);
+            const rawGameContext = await ensureRawGameContext(current);
+            requireCurrentGameContext(current);
             const completeRecentGames = rawGameContext.inventory.recentGames;
             const completeRecentWindow = rawGameContext.inventory.recentWindow;
             const recentGameContext = completeRecentGames.map(g => ({
                 opponent: g.opponent || 'Unknown',
-                score: readKnownGameScore(g, 'homeScore') !== null && readKnownGameScore(g, 'awayScore') !== null
+                score: hasKnownGameScores(g)
                     ? `${readKnownGameScore(g, 'homeScore')}-${readKnownGameScore(g, 'awayScore')}`
                     : null,
-                scoreEvidenceComplete: readKnownGameScore(g, 'homeScore') !== null
-                    && readKnownGameScore(g, 'awayScore') !== null,
+                scoreEvidenceComplete: hasKnownGameScores(g),
                 summary: g.summary || '',
                 date: g.date || null
             }));
@@ -4128,8 +4251,10 @@ ${userPrompt}
             try {
                 drillUniverse = await ensureAiDrillUniverse();
             } catch (err) {
+                requireCurrentGameContext(current);
                 console.warn('AI context: unable to load drill universe:', err);
             }
+            requireCurrentGameContext(current);
             const drillTopMatches = getRelevantDrillMatches(drillUniverse, userPrompt, attendanceSummary, 40);
             const drillCatalog = drillUniverse.slice(0, 500).map(d => ({
                 id: d.id,
@@ -4190,24 +4315,40 @@ ${userPrompt}
             };
         }
 
-        async function ensureRawGameContext() {
+        function beginStrictTurn() {
+            const owns = beginBackground('strict'), rowId = state.sessionId;
+            return chatControlsOwner = () => owns() && rowId === state.sessionId;
+        }
+
+        async function ensureRawGameContext(current) {
+            requireCurrentGameContext(current);
             if (state.aiRawGameContext) return state.aiRawGameContext;
-            const games = await getGames(state.teamId, { requireCompleteSharedGames: true });
-            const allGames = games.filter((game) => game?.type !== 'practice');
+            const linked = !!current;
+            const local = linked ? { linkedStrict: true, isCurrent: current } : undefined;
+            const games = await getGames(state.teamId, { requireCompleteSharedGames: true, ...local });
+            requireCurrentGameContext(current);
+            const allGames = games.filter(game => game?.type !== 'practice' && (!linked || isStrictRecentGame(game)));
             const recentWindow = allGames.slice(-10);
             const eventGames = allGames.slice(-3).reverse();
             const loaded = await loadCompleteAiGameContext({
                 teamId: state.teamId,
-                statsGames: recentWindow.filter((game) => game?.id),
-                eventGames: eventGames.filter((game) => game?.id),
-                loadClassicAggregatedStats: getAggregatedStatsForGames,
-                loadClassicGameEvents: getGameEvents,
+                statsGames: linked ? recentWindow : recentWindow.filter(game => game?.id),
+                eventGames: linked ? eventGames : eventGames.filter(game => game?.id),
+                loadClassicAggregatedStats: linked ? (team, ids) => getAggregatedStatsForGames(team, ids, local) : getAggregatedStatsForGames,
+                loadClassicGameEvents: linked ? (team, id, options) => getGameEvents(team, id, { ...options, ...local }) : getGameEvents,
+                isCurrent: current,
                 eventLimit: 40
             });
-            const scoreContext = summarizeKnownGameScores(eventGames);
+            requireCurrentGameContext(current);
+            if (linked && (recentWindow.some(g => hasDiamondContextMarker(g) && !loaded.stats.evidence.diamondByGame[g.id]?.complete)
+                || eventGames.some(g => hasDiamondContextMarker(g) && !loaded.events.evidenceByGame[g.id]?.complete))) {
+                throw new Error('Diamond game evidence was incomplete.');
+            }
+            const scoreContext = summarizeKnownGameScores(eventGames, linked);
+            const eligible = scoreContext.complete && eventGames.length > 0;
             const hasDiamondGames = eventGames.some(hasDiamondContextMarker);
-            let validatedGameIntelligence = state.gameIntelligence;
-            if (hasDiamondGames && eventGames.length > 0 && scoreContext.complete) {
+            let validatedGameIntelligence = linked ? null : state.gameIntelligence;
+            if (hasDiamondGames && eligible) {
                 const derivedSignals = computePatternSignals(eventGames);
                 const playerTrend = extractPlayerTrendSnapshot(eventGames);
                 validatedGameIntelligence = await evaluateGameIntelligence(eventGames, {
@@ -4216,8 +4357,9 @@ ${userPrompt}
                     avgGa: scoreContext.avgGa,
                     signals: derivedSignals,
                     playerTrend
-                });
-            } else if (!validatedGameIntelligence && eventGames.length > 0 && scoreContext.complete) {
+                }, current);
+                requireCurrentGameContext(current);
+            } else if (!validatedGameIntelligence && eligible) {
                 validatedGameIntelligence = {
                     record: scoreContext.record,
                     averageGoalsFor: Number(scoreContext.avgGf),
@@ -4242,8 +4384,9 @@ ${userPrompt}
                 },
                 gameIntelligence: normalizeForAiPayload(validatedGameIntelligence, 0)
             };
-            if (scoreContext.complete) state.aiRawGameContext = completeContext;
-            state.contextRailEvidence = {
+            if (linked ? eligible : scoreContext.complete) state.aiRawGameContext = completeContext;
+            if (linked && eligible) railEvidenceRevision++;
+            if (!linked || eligible) state.contextRailEvidence = {
                 complete: scoreContext.complete,
                 statsAndEventsComplete: true,
                 accessible: true,
@@ -4252,9 +4395,11 @@ ${userPrompt}
                 source: 'validated-mixed-engine-context'
             };
             if (hasDiamondGames && validatedGameIntelligence) {
-                state.gameIntelligence = validatedGameIntelligence;
+                if (linked) verifiedDiamondFocus = validatedGameIntelligence;
+                else state.gameIntelligence = validatedGameIntelligence;
                 renderGameIntelligencePanels(validatedGameIntelligence, document.getElementById('context-trends'));
-                await persistGameIntelligenceContext();
+                await persistGameIntelligenceContext(current, validatedGameIntelligence);
+                requireCurrentGameContext(current);
             }
             return completeContext;
         }
@@ -4460,7 +4605,8 @@ ${userPrompt}
             return blocks;
         }
 
-        async function persistAiTurn(userText, assistantText, attendanceSummary, aiProposal = null) {
+        async function persistAiTurn(userText, assistantText, attendanceSummary, aiProposal = null, current) {
+            requireCurrentGameContext(current);
             const turnIdBase = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
             const userTurn = {
                 turnId: `${turnIdBase}_u`,
@@ -4501,14 +4647,16 @@ ${userPrompt}
                     sourcePage: state.sourcePage || 'drills',
                     status: 'draft'
                 };
-                state.sessionId = state.eventId
+                const sessionId = state.eventId
                     ? await upsertPracticeSessionForEvent(state.teamId, state.eventId, seed)
                     : await createPracticeSession(state.teamId, seed);
+                requireCurrentGameContext(current);
+                state.sessionId = sessionId;
             }
             await updatePracticeSession(state.teamId, state.sessionId, {
                 aiChatHistory: state.aiChatHistory,
                 aiContext: {
-                    gameIntelligence: state.gameIntelligence || null,
+                    gameIntelligence: verifiedDiamondFocus ?? state.gameIntelligence ?? null,
                     lastPractice: state.lastPracticeSeed ? {
                         sessionId: state.lastPracticeSeed.sessionId || null,
                         date: state.lastPracticeSeed.date || null,

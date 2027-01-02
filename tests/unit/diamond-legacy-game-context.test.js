@@ -10,6 +10,13 @@ import {
     loadCompletePlayerStatsForGames
 } from '../../js/diamond-legacy-game-context.js';
 
+const sdk = vi.hoisted(() => ({ getDoc: vi.fn(), getDocs: vi.fn(), invoke: vi.fn() }));
+vi.mock('../../js/firebase.js?v=4433200', () => ({
+    collection: (_db, path) => path, doc: (_db, ...path) => path.join('/'),
+    db: {}, functions: {}, getDoc: sdk.getDoc, getDocs: sdk.getDocs, limit: value => value,
+    query: (...parts) => parts, httpsCallable: (_functions, name) => wire => sdk.invoke(name, wire)
+}));
+
 const instanceId = '00000000-0000-4000-8000-000000000001';
 const checkpointHash = `sha256:${'a'.repeat(64)}`;
 const statConfigSnapshotHash = `sha256:${'b'.repeat(64)}`;
@@ -676,4 +683,63 @@ describe('legacy Diamond game-context bridge', () => {
             omittedOrIncompleteStatKeys: ['era', 'innings_pitched', 'whip']
         });
     });
+});
+
+describe('linked strict Diamond transport ownership', () => {
+    const game = sharedDiamondGame();
+    const canonical = diamondGame();
+    const request = {
+        teamId: 'team-1', statsGames: [game], eventGames: [game],
+        loadClassicAggregatedStats: vi.fn(), loadClassicGameEvents: vi.fn()
+    };
+    const clean = { fromCache: false, hasPendingWrites: false };
+    const canonicalSnapshot = (metadata = clean) => ({
+        id: canonical.id, exists: () => true, data: () => canonical, metadata
+    });
+    const publicSnapshot = (metadata = clean) => ({
+        docs: [{ id: 'player-1', data: () => publicPlayerDocument().data }], metadata
+    });
+    const firstPage = {
+        instanceId, game: { trackingEngine: 'diamond-v2' },
+        events: [{ id: 'event-12', revision: 12, inning: 1, half: 'top', description: 'Synthetic double', createdAt: '2026-01-01T00:00:00Z' }],
+        nextCursor: 'next', complete: false, truncated: true, sourceRevision: 12, projectionToken: 'fixture-token'
+    };
+
+    it.each(['canonical', 'stats', 'replay'])('does not dispatch after retirement during the %s request', async stage => {
+        sdk.getDoc.mockReset().mockResolvedValue(canonicalSnapshot());
+        sdk.getDocs.mockReset().mockResolvedValue(publicSnapshot());
+        sdk.invoke.mockReset().mockResolvedValue({ data: firstPage });
+        const held = Promise.withResolvers();
+        const transport = stage === 'canonical' ? sdk.getDoc : stage === 'stats' ? sdk.getDocs : sdk.invoke;
+        transport.mockReturnValueOnce(held.promise);
+        let current = true;
+        const load = loadCompleteAiGameContext({ ...request, isCurrent: () => current });
+        const settled = load.then(() => 'published', () => 'retired');
+        await vi.waitFor(() => expect(transport).toHaveBeenCalled());
+        current = false;
+        const calls = [sdk.getDoc, sdk.getDocs, sdk.invoke].map(mock => mock.mock.calls.length);
+        held.resolve(stage === 'canonical' ? canonicalSnapshot() : stage === 'stats' ? publicSnapshot() : { data: firstPage });
+        expect(await settled).toBe('retired');
+        expect([sdk.getDoc, sdk.getDocs, sdk.invoke].map(mock => mock.mock.calls.length)).toEqual(calls);
+        for (const [name, wire] of sdk.invoke.mock.calls) {
+            expect(name).toBe('getPublicDiamondGame');
+            expect(wire).toEqual({ teamId: 'team-1', gameId: 'diamond-game', cursor: wire.cursor, limit: 200 });
+        }
+    });
+
+    it.each([['canonical','fromCache'], ['canonical','hasPendingWrites'], ['stats','fromCache'], ['stats','hasPendingWrites']])(
+        'rejects %s metadata %s and lets a later server result recover', async (stage, flag) => {
+            sdk.getDoc.mockReset().mockResolvedValue(canonicalSnapshot(stage === 'canonical' ? { ...clean, [flag]: true } : clean));
+            sdk.getDocs.mockReset().mockResolvedValue(publicSnapshot(stage === 'stats' ? { ...clean, [flag]: true } : clean));
+            sdk.invoke.mockReset().mockResolvedValue({ data: { ...firstPage, nextCursor: null, complete: true, truncated: false } });
+            const options = { ...request, eventGames: [], isCurrent: () => true };
+            await expect(loadCompleteAiGameContext(options)).rejects.toMatchObject({ code: 'diamond-public-stats-incomplete' });
+            expect(stage === 'canonical' ? sdk.getDoc : sdk.getDocs).toHaveBeenCalledTimes(2);
+            sdk.getDoc.mockResolvedValue(canonicalSnapshot());
+            sdk.getDocs.mockResolvedValue(publicSnapshot());
+            const current = await loadCompleteAiGameContext({ ...options, eventGames: [game] });
+            expect(current.stats.evidence.diamondByGame[game.id].complete).toBe(true);
+            expect(current.events.evidenceByGame[game.id].complete).toBe(true);
+        }
+    );
 });

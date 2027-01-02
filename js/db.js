@@ -1,4 +1,4 @@
-import { rememberDraftNumbers, draftNumberPatch } from './drills-session.js?v=2';
+import { rememberDraftNumbers, draftNumberPatch } from './drills-session.js?v=3';
 import { orderTrackerWrite, trackerPatchKeys } from './tracker-write-order.js?v=2';
 import { compareRosterPlayers } from './player-roster-order.js?v=1';
 import { publicReportTerminalStatus } from './final-game-lock.js?v=1';
@@ -125,7 +125,7 @@ import {
     summarizeAthleteProfileCareer,
     collectAthleteGameClipsForPlayer
 } from './athlete-profile-utils.js?v=9';
-import { loadCompleteAthleteProfileSeasonStats } from './diamond-legacy-game-context.js?v=6';
+import { loadCompleteAthleteProfileSeasonStats } from './diamond-legacy-game-context.js?v=7';
 import {
     DIAMOND_PLAYER_STAT_CATALOG,
     resolveDiamondPublicTeamStatDocument
@@ -403,14 +403,16 @@ function isGameInventoryCacheOnlyError(error) {
     return error?.code === GAME_INVENTORY_CACHE_ONLY_ERROR_CODE;
 }
 
-function requireServerGameSnapshot(snapshot, required) {
-    if (required && snapshot?.metadata?.fromCache === true) {
+function requireServerGameSnapshot(snapshot, required, linkedStrict = false) {
+    if ((required && snapshot?.metadata?.fromCache === true)
+        || (linkedStrict && (snapshot?.metadata?.fromCache !== false || snapshot.metadata.hasPendingWrites !== false))) {
         throw buildGameInventoryCacheOnlyError();
     }
     return snapshot;
 }
 
 async function getSharedGamesForTeam(teamId, options = {}) {
+    const { isCurrent, linkedStrict } = options;
     const sharedGamesRef = collectionGroup(db, 'sharedGames');
     const startDate = options?.startDate ?? null;
     const endDate = options?.endDate ?? null;
@@ -435,7 +437,11 @@ async function getSharedGamesForTeam(teamId, options = {}) {
             : [query(sharedGamesRef, teamConstraint)]
     ));
 
-    const snapshots = await Promise.allSettled(queries.map((q) => getDocs(q)));
+    const snapshots = await Promise.allSettled(queries.map(async q => {
+        if (isCurrent?.() === false) return null;
+        return requireServerGameSnapshot(await getDocs(q), linkedStrict, linkedStrict);
+    }));
+    if (isCurrent?.() === false) return [];
     if (requireComplete) {
         const failedQuery = snapshots.find((result) => result.status === 'rejected');
         if (failedQuery) throw failedQuery.reason;
@@ -854,7 +860,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443430'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443431'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -4522,7 +4528,7 @@ async function getPublicGamesProjection(teamId, options = {}) {
         from: range.from,
         to: range.to,
         limit: 500
-    }, 'games');
+    }, 'games', options.isCurrent);
     const games = pages
         .map((game) => mapPublicGameProjection(game, teamId))
         .filter((game) => game.id && game.date);
@@ -4566,17 +4572,30 @@ export async function getPublicTeamCalendarEvents(teamId, options = {}) {
         .filter(Boolean);
 }
 
-async function getAllPublicProjectionPages(callable, request, itemKey) {
+function isPublicGamesCursor(cursor, last) {
+    if (!last || cursor.length > 1024) return false;
+    const bytes = new TextEncoder().encode(JSON.stringify({ startsAt: last.startsAt, id: last.id }));
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === cursor;
+}
+
+async function getAllPublicProjectionPages(callable, request, itemKey, isCurrent) {
     const items = [];
     const seenCursors = new Set();
     let cursor = null;
     do {
+        if (isCurrent?.() === false) return [];
         const response = await callable(cursor ? { ...request, cursor } : request);
+        if (isCurrent?.() === false) return [];
         const data = response?.data || {};
+        if (isCurrent && (!Array.isArray(data[itemKey]) || typeof data.range?.truncated !== 'boolean'
+            || (!data.range.truncated && data.nextCursor != null) || data[itemKey].some(item => typeof item?.id !== 'string' || !item.id.trim()
+                || typeof item.startsAt !== 'string' || !Number.isFinite(Date.parse(item.startsAt))))) {
+            throw new Error('Public game projection page was incomplete.');
+        }
         if (Array.isArray(data[itemKey])) items.push(...data[itemKey]);
         if (data?.range?.truncated !== true) break;
         cursor = typeof data.nextCursor === 'string' ? data.nextCursor : '';
-        if (!cursor || seenCursors.has(cursor)) {
+        if (!cursor || seenCursors.has(cursor) || (isCurrent && !isPublicGamesCursor(cursor, data[itemKey].at(-1)))) {
             throw new Error(`Public ${itemKey} projection pagination did not provide a usable cursor.`);
         }
         seenCursors.add(cursor);
@@ -4629,9 +4648,12 @@ async function getRecurringPracticeMastersForDateRange(gamesRef, startDate, endD
 // team's entire multi-season history (#2034).
 // Called with no options this preserves the original full-collection behavior.
 export async function getGames(teamId, options = {}) {
+    const { isCurrent, linkedStrict } = options ?? {};
+    const retired = () => isCurrent?.() === false;
+    if (retired()) return [];
     const startDate = options?.startDate ?? null;
     const endDate = options?.endDate ?? null;
-    const requireCompleteSharedGames = options?.requireCompleteSharedGames === true;
+    const requireCompleteSharedGames = linkedStrict || options?.requireCompleteSharedGames === true;
     const tournamentGroups = normalizeTournamentStandingsGroups(options);
     const hasTournamentGroup = tournamentGroups.length > 0;
     let preferredProjectionError = null;
@@ -4639,6 +4661,7 @@ export async function getGames(teamId, options = {}) {
         try {
             return await getPublicGamesProjection(teamId, options);
         } catch (projectionError) {
+            if (retired()) return [];
             if (!isPublicProjectionTransportFallbackError(projectionError)) {
                 throw projectionError;
             }
@@ -4673,13 +4696,16 @@ export async function getGames(teamId, options = {}) {
         } else {
             const snapshot = requireServerGameSnapshot(
                 await getDocs(query(gamesRef, ...rangeConstraints, orderBy("date"))),
-                requireCompleteSharedGames
+                requireCompleteSharedGames, linkedStrict
             );
+            if (retired()) return [];
             teamGames = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
         }
     } catch (error) {
+        if (retired()) return [];
         if (requireCompleteSharedGames && isGameInventoryCacheOnlyError(error)) throw error;
         if (isPermissionDeniedError(error)) {
+            if (linkedStrict) throw error;
             if (preferredProjectionError) throw preferredProjectionError;
             return getPublicGamesProjection(teamId, options);
         }
@@ -4690,13 +4716,14 @@ export async function getGames(teamId, options = {}) {
         // collection and apply the range client-side so results stay correct.
         const snapshot = requireServerGameSnapshot(
             await getDocs(gamesRef),
-            requireCompleteSharedGames
+            requireCompleteSharedGames, linkedStrict
         );
+        if (retired()) return [];
         teamGames = snapshot.docs
             .map(doc => ({ id: doc.id, ...doc.data() }))
             .filter(game => isGameWithinDateRange(game, startDate, endDate));
     }
-    if (!hasTournamentGroup && (startDate || endDate)) {
+    if (!retired() && !hasTournamentGroup && (startDate || endDate)) {
         try {
             const recurringMasters = await getRecurringPracticeMastersForDateRange(gamesRef, startDate, endDate, {
                 requireServerSnapshot: requireCompleteSharedGames
@@ -4708,19 +4735,22 @@ export async function getGames(teamId, options = {}) {
         }
     }
 
+    if (retired()) return [];
     let sharedGames = [];
     try {
         sharedGames = await getSharedGamesForTeam(teamId, {
             startDate,
             endDate,
             requireComplete: hasTournamentGroup || requireCompleteSharedGames,
-            requireServerSnapshots: requireCompleteSharedGames
+            requireServerSnapshots: requireCompleteSharedGames, linkedStrict, isCurrent
         });
     } catch (error) {
+        if (retired()) return [];
         if (hasTournamentGroup || requireCompleteSharedGames) throw error;
         console.warn('[getGames] Failed to load shared games for team', teamId, error);
     }
 
+    if (retired()) return [];
     const merged = mergeGamesForTeam(teamGames, sharedGames, teamId);
     if (hasTournamentGroup) {
         return merged.filter(game => tournamentGroups.some((group) => matchesTournamentStandingsGroup(game, group)));
@@ -4753,7 +4783,8 @@ export async function getOfficiatingGames(teamId, user = auth.currentUser) {
         .sort((left, right) => (toComparableGameDate(left?.date)?.getTime() || 0) - (toComparableGameDate(right?.date)?.getTime() || 0));
 }
 
-export async function getAggregatedStatsForGames(teamId, gameIds) {
+export async function getAggregatedStatsForGames(teamId, gameIds, { isCurrent, linkedStrict } = {}) {
+    if (isCurrent?.() === false) return {};
     const totalsByPlayer = {};
     const validGameIds = Array.isArray(gameIds) ? gameIds.filter(Boolean) : [];
     if (validGameIds.length === 0) return totalsByPlayer;
@@ -4764,7 +4795,9 @@ export async function getAggregatedStatsForGames(teamId, gameIds) {
         )
     );
 
+    if (isCurrent?.() === false) return {};
     snapshots.forEach((snap) => {
+        requireServerGameSnapshot(snap, linkedStrict, linkedStrict);
         snap.forEach((docSnap) => {
             const data = docSnap.data() || {};
             const stats = data.stats || {};
@@ -5013,13 +5046,16 @@ export function subscribeGame(teamId, gameId, callback, onError, options = {}) {
     return () => stopSubscription(unsubscribe);
 }
 
-export async function getGameEvents(teamId, gameId, { limit = 50 } = {}) {
+export async function getGameEvents(teamId, gameId, { limit = 50, isCurrent, linkedStrict } = {}) {
+    if (isCurrent?.() === false) return [];
     const q = query(
         getGameSubcollectionRef(teamId, gameId, 'events'),
         orderBy('timestamp', 'desc'),
         limitQuery(limit)
     );
     const snapshot = await getDocs(q);
+    if (isCurrent?.() === false) return [];
+    requireServerGameSnapshot(snapshot, linkedStrict, linkedStrict);
     return snapshot.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() }));
 }
 

@@ -3,13 +3,15 @@
 // Stop that same testcopy after the probe, even on failure.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer, request } from 'node:http';
+import { once } from 'node:events';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [qaDir, runId] = process.argv.slice(2);
 assert(qaDir && runId, 'Provide a disposable testcopy run');
 const qa = file => import(pathToFileURL(resolve(qaDir, file)));
-const { openAs } = await qa('browser.mjs');
+const { openAs, NO_NAMES, signIn } = await qa('browser.mjs');
 const { findRun } = await qa('testcopy.mjs');
 const { PROJECT } = await qa('rewrite.mjs');
 const run = findRun(runId);
@@ -42,11 +44,12 @@ const fields = {
 const created = new Set();
 const clients = [];
 const gates = [];
-async function req(path,method='GET',body,condition='') {
+async function rawDocument(path,method='GET',body,condition='') {
   const r=await fetch(root+path+condition,{method,redirect:'error',headers:{Authorization:'Bearer owner','Content-Type':'application/json'},body:body&&JSON.stringify({fields:body})});
   assert.ok(r.ok,method+' '+r.status+' '+path);
-  return (await r.json()).fields;
+  return r.json();
 }
+async function req(...args) { return (await rawDocument(...args)).fields; }
 async function create(path,data) {await req(path,'PATCH',data,'?currentDocument.exists=false');created.add(path);}
 async function remove(path) {await req(path,'DELETE');created.delete(path);}
 async function fresh(size,role='coach') {
@@ -268,6 +271,238 @@ async function publicationAndFamily() {
   await clients.pop().close();
   console.log('linked parent reads but cannot Draft; explicit publication retains its separate packet mask');
 }
+async function readOnlyRail() {
+  const writesSession = parts => parts.some(part => part.writes?.some(write =>
+    write.update?.name?.endsWith('/documents/'+real) || write.delete?.endsWith('/documents/'+real)
+  ));
+  for (const [size, role, saved] of [
+    ['phone', 'coach', false], ['desktop', 'coach', true],
+    ['phone', 'parent', true], ['desktop', 'parent', false],
+    ['phone', 'assistant', false], ['desktop', 'admin', true], ['phone', 'second-parent', false]
+  ]) {
+    await req(real,'PATCH',{...fields,aiContext:map({
+      opaque:map({clock:stamp('2027-01-15T17:35:12.123456Z')}),
+      ...(saved ? {gameIntelligence:map({focus:str('Synthetic saved focus')})} : {})
+    })});
+    const before=await rawDocument(real);
+    const p=await fresh(size,role);
+    const writes=await gate(p,'Write',writesSession,false);
+    for(let visit=0;visit<2;visit++) {
+      if (visit) await p.reload();
+      else await p.goto(new URL(url,run.site).href);
+      await p.locator('#draft-status').getByText('Practice loaded.',{exact:true}).waitFor({state:'attached'});
+      await p.locator('#context-coach-focus').getByText(
+        saved ? 'Synthetic saved focus' : /Prioritize compact defensive/
+      ).first().waitFor({state:'attached'});
+      // The focus renders synchronously just before the old SDK write dispatch.
+      // Leave the channel observed while a separate server client reads the exact document.
+      await Promise.race([writes.hit(), new Promise(resolve=>setTimeout(resolve,750))]);
+      const after=await rawDocument(real);
+      assert.equal(writes.requests.length,0,'rail must not attempt a session write');
+      assert.deepEqual(after,before,'rail must preserve the raw context, attendance and document version');
+    }
+    await clients.pop().close();
+  }
+  console.log('linked rail preserved raw saved documents and attempted zero writes across phone and desktop reloads');
+}
+
+async function chatUsesStrictEvidence(size, railFirst) {
+  const path = 'teams/qa-team-a/games/game-' + randomUUID();
+  await create(path, { type: str('game'), date: stamp(new Date(Date.now() - 1000).toISOString()),
+    opponent: str('Synthetic recent opponent'), status: str('completed'), homeScore: num(0), awayScore: num(0) });
+  await req(real, 'PATCH', { ...fields, aiContext: map({ opaque: num(0) }) });
+  const before = await rawDocument(real);
+  const p = await fresh(size);
+  const backend = await gate(p, 'Write', parts => parts.some(part => part.writes?.some(write =>
+    write.update?.name?.endsWith('/documents/' + real))), false);
+  await p.route('**/js/firebase-ai.js?*', route => route.fulfill({
+    contentType: 'text/javascript',
+    body: `
+      export const getAI = () => ({});
+      export class GoogleAIBackend {}
+      const test = window.gameContextTest = { prompts: [] };
+      export const getGenerativeModel = () => ({ async generateContent(prompt) {
+        test.prompts.push(prompt);
+        if (prompt.startsWith('You are a youth coach analyst')) {
+          await new Promise((resolve, reject) => Object.assign(test, { resolve, reject }));
+          return { response: { text: () => JSON.stringify({ focus: 'Synthetic display focus' }) } };
+        }
+        return { response: { text: () => JSON.stringify({ assistantMessage: 'Synthetic verified answer', coreBlocks: [] }) } };
+      } });`
+  }));
+  await p.goto(new URL(url, run.site).href);
+  await wait(p, 'Practice loaded.');
+  await p.waitForFunction(() => window.gameContextTest?.resolve);
+  await p.locator('#context-games').getByText('Synthetic recent opponent').waitFor({ state: 'attached' });
+  const release = () => p.evaluate(() => window.gameContextTest.resolve());
+  if (railFirst) {
+    await release();
+    await p.locator('#context-coach-focus').getByText('Synthetic display focus', { exact: true }).first().waitFor({ state: 'attached' });
+  }
+  assert.equal(backend.requests.length, 0);
+  assert.deepEqual(await rawDocument(real), before);
+  await p.locator('#chat-input').fill(railFirst ? 'What happened?' : 'Build a plan for today');
+  await p.locator('#chat-input').press('Enter');
+  await backend.hit();
+  await p.locator('#chat-messages').getByText(/Synthetic verified answer/).first().waitFor();
+  await p.locator('#chat-messages').getByText(/^Context:/).waitFor({ state: 'detached' });
+  const [prompt] = await p.evaluate(() => window.gameContextTest.prompts.filter(p => p.startsWith('You are ALL PLAYS')));
+  const context = JSON.parse(prompt.split('Context JSON:\n')[1].split('\n\nCoach ')[0]);
+  assert.ok(!prompt.includes('Synthetic display focus'));
+  assert.equal(context.recentGames.find(g => g.opponent === 'Synthetic recent opponent').score, '0-0');
+  assert.ok(context.gameIntelligence.record.d >= 1);
+  if (!railFirst) await release();
+  await p.waitForFunction(() => document.querySelector('#context-coach-focus').textContent.includes('Synthetic display focus'));
+  const after = await rawDocument(real);
+  assert.equal(after.fields.aiContext.mapValue.fields.gameIntelligence.nullValue, null);
+  assert.equal(after.fields.attendancePlayers.integerValue, '0');
+  await p.reload();
+  await wait(p, 'Practice loaded.');
+  await p.locator('#chat-messages').getByText(/Synthetic verified answer/).first().waitFor();
+  await p.locator('#chat-messages').getByText(/^Context:/).waitFor({ state: 'detached' });
+  assert.deepEqual(await rawDocument(real), after);
+  assert.equal(backend.requests.flatMap(part => part.writes || []).length, 1);
+  await clients.pop().close();
+  await remove(path);
+  console.log(size + ': held rail and explicit chat kept display evidence out of the prompt and the next stored write');
+}
+
+async function diamondRail() {
+  const gameId = 'diamond-' + randomUUID();
+  const instanceId = randomUUID();
+  const path = 'teams/qa-team-a/games/' + gameId;
+  const game = { type: str('game'), date: stamp(new Date(Date.now() - 1000).toISOString()),
+    opponent: str('Synthetic Diamond opponent with a long schedule label'), status: str('completed'), homeScore: num(0),
+    trackingEngine: str('diamond-v2'), diamondProjectionStatus: str('current'), diamondProjectionComplete: { booleanValue: true },
+    diamondScorebookInstanceId: str(instanceId), diamondProjectionRevision: num(12),
+    diamondProjectionCheckpointHash: str('sha256:' + 'a'.repeat(64)),
+    diamondStatConfigSnapshotHash: str('sha256:' + 'b'.repeat(64)),
+    diamondProjectionHash: str('sha256:' + 'c'.repeat(64)) };
+  const saved = map({ focus: str('Synthetic earlier saved focus') });
+  const initial = { ...fields, aiContext: map({ gameIntelligence: saved, opaque: num(0) }) };
+  await create(path, game);
+  await req(real, 'PATCH', initial);
+  const p = await fresh('phone');
+  const requests = [];
+  await p.route(u => u.origin === new URL(run.site).origin && u.pathname.endsWith('/getPublicDiamondGame'), route => {
+    requests.push(route.request().postDataJSON().data);
+    return route.fulfill({ json: { result: { instanceId, game: { trackingEngine: 'diamond-v2' },
+      events: [], nextCursor: null, complete: true, truncated: false, sourceRevision: 12, projectionToken: 'fixture-replay' } } });
+  });
+  await p.route('**/js/firebase-ai.js?*', route => route.fulfill({ contentType: 'text/javascript', body: `
+    export const getAI = () => ({});
+    export class GoogleAIBackend {}
+    const prompts = window.diamondPrompts = [];
+    export const getGenerativeModel = () => ({ async generateContent(prompt) {
+      prompts.push(prompt);
+      const data = prompt.startsWith('You are a youth coach analyst')
+        ? { focus: 'Synthetic verified Diamond focus', signals: ['Synthetic verified signal'] }
+        : { assistantMessage: 'Synthetic Diamond answer' };
+      return { response: { text: () => JSON.stringify(data) } };
+    } });
+  ` }));
+  const ask = async () => {
+    await p.locator('#chat-input').fill('What was the score?');
+    await p.locator('#chat-input').press('Enter');
+    await p.locator('#chat-messages').getByText('Synthetic Diamond answer', { exact: true }).last().waitFor();
+    await p.locator('#chat-messages').getByText(/^Context:/).waitFor({ state: 'detached' });
+    const prompts = await p.evaluate(() => window.diamondPrompts);
+    const prompt = prompts.find(item => item.startsWith('You are ALL PLAYS'));
+    assert.ok(!prompt.includes('Synthetic earlier saved focus'));
+    return { prompts, context: JSON.parse(prompt.split('Context JSON:\n')[1].split('\n\nCoach ')[0]) };
+  };
+  for (const known of [false, true]) {
+    requests.length = 0;
+    if (known) {
+      await req(real, 'PATCH', initial);
+      await req(path, 'PATCH', { ...game, awayScore: str('0') });
+      await p.reload();
+    } else await p.goto(new URL(url, run.site).href);
+    const before = await rawDocument(real);
+    await wait(p, 'Practice loaded.');
+    await p.locator('#context-games').getByText(known ? 'D 0-0' : 'Score unavailable', { exact: true }).first().waitFor({ state: 'attached' });
+    assert.deepEqual(await rawDocument(real), before);
+    const { context, prompts } = await ask();
+    assert.deepEqual(requests, [{ teamId: 'qa-team-a', gameId, cursor: null, limit: 200 }]);
+    assert.equal(prompts.length, known ? 2 : 1);
+    assert.equal(context.recentGames.find(g => g.opponent.startsWith('Synthetic Diamond')).score, known ? '0-0' : null);
+    const after = (await rawDocument(real)).fields.aiContext.mapValue.fields.gameIntelligence;
+    if (known) {
+      assert.equal(context.gameIntelligence.focus, 'Synthetic verified Diamond focus');
+      assert.equal(after.mapValue.fields.focus.stringValue, 'Synthetic verified Diamond focus');
+      assert.equal(await p.locator('#context-trends [data-pattern-signals]').count(), 1);
+      await p.reload();
+      await wait(p, 'Practice loaded.');
+      assert.deepEqual((await rawDocument(real)).fields.aiContext.mapValue.fields.gameIntelligence, after);
+    } else {
+      assert.equal(context.gameIntelligence, null);
+      assert.deepEqual(after, saved);
+    }
+  }
+  await clients.pop().close();
+  await remove(path);
+  console.log('Diamond unknown and known-zero scores kept different prompts, panels, and next explicit stored focus');
+}
+
+async function interruptedRailBack() {
+  const { chromium } = await import('@playwright/test');
+  const browser = await chromium.launch({ channel: 'chromium', args: [NO_NAMES], ignoreDefaultArgs: ['--disable-back-forward-cache'] });
+  // The factory server uses no-store. Rewrite only the cache header on a real
+  // loopback HTTP response so Chromium keeps its network address-space checks.
+  const proxy = createServer((incoming, outgoing) => {
+    const upstream = request({ hostname: '127.0.0.1', port: run.ports.web,
+      path: incoming.url, method: incoming.method, headers: incoming.headers }, response => {
+      outgoing.writeHead(response.statusCode, { ...response.headers, 'cache-control': 'no-cache' });
+      response.pipe(outgoing);
+    });
+    upstream.on('error', () => { outgoing.writeHead(502); outgoing.end(); });
+    incoming.pipe(upstream);
+  }).listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const site = 'http://127.0.0.1:' + proxy.address().port;
+  const before = await rawDocument(real);
+  const client = await openAs({ run, browser: {
+    newContext: options => browser.newContext({ ...options, timezoneId: 'America/Los_Angeles' })
+  } });
+  const { page: p } = client;
+  p.setDefaultTimeout(10000);
+  try {
+    await signIn(p, { ...run, app: site + '/app/' }, 'coach');
+    await p.route('**/js/firebase-ai.js?*', route => route.fulfill({
+      contentType: 'text/javascript',
+      body: `
+        export const getAI = () => ({});
+        export class GoogleAIBackend {}
+        const test = window.backTest = { flights: [] };
+        window.addEventListener('pageshow', e => { if (e.isTrusted && e.persisted) test.restored = document.visibilityState; });
+        export const getGenerativeModel = () => ({ generateContent() {
+          return new Promise(resolve => test.flights.push(focus => resolve({ response: { text: () => JSON.stringify({ focus }) } })));
+        } });`
+    }));
+    await p.goto(new URL('/help.html', site).href);
+    await p.goto(new URL(url, site).href);
+    await p.waitForFunction(() => window.backTest?.flights.length === 1);
+    await p.locator('#session-duration').fill('91');
+    await p.goto(new URL('/help.html?away=1', site).href);
+    await p.goBack({ waitUntil: 'commit' });
+    await p.waitForFunction(() => window.backTest?.restored && window.backTest?.flights.length === 2);
+    assert.equal(await p.locator('#session-duration').inputValue(), '91');
+    await p.evaluate(() => { window.backTest.flights[1]('Fresh Back focus'); window.backTest.flights[0]('Retired Back focus'); });
+    await p.locator('#context-coach-focus').getByText('Fresh Back focus', { exact: true }).first().waitFor({ state: 'attached' });
+    assert.equal(await p.locator('#context-coach-focus').getByText('Retired Back focus', { exact: true }).count(), 0);
+    assert.equal(await p.evaluate(() => window.backTest.flights.length), 2);
+    assert.deepEqual(await rawDocument(real), before);
+    await p.goBack({ waitUntil: 'commit' });
+    assert.equal(new URL(p.url()).pathname, '/help.html');
+    assert.equal(new URL(p.url()).search, '');
+    console.log('trusted persisted Back restarted the interrupted rail once and kept the in-page edit');
+  } finally {
+    await client.close();
+    await browser.close();
+    await new Promise(resolve => proxy.close(resolve));
+  }
+}
+
 async function standalone() {
   const p=await fresh('desktop');
   const writes=await gate(p,'Write',findDraft,false);
@@ -294,6 +529,12 @@ async function standalone() {
 try {
  await create(real,fields);
  await create(shadow,{sentinel:str('untouched')});
+ await readOnlyRail();
+ await chatUsesStrictEvidence('phone', true);
+ await chatUsesStrictEvidence('desktop', false);
+ await diamondRail();
+ await req(real, 'PATCH', fields);
+ await interruptedRailBack();
  await touchAndNumbers();
  await journey('phone',{homePacketGenerated:nil,homePacketContent:nil,homePacketReminderDueAt:stamp('2027-01-15T17:35:12.123456Z')});
  await journey('desktop',{homePacketGenerated:{booleanValue:true},homePacketContent:map({blocks:arr(map({title:str('Published title-only')}))}), attendance:nil});

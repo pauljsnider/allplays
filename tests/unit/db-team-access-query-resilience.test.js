@@ -104,7 +104,7 @@ function getWhereConstraint(queryValue) {
 const {
   getPublicTeamCalendarEvents,
   getGame,
-  getGames,
+  getGames, getAggregatedStatsForGames, getGameEvents,
   getOfficiatingGames,
   subscribeGame,
   getTeam,
@@ -397,6 +397,70 @@ describe('game access query resilience', () => {
       uid: 'official-1',
       email: 'official@example.com'
     };
+  });
+
+  it.each(['ordered error', 'ordered result', 'fallback result', 'shared result'])('does not continue a retired %s read', async point => {
+    const held = Promise.withResolvers();
+    const snapshot = { docs: [], metadata: { fromCache: false, hasPendingWrites: false } };
+    const needsFallback = point === 'fallback result';
+    const needsShared = point === 'shared result';
+    const callsBeforeRetirement = needsShared ? 3 : needsFallback ? 2 : 1;
+    firebaseMocks.getDocs.mockReset().mockResolvedValue(snapshot);
+    if (needsFallback) firebaseMocks.getDocs.mockRejectedValueOnce(new Error('index'));
+    if (needsShared) firebaseMocks.getDocs.mockResolvedValueOnce(snapshot);
+    firebaseMocks.getDocs.mockReturnValueOnce(held.promise);
+    let current = true;
+    const older = getGames('team-1', { isCurrent: () => current });
+    if (needsFallback || needsShared) await Promise.resolve();
+    expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(callsBeforeRetirement);
+    current = false;
+    const independent = getGames('team-1');
+    await expect(independent).resolves.toEqual([]);
+    if (point === 'ordered error') held.reject(new Error('index'));
+    else held.resolve(snapshot);
+    await expect(older).resolves.toEqual([]);
+    expect(firebaseMocks.getDocs).toHaveBeenCalledTimes(callsBeforeRetirement + 3);
+  });
+
+  it.each(['retired', 'malformed', 'bad cursor', 'repeated cursor', 'success'])('keeps the rail predicate off the wire with a %s projection', async kind => {
+    const denied = Object.assign(new Error('denied'), { code: 'permission-denied' });
+    firebaseMocks.getDocs.mockReset().mockRejectedValue(denied);
+    const game = { id: 'game-1', startsAt: '2026-08-01T18:00:00.000Z' };
+    const cursor = Buffer.from(JSON.stringify({ startsAt: game.startsAt, id: game.id })).toString('base64url');
+    const first = { data: { games: [game], range: { truncated: true }, nextCursor: kind === 'bad cursor' ? 'junk' : cursor } };
+    const held = Promise.withResolvers();
+    firebaseMocks.getPublicTeamGamesProjection.mockReset().mockReturnValueOnce(held.promise).mockResolvedValue(
+      kind === 'malformed' ? { data: { games: [null], range: { truncated: false } } }
+        : kind === 'repeated cursor' ? first : { data: { games: [], range: { truncated: false } } }
+    );
+    let current = true;
+    const result = getGames('team-1', { isCurrent: () => current });
+    await vi.waitFor(() => expect(firebaseMocks.getPublicTeamGamesProjection).toHaveBeenCalledTimes(1));
+    current = kind !== 'retired';
+    held.resolve(first);
+    if (kind === 'retired') await expect(result).resolves.toEqual([]);
+    else if (kind === 'success') await expect(result).resolves.toEqual([expect.objectContaining({ id: game.id })]);
+    else await expect(result).rejects.toThrow(/(cursor|incomplete)/);
+    const wire = firebaseMocks.getPublicTeamGamesProjection.mock.calls;
+    expect(Object.keys(wire[0][0]).sort()).toEqual(['from', 'limit', 'teamId', 'to']);
+    if (kind === 'retired' || kind === 'bad cursor') expect(wire).toHaveLength(1);
+    else expect(wire[1]).toEqual([{ ...wire[0][0], cursor }]);
+    await expect(getGames('team-1', { linkedStrict: true })).rejects.toBe(denied);
+    expect(firebaseMocks.getPublicTeamGamesProjection.mock.calls).toEqual(wire);
+  });
+
+  it.each(['inventory', 'shared', 'stats', 'events'])('refuses pending linked-strict %s snapshots', async kind => {
+    const server = { docs: [], metadata: { fromCache: false, hasPendingWrites: false }, forEach() {} };
+    const pending = { ...server, metadata: { fromCache: false, hasPendingWrites: true } };
+    const local = { linkedStrict: true, isCurrent: () => true };
+    firebaseMocks.getDocs.mockReset().mockResolvedValue(kind === 'shared' ? server : pending);
+    if (kind === 'shared') firebaseMocks.getDocs.mockResolvedValueOnce(server).mockResolvedValueOnce(pending);
+    const strict = kind === 'stats' ? getAggregatedStatsForGames('team-1', ['game'], local)
+      : kind === 'events' ? getGameEvents('team-1', 'game', local) : getGames('team-1', local);
+    await expect(strict).rejects.toMatchObject({ code: 'allplays/game-inventory-cache-only' });
+    if (kind === 'stats') await expect(getAggregatedStatsForGames('team-1', ['game'])).resolves.toEqual({});
+    else if (kind === 'events') await expect(getGameEvents('team-1', 'game')).resolves.toEqual([]);
+    else await expect(getGames('team-1', { requireCompleteSharedGames: true })).resolves.toEqual([]);
   });
 
   it('preserves ordinary local game reads when one shared-game query is incomplete', async () => {
