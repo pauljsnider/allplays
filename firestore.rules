@@ -4313,17 +4313,204 @@ service cloud.firestore {
                                           (isTeamOwnerOrAdmin(teamId) || canScorekeepGame(teamId, gameId));
         }
 
+        function canListLiveEvents(teamId, gameId) {
+          let gameData = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;
+          return liveListAllowed(gameStatuses(gameData));
+        }
+
+        function gameStatuses(gameData) {
+          return [gameData.get('status', ''), gameData.get('liveStatus', '')];
+        }
+
+        function liveListAllowed(statuses) {
+          return statuses.hasAny(['completed', 'final']) ||
+                 (request.query.limit != null &&
+                  request.query.limit > 0 &&
+                  request.query.limit <= 20);
+        }
+
+        // Remain closed until #6232 verifies atomic, non-reused game/config
+        // revisions on every writer, publication and combined release evidence.
+        // Neither the release document nor any client field can enable reads.
+        function standardViewsReady() {
+          return false;
+        }
+
+        function standardToken(v) {
+          return v is string && v.matches('[0-9a-f]{32}');
+        }
+
+        // ECMAScript trim characters, including NBSP and BOM (not just RE2 \\s).
+        function standardWhitespace() {
+          return '[\\x09-\\x0d\\x20\\xa0\\x{1680}\\x{2000}-\\x{200a}\\x{2028}\\x{2029}\\x{202f}\\x{205f}\\x{3000}\\x{feff}]';
+        }
+
+        // One invalid-shape check for all IDs, including Unicode and spaces.
+        // Dot-all applies to slash and trim checks, not the JS reserved-name rule.
+        function standardInvalidSegment() {
+          let ws = standardWhitespace();
+          return '(?s)([.]{0,2}|__[^\\n\\r\\x{2028}\\x{2029}]*__|.*[/].*|' + ws + '.*|.*' + ws + ')';
+        }
+
+        function standardSegment(v, invalid) {
+          return v is string && v.toUtf8().size() <= 1500 && !v.matches(invalid);
+        }
+
+        // Mirror resolveStandardStatPolicy and standardGame, including legacy
+        // opponents and JavaScript falsey flag values on persisted documents.
+        function standardPhysicalGame(g, invalid) {
+          return standardSegment(teamId, invalid) && standardSegment(gameId, invalid) &&
+                 !gameId.matches('(?s)(shared_|sharedh_|shared::).*') &&
+                 g.get('trackingEngine', null) in [null, '', 'legacy', 'legacy-v1', 'classic', 'standard'] &&
+                 ('type' in g ? g.type == 'game' :
+                  g.get('opponent', null) is string && !g.opponent.matches(standardWhitespace() + '*')) &&
+                 g.get('isDbGame', null) != false &&
+                 !(g.get('sourceType', null) in ['calendar', 'practice-session']) &&
+                 g.get('sharedScheduleSourceTeamId', null) in [null, teamId] &&
+                 [g.get('isPractice', null), g.get('isCalendarEvent', null),
+                  g.get('isSharedGame', null), g.get('isPublicProjection', null),
+                  g.get('isVirtual', null), g.get('isMirror', null),
+                  g.get('isSeriesMaster', null), g.get('sharedGameId', null),
+                  g.get('sharedGamePath', null), g.get('_sharedGamePath', null)].hasOnly([null, false, 0, '']);
+        }
+
+        // The trusted publisher validates this exact revision. Compare just
+        // those inputs, preserving missing vs present keys and array order.
+        function standardSnapshot(p, c) {
+          let fields = ['columns', 'statDefinitions'];
+          return standardToken(p.configRevision) &&
+                 c.standardPolicyRevision == p.configRevision &&
+                 p.config is map && p.config.keys().hasOnly(fields) &&
+                 !p.config.diff(c).affectedKeys().hasAny(fields);
+        }
+
+        function standardConfig(p) {
+          let path = /databases/$(database)/documents/teams/$(teamId)/statTrackerConfigs/$(p.configId);
+          let c = get(path);
+          return c != null && standardSnapshot(p, c.data);
+        }
+
+        function standardPolicy(g, p, id, invalid) {
+          // Required policy keys use direct access (missing means denied).
+          return p.generation == id &&
+                 p.instanceId is string && p.instanceId != '' &&
+                 standardToken(p.gameRevision) &&
+                 [p.instanceId, p.gameRevision, p.resetId, p.resetAt, p.configId] ==
+                 [g.standardInstanceId, g.standardPolicyRevision,
+                  g.get('liveResetEventId', null), g.get('liveResetAt', null), g.get('statTrackerConfigId', null)] &&
+                 (p.configId == null ? p.config == null && p.configRevision == null :
+                  standardSegment(p.configId, invalid) && standardConfig(p));
+        }
+
+        // standardPhysicalGame already requires game type (or legacy absence).
+        // Check the public/share flags once and apply the common vetoes once.
+        function standardPublic(t, g, statuses) {
+          let visibility = g.get('visibility', '');
+          return !('deleted' in statuses) && visibility != 'private' &&
+                 !(true in [g.get('isPrivate', false), g.get('private', false)]) &&
+                 (isPublicGameReadTeam(t) || visibility == 'public' ||
+                  true in [g.get('isPublic', false), g.get('public', false), g.get('shareable', false),
+                           g.get('isShareable', false), g.get('publicCalendar', false)]);
+        }
+
+        function standardAudience(g, statuses) {
+          let team = get(/databases/$(database)/documents/teams/$(teamId));
+          return team == null ? canReadGameSubcollectionDocument(teamId, gameId) :
+                 standardPublic(team.data, g, statuses) ? true :
+                 !isSignedIn() ? false :
+                 standardSignedAudience(team.data, g, request.auth.uid, request.auth.token);
+        }
+
+        function standardSignedAudience(t, g, uid, token) {
+          let email = token.get('email', null);
+          let lower = email is string && token.get('email_verified', false) == true ? email.lower() : null;
+          let admins = t.get('adminEmails', []);
+          let officials = g.get('officiatingAuthorizedEmails', []);
+          let owner = t.get('ownerId', '');
+          let user = get(/databases/$(database)/documents/users/$(uid));
+          return owner == uid ? true :
+                 user != null && (user.data.get('isAdmin', false) == true ||
+                                  teamId in user.data.get('parentTeamIds', [])) ? true :
+                 uid in g.get('officiatingAuthorizedUserIds', []) ? true :
+                 lower != null && officials is list && lower in officials ? true :
+                 lower != null && admins is list && standardEmailVariants(admins, email, lower) ? true :
+                 owner == '' && lower != null && standardOwner(t, lower) ? true :
+                 standardScoped(t, t.get('teamPermissions', {}), lower, uid);
+        }
+
+        // Both populated aliases must agree with the verified address.
+        function standardOwner(t, lower) {
+          let a = t.get('ownerEmail', '');
+          let b = t.get('ownerEmailLower', '');
+          // As in currentAuthEmailMatchesTeamOwner, an empty verified
+          // address matches only when exactly one alias is empty.
+          return a is string && b is string &&
+                 (lower == '' ? (a == '') != (b == '') :
+                  (b == '' || b.lower() == lower) && (a == '' ? b != '' : a.lower() == lower));
+        }
+
+        // Same grants as canReadScopedGameHelper. Check direct assignments
+        // before looking up the single RSVP shared by all confirmed modes.
+        function standardScoped(t, p, lower, uid) {
+          let score = p.get('scorekeeping', {});
+          let video = p.get('videography', {});
+          let stream = p.get('streaming', {});
+          let legacy = t.get('streamAccessMode', 'admins');
+          let s = score.get('mode', '');
+          let v = video.get('mode', '');
+          let b = stream.get('mode', '');
+          return legacy in ['selected_volunteers', 'selected'] &&
+                 lower != null && lower in t.get('streamVolunteerEmails', []) ? true :
+                 s == 'selected' && uid in score.get('memberIds', []) ? true :
+                 v == 'selected' && uid in video.get('memberIds', []) ? true :
+                 b == 'selected' && uid in stream.get('memberIds', []) ? true :
+                 ('all_confirmed' in [s, v, b, legacy] || legacy == 'confirmed_members') &&
+                 standardConfirmed(get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/rsvps/$(uid)));
+        }
+
+        function standardConfirmed(rsvp) {
+          return rsvp != null && rsvp.data.get('response', rsvp.data.get('status', '')) in
+                 ['going', 'yes', 'confirmed', 'attending'];
+        }
+
+        // Match currentAuthEmailMatchesAdminList in one list intersection.
+        function standardEmailVariants(emails, e, lower) {
+          return emails.hasAny([e, ' ' + e, e + ' ', ' ' + e + ' ',
+                                lower, ' ' + lower, lower + ' ', ' ' + lower + ' ']);
+        }
+
+        function standardCurrent(h, id, liveList) {
+          // Access required document fields directly: missing evidence denies the read.
+          let invalid = standardInvalidSegment();
+          let release = get(/databases/$(database)/documents/trackerReleases/standard);
+          let game = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;
+          let statuses = gameStatuses(game);
+          let policy = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/trackerPolicy/current);
+          return h.size() == 2 && h.ready == true &&
+                 standardToken(h.generation) && (id == null || id == h.generation) &&
+                 release.data.enabled == true &&
+                 (!liveList || liveListAllowed(statuses)) &&
+                 standardAudience(game, statuses) && standardPhysicalGame(game, invalid) &&
+                 standardPolicy(game, policy.data, h.generation, invalid);
+        }
+
+        function standardChild(id, kind, listing) {
+          let head = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)/trackerView/current);
+          return kind in ['plays', 'live', 'totals', 'opponents'] &&
+                 standardCurrent(head.data, id, listing && kind == 'live');
+        }
+
+        match /trackerView/current {
+          allow get: if standardViewsReady() && standardCurrent(resource.data, null, false);
+        }
+
+        match /trackerViews/{generation}/{kind}/{row} {
+          allow get: if standardViewsReady() && standardChild(generation, kind, false);
+          allow list: if standardViewsReady() && standardChild(generation, kind, true);
+        }
+
         // Live Events subcollection - for real-time game broadcasting
         match /liveEvents/{eventId} {
-          function canListLiveEvents(teamId, gameId) {
-            let gameData = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;
-            return gameData.get('status', '') in ['completed', 'final'] ||
-                   gameData.get('liveStatus', '') in ['completed', 'final'] ||
-                   (request.query.limit != null &&
-                    request.query.limit > 0 &&
-                    request.query.limit <= 20);
-          }
-
           function hasValidLiveEventAttribution(data) {
             return (!data.keys().hasAny(['createdBy']) || data.createdBy == null || data.createdBy == request.auth.uid) &&
                    (!data.keys().hasAny(['actorUid']) || data.actorUid == null || data.actorUid == request.auth.uid);

@@ -82,11 +82,17 @@ describe('firestore rules — live game read visibility helpers', () => {
     });
 
     it('requires positive active-game live event list limits at or below 20', () => {
-        expect(liveEventsBlock).toContain("gameData.get('status', '') in ['completed', 'final']");
-        expect(liveEventsBlock).toContain("gameData.get('liveStatus', '') in ['completed', 'final']");
-        expect(liveEventsBlock).toContain('request.query.limit != null');
-        expect(liveEventsBlock).toContain('request.query.limit > 0');
-        expect(liveEventsBlock).toContain('request.query.limit <= 20');
+        const loader = extractMatchBlock(rulesSource, 'function canListLiveEvents(teamId, gameId)');
+        const statuses = extractMatchBlock(rulesSource, 'function gameStatuses(gameData)');
+        const bounds = extractMatchBlock(rulesSource, 'function liveListAllowed(statuses)');
+        expect(loader).toContain('return liveListAllowed(gameStatuses(gameData));');
+        expect(liveEventsBlock).toMatch(/allow list:[^;]*&&\s*canListLiveEvents\(teamId, gameId\);/);
+        expect(loader).toContain('let gameData = get(/databases/$(database)/documents/teams/$(teamId)/games/$(gameId)).data;');
+        expect(statuses).toContain("return [gameData.get('status', ''), gameData.get('liveStatus', '')];");
+        expect(bounds).toContain("return statuses.hasAny(['completed', 'final']) ||");
+        expect(bounds).toContain('request.query.limit != null');
+        expect(bounds).toContain('request.query.limit > 0');
+        expect(bounds).toContain('request.query.limit <= 20');
     });
 
     it('requires positive classic engagement list limits at or below 100', () => {
