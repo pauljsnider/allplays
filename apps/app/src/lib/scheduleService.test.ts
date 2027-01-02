@@ -478,6 +478,43 @@ describe('native scoring roster fallback', () => {
     }
   });
 
+  it('keeps SDK numbers and REST doubleValue totals signed in Standard without changing the Hub projection', async () => {
+    const roster = [{ id: 'p', name: 'Fixture Player' }];
+    const raw = { pts: 4.75, fouls: -2.5, diff: -1.25, decimal: '0.5', bad: 'invalid', zero: 0 };
+    const expected = [{ id: 'p', points: 4, fouls: 0, stats: { ...raw, decimal: 0.5, bad: 0 } }];
+    vi.mocked(getPlayers).mockResolvedValue(roster);
+    vi.mocked(getDocs).mockResolvedValue({ docs: [{ id: 'p', data: () => ({ stats: raw }) }] } as any);
+    await expect(loadHomeScoringPlayers('t', 'g', { signedStats: true })).resolves.toMatchObject(expected);
+    await expect(loadHomeScoringPlayers('t', 'g')).resolves.toMatchObject([
+      { id: 'p', points: 4, fouls: 0, stats: { pts: 4, fouls: 0, diff: 0 } }
+    ]);
+
+    const previousWindow = globalThis.window;
+    const previousFetch = globalThis.fetch;
+    (globalThis as any).window = { location: { protocol: 'capacitor:' }, setTimeout, clearTimeout };
+    vi.mocked(getDocs).mockRejectedValueOnce(new Error('SDK aggregate read unavailable'));
+    vi.mocked(getNativeAuthIdToken).mockResolvedValue('local-fixture-token');
+    const fetchFixture = vi.fn(async () => ({
+      ok: true, json: async () => ({ documents: [{
+        name: 'projects/allplays-test/databases/(default)/documents/teams/t/games/g/aggregatedStats/p',
+        fields: { stats: { mapValue: { fields: {
+          pts: { doubleValue: 4.75 }, fouls: { doubleValue: -2.5 }, diff: { doubleValue: -1.25 },
+          decimal: { stringValue: '0.5' }, bad: { stringValue: 'invalid' }, zero: { integerValue: '0' }
+        } } } }
+      }] })
+    })) as unknown as typeof fetch;
+    globalThis.fetch = fetchFixture;
+    try {
+      await expect(loadHomeScoringPlayers('t', 'g', { signedStats: true })).resolves.toMatchObject(expected);
+      expect(fetchFixture).toHaveBeenCalledWith(expect.stringMatching(/\/teams\/t\/games\/g\/aggregatedStats\?pageSize=100$/), expect.anything());
+    } finally {
+      (globalThis as any).window = previousWindow;
+      globalThis.fetch = previousFetch;
+      vi.mocked(getDocs).mockReset();
+      vi.mocked(getPlayers).mockReset();
+    }
+  });
+
   it('refreshes a native schedule read once after a 401 response', async () => {
     const previousWindow = (globalThis as any).window;
     const previousFetch = globalThis.fetch;
@@ -10022,6 +10059,24 @@ describe('adjustGameScore', () => {
     (globalThis as any).window = { location: { protocol: 'https:' }, setTimeout, clearTimeout } as any;
     vi.clearAllMocks();
     mocks.transactionGet.mockReset();
+  });
+
+  it('does not queue either score write if ownership changes during the counterpart read', async () => {
+    let current = true;
+    mocks.transactionGet
+      .mockResolvedValueOnce({ exists: () => true, data: () => ({
+        homeScore: 7, awayScore: 4, sharedScheduleId: 'shared',
+        sharedScheduleOpponentTeamId: 'other', sharedScheduleOpponentGameId: 'other-game'
+      }) })
+      .mockImplementationOnce(async () => {
+        current = false;
+        return { exists: () => true };
+      });
+    await expect(adjustGameScore('team-1', 'game-1', { homeScore: 1, awayScore: 0 }, user, () => {
+      if (!current) throw new Error('Account changed');
+    })).rejects.toThrow('Account changed');
+    expect(mocks.transactionGet).toHaveBeenCalledTimes(2);
+    expect(mocks.transactionSet).not.toHaveBeenCalled();
   });
 
   it('atomically adds the delta to the authoritative server score', async () => {

@@ -1,3 +1,9 @@
+// Stat columns are not team scores: signed fractions are valid saved totals.
+export function statValue(value: unknown): number {
+  const parsed = typeof value === 'number' || typeof value === 'string' ? Number(value) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export type StandardTrackerStatDefinition = {
   id?: string | null;
   label?: string | null;
@@ -14,6 +20,7 @@ export type StandardTrackerConfigInput = {
 export type StandardTrackerRosterPlayerInput = {
   id?: string | null;
   playerId?: string | null;
+  opponentStatsEntryId?: string;
   name?: string | null;
   displayName?: string | null;
   firstName?: string | null;
@@ -38,6 +45,7 @@ export type StandardTrackerColumn = {
 export type StandardTrackerPlayer = {
   id: string;
   playerId: string | null;
+  opponentStatsEntryId?: string;
   name: string;
   number: string;
   photoUrl: string;
@@ -104,8 +112,7 @@ function normalizeStatTotals(stats: Record<string, unknown> | null | undefined) 
   return Object.entries(stats || {}).reduce<Record<string, number>>((totals, [key, value]) => {
     const normalizedKey = normalizeStandardTrackerStatKey(key);
     if (!normalizedKey) return totals;
-    const parsed = Number(value);
-    totals[normalizedKey] = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    totals[normalizedKey] = statValue(value);
     return totals;
   }, {});
 }
@@ -150,15 +157,16 @@ export function buildStandardTrackerPlayers(roster: StandardTrackerRosterPlayerI
       const id = normalizeText(player.id);
       if (!id) return null;
       const stats = normalizeStatTotals(player.stats);
-      if (player.points !== undefined && player.points !== null) {
-        stats.pts = Math.max(0, Number(player.points) || 0);
+      if (stats.pts === undefined && player.points !== undefined && player.points !== null) {
+        stats.pts = statValue(player.points);
       }
-      if (player.fouls !== undefined && player.fouls !== null) {
-        stats.fouls = Math.max(0, Number(player.fouls) || 0);
+      if (stats.fouls === undefined && player.fouls !== undefined && player.fouls !== null) {
+        stats.fouls = statValue(player.fouls);
       }
       return {
         id,
         playerId: normalizeText(player.playerId) || null,
+        ...(player.opponentStatsEntryId ? { opponentStatsEntryId: player.opponentStatsEntryId } : {}),
         name: normalizePlayerName(player),
         number: normalizePlayerNumber(player),
         photoUrl: normalizePlayerPhotoUrl(player),
@@ -168,17 +176,17 @@ export function buildStandardTrackerPlayers(roster: StandardTrackerRosterPlayerI
     .filter(Boolean) as StandardTrackerPlayer[];
 }
 
-export function buildStandardTrackerTallies(players: StandardTrackerPlayer[], columns: StandardTrackerColumn[]) {
-  const allowedKeys = new Set(columns.map((column) => column.key));
+export function buildStandardTrackerTallies(
+  players: StandardTrackerPlayer[],
+  columns: StandardTrackerColumn[],
+  cached: StandardTrackerTallies = {}
+) {
   return players.reduce<StandardTrackerTallies>((tallies, player) => {
     tallies[player.id] = {};
     columns.forEach((column) => {
       const directValue = player.stats[column.key];
       const aliasValue = column.key === 'points' ? player.stats.pts : column.key === 'goal' ? player.stats.goals : undefined;
-      tallies[player.id][column.key] = Math.max(0, Number(directValue ?? aliasValue ?? 0) || 0);
-    });
-    Object.entries(player.stats).forEach(([key, value]) => {
-      if (allowedKeys.has(key)) tallies[player.id][key] = Math.max(0, Number(value) || 0);
+      tallies[player.id][column.key] = statValue(directValue ?? aliasValue ?? cached[player.id]?.[column.key]);
     });
     return tallies;
   }, {});
@@ -189,7 +197,7 @@ export function applyStandardTrackerTallyDelta(tallies: StandardTrackerTallies, 
   const normalizedStatKey = normalizeStandardTrackerStatKey(statKey);
   if (!normalizedPlayerId || !normalizedStatKey) return { ...tallies };
   const playerTallies = { ...(tallies[normalizedPlayerId] || {}) };
-  playerTallies[normalizedStatKey] = Math.max(0, Number(playerTallies[normalizedStatKey] || 0) + Number(delta || 0));
+  playerTallies[normalizedStatKey] = statValue(statValue(playerTallies[normalizedStatKey]) + statValue(delta));
   return {
     ...tallies,
     [normalizedPlayerId]: playerTallies
@@ -214,9 +222,9 @@ export function buildStandardTrackerOpponentStatsEntry({
   };
 
   columns.forEach((column) => {
-    entry[column.key] = Math.max(0, Number(stats[column.key] || 0));
+    entry[column.key] = statValue(stats[column.key]);
   });
-  entry.fouls = Math.max(0, Number(stats.fouls || 0));
+  entry.fouls = statValue(stats.fouls);
 
   return entry;
 }
@@ -240,12 +248,12 @@ export function buildStandardTrackerViewModel({
       playerName: player.name,
       playerNumber: player.number,
       column,
-      value: Math.max(0, Number(resolvedTallies[player.id]?.[column.key] || 0))
+      value: statValue(resolvedTallies[player.id]?.[column.key])
     }))
   }));
   const totals = columns.map((column) => ({
     ...column,
-    value: rows.reduce((sum, row) => sum + Math.max(0, Number(resolvedTallies[row.player.id]?.[column.key] || 0)), 0)
+    value: rows.reduce((sum, row) => sum + statValue(resolvedTallies[row.player.id]?.[column.key]), 0)
   }));
   return { columns, rows, totals };
 }

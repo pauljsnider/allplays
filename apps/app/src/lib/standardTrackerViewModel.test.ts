@@ -121,3 +121,15 @@ describe('standardTrackerViewModel', () => {
     });
   });
 });
+
+it('keeps signed fractional cells and totals instead of roster placeholders', () => {
+  const model = buildStandardTrackerViewModel({
+    config: { columns: ['POINTS', 'DIFF', 'REB'] },
+    roster: [
+      { id: 'p1', points: 0, stats: { pts: 4, diff: '-1.25', reb: 2 } },
+      { id: 'p2', stats: { points: 0, pts: 8, diff: 0.5, reb: Infinity } }
+    ]
+  });
+  expect(model.rows.map(row => row.cells.map(cell => cell.value))).toEqual([[4, -1.25, 2], [0, 0.5, 0]]);
+  expect(model.totals.map(column => column.value)).toEqual([4, -0.75, 2]);
+});

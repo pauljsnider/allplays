@@ -374,7 +374,7 @@ describe('StandardTracker', () => {
       { ...player, id: 'p3' }
     ]);
     scheduleServiceMocks.loadOpponentScoringPlayers.mockResolvedValue([{ ...player, id: 'p1', photoUrl: '/rival-roster.png' }]);
-    scheduleServiceMocks.loadOpponentStatsForGame.mockResolvedValue({ p1: { photoUrl: '/saved-stat.png', shots: 2 } });
+    scheduleServiceMocks.loadOpponentStatsForGame.mockResolvedValue({ p1: { entryId: 'p1', stats: { photoUrl: '/saved-stat.png', shots: 2 } } });
   }
 
   const verifiedAuth = { ...auth, user: { ...auth.user!, emailVerified: true } };
@@ -980,13 +980,16 @@ describe('StandardTracker', () => {
     ]);
     scheduleServiceMocks.loadOpponentStatsForGame.mockResolvedValue({
       'opp-9': {
-        name: 'Taylor Guard',
-        number: '9',
-        playerId: 'opp-9',
-        photoUrl: 'https://img.example/opp-9.png',
-        goals: 2,
-        shots: 1,
-        fouls: 0
+        entryId: 'opp-9',
+        stats: {
+          name: 'Taylor Guard',
+          number: '9',
+          playerId: 'opp-9',
+          photoUrl: 'https://img.example/opp-9.png',
+          goals: 2,
+          shots: 1,
+          fouls: 0
+        }
       }
     });
     scheduleServiceMocks.loadHomeScoringPlayers.mockImplementation(async () => {
@@ -999,7 +1002,7 @@ describe('StandardTracker', () => {
     renderTracker();
 
     expect(await screen.findByTestId('standard-tracker-opponent-grid')).toBeTruthy();
-    expect(scheduleServiceMocks.loadHomeScoringPlayers).toHaveBeenCalledWith('team-1', 'game-1');
+    expect(scheduleServiceMocks.loadHomeScoringPlayers).toHaveBeenCalledWith('team-1', 'game-1', { signedStats: true });
     expect(scheduleServiceMocks.loadOpponentScoringPlayers).toHaveBeenCalledWith('opp-team-1');
     expect(scheduleServiceMocks.loadOpponentStatsForGame).toHaveBeenCalledWith('team-1', 'game-1');
     expect(within(screen.getByTestId('standard-tracker-opponent-row-opp-9')).getByText('+1 / 2')).toBeTruthy();
@@ -1109,6 +1112,11 @@ describe('StandardTracker', () => {
       events: [buildEvent({ homeScore: 2, awayScore: 0 })],
       children: []
     });
+    // Missing aggregate keys may still use a matching session. A present zero
+    // is authoritative and is covered separately.
+    scheduleServiceMocks.loadHomeScoringPlayers.mockResolvedValueOnce([
+      { id: 'p1', name: 'Avery Smith', number: '12', points: 0, fouls: 0, stats: { shots: 2 } }
+    ]);
     window.localStorage.setItem(getStandardTrackerSessionKey('team-1', 'game-1'), JSON.stringify({
       version: 1,
       teamId: 'team-1',
