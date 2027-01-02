@@ -57,6 +57,9 @@ const oldPage = previous('game.html');
 const candidate = read('/game.html');
 const flag = candidate.match(/launch-features.js\?v=\d+/)[0];
 const prior = previous('js/launch-features.js');
+// Prime the historical module without caching it under the candidate's URL.
+const priorFlag = '/js/launch-features.js?v=3';
+assert.notEqual(priorFlag, '/js/' + flag);
 const bootstrap = candidate.match(/firebase.js\?v=\d+/)[0];
 app.use((req, res, next) => {
     res.set('Content-Security-Policy', "default-src 'self' 'unsafe-inline' data:; connect-src 'self' http://" + store + ' http://' + authHost);
@@ -136,11 +139,11 @@ try {
         await expect(target.locator('#report-freshness')).toContainText('Final', {timeout:15000});
     };
     await load(page);
-    await page.evaluate(() => import('/js/launch-features.js?v=3'));
+    await page.evaluate(path => import(path), priorFlag);
     await page.reload();
     await expect(page.locator("#report-freshness")).toContainText("Final", {timeout:10000});
-    await page.evaluate(() => import('/js/launch-features.js?v=3'));
-    assert.equal(assets.filter(path => path.endsWith('launch-features.js?v=3')).length, 1);
+    await page.evaluate(path => import(path), priorFlag);
+    assert.equal(assets.filter(path => path === priorFlag).length, 1);
     phase = 'enabled';
     await page.reload();
     await expect(page.locator("#report-freshness")).toContainText("Final", {timeout:10000});

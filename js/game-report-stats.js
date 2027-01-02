@@ -3,7 +3,7 @@ import {
   getPublicDiamondStatCatalog
 } from './diamond-stat-presentation.js?v=7';
 
-import { resolveLiveStatConfig } from './live-game-state.js?v=102';
+import { resolveLiveStatConfig } from './live-game-state.js?v=108';
 import { normalizeStatTrackerConfig } from './stat-leaderboards.js?v=11';
 
 export function selectClassicReportCatalog(docs, game, team) {

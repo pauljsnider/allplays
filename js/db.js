@@ -854,7 +854,7 @@ export async function uploadStatSheetPhoto(teamId, gameId, file, options = {}) {
         : downloadURL;
 }
 
-import { resolveZip } from './utils.js?v=443430'; // Import resolveZip
+import { resolveZip } from './utils.js?v=443436'; // Import resolveZip
 
 function normalizePublicTeamSearchValue(value, { uppercase = false } = {}) {
     const normalized = String(value || '').trim();
@@ -3176,6 +3176,7 @@ export async function getPlayers(teamId, options = {}) {
     // Read the complete roster first so name-only players remain visible, then
     // keep ordering stable and human-friendly on the client.
     const snapshot = await getDocs(collection(db, `teams/${teamId}/players`));
+    if (options.requireServer && snapshot.metadata?.fromCache) throw new Error('The roster could not be confirmed');
     const players = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
     const sorted = players.sort(compareRosterPlayers);
     return includeInactive ? sorted : sorted.filter(isActivePlayer);
@@ -10005,16 +10006,19 @@ export async function getPracticeSessions(teamId, options = {}) {
 /**
  * Get a single practice session
  */
-export async function getPracticeSession(teamId, sessionId) {
+export async function getPracticeSession(teamId, sessionId, { useDocumentId = false } = {}) {
     const docRef = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
     const snap = await getDoc(docRef);
-    return snap.exists() ? { id: snap.id, ...snap.data() } : null;
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    if (useDocumentId && Array.isArray(data.blocks)) rememberDraftNumbers(data.blocks, snap);
+    return useDocumentId ? { ...data, id: snap.id } : { id: snap.id, ...data };
 }
 
 /**
  * Get a practice session linked to a specific schedule event
  */
-export async function getPracticeSessionByEvent(teamId, eventId, { useDocumentId = false } = {}) {
+export async function getPracticeSessionByEvent(teamId, eventId, { classic = false, useDocumentId = false } = {}) {
     if (!teamId || !eventId) return null;
     const q = query(
         collection(db, `teams/${teamId}/practiceSessions`),
@@ -10022,19 +10026,20 @@ export async function getPracticeSessionByEvent(teamId, eventId, { useDocumentId
         limitQuery(1)
     );
     const snapshot = await getDocs(q);
+    if (classic && snapshot.empty && snapshot.metadata?.fromCache) throw new Error('Practice lookup unavailable');
     if (snapshot.empty) return null;
     const d = snapshot.docs[0];
     const data = d.data();
     if (useDocumentId && Array.isArray(data.blocks)) rememberDraftNumbers(data.blocks, d);
-    return useDocumentId ? { ...data, id: d.id } : { id: d.id, ...data };
+    return (classic || useDocumentId) ? { ...data, id: d.id } : { id: d.id, ...data };
 }
 
 /**
  * Create a new practice session
  */
-export async function createPracticeSession(teamId, data) {
+export async function createPracticeSession(teamId, data, { classic = false } = {}) {
     const user = auth.currentUser;
-    const attendance = data.attendance || {
+    const attendance = classic && data.attendance == null ? null : data.attendance || {
         rosterSize: 0,
         checkedInCount: 0,
         updatedAt: Timestamp.now(),
@@ -10047,7 +10052,7 @@ export async function createPracticeSession(teamId, data) {
         blocks: data.blocks || [],
         aiChatHistory: data.aiChatHistory || [],
         attendance,
-        attendancePlayers: data.attendancePlayers ?? attendance.checkedInCount ?? 0,
+        attendancePlayers: data.attendancePlayers ?? attendance?.checkedInCount ?? 0,
         homePacketGenerated: data.homePacketGenerated ?? false,
         homePacketContent: data.homePacketContent ?? null,
         createdAt: Timestamp.now(),
@@ -10074,9 +10079,18 @@ export async function updatePracticeSession(teamId, sessionId, data) {
 /**
  * Create or update a practice session linked to a schedule event
  */
-export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}) {
-    const existing = await getPracticeSessionByEvent(teamId, eventId);
+export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}, { classic = false, reuseExisting = false, onCreated, current = () => true } = {}) {
+    // Only Classic distinguishes initial hydration from an explicit save on an upsert hit.
+    const existing = await getPracticeSessionByEvent(teamId, eventId, { classic });
+    if (!current()) throw new Error('Practice changed before saving');
+    if (existing && classic && reuseExisting) return existing.id;
     if (existing) {
+        if (classic) {
+            data = { ...data };
+            delete data.attendance;
+            delete data.attendancePlayers;
+            delete data.aiContext;
+        }
         await updatePracticeSession(teamId, existing.id, {
             ...data,
             eventId,
@@ -10084,11 +10098,91 @@ export async function upsertPracticeSessionForEvent(teamId, eventId, data = {}) 
         });
         return existing.id;
     }
-    return await createPracticeSession(teamId, {
+    const sessionId = await createPracticeSession(teamId, {
         ...data,
         eventId,
         eventType: 'practice',
         sourcePage: data.sourcePage || 'edit-schedule'
+    }, { classic });
+    onCreated?.();
+    return sessionId;
+}
+
+function sameClassicSaveValue(before, after) {
+    if (Object.is(before, after)) return true;
+    if (!before || !after || typeof before !== 'object' || typeof after !== 'object') return false;
+    if (Array.isArray(before) && Array.isArray(after)) {
+        return before.length === after.length && before.every((value, index) => sameClassicSaveValue(value, after[index]));
+    }
+    if (Object.getPrototypeOf(before) !== Object.prototype || Object.getPrototypeOf(after) !== Object.prototype) return false;
+    const keys = Object.keys(before);
+    return keys.length === Object.keys(after).length &&
+        keys.every(key => Object.hasOwn(after, key) && sameClassicSaveValue(before[key], after[key]));
+}
+
+const classicCreationContextKeys = ['gameIntelligence', 'lastPractice'];
+
+function matchesClassicRosterSaveBaseline(baseline, fresh) {
+    if (!baseline || !fresh) return false;
+    if (sameClassicSaveValue(baseline, fresh)) return true;
+
+    const { aiContext: original, ...originalFields } = baseline;
+    const { aiContext: incoming, ...incomingFields } = fresh;
+    if ((original && !original.mapValue) || !incoming?.mapValue) return false;
+    const originalContext = original?.mapValue.fields ?? {};
+    const incomingContext = { ...incoming.mapValue.fields };
+    for (const key of classicCreationContextKeys) {
+        if (!Object.hasOwn(originalContext, key)) delete incomingContext[key];
+    }
+    return sameClassicSaveValue(originalFields, incomingFields) &&
+        sameClassicSaveValue(originalContext, incomingContext);
+}
+
+// Only the creator can finish an uninitialized roster. Every retry must
+// still match the first snapshot except for additions by the two context seeds.
+export async function saveClassicPracticeWithRoster(teamId, eventId, sessionId, data, roster, current) {
+    const target = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+    let baseline, attempted = false;
+    await runTransaction(db, async transaction => {
+        if (!current()) throw new Error('Practice changed before saving');
+        const snapshot = await transaction.get(target);
+        if (!current() || !snapshot.exists() || snapshot.get('eventId') !== eventId) {
+            throw new Error('Practice changed before saving');
+        }
+        // Like the linked Draft path, use the pinned SDK's wire values: data()
+        // can collapse distinct Firestore integers and doubles into the same number.
+        const fields = snapshot._document?.data?.value?.mapValue?.fields;
+        if (!attempted) {
+            baseline = fields;
+            attempted = true;
+        } else if (!matchesClassicRosterSaveBaseline(baseline, fields)) {
+            throw new Error('Practice changed before saving');
+        }
+        const seed = snapshot.get('attendance') === null && snapshot.get('attendancePlayers') === 0
+            ? { attendance: roster, attendancePlayers: roster.checkedInCount }
+            : {};
+        transaction.update(target, { ...data, ...seed, updatedAt: Timestamp.now() });
+    }, { maxAttempts: 5 });
+}
+
+// Only the caller that created this exact Classic document hands late context here.
+// Keep the decision and leaf-only write in the same version-checked transaction.
+export async function fillClassicPracticeCreationContext(teamId, sessionId, branches, current) {
+    const target = doc(db, `teams/${teamId}/practiceSessions`, sessionId);
+    await runTransaction(db, async transaction => {
+        if (!current()) return;
+        const snapshot = await transaction.get(target);
+        if (!current() || !snapshot.exists()) return;
+        const data = snapshot.data();
+        const context = data.aiContext;
+        if (context !== undefined && (!context || Object.getPrototypeOf(context) !== Object.prototype)) return;
+        const patch = {};
+        for (const key of classicCreationContextKeys) {
+            if (Object.hasOwn(branches, key) && !Object.hasOwn(context ?? {}, key)) {
+                patch['aiContext.' + key] = branches[key];
+            }
+        }
+        if (Object.keys(patch).length) transaction.update(target, patch);
     });
 }
 

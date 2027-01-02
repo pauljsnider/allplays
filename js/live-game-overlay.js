@@ -49,7 +49,7 @@ import {
     resolveSafeProfilePhotoWriteUrl
 } from './safe-image-url.js?v=1';
 import { buildGameWatchShareUrl } from './game-share-links.js?v=2';
-import { shareOrCopy } from './utils.js?v=443430';
+import { shareOrCopy } from './utils.js?v=443436';
 import { createPlayAnnouncer } from './live-game-announcer.js?v=2';
 import { DIAMOND_ENGINE, buildDiamondViewerUrl } from './diamond-scorebook-routing.js?v=2';
 import {
@@ -330,7 +330,7 @@ function usesCompactPanelLayout() {
 }
 
 function loadOverlayDatabase() {
-    return import('./db.js?v=4433255');
+    return import('./db.js?v=4433261');
 }
 
 function getTimestampMs(value) {
@@ -1503,7 +1503,7 @@ async function initializeChatComposer(database, teamId, gameId) {
 
     try {
         const [authTools, chatTools] = await Promise.all([
-            import('./auth.js?v=4433259'),
+            import('./auth.js?v=4433265'),
             import('./live-game-chat.js?v=4')
         ]);
         uiState.chatServices = {
@@ -2829,7 +2829,7 @@ async function startDemoReplayMode(params) {
         { controllableReplay: true }
     );
     uiState.videoDurationMs = 15_000;
-    const stateTools = await import('./live-game-state.js?v=102');
+    const stateTools = await import('./live-game-state.js?v=108');
     await loadReplaySnapshot({
         getLiveEvents: async () => replayEvents,
         getLiveChatHistory: async () => replayChat,
@@ -2998,7 +2998,7 @@ async function startRealMode(params) {
         const [database, videoTools, stateTools, historyTools] = await Promise.all([
             loadOverlayDatabase(),
             import('./live-game-video.js?v=443322'),
-            import('./live-game-state.js?v=102'),
+            import('./live-game-state.js?v=108'),
             import('./live-game-overlay-history.js?v=7')
         ]);
         uiState.optionalTeamStatus = 'pending';

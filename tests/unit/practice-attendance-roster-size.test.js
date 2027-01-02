@@ -89,3 +89,26 @@ describe('updatePracticeAttendance roster size', () => {
         expect(drillsHtml).not.toContain("from './js/db.js?v=94';");
     });
 });
+
+it('Classic existing-match upsert keeps the real document id and omits creation-only fields', async () => {
+    const { getDocs } = await import('../../js/firebase.js?v=4433200');
+    const { upsertPracticeSessionForEvent } = await import('../../js/db.js');
+    getDocs.mockResolvedValue({ empty: false, docs: [{ id: 'real ', data: () => ({ id: 'other' }) }] });
+    const seed = { attendance: {}, attendancePlayers: 0, aiContext: {}, blocks: [] };
+    const id = await upsertPracticeSessionForEvent('team', 'event', seed, { classic: true });
+    expect(id).toBe('real ');
+    expect(updateDoc).toHaveBeenLastCalledWith(expect.objectContaining({ path: 'teams/team/practiceSessions/real ' }),
+        { blocks: [], eventType: 'practice', eventId: 'event', updatedAt: 'mock-timestamp' });
+});
+
+it('does not seed over a session discovered during Classic startup or create from a cache miss', async () => {
+    const { getDocs } = await import('../../js/firebase.js?v=4433200');
+    const { upsertPracticeSessionForEvent } = await import('../../js/db.js');
+    const options = { classic: true, reuseExisting: true };
+    getDocs.mockResolvedValueOnce({ empty: false, docs: [{ id: 'saved', data: () => ({}) }] });
+    updateDoc.mockClear();
+    expect(await upsertPracticeSessionForEvent('team', 'event', { blocks: [] }, options)).toBe('saved');
+    expect(updateDoc).not.toHaveBeenCalled();
+    getDocs.mockResolvedValueOnce({ empty: true, metadata: { fromCache: true } });
+    await expect(upsertPracticeSessionForEvent('team', 'event', {}, options)).rejects.toThrow('Practice lookup unavailable');
+});

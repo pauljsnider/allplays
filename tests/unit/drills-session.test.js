@@ -83,22 +83,24 @@ it.each(['pending', 'zero', 'wrong-id', 'wrong-event', 'matching'])(
         const source = page.slice(page.indexOf('        async function loadOrCreateEventSession('),
             page.indexOf('        function applySessionData('));
         const scope = { teamId: 'team', eventId: 'event', appliedId: null };
-        const state = {};
+        const state = { accessLevel: 'full' };
         const reread = Promise.withResolvers();
-        const lookup = vi.fn().mockResolvedValueOnce(null).mockReturnValueOnce(reread.promise);
-        const upsert = vi.fn().mockResolvedValue('real');
+        const lookup = vi.fn().mockResolvedValue(null);
+        const exact = vi.fn().mockReturnValue(reread.promise);
+        const upsert = vi.fn(async () => { state.sessionId = 'real'; return 'real'; });
         const apply = vi.fn(session => { state.sessionId = session.id; });
         const load = new Function('state', 'document', 'isCurrentDraft', 'getPracticeSessionByEvent',
-            'upsertPracticeSessionForEvent', 'applySessionData', 'setDraftStatus', source + '\nreturn loadOrCreateEventSession;')(
+            'createClassicSession', 'getPracticeSession', 'currentPracticePage', 'applySessionData', 'setDraftStatus', source + '\nreturn loadOrCreateEventSession;')(
             state, { getElementById: () => ({ value: '' }) }, () => mode !== 'pending' || !scope.retired,
-            lookup, upsert, apply, vi.fn()
+            lookup, upsert, exact, () => true, apply, vi.fn()
         );
         const completion = load(scope);
-        await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(2));
+        await vi.waitFor(() => expect(exact).toHaveBeenCalledOnce());
         expect(state.sessionId).toBe('real');
         expect(scope.appliedId).toBeNull();
         expect(apply).not.toHaveBeenCalled();
-        expect(lookup.mock.calls).toEqual(Array(2).fill(['team', 'event', { useDocumentId: true }]));
+        expect(lookup).toHaveBeenCalledExactlyOnceWith('team', 'event', { classic: true, useDocumentId: true });
+        expect(exact).toHaveBeenCalledExactlyOnceWith('team', 'real', { useDocumentId: true });
         scope.retired = mode === 'pending';
         reread.resolve(mode === 'zero' ? null : {
             id: mode === 'wrong-id' ? 'another' : 'real', eventId: mode === 'wrong-event' ? 'another' : 'event'
