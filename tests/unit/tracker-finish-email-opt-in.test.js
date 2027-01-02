@@ -93,7 +93,8 @@ function makeHarness(page) {
             + section(script, 'async function saveAndComplete(', 'function copyEmailToClipboard(')
             + (live
                 ? section(script, 'async function syncPendingFinalizationNow(', 'async function retryPendingFinalizationNow(')
-                : section(script, 'function isCancelledGame(', 'function statDefaults('))
+                : section(script, 'function isCancelledGame(', 'function statDefaults(')
+                    + section(script, 'async function openFinish(', 'function attachEvents('))
             + (live ? script.match(/  els\.preTab\.addEventListener[\s\S]*?  els\.finTab\.addEventListener[^\n]*/)[0]
                 : section(script, '  els.preTab.addEventListener', '  els.startStop.addEventListener'));
 
